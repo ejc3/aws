@@ -1033,7 +1033,9 @@ a week, so a quiet stretch banks room for a busy day.
   - **Throttled, a group spends at most its refill, about $50 a day.** Imagine throttled holds at most 72 vCPUs on 8
     hosts ($2.07/h) against a refill of $2.08/h, and Dolphin holds up to 176 vCPUs on 14 hosts ($4.98/h), or 288 ($8.00/h) during launch week. The exception is the
     hosts launched in burst, which run on after a throttle until their jobs end (3 hours at most) while the level is
-    already at or near zero; that spend is not carried as debt. Measured over the 24 hours before this change, Imagine
+    already at or near zero; that spend is not carried as debt. The other exception is Dolphin Labs' production host: one `prod-l` (32 vCPUs) may
+    launch while the group is throttled, beyond its throttled cap, for as long as its deploy runs. It counts toward the
+    pool's 768-vCPU shared ceiling and costs about $0.88/h over the refill while it runs. Measured over the 24 hours before this change, Imagine
     averaged about 42 vCPUs (about $28 a day at these constants, about $25 at the spot prices paid) and dolphin-labs
     about 23 (about $16), both under the refill, so the groups should spend most of their time in burst.
   - **It bounds dollars a day, not vCPUs at an instant.** At once, Imagine may hold 512 vCPUs, the dolphin repos about
