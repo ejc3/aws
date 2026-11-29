@@ -143,10 +143,24 @@ class InstanceScoped(unittest.TestCase):
         holder.communicate("\n", timeout=120)       # the first `up` finishes
         out, err = second.communicate(timeout=120)
         self.assertEqual(second.returncode, 0, err)
-        self.assertIn("did not launch i-0first: it is shared", err)
+        self.assertIn("launched i-0first while this one waited: it is shared", err)
         self.assertTrue(out.strip().splitlines()[-1].startswith("running box=3 "), out)
         self.assertIn("id=i-0first", out.strip().splitlines()[-1])
         self.assertFalse(self.calls("run-instances"), "the second up launched nothing")
+
+    def test_an_up_that_cannot_open_its_lock_file_still_runs(self):
+        lock_dir = self.tmp / ".cache" / "pbox"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        (lock_dir / "up-parallel-box-3.lock").mkdir()   # cannot be opened for writing, as a root-owned file could not
+        rc, out, err = self.pbox("up", "3", "compute-192")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out.strip().splitlines()[-1].startswith("launched box=3 "), out)
+
+    def test_a_re_up_of_ones_own_box_is_not_called_shared(self):
+        rc, out, err = self.pbox("up", "3", "compute-192", current="i-0mine", FAKE_OWNER="job-a")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("it is shared", err)
+        self.assertTrue(out.strip().splitlines()[-1].startswith("running box=3 "), out)
 
     def test_up_waits_on_the_instance_it_launched_not_the_slot(self):
         rc, _, err = self.pbox("up", "3", "compute-192")

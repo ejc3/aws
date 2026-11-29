@@ -1317,11 +1317,14 @@ case "$CMD" in
     # One `up` of a slot at a time on this host (#1153): two agents in one session each ran `up 3` within a minute, both
     # saw the slot empty, and both reported "launched" for one box. The second now waits for the first to finish, then
     # finds the box and reports it as "running", not as its own launch. Released when this process exits.
-    if command -v flock >/dev/null 2>&1 && mkdir -p "$HOME/.cache/pbox" 2>/dev/null; then
-      exec 9>"$HOME/.cache/pbox/up-$NAME.lock"
+    # A lock file it cannot open (an unwritable home, one left by a sudo run) means no lock, not a failed `up`.
+    UP_WAITED=""
+    if command -v flock >/dev/null 2>&1 && mkdir -p "$HOME/.cache/pbox" 2>/dev/null \
+        && { exec 9>"$HOME/.cache/pbox/up-$NAME.lock"; } 2>/dev/null; then
       if ! flock -n 9; then
         say "Another 'pbox up' of $NAME is running on this host; waiting for it to finish..."
         flock 9
+        UP_WAITED=1
       fi
     fi
     if locate_box; then
@@ -1336,7 +1339,7 @@ case "$CMD" in
       if [ -n "$MEMBER" ] || [ "$(box_work)" = persistent ]; then
         ID="$(box_id)"
         say "$NAME already exists ($ID); making sure its work volume is attached and it answers SSH."
-        say "  This 'up' did not launch $ID: it is shared. Leave its 'down' to whoever launched it."
+        [ -n "$UP_WAITED" ] && say "  Another 'up' on this host launched $ID while this one waited: it is shared. Leave its 'down' to that 'up'."
         CHOSEN="$(aws ec2 describe-instances --region "$REGION" \
           --filters "Name=tag:Name,Values=$NAME" "Name=instance-state-name,Values=pending,running" \
           --query 'Reservations[0].Instances[0].InstanceType' --output text 2>/dev/null)"
