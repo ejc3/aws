@@ -81,7 +81,7 @@ if ! "$root/ffmpeg/bin/ffmpeg" -version 2>/dev/null | grep -q '^ffmpeg version 7
   MAMBA_ROOT_PREFIX="$root/mamba" "$root/micromamba" create -y -q -p "$root/ffmpeg" -c conda-forge "$ffmpeg_spec" >/dev/null
 fi
 export CARGO_HOME="$root/cargo" RUSTUP_HOME="$root/rustup"
-if [ "$("$CARGO_HOME/bin/rustup" --version 2>/dev/null | awk 'NR==1{print $2}')" != "$rustup_version" ]; then
+if [ "$(RUSTUP_AUTO_INSTALL=0 "$CARGO_HOME/bin/rustup" --version 2>/dev/null | awk 'NR==1{print $2}')" != "$rustup_version" ]; then
   fetch "https://static.rust-lang.org/rustup/archive/$rustup_version/aarch64-apple-darwin/rustup-init" "$tmp/rustup-init" "$rustup_sha256"
   chmod +x "$tmp/rustup-init"
   "$tmp/rustup-init" -y --profile minimal --default-toolchain none --no-modify-path >/dev/null
@@ -102,4 +102,4 @@ EOF
 mv -f "$root/env.zsh.new" "$root/env.zsh"
 
 source "$root/env.zsh"
-echo "ios-toolchain: node $(node -v), pnpm $(pnpm -v), $(xcodegen --version | tail -1 | tr 'V' 'v'), ruby $(ruby -e 'print RUBY_VERSION'), pod $(pod --version), $("$root/tmux/bin/tmux" -V), $(ffmpeg -version | awk 'NR==1{print $1, $3}'), $(rustup --version 2>/dev/null | head -1)"
+echo "ios-toolchain: node $(node -v), pnpm $(pnpm -v), $(xcodegen --version | tail -1 | tr 'V' 'v'), ruby $(ruby -e 'print RUBY_VERSION'), pod $(pod --version), $("$root/tmux/bin/tmux" -V), $(ffmpeg -version | awk 'NR==1{print $1, $3}'), $(RUSTUP_AUTO_INSTALL=0 rustup --version 2>/dev/null | head -1)"
