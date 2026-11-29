@@ -2306,6 +2306,13 @@ class VcpuCapTerraformTests(unittest.TestCase):
         keys = re.findall(r'"([^"]+)"', re.search(r'"aws:TagKeys" = \[([^\]]+)\]', policy).group(1))
         self.assertEqual(keys, ["Name", "Role", "Repo", "Size", "Vcpus", "JobId", "InspectorEc2Exclusion", "RunnerGroup"])
 
+    def test_dolphin_labs_alarm_peak_carries_its_one_production_host(self):
+        # The production host (prod-l, an l) launches outside the repo's vCPU ceilings, so 8 xl plus it is 544:
+        # the alarm peak adds it for this one repo while the pool is active, and admission limits do not change.
+        self.assertIn('+ (repo == "dolphin-labs-hq/dolphin-labs" && local.dolphin_runner_pool_active ? local.runner_app_size_vcpus.l : 0)', APP_TF)
+        self.assertIn("cfg['vcpus'] = {**cfg['vcpus'], PROD_SIZE: cfg['vcpus']['l']}", APP.read_text())
+        self.assertIn('"peak_max", "peak_max_vcpus", "sizes", "vcpus"', APP_TF, "peak_max_vcpus never reaches the controller")
+
     def test_each_vcpu_capped_repo_alarms_above_its_vcpu_cap(self):
         self.assertIn("runner_app_vcpu_capped = { for repo, c in local.runner_app_config : repo => c if c.peak_max_vcpus != null }", APP_TF)
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "too_many_app_runner_vcpus_per_repo" \{.*?\n\}', APP_TF, re.S).group()

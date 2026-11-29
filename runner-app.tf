@@ -178,8 +178,12 @@ locals {
       # The most this repo may hold in any mode, which its too-many alarms watch: its burst ceilings within its hard
       # backstop for a budgeted repo, else its caps.
       peak_max = contains(keys(local.runner_app_budget_group), repo) ? min(c.max, local.runner_budget[local.runner_app_budget_group[repo]].burst_max) : c.max
+      # Dolphin Labs' one production host (`prod-l`, an `l`) launches outside the repo's vCPU ceilings, within its
+      # host backstop and the pool's shared ceiling (app_runner.py PROD_SIZE), so its alarm peak carries that host too.
+      # Admission limits are unchanged: this is read by the alarms alone.
       peak_max_vcpus = (contains(keys(local.runner_app_budget_group), repo)
         ? (try(c.max_vcpus, null) == null ? local.runner_budget[local.runner_app_budget_group[repo]].burst_max_vcpus : min(c.max_vcpus, local.runner_budget[local.runner_app_budget_group[repo]].burst_max_vcpus))
+        + (repo == "dolphin-labs-hq/dolphin-labs" && local.dolphin_runner_pool_active ? local.runner_app_size_vcpus.l : 0)
       : try(c.max_vcpus, null))
     } if lookup(local.runner_app_token_gates, repo, true)
   }
@@ -835,7 +839,7 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_runners_per_repo" {
 
 # Per repo with a vCPU ceiling: the host alarm above sees only the backstop, and a repo over-launching large hosts passes
 # its vCPU ceiling long before its host count (9 `xl` hosts are 576 vCPUs). Each such repo's LiveVcpus above its peak
-# (peak_max_vcpus: a budgeted repo's burst ceiling of 512, else its max_vcpus).
+# (peak_max_vcpus: a budgeted repo's burst ceiling of 512, plus Dolphin Labs' one 32-vCPU production host, else its max_vcpus).
 resource "aws_cloudwatch_metric_alarm" "too_many_app_runner_vcpus_per_repo" {
   for_each            = var.enable_github_runner ? local.runner_app_vcpu_capped : {}
   alarm_name          = "too-many-app-runner-vcpus-${try(local.runner_app_repos[each.key].alarm, each.value.label)}"
