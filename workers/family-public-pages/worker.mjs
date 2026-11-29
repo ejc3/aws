@@ -12,7 +12,14 @@ export function familyPublicPages(hostname, documents) {
   return {
     fetch(request) {
       const url = new URL(request.url);
-      if (url.hostname !== hostname || !pages.has(url.pathname)) {
+      if (url.hostname !== hostname) {
+        return new Response(null, { status: 404 });
+      }
+      if (!pages.has(url.pathname)) {
+        // A page's name without its trailing slash (as typed or shared) is sent to the page itself.
+        if (pages.has(url.pathname + "/") && (request.method === "GET" || request.method === "HEAD")) {
+          return new Response(null, { status: 301, headers: { Location: url.pathname + "/" + url.search } });
+        }
         return new Response(null, { status: 404 });
       }
       if (request.method !== "GET" && request.method !== "HEAD") {

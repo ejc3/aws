@@ -27,13 +27,26 @@ test("GET serves the approved document inline and HEAD returns its headers", asy
 
 test("sibling names, descendants, private routes, assets and alternate hosts cannot serve a page", async () => {
   for (const path of [
-    "/", "/api/health", "/board/", "/_next/static/chunks/main.js", "/privacy", "/support",
+    "/", "/api/health", "/board/", "/_next/static/chunks/main.js",
     "/privacy-settings/", "/supporter/", "/privacy/archive/", "/support/private", "/privacy/index.html",
     "/privacy%2F", "/Privacy/", "https://another.example/privacy/",
   ]) {
     const response = request(path);
     assert.equal(response.status, 404, path);
     assert.equal(await response.text(), "", path);
+  }
+});
+
+test("a page's name without its trailing slash redirects to the page, on this host only", async () => {
+  for (const path of ["/privacy", "/support"]) {
+    for (const method of ["GET", "HEAD"]) {
+      const response = request(path + "?from=app-store", method);
+      assert.equal(response.status, 301, path);
+      assert.equal(response.headers.get("Location"), path + "/?from=app-store", path);
+      assert.equal(await response.text(), "", path);
+    }
+    assert.equal(request(path, "POST").status, 404, path);
+    assert.equal(request(`https://another.example${path}`).status, 404, path);
   }
 });
 

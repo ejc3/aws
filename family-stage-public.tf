@@ -45,10 +45,12 @@ resource "cloudflare_zero_trust_access_application" "family_stage_public_pages" 
   account_id = var.cloudflare_account_id
   name       = "Family privacy and support pages (public)"
   type       = "self_hosted"
-  domain     = "${local.family_stage_public_hostname}/privacy/"
+  domain     = "${local.family_stage_public_hostname}/privacy"
 
+  # Without the trailing slash, so /privacy reaches the Worker too (which redirects it to /privacy/) instead of the
+  # host's login. Access matches the path and what is under it; the Worker serves only the two exact documents.
   destinations = [
-    for name in keys(local.family_stage_public_digests) : { type = "public", uri = "${local.family_stage_public_hostname}/${name}/" }
+    for name in keys(local.family_stage_public_digests) : { type = "public", uri = "${local.family_stage_public_hostname}/${name}" }
   ]
 
   policies = [
