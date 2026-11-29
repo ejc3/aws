@@ -37,9 +37,9 @@ COLTON, DOLPHIN = "CoderColton/colton-games", "dolphin-labs-hq/dolphin-labs"
 # ejc3/imagine shares its owner with ejc3/fcvm (the metal runners), so its separation from fcvm is tested by repository.
 IMAGINE, FCVM = "ejc3/imagine", "ejc3/fcvm"
 SIZES = {"xl": ["c7a.16xlarge", "c7i.16xlarge"], "l": ["c7a.8xlarge", "c7i.8xlarge"],
-         "lq": ["c7a.8xlarge", "c7i.8xlarge"], "s": ["c7a.2xlarge"]}
+         "lq": ["c7a.8xlarge", "c7i.8xlarge"], "lp": ["c7a.8xlarge", "c7i.8xlarge"], "s": ["c7a.2xlarge"]}
 # runner-app.tf's runner_app_size_vcpus, which every repo's config carries as `vcpus`.
-VCPUS = {"xl": 64, "l": 32, "lq": 32, "s": 8}
+VCPUS = {"xl": 64, "l": 32, "lq": 32, "lp": 32, "s": 8}
 # Every repo's config carries `vcpus` and `max_vcpus` as Terraform passes them (null: no vCPU cap). These three have none;
 # VcpuCapTests gives Imagine its vCPU cap.
 REPOS = {
@@ -755,6 +755,24 @@ class LaunchTests(unittest.TestCase):
         app.github = github
         jobs = app.queued_jobs(DOLPHIN, REPOS[DOLPHIN], "PAT")
         self.assertEqual(jobs, [("10", "lq"), ("11", "lq"), ("1", "l"), ("2", "l"), ("3", "l")])
+
+    def test_a_priority_release_or_validation_job_goes_ahead_of_a_batch(self):
+        # dolphin-labs' refresh validations and production releases ask for `lp`: ahead of `lq` batch jobs,
+        # older ones included, and of everything else; each class oldest first.
+        app, *_ = load_app()
+        sizes = {1: "l", 2: "lq", 3: "lp", 4: "lq", 5: "lp"}
+        def github(method, path, pat, body=None):
+            if "/jobs" in path:
+                run = int(path.split("/runs/")[1].split("/")[0])
+                return {"jobs": [{"id": run, "status": "queued", "labels": ["self-hosted", "dolphin", sizes[run]]}]}
+            if "status=queued" not in path:
+                return {"total_count": 0, "workflow_runs": []}
+            return {"total_count": 5, "workflow_runs": [
+                {"id": run, "created_at": f"2026-11-29T1{run}:00:00Z"} for run in sizes]}
+        app.github = github
+        jobs = app.queued_jobs(DOLPHIN, REPOS[DOLPHIN], "PAT")
+        self.assertEqual(jobs, [("3", "lp"), ("5", "lp"), ("2", "lq"), ("4", "lq"), ("1", "l")])
+        self.assertEqual(app.job_size(REPOS[DOLPHIN], ["self-hosted", "dolphin", "lp"]), "lp")
         # And only a priority size moves: without one, oldest first as before.
         self.assertEqual(app.job_size(REPOS[DOLPHIN], ["self-hosted", "dolphin", "lq"]), "lq")
         self.assertIsNone(app.job_size(REPOS[DOLPHIN], ["self-hosted", "dolphin", "l", "lq"]),
@@ -2561,6 +2579,9 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
             job = {"name": app.PROD_JOB, "run_id": 99, "labels": labels}
             run = {"event": "workflow_dispatch", "head_branch": "main", "path": app.PROD_WORKFLOW,
                    "head_repository": {"full_name": DOLPHIN}}
+            # A release after main's CI (workflow_run) is the deploy from main too.
+            with mock.patch.object(app, "github", return_value=dict(run, event="workflow_run")):
+                self.assertTrue(app.production_job(DOLPHIN, cfgs[DOLPHIN], job, "PAT"))
             for change in ({}, {"event": "pull_request_target"}, {"path": ".github/workflows/ci.yml"},
                            {"head_branch": "feature"}, {"head_repository": {"full_name": FILMS}}):
                 with self.subTest(change=change), mock.patch.object(app, "github", return_value=dict(run, **change)):
