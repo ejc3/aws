@@ -330,6 +330,8 @@ class FakeGitHub:
             runs = self.runs.get((m.group(1), m.group(2)), [])
             return {"total_count": len(runs), "workflow_runs": [{"id": r} for r in runs]}
         m = re.match(r"/repos/(.+?)/actions/jobs/(\d+)$", path)
+        if m and isinstance(self.job_status.get(int(m.group(2))), int):   # an HTTP error status for this job
+            raise urllib.error.HTTPError(path, self.job_status[int(m.group(2))], "error", {}, None)
         if m:
             return {"id": int(m.group(2)), "status": self.job_status.get(int(m.group(2)), "queued"),
                     "created_at": self.created.get(int(m.group(2)), NOW.isoformat()), **self.job_details.get(int(m.group(2)), {})}
@@ -910,6 +912,17 @@ class LaunchTests(unittest.TestCase):
         app.github.job_status[7] = "completed"   # the reconcile already ran it; the delivery waited
         self.assertEqual(self.deliver(app), {"ignored": "no longer queued"})
         self.assertEqual(ec2.launched, [])
+
+    def test_a_delivery_for_a_job_github_does_not_show_launches_nothing_and_does_not_raise(self):
+        app, ec2, *_ = load_app()
+        app.github.job_status[7] = 404   # deleted with its run, or not the controller token's to see
+        self.assertEqual(self.deliver(app), {"ignored": "job not found"})
+        self.assertEqual(ec2.launched, [])
+        app.github.job_status[7] = 410
+        self.assertEqual(self.deliver(app), {"ignored": "job not found"})
+        app.github.job_status[7] = 502   # any other GitHub failure still fails the invocation
+        with self.assertRaises(urllib.error.HTTPError):
+            self.deliver(app)
 
     def test_instance_metadata_exposes_tags_so_inspector_honours_its_exclusion(self):
         app, ec2, *_ = load_app()
