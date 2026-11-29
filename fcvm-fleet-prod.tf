@@ -411,7 +411,7 @@ module "fcvm_fleet_prod_east1" {
   }
   slot_tls_ports            = local.fcvm_fleet_ipv4_viewer_ports["us-east-1"]
   windows_count             = local.fcvm_fleet_host_windows
-  minecraft_count           = local.fcvm_fleet_host_minecraft
+  minecraft_count           = local.fcvm_fleet_prod_host_minecraft
   host_profile_name         = aws_iam_instance_profile.fcvm_fleet_prod_host[0].name
   tile_profile_name         = aws_iam_instance_profile.fcvm_fleet_prod_tile[0].name
   flow_log_destination      = "${aws_s3_bucket.fcvm_fleet_flow_logs.arn}/vpc-flow"
