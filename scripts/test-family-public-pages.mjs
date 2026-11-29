@@ -42,7 +42,7 @@ test("a page's name without its trailing slash redirects to the page, on this ho
     for (const method of ["GET", "HEAD"]) {
       const response = request(path + "?from=app-store", method);
       assert.equal(response.status, 301, path);
-      assert.equal(response.headers.get("Location"), path + "/", path);
+      assert.equal(response.headers.get("Location"), path + "/?from=app-store", path);
       assert.equal(await response.text(), "", path);
     }
     assert.equal(request(path, "POST").status, 404, path);

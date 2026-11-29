@@ -18,7 +18,7 @@ export function familyPublicPages(hostname, documents) {
       if (!pages.has(url.pathname)) {
         // A page's name without its trailing slash (as typed or shared) is sent to the page itself.
         if (pages.has(url.pathname + "/") && (request.method === "GET" || request.method === "HEAD")) {
-          return new Response(null, { status: 301, headers: { Location: url.pathname + "/" } });
+          return new Response(null, { status: 301, headers: { Location: url.pathname + "/" + url.search } });
         }
         return new Response(null, { status: 404 });
       }
