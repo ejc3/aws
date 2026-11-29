@@ -1314,6 +1314,16 @@ case "$CMD" in
 
   up)
     member_key
+    # One `up` of a slot at a time on this host (#1153): two agents in one session each ran `up 3` within a minute, both
+    # saw the slot empty, and both reported "launched" for one box. The second now waits for the first to finish, then
+    # finds the box and reports it as "running", not as its own launch. Released when this process exits.
+    if command -v flock >/dev/null 2>&1 && mkdir -p "$HOME/.cache/pbox" 2>/dev/null; then
+      exec 9>"$HOME/.cache/pbox/up-$NAME.lock"
+      if ! flock -n 9; then
+        say "Another 'pbox up' of $NAME is running on this host; waiting for it to finish..."
+        flock 9
+      fi
+    fi
     if locate_box; then
       # Never attach to another owner's box (#1077: two `up`s landed on one instance, the second printing it as its own).
       check_owner "$LOCATED_ID"
@@ -1326,6 +1336,7 @@ case "$CMD" in
       if [ -n "$MEMBER" ] || [ "$(box_work)" = persistent ]; then
         ID="$(box_id)"
         say "$NAME already exists ($ID); making sure its work volume is attached and it answers SSH."
+        say "  This 'up' did not launch $ID: it is shared. Leave its 'down' to whoever launched it."
         CHOSEN="$(aws ec2 describe-instances --region "$REGION" \
           --filters "Name=tag:Name,Values=$NAME" "Name=instance-state-name,Values=pending,running" \
           --query 'Reservations[0].Instances[0].InstanceType' --output text 2>/dev/null)"
