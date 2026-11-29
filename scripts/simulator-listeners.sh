@@ -8,6 +8,10 @@
 #
 # The listeners (owner, 2026-11-27: "MacBook Pro can be used for Mac testing", dolphin-labs #2650):
 #   mini-4               the Mac mini's CI VM `ci` (scripts/mac-vm-setup.sh), which also keeps `mini-simulator`
+#   mini-3               the same VM's other runner, kept for dolphin-labs' merge queue batches (`ios-queue`). It carries
+#                        no `ios-pool`, so GWWKit's swift test and iPhone UI tests, which ask for `ios-pool` and whose
+#                        WebKit tests hung there (#1150), never reach it; Family's and Costume Party's Mac jobs, which
+#                        ask for this label alone, do (owner, 2026-11-29: "We have other runners!").
 #   macbook-kidsports-1  the MacBook's pool VM `kidsports-ci` (kid-sports-highlights scripts/ci-vm.sh, under
 #                        TART_HOME=/Volumes/Scratch/.tart-kidsports), its own user `admin`, never the owner's session
 #   air-1                the MacBook Air's VM `air-ci` (scripts/mac-vm-setup.sh air-ci, 6 cores / 18 GB; owner,
@@ -17,7 +21,7 @@
 #                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
 #                        cannot start connections into it). Registered by hand on the machine itself (its own user
 #                        `runner`, the service actions.runner.dolphin-labs-hq.macrun-unit-06) with ios-pool and this label.
-# Each runner runs one job at a time, so four listeners take four simulator jobs at once, one on each Mac.
+# Each runner runs one job at a time, so five listeners take five simulator jobs at once, two of them in the mini's VM.
 #
 # It only labels: it never registers, replaces or removes a runner, and needs no registration token. A listener that
 # is not registered stops it with an error (register it where its VM is made). Re-registering a runner with
@@ -27,7 +31,7 @@ set -euo pipefail
 
 CI_ORG=dolphin-labs-hq
 LABEL=ios-simulator
-LISTENERS=(mini-4 macbook-kidsports-1 air-1 macrun-unit-06)
+LISTENERS=(mini-4 mini-3 macbook-kidsports-1 air-1 macrun-unit-06)
 
 DRY=""
 case "${1:-}" in
