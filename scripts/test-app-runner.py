@@ -918,6 +918,8 @@ class LaunchTests(unittest.TestCase):
         app.github.job_status[7] = 404   # deleted with its run, or not the controller token's to see
         self.assertEqual(self.deliver(app), {"ignored": "job not found"})
         self.assertEqual(ec2.launched, [])
+        app.github.job_status[7] = 410
+        self.assertEqual(self.deliver(app), {"ignored": "job not found"})
         app.github.job_status[7] = 502   # any other GitHub failure still fails the invocation
         with self.assertRaises(urllib.error.HTTPError):
             self.deliver(app)
