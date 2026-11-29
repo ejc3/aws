@@ -811,6 +811,11 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   `MERGE_QUEUE_RUNNER_SIZE` variable): its runners carry `lq`, not `l`, so they take only those jobs, and the
   controller launches for `lq` jobs first, ahead of older jobs of every other size (`PRIORITY_SIZES`), so a batch,
   which is what lands on main, does not wait behind PR runs at the repo's cap.
+  And `lp`, `l` again, for the jobs that go ahead of even a batch: dolphin-labs' data refresh validations
+  (`refresh-publish.yml`) and its production releases (`cloudflare-stage.yml`), through its
+  `PRIORITY_RUNNER_SIZE` variable. The controller launches for `lp` first, then `lq`, then the rest, each oldest
+  first (`PRIORITY_ORDER`). The production job's own lane (`prod-l`) also takes a release started after main's CI
+  (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077).
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for

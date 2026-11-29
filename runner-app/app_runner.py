@@ -828,7 +828,10 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
 # Sizes whose queued jobs are launched for first, ahead of older jobs of other sizes: `lq`, a
 # merge queue's batch jobs. A batch tests what lands on main, so landing should not wait behind
 # PR runs. A runner registers with its own size's label, so an `lq` host takes only `lq` jobs.
-PRIORITY_SIZES = frozenset({'lq'})
+PRIORITY_SIZES = frozenset({'lq', 'lp'})
+# Their order among themselves: `lp` (dolphin-labs' data refresh validations and production releases, which go
+# ahead of even a batch: a stale feed and an unshipped fix are felt by fans now) before `lq`; the rest after.
+PRIORITY_ORDER = {'lp': 0, 'lq': 1}
 
 
 def queued_production(repo, cfg, pat, budget):
@@ -932,7 +935,7 @@ def queued_jobs(repo, cfg, pat, running_on=None):
     SCANNED[repo] = {'read': cursor, 'ages': ages, 'runs': runs, 'done': done, 'ended': ended}
     # A priority size's jobs first, oldest first among them; then the rest, oldest first. The group's reserved
     # waiter stays ahead of normal CI. Production has independent capacity and goes ahead of both.
-    ordered = found[:reserved] + sorted(found[reserved:], key=lambda job: job[1] not in PRIORITY_SIZES)
+    ordered = found[:reserved] + sorted(found[reserved:], key=lambda job: PRIORITY_ORDER.get(job[1], len(PRIORITY_ORDER)))
     return [(str(job['id']), PROD_SIZE) for job in priority] + sorted(ordered, key=lambda job: job[1] != PROD_SIZE)
 
 
@@ -1350,7 +1353,8 @@ def production_job(repo, cfg, job, pat):
             or job_size(cfg, job.get('labels')) != PROD_SIZE or not isinstance(job.get('run_id'), int)):
         return False
     run = github('GET', f"/repos/{repo}/actions/runs/{job['run_id']}", pat)
-    return (run.get('event') in ('push', 'workflow_dispatch') and run.get('head_branch') == 'main'
+    # workflow_run: dolphin-labs' releases run after main's CI and ship its newest green commit (dolphin-labs #3077).
+    return (run.get('event') in ('push', 'workflow_dispatch', 'workflow_run') and run.get('head_branch') == 'main'
             and run.get('path') == PROD_WORKFLOW and (run.get('head_repository') or {}).get('full_name') == repo)
 
 
