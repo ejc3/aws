@@ -994,13 +994,23 @@ class IosToolchain(unittest.TestCase):
     script = (ROOT / "scripts" / "mac" / "ios-toolchain.zsh").read_text()
 
     def test_pins_each_download(self):
-        for name in ("node", "xcodegen", "micromamba"):
+        for name in ("node", "xcodegen", "micromamba", "rustup"):
             m = re.search(r"^%s_sha256=([0-9a-f]+)$" % name, self.script, re.M)
             self.assertIsNotNone(m, name)
             self.assertEqual(len(m.group(1)), 64, name)
-        for name in ("node_version", "pnpm_version", "xcodegen_version", "micromamba_version", "cocoapods_version"):
+        for name in ("node_version", "pnpm_version", "xcodegen_version", "micromamba_version", "cocoapods_version",
+                     "rustup_version"):
             self.assertRegex(self.script, r"(?m)^%s=[0-9][0-9.\-]*$" % name)
-        self.assertEqual(self.script.count('fetch "https://'), 3)
+        self.assertEqual(self.script.count('fetch "https://'), 4)
+        # #1175: 2.48.0 broke pod install ("no parent for object Local.xcconfig"); 2.46.0, the MacBook's, works.
+        self.assertRegex(self.script, r"(?m)^xcodegen_version=2\.46\.0$")
+
+    def test_installs_ffmpeg_and_rustup_inside_agent_tools(self):
+        self.assertRegex(self.script, r"(?m)^ffmpeg_spec='ffmpeg>=7,<8'$")
+        self.assertIn('create -y -q -p "$root/ffmpeg" -c conda-forge "$ffmpeg_spec"', self.script)
+        self.assertIn('export CARGO_HOME="$root/cargo" RUSTUP_HOME="$root/rustup"', self.script)
+        self.assertIn('--default-toolchain none --no-modify-path', self.script)
+        self.assertIn('$root/ffmpeg/bin:$root/cargo/bin:', self.script)
 
     def test_installs_tmux_from_conda_forge_and_links_it_onto_path(self):
         self.assertRegex(self.script, r"(?m)^tmux_spec='tmux>=3\.5,<4'$")
