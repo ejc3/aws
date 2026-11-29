@@ -50,7 +50,10 @@ RETIRED_RUNNERS="mini-1 mini-2"
 # dolphin-labs PR job takes it; not mini, so no dolphin-maps job (they ask for mini) takes it; not gww-ios. A batch never
 # waits behind other jobs for every Mac.
 QUEUE_RUNNER=mini-3
-QUEUE_LABELS=ios-queue
+# And ios-simulator (owner, 2026-11-29: "We have other runners!"): Family's and Costume Party's Mac jobs ask for it alone,
+# so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never (#1150).
+# scripts/simulator-listeners.sh lists it, so its next run keeps the label.
+QUEUE_LABELS=ios-queue,ios-simulator
 SIMULATOR_RUNNER=mini-4
 SIMULATOR_LABEL=mini-simulator
 # Shared with the MacBook's listener: jobs that may run on either Mac's simulator ask for it. Its holders are kept by

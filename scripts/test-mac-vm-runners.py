@@ -154,7 +154,7 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("test: installed CI test slots", result.stdout)
         self.assertEqual(calls, [
-            "mini-3 ios-queue", "mini-4 gww-ios,mini,ios-pool,ios-queue,mini-simulator,ios-simulator",
+            "mini-3 ios-queue,ios-simulator", "mini-4 gww-ios,mini,ios-pool,ios-queue,mini-simulator,ios-simulator",
         ])
 
     def test_rust_alone_needs_no_registration_slots_or_vm_setup(self):
@@ -182,7 +182,7 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(calls, [])
 
     # Every runner already relabelled: what each carries once this script has run.
-    DONE = {"703": "ios-queue", "717": "gww-ios,mini,ios-pool,ios-queue,mini-simulator,ios-simulator"}
+    DONE = {"703": "ios-queue,ios-simulator", "717": "gww-ios,mini,ios-pool,ios-queue,mini-simulator,ios-simulator"}
     RETIRE = ["retire mini-1", "retire mini-2"]
 
     def test_existing_label_is_added_to_the_registered_id_without_replacing_it(self):
@@ -194,8 +194,9 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(calls, self.RETIRE)
 
     def test_registered_runners_are_relabelled_after_every_check(self):
-        # Every runner with the pool's old labels: each mini gains ios-queue, and mini-3 keeps it alone (gww-ios, mini
-        # and ios-pool removed: no dolphin-labs PR job and no dolphin-maps job can take it).
+        # Every runner with the pool's old labels: each mini gains ios-queue, and mini-3 keeps it with ios-simulator alone
+        # (gww-ios, mini and ios-pool removed: no dolphin-labs swift test or UI test and no dolphin-maps job can take it;
+        # Family's and Costume Party's Mac jobs, which ask for ios-simulator alone, can).
         result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue")
         self.assertEqual(result.returncode, 0, result.stderr)
         r = "add orgs/dolphin-labs-hq/actions/runners/{}/labels labels[]=ios-queue"
@@ -203,11 +204,12 @@ class MiniRunnerRouting(unittest.TestCase):
             "remove orgs/dolphin-labs-hq/actions/runners/703/labels/gww-ios",
             "remove orgs/dolphin-labs-hq/actions/runners/703/labels/mini",
             "remove orgs/dolphin-labs-hq/actions/runners/703/labels/ios-pool",
-            r.format(703), r.format(717), *self.RETIRE,
+            r.format(703), "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=ios-simulator",
+            r.format(717), *self.RETIRE,
         ])
-        self.assertIn("mini-3: labels ios-queue", result.stdout)
+        self.assertIn("mini-3: labels ios-queue,ios-simulator", result.stdout)
         # mini-3 as #1109 left it (mini and ios-queue): only mini removed; the others already right.
-        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "mini,ios-queue"})
+        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "mini,ios-queue,ios-simulator"})
         self.assertEqual(calls, ["remove orgs/dolphin-labs-hq/actions/runners/703/labels/mini", *self.RETIRE])
 
     def test_the_air_registers_air_1_for_this_pool_and_batches_and_retires_its_hand_made_runner(self):
@@ -217,7 +219,7 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["air-1 gww-ios,mini,ios-pool,ios-queue,ios-simulator"])
         # As it stands now: air-ci-1 (ios-pool alone, from dolphin-labs' ci-vm.sh) retired; air-1 relabelled.
-        result, calls = self.run_setup(vm="air-ci", labels={"801": "gww-ios,mini,ios-pool,ios-queue"})
+        result, calls = self.run_setup(vm="air-ci", labels={"801": "gww-ios,mini,ios-pool,ios-queue,ios-simulator"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["retire air-ci-1"])
         # air-ci-1 still holds a job: air-1 is neither registered nor started beside it in the same VM (#1120).
