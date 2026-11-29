@@ -13,7 +13,11 @@
 #   air-1                the MacBook Air's VM `air-ci` (scripts/mac-vm-setup.sh air-ci, 6 cores / 18 GB; owner,
 #                        2026-11-28: the Air "is not a personal machine"). It replaced air-ci-1, which dolphin-labs'
 #                        ci-vm.sh registered by hand.
-# Each runner runs one job at a time, so three listeners take three simulator jobs at once, one on each Mac.
+#   macrun-unit-06       a rented MacRun M6 (owner, 2026-11-29; 12 cores, 16 GB, Xcode 27.2, iOS 26.5 and 27.2
+#                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
+#                        cannot start connections into it). Registered by hand on the machine itself (its own user
+#                        `runner`, the service actions.runner.dolphin-labs-hq.macrun-unit-06) with ios-pool and this label.
+# Each runner runs one job at a time, so four listeners take four simulator jobs at once, one on each Mac.
 #
 # It only labels: it never registers, replaces or removes a runner, and needs no registration token. A listener that
 # is not registered stops it with an error (register it where its VM is made). Re-registering a runner with
@@ -23,7 +27,7 @@ set -euo pipefail
 
 CI_ORG=dolphin-labs-hq
 LABEL=ios-simulator
-LISTENERS=(mini-4 macbook-kidsports-1 air-1)
+LISTENERS=(mini-4 macbook-kidsports-1 air-1 macrun-unit-06)
 
 DRY=""
 case "${1:-}" in
