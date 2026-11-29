@@ -2288,7 +2288,16 @@ def deliver(repo, cfg, subnets, job, size):
         return {'skipped': 'no controller token'}
     # A delivery can wait in Lambda's async queue while the reconcile launches for its job, and a
     # short job can finish before the delivery runs: its event still says "queued". Ask GitHub.
-    status = github('GET', f"/repos/{repo}/actions/jobs/{job['id']}", pat).get('status')
+    try:
+        status = github('GET', f"/repos/{repo}/actions/jobs/{job['id']}", pat).get('status')
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        # GitHub no longer shows this job to the repo's controller token (deleted with its run, or not this
+        # token's to see): there is nothing it could launch for. A job that is really waiting is still found
+        # by the reconcile, which reads the repo's queued runs; raising here only paged on a delivery.
+        print(f"{repo}: delivery for job {job['id']} names a job GitHub does not show (404); nothing to launch")
+        return {'ignored': 'job not found'}
     if status != 'queued':
         print(f"{repo}: delivery for job {job['id']} is stale (now {status}); nothing to launch")
         return {'ignored': 'no longer queued'}
