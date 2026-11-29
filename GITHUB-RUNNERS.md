@@ -1095,6 +1095,14 @@ aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRun
 `GitHubAppRunner/LiveRunners` and `LiveVcpus` use the `Repo` dimension.
 `GitHubRunners/ScaleUpStarved` measures the separate fcvm metal pool by architecture.
 
+The `build and deploy dolphin-labs-prod` job uses the `dolphin-production` runner group and
+`[self-hosted, dolphin, prod-l]` labels. The group allows only the private Dolphin Labs repository's
+`cloudflare-stage.yml` on `refs/heads/main`. The controller verifies the live job and run before
+launching one 32-vCPU Spot runner. Production can start while CI is throttled or a sibling
+repository holds a reservation. A second production job waits for the first host to exit.
+The usual Dolphin bucket pays for the host, and the 24-host / 768-vCPU shared ceiling includes it.
+At full burst the pool reserves room for that one host. Staging and ordinary CI share the usual queue.
+
 **Sizing.** Across 4,032 matched five-minute CloudWatch samples from November 2 to November 16, 2026,
 the existing Dolphin Linux runners used at most **18 hosts and 608 vCPUs**; p95 was **5 hosts and 168
 vCPUs**, and 66% of samples had no hosts. These are live host counts in `GitHubAppRunner`, including
