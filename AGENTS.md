@@ -1555,7 +1555,7 @@ Available if a task needs them; neither needs a key on disk.
   minutes, or no run for 15. `aws lambda invoke --function-name run-cloud-reaper --payload '{"dry_run": true}'
   --cli-binary-format raw-in-base64-out /dev/stdout` shows the decisions without deleting anything.
 
-- **Family's Telegram bot** (constellation `docs/FAMILY.md`, "Messaging surfaces").
+- **Family's Telegram bot** (dolphin-labs `docs/family/FAMILY.md`, "Messaging surfaces").
   `family/telegram-bot` in us-west-1, JSON `{"TELEGRAM_BOT_TOKEN": ...}`. The secret's own policy, in
   `family/apple-development`'s shape (`family-apple-signing.tf`), admits administration, the metal boxes (read) and the owner's
   nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
@@ -2081,7 +2081,7 @@ Astryx sync (the sync server of ejc3/astryx-swift: Postgres, zero-cache and the 
 Each app moves to a member account of its own (ejc3/constellation `docs/APP-ACCOUNTS.md`), built by one call of
 `modules/app-account`, which is what `astryx-account.tf` and `astryx-stage.tf` build for Astryx, generalised. Family is the
 first: `family`, in OU `Family`, root address the `family_account` key of `people/addresses`. What runs inside is
-ejc3/constellation's `infra/apps/family` (from its `infra/modules/app`), applied there with `family-terraform`.
+dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/family/infra/modules/app`), applied there with `family-terraform`.
 
 - **The module builds:** the account (`close_on_deletion = false`, `prevent_destroy`) and its OU; the guardrail SCP on that
   OU only (the app's region, global services exempt; no leaving the organization; no IAM users, keys or console passwords;
@@ -2101,7 +2101,7 @@ ejc3/constellation's `infra/apps/family` (from its `infra/modules/app`), applied
 - **Sending domain (optional, `email.tf`):** an SES domain identity in the app's account with Easy DKIM and a custom MAIL
   FROM (`bounce.<domain>`), their records in the zone, and the From address in the pointer (`email`). Nothing here can
   send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
-  `family-mail.dolphin-labs.dev`, its sign-in codes (constellation docs/FAMILY.md, "Family's own sign-in"). Once, by
+  `family-mail.dolphin-labs.dev`, its sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"). Once, by
   hand: SES production access for the app's account in its region, as for the work address below.
 - **First apply** of a new account: the account first (`-target=module.<app>_account.aws_organizations_account.this`), then
   everything, as for every account.

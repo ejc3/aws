@@ -211,13 +211,11 @@ class PermissionBoundary(unittest.TestCase):
         code = "\n".join(l for l in trust.splitlines() if not l.lstrip().startswith("#"))
         self.assertNotIn("StringLike", code)
         self.assertNotIn('"*"', code)
-        # One statement per repository: its subject is admitted only with its own workflow file, on main.
+        # One statement: dolphin-labs' subject, admitted only with its own workflow file, on main.
         statements = code.split("Sid       = ")[1:]
-        self.assertEqual(len(statements), 2)
+        self.assertEqual(len(statements), 1)
+        self.assertNotIn("constellation", code)
         expected = {
-            '"ConstellationDeployFamilyApi"': (
-                "repo:ejc3@1694850/constellation@1427792887:environment:family-stage",
-                "ejc3/constellation/.github/workflows/deploy-family-api.yml@refs/heads/main"),
             '"DolphinLabsFamilyDeployApi"': (
                 "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-stage",
                 "dolphin-labs-hq/dolphin-labs/.github/workflows/family-deploy-api.yml@refs/heads/main"),
@@ -242,10 +240,11 @@ class PermissionBoundary(unittest.TestCase):
 
 
 class GitHubEnvironments(unittest.TestCase):
-    def test_family_stage_is_main_only_in_both_repositories_and_holds_the_role(self):
+    def test_family_stage_is_main_only_in_dolphin_labs_and_holds_the_role(self):
         text = (ROOT / "family-stage-github.tf").read_text()
+        self.assertNotIn('repository  = "constellation"', text)
+        self.assertNotIn("import {", text)
         for name, provider, repository in (
-            ("family_stage_api", "github.agents_md", '"constellation"'),
             ("dolphin_labs_family_stage_api", "github.dolphin_labs_ci", "local.dolphin_labs_ci_repository"),
         ):
             with self.subTest(environment=name):
