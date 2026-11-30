@@ -129,14 +129,44 @@ class DeployTests(unittest.TestCase):
 
 
 class BucketTests(unittest.TestCase):
-    def test_private_kept_and_never_expired(self):
+    def test_private_kept_and_raw_mail_expires_after_90_days(self):
         bucket = block(TF, "cloudflare_r2_bucket", "lights_receipts")
         self.assertIn("prevent_destroy = true", bucket)
         self.assertIn('location      = "wnam"', bucket)
         self.assertIn("enabled     = false", block(TF, "cloudflare_r2_managed_domain", "lights_receipts"))
-        # In-flight mail only, deleted by the Worker once handled: no lifecycle, no token.
-        self.assertNotIn("cloudflare_r2_bucket_lifecycle", TF)
+        # The Worker deletes mail once handled; a 90-day backstop bounds what it never handles (#1179 review).
+        life = block(TF, "cloudflare_r2_bucket_lifecycle", "lights_receipts")
+        self.assertIn("bucket_name = cloudflare_r2_bucket.lights_receipts.name", life)
+        self.assertIn('conditions = { prefix = "" }', life)
+        self.assertIn('condition = { type = "Age", max_age = 90 * 24 * 3600 }', life)
         self.assertNotIn("cloudflare_account_token", TF)
+
+
+class ExposureTests(unittest.TestCase):
+    def test_no_resource_policy_and_no_cors_on_the_function(self):
+        # The Worker's IAM user is the only invoker; a later principal = "*" permission or CORS must fail CI.
+        self.assertNotIn('resource "aws_lambda_permission" "lights_receipts', EVERYTHING)
+        self.assertNotIn("cors", block(TF, "aws_lambda_function_url", "lights_receipts"))
+
+
+class SubaddressingDriftTests(unittest.TestCase):
+    def test_every_plan_reads_it_back_and_warns_when_off(self):
+        read = re.search(r'^data "external" "lights_receipts_subaddressing" \{\n(.*?)^\}', TF, re.M | re.S).group(1)
+        self.assertIn('program = ["python3", "-I", "${path.module}/scripts/cf-email-subaddressing.py"]', read)
+        self.assertIn("depends_on = [terraform_data.lights_receipts_subaddressing]", read)
+        check = re.search(r'^check "lights_receipts_subaddressing_on" \{\n(.*?)^\}', TF, re.M | re.S).group(1)
+        self.assertIn('["true", "unreachable"]', check)
+        self.assertIn("terraform apply -replace='terraform_data.lights_receipts_subaddressing[0]'", check)
+        # The exception is named where it is used, and recorded in AGENTS.md.
+        self.assertIn("An exception the owner approved (2026-11-30, ejc3/aws#1179)", TF)
+        self.assertIn("lights-receipts.tf's Email Routing subaddressing", (ROOT / "AGENTS.md").read_text())
+
+    def test_the_reader_is_read_only_and_keeps_the_token_off_argv(self):
+        src = (ROOT / "scripts" / "cf-email-subaddressing.py").read_text()
+        self.assertNotIn("PATCH", src)
+        self.assertNotIn('method="', src)
+        self.assertIn('"--query", "SecretString"', src)
+        self.assertIn('json.dump({"support_subaddress": state}, sys.stdout)', src)
 
 
 if __name__ == "__main__":

@@ -91,6 +91,12 @@ locals {
 # Email Routing on dolphin-labs.dev
 # -------------------------------------------------------------------------------------
 
+# An exception the owner approved (2026-11-30, ejc3/aws#1179): AGENTS.md otherwise forbids local-exec for Cloudflare
+# (#16). The pinned provider fork (5.25.0) has no support_subaddress attribute on cloudflare_email_routing_settings, not
+# even a computed one, and receipts+<token> addresses need it. So this one call sets it, and every plan reads it back
+# (data "external" below, read-only) and warns through a check block if it is ever switched off: re-arm it with
+#   terraform apply -replace='terraform_data.lights_receipts_subaddressing[0]'
+# When the provider gains the attribute, replace this with the typed resource and drop the exception.
 resource "terraform_data" "lights_receipts_subaddressing" {
   count = local.lights_receipts_enabled ? 1 : 0
 
@@ -124,6 +130,29 @@ resource "terraform_data" "lights_receipts_subaddressing" {
   depends_on = [cloudflare_email_routing_dns.dolphin]
 }
 
+# The drift read: read-only, every plan (after the call above when it runs in the same apply).
+data "external" "lights_receipts_subaddressing" {
+  count   = local.lights_receipts_enabled ? 1 : 0
+  program = ["python3", "-I", "${path.module}/scripts/cf-email-subaddressing.py"]
+  query = {
+    zone_id   = var.dolphin_zone_id
+    secret_id = data.aws_secretsmanager_secret_version.cloudflare_token.secret_id
+    region    = var.aws_region
+  }
+
+  depends_on = [terraform_data.lights_receipts_subaddressing]
+}
+
+check "lights_receipts_subaddressing_on" {
+  assert {
+    condition = !local.lights_receipts_enabled || contains(
+      ["true", "unreachable"], # unreachable = a network blip, not a real regression
+      data.external.lights_receipts_subaddressing[0].result.support_subaddress
+    )
+    error_message = "Email Routing subaddressing is OFF on dolphin-labs.dev, so every receipts+<token> message bounces. Re-arm it: terraform apply -replace='terraform_data.lights_receipts_subaddressing[0]' (lights-receipts.tf)."
+  }
+}
+
 resource "cloudflare_email_routing_rule" "lights_receipts" {
   count    = local.lights_receipts_enabled ? 1 : 0
   zone_id  = var.dolphin_zone_id
@@ -150,6 +179,27 @@ resource "cloudflare_r2_bucket" "lights_receipts" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# A backstop, not the normal path: the Worker deletes each message once handled. One it never handles (a failure
+# between its put and its delete, an abandoned account) still goes after 90 days, so raw personal mail is never
+# kept forever (ejc3/aws#1179 review). R2's default abort-multipart rule is kept, as a managed lifecycle replaces it.
+resource "cloudflare_r2_bucket_lifecycle" "lights_receipts" {
+  account_id  = var.cloudflare_account_id
+  bucket_name = cloudflare_r2_bucket.lights_receipts.name
+  rules = [
+    {
+      id         = "raw-mail-expires-after-90-days"
+      enabled    = true
+      conditions = { prefix = "" }
+      delete_objects_transition = {
+        condition = { type = "Age", max_age = 90 * 24 * 3600 }
+      }
+      abort_multipart_uploads_transition = {
+        condition = { type = "Age", max_age = 7 * 24 * 3600 }
+      }
+    },
+  ]
 }
 
 resource "cloudflare_r2_managed_domain" "lights_receipts" {
