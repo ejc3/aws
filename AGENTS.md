@@ -1561,6 +1561,12 @@ Available if a task needs them; neither needs a key on disk.
   nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
   member container is refused. Fetch it at use time as `TELEGRAM_BOT_TOKEN`, and pass it to `curl` on stdin (`curl -K -`),
   never in a URL on a command line. Terraform owns only the container and its policy.
+- **Lights package tracking** (constellation `docs/LIGHTS.md`, a bought box's delivery date). `lights/tracking-api-key` in
+  us-west-1, a plain string: the 17TRACK Tracking API key, which also verifies 17TRACK's webhooks (their `sign` header is
+  the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
+  administration, the metal boxes (read) and the owner's nextjs-ct container session (read and put); every member
+  container is refused. Fetch it at use time as `LIGHTS_TRACKING_API_KEY` and send it to `curl` on stdin (`-H @-`, header
+  `17token`), never on a command line. Terraform owns only the container and its policy.
 - **Suno offline utility** (optional unofficial adapter). games/suno-cookie in us-west-1
   uses the same admin/dev-role read boundary as ElevenLabs and Stability. Fetch as
   SUNO_COOKIE at use time only. It is a full website session: never in files, command

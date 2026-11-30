@@ -68,6 +68,11 @@ data "aws_iam_policy_document" "elevenlabs_read" {
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.family_telegram_bot.arn]
   }
+  statement {
+    sid       = "ReadTheLightsTrackingKey"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.lights_tracking_api_key.arn]
+  }
 }
 
 # Keep the existing immutable name/description to avoid replacing this live policy.
@@ -689,6 +694,58 @@ resource "aws_secretsmanager_secret_policy" "family_telegram_bot" {
         Principal = "*"
         Action    = ["secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:UpdateSecretVersionStage"]
         Resource  = aws_secretsmanager_secret.family_telegram_bot.arn
+        Condition = merge(
+          { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } },
+          local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.family_apple_owner_session } } : {},
+        )
+      },
+    ]
+  })
+}
+
+# Lights' package tracking (constellation docs/LIGHTS.md, a bought box's delivery date): the 17TRACK Tracking API key, a
+# plain string. 17TRACK signs its webhooks with this same key (SHA-256 of body + "/" + key), so there is no second
+# secret. The owner's, in family/telegram-bot's shape: its own policy admits administration, the metal boxes (read,
+# through elevenlabs_read) and the owner's nextjs-ct container session (read and put, so the agent that made the key in
+# 17TRACK's dashboard stores it from the page on stdin). Every member container is refused. Terraform owns only the
+# container and its policy, never the value.
+resource "aws_secretsmanager_secret" "lights_tracking_api_key" {
+  name                    = "lights/tracking-api-key"
+  description             = "Lights package tracking: the 17TRACK Tracking API key (also verifies its webhooks); value supplied out of band, never in git."
+  recovery_window_in_days = 7
+  tags                    = { Name = "lights/tracking-api-key", Project = "constellation" }
+}
+
+resource "aws_secretsmanager_secret_policy" "lights_tracking_api_key" {
+  secret_arn = aws_secretsmanager_secret.lights_tracking_api_key.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OwnerContainerReadAndSet"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.nextjs_dev.arn }
+        Action    = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
+        Resource  = aws_secretsmanager_secret.lights_tracking_api_key.arn
+        Condition = { StringEquals = { "aws:userid" = local.family_apple_owner_session } }
+      },
+      {
+        Sid       = "OnlyAdministrationTheMetalBoxesAndTheOwnerRead"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "secretsmanager:GetSecretValue"
+        Resource  = aws_secretsmanager_secret.lights_tracking_api_key.arn
+        Condition = merge(
+          { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } },
+          local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.family_apple_owner_session } } : {},
+        )
+      },
+      {
+        Sid       = "OnlyAdministrationAndTheOwnerSet"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:UpdateSecretVersionStage"]
+        Resource  = aws_secretsmanager_secret.lights_tracking_api_key.arn
         Condition = merge(
           { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } },
           local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.family_apple_owner_session } } : {},
