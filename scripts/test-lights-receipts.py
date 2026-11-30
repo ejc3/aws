@@ -99,8 +99,7 @@ class WorkerGrantTests(unittest.TestCase):
         for key, value in (("LIGHTS_RECEIPTS_URL", "aws_lambda_function_url.lights_receipts.function_url"),
                            ("LIGHTS_RECEIPTS_REGION", "var.aws_region"),
                            ("LIGHTS_RECEIPTS_DOMAIN", "local.lights_receipts_domain"),
-                           ("LIGHTS_RECEIPTS_LOCAL_PART", "local.lights_receipts_local_part"),
-                           ("LIGHTS_RECEIPTS_FORM", "local.lights_receipts_form")):
+                           ("LIGHTS_RECEIPTS_LOCAL_PART", "local.lights_receipts_local_part")):
             self.assertRegex(version, r"%s\s+= %s\n" % (key, re.escape(value)))
         self.assertIn('startswith(local.lights_vision_worker.container, "workers-stage/")', version)
 

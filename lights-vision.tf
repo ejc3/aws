@@ -18,7 +18,7 @@
 #
 # The container holds LIGHTS_AWS_ACCESS_KEY_ID, LIGHTS_AWS_SECRET_ACCESS_KEY, LIGHTS_BEDROCK_REGION and
 # LIGHTS_BEDROCK_MODEL, the phone's sign-in settings (lights-signin.tf), and receipts by email (lights-receipts.tf):
-# the parser's function URL and region, and the address's domain, local part and form. The key is in Terraform state, as the moderation Workers' keys are.
+# the parser's function URL and region, and the address's domain and local part. The key is in Terraform state, as the moderation Workers' keys are.
 #   Rotate: terraform apply -replace='aws_iam_access_key.lights_vision_worker', then scripts/workers-stage-secrets.sh
 #   lights, after a deploy has finished.
 #
@@ -93,7 +93,6 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     LIGHTS_RECEIPTS_REGION     = var.aws_region
     LIGHTS_RECEIPTS_DOMAIN     = local.lights_receipts_domain
     LIGHTS_RECEIPTS_LOCAL_PART = local.lights_receipts_local_part
-    LIGHTS_RECEIPTS_FORM       = local.lights_receipts_form
   })
 
   lifecycle {

@@ -26,9 +26,9 @@
 # keeps the rest of the domain as it is: unknown addresses are still refused by Cloudflare. The rule has priority 30,
 # after the privacy (10) and work-address (20) rules of dolphin-labs-email.tf, which match other local parts anyway.
 #
-# THE ADDRESS IS CONFIG, NOT CODE. The domain, the local part and the form ("plus": <local>+<token>@<domain>) are
+# THE ADDRESS IS CONFIG, NOT CODE. The domain and the local part (the address is <local>+<token>@<domain>) are
 # locals here and go into the Worker's container (workers-stage/lights/terraform, lights-vision.tf) as
-# LIGHTS_RECEIPTS_DOMAIN, LIGHTS_RECEIPTS_LOCAL_PART and LIGHTS_RECEIPTS_FORM; the Worker never hardcodes them. The owner
+# LIGHTS_RECEIPTS_DOMAIN and LIGHTS_RECEIPTS_LOCAL_PART; the Worker never hardcodes them. The owner
 # may move the address to Lights' own production domain later: change local.lights_receipts_domain (and the zone).
 #
 # SUBADDRESSING is a zone setting, support_subaddress, set by PATCH /zones/{zone_id}/email/routing (Cloudflare API
@@ -76,7 +76,6 @@
 locals {
   lights_receipts_domain     = local.dolphin_labs_domain
   lights_receipts_local_part = "receipts"
-  lights_receipts_form       = "plus"
   # Only the zone's own resources gate it, not people/addresses: the rule sends mail to a Worker, not to a person.
   lights_receipts_enabled = local.dolphin_enabled
   lights_receipts = {
@@ -401,6 +400,5 @@ output "lights_receipts" {
     bucket     = cloudflare_r2_bucket.lights_receipts.name
     domain     = local.lights_receipts_domain
     local_part = local.lights_receipts_local_part
-    form       = local.lights_receipts_form
   }
 }
