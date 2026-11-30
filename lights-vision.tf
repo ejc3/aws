@@ -5,15 +5,20 @@
 # person's photo travels in the request; nothing is stored. A Worker cannot assume an AWS role, hence a key, as
 # colton-games and dolphin-maps do for moderation.
 #
-# Exactly one grant, the shared Haiku 5.5 statements of bedrock-haiku.tf (InvokeModel and its stream on the US inference
-# profile and the foundation model, and the first-use Marketplace subscribe for that one product), so this user can
-# reach no other model. In this account, where Haiku 5.5 is already subscribed and the box roles call it.
+# Two grants:
+#   invoke-claude-haiku-5-5   the shared Haiku 5.5 statements of bedrock-haiku.tf (InvokeModel and its stream on the US
+#                             inference profile and the foundation model, and the first-use Marketplace subscribe for that
+#                             one product), so this user can reach no other model. In this account, where Haiku 5.5 is
+#                             already subscribed and the box roles call it.
+#   invoke-receipts-parser    lambda:InvokeFunctionUrl and lambda:InvokeFunction on lights-receipts-stage only, through its
+#                             AWS_IAM function URL only: receipts by email (lights-receipts.tf, which holds that policy).
 #
 #   lights-stage   IAM user lights-vision-worker-stage; its key goes only into workers-stage/lights/terraform, which
 #                  scripts/workers-stage-secrets.sh loads alongside the inventory bindings from browserbase/credentials.
 #
 # The container holds LIGHTS_AWS_ACCESS_KEY_ID, LIGHTS_AWS_SECRET_ACCESS_KEY, LIGHTS_BEDROCK_REGION and
-# LIGHTS_BEDROCK_MODEL, and the phone's sign-in settings (lights-signin.tf). The key is in Terraform state, as the moderation Workers' keys are.
+# LIGHTS_BEDROCK_MODEL, the phone's sign-in settings (lights-signin.tf), and receipts by email (lights-receipts.tf):
+# the parser's function URL and region, and the address's domain, local part and form. The key is in Terraform state, as the moderation Workers' keys are.
 #   Rotate: terraform apply -replace='aws_iam_access_key.lights_vision_worker', then scripts/workers-stage-secrets.sh
 #   lights, after a deploy has finished.
 #
@@ -81,6 +86,14 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     # The agent token route (POST /api/v1/token): the remote MCP Worker presents this shared secret for a
     # token for the person it signed in (constellation-mcp-stage.tf holds the other side).
     LIGHTS_SERVICE_SECRET = random_password.constellation_lights_service.result
+    # Receipts by email (lights-receipts.tf): the parser the Worker calls with this key (SigV4, service lambda), and
+    # the address it accepts mail for, <local part>+<token>@<domain>. The address is config, not a secret; it is here
+    # so the Worker has one place to read it from.
+    LIGHTS_RECEIPTS_URL        = aws_lambda_function_url.lights_receipts.function_url
+    LIGHTS_RECEIPTS_REGION     = var.aws_region
+    LIGHTS_RECEIPTS_DOMAIN     = local.lights_receipts_domain
+    LIGHTS_RECEIPTS_LOCAL_PART = local.lights_receipts_local_part
+    LIGHTS_RECEIPTS_FORM       = local.lights_receipts_form
   })
 
   lifecycle {
