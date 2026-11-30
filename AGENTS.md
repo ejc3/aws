@@ -2333,8 +2333,11 @@ Cloudflare's addresses instead of players'. Cloudflare's protections reach produ
   `cloudflare_worker.colton_games_stage` in `cloudflare.tf` is adopted the same way and has never been updated, so expect that error
   there when its URL gate is first turned on. The
   rule from #16 holds here: Cloudflare infrastructure is created by `terraform apply` with the typed provider, never by `curl`,
-  `local-exec` or the dashboard. (The deploy token is the one documented exception: a credential, minted by script as the
-  registrar token is.)
+  `local-exec` or the dashboard. (The deploy token is one documented exception: a credential, minted by script as the
+  registrar token is. lights-receipts.tf's Email Routing subaddressing is the other, approved by the owner on 2026-11-30
+  (#1179): the pinned provider has no `support_subaddress` attribute, so one `local-exec` call sets it, and every plan
+  reads it back through a read-only `data "external"` and warns through a check block if it is ever switched off.
+  Replace it with the typed resource once the provider has one.)
 - **The Workers' runtime secrets are kept in AWS, not in Cloudflare.** A Worker's secrets are write-only (nothing can read one
   back), so `workers-stage-secrets.tf` owns one administration-only container per site, `workers-stage/<site>` (JSON of variable
   name to value; the Dolphin sites' (dolphin-labs, dolphin-films, dolphin-maps) are in the Dolphin account under the same names, below), and
