@@ -1561,6 +1561,12 @@ Available if a task needs them; neither needs a key on disk.
   nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
   member container is refused. Fetch it at use time as `TELEGRAM_BOT_TOKEN`, and pass it to `curl` on stdin (`curl -K -`),
   never in a URL on a command line. Terraform owns only the container and its policy.
+- **Lights package tracking** (constellation `docs/LIGHTS.md`, a bought box's delivery date). `lights/tracking-api-key` in
+  us-west-1, a plain string: the 17TRACK Tracking API key, which also verifies 17TRACK's webhooks (their `sign` header is
+  the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
+  administration, the metal boxes (read) and the owner's nextjs-ct container session (read and put); every member
+  container is refused. Fetch it at use time as `LIGHTS_TRACKING_API_KEY` and send it to `curl` on stdin (`-H @-`, header
+  `17token`), never on a command line. Terraform owns only the container and its policy.
 - **Suno offline utility** (optional unofficial adapter). games/suno-cookie in us-west-1
   uses the same admin/dev-role read boundary as ElevenLabs and Stability. Fetch as
   SUNO_COOKIE at use time only. It is a full website session: never in files, command
@@ -1867,6 +1873,19 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   photo of a house. Its key is written to `workers-stage/lights/terraform` and loaded with
   `scripts/workers-stage-secrets.sh lights`. The loader also reads `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`
   from this account's `browserbase/credentials` for the inventory check. Run it after `deploy-lights-web` finishes. The Worker itself joins `workers-stage.tf` after its first deploy, as every staging Worker does.
+- **Lights' photos of gear** (`lights-gear-photos.tf`): people attach photos to the parts they have; the Worker
+  `lights-stage` shrinks each to a JPEG, checks it with Rekognition `DetectModerationLabels` (us-west-1) and keeps it only
+  when it passes. Primary: the private R2 bucket `lights-gear-photos` (no public domain, `prevent_destroy`, bound in
+  constellation's `apps/lights-web/wrangler.jsonc` as `GEAR_PHOTOS`). Second copy: `lights-gear-photos-archive-<id>` in
+  the constellation account, versioned, written before the Worker answers; R2 has no versioning, so versions and delete
+  protection live there. Only the lifecycle (versions no longer current, after 5 days, inside the 30-day deletion window)
+  or administration removes a version. The Worker's user `lights-photos-worker-stage` is in the constellation account
+  (Lights is its only Rekognition caller, so the metric is Lights' alone), with Rekognition pinned to us-west-1 and
+  put/delete on the archive's `gear-photos/` only. Its key goes into `workers-stage/lights/terraform` as
+  `LIGHTS_PHOTOS_AWS_ACCESS_KEY_ID`, `LIGHTS_PHOTOS_AWS_SECRET_ACCESS_KEY`, `LIGHTS_PHOTOS_REGION` and
+  `LIGHTS_PHOTOS_ARCHIVE`; load with `scripts/workers-stage-secrets.sh lights` after a deploy. Alarm
+  `lights-gear-photos-moderation-volume` (constellation account, on `constellation-alerts`) fires above 200 checks an
+  hour. Rotate: `terraform apply -replace='aws_iam_access_key.lights_gear_photos_worker["stage"]'`, then the loader.
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging

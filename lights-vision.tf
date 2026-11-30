@@ -17,8 +17,9 @@
 #                  scripts/workers-stage-secrets.sh loads alongside the inventory bindings from browserbase/credentials.
 #
 # The container holds LIGHTS_AWS_ACCESS_KEY_ID, LIGHTS_AWS_SECRET_ACCESS_KEY, LIGHTS_BEDROCK_REGION and
-# LIGHTS_BEDROCK_MODEL, the phone's sign-in settings (lights-signin.tf), and receipts by email (lights-receipts.tf):
-# the parser's function URL and region, and the address's domain and local part. The key is in Terraform state, as the moderation Workers' keys are.
+# LIGHTS_BEDROCK_MODEL, the phone's sign-in settings (lights-signin.tf), the gear photos' key, region and archive
+# (lights-gear-photos.tf, a user of the constellation account), and receipts by email (lights-receipts.tf): the parser's
+# function URL and region, and the address's domain and local part. The key is in Terraform state, as the moderation Workers' keys are.
 #   Rotate: terraform apply -replace='aws_iam_access_key.lights_vision_worker', then scripts/workers-stage-secrets.sh
 #   lights, after a deploy has finished.
 #
@@ -73,7 +74,8 @@ resource "aws_secretsmanager_secret_policy" "lights_vision_worker" {
 
 resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
   secret_id = aws_secretsmanager_secret.lights_vision_worker.id
-  secret_string = jsonencode({
+  # Photos on gear (lights-gear-photos.tf) add their key, region and archive bucket.
+  secret_string = jsonencode(merge(local.lights_gear_photos_stage_secrets, {
     LIGHTS_AWS_ACCESS_KEY_ID     = aws_iam_access_key.lights_vision_worker.id
     LIGHTS_AWS_SECRET_ACCESS_KEY = aws_iam_access_key.lights_vision_worker.secret
     LIGHTS_BEDROCK_REGION        = local.bedrock_haiku_region
@@ -93,7 +95,7 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     LIGHTS_RECEIPTS_REGION     = var.aws_region
     LIGHTS_RECEIPTS_DOMAIN     = local.lights_receipts_domain
     LIGHTS_RECEIPTS_LOCAL_PART = local.lights_receipts_local_part
-  })
+  }))
 
   lifecycle {
     # A staging key only in a staging container.
