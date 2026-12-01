@@ -163,6 +163,32 @@ class ServiceTests(unittest.TestCase):
         # An invalid reserve fails the plan instead of reaching the server.
         self.assertIn("r.reserve >= 0 && r.reserve <= 100", TF)
 
+    def test_the_backups_reach_the_server_only_when_its_binary_has_them(self):
+        serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]
+        # Each flag goes only to a binary that has it, so an older binary still starts.
+        self.assertIn('grep -qa -- --credit-api-keys "$bin"', serve)
+        self.assertIn('grep -qa -- --bedrock-region "$bin"', serve)
+        self.assertIn('"$${backups[@]}"', serve)
+        # The credit keys come from their secret into the environment, never argv or disk, like the paid key.
+        self.assertIn("--secret-id claude-master/credit-api-keys", serve)
+        self.assertIn('export CLAW_MASTER_CREDIT_API_KEYS="$credit"', serve)
+        self.assertIn("backups+=(--credit-api-keys env:CLAW_MASTER_CREDIT_API_KEYS)", serve)
+        self.assertNotRegex(serve, r'\$credit"?\s*[|>]')
+        self.assertIn('claw_master_bedrock_region = "us-east-1"', TF)
+
+    def test_only_administration_and_the_server_read_the_credit_keys_and_bedrock_is_one_action(self):
+        secret = block("aws_secretsmanager_secret", "claw_master_credit_api_keys")
+        self.assertIn('name                    = "claude-master/credit-api-keys"', secret)
+        policy = block("aws_secretsmanager_secret_policy", "claw_master_credit_api_keys")
+        self.assertIn('Effect    = "Deny"', policy)
+        self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.claw_master_server[0].arn])", policy)
+        grant = block("aws_iam_role_policy", "claw_master_server_backups")
+        self.assertIn("Resource = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn", grant)
+        self.assertIn('Action    = "bedrock-mantle:CreateInference"', grant)
+        self.assertIn('"aws:RequestedRegion" = local.claw_master_bedrock_region', grant)
+        self.assertNotIn("bedrock:*", grant)
+        self.assertNotIn("bedrock-mantle:*", grant)
+
     def test_the_rendered_script_is_valid_bash(self):
         m = re.search(r"claw_master_server_user_data = <<SCRIPT\n(.*?)\nSCRIPT", TF, re.S)
         self.assertTrue(m)

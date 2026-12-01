@@ -78,6 +78,9 @@ locals {
   }
   # How long a stopping server lets running requests finish. Its unit's stop timeout is a minute longer.
   claw_master_drain_seconds = 600
+  # Where Claude in Amazon Bedrock (bedrock-mantle) is the backup after the API credits. us-east-1 serves Opus 5.5,
+  # Opus 5, Sonnet 5, Opus 4.8 and Haiku 4.5 there (checked 2026-12-01); us-west-2 served none of them.
+  claw_master_bedrock_region = "us-east-1"
 
   # The PREFERRED order (fallback order; the first is the one a fresh session prefers when quotas tie). It is not the
   # list of what is served: the server serves every login that exists, these first, then any other in name order, so a
@@ -311,6 +314,61 @@ resource "aws_iam_role_policy" "claw_master_server_account_labels" {
   })
 }
 
+# The API keys of the organizations that hold the subscriptions' monthly API credits (claude.ai Settings > Billing >
+# API credits links a Console organization to a Max or Ultra plan), as JSON for claw-master's --credit-api-keys:
+# [{"name":"<plan>","key":"sk-ant-...","renews_day":<day of the month its credits renew>}]. Once every subscription is
+# out, the server spends these first, soonest renewal first, then Bedrock, then claude-master/backup-api-key.
+# Value set out of band (put-secret-value from stdin); until it has one, the server runs without credit keys.
+resource "aws_secretsmanager_secret" "claw_master_credit_api_keys" {
+  count                   = var.enable_claw_master_server ? 1 : 0
+  name                    = "claude-master/credit-api-keys"
+  description             = "JSON list of API keys with monthly API credits, for claw-master --credit-api-keys. Value set out of band; see claw-master-server.tf."
+  recovery_window_in_days = 7
+  tags                    = { Name = "claude-master/credit-api-keys", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "claw_master_credit_api_keys" {
+  count      = var.enable_claw_master_server ? 1 : 0
+  secret_arn = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheServerCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.claw_master_server[0].arn]) } }
+    }]
+  })
+}
+
+# The server's backups after the subscriptions: read the credit keys, and call Claude in Amazon Bedrock in one region
+# (bedrock-mantle, signed with this role). Nothing else in Bedrock.
+resource "aws_iam_role_policy" "claw_master_server_backups" {
+  count = var.enable_claw_master_server ? 1 : 0
+  name  = "backups"
+  role  = aws_iam_role.claw_master_server[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadTheCreditAPIKeys"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn
+      },
+      {
+        Sid       = "CallClaudeInBedrock"
+        Effect    = "Allow"
+        Action    = "bedrock-mantle:CreateInference"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.claw_master_bedrock_region } }
+      },
+    ]
+  })
+}
+
 resource "aws_iam_instance_profile" "claw_master_server" {
   count = var.enable_claw_master_server ? 1 : 0
   name  = "claude-master-server-profile"
@@ -390,6 +448,18 @@ if [ ! -x "$bin" ]; then bin=/usr/local/bin/claude-master; keyvar=CLAUDE_MASTER_
 key=$(aws secretsmanager get-secret-value --region ${var.aws_region} --secret-id claude-master/backup-api-key --query SecretString --output text 2>/dev/null) || key=""
 if [ -n "$key" ] && [ "$key" != "None" ]; then export "$keyvar=$key"; else echo "claw-master-serve: no backup API key; subscriptions only" >&2; fi
 unset key
+# The backups before that key, when the installed binary has their flags (it is searched, as for the reserve below): the
+# API keys with monthly credits (claude-master/credit-api-keys, in the environment like the key above), then Bedrock.
+backups=()
+if grep -qa -- --credit-api-keys "$bin"; then
+  credit=$(aws secretsmanager get-secret-value --region ${var.aws_region} --secret-id claude-master/credit-api-keys --query SecretString --output text 2>/dev/null) || credit=""
+  if [ -n "$credit" ] && [ "$credit" != "None" ]; then
+    export CLAW_MASTER_CREDIT_API_KEYS="$credit"
+    backups+=(--credit-api-keys env:CLAW_MASTER_CREDIT_API_KEYS)
+  fi
+  unset credit
+fi
+if grep -qa -- --bedrock-region "$bin"; then backups+=(--bedrock-region ${local.claw_master_bedrock_region}); fi
 # One of the two servers behind Envoy, by color: its own ports, log file and metrics instance. With no
 # color it is the server from before Envoy (claude-master-server.service, until the first rollout moves
 # it behind Envoy): the client port itself, and no balancer.
@@ -423,7 +493,7 @@ exec "$bin" serve "$${args[@]}" \
   --open-loopback 127.0.0.1:$open --state-dir /var/lib/claude-master/state \
   --log-level info --log-file /var/log/claude-master/server-$color.log --log-max-mb 20 --log-keep 5 --quota-log-interval 5m \
   --otlp-endpoint http://127.0.0.1:4318 --otlp-interval 60s --account-labels-file /etc/claude-master/account-labels \
-  --instance claw-master-$color $balancer "$${reserve[@]}"
+  --instance claw-master-$color $balancer "$${reserve[@]}" "$${backups[@]}"
 EOF
 chmod 0755 /usr/local/bin/claw-master-serve
 
