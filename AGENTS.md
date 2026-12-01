@@ -1634,7 +1634,8 @@ Available if a task needs them; neither needs a key on disk.
   member container's session denies it) and admins. Export it as `CLAUDE_MASTER_BACKUP_API_KEY` from
   `get-secret-value`; never into a file in a repo, a command line or a commit.
 - **claw-master's backups before that key** (server only). From the release with `--credit-api-keys` and
-  `--bedrock-region` (ejc3/CLIProxyAPI#51), an exhausted pool spends, in order: the API keys holding the subscriptions'
+  `--bedrock-region` (ejc3/CLIProxyAPI#51), an exhausted pool sends inference calls (SDK and API callers, `claude -p`;
+  never interactive Claude Code, which keeps the paid key alone) to, in order: the API keys holding the subscriptions'
   monthly API credits (`claude-master/credit-api-keys`, a JSON list `[{"name","key","renews_day"}]`, soonest renewal
   first; readable by the server's role and admins only, value set out of band once a Console organization is linked to
   a plan under claude.ai Settings > Billing > API credits), then Claude in Amazon Bedrock (bedrock-mantle in
