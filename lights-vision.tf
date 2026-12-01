@@ -95,6 +95,8 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     LIGHTS_RECEIPTS_REGION     = var.aws_region
     LIGHTS_RECEIPTS_DOMAIN     = local.lights_receipts_domain
     LIGHTS_RECEIPTS_LOCAL_PART = local.lights_receipts_local_part
+    # The operator's secret for the nightly backup and restore routes (lights-backups.tf); also in lights/admin-secret.
+    LIGHTS_ADMIN_SECRET = random_password.lights_admin_secret.result
   }))
 
   lifecycle {

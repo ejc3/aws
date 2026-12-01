@@ -1886,6 +1886,18 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   `LIGHTS_PHOTOS_ARCHIVE`; load with `scripts/workers-stage-secrets.sh lights` after a deploy. Alarm
   `lights-gear-photos-moderation-volume` (constellation account, on `constellation-alerts`) fires above 200 checks an
   hour. Rotate: `terraform apply -replace='aws_iam_access_key.lights_gear_photos_worker["stage"]'`, then the loader.
+- **Lights' nightly backups** (`lights-backups.tf`): the private R2 bucket `lights-backups` (no public domain, `prevent_destroy`,
+  bound in constellation's `apps/lights-web/wrangler.jsonc` as `BACKUPS`; the deploy token binds it by name, no R2 grant). Each
+  night, per account, between 02:00 and 05:59 UTC, the Worker writes a dump of each house's and the account's Durable Object
+  SQLite, plus receipts and tracking records, under `backups/<account key>/<YYYY-MM-DD>/...`, never overwriting an earlier
+  day (R2 has no versioning: the days are the versions). Retention: a lifecycle rule deletes objects 31 days after creation,
+  so a backup is kept 30 full days and no copy outlives about a month (the privacy policy's "deleted within 30 days, backups
+  included"; Delete My Data also removes an account's backups itself on day 23). A precondition fails a plan whose days leave
+  30 to 31. Not in it: photos of gear (the versioned S3 archive above) and raw receipt mail (`lights-receipts`). Restore
+  commands: constellation `docs/LIGHTS.md`, "Restore steps". The operator secret is `lights/admin-secret` (us-west-1, a random
+  string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
+  in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
+  `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
