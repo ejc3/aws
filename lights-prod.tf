@@ -10,7 +10,8 @@
 # address (lights-receipts.tf) and Family's public pages (family-stage-public.tf). No registration, no new zone.
 #
 # This file is the envelope, as workers-stage.tf is staging's; Wrangler owns the code, the bindings and the versions:
-#   buckets    lights-gear-photos-prod and lights-receipts-prod: what people make, production's own, private, never
+#   buckets    lights-gear-photos-prod, lights-receipts-prod and lights-own-shows-prod (a house's own sequences):
+#              what people make, production's own, private, never
 #              destroyed by a plan. The hub's releases and the songs are published files, bound from the same buckets as
 #              staging (constellation-lights-hub-releases.tf, constellation-lights-songs.tf).
 #   secrets    workers-prod/lights/terraform: the session key (production's own, never staging's), the Access team and the
@@ -79,7 +80,7 @@ locals {
     "${local.lights_prod_hostname}/v/*",
   ]
 
-  lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod"]
+  lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod", "lights-own-shows-prod"]
 
   lights_prod_worker_env = merge(
     {
@@ -104,7 +105,7 @@ resource "cloudflare_r2_bucket" "lights_prod" {
   location      = "wnam"
   storage_class = "Standard"
 
-  # People's photos and emails; never destroyed by a plan.
+  # People's photos, emails and sequences; never destroyed by a plan.
   lifecycle {
     prevent_destroy = true
   }

@@ -102,7 +102,7 @@ class SecretsTests(unittest.TestCase):
         self.assertNotIn("random_bytes.lights_token_key", code(TF))
         self.assertIn('name = "lights-vision-worker-prod"', block("aws_iam_user", "lights_vision_worker_prod"))
         self.assertIn("Statement = local.bedrock_haiku_statements", block("aws_iam_user_policy", "lights_vision_worker_prod"))
-        self.assertIn('lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod"]', TF)
+        self.assertIn('lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod", "lights-own-shows-prod"]', TF)
         bucket = block("cloudflare_r2_bucket", "lights_prod")
         self.assertIn("prevent_destroy = true", bucket)
         self.assertIn("enabled     = false", block("cloudflare_r2_managed_domain", "lights_prod"))
