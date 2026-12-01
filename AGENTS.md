@@ -1504,13 +1504,15 @@ Available if a task needs them; neither needs a key on disk.
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
-  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games` and `dolphin-maps-loop-signals` (one bundle) on EventBridge
+  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals` and `dolphin-maps-loop-pems` (one bundle) on EventBridge
   schedules in America/Los_Angeles time (live samples every 5 minutes on weekday mornings, the sweep on Sunday night,
   the refit an hour later, the games at 05:15 daily with `balldontlie/api-key`; all off until
   `dolphin_maps_loop_enabled`; one failed sweep, refit or games pass alarms; the sweep function also runs the week passes
   on the month's first Saturday from 20:00, one a day of the week 20 minutes apart, and the weekend pass on
   Thursday 23:00, on the same switch; the signals pass nightly at 02:30 on its own, `dolphin_maps_signals_enabled`,
-  with `dolphin-maps/drives-read`), reading `browserbase/credentials`
+  with `dolphin-maps/drives-read`; `dolphin-maps-loop-pems` every 5 minutes on its own switch,
+  `dolphin_maps_pems_feed_enabled`, keeping each snapshot of Caltrans PeMS's real-time feed under `pems-feed/` in the
+  bucket, never replaced, which only administration deletes and dev-server-role reads), reading `browserbase/credentials`
   and committing to the repository through its own GitHub App (`github-app/dolphin-maps-loop`, contents
   write on dolphin-maps only; the function and the jumpbox role read it). Every pass journals each page's
   text to `journal/` in the `dolphin-maps-loop-<account>` bucket; dev-server-role reads it for replays.

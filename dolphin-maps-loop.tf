@@ -27,6 +27,16 @@
 #                                 browser. Its credential is dolphin-maps/drives-read, named by DRIVES_SECRET_ID. Its own
 #                                 switch, dolphin_maps_signals_enabled: it has no GitHub Actions copy to cut over from.
 #                                 4096 MB: the Bay Area's graph is about 2 GB of the run.
+#   dolphin-maps-loop-pems        every 5 minutes, all day: {"mode": "pems"}, Caltrans PeMS's real-time feed of District 4
+#                                 (dolphin-maps #2295: the Clearinghouse's archive is down for its upgrade, and the feed
+#                                 lists only the last half hour). Each 5-minute and 30-second snapshot not yet kept and
+#                                 each day's vds_config.xml, gzipped into pems-feed/ in the bucket, written only where no
+#                                 object is (If-None-Match), never replaced. No secret, no browser, no commit, no journal.
+#                                 Public, unauthenticated GETs to pems.dot.ca.gov, one at a time, half a second apart:
+#                                 two listings, a HEAD and about a dozen small files a pass. Its own switch,
+#                                 dolphin_maps_pems_feed_enabled. It replaces the dev box's crontab collector
+#                                 (dolphin-maps pipeline/scripts/pems-collect-cron.sh), which writes the same keys under
+#                                 ~/data/pems-feed and stops after a few days of both running.
 #                                 One bundle, one function a loop: each loop has its own limits, and Lambda's own Errors
 #                                 metric (timeouts, running out of memory and failed starts included) is that
 #                                 loop's alone, so a single failed sweep alarms. Terraform creates both with a
@@ -40,6 +50,10 @@
 #                                             versioned, so an overwrite keeps the earlier record, and only
 #                                             administration may delete a record or a version.
 #                                   code/     deployed bundles, 30 days (Lambda copies the code at update time).
+#                                   pems-feed/ the PeMS feed's snapshots, D4/5min/<date>/, D4/30sec/<date>/ and
+#                                             vds_config/ (about 95 MB a day, 35 GB a year): kept, with no expiry;
+#                                             only administration may delete. The data the freeway profile is
+#                                             rebuilt from, and nothing else holds it.
 #   github-app/dolphin-maps-loop  JSON: app_id, slug, private_key, installations {owner: id}. The loop's GitHub
 #                                 App: contents read and write, installed on dolphin-labs-hq for
 #                                 dolphin-maps only. Each pass mints an installation token narrowed to that
@@ -70,17 +84,24 @@
 # secret has a value; a run before that fails on the stand-in, which the alarms report.
 #
 # Who reaches what:
-#   the five functions         journal/ (write); the secrets above (read); their own logs
+#   the functions              journal/ (write); the secrets above (read); their own logs; pems-feed/ (write, list)
 #   deploy-loop.yml (main)     code/ (write); UpdateFunctionCode, GetFunction and GetFunctionConfiguration on these three
 #                              functions only (no UpdateFunctionConfiguration: the handler is Terraform's)
 #
 # A new function changes the output's LOOP_LAMBDA_FUNCTIONS: set dolphin-maps' repository variable of that name to it
 # after the apply, so deploy-loop.yml ships the bundle to the new function too (the signals function: add
-# dolphin-maps-loop-signals).
-#   dev-server-role            journal/ (read, list): replays on the metal boxes; dolphin-maps/pems (read, put)
+# dolphin-maps-loop-signals; the PeMS feed's: dolphin-maps-loop-pems).
+#   dev-server-role            journal/ (read, list): replays on the metal boxes; pems-feed/ (read, list): the profile
+#                              rebuilt there (fetch-pems.ts --feed); dolphin-maps/pems (read, put)
 
 variable "dolphin_maps_signals_enabled" {
   description = "Run dolphin-maps' nightly signals pass (the light card's timing from the owner's drives). Its own switch: it has no GitHub Actions copy. Turn on once dolphin-maps/drives-read has a value and a pass run by hand has committed."
+  type        = bool
+  default     = false
+}
+
+variable "dolphin_maps_pems_feed_enabled" {
+  description = "Run dolphin-maps' PeMS feed collector every 5 minutes (the Clearinghouse's real-time feed into pems-feed/ in the loop bucket). Its own switch: turn on once deploy-loop.yml has shipped a bundle with the pems mode to dolphin-maps-loop-pems."
   type        = bool
   default     = false
 }
@@ -108,6 +129,9 @@ locals {
     # Every drive of the owner, each on its area's graph from main: under half a minute and a 2.5 GB peak on a dev
     # box, most of it the Bay Area's graph. At 02:30, when no other loop runs and no drive is being recorded.
     signals = { schedule = "cron(30 2 * * ? *)", timeout = 900, memory = 4096 }
+    # Two listings, a HEAD and about a dozen files of 30-190 KB, half a second apart: well under a minute (the dev box's
+    # runs take 10-20 s); the first pass after a gap fetches the whole half hour listed, about 70 files.
+    pems = { schedule = "cron(*/5 * * * ? *)", timeout = 240, memory = 512 }
   }
   # The week and weekend passes: the sweep function, another event. Names are the schedules' suffixes. Week passes
   # are 20 minutes apart from Saturday 20:00 (a pass is a few minutes, 15 at the most); `SAT#1` is the month's first
@@ -186,6 +210,14 @@ resource "aws_s3_bucket_policy" "dolphin_maps_loop" {
         Principal = "*"
         Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
         Resource  = "${aws_s3_bucket.dolphin_maps_loop.arn}/journal/*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+      },
+      {
+        Sid       = "PemsFeedIsNotDeletedByHand"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource  = "${aws_s3_bucket.dolphin_maps_loop.arn}/pems-feed/*"
         Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
       },
     ]
@@ -421,6 +453,20 @@ resource "aws_iam_role_policy" "dolphin_maps_loop" {
         Resource = "${aws_s3_bucket.dolphin_maps_loop.arn}/journal/*"
       },
       {
+        Sid      = "KeepThePemsFeed"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:AbortMultipartUpload"]
+        Resource = "${aws_s3_bucket.dolphin_maps_loop.arn}/pems-feed/*"
+      },
+      {
+        # One day's prefix a kind a pass, to skip the snapshots already kept.
+        Sid       = "ListThePemsFeed"
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = aws_s3_bucket.dolphin_maps_loop.arn
+        Condition = { StringLike = { "s3:prefix" = ["pems-feed/*"] } }
+      },
+      {
         Sid      = "ReadItsSecrets"
         Effect   = "Allow"
         Action   = "secretsmanager:GetSecretValue"
@@ -445,6 +491,7 @@ resource "aws_lambda_function" "dolphin_maps_loop" {
     refit   = "dolphin-maps weekly refit: each area's calibration on the ranges in the repository, committed to it, journal to S3"
     games   = "dolphin-maps games loop: each arena's home games for the next 30 days from Ball Don't Lie, committed to the repository, journal to S3"
     signals = "dolphin-maps signals loop: the light card's measured timing from the owner's recorded drives (read-only), committed to the repository as per-intersection aggregates, journal to S3"
+    pems    = "dolphin-maps PeMS feed collector: each new snapshot of Caltrans PeMS's District 4 real-time feed, gzipped into pems-feed/ in S3, never replaced"
   }[each.key]
   role = aws_iam_role.dolphin_maps_loop.arn
   # The bundle deploy-loop.yml uploads exports index.handler too, so the handler never changes and the deploy
@@ -478,6 +525,7 @@ resource "aws_lambda_function" "dolphin_maps_loop" {
       LOOP_BRANCH           = "main"
       LOOP_JOURNAL_BUCKET   = aws_s3_bucket.dolphin_maps_loop.bucket
       LOOP_JOURNAL_PREFIX   = "journal/"
+      PEMS_FEED_PREFIX      = "pems-feed/"
     }
   }
 
@@ -525,13 +573,13 @@ resource "aws_iam_role_policy" "dolphin_maps_loop_scheduler" {
   })
 }
 
-# In Los Angeles time, as the routes' arrive-by times are: no daylight-saving arithmetic anywhere. The signals pass
-# has its own switch; the others share the cut-over's.
+# In Los Angeles time, as the routes' arrive-by times are: no daylight-saving arithmetic anywhere. The signals and pems
+# passes have their own switches; the others share the cut-over's.
 resource "aws_scheduler_schedule" "dolphin_maps_loop" {
   for_each   = local.dolphin_maps_loop_modes
   name       = "${local.dolphin_maps_loop_name}-${each.key}"
   group_name = "default"
-  state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"
+  state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : each.key == "pems" ? var.dolphin_maps_pems_feed_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"
 
   flexible_time_window { mode = "OFF" }
 
@@ -664,6 +712,25 @@ resource "aws_cloudwatch_metric_alarm" "dolphin_maps_loop_signals_failed" {
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
 }
 
+# PeMS feed: the feed lists about half an hour, so three failed passes within half an hour are snapshots about to be
+# lost for good (a changed feed, a broken deploy); one failure is a slow page and the next pass fetches what it missed.
+resource "aws_cloudwatch_metric_alarm" "dolphin_maps_loop_pems_failed" {
+  alarm_name          = "dolphin-maps-loop-pems-failed"
+  alarm_description   = "dolphin-maps-loop-pems failed three passes within half an hour: PeMS feed snapshots are not being kept, and the feed drops them after about 30 minutes. See /aws/lambda/dolphin-maps-loop-pems (\"loop pems failed\" lines name the files and why)."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.dolphin_maps_loop["pems"].function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 6
+  datapoints_to_alarm = 3
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+}
+
 # A pass that never ran is not an error: with one run at a time, a live pass that takes past the next five
 # minutes throttles the one after it, and a throttled event older than 300 s is dropped without running. Lambda
 # counts those in AsyncEventsDropped, not Errors, so each function gets its own alarm on them.
@@ -687,9 +754,9 @@ resource "aws_cloudwatch_metric_alarm" "dolphin_maps_loop_dropped" {
 # Errors and no drops. Only while the schedules are on: the live loop is invoked every weekday morning, so four
 # days without an invocation spans any weekend; the sweep runs once a week, so seven daily periods always hold
 # one run; the games and signals loops run every day, so two days without one is a broken schedule (the signals one
-# while its own switch is on). Missing data is a breach: no invocations publish no datapoint.
+# while its own switch is on); the pems pass runs every 5 minutes, so a day without one is (while its switch is on). Missing data is a breach: no invocations publish no datapoint.
 resource "aws_cloudwatch_metric_alarm" "dolphin_maps_loop_not_running" {
-  for_each            = merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {})
+  for_each            = merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {}, var.dolphin_maps_pems_feed_enabled ? { pems = 1 } : {})
   alarm_name          = "dolphin-maps-loop-${each.key}-not-running"
   alarm_description   = "dolphin-maps-loop-${each.key} has not been invoked for ${each.value} days although its schedule is on. Check the scheduler schedule dolphin-maps-loop-${each.key} and the dolphin-maps-loop-scheduler role."
   namespace           = "AWS/Lambda"
@@ -777,11 +844,17 @@ resource "aws_iam_role_policy" "dev_server_dolphin_maps_loop_journal" {
         Resource = "${aws_s3_bucket.dolphin_maps_loop.arn}/journal/*"
       },
       {
+        Sid      = "ReadThePemsFeed"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${aws_s3_bucket.dolphin_maps_loop.arn}/pems-feed/*"
+      },
+      {
         Sid       = "ListJournals"
         Effect    = "Allow"
         Action    = ["s3:ListBucket", "s3:ListBucketVersions"]
         Resource  = aws_s3_bucket.dolphin_maps_loop.arn
-        Condition = { StringLike = { "s3:prefix" = ["journal/*"] } }
+        Condition = { StringLike = { "s3:prefix" = ["journal/*", "pems-feed/*"] } }
       },
     ]
   })
