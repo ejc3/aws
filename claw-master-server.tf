@@ -71,10 +71,10 @@ locals {
   # Envoy in front of the servers. Pinned by version and sha256 (the official linux-aarch_64 binary).
   claw_master_envoy_version        = "1.39.1"
   claw_master_envoy_sha256_aarch64 = "8565ad0af4b1d1d3c986e5165c027add3073579182f398dd7f4d728d25e9ec62"
-  # The two servers' ports: the client-facing one on the server address, the open one on loopback.
+  # The two servers' ports: the client-facing one on the server address, the open one and the apps' API one on loopback.
   claw_master_colors = {
-    blue  = { port = 18443, open_port = 18444 }
-    green = { port = 28443, open_port = 28444 }
+    blue  = { port = 18443, open_port = 18444, api_port = 18445 }
+    green = { port = 28443, open_port = 28444, api_port = 28445 }
   }
   # How long a stopping server lets running requests finish. Its unit's stop timeout is a minute longer.
   claw_master_drain_seconds = 600
@@ -466,8 +466,8 @@ if grep -qa -- --bedrock-region "$bin"; then backups+=(--bedrock-region ${local.
 color=$${1:-legacy}
 balancer="--balanced --drain-timeout ${local.claw_master_drain_seconds}s"
 case "$color" in
-${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port} ;;"])}
-  legacy) port=${local.claw_master_server_port}; open=${local.claw_master_open_port}; balancer="" ;;
+${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port}; api=${v.api_port} ;;"])}
+  legacy) port=${local.claw_master_server_port}; open=${local.claw_master_open_port}; api=${local.claw_master_api_port}; balancer="" ;;
   *) echo "usage: claw-master-serve blue|green" >&2; exit 2 ;;
 esac
 # Every login that exists: the preferred order first, then any other in name order. A missing preferred login is skipped
@@ -488,12 +488,16 @@ for p in "$${found[@]:1}"; do args+=(--next-profile "$p"); done
 # pinned release leaves an older binary without it, which must still start.
 reserve=()
 if grep -qa -- --profile-reserve-file "$bin"; then reserve=(--profile-reserve-file /etc/claude-master/profile-reserve); fi
+# The apps' Messages API (claw-master-tunnel.tf), on loopback only, when the binary has it: the only requests the credit
+# keys and Bedrock serve.
+apps=()
+if grep -qa -- --api-loopback "$bin"; then apps=(--api-loopback 127.0.0.1:$api); fi
 exec "$bin" serve "$${args[@]}" \
   --listen ${local.claw_master_server_ip}:$port \
   --open-loopback 127.0.0.1:$open --state-dir /var/lib/claude-master/state \
   --log-level info --log-file /var/log/claude-master/server-$color.log --log-max-mb 20 --log-keep 5 --quota-log-interval 5m \
   --otlp-endpoint http://127.0.0.1:4318 --otlp-interval 60s --account-labels-file /etc/claude-master/account-labels \
-  --instance claw-master-$color $balancer "$${reserve[@]}" "$${backups[@]}"
+  --instance claw-master-$color $balancer "$${reserve[@]}" "$${backups[@]}" "$${apps[@]}"
 EOF
 chmod 0755 /usr/local/bin/claw-master-serve
 
@@ -642,7 +646,7 @@ overload_manager:
       max_active_downstream_connections: 10000
 static_resources:
   listeners:
-%{for name, addr in { cert = "${local.claw_master_server_ip}:${local.claw_master_server_port}", open = "127.0.0.1:${local.claw_master_open_port}" } ~}
+%{for name, addr in { cert = "${local.claw_master_server_ip}:${local.claw_master_server_port}", open = "127.0.0.1:${local.claw_master_open_port}", api = "127.0.0.1:${local.claw_master_api_port}" } ~}
   - name: ${name}
     address: { socket_address: { address: ${split(":", addr)[0]}, port_value: ${split(":", addr)[1]} } }
     filter_chains:
@@ -655,7 +659,7 @@ static_resources:
           idle_timeout: 3600s
 %{endfor~}
   clusters:
-%{for name in ["cert", "open"]~}
+%{for name in ["cert", "open", "api"]~}
   - name: ${name}
     type: EDS
     connect_timeout: 2s
@@ -670,11 +674,12 @@ EOF
 
 cat > /usr/local/bin/claw-master-envoy-endpoints <<'EOF'
 #!/bin/bash
-# claw-master-envoy-endpoints COLOR: point Envoy's new connections at that color's two ports.
+# claw-master-envoy-endpoints COLOR [api]: point Envoy's new connections at that color's ports (with `api`, only the
+# apps' API port: what a box from before that port needs, without touching the other two).
 set -euo pipefail
 case "$1" in
-${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port} ;;"])}
-  *) echo "usage: claw-master-envoy-endpoints blue|green" >&2; exit 2 ;;
+${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port}; api=${v.api_port} ;;"])}
+  *) echo "usage: claw-master-envoy-endpoints blue|green [api]" >&2; exit 2 ;;
 esac
 write() { # cluster address port
   tmp=$(mktemp /etc/envoy/eds/.$1.XXXXXX)
@@ -683,14 +688,22 @@ write() { # cluster address port
   chmod 0644 "$tmp"
   mv -f "$tmp" "/etc/envoy/eds/$1.yaml"
 }
-write cert ${local.claw_master_server_ip} "$port"
-write open 127.0.0.1 "$open"
+if [ "$${2:-}" != api ]; then
+  write cert ${local.claw_master_server_ip} "$port"
+  write open 127.0.0.1 "$open"
+fi
+write api 127.0.0.1 "$api"
 EOF
 chmod 0755 /usr/local/bin/claw-master-envoy-endpoints
 
 mkdir -p /etc/claude-master
 [ -s /etc/claude-master/active-color ] || echo blue > /etc/claude-master/active-color
-[ -e /etc/envoy/eds/cert.yaml ] && [ -e /etc/envoy/eds/open.yaml ] || /usr/local/bin/claw-master-envoy-endpoints "$(cat /etc/claude-master/active-color)"
+if [ -e /etc/envoy/eds/cert.yaml ] && [ -e /etc/envoy/eds/open.yaml ]; then
+  # A box from before the apps' API port gets only that endpoint; the two in use are left alone.
+  [ -e /etc/envoy/eds/api.yaml ] || /usr/local/bin/claw-master-envoy-endpoints "$(cat /etc/claude-master/active-color)" api
+else
+  /usr/local/bin/claw-master-envoy-endpoints "$(cat /etc/claude-master/active-color)"
+fi
 
 cat > /etc/systemd/system/envoy.service <<'EOF'
 [Unit]
@@ -1051,6 +1064,15 @@ if ss -ltn 2>/dev/null | grep -q "127.0.0.1:${local.claw_master_open_port} "; th
   echo "open listener: listening"
 else
   echo "open listener: NOT listening (Envoy is stopped, or no server is running yet: sudo claw-master-rollout)"
+fi
+# The apps' API: Envoy takes its port only once restarted with the configuration that has it (the bootstrap never
+# restarts Envoy), and serves it only from a server whose binary has --api-loopback.
+if ! ss -ltn 2>/dev/null | grep -q "127.0.0.1:${local.claw_master_api_port} "; then
+  echo "apps' API: NOT listening (Envoy started before its API listener was added; restart Envoy once at a quiet moment, AGENTS.md)"
+elif ss -ltn 2>/dev/null | grep -qE "127.0.0.1:(${join("|", [for c, v in local.claw_master_colors : v.api_port])}) "; then
+  echo "apps' API: listening"
+else
+  echo "apps' API: Envoy listening, no server behind it (the binary has no --api-loopback yet)"
 fi
 echo "installed: $(sha256sum /usr/local/bin/claw-master | cut -c1-16)  pinned: ${substr(local.claw_master_sha256_aarch64, 0, 16)}  ($TAG)"
 EOF
