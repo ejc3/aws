@@ -124,6 +124,13 @@ class SecretsTests(unittest.TestCase):
         version = block("aws_secretsmanager_secret_version", "lights_vision_worker", VISION)
         self.assertRegex(version, r"APPLE_BUNDLE_ID = local\.lights_bundle_id")
 
+    def test_constellation_deploys_production_only_once_its_buckets_and_container_exist(self):
+        b = block("github_actions_environment_variable", "lights_prod_enabled")
+        self.assertIn('variable_name = "LIGHTS_PROD_ENABLED"', b)
+        self.assertIn('value         = "true"', b)
+        self.assertNotIn("count", b)
+        self.assertIn("depends_on = [cloudflare_r2_bucket.lights_prod, aws_secretsmanager_secret_version.lights_prod]", b)
+
     def test_the_smoke_token_goes_to_constellations_main_only_environment(self):
         for name, secret in (("lights_prod_smoke_id", "PROD_ACCESS_CLIENT_ID"), ("lights_prod_smoke_secret", "PROD_ACCESS_CLIENT_SECRET")):
             b = block("github_actions_environment_secret", name)

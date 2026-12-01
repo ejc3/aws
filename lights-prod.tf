@@ -36,8 +36,8 @@
 # (lights-signin.tf's ORDER, for the same reason):
 #   1. Merge with lights_prod_domain = false and lights_prod_bypass = false, and apply: the buckets, the Bedrock user, the
 #      token key, the smoke token, the secrets container. Nothing answers on the host: it has no record of its own, so
-#      the previews wildcard (GitHub login) still covers it. Then constellation's lights-production merges, and its
-#      deploy makes lights-prod with no address.
+#      the previews wildcard (GitHub login) still covers it. LIGHTS_PROD_ENABLED tells constellation's deploy that
+#      production exists, so its next deploy makes lights-prod with no address (before it, the deploy skips production).
 #   2. lights_prod_domain = true, apply: the Worker's URL switches adopted off, the custom domain, then the host's Access
 #      application; ACCESS_AUD joins the container. Then scripts/workers-prod-secrets.sh lights, and check
 #      https://lights.dolphin-labs.dev/api/health (with the agents' token) says accessCheck: verified, phoneSignIn: on and
@@ -274,6 +274,18 @@ resource "github_actions_environment_secret" "lights_prod_smoke_secret" {
   environment     = github_repository_environment.workers_deploy_ejc3["constellation"].environment
   secret_name     = "PROD_ACCESS_CLIENT_SECRET"
   plaintext_value = cloudflare_zero_trust_access_service_token.lights_prod_smoke.client_secret
+}
+
+# Not a credential: production exists to deploy to (step 1's buckets and container), so constellation's deploy makes
+# lights-prod from now on; before this, it skips production with a warning rather than failing on missing buckets.
+resource "github_actions_environment_variable" "lights_prod_enabled" {
+  provider      = github.agents_md
+  repository    = "constellation"
+  environment   = github_repository_environment.workers_deploy_ejc3["constellation"].environment
+  variable_name = "LIGHTS_PROD_ENABLED"
+  value         = "true"
+
+  depends_on = [cloudflare_r2_bucket.lights_prod, aws_secretsmanager_secret_version.lights_prod]
 }
 
 # Not a credential: the site the smoke walks, once the paths are open (step 3). Before it, the deploy says production
