@@ -727,9 +727,19 @@ class AppAPITests(unittest.TestCase):
         self.assertIn('Effect    = "Deny"', pol)
         self.assertIn("concat(local.games_mp_admin_principals, each.value.agent_checks ? [aws_iam_role.dev_server.arn] : [])", pol)
         self.assertNotIn("claw_master_server", pol)  # the server never needs an app's token
-        grant = tblock("aws_iam_role_policy", "dev_server_claw_master_api_checks")
+        # dev-server-role's inline policies are full: the read rides on the managed assume-constellation-terraform.
+        self.assertNotIn('resource "aws_iam_role_policy" "dev_server_claw_master_api_checks"', TUN)
+        managed = (ROOT / "constellation-account.tf").read_text()
+        grant = managed[managed.index('Sid       = "ReadTheClawMasterApiChecksToken"'):]
+        grant = grant[:grant.index("}, {") if "}, {" in grant else len(grant)]
         self.assertIn("aws_secretsmanager_secret.claw_master_api_access[name].arn if app.agent_checks", grant)
-        self.assertIn('"ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn', grant)
+        self.assertIn('"ec2:SourceInstanceARN" = local.constellation_applier_instance_arn', grant)
+
+    def test_the_connector_checks_access_on_the_api_hostname(self):
+        cfg = tblock("cloudflare_zero_trust_tunnel_cloudflared_config", "claw_master")
+        api = cfg[cfg.index("hostname = local.claw_master_api_hostname"):cfg.index('{ service = "http_status:404" }')]
+        self.assertIn("required  = true", api)
+        self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.claw_master_api.aud]", api)
 
     def test_the_server_gets_the_flag_only_when_its_binary_has_it(self):
         serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]

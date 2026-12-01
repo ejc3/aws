@@ -76,6 +76,15 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "claw_master" {
       {
         hostname = local.claw_master_api_hostname
         service  = "http://127.0.0.1:${local.claw_master_api_port}"
+        # The connector checks the Access token too, so the edge application is not the only gate on an endpoint that
+        # spends the credit keys, Bedrock and the paid key.
+        origin_request = {
+          access = {
+            required  = true
+            team_name = "ejc3"
+            aud_tag   = [cloudflare_zero_trust_access_application.claw_master_api.aud]
+          }
+        }
       },
       { service = "http_status:404" },
     ]
@@ -239,22 +248,8 @@ resource "aws_secretsmanager_secret_policy" "claw_master_api_access" {
   })
 }
 
-# fcvm-arm checks the endpoint on the apps' own path (Access, the tunnel, the server) after a deploy, with the
-# agent-checks token only, and only from its own instance.
-resource "aws_iam_role_policy" "dev_server_claw_master_api_checks" {
-  count = var.enable_firecracker_instance ? 1 : 0
-  name  = "read-claw-master-api-checks"
-  role  = aws_iam_role.dev_server.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Action    = "secretsmanager:GetSecretValue"
-      Resource  = [for name, app in local.claw_master_api_apps : aws_secretsmanager_secret.claw_master_api_access[name].arn if app.agent_checks]
-      Condition = { StringEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
-    }]
-  })
-}
+# fcvm-arm reads the agent-checks token through assume-constellation-terraform (constellation-account.tf,
+# ReadTheClawMasterApiChecksToken): dev-server-role's inline policies are at IAM's 10,240-character limit.
 
 data "cloudflare_zero_trust_tunnel_cloudflared_token" "claw_master" {
   count      = var.enable_claw_master_server ? 1 : 0
