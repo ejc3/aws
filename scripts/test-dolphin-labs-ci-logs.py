@@ -77,9 +77,15 @@ class GitHubTests(unittest.TestCase):
             self.assertIn('secret_name     = "CLOUDFLARE_API_TOKEN"', sec)
             self.assertIn("cloudflare_account_token.workers_deploy.value", sec)
 
+    def test_og_fonts_r2_token_is_the_media_bucket_token_in_the_main_only_environment(self):
+        sec = block("github_actions_environment_secret", "dolphin_labs_og_fonts_r2")
+        self.assertIn('secret_name     = "OG_FONTS_R2_TOKEN"', sec)
+        self.assertIn("cloudflare_account_token.dolphin_labs_media_r2.value", sec)
+        self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", sec)
+
     def test_every_github_resource_uses_the_app_provider(self):
         resources = re.findall(r'^resource "github_[a-z_]+" "[^"]+" \{\n(.*?)^\}', TF, re.M | re.S)
-        self.assertEqual(len(resources), 10)
+        self.assertEqual(len(resources), 11)
         for body in resources:
             self.assertIn("provider", body)
             self.assertIn("github.dolphin_labs_ci", body)
