@@ -1639,7 +1639,7 @@ Available if a task needs them; neither needs a key on disk.
   monthly API credits (`claude-master/credit-api-keys`, a JSON list `[{"name","key","renews_day"}]`, soonest renewal
   first; readable by the server's role and admins only, value set out of band once a Console organization is linked to
   a plan under claude.ai Settings > Billing > API credits), then Claude in Amazon Bedrock (bedrock-mantle in
-  `us-east-1`, signed with the server's role, `bedrock-mantle:CreateInference` there only), then the paid key above.
+  `us-east-1`, signed with the server's role, `bedrock-mantle:CreateInference` and `CountTokens` on its projects there only), then the paid key above.
   The server log names the backup in use; the routing summary's `backup=` lists each one's state.
 - **Cloudflare logs and metrics**, metal boxes and nextjs-dev. `cloudflare-observability-token` (us-west-1) is a
   long-lived READ-ONLY Cloudflare token (`cloudflare-observability.tf`): Workers Logs and the telemetry query API, live

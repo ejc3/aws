@@ -359,10 +359,11 @@ resource "aws_iam_role_policy" "claw_master_server_backups" {
         Resource = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn
       },
       {
+        # CountTokens too: the binary decides each model is served with a signed count_tokens before routing to it.
         Sid       = "CallClaudeInBedrock"
         Effect    = "Allow"
-        Action    = "bedrock-mantle:CreateInference"
-        Resource  = "*"
+        Action    = ["bedrock-mantle:CreateInference", "bedrock-mantle:CountTokens"]
+        Resource  = "arn:aws:bedrock-mantle:${local.claw_master_bedrock_region}:${data.aws_caller_identity.current.account_id}:project/*"
         Condition = { StringEquals = { "aws:RequestedRegion" = local.claw_master_bedrock_region } }
       },
     ]
