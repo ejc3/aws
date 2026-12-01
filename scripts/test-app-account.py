@@ -168,7 +168,7 @@ class StageTests(unittest.TestCase):
             self.assertTrue(login.search(path), path)
         for path in ("/family/v1/native/token", "/healthz", "/", "/x/family/native/login"):
             self.assertFalse(login.search(path), path)
-        # The API's routes the app calls (ejc3/constellation apps/api/src/family/http.ts, FamilySession.swift).
+        # The API's routes the app calls (dolphin-labs apps/family/server/src/family/http.ts, FamilySession.swift).
         for path in ("/family/v1/native/token", "/family/v1/refresh", "/family/v1/sign-out", "/family/native/login", "/healthz",
                      # Family's own sign-in (Sign in with Apple, email codes, adding a way, Apple's notifications).
                      "/family/v1/native/apple", "/family/v1/native/email/start", "/family/v1/native/email/verify",

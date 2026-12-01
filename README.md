@@ -109,7 +109,7 @@ is required when the stack eventually returns to the upstream provider namespace
 
 ### Family API staging releases
 
-Merging `ejc3/constellation` main runs its Family API deployment. The GitHub
+Merging `dolphin-labs-hq/dolphin-labs` main runs its Family API deployment (`family-deploy-api.yml`). The GitHub
 `family-stage` environment supplies `FAMILY_STAGE_DEPLOY_ROLE_ARN`. AWS verifies
 the GitHub-issued environment subject, repository identity and main branch before
 issuing short-lived credentials in the Family account. The ECR push permission
@@ -124,18 +124,16 @@ started and rejects stale retries. Its response acknowledges the roll request.
 The workflow verifies the commit and Family route on the public staging hostname.
 
 For the initial cutover, seed the rolling tag from the running API task's image
-digest. Apply the Family app stack from constellation to make only that ECR tag
+digest. Apply the Family app stack from dolphin-labs (`apps/family/infra`) to make only that ECR tag
 mutable and point the staging task at it. The release function refuses to roll
 a task that still uses the old fixed tag. To roll back after a failed smoke
 check, revert the change on main and deploy that commit through the same workflow.
 
-**Moving into `dolphin-labs-hq/dolphin-labs`** (its `docs/MONOREPO-MOVE.md`, phases 5 to 8). During the
-cutover `family-stage-api-ci` trusts two workflows, each on `main` in its repository's `family-stage`
-environment and pinned by `job_workflow_ref`: constellation's `deploy-family-api.yml` and dolphin-labs'
-`family-deploy-api.yml`. Both repositories have the main-only `family-stage` environment with
-`FAMILY_STAGE_DEPLOY_ROLE_ARN` (`family-stage-github.tf`). dolphin-labs sends `run_number + 1000` to the
-release function, because run numbers count per workflow. Phase 6 disables constellation's workflow before
-the first deploy from dolphin-labs. Phase 8 removes constellation's subject and environment.
+**Where it deploys from.** `family-stage-api-ci` trusts one workflow, dolphin-labs' `family-deploy-api.yml`, on
+`main` in its main-only `family-stage` environment, pinned by `job_workflow_ref`. That environment holds
+`FAMILY_STAGE_DEPLOY_ROLE_ARN` (`family-stage-github.tf`). dolphin-labs sends `run_number + 1000` to the release
+function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
+`docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
 ### Family public pages
 
