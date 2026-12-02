@@ -1584,6 +1584,28 @@ Available if a task needs them; neither needs a key on disk.
   secret, writes its own log group and publishes its own namespace, nothing else. Alarms (cost-alerts): two failed runs in 15
   minutes, or no run for 15. `aws lambda invoke --function-name run-cloud-reaper --payload '{"dry_run": true}'
   --cli-binary-format raw-in-base64-out /dev/stdout` shows the decisions without deleting anything.
+- **The run.cloud broker** (`run-cloud-broker.tf`, `scripts/run-cloud-broker.py`; owner, 2026-12-02): how CI uses run.cloud
+  WITHOUT the key. A Lambda function URL (output `run_cloud_broker`; dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`).
+  A job with `permissions: id-token: write` mints a GitHub OIDC token for audience `run-cloud-broker` and calls
+  `POST /v1/leases` `{"minutes": 20}` with it as the Bearer; only repositories in `var.run_cloud_broker_repositories` are
+  admitted, pinned to their repository and owner ids, and never from a `pull_request_target` run (fork PRs get no token).
+  The answer holds a lease token: set `RUN_CLOUD_API_URL` to the broker URL and `RUN_CLOUD_API_KEY` to the lease token and
+  the `runcloud` CLI works as before for ONE session (create with the SDK's session fields only, its own calls, the asset
+  upload an `--install` makes; a list shows only it; tags, PUT/PATCH, other sessions, sandboxes and account calls are
+  refused; paths are checked segment by segment and rebuilt, so `..`, `%` and empty segments are refused). Uploads are
+  capped (4 a lease, 2 GiB each), only a lease's own uploads can be finalized, read, deleted or named by a session call
+  (install, camera-video, microphone-audio, gallery), and they are deleted when the lease ends; `restoreState`,
+  `saveState`, `orgId` and `devHost` are refused, and an idempotency key is scoped to the lease. Not through the broker:
+  the SDK's `settings` (PATCH), streamed logs and audio, and answers over 6 MB (the Lambda limit). dolphin-labs'
+  `.github/actions/run-cloud-lease` does the lease and its release.
+  `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends the lease (not a session's own `--hard-timeout`, which run.cloud
+  enforces: ask for a hard timeout as long as the lease may run), `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
+  sweep every minute deletes the session of an expired lease. Limits: 30 minutes a lease, 55 with renewals (under the
+  reaper's 60), 3 open per repository, 6 in all, 600 minutes a UTC day (the variables; unused minutes come back when a lease
+  ends early), 10 concurrent function runs. A lease and its counters change in one transaction. A create whose answer was
+  lost is found by its `lease` tag and deleted with the lease. Leases are in the DynamoDB table
+  `run-cloud-broker` for a week; each request is one JSON line in `/aws/lambda/run-cloud-broker` (lease, repo, run, actor,
+  route, status). Prefer it to a repository secret holding the key: the key stays in Secrets Manager and the function.
 
 - **Family's Telegram bot** (dolphin-labs `docs/family/FAMILY.md`, "Messaging surfaces").
   `family/telegram-bot` in us-west-1, JSON `{"TELEGRAM_BOT_TOKEN": ...}`. The secret's own policy, in
