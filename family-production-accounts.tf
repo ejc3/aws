@@ -184,7 +184,7 @@ module "family_prod_account" {
   }
   email_sender = var.family_production_email_enabled ? merge(local.family_email_sender, {
     manage_mail_from_dns     = false
-    configuration_set_name   = module.family_production_email[0].configuration_set_name
+    configuration_set        = module.family_production_email[0].configuration_set
     email_forwarding_enabled = false
   }) : null
   monthly_budget_usd = 150

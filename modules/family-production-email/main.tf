@@ -5,6 +5,10 @@ terraform {
   }
 }
 
+variable "account_id" {
+  type = string
+}
+
 variable "zone_id" {
   type = string
 }
@@ -51,6 +55,13 @@ resource "aws_sesv2_configuration_set" "family" {
 
 resource "aws_sesv2_account_suppression_attributes" "family" {
   suppressed_reasons = ["BOUNCE", "COMPLAINT"]
+
+  lifecycle {
+    precondition {
+      condition     = data.aws_caller_identity.current.account_id == var.account_id
+      error_message = "Only the designated Family production account may receive the account-wide SES suppression settings."
+    }
+  }
 }
 
 resource "aws_sns_topic" "feedback" {
@@ -122,9 +133,10 @@ resource "aws_cloudwatch_metric_alarm" "reputation" {
   evaluation_periods  = 1
   comparison_operator = "GreaterThanThreshold"
   threshold           = each.value.threshold
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [data.aws_sns_topic.family_alerts.arn]
-  tags                = local.tags
+  # Sparse traffic must not clear an alarm before a healthy datapoint arrives.
+  treat_missing_data = "ignore"
+  alarm_actions      = [data.aws_sns_topic.family_alerts.arn]
+  tags               = local.tags
 }
 
 resource "cloudflare_dns_record" "dmarc" {
@@ -137,7 +149,14 @@ resource "cloudflare_dns_record" "dmarc" {
   comment = "Family SES aggregate reports. Review before changing the DMARC policy."
 }
 
-output "configuration_set_name" {
-  value      = aws_sesv2_configuration_set_event_destination.feedback.configuration_set_name
-  depends_on = [aws_sesv2_account_suppression_attributes.family]
+output "configuration_set" {
+  value = {
+    name = aws_sesv2_configuration_set_event_destination.feedback.configuration_set_name
+    arn  = aws_sesv2_configuration_set.family.arn
+  }
+
+  depends_on = [
+    aws_sesv2_account_suppression_attributes.family,
+    aws_cloudwatch_metric_alarm.reputation,
+  ]
 }

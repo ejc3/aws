@@ -14,17 +14,19 @@ locals {
   email_on            = var.email_sender != null
   email_mail_from_dns = try(var.email_sender.manage_mail_from_dns, false)
   email_mail_from     = local.email_on ? "bounce.${var.email_sender.domain}" : null
-  email_pointer = local.email_on ? {
+  email_pointer = local.email_on ? merge({
     identity_arn = aws_sesv2_email_identity.sender[0].arn
     from         = "${var.email_sender.from_local_part}@${var.email_sender.domain}"
-  } : null
+    }, var.email_sender.configuration_set == null ? {} : {
+    configuration_set_arn = var.email_sender.configuration_set.arn
+  }) : null
 }
 
 resource "aws_sesv2_email_identity" "sender" {
   provider               = aws.app
   count                  = local.email_on ? 1 : 0
   email_identity         = var.email_sender.domain
-  configuration_set_name = var.email_sender.configuration_set_name
+  configuration_set_name = try(var.email_sender.configuration_set.name, null)
   tags                   = { Name = var.email_sender.domain, App = var.app }
 }
 

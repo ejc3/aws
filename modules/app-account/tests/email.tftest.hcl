@@ -26,6 +26,7 @@ run "stage_keeps_the_original_identity_and_dns" {
   # The AWS mock does not populate the provider's optional computed DKIM block.
   plan_options {
     target = [
+      aws_ssm_parameter.pointer,
       aws_sesv2_email_identity.sender,
       aws_sesv2_email_identity_mail_from_attributes.sender,
       aws_sesv2_email_identity_feedback_attributes.sender,
@@ -38,6 +39,7 @@ run "stage_keeps_the_original_identity_and_dns" {
     condition = (
       length(aws_sesv2_email_identity.sender) == 1 &&
       aws_sesv2_email_identity.sender[0].configuration_set_name == null &&
+      !contains(keys(local.email_pointer), "configuration_set_arn") &&
       length(aws_sesv2_email_identity_feedback_attributes.sender) == 0 &&
       cloudflare_dns_record.sender_mail_from_mx[0].name == "bounce.family-mail.example.com" &&
       cloudflare_dns_record.sender_mail_from_mx[0].content == "feedback-smtp.us-west-1.amazonses.com" &&
@@ -55,6 +57,7 @@ run "the_production_identity_selects_the_new_set_and_reuses_stage_dns" {
   # The AWS mock does not populate the provider's optional computed DKIM block.
   plan_options {
     target = [
+      aws_ssm_parameter.pointer,
       aws_sesv2_email_identity.sender,
       aws_sesv2_email_identity_mail_from_attributes.sender,
       aws_sesv2_email_identity_feedback_attributes.sender,
@@ -65,7 +68,10 @@ run "the_production_identity_selects_the_new_set_and_reuses_stage_dns" {
 
   variables {
     email_sender = merge(var.email_sender, {
-      configuration_set_name   = "family-prod-sign-in"
+      configuration_set = {
+        name = "family-prod-sign-in"
+        arn  = "arn:aws:ses:us-west-1:111122223333:configuration-set/family-prod-sign-in"
+      }
       email_forwarding_enabled = false
       manage_mail_from_dns     = false
     })
@@ -75,6 +81,7 @@ run "the_production_identity_selects_the_new_set_and_reuses_stage_dns" {
     condition = (
       length(aws_sesv2_email_identity.sender) == 1 &&
       aws_sesv2_email_identity.sender[0].configuration_set_name == "family-prod-sign-in" &&
+      local.email_pointer.configuration_set_arn == "arn:aws:ses:us-west-1:111122223333:configuration-set/family-prod-sign-in" &&
       !aws_sesv2_email_identity_feedback_attributes.sender[0].email_forwarding_enabled &&
       aws_sesv2_email_identity_mail_from_attributes.sender[0].mail_from_domain == "bounce.family-mail.example.com" &&
       length(cloudflare_dns_record.sender_mail_from_mx) == 0 &&

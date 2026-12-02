@@ -111,11 +111,14 @@ variable "stage" {
 # can leave those records with their current owner.
 variable "email_sender" {
   type = object({
-    zone_id                  = string
-    domain                   = string
-    from_local_part          = string
-    manage_mail_from_dns     = optional(bool, true)
-    configuration_set_name   = optional(string)
+    zone_id              = string
+    domain               = string
+    from_local_part      = string
+    manage_mail_from_dns = optional(bool, true)
+    configuration_set = optional(object({
+      name = string
+      arn  = string
+    }))
     email_forwarding_enabled = optional(bool)
   })
   default = null

@@ -20,6 +20,7 @@ mock_provider "aws" {
 mock_provider "cloudflare" {}
 
 variables {
+  account_id    = "111122223333"
   zone_id       = "0123456789abcdef0123456789abcdef"
   sender_domain = "family-mail.example.com"
   dmarc_reports = "dmarc@example.com"
@@ -30,7 +31,8 @@ run "raw_feedback_stays_on_its_exact_topic" {
 
   assert {
     condition = (
-      output.configuration_set_name == "family-prod-sign-in" &&
+      output.configuration_set.name == "family-prod-sign-in" &&
+      output.configuration_set.arn == "arn:aws:ses:us-west-1:111122223333:configuration-set/family-prod-sign-in" &&
       aws_sesv2_configuration_set_event_destination.feedback.event_destination[0].enabled &&
       toset(aws_sesv2_configuration_set_event_destination.feedback.event_destination[0].matching_event_types) == toset(["BOUNCE", "COMPLAINT"]) &&
       aws_sesv2_configuration_set_event_destination.feedback.event_destination[0].sns_destination[0].topic_arn == aws_sns_topic.feedback.arn &&
@@ -91,6 +93,7 @@ run "only_aggregate_alarm_actions_reach_family_alerts" {
       alltrue([
         for alarm in aws_cloudwatch_metric_alarm.reputation : (
           alarm.namespace == "AWS/SES" &&
+          alarm.treat_missing_data == "ignore" &&
           length(coalesce(alarm.dimensions, {})) == 0 &&
           alarm.comparison_operator == "GreaterThanThreshold" &&
           toset(alarm.alarm_actions) == toset(["arn:aws:sns:us-west-1:111122223333:family-alerts"])
@@ -108,4 +111,14 @@ run "only_aggregate_alarm_actions_reach_family_alerts" {
     )
     error_message = "DMARC starts in monitoring mode and sends only aggregate reports."
   }
+}
+
+run "suppression_refuses_the_wrong_account" {
+  command = plan
+
+  variables {
+    account_id = "444455556666"
+  }
+
+  expect_failures = [aws_sesv2_account_suppression_attributes.family]
 }

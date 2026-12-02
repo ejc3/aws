@@ -135,8 +135,8 @@ class StateAndPointerTests(unittest.TestCase):
         self.assertEqual(keys, {"account_id", "region", "state_bucket", "terraform_role", "stage", "email"})
         stage = block("stage_pointer = local.stage_on ? {", STAGE)
         self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "tunnel_secret_name"})
-        email = block("email_pointer = local.email_on ? {", EMAIL)
-        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from"})
+        email = EMAIL.split("  email_pointer =", 1)[1].split("\n}", 1)[0]
+        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from", "configuration_set_arn"})
 
 
 class ProductionAccountTests(unittest.TestCase):
