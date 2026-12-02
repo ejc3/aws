@@ -823,7 +823,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   (`refresh-publish.yml`) and its production releases (`cloudflare-stage.yml`), through its
   `PRIORITY_RUNNER_SIZE` variable. The controller launches for `lp` first, then `lq`, then the rest, each oldest
   first (`PRIORITY_ORDER`). The production job's own lane (`prod-l`) also takes a release started after main's CI
-  (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077).
+  (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077), and one its CI
+  kicks once main's Linux gates pass (`repository_dispatch`, `main-ci-gates`).
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
