@@ -28,12 +28,13 @@ resource "aws_iam_role_policy_attachment" "dolphin_labs_costume_testflight_read"
   policy_arn = aws_iam_policy.app_store_connect_read.arn
 }
 
-# The existing app's identifiers are supplied through administration's private Terraform inputs.
-# Until supplied, the workflow refuses to build; no replacement app or Spotify identity is invented.
+# The existing app's identifiers, both public: the bundle id App Store Connect lists for "Dolphin Labs Costume Party",
+# and the Spotify PKCE client id (no secret) its shipped builds carry: the CostumeParty archive of 2026-10-30, the
+# "Costume Party" app in the Spotify dashboard (redirect costume://spotify). Set to null to leave a variable unset.
 variable "costume_testflight_bundle_id" {
   description = "Existing Costume Party bundle identifier; null leaves the environment variable unset"
   type        = string
-  default     = null
+  default     = "dev.dolphinlabs.costume"
   validation {
     condition     = var.costume_testflight_bundle_id == null || can(regex("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$", var.costume_testflight_bundle_id))
     error_message = "Use the existing app's dotted bundle identifier."
@@ -43,7 +44,7 @@ variable "costume_testflight_bundle_id" {
 variable "costume_testflight_spotify_client_id" {
   description = "Existing Costume Party Spotify client identifier; null leaves the environment variable unset"
   type        = string
-  default     = null
+  default     = "7ba5a9663a1848d9ade2ed8679b2eee4"
   validation {
     condition     = var.costume_testflight_spotify_client_id == null || can(regex("^[A-Za-z0-9]{32}$", var.costume_testflight_spotify_client_id))
     error_message = "Use the existing Spotify app's 32-character client identifier."
