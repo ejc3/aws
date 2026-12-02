@@ -1,5 +1,7 @@
 locals {
   family_backup_storage_enabled      = false
+  family_backup_ledger_enabled       = false
+  family_erasure_ledger_name         = "family-backup-erasure"
   family_regional_rds_backup_enabled = false
 }
 
@@ -44,8 +46,33 @@ module "family_backup" {
   bootstrap_role_name    = local.family_production_appliers.bootstrap_role_name
   enable_rds_replication = local.family_regional_rds_backup_enabled
   rds_storage_keys       = var.family_rds_recovery_storage_keys
+  ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
+  depends_on             = [aws_organizations_policy_attachment.family_backup_ledger]
 }
 
 output "family_backup" {
   value = one(module.family_backup[*].recovery)
+}
+
+# The OU's startup ceiling has the table name and region. Bind the provisioned account ID
+# before creating the replica, since Organizations does not assign it until after OU bootstrap.
+resource "aws_organizations_policy" "family_backup_ledger" {
+  count = local.family_backup_storage_enabled && local.family_backup_ledger_enabled ? 1 : 0
+  name  = "family-backup-erasure-ledger"
+  type  = "SERVICE_CONTROL_POLICY"
+  content = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid         = "DenyOtherReplicaAccounts"
+      Effect      = "Deny"
+      Action      = "dynamodb:CreateTableReplica"
+      NotResource = "arn:aws:dynamodb:${local.family_recovery_region}:${module.family_backup_account.account_id}:table/${local.family_erasure_ledger_name}"
+    }]
+  })
+}
+
+resource "aws_organizations_policy_attachment" "family_backup_ledger" {
+  count     = length(aws_organizations_policy.family_backup_ledger)
+  policy_id = aws_organizations_policy.family_backup_ledger[0].id
+  target_id = module.family_backup_account.account_id
 }

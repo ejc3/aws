@@ -4,6 +4,24 @@ locals {
   access_role_arn    = "arn:aws:iam::${aws_organizations_account.this.id}:role/${var.appliers.bootstrap_role_name}"
   allowed_regions    = var.recovery == null ? [var.region] : [var.region, var.recovery.region]
   bucket_regions     = try(var.recovery.allow_buckets, false) ? local.allowed_regions : [var.region]
+
+  recovery_table_name = try(var.recovery.dynamodb_replica_table, null)
+  recovery_table_actions = local.recovery_table_name == null ? [] : [
+    "dynamodb:BatchWriteItem",
+    "dynamodb:CreateTable",
+    "dynamodb:CreateTableReplica",
+    "dynamodb:DeleteItem",
+    "dynamodb:DescribeContinuousBackups",
+    "dynamodb:DescribeTable",
+    "dynamodb:GetItem",
+    "dynamodb:ListTagsOfResource",
+    "dynamodb:PutItem",
+    "dynamodb:Query",
+    "dynamodb:Scan",
+    "dynamodb:UpdateContinuousBackups",
+    "dynamodb:UpdateItem",
+    "dynamodb:UpdateTable",
+  ]
 }
 
 resource "aws_organizations_organizational_unit" "this" {
@@ -79,11 +97,11 @@ resource "aws_organizations_policy" "recovery" {
   type        = "SERVICE_CONTROL_POLICY"
   content = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "DenyNonRecoveryActionsInRecoveryRegion"
         Effect    = "Deny"
-        NotAction = concat(var.global_actions, var.recovery.actions)
+        NotAction = concat(var.global_actions, var.recovery.actions, local.recovery_table_actions)
         Resource  = "*"
         Condition = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
       },
@@ -164,17 +182,39 @@ resource "aws_organizations_policy" "recovery" {
         # role and destination policies in A5 constrain its S3 replication to the dump buckets.
         Sid    = "DenyUnreviewedCrossRegionCopies"
         Effect = "Deny"
-        Action = concat([
-          "backup:StartCopyJob",
-          "cloudformation:CreateStackInstances",
-          "dynamodb:CreateTableReplica",
-          "ecr:PutReplicationConfiguration",
-          "lambda:EnableReplication*",
-          "secretsmanager:ReplicateSecretToRegions",
-        ], var.recovery.allow_buckets ? [] : ["s3:PutReplicationConfiguration"])
+        Action = concat(
+          ["backup:StartCopyJob", "cloudformation:CreateStackInstances"],
+          local.recovery_table_name == null ? ["dynamodb:CreateTableReplica"] : [],
+          ["ecr:PutReplicationConfiguration", "lambda:EnableReplication*", "secretsmanager:ReplicateSecretToRegions"],
+          var.recovery.allow_buckets ? [] : ["s3:PutReplicationConfiguration"],
+        )
         Resource = "*"
       },
-    ]
+      ], [for statement in [
+        {
+          Sid         = "DenyOtherRecoveryTables"
+          Effect      = "Deny"
+          Action      = local.recovery_table_actions
+          NotResource = "arn:aws:dynamodb:${var.recovery.region}:*:table/${coalesce(local.recovery_table_name, "disabled")}"
+          Condition   = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
+        },
+        {
+          Sid         = "DenyOtherGlobalTableReplicas"
+          Effect      = "Deny"
+          Action      = "dynamodb:CreateTableReplica"
+          NotResource = "arn:aws:dynamodb:${var.recovery.region}:*:table/${coalesce(local.recovery_table_name, "disabled")}"
+        },
+        {
+          Sid      = "DenyReplicaCreationByOtherRoles"
+          Effect   = "Deny"
+          Action   = "dynamodb:CreateTableReplica"
+          Resource = "*"
+          # This OU has one account. Its ID is not assigned until after this SCP attaches.
+          Condition = { ArnNotLike = {
+            "aws:PrincipalArn" = "arn:aws:iam::*:role/${var.appliers.bootstrap_role_name}"
+          } }
+        },
+    ] : statement if local.recovery_table_name != null])
   })
 }
 

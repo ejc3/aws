@@ -47,15 +47,31 @@ variable "rds_storage_keys" {
   }
 }
 
+variable "ledger_name" {
+  type    = string
+  default = null
+}
+
 locals {
-  production_root      = "arn:aws:iam::${var.production_account_id}:root"
-  production_bootstrap = "arn:aws:iam::${var.production_account_id}:role/${var.bootstrap_role_name}"
-  backup_root          = "arn:aws:iam::${var.backup_account_id}:root"
-  backup_bootstrap     = "arn:aws:iam::${var.backup_account_id}:role/${var.bootstrap_role_name}"
+  production_root  = "arn:aws:iam::${var.production_account_id}:root"
+  backup_root      = "arn:aws:iam::${var.backup_account_id}:root"
+  backup_bootstrap = "arn:aws:iam::${var.backup_account_id}:role/${var.bootstrap_role_name}"
 }
 
 output "recovery" {
   value = {
-    rds_replicated_backup_arn = one(aws_db_instance_automated_backups_replication.production[*].arn)
+    rds_replicated_backup_arn = one(aws_db_instance_automated_backups_replication.production[*].id)
+    dumps = {
+      writer_role_arn  = aws_iam_role.dump_writer.arn
+      primary_bucket   = local.dump_primary_bucket
+      recovery_bucket  = local.dump_recovery_bucket
+      primary_key_arn  = aws_kms_key.dump.arn
+      recovery_key_arn = aws_kms_replica_key.dump.arn
+    }
+    ledger = var.ledger_name == null ? null : {
+      primary_table_arn = aws_dynamodb_table.ledger[0].arn
+      writer_role_arn   = aws_iam_role.ledger_writer[0].arn
+      key_secret_arn    = aws_secretsmanager_secret.ledger_key[0].arn
+    }
   }
 }

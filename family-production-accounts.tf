@@ -202,10 +202,11 @@ module "family_backup_account" {
   appliers                = local.family_production_appliers
   bootstrap_audit_key_arn = aws_kms_key.security_cloudtrail.arn
   recovery = {
-    region        = local.family_recovery_region
-    peer_vpc_arn  = data.aws_vpc.selected.arn
-    actions       = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])
-    allow_buckets = true
+    region                 = local.family_recovery_region
+    peer_vpc_arn           = data.aws_vpc.selected.arn
+    actions                = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])
+    allow_buckets          = true
+    dynamodb_replica_table = local.family_backup_storage_enabled && local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   }
   depends_on = [terraform_data.family_production_addresses, aws_iam_role_policy.family_bootstrap_pin]
 }

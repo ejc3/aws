@@ -188,7 +188,7 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
         self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])', backup)
         self.assertNotIn('"rds:CreateDBInstance"', prod)
-        self.assertIn("allow_buckets = true", backup)
+        self.assertRegex(backup, r"\ballow_buckets\s*=\s*true\b")
         self.assertNotIn("allow_buckets", prod)
         self.assertNotRegex(PRODUCTION, r'"(?:rds|s3|kms|ec2):\*"')
         self.assertIn('"rds:StartDBInstanceAutomatedBackupsReplication"', PRODUCTION)

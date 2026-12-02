@@ -245,3 +245,44 @@ run "the_dump_account_can_create_the_destination_bucket_without_a_budget" {
     error_message = "Recovery database creation must refuse the public default if accessibility is omitted."
   }
 }
+
+run "one_named_backup_ledger_replica_can_be_created" {
+  command = plan
+
+  variables {
+    appliers = merge(var.appliers, { restrict_bootstrap = true, bootstrap_role_name = "ExampleBootstrap" })
+    recovery = {
+      peer_vpc_arn           = "arn:aws:ec2:us-west-1:111122223333:vpc/vpc-0123456789abcdef0"
+      region                 = "us-west-2"
+      actions                = ["kms:CreateKey"]
+      allow_buckets          = true
+      dynamodb_replica_table = "family-backup-erasure"
+    }
+  }
+
+  assert {
+    condition = contains(one([
+      for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+      statement.NotAction if statement.Sid == "DenyNonRecoveryActionsInRecoveryRegion"
+    ]), "dynamodb:CreateTableReplica")
+    error_message = "The regional ceiling must admit the declared replica operation."
+  }
+
+  assert {
+    condition = (
+      !contains(one([
+        for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+        statement.Action if statement.Sid == "DenyUnreviewedCrossRegionCopies"
+      ]), "dynamodb:CreateTableReplica") &&
+      one([
+        for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+        statement.NotResource if statement.Sid == "DenyOtherGlobalTableReplicas"
+      ]) == "arn:aws:dynamodb:us-west-2:*:table/family-backup-erasure" &&
+      one([
+        for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+        statement.Condition.ArnNotLike["aws:PrincipalArn"] if statement.Sid == "DenyReplicaCreationByOtherRoles"
+      ]) == "arn:aws:iam::*:role/ExampleBootstrap"
+    )
+    error_message = "The backup OU feature relaxes the denial only for its named recovery table and the bootstrap role."
+  }
+}
