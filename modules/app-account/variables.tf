@@ -35,14 +35,39 @@ variable "appliers" {
     pinned_role_arn      = string
     applier_instance_arn = string
     nextjs_dev_role_arn  = optional(string)
+    restrict_bootstrap   = optional(bool, false)
+    bootstrap_role_name  = optional(string, "OrganizationAccountAccessRole")
   })
+  validation {
+    condition     = !var.appliers.restrict_bootstrap || var.appliers.nextjs_dev_role_arn == null
+    error_message = "A restricted bootstrap role requires exactly one pinned applier."
+  }
+}
+variable "recovery" {
+  type = object({
+    region        = string
+    actions       = list(string)
+    allow_buckets = optional(bool, false)
+  })
+  default     = null
+  description = "Additional region, with only the listed recovery actions and optional bucket creation."
+  validation {
+    condition     = var.recovery == null ? true : var.recovery.region != var.region && length(var.recovery.actions) > 0
+    error_message = "Recovery must name a different region and at least one action."
+  }
 }
 variable "monthly_budget_usd" {
-  type = number
+  type    = number
+  default = null
 }
 variable "budget_email" {
   type      = string
   sensitive = true
+  default   = null
+  validation {
+    condition     = var.monthly_budget_usd == null || var.budget_email != null
+    error_message = "A configured monthly budget needs an alert recipient."
+  }
 }
 
 # The app's staging host (optional): a remote-managed tunnel to its task, one hostname, and Access.

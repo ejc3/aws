@@ -1,7 +1,9 @@
 locals {
   account_id         = aws_organizations_account.this.id
   terraform_role_arn = "arn:aws:iam::${aws_organizations_account.this.id}:role/${var.app}-terraform"
-  access_role_arn    = "arn:aws:iam::${aws_organizations_account.this.id}:role/OrganizationAccountAccessRole"
+  access_role_arn    = "arn:aws:iam::${aws_organizations_account.this.id}:role/${var.appliers.bootstrap_role_name}"
+  allowed_regions    = var.recovery == null ? [var.region] : [var.region, var.recovery.region]
+  bucket_regions     = try(var.recovery.allow_buckets, false) ? local.allowed_regions : [var.region]
 }
 
 resource "aws_organizations_organizational_unit" "this" {
@@ -14,7 +16,7 @@ resource "aws_organizations_account" "this" {
   name                       = var.app
   email                      = var.email
   parent_id                  = aws_organizations_organizational_unit.this.id
-  role_name                  = "OrganizationAccountAccessRole"
+  role_name                  = var.appliers.bootstrap_role_name
   iam_user_access_to_billing = "DENY"
   close_on_deletion          = false
   lifecycle {
@@ -28,17 +30,17 @@ resource "aws_organizations_account" "this" {
 # ------------------------------------------------------------------------------------------ guardrails
 resource "aws_organizations_policy" "guardrails" {
   name        = "${var.app}-guardrails"
-  description = "${var.ou_name} OU: ${var.region} only, no leaving the organization, no IAM users or access keys (modules/app-account)"
+  description = var.recovery == null ? "${var.ou_name} OU: ${var.region} only, no leaving the organization, no IAM users or access keys (modules/app-account)" : "${var.ou_name} OU: ${var.region} with scoped recovery in ${var.recovery.region}, no leaving the organization or IAM users and keys"
   type        = "SERVICE_CONTROL_POLICY"
   content = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "DenyOutsideTheAppsRegion"
         Effect    = "Deny"
         NotAction = var.global_actions
         Resource  = "*"
-        Condition = { StringNotEquals = { "aws:RequestedRegion" = [var.region] } }
+        Condition = { StringNotEquals = { "aws:RequestedRegion" = local.allowed_regions } }
       },
       {
         Sid      = "DenyLeavingTheOrganization"
@@ -59,11 +61,62 @@ resource "aws_organizations_policy" "guardrails" {
         Action   = "s3:CreateBucket"
         Resource = "*"
         Condition = {
-          StringNotEquals = { "s3:LocationConstraint" = [var.region] }
+          StringNotEquals = { "s3:LocationConstraint" = local.bucket_regions }
           Null            = { "s3:LocationConstraint" = "false" }
         }
       },
-    ]
+      ], flatten([for recovery in var.recovery[*] : [
+        {
+          Sid       = "DenyNonRecoveryActionsInRecoveryRegion"
+          Effect    = "Deny"
+          NotAction = concat(var.global_actions, recovery.actions)
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:RequestedRegion" = recovery.region } }
+        },
+        {
+          Sid       = "DenyKeyReplicationBeyondRecoveryRegion"
+          Effect    = "Deny"
+          Action    = "kms:ReplicateKey"
+          Resource  = "*"
+          Condition = { StringNotEquals = { "kms:ReplicaRegion" = recovery.region } }
+        },
+        {
+          # ReplicateKey authorizes CreateKey in the destination as a replica.
+          Sid      = "DenyNonReplicaKeysInRecoveryRegion"
+          Effect   = "Deny"
+          Action   = "kms:CreateKey"
+          Resource = "*"
+          Condition = {
+            StringEquals    = { "aws:RequestedRegion" = recovery.region }
+            StringNotEquals = { "kms:MultiRegionKeyType" = "REPLICA" }
+          }
+        },
+        {
+          Sid      = "DenyPublicRecoveryDatabases"
+          Effect   = "Deny"
+          Action   = ["rds:RestoreDBInstanceToPointInTime", "rds:ModifyDBInstance"]
+          Resource = "*"
+          Condition = {
+            StringEquals = { "aws:RequestedRegion" = recovery.region }
+            Bool         = { "rds:PubliclyAccessible" = "true" }
+          }
+        },
+        {
+          # These calls can initiate writes elsewhere from the primary region. The backup account's
+          # role and destination policies in A5 constrain its S3 replication to the dump buckets.
+          Sid    = "DenyUnreviewedCrossRegionCopies"
+          Effect = "Deny"
+          Action = concat([
+            "backup:StartCopyJob",
+            "cloudformation:CreateStackInstances",
+            "dynamodb:CreateTableReplica",
+            "ecr:PutReplicationConfiguration",
+            "lambda:EnableReplication*",
+            "secretsmanager:ReplicateSecretToRegions",
+          ], recovery.allow_buckets ? [] : ["s3:PutReplicationConfiguration"])
+          Resource = "*"
+        },
+    ]]))
   })
 }
 
@@ -148,13 +201,9 @@ resource "aws_s3_bucket_policy" "state" {
   depends_on = [aws_s3_bucket_public_access_block.state]
 }
 
-# ------------------------------------------------------------------------------------------ apply role
-resource "aws_iam_role" "terraform" {
-  provider             = aws.app
-  name                 = "${var.app}-terraform"
-  description          = var.appliers.nextjs_dev_role_arn == null ? "Applies ${var.app}'s Terraform from the designated administration instance." : "Applies ${var.app}'s Terraform in this account. Assumable only from fcvm-metal-arm's instance and the owner's nextjs-ct container (ejc3/aws modules/app-account)."
-  max_session_duration = 3600
-  assume_role_policy = jsonencode({
+# ------------------------------------------------------------------------------------------ apply roles
+locals {
+  apply_trust = jsonencode({
     Version = "2012-10-17"
     Statement = concat([{
       Sid       = var.appliers.nextjs_dev_role_arn == null ? "DesignatedAdministrationInstance" : "FcvmArmOnly"
@@ -169,7 +218,27 @@ resource "aws_iam_role" "terraform" {
       Action    = "sts:AssumeRole"
     }])
   })
-  tags = { Name = "${var.app}-terraform", Managed = "terraform" }
+}
+
+# AWS Organizations creates the bootstrap role with management-account-wide trust. For a restricted
+# account, import it on the first apply and narrow it to the same machine as the workload apply role.
+resource "aws_iam_role" "organization_access" {
+  count              = var.appliers.restrict_bootstrap ? 1 : 0
+  provider           = aws.app
+  name               = var.appliers.bootstrap_role_name
+  assume_role_policy = local.apply_trust
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_iam_role" "terraform" {
+  provider             = aws.app
+  name                 = "${var.app}-terraform"
+  description          = var.appliers.nextjs_dev_role_arn == null ? "Applies ${var.app}'s Terraform from the designated administration instance." : "Applies ${var.app}'s Terraform in this account. Assumable only from fcvm-metal-arm's instance and the owner's nextjs-ct container (ejc3/aws modules/app-account)."
+  max_session_duration = 3600
+  assume_role_policy   = local.apply_trust
+  tags                 = { Name = "${var.app}-terraform", Managed = "terraform" }
 }
 resource "aws_iam_role_policy_attachment" "terraform_admin" {
   provider   = aws.app
@@ -179,6 +248,7 @@ resource "aws_iam_role_policy_attachment" "terraform_admin" {
 
 # ------------------------------------------------------------------------------------------ budget
 resource "aws_budgets_budget" "monthly" {
+  count        = var.monthly_budget_usd == null ? 0 : 1
   provider     = aws.app
   name         = "${var.app}-monthly"
   budget_type  = "COST"
@@ -201,10 +271,15 @@ resource "aws_budgets_budget" "monthly" {
   }
 }
 
+moved {
+  from = aws_budgets_budget.monthly
+  to   = aws_budgets_budget.monthly[0]
+}
+
 # ------------------------------------------------------------------------------------------ pointer
 locals {
   # What the app's repository's backend and provider name (no credentials; Access's audience tag is not a secret).
-  pointer = {
+  account_pointer = {
     account_id     = local.account_id
     region         = var.region
     state_bucket   = aws_s3_bucket.state.bucket
@@ -212,6 +287,7 @@ locals {
     stage          = var.stage == null ? null : local.stage_pointer
     email          = local.email_pointer
   }
+  pointer = merge(local.account_pointer, var.recovery == null ? {} : { recovery_region = var.recovery.region })
 }
 #   aws ssm get-parameter --region <region> --name /infra/<app> --query Parameter.Value --output text
 resource "aws_ssm_parameter" "pointer" {
