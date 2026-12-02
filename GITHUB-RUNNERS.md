@@ -807,10 +807,18 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 - **Labels.** A job is served only if every label it asks for is one these runners carry:
   `self-hosted`, `linux`, `x64`, the repo label (`cc-games`, `dolphin`, `imagine` or `constellation`) and one size
   (`s` 2xlarge, `l` 8xlarge, `xl` 16xlarge). So `runs-on: [self-hosted, dolphin, l]`.
-  One more size, `lq`, is `l` for a merge queue's batch jobs alone (dolphin-labs' pooled queue, its
-  `MERGE_QUEUE_RUNNER_SIZE` variable): its runners carry `lq`, not `l`, so they take only those jobs, and the
-  controller launches for `lq` jobs first, ahead of older jobs of every other size (`PRIORITY_SIZES`), so a batch,
-  which is what lands on main, does not wait behind PR runs at the repo's cap.
+  One more size, `lq`, is `l` for what lands and releases: dolphin-labs' merge queue batches and main's own CI runs
+  (its pushes and the queue's control), through its `MERGE_QUEUE_RUNNER_SIZE` variable (dolphin-labs #3755): its runners
+  carry `lq`, not `l`, so no job on `l` can take them (the controller matches labels only: it does not check which
+  branch, event or workflow asks for `lq`, so the exclusivity is dolphin-labs' convention), and the controller launches for `lq` jobs first, ahead
+  of older jobs of every other size (`PRIORITY_SIZES`), so landing does not wait behind PR runs at the repo's cap.
+  **A launch is not a reservation.** The controller launches a host for one queued job, but GitHub gives the new
+  runner to whichever queued job its labels match, often a newer one. So the controller's oldest-first order holds
+  only between labels, never within one. On 2026-12-02 (dolphin-labs #3749), with dolphin-labs at its 512-vCPU
+  cap, the controller launched twelve `l` hosts for main's three waiting Family jobs, oldest first. Newer
+  pull-request jobs took every one (for example `i-0ce7f74378912c32b`, launched for job 143550486988, ran job
+  143561688668), and main's jobs waited 34 minutes until they were cancelled. A job class that must go first needs
+  its own label.
   And `lp`, `l` again, for the jobs that go ahead of even a batch: dolphin-labs' data refresh validations
   (`refresh-publish.yml`) and its production releases (`cloudflare-stage.yml`), through its
   `PRIORITY_RUNNER_SIZE` variable. The controller launches for `lp` first, then `lq`, then the rest, each oldest
