@@ -19,7 +19,9 @@
 # The container holds LIGHTS_AWS_ACCESS_KEY_ID, LIGHTS_AWS_SECRET_ACCESS_KEY, LIGHTS_BEDROCK_REGION and
 # LIGHTS_BEDROCK_MODEL, the phone's sign-in settings (lights-signin.tf), the gear photos' key, region and archive
 # (lights-gear-photos.tf, a user of the constellation account), and receipts by email (lights-receipts.tf): the parser's
-# function URL and region, and the address's domain and local part. The key is in Terraform state, as the moderation Workers' keys are.
+# function URL and region, and the address's domain and local part. The 17TRACK tracking key (LIGHTS_TRACKING_API_KEY) is
+# not here: scripts/workers-stage-secrets.sh lights reads the plain-string secret lights/tracking-api-key itself, so the
+# value never enters Terraform state. The key is in Terraform state, as the moderation Workers' keys are.
 #   Rotate: terraform apply -replace='aws_iam_access_key.lights_vision_worker', then scripts/workers-stage-secrets.sh
 #   lights, after a deploy has finished.
 #
@@ -74,8 +76,9 @@ resource "aws_secretsmanager_secret_policy" "lights_vision_worker" {
 
 resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
   secret_id = aws_secretsmanager_secret.lights_vision_worker.id
-  # Photos on gear (lights-gear-photos.tf) add their key, region and archive bucket.
-  secret_string = jsonencode(merge(local.lights_gear_photos_stage_secrets, {
+  # Photos on gear (lights-gear-photos.tf) add their key, region and archive bucket; a house's own sequences
+  # (lights-own-shows.tf) add their archive bucket.
+  secret_string = jsonencode(merge(local.lights_gear_photos_stage_secrets, local.lights_own_shows_stage_secrets, {
     LIGHTS_AWS_ACCESS_KEY_ID     = aws_iam_access_key.lights_vision_worker.id
     LIGHTS_AWS_SECRET_ACCESS_KEY = aws_iam_access_key.lights_vision_worker.secret
     LIGHTS_BEDROCK_REGION        = local.bedrock_haiku_region
@@ -85,7 +88,9 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     LIGHTS_TOKEN_KEY   = random_bytes.lights_token_key.hex
     ACCESS_TEAM_DOMAIN = local.browser_manager_issuer
     ACCESS_AUD         = cloudflare_zero_trust_access_application.lights_stage_smoke.aud
-    # Sign in with Apple (constellation worker/apple.ts): the audience Apple's identity tokens name (lights-prod.tf).
+    # Sign in with Apple (constellation worker/apple.ts): the audience Apple's identity tokens name, the iPhone app's bundle
+    # id (public, visible on the App Store; lights-prod.tf holds it for both Workers). Not a secret; here so the Worker has
+    # one place to read it from.
     APPLE_BUNDLE_ID = local.lights_bundle_id
     # The agent token route (POST /api/v1/token): the remote MCP Worker presents this shared secret for a
     # token for the person it signed in (constellation-mcp-stage.tf holds the other side).
@@ -97,6 +102,8 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     LIGHTS_RECEIPTS_REGION     = var.aws_region
     LIGHTS_RECEIPTS_DOMAIN     = local.lights_receipts_domain
     LIGHTS_RECEIPTS_LOCAL_PART = local.lights_receipts_local_part
+    # The operator's secret for the nightly backup and restore routes (lights-backups.tf); also in lights/admin-secret.
+    LIGHTS_ADMIN_SECRET = random_password.lights_admin_secret.result
   }))
 
   lifecycle {

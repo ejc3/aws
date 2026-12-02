@@ -104,6 +104,21 @@ locals {
       resource_ids        = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/nextjs-ct-member-"]
       resource_tags       = []
     },
+    {
+      # Lambda.1 (the function policy allows public access) on run-cloud-broker only: its function URL is public on
+      # purpose (run-cloud-broker.tf). The policy admits lambda:InvokeFunctionUrl with FunctionUrlAuthType NONE and
+      # lambda:InvokeFunction only through the URL, and the function authenticates every route itself (a GitHub OIDC
+      # token from an allowed repository, then a lease token); it is capped at 10 concurrent runs. Any other public
+      # function still alerts.
+      name                = "run-cloud-broker-public-url-by-design"
+      order               = 12
+      description         = "Lambda.1 on the run-cloud-broker function only: its URL is public by design and the function authenticates every call itself (GitHub OIDC, then a lease token). Any other public function still alerts."
+      note                = "run-cloud-broker's function URL is public by design; the function authenticates every call (run-cloud-broker.tf). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = [aws_lambda_function.run_cloud_broker.arn]
+      resource_tags       = []
+    },
   ]
 
   # EC2.18 / EC2.19 (open to the internet) on exactly the groups that open SSH (22) and Eternal Terminal (2022) to the

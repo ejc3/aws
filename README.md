@@ -109,7 +109,7 @@ is required when the stack eventually returns to the upstream provider namespace
 
 ### Family API staging releases
 
-Merging `ejc3/constellation` main runs its Family API deployment. The GitHub
+Merging `dolphin-labs-hq/dolphin-labs` main runs its Family API deployment (`family-deploy-api.yml`). The GitHub
 `family-stage` environment supplies `FAMILY_STAGE_DEPLOY_ROLE_ARN`. AWS verifies
 the GitHub-issued environment subject, repository identity and main branch before
 issuing short-lived credentials in the Family account. The ECR push permission
@@ -124,18 +124,80 @@ started and rejects stale retries. Its response acknowledges the roll request.
 The workflow verifies the commit and Family route on the public staging hostname.
 
 For the initial cutover, seed the rolling tag from the running API task's image
-digest. Apply the Family app stack from constellation to make only that ECR tag
+digest. Apply the Family app stack from dolphin-labs (`apps/family/infra`) to make only that ECR tag
 mutable and point the staging task at it. The release function refuses to roll
 a task that still uses the old fixed tag. To roll back after a failed smoke
 check, revert the change on main and deploy that commit through the same workflow.
 
-**Moving into `dolphin-labs-hq/dolphin-labs`** (its `docs/MONOREPO-MOVE.md`, phases 5 to 8). During the
-cutover `family-stage-api-ci` trusts two workflows, each on `main` in its repository's `family-stage`
-environment and pinned by `job_workflow_ref`: constellation's `deploy-family-api.yml` and dolphin-labs'
-`family-deploy-api.yml`. Both repositories have the main-only `family-stage` environment with
-`FAMILY_STAGE_DEPLOY_ROLE_ARN` (`family-stage-github.tf`). dolphin-labs sends `run_number + 1000` to the
-release function, because run numbers count per workflow. Phase 6 disables constellation's workflow before
-the first deploy from dolphin-labs. Phase 8 removes constellation's subject and environment.
+**Where it deploys from.** `family-stage-api-ci` trusts one workflow, dolphin-labs' `family-deploy-api.yml`, on
+`main` in its main-only `family-stage` environment, pinned by `job_workflow_ref`. That environment holds
+`FAMILY_STAGE_DEPLOY_ROLE_ARN` (`family-stage-github.tf`). dolphin-labs sends `run_number + 1000` to the release
+function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
+`docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
+
+### Family web staging
+
+Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms
+the existing staging review account belongs to the designated synthetic household. Add
+the object with `review_email` and `household_id` (a string) to the protected `people/addresses`
+input alongside its existing keys, then apply from the jumpbox. Keep both values out of Git
+and logs.
+
+Terraform sets the `FAMILY_STAGE_REVIEW_EMAIL` secret and the `FAMILY_STAGE_SMOKE_HOUSEHOLD`
+and `FAMILY_STAGE_SYNC_URL` variables in the `dolphin-labs` repository's main-only
+`cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
+
+Before releasing the web build, copy the public `stage.site_access_aud` from `/infra/family`
+into the Family app stack's private staging settings and apply that stack. The API uses the
+audience of `cloudflare_zero_trust_access_application.family_stage_check` to verify the
+signed assertion from the exact `family-stage` Worker hostname. People sign in once through
+Cloudflare Access.
+
+The workflow stops before deploying if a required input is missing. The browser smoke opens
+the Worker with its existing hostname-scoped Access service token. It then signs in to Family
+with the synthetic review account, verifies household membership and cleans up the changes it makes.
+
+### Family staging MCP
+
+`family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
+two switches. Both are false, so merging and applying creates nothing. Flip them in this order:
+
+1. **`family_mcp_stage_enabled = true`**, apply. It creates the Access for SaaS (OIDC) application, which admits the
+   family allowlist (`cc_games_allowed`) only, the `family-mcp-stage-oauth` KV namespace with its id as
+   `FAMILY_MCP_STAGE_KV_ID` in dolphin-labs' main-only `cloudflare-deploy` environment, the service secret, and
+   `workers-stage/family-mcp` (administration only, every value Terraform's). Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false.
+   Then run `scripts/workers-stage-secrets.sh family-mcp`. It refuses the load unless all eight names are present.
+3. Give the API the same service secret. In dolphin-labs, add `FAMILY_SERVICE_SECRET` to the staging task's `secrets`
+   (`apps/family/infra/apps/family`). From a jumpbox, put the value into the Family account's
+   `constellation/nonprod/family-service` on stdin:
+
+   ```bash
+   FAMILY=$(terraform output -json family_terraform | jq -r .account_id)
+   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::$FAMILY:role/OrganizationAccountAccessRole" \
+     --role-session-name family-service --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+   aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/family-mcp \
+     --query SecretString --output text | jq -c '{FAMILY_SERVICE_SECRET}' |
+     AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST aws secretsmanager put-secret-value \
+       --region us-west-1 --secret-id constellation/nonprod/family-service --secret-string file:///dev/stdin
+   unset AK SK ST
+   ```
+
+   Then apply the Family app stack, which starts a task that reads it.
+4. The stage operator checks the OAuth gate before routing. The application's only policy is `cc_games_allowed`.
+   A browser signed in outside the allowlist is refused at the application's authorization URL.
+   `npx wrangler secret list --name family-mcp-stage` shows the eight names.
+5. **`family_mcp_stage_routed = true`**, apply. The hostname `family-mcp-stage.dolphin-labs.dev` goes to the Worker,
+   and then an exact-host Access bypass, so MCP clients reach `/mcp` without the `*.dolphin-labs.dev` GitHub login. The
+   plan refuses this switch without the first one.
+
+Acceptance uses a synthetic household. Check that a signed-out call to `/mcp` gets 401. Start one change from an
+authorized staging MCP client and open the returned `/requests/` link as its parent. The change must start only after
+that approval. Remove the scratch fixture afterwards.
+
+To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes first, then the hostname. The first
+switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
+`terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
 
 ### Family public pages
 
@@ -462,6 +524,12 @@ simulator sessions and running non-persistent sandboxes left running: no inactiv
 cap (after 5 minutes), idle for 10 minutes (sandboxes only report activity, so for simulators it goes by age), or older
 than 60 minutes, whatever its timeouts. Anything tagged `keep=true`, persistent sandboxes and boxes are never deleted. The
 three numbers are the `run_cloud_reaper_*` variables; `{"dry_run": true}` shows the decisions without deleting.
+
+CI uses run.cloud through the `run-cloud-broker` Lambda (`run-cloud-broker.tf`), never with the key itself. Its URL is
+output `run_cloud_broker` and dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`. A job with `id-token: write`
+mints a GitHub OIDC token for audience `run-cloud-broker` and leases one simulator session for a few minutes; dolphin-labs'
+`.github/actions/run-cloud-lease` does it. The repositories it admits and the limits are the `run_cloud_broker_*`
+variables; AGENTS.md has the API. A rotated key reaches the broker within five minutes.
 
 The optional offline Suno utility uses games/suno-cookie (us-west-1), fetched at use time
 as SUNO_COOKIE through the same two dev roles. This is a full authenticated website
@@ -1407,6 +1475,8 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   `xcrun` send `swift build|test|run`, xcodebuild actions and their `xcrun` forms through it, so every agent's builds
   take a slot without asking; a third waits and says so once. `mac-build --status` shows who holds the slots. Four
   parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`.
+- **`mac-device`**: a reservation for the attached iPhones. `mac-device take <udid|name> --owner TEXT --minutes N`, `release`, and
+  `--status`; one file per phone in `~/agent-work/devices/`, written under a lock, expiring by itself; only the holder releases.
 - **`peekaboo`**: the Peekaboo CLI through the app's Bridge, with the lease check above. It runs
   `~/Library/Application Support/Peekaboo/cli-current/peekaboo`, the CLI matching the installed app.
 - **Peekaboo itself**, pinned by `scripts/mac/peekaboo-install.sh` (openclaw/Peekaboo 4.9.5): the app in
@@ -1467,7 +1537,7 @@ managed block holds the same two keys.
 | Clients' keys | `~/.ssh/authorized_keys`, block `# >>> mac clients ...` | fcvm-arm `ubuntu`'s and nextjs-dev `ejc3`'s `to-mac` public keys (connector setup) |
 | Host key | `/etc/ssh/ssh_host_ed25519_key.pub` | `host_key` of `mac` in `local.mac_ssh_macs` |
 | Automation (`sshd-keygen-wrapper`) | System Settings > Privacy & Security > Automation | System Events and Google Chrome on |
-| Agent tools | `~/.local/bin/{mac-gui,mac-lease,mac-build,mac-build-shim,peekaboo}`, shims `swift`, `xcodebuild`, `xcrun` | `scripts/mac-setup.sh` |
+| Agent tools | `~/.local/bin/{mac-gui,mac-lease,mac-build,mac-build-shim,mac-device,peekaboo}`, shims `swift`, `xcodebuild`, `xcrun` | `scripts/mac-setup.sh` |
 | Peekaboo app and CLI | `~/Applications/Peekaboo.app`, `~/Library/Application Support/Peekaboo/cli-<version>` and `cli-current`, LaunchAgent `com.ccgames.peekaboo` | pinned (mac-setup); Screen Recording and Accessibility granted once at the Mac |
 | `cloudflared` | `~/.local/bin/cloudflared` (2026.9.3; 2025.4.0 or later for `--token-file`) | pinned in `scripts/claw-master-mac-setup.sh`, `scripts/claw-master-windows-setup.sh` and `scripts/mac-ssh-connector-setup.sh` (connector setup) |
 | Connector token | `~/.cloudflared/macbook-ssh.token`, mode 600 (from `macbook-ssh-tunnel-token`) | connector setup |
@@ -2020,6 +2090,33 @@ environment. Terraform creates that environment, limited to `main`, with the var
 named `AWS_TESTFLIGHT_ROLE_ARN`, because that name is GWW's repository variable. The environment holds no
 secrets. The beta review contact is set in App Store Connect itself.
 
+**Costume Party's internal TestFlight job (`testflight-costume.yml`).**
+`dolphin-labs-costume-testflight.tf` creates the `dolphin-labs-costume-testflight`
+role and `testflight-costume` environment in `dolphin-labs-hq/dolphin-labs`.
+The environment permits only `main`. The role's OIDC trust also pins that branch,
+this workflow, the environment, and the organization and repository IDs.
+
+`costume_testflight_bundle_id` and `costume_testflight_spotify_client_id` default
+to the shipped app's public identifiers: the bundle ID App Store Connect lists for
+Dolphin Labs Costume Party, and the Spotify PKCE client ID (no secret) its
+TestFlight archive of 2026-10-30 carries, the "Costume Party" app in the Spotify
+Developer Dashboard. They are defaults in the file, not `terraform.tfvars`, because
+applies run from a fresh worktree of `origin/main`, which never sees that ignored
+file. Terraform checks for a dotted bundle ID and a 32-character alphanumeric client
+ID; set one to `null` to leave its GitHub variable unset, and the workflow then
+fails before building.
+
+Terraform supplies `COSTUME_API` from Costume staging and
+`COSTUME_TESTFLIGHT_ROLE_ARN` from the dedicated role. Verify all four variables
+with `terraform output dolphin_labs_costume_testflight`. These identifiers are
+plain GitHub environment variables and appear in Terraform plans and outputs;
+keep their values and raw output out of git and public issues. The role reads
+`games-worth-watching/app-store-connect` from AWS Secrets Manager; GitHub holds
+no signing secret. Before dispatching the merged workflow from `main`, complete
+the data cutover in dolphin-labs-hq/dolphin-labs#2503, confirm that the existing
+App Store Connect key and CI signing setup cover the app's team, and check the
+next build number against App Store Connect.
+
 #### Agent builds on the physical mini
 
 Use `ssh mini` from fcvm-arm as `ubuntu` or the Next.js `ejc3` container for new macOS CLI builds,
@@ -2243,6 +2340,10 @@ sudo systemctl enable --now "codex-rc@$USER.service"
 systemctl status "codex-rc@$USER.service" --no-pager
 codex remote-control start --json
 ```
+
+When the launcher opens a repository in Codex, it runs the automated welcome message
+read-only and restores the account and project's configured permissions for your first turn.
+Continuing the same thread preserves its history.
 
 Open Remote in ChatGPT while signed in to that same account and workspace. If it asks for
 a manual pairing code, generate one with:
@@ -2943,7 +3044,8 @@ TestFlight uploads from nextjs-dev stay unavailable until it holds a key. Once, 
    upload succeeds; on a failure, fix the cause and run the pipeline again.
 
 Only administration, nextjs-dev's role, fcvm-metal-arm's instance (dev-server-role pinned by `ec2:SourceInstanceARN`,
-so fcvm-metal-x86 cannot), and the two TestFlight upload roles can read it. `dolphin-labs-testflight` and
+so fcvm-metal-x86 cannot), and the dedicated TestFlight upload roles can read it. Family and Costume use the
+workflow-specific roles described above. `dolphin-labs-testflight` and
 `kid-sports-highlights-testflight` each accept GitHub OIDC only from their own repository's
 `.github/workflows/testflight.yml` on `main`. The output `kid_sports_highlights_testflight` supplies that
 repository's three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has

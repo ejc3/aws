@@ -207,7 +207,10 @@ class LoaderTests(unittest.TestCase):
     def test_a_missing_container_or_credential_loads_nothing(self):
         for managed, browserbase in ((None, BROWSERBASE), (MANAGED, None), (MANAGED, "{broken"),
                                      (MANAGED, {"BROWSERBASE_API_KEY": "x"}),
-                                     ({**MANAGED, "BROWSERBASE_API_KEY": "twice"}, BROWSERBASE)):
+                                     ({**MANAGED, "BROWSERBASE_API_KEY": "twice"}, BROWSERBASE),
+                                     # Before step 2 the container has no ACCESS_AUD: the Worker could not verify Access.
+                                     ({k: v for k, v in MANAGED.items() if k != "ACCESS_AUD"}, BROWSERBASE),
+                                     ({k: v for k, v in MANAGED.items() if k != "ACCESS_TEAM_DOMAIN"}, BROWSERBASE)):
             with self.subTest(managed=managed is not None, browserbase=browserbase):
                 if self.log.exists():
                     self.log.unlink()

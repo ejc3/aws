@@ -20,6 +20,7 @@
 
 locals {
   family_stage_hostname = "family-stage.${cloudflare_workers_subdomain.cc_games.subdomain}.workers.dev"
+  family_stage_smoke    = try(local.people.family_stage_smoke, null)
 }
 
 resource "cloudflare_zero_trust_access_service_token" "family_stage_check" {
@@ -74,4 +75,50 @@ resource "github_actions_environment_secret" "family_stage_check_secret" {
   plaintext_value = cloudflare_zero_trust_access_service_token.family_stage_check.client_secret
 
   depends_on = [cloudflare_zero_trust_access_application.family_stage_check]
+}
+
+resource "github_actions_environment_variable" "family_stage_sync_url" {
+  provider      = github.dolphin_labs_ci
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  variable_name = "FAMILY_STAGE_SYNC_URL"
+  value         = local.family_stage_url
+}
+
+# The Access service token opens the staging site. The smoke then signs in to Family as the
+# designated synthetic reviewer and checks its household before making any test writes.
+resource "github_actions_environment_secret" "family_stage_smoke_email" {
+  count       = local.family_stage_smoke == null ? 0 : 1
+  provider    = github.dolphin_labs_ci
+  repository  = local.dolphin_labs_ci_repository
+  environment = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  secret_name = "FAMILY_STAGE_REVIEW_EMAIL"
+  value       = try(local.family_stage_smoke.review_email, "")
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", local.family_stage_smoke.review_email))
+      error_message = "people/addresses family_stage_smoke.review_email must be the existing staging Family review address."
+    }
+  }
+}
+
+resource "github_actions_environment_variable" "family_stage_smoke_household" {
+  count         = local.family_stage_smoke == null ? 0 : 1
+  provider      = github.dolphin_labs_ci
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  variable_name = "FAMILY_STAGE_SMOKE_HOUSEHOLD"
+  value         = try(local.family_stage_smoke.household_id, "")
+
+  lifecycle {
+    precondition {
+      condition = try(
+        local.family_stage_smoke.household_id == tostring(local.family_stage_smoke.household_id) &&
+        can(regex("^[A-Za-z0-9_-]+$", local.family_stage_smoke.household_id)),
+        false,
+      )
+      error_message = "people/addresses family_stage_smoke.household_id must be the designated synthetic staging household ID as a string."
+    }
+  }
 }

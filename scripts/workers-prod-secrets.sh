@@ -163,9 +163,16 @@ for label in ("OUT_OF_BAND", "MANAGED"):
         merged[k] = v
     if label == "OUT_OF_BAND" and sorted(d) != sorted(os.environ["OUT_OF_BAND_NAMES"].split()):
         sys.exit("workers-prod/%s must hold exactly: %s (it holds: %s)" % (sys.argv[1], os.environ["OUT_OF_BAND_NAMES"], " ".join(sorted(d))))
+required = set()
 if sys.argv[1] == "dolphin-maps":
     required = {"MODERATION_AWS_ACCESS_KEY_ID", "MODERATION_AWS_SECRET_ACCESS_KEY",
                 "MODERATION_AWS_REGION", "MODERATION_TEXT_REGION"}
+elif sys.argv[1] == "lights":
+    # Production Lights skips Access on its bypassed paths (lights-prod.tf, step 3) and trusts the Access token on the
+    # rest only once it can verify it, which needs the team and the audience of the host application. ACCESS_AUD joins
+    # the container at step 2, so the loader runs then, and never loads a Worker that cannot check the token.
+    required = {"ACCESS_TEAM_DOMAIN", "ACCESS_AUD"}
+if required:
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))

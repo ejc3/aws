@@ -11,22 +11,29 @@ left alone. Otherwise a thread is started there and seeded with ONE message, thr
 `codex app-server proxy` -- the same daemon and protocol the phone app uses, so the thread is an
 interactive (app-listed) session, unlike `codex exec`, whose sessions the app does not list.
 
-The seed turn runs read-only with approvals off: it cannot change anything, and the Codex app
-sends its own approval and sandbox settings with every later turn.
+The welcome turn runs read-only with approvals off, then the seeder restores the settings
+the daemon chose for this repository. Codex persists turn overrides as thread defaults.
 """
 import base64
+import fcntl
+import hashlib
 import json
 import os
+from pathlib import Path
 import select
 import struct
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 
 CODEX = os.environ.get("CODEX_BIN") or os.path.expanduser("~/.local/bin/codex")
 SEED = ("This thread was opened automatically so this repository appears in Codex. "
         "Reply with one short line saying you are ready, and take no other action.")
 TURN_TIMEOUT = 300
+ORIGINATOR = "fcvm_codex_seed"
+WELCOME_POLICY = {"type": "readOnly", "networkAccess": False}
 
 
 class Proxy:
@@ -124,7 +131,9 @@ class Proxy:
         msg = self.wait(lambda m: m.get("id") == rid and "method" not in m, timeout)
         if "error" in msg:
             raise RuntimeError("%s failed: %s" % (method, msg["error"]))
-        return msg.get("result", {})
+        if "result" not in msg:
+            raise RuntimeError("%s returned no result" % method)
+        return msg["result"]
 
     def wait(self, pred, timeout):
         deadline = time.monotonic() + timeout
@@ -152,17 +161,104 @@ class Proxy:
             self.p.kill()
 
 
+def thread_defaults(started):
+    approval = started["approvalPolicy"]
+    profile = started.get("activePermissionProfile")
+    if profile is not None:
+        # A named profile can contain rules its coarse sandbox representation cannot express.
+        return {"approvalPolicy": approval, "permissions": profile["id"]}
+    return {"approvalPolicy": approval, "sandboxPolicy": started["sandbox"]}
+
+
+def record_pending(path, pending):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
+        json.dump(pending, tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def restore(px, tid, settings):
+    result = px.request("thread/settings/update", {"threadId": tid, **settings})
+    if not isinstance(result, dict):
+        raise RuntimeError("thread/settings/update did not confirm restoration for %s" % tid)
+
+
+def finish_welcome(px, cwd, path, pending):
+    tid = pending["threadId"]
+    current = px.request("thread/resume", {"threadId": tid})
+    thread = current["thread"]
+    # The shared daemon can report another connected client as originator. The thread
+    # ID plus the unique user-message ID below identify the welcome we actually sent.
+    if thread["id"] != tid or thread["cwd"] != cwd:
+        raise RuntimeError("cannot verify ownership of welcome thread %s" % tid)
+    turns = thread["turns"]
+    if thread["status"]["type"] == "active" or any(t["status"] == "inProgress" for t in turns):
+        raise RuntimeError("thread %s has an active turn; will retry permission restoration" % tid)
+    # Only restore if the one user message is the one we submitted and its policy is still
+    # in effect. A human may have used the thread or chosen different permissions meanwhile.
+    if len(turns) == 1:
+        users = [i.get("clientId") for i in turns[0]["items"] if i["type"] == "userMessage"]
+        if (users == [pending["clientUserMessageId"]] and current.get("activePermissionProfile") is None
+                and current["approvalPolicy"] == "never" and current["sandbox"] == WELCOME_POLICY):
+            restore(px, tid, pending["settings"])
+    path.unlink()
+
+
+def recover(px, cwd, path):
+    """Repair only the visible thread our interrupted invocation recorded for this repository."""
+    pending = json.loads(path.read_text())
+    tid = pending["threadId"]
+    page = px.request("thread/list", {"cwd": cwd, "limit": 1, "includedThreadIds": [tid]})
+    for thread in page["data"]:
+        if thread["id"] == tid and thread.get("cwd") == cwd:
+            finish_welcome(px, cwd, path, pending)
+            return
+    # Before its first turn the thread is invisible. Normal seeding below covers that crash
+    # without reopening an archived thread or changing any other thread.
+    path.unlink()
+
+
 def seed(px, cwd):
     cwd = os.path.realpath(cwd)
-    if px.request("thread/list", {"cwd": cwd, "limit": 1}).get("data"):
-        print("codex-seed-thread: %s already has a thread" % cwd)
-        return
-    thread = px.request("thread/start", {"cwd": cwd, "sandbox": "read-only", "approvalPolicy": "never"})["thread"]
-    tid = thread["id"]
-    px.request("turn/start", {"threadId": tid, "input": [{"type": "text", "text": SEED}]})
-    done = px.wait(lambda m: m.get("method") == "turn/completed"
-                   and (m.get("params") or {}).get("threadId") == tid, TURN_TIMEOUT)
-    status = ((done.get("params") or {}).get("turn") or {}).get("status")
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "codex-seed-thread"
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stem = hashlib.sha256(os.fsencode(cwd)).hexdigest()
+    with open(os.open(state / (stem + ".lock"), os.O_RDWR | os.O_CREAT, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = state / (stem + ".json")
+        if path.exists():
+            recover(px, cwd, path)
+        if px.request("thread/list", {"cwd": cwd, "limit": 1})["data"]:
+            print("codex-seed-thread: %s already has a thread" % cwd)
+            return
+        seed_new(px, cwd, path)
+
+
+def seed_new(px, cwd, path):
+    started = px.request("thread/start", {"cwd": cwd})
+    tid = started["thread"]["id"]
+    pending = {"threadId": tid, "settings": thread_defaults(started), "clientUserMessageId": str(uuid.uuid4())}
+    record_pending(path, pending)
+    try:
+        turn = px.request("turn/start", {"threadId": tid, "clientUserMessageId": pending["clientUserMessageId"],
+                                        "input": [{"type": "text", "text": SEED}],
+                                        "approvalPolicy": "never", "sandboxPolicy": WELCOME_POLICY})["turn"]
+        done = px.wait(lambda m: m.get("method") == "turn/completed"
+                       and (m.get("params") or {}).get("threadId") == tid
+                       and ((m["params"].get("turn") or {}).get("id") == turn["id"]), TURN_TIMEOUT)
+        status = done["params"]["turn"]["status"]
+        if status != "completed":
+            raise RuntimeError("welcome turn for %s ended with %s" % (tid, status))
+    finally:
+        # Even a failed model turn can leave its sandbox on the thread. A lost RPC reply leaves
+        # the marker in place so the next invocation can check what the daemon actually saved.
+        finish_welcome(px, cwd, path, pending)
     try:
         px.request("thread/name/set", {"threadId": tid, "name": os.path.basename(cwd)})
     except Exception as e:  # a name is cosmetic
@@ -188,7 +284,8 @@ def main(argv):
         return 0
     px = Proxy()
     try:
-        px.request("initialize", {"clientInfo": {"name": "fcvm_codex_seed", "title": "fcvm boot seed", "version": "1"}})
+        px.request("initialize", {"clientInfo": {"name": ORIGINATOR, "title": "fcvm boot seed", "version": "1"},
+                                  "capabilities": {"experimentalApi": True}})
         px.send({"method": "initialized"})
         failed = 0
         for d in dirs:

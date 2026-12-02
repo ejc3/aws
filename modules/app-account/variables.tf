@@ -62,6 +62,8 @@ variable "stage" {
     api_path_regex        = string
     # Who may sign in at login_path: existing Access policies (e.g. the family allowlist).
     login_policy_ids = list(string)
+    # Audience of a separate staging site, for the app to verify at its own token exchange.
+    site_access_aud = optional(string)
   })
   default = null
   validation {
