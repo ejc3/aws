@@ -88,12 +88,12 @@ resource "github_actions_environment_variable" "family_stage_sync_url" {
 # The Access service token opens the staging site. The smoke then signs in to Family as the
 # designated synthetic reviewer and checks its household before making any test writes.
 resource "github_actions_environment_secret" "family_stage_smoke_email" {
-  count           = local.family_stage_smoke == null ? 0 : 1
-  provider        = github.dolphin_labs_ci
-  repository      = local.dolphin_labs_ci_repository
-  environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
-  secret_name     = "FAMILY_STAGE_REVIEW_EMAIL"
-  plaintext_value = try(local.family_stage_smoke.review_email, "")
+  count       = local.family_stage_smoke == null ? 0 : 1
+  provider    = github.dolphin_labs_ci
+  repository  = local.dolphin_labs_ci_repository
+  environment = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  secret_name = "FAMILY_STAGE_REVIEW_EMAIL"
+  value       = try(local.family_stage_smoke.review_email, "")
 
   lifecycle {
     precondition {
@@ -113,8 +113,12 @@ resource "github_actions_environment_variable" "family_stage_smoke_household" {
 
   lifecycle {
     precondition {
-      condition     = can(regex("^[A-Za-z0-9_-]+$", local.family_stage_smoke.household_id))
-      error_message = "people/addresses family_stage_smoke.household_id must be the designated synthetic staging household ID."
+      condition = try(
+        local.family_stage_smoke.household_id == tostring(local.family_stage_smoke.household_id) &&
+        can(regex("^[A-Za-z0-9_-]+$", local.family_stage_smoke.household_id)),
+        false,
+      )
+      error_message = "people/addresses family_stage_smoke.household_id must be the designated synthetic staging household ID as a string."
     }
   }
 }
