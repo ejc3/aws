@@ -362,6 +362,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-maps-moderation.py
       - name: Lights photos of gear (private R2, versioned archive in the constellation account, one user with Rekognition and the archive prefix)
         run: python3 -S -B scripts/test-lights-gear-photos.py
+      - name: Lights nightly backups (private R2, 31-day lifecycle inside the 30-day deletion bound, admin-only operator secret)
+        run: python3 -S -B scripts/test-lights-backups.py
       - name: dolphin-films credentials (production for administration only, non-production for the metal dev role)
         run: python3 -S -B scripts/test-dolphin-films.py
 
