@@ -25,7 +25,9 @@ class ScheduleTests(unittest.TestCase):
         # The signals pass has a switch of its own (no GitHub Actions copy to cut over from), off too.
         self.assertRegex(block("", "dolphin_maps_signals_enabled"), r"default\s+= false")
         schedule = block("aws_scheduler_schedule", "dolphin_maps_loop")
-        self.assertIn('state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"', schedule)
+        # The PeMS feed collector has its own switch too, off.
+        self.assertRegex(block("", "dolphin_maps_pems_feed_enabled"), r"default\s+= false")
+        self.assertIn('state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : each.key == "pems" ? var.dolphin_maps_pems_feed_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"', schedule)
         self.assertIn('state      = var.dolphin_maps_loop_enabled ? "ENABLED" : "DISABLED"', block("aws_scheduler_schedule", "dolphin_maps_loop_extra"))
 
     def test_the_schedules_are_in_los_angeles_time_and_name_their_mode(self):
@@ -193,10 +195,19 @@ class AlarmTests(unittest.TestCase):
 
     def test_a_loop_that_stops_running_alarms_while_its_schedule_is_on(self):
         idle = block("aws_cloudwatch_metric_alarm", "dolphin_maps_loop_not_running")
-        self.assertIn("merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {})", idle)
+        self.assertIn("merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {}, var.dolphin_maps_pems_feed_enabled ? { pems = 1 } : {})", idle)
         self.assertIn('metric_name         = "Invocations"', idle)
         self.assertIn('treat_missing_data  = "breaching"', idle)
         self.assertIn("datapoints_to_alarm = each.value", idle)
+
+    def test_the_pems_feed_is_kept_written_once_and_alarmed(self):
+        self.assertIn('pems = { schedule = "cron(*/5 * * * ? *)", timeout = 240, memory = 512 }', TF)
+        failed = block("aws_cloudwatch_metric_alarm", "dolphin_maps_loop_pems_failed")
+        self.assertIn('FunctionName = aws_lambda_function.dolphin_maps_loop["pems"].function_name', failed)
+        self.assertIn("datapoints_to_alarm = 3", failed)
+        self.assertIn('Sid       = "PemsFeedIsNotDeletedByHand"', TF)
+        self.assertIn('Resource = "${aws_s3_bucket.dolphin_maps_loop.arn}/pems-feed/*"', TF)
+        self.assertIn('Condition = { StringLike = { "s3:prefix" = ["pems-feed/*"] } }', TF)
 
     def test_the_placeholder_only_throws(self):
         text = (ROOT / "dolphin-maps-loop" / "index.mjs").read_text()

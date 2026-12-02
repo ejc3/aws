@@ -52,6 +52,8 @@ class KeyTests(unittest.TestCase):
         self.assertRegex(version, r"ACCESS_TEAM_DOMAIN\s*= local\.browser_manager_issuer")
         # The audience of the application in front of /native/login: the lights-stage hostname's.
         self.assertRegex(version, r"ACCESS_AUD\s*= cloudflare_zero_trust_access_application\.lights_stage_smoke\.aud")
+        # Sign in with Apple's audience: the app's bundle id, a plain setting in the same container.
+        self.assertRegex(version, r'APPLE_BUNDLE_ID\s*= "dev\.dolphinlabs\.lights"')
         self.assertIn('container = "workers-stage/lights/terraform"', VISION)
         self.assertNotRegex(EVERYTHING, r'output\s+"[^"]*lights[^"]*token')
 

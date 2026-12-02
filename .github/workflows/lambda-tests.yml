@@ -103,6 +103,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-family.py
       - name: "Family TestFlight role: dolphin-labs testflight-family.yml on main in its environment, reads the key only; the environment main-only (dolphin-labs-family-testflight.tf)"
         run: python3 -S -B scripts/test-dolphin-labs-family-testflight.py
+      - name: Costume TestFlight role, key policy and main-only environment
+        run: python3 -S -B scripts/test-dolphin-labs-costume-testflight.py
       - name: dolphin-labs' post-deploy log token reads logs only, from a main-only environment
         run: python3 -S -B scripts/test-dolphin-labs-ci-logs.py
       - name: Dolphin Labs staging check token is scoped to the canonical hostname and main-only deploy environment
@@ -111,6 +113,8 @@ jobs:
         run: python3 -S -B scripts/test-constellation-stage-smoke.py
       - name: dolphin-labs' Family staging check token is scoped to family-stage's hostname and main-only deploy environment
         run: python3 -S -B scripts/test-family-stage-check.py
+      - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
+        run: python3 -S -B scripts/test-family-mcp-stage.py
       - name: the Lights phone's sign-in skips Access only on /api/v1/*, and its key stays in the Lights container
         run: python3 -S -B scripts/test-lights-signin.py
       - name: "Lights receipts by email: one literal rule to the Worker, the parser calls Haiku 5.5 only, the Worker's key invokes it through its IAM URL only, the deploy updates code only"
@@ -360,6 +364,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-maps-moderation.py
       - name: Lights photos of gear (private R2, versioned archive in the constellation account, one user with Rekognition and the archive prefix)
         run: python3 -S -B scripts/test-lights-gear-photos.py
+      - name: Lights nightly backups (private R2, 31-day lifecycle inside the 30-day deletion bound, admin-only operator secret)
+        run: python3 -S -B scripts/test-lights-backups.py
       - name: dolphin-films credentials (production for administration only, non-production for the metal dev role)
         run: python3 -S -B scripts/test-dolphin-films.py
 
@@ -395,6 +401,10 @@ jobs:
 
       - name: run.cloud sessions left running are deleted, persistent and keep=true ones never, the key never logged (run-cloud-reaper Lambda)
         run: python3 -S -B scripts/test-run-cloud-reaper.py
+      - name: Per-minute spend crawl (billed counters attributed exactly, the AWS export replaces the estimate, GitHub inert until configured, no key or viewer URL stored)
+        run: python3 -S -B scripts/test-spend-crawl.py
+      - name: run.cloud leases for CI only with a GitHub OIDC token of an allowed repository, one session each, capped, swept, the key never leaving (run-cloud-broker Lambda)
+        run: python3 -S -B scripts/test-run-cloud-broker.py
       - name: Alerts reach Telegram as one readable line, flapping alarms muted, inert until configured, the token never logged (alert-telegram Lambda)
         run: python3 -S -B scripts/test-alert-telegram.py
 
