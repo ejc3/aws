@@ -188,7 +188,7 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
         self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])', backup)
         self.assertNotIn('"rds:CreateDBInstance"', prod)
-        self.assertIn("allow_buckets = true", backup)
+        self.assertRegex(backup, r"\ballow_buckets\s*=\s*true\b")
         self.assertNotIn("allow_buckets", prod)
         self.assertNotRegex(PRODUCTION, r'"(?:rds|s3|kms|ec2):\*"')
         self.assertIn('"rds:StartDBInstanceAutomatedBackupsReplication"', PRODUCTION)
@@ -203,6 +203,28 @@ class ProductionAccountTests(unittest.TestCase):
             self.assertNotIn(action, PRODUCTION)
         self.assertIn('"s3:ReplicateObject"', PRODUCTION)
         self.assertNotIn('"s3:ReplicateDelete"', PRODUCTION)
+
+    def test_family_backup_only_uses_the_named_production_and_backup_accounts(self):
+        source = (ROOT / "family-production-backup.tf").read_text()
+        for flag in ("family_backup_storage_enabled", "family_backup_ledger_enabled", "family_regional_rds_backup_enabled"):
+            self.assertRegex(source, rf"\b{flag}\s*=\s*false\b")
+        for account in ("prod", "backup"):
+            provider = block(f'provider "aws" {{\n  alias  = "family_{account}_recovery"', source)
+            self.assertRegex(provider, r"\bregion\s*=\s*local\.family_recovery_region\b")
+            self.assertIn(f"${{module.family_{account}_account.account_id}}:role/", provider)
+        settings = block('module "family_backup"', source)
+        for key, alias in (
+            ("aws", "family_backup"), ("aws.backup_recovery", "family_backup_recovery"),
+            ("aws.prod", "family_prod"), ("aws.prod_recovery", "family_prod_recovery"),
+        ):
+            self.assertRegex(settings, rf"(?m)^\s*{re.escape(key)}\s*=\s*aws\.{alias}$")
+        self.assertIn("depends_on", settings)
+        self.assertIn("aws_organizations_policy_attachment.family_backup_ledger", settings)
+        guard = block('resource "aws_organizations_policy" "family_backup_ledger"', source)
+        self.assertIn('"dynamodb:CreateTableReplica"', guard)
+        self.assertIn(':${module.family_backup_account.account_id}:table/${local.family_erasure_ledger_name}', guard)
+        self.assertNotIn("dynamodb_replica_table", block('module "family_prod_account"', PRODUCTION))
+        self.assertNotIn("dynamodb_replica_table", FAMILY)
 
     def test_account_bootstrap_follows_guards_and_audit(self):
         account = block('resource "aws_organizations_account" "this"', ACCOUNT)
