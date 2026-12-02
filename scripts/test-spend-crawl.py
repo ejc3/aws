@@ -367,10 +367,23 @@ class AwsEstimateAndExport(unittest.TestCase):
         self.assertEqual(week["basis_estimate"][idx], 0)
         self.assertAlmostEqual(week["total"][idx], 2.0)
         self.assertAlmostEqual(week["not_time_billed"][idx], 0.5)
+        # A failed read records no fingerprint: the previous month read fine, this month's manifest is broken, and the
+        # previous month is not marked read (its hours were not applied), so the next crawl reads it again.
+        prev_period = sc._cur_periods(NOW)[0]
+        manifest = "cur/spend-crawl/metadata/BILLING_PERIOD=%s/Manifest.json"
+        h.s3.objects[manifest % prev_period] = json.dumps({"dataFiles": []}).encode()
+        good = h.s3.objects[manifest % period]
+        h.s3.objects[manifest % period] = b"not json"
+        with self.assertRaises(RuntimeError):
+            h.run(NOW + 1800)
+        self.assertNotIn(prev_period, h.state()["cur"])
+        h.s3.objects[manifest % period] = good
+        h.run(NOW + 2700)
+        self.assertIn(prev_period, h.state()["cur"])
         # An unchanged manifest is not read again.
         puts = len(h.s3.puts)
         with mock.patch.object(sc, "ingest_cur_file", side_effect=AssertionError("re-read")):
-            h.run(NOW + 1800)
+            h.run(NOW + 3600)
         self.assertGreater(len(h.s3.puts), puts)
 
 

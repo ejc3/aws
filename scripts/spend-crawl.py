@@ -754,7 +754,9 @@ def aws_cur(ctx):
                  basis="billed")
     s3, bucket = ctx.deps.s3, env("BUCKET")
     prefix = "%s/%s" % (env("CUR_PREFIX", "cur"), env("CUR_EXPORT_NAME", "spend-crawl"))
-    seen = ctx.state.setdefault("cur", {})
+    # A copy, committed with the result: if any read fails, no fingerprint is recorded and every period is read again.
+    seen = {k: dict(v) for k, v in (ctx.state.get("cur") or {}).items() if isinstance(v, dict)}
+    res.extra_state["cur"] = seen
     replace, delivered, changed = {}, [], []
     for period in _cur_periods(ctx.end):
         mkey = "%s/metadata/BILLING_PERIOD=%s/Manifest.json" % (prefix, period)
