@@ -99,7 +99,8 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r"^\s+(LIGHTS_PHOTOS_[A-Z_]+)\s+=", secrets, re.M)), NAMES)
         self.assertIn('aws_iam_access_key.lights_gear_photos_worker["stage"]', secrets)
         ver = block('resource "aws_secretsmanager_secret_version"', "lights_vision_worker", VISION)
-        self.assertIn("jsonencode(merge(local.lights_gear_photos_stage_secrets, {", ver)
+        # The photos' names are merged into the staging Worker's container (other maps, own shows', may follow).
+        self.assertRegex(ver, r"jsonencode\(merge\(local\.lights_gear_photos_stage_secrets,")
 
 
 class AlarmTests(unittest.TestCase):
