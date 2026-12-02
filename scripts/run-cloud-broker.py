@@ -283,14 +283,20 @@ class Store:
         instead of extending a lease whose simulator is being deleted. An `ending` lease (its cleanup failed) can be
         claimed again. True when this call may clean it up."""
         cond = "#st = :a AND #ex <= :now OR #st = :g" if expired_only else "#st = :a OR #st = :g"
-        ok = self._try(
-            Key=self._key("lease#" + lease["lease_id"]), UpdateExpression="SET #st = :g", ConditionExpression=cond,
-            ExpressionAttributeNames={"#st": "state", "#ex": "expires_at"} if expired_only else {"#st": "state"},
-            ExpressionAttributeValues={":a": {"S": "active"}, ":g": {"S": "ending"},
-                                       **({":now": {"N": str(int(now))}} if expired_only else {})})
-        if ok:
-            lease["state"] = "ending"
-        return ok
+        try:
+            out = self.db.update_item(
+                TableName=self.table, Key=self._key("lease#" + lease["lease_id"]), UpdateExpression="SET #st = :g",
+                ConditionExpression=cond, ReturnValues="ALL_NEW",
+                ExpressionAttributeNames={"#st": "state", "#ex": "expires_at"} if expired_only else {"#st": "state"},
+                ExpressionAttributeValues={":a": {"S": "active"}, ":g": {"S": "ending"},
+                                           **({":now": {"N": str(int(now))}} if expired_only else {})})
+        except self.db.exceptions.ConditionalCheckFailedException:
+            return False
+        # The row as claimed: a renewal that committed after this lease was read moved its expiry and charge, and the
+        # refund, the session and the uploads must be the ones that are really there.
+        lease.update(from_item((out or {}).get("Attributes") or {}))
+        lease["state"] = "ending"
+        return True
 
     def get_lease(self, lease_id):
         item = self.db.get_item(TableName=self.table, Key=self._key("lease#" + lease_id), ConsistentRead=True).get("Item")
@@ -324,8 +330,11 @@ class Store:
             ExpressionAttributeValues={":one": {"N": "1"}, ":max": {"N": str(CONFIG["max_uploads"])}, ":a": {"S": "active"}})
 
     def add_asset(self, lease_id, asset_id):
-        self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="ADD #as :s",
-                            ExpressionAttributeNames={"#as": "assets"}, ExpressionAttributeValues={":s": {"SS": [asset_id]}})
+        """Record an upload on the lease, only while it is active: False when it ended during the upload."""
+        return self._try(
+            Key=self._key("lease#" + lease_id), UpdateExpression="ADD #as :s", ConditionExpression="#st = :a",
+            ExpressionAttributeNames={"#as": "assets", "#st": "state"},
+            ExpressionAttributeValues={":s": {"SS": [asset_id]}, ":a": {"S": "active"}})
 
     def refund_upload(self, lease_id):
         self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="ADD #up :d",
@@ -695,7 +704,9 @@ def upload_asset(store, rc, lease, body, headers):
         aid = asset.get("id") if isinstance(asset, dict) else None
         if not isinstance(aid, str) or not SEGMENT.match(aid):
             raise HttpError(502, "run.cloud made no asset id")
-        store.add_asset(lease["lease_id"], aid)
+        if not store.add_asset(lease["lease_id"], aid):   # the lease ended while uploading: nothing may outlive it
+            rc.delete_asset(aid)
+            raise HttpError(410, "lease ended or expired")
     return status, h, raw
 
 

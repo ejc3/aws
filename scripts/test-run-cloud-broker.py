@@ -98,7 +98,7 @@ class FakeDynamo:
         self.items = {}
 
     def _val(self, v):
-        return int(float(v["N"])) if "N" in v else v["S"]
+        return int(float(v["N"])) if "N" in v else v["S"] if "S" in v else tuple(v.get("SS", ()))
 
     def _cond(self, item, expr, names, values):
         if not expr:
@@ -131,7 +131,7 @@ class FakeDynamo:
         return False
 
     def update_item(self, TableName, Key, UpdateExpression, ConditionExpression=None, ExpressionAttributeNames=None,
-                    ExpressionAttributeValues=None):
+                    ExpressionAttributeValues=None, ReturnValues=None):
         pk = Key["pk"]["S"]
         item = self.items.setdefault(pk, {"pk": {"S": pk}})
         if not self._cond(item, ConditionExpression, ExpressionAttributeNames, ExpressionAttributeValues):
@@ -157,6 +157,9 @@ class FakeDynamo:
             for part in expr[4:].split(","):
                 a, v = [s.strip() for s in part.split("=")]
                 item[a] = values[v]
+        if ReturnValues == "ALL_NEW":
+            return {"Attributes": dict(item)}
+        return {}
 
     def transact_write_items(self, TransactItems):
         reasons, failed = [], False
@@ -447,6 +450,30 @@ class LeaseTests(unittest.TestCase):
         self.assertNotIn("ttl", self.w.db.items["lease#" + lease["lease_id"]])
         self.w.http("DELETE", "/v1/leases/" + lease["lease_id"], lease["token"])
         self.assertIn("ttl", self.w.db.items["lease#" + lease["lease_id"]])
+
+    def test_an_upload_that_finishes_after_the_lease_ended_is_deleted(self):
+        lease = self.w.lease(minutes=10)
+        store, real = self.w.store, B.Store.add_asset
+
+        def ended_meanwhile(st, lease_id, asset_id):
+            B.release(st, B.RunCloud("real-key", self.w.rc, "https://api.run.cloud"), st.get_lease(lease_id), "cancelled", NOW)
+            return real(st, lease_id, asset_id)
+        B.Store.add_asset = ended_meanwhile
+        try:
+            status, _ = self.w.http("POST", "/run-cloud/assets/uploads", lease["token"], {"filename": "a", "byteSize": 9})
+        finally:
+            B.Store.add_asset = real
+        self.assertEqual(status, 410)
+        self.assertEqual(self.w.rc.deleted_assets, ["as_1"])
+
+    def test_a_cancel_refunds_what_a_renewal_committed_meanwhile(self):
+        lease = self.w.lease(minutes=20)
+        stale = self.w.store.get_lease(lease["lease_id"])
+        self.w.http("POST", "/v1/leases/%s/renew" % lease["lease_id"], lease["token"], {"minutes": 10})
+        self.assertEqual(self.w.db.n("day#2027-01-15", "minutes"), 30)
+        self.assertTrue(B.release(self.w.store, B.RunCloud("real-key", self.w.rc, "https://api.run.cloud"), stale,
+                                  "cancelled", NOW))
+        self.assertEqual(self.w.db.n("day#2027-01-15", "minutes"), 0)       # all 30 back, not just the 20 it had read
 
     def test_every_request_logs_its_status(self):
         self.w.http("POST", "/v1/leases", None, {})
