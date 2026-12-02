@@ -112,14 +112,22 @@ resource "github_actions_environment_secret" "dolphin_labs_cloudflare_deploy" {
 # font chunks under og/fonts/ in dolphin-labs-media, which both share-preview Workers read. The Workers deploy token
 # above holds Workers Scripts Write and Account Settings Read, not R2, so the upload step could not write the bucket.
 # This is the bucket-scoped token dolphin-labs-media.tf already mints (Workers R2 Storage Bucket Item Read and Write on
-# that one bucket only, never the account's other buckets), as a secret of the same main-only `cloudflare-deploy`
-# environment, named OG_FONTS_R2_TOKEN so the step that uses it takes it explicitly and no other step holds it.
+# that one bucket only, never the account's other buckets), as secrets of the same main-only `cloudflare-deploy`
+# environment. Cloudflare honours bucket-scoped item permissions only on R2's S3-compatible API, never on the REST API
+# or `wrangler r2 object`, so the step gets the token's S3 pair, derived as dolphin-labs-media.tf does for the news
+# function (key id = the token's id, secret = the SHA-256 of its value), and talks to
+# https://<account id>.r2.cloudflarestorage.com. Named OG_FONTS_R2_* so the step that uses them takes them explicitly
+# and no other step holds them.
 resource "github_actions_environment_secret" "dolphin_labs_og_fonts_r2" {
+  for_each = {
+    OG_FONTS_R2_ACCESS_KEY_ID     = cloudflare_account_token.dolphin_labs_media_r2.id
+    OG_FONTS_R2_SECRET_ACCESS_KEY = sha256(cloudflare_account_token.dolphin_labs_media_r2.value)
+  }
   provider        = github.dolphin_labs_ci
   repository      = local.dolphin_labs_ci_repository
   environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
-  secret_name     = "OG_FONTS_R2_TOKEN"
-  plaintext_value = cloudflare_account_token.dolphin_labs_media_r2.value
+  secret_name     = each.key
+  plaintext_value = each.value
 }
 
 # The same for dolphin-films (dolphin-labs-hq/dolphin-films, films-cloudflare-stage.yml): its staging deploy job takes the
