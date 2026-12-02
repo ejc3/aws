@@ -54,7 +54,8 @@ def render(replica):
         "primary_region": "us-west-1",
         "replica_region": "us-west-2" if replica else None,
         "key_admin_role_arn": ADMIN,
-        "federation": {"issuer_url": ISSUER, "audience": "family-prod-key-broker", "subject": "example-directory"},
+        "federation": {"issuer_url": ISSUER, "audience": f"family-{'prod' if replica else 'stage'}-key-broker",
+                       "subject": "example-directory"},
         "alarm_topic_arn": TOPIC if replica else None,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
@@ -68,7 +69,8 @@ def render(replica):
         " identity_guard = jsondecode(local.identity_guard_policy), identity_guard_size = length(local.identity_guard_policy),"
         " key_guard = jsondecode(local.key_guard_policy), key_guard_size = length(local.key_guard_policy),"
         " publish_trust = try(jsondecode(local.publish_trust_policy), null), publish = try(jsondecode(local.publish_policy), null),"
-        " topic_statement = local.alarm_topic_statement, context = local.encryption_context })\n"
+        " topic_statement = local.alarm_topic_statement, context = local.encryption_context,"
+        " guarded_iam_actions = local.guarded_iam_actions })\n"
     )
     with tempfile.TemporaryDirectory(prefix="family-key-broker-test-") as tmp:
         Path(tmp, "main.tf").write_text(text)
@@ -97,19 +99,31 @@ def condition_holds(op, key, expected, request):
         return actual is not None and any(fnmatchcase(actual, p) for p in as_list(expected))
     if op == "ForAllValues:StringEquals":
         return all(v in as_list(expected) for v in (actual or []))
-    if op in ("StringEquals", "ArnEquals"):
+    if op == "StringEquals":
         return actual is not None and actual in as_list(expected)
+    if op == "ArnEquals":  # IAM treats ArnEquals as ArnLike: * and ? are wildcards
+        return actual is not None and any(fnmatchcase(actual, e) for e in as_list(expected))
     if op == "Bool":
         return actual is not None and str(actual).lower() in [str(e).lower() for e in as_list(expected)]
     if op == "StringEqualsIfExists":
         return actual is None or actual in as_list(expected)
-    if op in ("StringNotEquals", "ArnNotEquals"):
+    if op == "StringNotEquals":
         return actual is None or actual not in as_list(expected)
+    if op == "ArnNotEquals":
+        return actual is None or not any(fnmatchcase(actual, e) for e in as_list(expected))
     raise AssertionError(f"unmodelled operator {op}")
 
 
+def principal_type(principal):
+    if principal.endswith(".amazonaws.com"):
+        return "Service"
+    if ":oidc-provider/" in principal:
+        return "Federated"
+    return "AWS"
+
+
 def decide(policy, principal, action, resource="*", context=None, extra=None):
-    """Explicit deny wins, then an allow; otherwise nothing grants it."""
+    """Explicit deny wins, then an allow; otherwise nothing grants it. Actions match case-insensitively, as in IAM."""
     context = context or {}
     request = {"kms:EncryptionContextKeys": sorted(context)}
     if principal.startswith("arn:"):  # an AWS service has no aws:PrincipalArn
@@ -119,11 +133,11 @@ def decide(policy, principal, action, resource="*", context=None, extra=None):
     effects = set()
     for s in policy["Statement"]:
         p = s.get("Principal")
-        if p is not None and p != "*" and principal not in [v for vals in p.values() for v in as_list(vals)]:
+        if p is not None and p != "*" and principal not in as_list(p.get(principal_type(principal), [])):
             continue
-        if "Action" in s and not any(fnmatchcase(action, a) for a in as_list(s["Action"])):
+        if "Action" in s and not any(fnmatchcase(action.lower(), a.lower()) for a in as_list(s["Action"])):
             continue
-        if "NotAction" in s and any(fnmatchcase(action, a) for a in as_list(s["NotAction"])):
+        if "NotAction" in s and any(fnmatchcase(action.lower(), a.lower()) for a in as_list(s["NotAction"])):
             continue
         if "Resource" in s and not any(fnmatchcase(resource, r) for r in as_list(s["Resource"])):
             continue
@@ -291,13 +305,12 @@ class AccountGuardTests(unittest.TestCase):
     def test_only_the_administering_role_changes_the_broker_role_its_provider_or_itself(self):
         guard = self.prod["identity_guard"]
         workload_admin = OTHERS[0]
+        self.assertEqual(len(self.prod["guarded_iam_actions"]), 17)
         for resource in (BROKER, ADMIN, PROVIDER, FORWARD_ROLE, PUBLISH_ROLE):
-            for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy",
-                           "iam:DeleteRolePolicy", "iam:PutRolePermissionsBoundary", "iam:UpdateRole",
-                           "iam:UpdateOpenIDConnectProviderThumbprint", "iam:AddClientIDToOpenIDConnectProvider",
-                           "iam:DeleteOpenIDConnectProvider"):
+            for action in self.prod["guarded_iam_actions"]:
                 with self.subTest(resource=resource, action=action):
-                    self.assertEqual(decide(guard, workload_admin, action, resource=resource), "Deny")
+                    for who in OTHERS:
+                        self.assertEqual(decide(guard, who, action, resource=resource), "Deny", who)
                     self.assertEqual(decide(guard, ADMIN, action, resource=resource), "NoGrant")
         other_role = f"arn:aws:iam::{ACCOUNT}:role/example-app-role"
         self.assertEqual(decide(guard, workload_admin, "iam:UpdateAssumeRolePolicy", resource=other_role), "NoGrant")
@@ -367,6 +380,9 @@ class AlarmTests(unittest.TestCase):
         self.assertEqual(decide(r["publish_trust"], "events.amazonaws.com", "sts:AssumeRole", extra=events), "Allow")
         self.assertEqual(decide(r["publish_trust"], "events.amazonaws.com", "sts:AssumeRole",
                                 extra=dict(events, **{"aws:SourceArn": RULE_REPLICA})), "NoGrant")
+        self.assertEqual(r["publish_trust"]["Statement"][0]["Principal"], {"Service": "events.amazonaws.com"})
+        self.assertEqual(r["forward_trust"]["Statement"][0]["Principal"], {"Service": "events.amazonaws.com"})
+        self.assertEqual(r["topic_statement"]["Principal"], {"Service": "cloudwatch.amazonaws.com"})
         publish = r["publish"]
         self.assertEqual(decide(publish, PUBLISH_ROLE, "sns:Publish", resource=TOPIC), "Allow")
         self.assertEqual(decide(publish, PUBLISH_ROLE, "sns:Publish", resource=TOPIC + "-other"), "NoGrant")
@@ -446,6 +462,12 @@ class ModuleShapeTests(unittest.TestCase):
         self.assertTrue(condition_holds("ArnNotEquals", "aws:PrincipalArn", BROKER, {}))
         self.assertTrue(condition_holds("StringNotEquals", "kms:ReplicaRegion", "us-west-2", {}))
         self.assertFalse(condition_holds("ArnEquals", "aws:PrincipalArn", BROKER, {}))
+        self.assertTrue(condition_holds("ArnEquals", "aws:SourceArn", "arn:aws:events:*:1:rule/*", {"aws:SourceArn": "arn:aws:events:us-west-1:1:rule/x"}))
+        self.assertTrue(condition_holds("ArnNotEquals", "aws:SourceArn", "arn:aws:events:*:1:rule/x", {"aws:SourceArn": "arn:aws:events:us-west-1:1:rule/y"}))
+        self.assertEqual(decide({"Statement": [{"Effect": "Allow", "Principal": {"AWS": "events.amazonaws.com"},
+                                               "Action": "sts:AssumeRole"}]}, "events.amazonaws.com", "sts:AssumeRole"), "NoGrant")
+        self.assertEqual(decide({"Statement": [{"Effect": "Deny", "Action": "KMS:decrypt", "Resource": "*"}]},
+                                ADMIN, "kms:Decrypt"), "Deny")
         self.assertTrue(condition_holds("StringEqualsIfExists", "x:oaud", "a", {}))
         self.assertFalse(condition_holds("StringEqualsIfExists", "x:oaud", "a", {"x:oaud": "b"}))
         r = render(replica=True)
@@ -518,7 +540,8 @@ class WiringTests(unittest.TestCase):
                                 "kms:EnableKey"},
         "aws_kms_alias": {"kms:CreateAlias", "kms:ListAliases", "kms:UpdateAlias"},
         "aws_cloudwatch_event_rule": {"events:PutRule", "events:DescribeRule", "events:ListTagsForResource",
-                                      "events:TagResource", "events:UntagResource", "events:DeleteRule"},
+                                      "events:TagResource", "events:UntagResource", "events:DeleteRule",
+                                      "events:EnableRule"},
         "aws_cloudwatch_event_target": {"events:PutTargets", "events:ListTargetsByRule", "events:RemoveTargets"},
         "aws_caller_identity": {"sts:GetCallerIdentity"},
         "aws_region": set(),

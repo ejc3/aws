@@ -72,8 +72,8 @@ variable "person_token_issuers" {
   type        = list(string)
   description = "The directory's own issuers (person, app, device and model tokens) for this environment. Required: the federation issuer must be none of them."
   validation {
-    condition     = length(var.person_token_issuers) > 0
-    error_message = "Name the directory's own issuers, so the federation issuer can be checked against them."
+    condition     = length(var.person_token_issuers) > 0 && alltrue([for i in var.person_token_issuers : can(regex("^https://[^/\\s]+", i))])
+    error_message = "Name the directory's own issuers (each an https:// URL), so the federation issuer can be checked against them."
   }
   validation {
     condition     = !contains([for i in var.person_token_issuers : lower(trimsuffix(i, "/"))], lower(var.federation.issuer_url))

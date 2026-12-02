@@ -36,13 +36,14 @@ locals {
   }
 
   # What the replica needs in the recovery Region beyond A1's KMS actions: its alarm's rule and target (the role it
-  # passes is IAM's, which the region guardrail exempts), and the two calls that undo a deletion or a disabling for
-  # break-glass. The key policy allows those two to the administering role alone, and nothing there can delete or
+  # passes is IAM's, which the region guardrail exempts, and EnableRule to restore a disabled one), and the two
+  # calls that undo a deletion or a disabling for break-glass. The key policy allows those two to the administering role alone, and nothing there can delete or
   # disable a key in the first place. Left out on purpose: kms:DeleteAlias (the replica's alias never changes name),
   # kms:ScheduleKeyDeletion and kms:DisableKey. scripts/test-family-key-broker.py holds the call-by-call decision.
   family_key_broker_recovery_actions = [
     "events:DeleteRule",
     "events:DescribeRule",
+    "events:EnableRule",
     "events:ListTagsForResource",
     "events:ListTargetsByRule",
     "events:PutRule",

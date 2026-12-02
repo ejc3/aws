@@ -360,6 +360,14 @@ run "production_always_has_its_replica" {
   expect_failures = [var.replica_region]
 }
 
+run "the_person_token_issuers_are_urls" {
+  command = plan
+  variables {
+    person_token_issuers = [""]
+  }
+  expect_failures = [var.person_token_issuers]
+}
+
 run "the_person_token_issuers_are_named" {
   command = plan
   variables {

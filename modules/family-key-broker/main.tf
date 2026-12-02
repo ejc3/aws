@@ -31,7 +31,8 @@ locals {
 
 # ------------------------------------------------------------------------------------------ federation
 # IAM connects to the issuer when the provider is created (no thumbprint is given), and STS reads its discovery
-# document and keys at every AssumeRoleWithWebIdentity. So the issuer serves those two, reachable from AWS without
+# document and keys to verify tokens. With no thumbprint, STS trusts the issuer's certificate through its own store of
+# public CAs; the stored thumbprint matters only if the issuer's TLS, or the host of its keys, falls outside that. So the issuer serves those two, reachable from AWS without
 # a Cloudflare Access sign-in, before an environment is switched on (K1's issuer-only first step).
 resource "aws_iam_openid_connect_provider" "federation" {
   provider       = aws.primary
