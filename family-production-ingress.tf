@@ -1,9 +1,5 @@
-variable "family_production_tunnel_enabled" {
-  type        = bool
-  default     = false
-  description = "Prepare the Family production tunnel and connector secret before separate public hostname activation."
-}
-
 locals {
-  family_production_api_host = "family-api.dolphin-labs.dev"
+  # The owner approves connector provisioning separately from public hostname activation.
+  family_production_tunnel_enabled = false
+  family_production_api_host       = "family-api.dolphin-labs.dev"
 }

@@ -55,6 +55,8 @@ run "dormant_production_routes_and_pointer" {
       cloudflare_account_id = "0123456789abcdef0123456789abcdef"
       hostname              = "family-api.example.com"
       api_port              = 8081
+      api_path_regex        = "^/(family/v1/|healthz$)"
+      denied_path_regex     = "^/family/(native|zero)/"
       sync_port             = 4848
     }
   }
@@ -104,6 +106,8 @@ run "refuse_a_production_tunnel_in_the_staging_account" {
       cloudflare_account_id = "0123456789abcdef0123456789abcdef"
       hostname              = "family-api.example.com"
       api_port              = 8081
+      api_path_regex        = "^/(family/v1/|healthz$)"
+      denied_path_regex     = "^/family/(native|zero)/"
       sync_port             = 4848
     }
   }

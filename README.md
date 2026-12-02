@@ -153,25 +153,32 @@ public path application after the authenticated responses match the two digests.
 
 ### Family production connector
 
-The `family_production_tunnel_enabled` switch defaults off. After A1 provisions
-the production account and the owner approves W2, the jumpbox can enable the
-connector in a reviewed Terraform change. This provisions a remote-managed
-tunnel and writes its connector token under `TUNNEL_TOKEN` in
-`family-prod/prod/tunnel` in the production account. O3 reads
-`ingress.hostname` and `ingress.tunnel_secret_name` from `/infra/family-prod`.
-The pointer contains the secret's name. The task's execution role reads
-the token from Secrets Manager.
+After A1 provisions the production account and the owner approves provisioning
+at W2, the jumpbox can enable `family_production_tunnel_enabled` in a reviewed
+Terraform change. This switch defaults off. Enabling it provisions a
+remote-managed tunnel and stores `TUNNEL_TOKEN` in `family-prod/prod/tunnel`
+inside the production account. Once the secret version exists,
+`/infra/family-prod` publishes `ingress.hostname` and
+`ingress.tunnel_secret_name`. The jumpbox uses the published name for the
+production app's reviewed `production.tunnel_secret_name` input in O3. The app
+Terraform grants its task execution role permission to read that secret.
+[Production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the tunnel sends `/family/v1/` and
 `/healthz` to the API, returns 404 for the legacy native and task-local Zero
 paths, and sends the remaining paths to zero-cache. The staging connector,
-sign-in gate and pinned legal Worker are managed separately and stay in place.
+sign-in gate and pinned legal Worker keep their existing configuration.
 
-Publishing the hostname and its native-route rate limit waits for the owner's
-decision on the shared wildcard Access application. Keep the production
-hostname unpublished through this connector preparation. The approved rollout
-needs actual Family-on health on IPv4 and IPv6 and a 404 on the legacy sign-in
-path. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+The hostname still follows the preview wildcard. Publishing it through this
+tunnel and adding the native-route rate limit waits for the owner's Access
+decision. The approved rollout checks for HTTP 200 and Family enabled at
+`/healthz` over IPv4 and IPv6, and HTTP 404 at the legacy sign-in path.
+[Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+
+Disabling the switch tears down the connector. Stop the production task first.
+Secrets Manager retains the pending secret for seven days. During that window,
+the jumpbox must restore and adopt the secret before reprovisioning the
+connector.
 
 ### PatchDoctor: autonomous critical security patches
 

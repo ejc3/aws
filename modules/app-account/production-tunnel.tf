@@ -3,6 +3,8 @@ variable "production_tunnel" {
     cloudflare_account_id = string
     hostname              = string
     api_port              = number
+    api_path_regex        = string
+    denied_path_regex     = string
     sync_port             = number
   })
   default = null
@@ -37,17 +39,12 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "production" {
     ingress = [
       {
         hostname = var.production_tunnel.hostname
-        path     = "^/family/v1/"
+        path     = var.production_tunnel.api_path_regex
         service  = "http://localhost:${var.production_tunnel.api_port}"
       },
       {
         hostname = var.production_tunnel.hostname
-        path     = "^/healthz$"
-        service  = "http://localhost:${var.production_tunnel.api_port}"
-      },
-      {
-        hostname = var.production_tunnel.hostname
-        path     = "^/family/(native|zero)/"
+        path     = var.production_tunnel.denied_path_regex
         service  = "http_status:404"
       },
       {
