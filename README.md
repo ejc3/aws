@@ -1983,6 +1983,10 @@ the build tools and a signing keychain in the guest, then registers each missing
 `mini-4` also carries `ios-queue`, which dolphin-labs' merge queue batches ask for, and `mini-3` carries only
 `ios-queue`: no dolphin-labs PR job (they ask for `ios-pool`) and no dolphin-maps job (they ask for `mini`) takes it,
 so a batch's swift test runs there or on `mini-4`. Already-registered runners are relabelled by the same script.
+Every runner it registers (`mini-3`, `mini-4`, `air-1`) also carries `tart-vm`: they run in Tart VMs (a 1024x768
+display, the `macos-tahoe-base` image), so a job that must run on one asks for `[self-hosted, macOS, ios-pool, tart-vm]`
+(dolphin-labs #3618: its reader-scroll tests fail only on these VMs). `macbook-kidsports-1`, in the MacBook's
+`kidsports-ci` VM, is not registered here and does not carry it.
 
 Only `mini-4` also has `mini-simulator`. Use `runs-on: [self-hosted, macOS, mini-simulator]` for each
 job that boots an iOS simulator. A single runner executes one job at a time across all eligible

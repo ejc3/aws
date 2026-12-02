@@ -40,7 +40,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CI_ORG=dolphin-labs-hq
 # ios-queue is on every mini: dolphin-labs' merge queue batches ask for it (docs/MERGE_QUEUE.md, "Runners: batches
 # first"), so a batch runs on any free mini.
-CI_LABELS=gww-ios,mini,ios-pool,ios-queue
+# tart-vm: every runner this script registers runs in a Tart VM (a 1024x768 display, the macos-tahoe-base image), so
+# a job can ask for a VM (`ios-pool` and `tart-vm`) rather than whichever Mac in the pool is free: dolphin-labs #3618's
+# tests fail only on these VMs, and a diagnostic run has to land on one.
+VM_LABEL=tart-vm
+CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL
 # Two runners in this VM (owner, 2026-11-28), not four: four jobs at once on one VM made a 28-minute swift test run
 # past its 2-hour limit (dolphin-labs batch #2689). mini-3 takes queue batches alone; mini-4 is the shared runner and
 # the one simulator. mini-1 and mini-2 are retired: deregistered, their service and directory removed.
@@ -53,7 +57,7 @@ QUEUE_RUNNER=mini-3
 # And ios-simulator (owner, 2026-11-29: "We have other runners!"): Family's and Costume Party's Mac jobs ask for it alone,
 # so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never (#1150).
 # scripts/simulator-listeners.sh lists it, so its next run keeps the label.
-QUEUE_LABELS=ios-queue,ios-simulator
+QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL
 SIMULATOR_RUNNER=mini-4
 SIMULATOR_LABEL=mini-simulator
 # Shared with the MacBook's listener: jobs that may run on either Mac's simulator ask for it. Its holders are kept by
