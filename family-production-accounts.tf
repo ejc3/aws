@@ -38,18 +38,22 @@ locals {
     "kms:UpdateKeyDescription",
   ]
 
-  # Both recovery drills need isolated networking and an instance to clean up.
+  # The primary jumpbox can reach private scratch databases through a recovery-only peer.
   family_recovery_postgres_actions = [
+    "ec2:AcceptVpcPeeringConnection",
     "ec2:AuthorizeSecurityGroupEgress",
     "ec2:AuthorizeSecurityGroupIngress",
+    "ec2:CreateRoute",
     "ec2:CreateSecurityGroup",
     "ec2:CreateSubnet",
     "ec2:CreateTags",
     "ec2:CreateVpc",
+    "ec2:DeleteRoute",
     "ec2:DeleteSecurityGroup",
     "ec2:DeleteSubnet",
     "ec2:DeleteTags",
     "ec2:DeleteVpc",
+    "ec2:DeleteVpcPeeringConnection",
     "ec2:DescribeAvailabilityZones",
     "ec2:DescribeNetworkInterfaces",
     "ec2:DescribeRouteTables",
@@ -58,8 +62,10 @@ locals {
     "ec2:DescribeSubnets",
     "ec2:DescribeTags",
     "ec2:DescribeVpcAttribute",
+    "ec2:DescribeVpcPeeringConnections",
     "ec2:DescribeVpcs",
     "ec2:ModifyVpcAttribute",
+    "ec2:ModifyVpcPeeringConnectionOptions",
     "ec2:RevokeSecurityGroupEgress",
     "ec2:RevokeSecurityGroupIngress",
     "rds:AddTagsToResource",
@@ -172,8 +178,9 @@ module "family_prod_account" {
   appliers                = local.family_production_appliers
   bootstrap_audit_key_arn = aws_kms_key.security_cloudtrail.arn
   recovery = {
-    region  = local.family_recovery_region
-    actions = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)
+    region       = local.family_recovery_region
+    peer_vpc_arn = data.aws_vpc.selected.arn
+    actions      = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)
   }
   monthly_budget_usd = 150
   budget_email       = local.browser_manager_owner
@@ -196,6 +203,7 @@ module "family_backup_account" {
   bootstrap_audit_key_arn = aws_kms_key.security_cloudtrail.arn
   recovery = {
     region        = local.family_recovery_region
+    peer_vpc_arn  = data.aws_vpc.selected.arn
     actions       = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])
     allow_buckets = true
   }

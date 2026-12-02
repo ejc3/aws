@@ -53,10 +53,11 @@ variable "recovery" {
   type = object({
     region        = string
     actions       = list(string)
+    peer_vpc_arn  = string
     allow_buckets = optional(bool, false)
   })
   default     = null
-  description = "Additional region, with only the listed recovery actions and optional bucket creation."
+  description = "Additional region with the listed recovery actions, a single authorized VPC peer and optional bucket creation."
   validation {
     condition     = var.recovery == null ? true : var.recovery.region != var.region && length(var.recovery.actions) > 0
     error_message = "Recovery must name a different region and at least one action."

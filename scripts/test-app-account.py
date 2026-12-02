@@ -195,7 +195,12 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn('"rds:RestoreDBInstanceToPointInTime"', PRODUCTION)
         self.assertIn('"ec2:CreateVpc"', PRODUCTION)
         self.assertIn('"ec2:CreateSubnet"', PRODUCTION)
-        self.assertNotIn("InternetGateway", PRODUCTION)
+        self.assertIn('"ec2:AcceptVpcPeeringConnection"', PRODUCTION)
+        self.assertIn('"ec2:CreateRoute"', PRODUCTION)
+        for module in (prod, backup):
+            self.assertRegex(module, r"peer_vpc_arn\s+= data\.aws_vpc\.selected\.arn")
+        for action in ("CreateInternetGateway", "CreateVpcPeeringConnection", "RunInstances"):
+            self.assertNotIn(action, PRODUCTION)
         self.assertIn('"s3:ReplicateObject"', PRODUCTION)
         self.assertNotIn('"s3:ReplicateDelete"', PRODUCTION)
 

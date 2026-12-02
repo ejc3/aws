@@ -104,8 +104,9 @@ run "recovery_adds_a_narrow_regional_ceiling_and_pins_both_roles" {
   variables {
     appliers = merge(var.appliers, { restrict_bootstrap = true, bootstrap_role_name = "ExampleBootstrap" })
     recovery = {
-      region  = "us-west-2"
-      actions = ["rds:RestoreDBInstanceToPointInTime", "kms:CreateKey"]
+      peer_vpc_arn = "arn:aws:ec2:us-west-1:111122223333:vpc/vpc-0123456789abcdef0"
+      region       = "us-west-2"
+      actions      = ["rds:RestoreDBInstanceToPointInTime", "kms:CreateKey"]
     }
   }
 
@@ -196,10 +197,20 @@ run "the_dump_account_can_create_the_destination_bucket_without_a_budget" {
   variables {
     appliers = merge(var.appliers, { restrict_bootstrap = true })
     recovery = {
+      peer_vpc_arn  = "arn:aws:ec2:us-west-1:111122223333:vpc/vpc-0123456789abcdef0"
       region        = "us-west-2"
       actions       = ["s3:CreateBucket", "s3:ReplicateObject", "kms:CreateKey", "rds:CreateDBInstance"]
       allow_buckets = true
     }
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+      statement.Condition.ArnNotEquals["ec2:RequesterVpc"]
+      if statement.Sid == "DenyPeeringFromOtherNetworks"
+    ]) == var.recovery.peer_vpc_arn
+    error_message = "Only the configured management VPC can initiate peering with the scratch VPC."
   }
 
   assert {

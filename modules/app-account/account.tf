@@ -88,6 +88,18 @@ resource "aws_organizations_policy" "recovery" {
         Condition = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
       },
       {
+        # The management VPC initiates the peering, and the recovery VPC accepts it.
+        Sid    = "DenyPeeringFromOtherNetworks"
+        Effect = "Deny"
+        Action = [
+          "ec2:AcceptVpcPeeringConnection",
+          "ec2:DeleteVpcPeeringConnection",
+          "ec2:ModifyVpcPeeringConnectionOptions",
+        ]
+        Resource  = "arn:aws:ec2:${var.recovery.region}:*:vpc-peering-connection/*"
+        Condition = { ArnNotEquals = { "ec2:RequesterVpc" = var.recovery.peer_vpc_arn } }
+      },
+      {
         Sid       = "DenyKeyReplicationBeyondRecoveryRegion"
         Effect    = "Deny"
         Action    = "kms:ReplicateKey"
