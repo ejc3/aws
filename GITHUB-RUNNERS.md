@@ -809,7 +809,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   (`s` 2xlarge, `l` 8xlarge, `xl` 16xlarge). So `runs-on: [self-hosted, dolphin, l]`.
   One more size, `lq`, is `l` for what lands and releases: dolphin-labs' merge queue batches and main's own CI runs
   (its pushes and the queue's control), through its `MERGE_QUEUE_RUNNER_SIZE` variable (dolphin-labs #3755): its runners
-  carry `lq`, not `l`, so no pull request's job can take them, and the controller launches for `lq` jobs first, ahead
+  carry `lq`, not `l`, so no job on `l` can take them (the controller matches labels only: it does not check which
+  branch, event or workflow asks for `lq`, so the exclusivity is dolphin-labs' convention), and the controller launches for `lq` jobs first, ahead
   of older jobs of every other size (`PRIORITY_SIZES`), so landing does not wait behind PR runs at the repo's cap.
   **A launch is not a reservation.** The controller launches a host for one queued job, but GitHub gives the new
   runner to whichever queued job its labels match, often a newer one. So the controller's oldest-first order holds

@@ -24,8 +24,8 @@ locals {
   runner_app_sizes = {
     xl = ["c7a.16xlarge", "c7i.16xlarge", "c8i.16xlarge", "c6a.16xlarge", "c6i.16xlarge"]
     l  = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
-    # `l` for a merge queue's batch jobs alone (dolphin-labs' pooled queue): a runner of this
-    # size carries the label `lq`, not `l`, so it takes only those jobs, and the controller
+    # `l` for what lands and releases (dolphin-labs' merge queue batches and main's own CI, GITHUB-RUNNERS.md): a runner
+    # of this size carries the label `lq`, not `l`, so it takes only `lq` jobs, and the controller
     # launches for them ahead of every other queued job (PRIORITY_SIZES in app_runner.py).
     lq = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
     # `l` for the jobs that go ahead of even the merge queue's: dolphin-labs' data refresh

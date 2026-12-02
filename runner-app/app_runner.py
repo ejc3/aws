@@ -828,7 +828,7 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
 # Sizes whose queued jobs are launched for first, ahead of older jobs of other sizes: `lq`, a
 # merge queue's batch jobs and main's own CI runs (dolphin-labs #3755). They test what lands and
 # releases, so they should not wait behind PR runs. A runner registers with its own size's label,
-# so an `lq` host takes only `lq` jobs. That label is the only priority GitHub keeps: a host
+# so an `lq` host takes only `lq` jobs. A separate label is the only way to hold a host for a job class: a host
 # launched for one job goes to whichever queued job with its labels GitHub picks (dolphin-labs #3749).
 PRIORITY_SIZES = frozenset({'lq', 'lp'})
 # Their order among themselves: `lp` (dolphin-labs' data refresh validations and production releases, which go
