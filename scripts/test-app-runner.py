@@ -2314,7 +2314,7 @@ class VcpuCapTerraformTests(unittest.TestCase):
         rows = dict(re.findall(r'^\s+"([^"]+/[^"]+)"\s*=\s*(\{ label[^\n]*\})', APP_TF, re.M))
         self.assertEqual(rows[IMAGINE], '{ label = "imagine", max = 64, throttled_max = 8, image = "imagine-runner" }')
         self.assertEqual(rows[COLTON], '{ label = "cc-games", max = 8, image = "colton-games-runner" }')
-        self.assertEqual(rows[DOLPHIN], '{ label = "dolphin", max = 64, throttled_max = 8, image = "dolphin-labs-runner" }')
+        self.assertEqual(rows[DOLPHIN], '{ label = "dolphin", max = 128, throttled_max = 8, image = "dolphin-labs-runner" }')
         self.assertEqual([r for r, row in rows.items() if "max_vcpus" in row], [])
         config = re.search(r"runner_app_config = \{.*?\n  \}", APP_TF, re.S).group()
         self.assertIn("max_vcpus  = try(c.max_vcpus, null)", config)
@@ -3230,9 +3230,11 @@ class BudgetTerraformTests(unittest.TestCase):
     def test_dolphin_launch_week_and_standing_budgets_are_scoped_to_the_shared_dolphin_group(self):
         groups = re.search(r"runner_budget_groups = \{(.*?)\n  \}", APP_TF, re.S).group(1)
         self.assertIn('imagine = { daily_usd = 50, repos = ["ejc3/imagine"] }', groups)
-        self.assertRegex(groups, r'dolphin = \{\s+(?:#[^\n]*\n\s+)*daily_usd = 120\s+launch_week = \{\s+'
+        # Doubled for the dolphin group alone on 2026-12-02: its burst ceiling (128 hosts, 1,024 vCPUs) and budget.
+        self.assertRegex(groups, r'dolphin = \{\s+(?:#[^\n]*\n\s+)*burst_max\s+= 128\s+burst_max_vcpus = 1024\s+'
+                                 r'(?:#[^\n]*\n\s+)*daily_usd = 240\s+launch_week = \{\s+'
                                  r'start\s+= "2026-11-28T17:04:30Z"\s+end\s+= "2026-12-05T17:04:30Z"\s+'
-                                 r'daily_usd = 192\s+\}\s+repos\s+= concat\(local.dolphin_runner_pool_repos, '
+                                 r'daily_usd = 384\s+\}\s+repos\s+= concat\(local.dolphin_runner_pool_repos, '
                                  r'\["dolphin-labs-hq/dolphin-family"\]\)')
         pool = re.search(r"dolphin_runner_pool_repos = concat\(\[(.*?)\], keys\(local.dolphin_runner_pool_expansion_active\)\)", APP_TF, re.S)
         self.assertEqual(set(re.findall(r'"([^"]+)"', pool.group(1))), {DOLPHIN, FILMS, "dolphin-labs-hq/dolphin-maps"})
@@ -3241,8 +3243,9 @@ class BudgetTerraformTests(unittest.TestCase):
         self.assertEqual(defaults, {"capacity_days": "2", "burst_max": "64", "burst_max_vcpus": "512", "lookahead_hours": "2",
                                     "reserve_fraction": "0.15", "resume_fraction": "0.30", "throttled_alarm_hours": "8"})
         rows = dict(re.findall(r'^\s+"([^"]+/[^"]+)"\s*=\s*(\{ label[^\n]*\})', APP_TF, re.M))
-        for repo, throttled in ((DOLPHIN, 8), (FILMS, 2), ("dolphin-labs-hq/dolphin-maps", 2), ("dolphin-labs-hq/dolphin-family", 2), (IMAGINE, 8)):
-            self.assertIn(f"max = 64, throttled_max = {throttled}", rows[repo], repo)
+        for repo, mx, throttled in ((DOLPHIN, 128, 8), (FILMS, 64, 2), ("dolphin-labs-hq/dolphin-maps", 64, 2),
+                                    ("dolphin-labs-hq/dolphin-family", 64, 2), (IMAGINE, 64, 8)):
+            self.assertIn(f"max = {mx}, throttled_max = {throttled}", rows[repo], repo)
 
     def test_the_cost_constants_are_stated_with_their_sources_and_passed_to_the_controller(self):
         cost = re.search(r"runner_cost = \{(.*?)\n  \}", APP_TF, re.S).group(1)
