@@ -72,7 +72,7 @@ class CostumeTestflightRoleTests(unittest.TestCase):
         )
         self.assertRegex(policy, r'branch_pattern\s*= "main"')
 
-    def test_stage_and_role_are_derived_but_private_app_configuration_has_no_default(
+    def test_stage_and_role_are_derived_and_the_app_identifiers_default_to_the_shipped_app(
         self,
     ):
         self.assertRegex(
@@ -87,7 +87,8 @@ class CostumeTestflightRoleTests(unittest.TestCase):
             ("SPOTIFY_CLIENT_ID", "costume_testflight_spotify_client_id"),
         ):
             declaration = self.tf.split(f'variable "{variable}" {{')[1].split("\n}")[0]
-            self.assertRegex(declaration, r"default\s*= null")
+            # The shipped app's public identifiers (the bundle id; the Spotify PKCE client id, no secret).
+            self.assertRegex(declaration, r'default\s*= "[^"]+"')
             self.assertRegex(declaration, r"type\s*= string")
             self.assertRegex(
                 self.tf,

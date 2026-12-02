@@ -2096,15 +2096,15 @@ role and `testflight-costume` environment in `dolphin-labs-hq/dolphin-labs`.
 The environment permits only `main`. The role's OIDC trust also pins that branch,
 this workflow, the environment, and the organization and repository IDs.
 
-Set `costume_testflight_bundle_id` and `costume_testflight_spotify_client_id` in
-the jumpbox checkout's git-ignored `terraform.tfvars`. Copy the existing values
-from Costume's app configuration, checking the bundle ID against App Store
-Connect and the client ID against the Spotify Developer Dashboard. Terraform
-checks for a dotted bundle ID and a 32-character alphanumeric client ID. Both
-inputs default to `null` so the role and environment can be provisioned first.
-Omitting either input later removes its GitHub variable, so retain both in every
-administration checkout used to apply. If either is absent, the workflow fails
-before building.
+`costume_testflight_bundle_id` and `costume_testflight_spotify_client_id` default
+to the shipped app's public identifiers: the bundle ID App Store Connect lists for
+Dolphin Labs Costume Party, and the Spotify PKCE client ID (no secret) its
+TestFlight archive of 2026-10-30 carries, the "Costume Party" app in the Spotify
+Developer Dashboard. They are defaults in the file, not `terraform.tfvars`, because
+applies run from a fresh worktree of `origin/main`, which never sees that ignored
+file. Terraform checks for a dotted bundle ID and a 32-character alphanumeric client
+ID; set one to `null` to leave its GitHub variable unset, and the workflow then
+fails before building.
 
 Terraform supplies `COSTUME_API` from Costume staging and
 `COSTUME_TESTFLIGHT_ROLE_ARN` from the dedicated role. Verify all four variables
