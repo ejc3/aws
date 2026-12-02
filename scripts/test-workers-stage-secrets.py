@@ -311,7 +311,7 @@ class LoaderTests(unittest.TestCase):
 
     LIGHTS = {"LIGHTS_AWS_ACCESS_KEY_ID": "AKIAFAKELIGHTS000001", "LIGHTS_AWS_SECRET_ACCESS_KEY": "lights-secret-0123",
               "LIGHTS_BEDROCK_REGION": "us-west-2", "LIGHTS_BEDROCK_MODEL": "us.anthropic.claude-haiku-5-5",
-              "LIGHTS_ADMIN_SECRET": "test-admin-secret-0123"}
+              "LIGHTS_ADMIN_SECRET": "test-admin-secret-0123", "APPLE_BUNDLE_ID": "dev.example.lights"}
 
     BROWSERBASE = {"BROWSERBASE_API_KEY": "test-browserbase-key", "BROWSERBASE_PROJECT_ID": "test-browserbase-project"}
 
