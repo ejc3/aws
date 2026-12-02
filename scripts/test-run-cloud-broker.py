@@ -105,9 +105,13 @@ class FakeDynamo:
             return True
         names = names or {}
         env = {"item": item, "v": {k: self._val(x) for k, x in (values or {}).items()}}
-        e = expr
+        e = expr.replace("(attribute_not_exists", "attribute_not_exists").replace("uploads) AND", "uploads AND")
         for k, n in names.items():
             e = e.replace(k, n)
+        if e.startswith("attribute_not_exists(uploads) OR uploads < :max AND"):     # (A OR B) AND C
+            rest = e.split(" AND ", 1)[1]
+            return self._cond(item, rest, {}, values) and (
+                "uploads" not in item or self._val(item["uploads"]) < self._val(values[":max"]))
         for alt in e.split(" OR "):
             ok = True
             for clause in alt.split(" AND "):
@@ -139,9 +143,13 @@ class FakeDynamo:
         for k, n in names.items():
             expr = expr.replace(k, n)
         if expr.startswith("ADD "):
-            a, v = expr[4:].split()
-            cur = self._val(item[a]) if a in item else 0
-            item[a] = {"N": str(cur + self._val(values[v]))}
+            for part in expr[4:].split(","):
+                a, v = part.split()
+                if "SS" in values[v]:
+                    item[a] = {"SS": sorted(set(item.get(a, {}).get("SS", [])) | set(values[v]["SS"]))}
+                else:
+                    cur = self._val(item[a]) if a in item else 0
+                    item[a] = {"N": str(cur + self._val(values[v]))}
         elif expr.startswith("REMOVE "):
             item.pop(expr[7:].strip(), None)
         else:
@@ -195,6 +203,8 @@ class FakeRunCloud:
         self.next = 0
         self.refuse_create = False
         self.lose_create = False
+        self.replay_of = None
+        self.assets = 0
 
     def __call__(self, method, url, headers, body, timeout):
         assert headers["Authorization"] == "Bearer real-key", headers
@@ -208,7 +218,15 @@ class FakeRunCloud:
             self.sessions[sid] = {"id": sid, "tags": json.loads(body).get("tags", {})}
             if self.lose_create:      # the session is made but the answer never arrives
                 raise TimeoutError("read timed out")
-            return 201, {"Content-Type": "application/json"}, json.dumps({"id": sid, "status": "active"}).encode()
+            answer = dict(self.sessions[sid], status="active")
+            if self.replay_of:        # an idempotent replay: run.cloud hands back an earlier session
+                answer = dict(self.sessions[self.replay_of], status="active")
+            return 201, {"Content-Type": "application/json"}, json.dumps(answer).encode()
+        if method == "POST" and path == "/run-cloud/assets/uploads":
+            self.assets += 1
+            return 200, {"Content-Type": "application/json"}, json.dumps(
+                {"asset": {"id": "as_%d" % self.assets}, "upload": {"url": "https://storage.example.com/x", "headers": {}},
+                 "reused": False}).encode()
         if method == "GET" and path.split("?")[0] == "/run-cloud/ios":
             want = dict(urllib.parse.parse_qsl(path.split("?", 1)[1])) if "?" in path else {}
             rows = [r for r in self.sessions.values()
@@ -472,12 +490,68 @@ class ProxyTests(unittest.TestCase):
     def test_create_keeps_only_session_fields(self):
         self.assertEqual(self.create({"orgId": "another-org"})[0], 400)
         self.assertEqual(self.create({"persistent": True})[0], 400)
+        self.assertEqual(self.create({"devHost": "10.0.0.1"})[0], 400)
         self.assertEqual(self.create({"inactivityTimeout": "1s", "displayName": "smoke",
                                       "tags": {"KEEP": "true", "Lease": "x"}})[0], 201)
         sent = self.w.rc.calls[-1][2]
         self.assertEqual(sent["inactivityTimeout"], "30s")            # at least 30 s, so a session is usable
         self.assertEqual(sent["tags"], {"lease": self.lease["lease_id"]})
         self.assertEqual(sent["displayName"], "smoke")
+
+    def test_the_pinned_cli_create_body_passes(self):
+        # runcloud 0.2.234 `ios create --display-name --inactivity-timeout 2m --hard-timeout 30m --device-name --install`
+        self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a.zip", "byteSize": 9})
+        body = {"displayName": "gww-runcloud-ab", "tags": {}, "installAssets": ["as_1"], "inactivityTimeout": "2m",
+                "hardTimeout": "30m", "codec": "auto", "platformName": "iOS", "runcloud:options": {"deviceName": "iPhone 17"}}
+        self.assertEqual(self.create(body)[0], 201)
+        self.assertEqual(self.w.rc.calls[-1][2]["runcloud:options"], {"deviceName": "iPhone 17"})
+
+    def test_a_replayed_create_never_hands_over_another_lease_session(self):
+        other = self.w.lease()
+        self.w.http("POST", "/run-cloud/ios", other["token"], {"idempotencyKey": "k1"})
+        self.assertEqual(self.w.rc.calls[-1][2]["idempotencyKey"], other["lease_id"] + ":k1")   # scoped to the lease
+        self.w.rc.replay_of = "sess-1"
+        self.assertEqual(self.create({"idempotencyKey": "k1"})[0], 409)
+        self.assertIn("sess-1", self.w.rc.sessions)                       # not deleted: it is the other lease's
+        self.assertNotIn("session_id", self.w.db.items["lease#" + self.lease["lease_id"]])
+
+    def test_the_session_delete_takes_no_query(self):
+        self.create({})
+        self.w.http("DELETE", "/run-cloud/ios/sess-1", self.tok, query="saveState=1")
+        self.assertEqual(self.w.rc.calls[-1][1], "/run-cloud/ios/sess-1")
+
+    def test_restore_state_is_refused(self):
+        self.assertEqual(self.create({"restoreState": "st_1"})[0], 400)
+
+    def test_a_late_session_after_a_refused_create_is_deleted_with_the_lease(self):
+        self.w.rc.refuse_create = True
+        self.assertEqual(self.create({})[0], 503)
+        self.w.rc.refuse_create = False
+        self.w.rc.sessions["late"] = {"id": "late", "tags": {"lease": self.lease["lease_id"]}}   # appeared after the check
+        self.assertEqual(self.create({})[0], 201)
+        self.w.http("DELETE", "/v1/leases/" + self.lease["lease_id"], self.tok)
+        self.assertEqual(list(self.w.rc.sessions), ["other-1"])
+
+    def test_bad_bodies_and_paths_are_4xx_not_500(self):
+        self.create({})
+        self.assertEqual(self.w.http("DELETE", "/run-cloud/ios", self.tok)[0], 403)
+        self.assertEqual(self.w.http("POST", "/v1/leases/%s/renew" % self.lease["lease_id"], self.tok, [])[0], 400)
+        self.assertEqual(self.w.http("POST", "/v1/leases", token(), "x")[0], 400)
+        fresh = self.w.lease()
+        self.assertEqual(self.w.http("POST", "/run-cloud/ios", fresh["token"], {"hardTimeout": "9" * 5000})[0], 400)
+
+    def test_a_contended_transaction_is_retried(self):
+        real = self.w.db.transact_write_items
+        tries = []
+
+        def flaky(TransactItems):
+            tries.append(1)
+            if len(tries) < 3:
+                raise TCE([{"Code": "TransactionConflict"}] * len(TransactItems))
+            return real(TransactItems=TransactItems)
+        self.w.db.transact_write_items = flaky
+        self.assertEqual(self.w.http("DELETE", "/v1/leases/" + self.lease["lease_id"], self.tok)[0], 200)
+        self.assertEqual(len(tries), 3)
 
     def test_a_refused_create_can_be_tried_again(self):
         self.w.rc.refuse_create = True
@@ -507,10 +581,21 @@ class ProxyTests(unittest.TestCase):
         self.assertNotIn("secret detail", json.dumps(self.w.logs))
 
     def test_asset_upload_paths_pass(self):
-        self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a.zip"})[0], 200)
+        up = {"filename": "a.zip", "byteSize": 1000, "contentType": "application/zip"}
+        self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, up)[0], 200)
+        self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, dict(up, orgId="o"))[0], 400)
+        self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, dict(up, byteSize=3 * 1024 ** 3))[0], 400)
+        self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a"})[0], 400)
         self.assertEqual(self.w.http("POST", "/run-cloud/assets/as_1/finalize", self.tok, {})[0], 200)
         self.assertEqual(self.w.rc.calls[-1][1], "/run-cloud/assets/as_1/finalize")
         self.assertEqual(self.w.http("GET", "/run-cloud/assets/as_1", self.tok)[0], 200)
+        self.w.rc.assets = 50                                         # someone else's asset
+        self.assertEqual(self.w.http("GET", "/run-cloud/assets/as_7", self.tok)[0], 403)
+        self.assertEqual(self.create({"installAssets": ["as_7"]})[0], 403)
+        self.assertEqual(self.create({"placementAssetId": "as_7"})[0], 403)
+        for _ in range(B.CONFIG["max_uploads"] - 1):
+            self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, up)[0], 200)
+        self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, up)[0], 429)
 
     def test_the_key_never_leaves(self):
         self.create({})

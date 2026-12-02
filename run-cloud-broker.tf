@@ -196,6 +196,10 @@ resource "aws_lambda_function" "run_cloud_broker" {
 
   lifecycle {
     precondition {
+      condition     = var.run_cloud_broker_max_lease_minutes <= var.run_cloud_broker_max_total_minutes
+      error_message = "One lease asks for at most its whole lifetime: max_lease_minutes must not exceed max_total_minutes."
+    }
+    precondition {
       condition     = var.run_cloud_broker_max_total_minutes < var.run_cloud_reaper_max_age_minutes
       error_message = "A lease must end before run-cloud-reaper's age cap, or the reaper deletes a session its lease still holds."
     }

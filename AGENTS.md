@@ -1592,7 +1592,10 @@ Available if a task needs them; neither needs a key on disk.
   The answer holds a lease token: set `RUN_CLOUD_API_URL` to the broker URL and `RUN_CLOUD_API_KEY` to the lease token and
   the `runcloud` CLI works as before for ONE session (create with the SDK's session fields only, its own calls, the asset
   upload an `--install` makes; a list shows only it; tags, PUT/PATCH, other sessions, sandboxes and account calls are
-  refused; paths are checked segment by segment and rebuilt, so `..`, `%` and empty segments are refused). dolphin-labs'
+  refused; paths are checked segment by segment and rebuilt, so `..`, `%` and empty segments are refused). Uploads are
+  capped (4 a lease, 2 GiB each) and only a lease's own uploads can be finalized, read or installed; `restoreState`,
+  `saveState`, `orgId` and `devHost` are refused, and an idempotency key is scoped to the lease. Not through the broker:
+  the SDK's `settings` (PATCH), streamed logs and audio, and answers over 6 MB (the Lambda limit). dolphin-labs'
   `.github/actions/run-cloud-lease` does the lease and its release.
   `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends it, `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
   sweep every minute deletes the session of an expired lease. Limits: 30 minutes a lease, 55 with renewals (under the
