@@ -1,0 +1,130 @@
+"""Produce a fixed operational alert from a production CloudWatch SNS event."""
+
+import datetime
+import json
+import os
+import re
+import urllib.request
+
+CATEGORIES = {
+    "family-prod-ses-bounce-rate": "Email bounce rate",
+    "family-prod-ses-complaint-rate": "Email complaint rate",
+    "family-alerts-telegram-errors": "Telegram delivery failures",
+    "family-alerts-telegram-dropped": "Telegram delivery expired",
+    "family-alerts-ingress-notifications-failed": "Alarm routing failures",
+}
+STATES = {"ALARM": "ALARM", "OK": "OK", "INSUFFICIENT_DATA": "INSUFFICIENT DATA"}
+TOKEN = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{1,128}")
+CHAT = re.compile(r"-?[0-9]{1,24}")
+ALARM = re.compile(r"family-[a-z0-9-]{1,200}")
+# The state timestamp bounds the earlier SNS retry queue as well as Lambda's.
+DELIVERY_WINDOW = datetime.timedelta(hours=1)
+
+
+class DeliveryFailed(Exception):
+    """A retryable notification failure with no upstream detail."""
+
+
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def alarm_text(event, topics, alarm_prefix):
+    records = event.get("Records") if isinstance(event, dict) else None
+    if not isinstance(records, list) or len(records) != 1:
+        return None
+    record = records[0]
+    if not isinstance(record, dict) or record.get("EventSource") != "aws:sns":
+        return None
+    sns = record.get("Sns")
+    if not isinstance(sns, dict) or sns.get("TopicArn") not in topics:
+        return None
+    raw = sns.get("Message")
+    if not isinstance(raw, str) or len(raw) > 256 * 1024:
+        return None
+    try:
+        alarm = json.loads(raw)
+        if not isinstance(alarm, dict):
+            return None
+        name = alarm.get("AlarmName")
+        state = alarm.get("NewStateValue")
+        stamp = alarm.get("StateChangeTime")
+        if not isinstance(name, str) or not ALARM.fullmatch(name) or alarm.get("AlarmArn") != alarm_prefix + name:
+            return None
+        if not isinstance(state, str) or state not in STATES or not isinstance(stamp, str) or len(stamp) > 40:
+            return None
+        when = datetime.datetime.fromisoformat(stamp)
+        if when.tzinfo is None:
+            return None
+        if datetime.datetime.now(datetime.timezone.utc) - when > DELIVERY_WINDOW:
+            return None
+        utc = when.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
+    except (ValueError, OverflowError, RecursionError):
+        return None
+    return f"Family · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
+
+
+def deliver(event, *, channel, topics, alarm_prefix, send, log=print):
+    message = alarm_text(event, topics, alarm_prefix)
+    if message is None:
+        log(json.dumps({"channel": channel, "delivery": "discarded"}))
+        return
+    try:
+        send(message)
+    except Exception:
+        log(json.dumps({"channel": channel, "delivery": "failed"}))
+        raise DeliveryFailed("Family alarm delivery failed") from None
+    log(json.dumps({"channel": channel, "delivery": "sent"}))
+
+
+def telegram(message, get_target, opener):
+    target = get_target()
+    if not isinstance(target, dict):
+        raise ValueError("Telegram target unavailable")
+    token = target.get("bot_token")
+    chat = target.get("chat_id")
+    chat = str(chat) if type(chat) is int else chat
+    if not isinstance(token, str) or not TOKEN.fullmatch(token) or not isinstance(chat, str) or not CHAT.fullmatch(chat):
+        raise ValueError("Telegram target unavailable")
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=json.dumps({"chat_id": chat, "text": message, "link_preview_options": {"is_disabled": True}}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with opener.open(request, timeout=8) as response:
+        body = response.read(16_385)
+        if response.status != 200 or len(body) > 16_384:
+            raise ValueError("Telegram did not accept the message")
+        result = json.loads(body)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise ValueError("Telegram did not accept the message")
+
+
+def publish_email(message, client, topic):
+    client.publish(TopicArn=topic, Subject="Family operational alert", Message=message)
+
+
+def handler(event, context):
+    import boto3
+
+    channel = os.environ["CHANNEL"]
+    if channel == "email":
+        def send(message):
+            publish_email(message, boto3.client("sns"), os.environ["EMAIL_TOPIC_ARN"])
+    elif channel == "telegram":
+        def send(message):
+            def get_target():
+                result = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["TELEGRAM_SECRET_ARN"])
+                return json.loads(result["SecretString"])
+            telegram(message, get_target, urllib.request.build_opener(RefuseRedirect()))
+    else:
+        raise DeliveryFailed("Family alarm delivery configuration is invalid")
+    deliver(
+        event,
+        channel=channel,
+        topics=json.loads(os.environ["INPUT_TOPICS"]),
+        alarm_prefix=os.environ["ALARM_ARN_PREFIX"],
+        send=send,
+    )
