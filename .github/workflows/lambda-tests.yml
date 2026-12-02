@@ -113,6 +113,8 @@ jobs:
         run: python3 -S -B scripts/test-constellation-stage-smoke.py
       - name: dolphin-labs' Family staging check token is scoped to family-stage's hostname and main-only deploy environment
         run: python3 -S -B scripts/test-family-stage-check.py
+      - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
+        run: python3 -S -B scripts/test-family-mcp-stage.py
       - name: the Lights phone's sign-in skips Access only on /api/v1/*, and its key stays in the Lights container
         run: python3 -S -B scripts/test-lights-signin.py
       - name: "Lights receipts by email: one literal rule to the Worker, the parser calls Haiku 5.5 only, the Worker's key invokes it through its IAM URL only, the deploy updates code only"

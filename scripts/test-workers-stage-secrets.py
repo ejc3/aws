@@ -375,6 +375,35 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("workers-stage/lights/terraform", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
+    FAMILY_MCP = {"ACCESS_CLIENT_ID": "test-client-id", "ACCESS_CLIENT_SECRET": "test-client-secret-0123",
+                  "ACCESS_AUTHORIZATION_URL": "https://team.example/authorization", "ACCESS_TOKEN_URL": "https://team.example/token",
+                  "ACCESS_JWKS_URL": "https://team.example/jwks", "ACCESS_ISSUER": "https://team.example",
+                  "ORBIT_API": "https://api.example", "FAMILY_SERVICE_SECRET": "test-family-service-0123"}
+
+    def test_family_mcp_loads_terraforms_container_into_its_worker_in_this_account(self):
+        r, out = self.run_loader("family-mcp", stage_json=json.dumps(self.FAMILY_MCP), managed_json=None)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), self.FAMILY_MCP)
+        self.assertIn("secret bulk --name family-mcp-stage", self.log.read_text())
+        calls = self.aws_calls()
+        self.assertFalse([c for c in calls if "assume-role" in c or "/terraform" in c])
+        self.assertTrue([c for c in calls if "--secret-id workers-stage/family-mcp " in c])
+        for secret in ("test-client-secret-0123", "test-family-service-0123"):
+            self.assertNotIn(secret, out)
+            self.assertNotIn(secret, self.log.read_text())
+
+    def test_family_mcp_refuses_a_missing_name_or_the_site_var_before_cloudflare(self):
+        for name in sorted(self.FAMILY_MCP):
+            partial = {k: v for k, v in self.FAMILY_MCP.items() if k != name}
+            r, out = self.run_loader("family-mcp", stage_json=json.dumps(partial), managed_json=None)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("missing required names: " + name, out)
+        r, out = self.run_loader("family-mcp", stage_json=json.dumps(dict(self.FAMILY_MCP, FAMILY_SITE_URL="https://site.example")),
+                                 managed_json=None)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAMILY_SITE_URL is a var", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
     def test_other_sites_never_assume_a_role(self):
         r, out = self.run_loader("imagine", stage_json=json.dumps({"A": "b"}))
         self.assertEqual(r.returncode, 0, out)

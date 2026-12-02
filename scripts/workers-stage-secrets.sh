@@ -17,6 +17,8 @@
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
+# family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
+# Worker's sign-in and Family tools need.
 set -euo pipefail
 { set +x; } 2>/dev/null
 
@@ -166,6 +168,16 @@ if sys.argv[1] == "lights":
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
+if sys.argv[1] == "family-mcp":
+    # Every name is written by Terraform (family-mcp-stage.tf). FAMILY_SITE_URL is a var in the wrangler.jsonc of the
+    # Worker: a secret of the same name would collide with it.
+    required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
+                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "ORBIT_API", "FAMILY_SERVICE_SECRET"}
+    missing = required.difference(merged)
+    if missing:
+        sys.exit("workers-stage/family-mcp is missing required names: " + ", ".join(sorted(missing)))
+    if "FAMILY_SITE_URL" in merged:
+        sys.exit("FAMILY_SITE_URL is a var in the wrangler.jsonc of family-mcp-stage, not a secret")
 tracking = os.environ.get("TRACKING", "").strip()
 if sys.argv[1] == "lights" and tracking:
     if "LIGHTS_TRACKING_API_KEY" in merged:
