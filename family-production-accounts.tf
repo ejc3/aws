@@ -177,6 +177,14 @@ module "family_prod_account" {
   global_actions          = local.dolphin_region_scp_global_actions
   appliers                = local.family_production_appliers
   bootstrap_audit_key_arn = aws_kms_key.security_cloudtrail.arn
+  production_tunnel = local.family_production_tunnel_enabled ? {
+    cloudflare_account_id = var.cloudflare_account_id
+    hostname              = local.family_production_api_host
+    api_port              = 8081
+    api_path_regex        = "^/(family/v1/|healthz$)"
+    denied_path_regex     = "^/family/(native|zero)/"
+    sync_port             = 4848
+  } : null
   recovery = {
     region       = local.family_recovery_region
     peer_vpc_arn = data.aws_vpc.selected.arn

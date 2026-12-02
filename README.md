@@ -151,6 +151,38 @@ For the first release, target `cloudflare_workers_custom_domain.family_stage_pub
 first and verify both documents with the staging Access service token. Apply the
 public path application after the authenticated responses match the two digests.
 
+### Family production connector
+
+The jumpbox can enable `family_production_tunnel_enabled` in a reviewed change
+after production account setup (A1) and the owner's provisioning approval (W2).
+The switch defaults off. Enabling it creates the remote-managed tunnel and
+writes `TUNNEL_TOKEN` to `family-prod/prod/tunnel` in the production account.
+Once the secret version exists, the `ingress` object in `/infra/family-prod`
+contains the declared hostname and secret name only. The designated production
+jumpbox uses the secret name for the app stack's reviewed
+`production.tunnel_secret_name` input (O3). The app stack grants its task
+execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
+
+On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
+and `/healthz` to the API, returns HTTP 404 for `/family/native/` and
+`/family/zero/`, and sends the remaining paths to zero-cache. The last rule
+returns 404 for other hosts. Staging and the pinned legal Worker keep their
+existing configuration.
+
+The production hostname follows the preview wildcard during connector
+preparation. DNS cutover, rate limiting on `/family/v1/native/`, and public
+activation require the owner's Access decision and a separate reviewed
+Terraform change applied by the jumpbox. After authorized rollout, verify
+HTTP 200 and Family enabled at `/healthz` from networks outside the cloud over
+IPv4 and IPv6, and HTTP 404 at `/family/native/login`. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+
+Disabling the switch is an owner-approved teardown. The jumpbox stops the
+production task before removing the tunnel and its `ingress` pointer. Secrets
+Manager keeps the secret pending deletion for seven days. To reprovision
+during that window, the jumpbox follows a reviewed recovery plan to restore
+the secret and import it into state before Terraform writes the replacement
+connector token.
+
 ### PatchDoctor: autonomous critical security patches
 
 The owner authorizes PatchDoctor to investigate verified **CRITICAL CVEs**, apply
