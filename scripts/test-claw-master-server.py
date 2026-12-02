@@ -173,7 +173,8 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("--secret-id claude-master/credit-api-keys", serve)
         self.assertIn('export CLAW_MASTER_CREDIT_API_KEYS="$credit"', serve)
         self.assertIn("backups+=(--credit-api-keys env:CLAW_MASTER_CREDIT_API_KEYS)", serve)
-        self.assertNotRegex(serve, r'\$credit"?\s*[|>]')
+        # The one pipe allowed is the shape check into jq (printf is a builtin: no argv, no file).
+        self.assertNotRegex(serve.replace("printf '%s' \"$credit\" | jq -e", ""), r'\$credit"?\s*[|>]')
         self.assertIn('claw_master_bedrock_region = "us-east-1"', TF)
 
     def test_only_administration_and_the_server_read_the_credit_keys_and_bedrock_is_one_action(self):
@@ -189,6 +190,14 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('"aws:RequestedRegion" = local.claw_master_bedrock_region', grant)
         self.assertNotIn("bedrock:*", grant)
         self.assertNotIn("bedrock-mantle:*", grant)
+
+    def test_a_malformed_credit_keys_value_is_ignored_not_fatal(self):
+        serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]
+        gate = serve[serve.index('if [ -n "$credit" ]'):serve.index("unset credit")]
+        self.assertIn("printf '%s' \"$credit\" | jq -e", gate)
+        self.assertIn('keys == ["key", "name", "renews_day"]', gate)
+        self.assertIn("credit keys ignored", gate)
+        self.assertLess(gate.index("jq -e"), gate.index("export CLAW_MASTER_CREDIT_API_KEYS"))
 
     def test_the_rendered_script_is_valid_bash(self):
         m = re.search(r"claw_master_server_user_data = <<SCRIPT\n(.*?)\nSCRIPT", TF, re.S)

@@ -454,9 +454,15 @@ unset key
 backups=()
 if grep -qa -- --credit-api-keys "$bin"; then
   credit=$(aws secretsmanager get-secret-value --region ${var.aws_region} --secret-id claude-master/credit-api-keys --query SecretString --output text 2>/dev/null) || credit=""
+  # Checked here first: claw-master refuses to start on a value it cannot parse (exit 2), so a typo in the
+  # out-of-band put would take the whole pool down at the next rollout or restart. A bad value is ignored, loudly.
   if [ -n "$credit" ] && [ "$credit" != "None" ]; then
-    export CLAW_MASTER_CREDIT_API_KEYS="$credit"
-    backups+=(--credit-api-keys env:CLAW_MASTER_CREDIT_API_KEYS)
+    if [ "$${#credit}" -le 16384 ] && printf '%s' "$credit" | jq -e 'type == "array" and length > 0 and all(.[]; type == "object" and (keys == ["key", "name", "renews_day"]) and (.name | type == "string" and length > 0) and (.key | type == "string" and test("^[A-Za-z0-9_-]+$")) and (.renews_day | type == "number" and . >= 1 and . <= 31 and . == floor))' >/dev/null 2>&1; then
+      export CLAW_MASTER_CREDIT_API_KEYS="$credit"
+      backups+=(--credit-api-keys env:CLAW_MASTER_CREDIT_API_KEYS)
+    else
+      echo "claw-master-serve: claude-master/credit-api-keys is not a list of {name, key, renews_day}; credit keys ignored" >&2
+    fi
   fi
   unset credit
 fi
