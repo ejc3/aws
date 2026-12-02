@@ -135,6 +135,57 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family production sign-in email
+
+A1 owns the `family-prod` account. A4 provisions its SES sending identity in
+`us-west-1` and associates `family-prod-sign-in` as its default configuration
+set. The Family API's task role sends from the one address in the production
+`/infra/family-prod` pointer without a configuration-set override. A6 owns
+`family-alerts` and its owner notifications. A4's account-level alerts use that
+topic above 2% bounces or 0.05% complaints. The separate SES feedback topic
+accepts bounce and complaint events from the production configuration set
+and denies subscriptions. SES suppresses addresses after qualifying hard
+bounces or complaints. The owner receives aggregate alarms.
+
+The staging account keeps the existing MX and SPF TXT at
+`bounce.family-mail.dolphin-labs.dev`. Both SES identities use that MAIL FROM
+domain in the same region. Production adds its own three DKIM CNAMEs. It
+also owns one DMARC TXT for the visible From domain, starting with
+`p=none` and aggregate reports to the existing Dolphin Labs DMARC mailbox.
+
+Only the jumpbox administrator enables `family_production_email_enabled`,
+after the owner approves the plan and A6's topic is available. Check that the
+plan leaves the existing staging identity and DNS unchanged. After apply,
+check the three production CNAMEs, verified DKIM and MAIL FROM status, the
+default set, feedback forwarding disabled, and both account suppression
+reasons. Keep the Family API's production email path disabled until those
+checks pass and SES grants production access.
+
+For W5, the owner supplies a monitored contact and handles any SES review
+questions. The jumpbox submits the regional production-access request for
+`TRANSACTIONAL` mail with the [Family website](https://family.dolphin-labs.dev/).
+Use this description in the request or its follow-up:
+
+> Family sends an eight-digit sign-in code when a person requests one in
+> the app. We use email for these transactional codes only. We do not send
+> newsletters or marketing or import mailing lists. We expect a few thousand
+> codes per month at first. Requests are rate-limited per email and network
+> address. Amazon SES suppresses addresses with qualifying hard bounces or
+> complaints. We monitor account-level bounce and complaint rates and pause
+> sending to investigate when they exceed our limits. Privacy policy:
+> https://family.dolphin-labs.dev/privacy/.
+
+The owner and jumpbox test real sign-in delivery to approved Gmail, iCloud
+and Outlook inboxes and verify `dkim=pass` and `dmarc=pass` for the Family From
+domain. Use the [SES mailbox simulator](https://docs.aws.amazon.com/ses/latest/dg/send-an-email-from-console.html)
+to check that the default configuration set reaches the private topic through
+its aggregate SNS publish count. Test delivery of the CloudWatch alarms through
+A6 separately. Simulator messages leave SES reputation and suppression
+unchanged. Record only verdicts and aggregate counts. After two weeks in
+monitoring mode, review reports for both accounts before proposing quarantine,
+then reject after reports confirm the expected senders. The DMARC policy is
+shared by both senders, so confirm staging delivery at each change.
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
