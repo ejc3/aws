@@ -124,4 +124,18 @@ run "the_broker_can_only_roll_family_production_and_cannot_read_secrets" {
     )
     error_message = "The release broker changes task revisions only and serializes invocations."
   }
+
+  assert {
+    condition = alltrue([
+      for action in ["ecs:RegisterTaskDefinition", "ecs:TagResource"] :
+      toset(one([
+        for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s
+        if try(s.Action == action, false)
+      ]).Condition["ForAllValues:StringEquals"]["aws:TagKeys"]) == toset(["FamilyCommit", "ReleaseBroker"])
+      ]) && one([
+      for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s
+      if try(s.Action == "ecs:TagResource", false)
+    ]).Condition.StringEquals["ecs:CreateAction"] == "RegisterTaskDefinition"
+    error_message = "The broker cannot mint the owner approval tag or retag a registered revision."
+  }
 }

@@ -265,12 +265,18 @@ resource "aws_iam_role_policy" "release" {
         Condition = { StringEquals = { "aws:RequestedRegion" = var.region } }
       },
       {
-        Effect    = "Allow", Action = "ecs:RegisterTaskDefinition", Resource = local.definition
-        Condition = { StringEquals = { "aws:RequestTag/ReleaseBroker" = "family-prod-api-release" } }
+        Effect = "Allow", Action = "ecs:RegisterTaskDefinition", Resource = local.definition
+        Condition = {
+          StringEquals                = { "aws:RequestTag/ReleaseBroker" = "family-prod-api-release" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["FamilyCommit", "ReleaseBroker"] }
+        }
       },
       {
-        Effect    = "Allow", Action = "ecs:TagResource", Resource = local.definition
-        Condition = { StringEquals = { "ecs:CreateAction" = "RegisterTaskDefinition" } }
+        Effect = "Allow", Action = "ecs:TagResource", Resource = local.definition
+        Condition = {
+          StringEquals                = { "ecs:CreateAction" = "RegisterTaskDefinition" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["FamilyCommit", "ReleaseBroker"] }
+        }
       },
       {
         Effect    = "Allow", Action = "iam:PassRole", Resource = local.task_roles

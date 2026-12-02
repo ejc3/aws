@@ -31,10 +31,12 @@ def check_event(event):
         raise ValueError("Expected a release action")
     action = event.get("action")
     fields = {"action", "run_number"}
-    if action == "promote":
+    if action in ("promote", "promote_settings"):
         fields |= {"commit", "digest"}
         if not is_commit(event.get("commit")) or not is_digest(event.get("digest")):
             raise ValueError("Promotion requires a full commit and SHA-256 image digest")
+        if action == "promote_settings":
+            fields.add("task_definition")
     elif action not in ("promote_previous", "confirm_bootstrap", "confirm", "rollback"):
         raise ValueError("Unknown Family production release action")
     if event.keys() != fields:
@@ -88,7 +90,7 @@ class Release:
                 raise ValueError("Complete or roll back the previous workflow run first")
             current = self.prepare(event, current)
 
-        if current["phase"] in ("prepared", "submitted"):
+        if current["phase"] in ("prepared", "submitting"):
             return self.submit(current)
         return self.result(current)
 
@@ -97,17 +99,14 @@ class Release:
         revision = service["taskDefinition"]
         if not self.healthy(service, revision):
             raise ValueError("The bootstrap is not running and healthy")
-        response = self.ecs.describe_task_definition(taskDefinition=revision, include=["TAGS"])
-        image = self.api_container(response["taskDefinition"])["image"]
+        _, image, tags = self.task_definition(revision)
         digest = image.removeprefix(f"{self.repository_uri}@")
-        commits = [tag["value"] for tag in response.get("tags", []) if tag["key"] == "FamilyCommit"]
-        if len(commits) != 1:
-            raise ValueError("The starting task must name its staging-tested FamilyCommit")
-        self.check_proof(commits[0], digest)
+        commit = tags.get("FamilyCommit")
+        self.check_proof(commit, digest)
         return self.save({
             "service": FAMILY, "run_number": event["run_number"], "request": event,
-            "commit": commits[0], "digest": digest, "target": revision,
-            "last_good": {"commit": commits[0], "digest": digest},
+            "commit": commit, "digest": digest, "target": revision,
+            "last_good": {"commit": commit, "digest": digest, "task_definition": revision},
         }, "confirmed")
 
     def prepare(self, event, prior):
@@ -121,16 +120,16 @@ class Release:
 
         service = self.service()
         baseline = service["taskDefinition"]
-        response = self.ecs.describe_task_definition(taskDefinition=baseline, include=["TAGS"])
-        definition = response["taskDefinition"]
-        image = self.api_container(definition)["image"]
-        baseline_digest = image.removeprefix(f"{self.repository_uri}@")
-        baseline_commit = prior["last_good"]["commit"]
-        if prior["last_good"]["digest"] != baseline_digest:
+        last_good = prior["last_good"]
+        if baseline != last_good["task_definition"] or not self.healthy(service, baseline):
             raise ValueError("The current task differs from the last confirmed Family release")
-
+        baseline_commit, baseline_digest = last_good["commit"], last_good["digest"]
         revision = baseline
-        if image != f"{self.repository_uri}@{digest}":
+        if event["action"] in ("promote_settings", "promote_previous"):
+            # Static settings are registered by the operator, never passed through from CI.
+            revision = self.check_target(candidate, settings_approval=event["action"] == "promote_settings")
+        elif (commit, digest) != (baseline_commit, baseline_digest):
+            definition, _, _ = self.task_definition(baseline)
             config = copy.deepcopy({key: value for key, value in definition.items() if key in TASK_FIELDS})
             self.api_container(config)["image"] = f"{self.repository_uri}@{digest}"
             revision = self.ecs.register_task_definition(
@@ -150,6 +149,17 @@ class Release:
         })
         self.journal.put_item(Item=record)
         return record
+
+    def check_target(self, candidate, *, settings_approval):
+        revision = candidate["task_definition"]
+        _, image, tags = self.task_definition(revision)
+        if settings_approval and tags.get("FamilySettingsApproved") != "owner":
+            raise ValueError("Settings promotion requires an owner-approved task revision")
+        if image != f"{self.repository_uri}@{candidate['digest']}":
+            raise ValueError("The task revision does not contain the staging-tested API image")
+        if tags.get("FamilyCommit") != candidate["commit"]:
+            raise ValueError("The task revision's FamilyCommit does not match the staging receipt")
+        return revision
 
     def check_proof(self, commit, digest):
         if not is_commit(commit) or not is_digest(digest):
@@ -175,8 +185,19 @@ class Release:
         return service
 
     def check_task_arn(self, arn):
-        if not arn.startswith(self.task_prefix) or not arn.removeprefix(self.task_prefix).isdigit():
+        if (not isinstance(arn, str) or not arn.startswith(self.task_prefix)
+                or not VALID_RUN_ID.fullmatch(arn.removeprefix(self.task_prefix))):
             raise ValueError("Task revision is outside the production Family task family")
+
+    def task_definition(self, revision):
+        self.check_task_arn(revision)
+        response = self.ecs.describe_task_definition(taskDefinition=revision, include=["TAGS"])
+        definition = response["taskDefinition"]
+        if definition.get("taskDefinitionArn") != revision or definition.get("status") != "ACTIVE":
+            raise ValueError("Expected the exact active task revision")
+        return definition, self.api_container(definition)["image"], {
+            tag["key"]: tag["value"] for tag in response.get("tags", [])
+        }
 
     def api_container(self, definition):
         if (definition.get("family") != FAMILY or definition.get("taskRoleArn") != self.task_role
@@ -195,9 +216,16 @@ class Release:
         return api[0]
 
     def submit(self, record):
-        if record["phase"] == "submitted":
-            return self.result(record)
-        self.update(record, record["target"])
+        target = record["target"]
+        if record["phase"] == "submitting":
+            if self.service()["taskDefinition"] != target:
+                # ECS may have accepted the update and rolled it back before the retry.
+                # Only a new approved run may send a second update to that candidate.
+                raise ValueError("ECS submission is uncertain. Roll back this run before approving a retry.")
+            return self.save(record, "submitted")
+        if target != record["baseline"]:
+            self.save(record, "submitting")
+            self.update(record, target)
         return self.save(record, "submitted")
 
     def finish(self, record, action):
@@ -220,7 +248,7 @@ class Release:
         service = self.service()
         if not self.healthy(service, record["target"]):
             raise ValueError("The selected task revision is not running and healthy")
-        good = {"commit": record["commit"], "digest": record["digest"]}
+        good = {"commit": record["commit"], "digest": record["digest"], "task_definition": record["target"]}
         last_good = record.get("last_good")
         if last_good and last_good != good:
             record["previous_good"] = last_good
@@ -240,11 +268,13 @@ class Release:
             raise ValueError("Another deployment changed Family's service")
         if service["taskDefinition"] == target:
             return
-        # An identical UpdateService request without forceNewDeployment is safe
-        # after a lost response. The recorded target does not change on retries.
+        if record["phase"] == "submitting":
+            self.check_proof(record["commit"], record["digest"])
+            if record["request"]["action"] == "promote_settings":
+                self.check_target(record["request"], settings_approval=True)
         changed = self.ecs.update_service(cluster=FAMILY, service=FAMILY, taskDefinition=target)["service"]
         if changed.get("taskDefinition") != target:
-            raise RuntimeError("ECS did not confirm the requested revision; retry the same run")
+            raise RuntimeError("ECS did not confirm the requested revision; reconcile or roll back this run")
 
     def save(self, record, phase):
         record["phase"] = phase
@@ -265,10 +295,13 @@ class Release:
 
 def handler(event, context):
     import boto3
+    from botocore.config import Config
 
     dynamodb = boto3.resource("dynamodb")
+    # The journal reconciles ambiguous ECS writes. SDK retries would bypass it.
+    ecs = boto3.client("ecs", config=Config(retries={"total_max_attempts": 1}))
     return Release(
-        boto3.client("ecr"), boto3.client("ecs"),
+        boto3.client("ecr"), ecs,
         dynamodb.Table(os.environ["JOURNAL"]), dynamodb.Table(os.environ["STAGE_TESTED"]),
         os.environ["REPOSITORY_NAME"], os.environ["REPOSITORY_URI"], os.environ["SERVICE_ARN"],
     ).dispatch(event)

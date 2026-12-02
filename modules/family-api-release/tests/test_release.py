@@ -2,6 +2,7 @@ import copy
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from release import Release
@@ -19,12 +20,15 @@ IMAGES = {commit: f"sha256:{commit[0] * 64}" for commit in (BASE, NEXT, THIRD)}
 class Table:
     def __init__(self, items=None):
         self.items = copy.deepcopy(items or {})
+        self.fail_on_phase = None
 
     def get_item(self, *, Key, ConsistentRead):
         assert ConsistentRead
         return {"Item": copy.deepcopy(self.items.get(next(iter(Key.values())), {}))}
 
     def put_item(self, *, Item):
+        if self.fail_on_phase is not None and Item.get("phase") == self.fail_on_phase:
+            raise TimeoutError("journal write failed before persistence")
         self.items[Item["service"]] = copy.deepcopy(Item)
 
 
@@ -88,6 +92,7 @@ class Ecs:
     def register_task_definition(self, *, tags, **definition):
         assert "taskDefinitionArn" not in definition and "status" not in definition
         revision = TASK + str(len(self.definitions) + 1)
+        definition.update(taskDefinitionArn=revision, status="ACTIVE")
         self.definitions[revision] = {"taskDefinition": definition, "tags": tags}
         return {"taskDefinition": {"taskDefinitionArn": revision}}
 
@@ -121,6 +126,24 @@ class ReleaseTests(unittest.TestCase):
 
     def promote(self, commit=NEXT, run=2):
         return self.dispatch("promote", run, commit=commit, digest=IMAGES[commit])
+
+    def prepare_settings(self, commit=BASE, approved=True):
+        revision = TASK + "12"
+        response = copy.deepcopy(self.ecs.definitions[TASK + "1"])
+        response["taskDefinition"]["taskDefinitionArn"] = revision
+        api, sidecar = response["taskDefinition"]["containerDefinitions"]
+        api["image"] = f"{REPO}@{IMAGES[commit]}"
+        sidecar["image"] = f"example/zero@{IMAGES[THIRD]}"
+        response["tags"] = [{"key": "FamilyCommit", "value": commit}]
+        if approved:
+            response["tags"].append({"key": "FamilySettingsApproved", "value": "owner"})
+        self.ecs.definitions[revision] = response
+        return revision
+
+    def promote_settings(self, revision, commit=BASE, run=2):
+        return self.dispatch(
+            "promote_settings", run, commit=commit, digest=IMAGES[commit], task_definition=revision,
+        )
 
     def test_promote_pins_the_digest_and_preserves_other_containers(self):
         result = self.promote()
@@ -163,7 +186,7 @@ class ReleaseTests(unittest.TestCase):
         self.ecs.lost_response = True
         with self.assertRaises(TimeoutError):
             self.promote()
-        self.assertEqual(self.journal.items["family-prod"]["phase"], "prepared")
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "submitting")
         self.ecs.lost_response = False
         result = self.promote()
         self.assertEqual(result["phase"], "submitted")
@@ -197,11 +220,129 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
 
     def test_promote_previous_can_only_select_the_previous_confirmed_digest(self):
-        self.promote()
+        previous = self.promote()
         self.dispatch("confirm")
         self.promote(THIRD, 3)
         self.dispatch("confirm", 3)
-        self.assertEqual(self.dispatch("promote_previous", 4)["digest"], IMAGES[NEXT])
+        restored = self.dispatch("promote_previous", 4)
+        self.assertEqual(restored["digest"], IMAGES[NEXT])
+        self.assertEqual(restored["task_definition"], previous["task_definition"])
+
+    def test_approved_settings_apply_with_the_same_api_digest_and_rollback_restores_settings(self):
+        revision = self.prepare_settings()
+        self.assertEqual(self.promote_settings(revision)["task_definition"], revision)
+        self.assertEqual(self.ecs.current, revision)
+        self.assertEqual(len(self.ecs.definitions), 2)
+        self.ecs.rollout = "IN_PROGRESS"
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.assertEqual(self.ecs.current, TASK + "1")
+        self.ecs.rollout = "COMPLETED"
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        sidecar = self.ecs.definitions[self.ecs.current]["taskDefinition"]["containerDefinitions"][1]
+        self.assertEqual(sidecar["image"], f"example/zero@{IMAGES[BASE]}")
+
+    def test_confirmed_settings_only_change_can_restore_the_previous_exact_definition(self):
+        revision = self.prepare_settings()
+        self.promote_settings(revision)
+        self.dispatch("confirm")
+        previous = self.dispatch("promote_previous", 3)
+        self.assertEqual(previous["task_definition"], TASK + "1")
+        self.assertEqual(previous["digest"], IMAGES[BASE])
+
+    def test_settings_require_owner_registration_and_the_matching_stage_digest(self):
+        revision = self.prepare_settings(approved=False)
+        with self.assertRaisesRegex(ValueError, "owner-approved"):
+            self.promote_settings(revision)
+        revision = self.prepare_settings(NEXT)
+        response = self.ecs.definitions[revision]
+        with self.assertRaisesRegex(ValueError, "staging-tested API image"):
+            self.promote_settings(revision)
+        response["taskDefinition"]["containerDefinitions"][0]["image"] = f"{REPO}@{IMAGES[BASE]}"
+        with self.assertRaisesRegex(ValueError, "FamilyCommit"):
+            self.promote_settings(revision)
+        self.assertEqual(self.ecs.updated, [])
+
+    def test_settings_cannot_promote_wrong_revision_identity_or_retired_definition(self):
+        revision = self.prepare_settings()
+        with self.assertRaisesRegex(ValueError, "outside the production"):
+            self.promote_settings(revision.replace("family-prod:", "unrelated:"))
+        definition = self.ecs.definitions[revision]["taskDefinition"]
+        definition["taskDefinitionArn"] = TASK + "1"
+        with self.assertRaisesRegex(ValueError, "exact active task revision"):
+            self.promote_settings(revision)
+        definition["taskDefinitionArn"] = revision
+        definition["status"] = "INACTIVE"
+        with self.assertRaisesRegex(ValueError, "exact active task revision"):
+            self.promote_settings(revision)
+        definition["status"] = "ACTIVE"
+        definition["taskRoleArn"] = ROLE + "-unrelated"
+        with self.assertRaisesRegex(ValueError, "production Family roles"):
+            self.promote_settings(revision)
+        self.assertEqual(self.ecs.updated, [])
+
+    def test_retry_keeps_the_approved_settings_revision_after_lost_ecs_response(self):
+        revision = self.prepare_settings()
+        self.ecs.lost_response = True
+        with self.assertRaises(TimeoutError):
+            self.promote_settings(revision)
+        self.assertEqual(self.journal.items["family-prod"]["target"], revision)
+        self.ecs.lost_response = False
+        with self.assertRaisesRegex(ValueError, "same run cannot change"):
+            self.promote_settings(TASK + "13")
+        result = self.promote_settings(revision)
+        self.assertEqual(result["phase"], "submitted")
+        self.assertEqual(self.ecs.updated, [revision])
+
+    def test_retry_does_not_resubmit_a_failed_arn_after_ecs_restores_the_baseline(self):
+        revision = self.prepare_settings()
+        self.ecs.lost_response = True
+        with self.assertRaises(TimeoutError):
+            self.promote_settings(revision)
+        self.ecs.current = TASK + "1"  # ECS circuit breaker restored the baseline.
+        self.ecs.lost_response = False
+        with self.assertRaisesRegex(ValueError, "Roll back this run before approving a retry"):
+            self.promote_settings(revision)
+        self.assertEqual(self.ecs.updated, [revision])
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+
+    def test_retry_rechecks_approval_before_the_first_ecs_update(self):
+        revision = self.prepare_settings()
+        self.journal.fail_on_phase = "submitting"
+        with self.assertRaises(TimeoutError):
+            self.promote_settings(revision)
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "prepared")
+        self.journal.fail_on_phase = None
+        self.ecs.definitions[revision]["tags"].pop()
+        with self.assertRaisesRegex(ValueError, "owner-approved"):
+            self.promote_settings(revision)
+        self.assertEqual(self.ecs.updated, [])
+
+    def test_first_update_checks_approval_and_receipt_after_recording_intent(self):
+        for changed in ("approval", "receipt"):
+            with self.subTest(changed=changed):
+                self.setUp()
+                revision = self.prepare_settings()
+                put = self.journal.put_item
+
+                def record_and_change_proof(*, Item):
+                    put(Item=Item)
+                    if Item["phase"] == "submitting":
+                        if changed == "approval":
+                            self.ecs.definitions[revision]["tags"].pop()
+                        else:
+                            self.tested.items[BASE]["digest"] = IMAGES[NEXT]
+
+                with patch.object(self.journal, "put_item", side_effect=record_and_change_proof):
+                    with self.assertRaisesRegex(ValueError, "owner-approved|no successful staging smoke"):
+                        self.promote_settings(revision)
+                self.assertEqual(self.ecs.updated, [])
+
+    def test_unreviewed_revision_with_the_same_digest_is_not_a_rollback_baseline(self):
+        revision = self.prepare_settings()
+        self.ecs.current = revision
+        with self.assertRaisesRegex(ValueError, "last confirmed Family release"):
+            self.promote()
+        self.assertEqual(self.ecs.updated, [])
 
     def test_bootstrap_is_previous_after_the_first_promotion_is_confirmed(self):
         self.promote()
