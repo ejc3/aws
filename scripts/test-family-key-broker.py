@@ -43,6 +43,9 @@ OTHERS = [
     "rds.amazonaws.com",
     "arn:aws:iam::444455556666:role/ExampleBootstrapRole",
 ]
+# A service control policy governs only principals in the account it is attached to: not an AWS service, and not a
+# role in another account (AWS Organizations' SCP and RCP pages). The guards' tests use these.
+IN_ACCOUNT = [p for p in OTHERS if p.startswith(f"arn:aws:iam::{ACCOUNT}:")]
 
 
 def render(replica):
@@ -281,7 +284,8 @@ class AccountGuardTests(unittest.TestCase):
 
     def test_nobody_in_the_account_deletes_disables_or_grants_on_either_key(self):
         guard = self.prod["key_guard"]
-        for who in [ADMIN, BROKER, *OTHERS]:
+        self.assertEqual(len(IN_ACCOUNT), 4)
+        for who in [ADMIN, BROKER, *IN_ACCOUNT]:
             for key in (PRIMARY_ARN, REPLICA_ARN):
                 for action in ("kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:CreateGrant"):
                     with self.subTest(who=who, key=key, action=action):
@@ -309,7 +313,7 @@ class AccountGuardTests(unittest.TestCase):
         for resource in (BROKER, ADMIN, PROVIDER, FORWARD_ROLE, PUBLISH_ROLE):
             for action in self.prod["guarded_iam_actions"]:
                 with self.subTest(resource=resource, action=action):
-                    for who in OTHERS:
+                    for who in IN_ACCOUNT:
                         self.assertEqual(decide(guard, who, action, resource=resource), "Deny", who)
                     self.assertEqual(decide(guard, ADMIN, action, resource=resource), "NoGrant")
         other_role = f"arn:aws:iam::{ACCOUNT}:role/example-app-role"
@@ -328,11 +332,18 @@ class AccountGuardTests(unittest.TestCase):
                 self.assertEqual(decide(guard, ADMIN, action, resource=resource), "NoGrant")
         other_rule = f"arn:aws:events:us-west-1:{ACCOUNT}:rule/example-app-rule"
         self.assertEqual(decide(guard, workload_admin, "events:PutTargets", resource=other_rule), "NoGrant")
+        # In the recovery Region, which A1 opens for this alarm alone, no other rule may be made or pointed anywhere.
+        recovery = {"aws:RequestedRegion": "us-west-2"}
+        other_recovery_rule = f"arn:aws:events:us-west-2:{ACCOUNT}:rule/example-forwarder"
+        for who in (ADMIN, workload_admin):
+            for action in ("events:PutRule", "events:PutTargets"):
+                self.assertEqual(decide(guard, who, action, resource=other_recovery_rule, extra=recovery), "Deny")
+        self.assertEqual(decide(guard, ADMIN, "events:PutTargets", resource=RULE_REPLICA, extra=recovery), "NoGrant")
         self.assertNotIn("events:", json.dumps(self.stage["identity_guard"]))  # staging here has no alarm
 
     def test_neither_role_is_deleted_or_passed_by_anyone(self):
         guard = self.prod["identity_guard"]
-        for who in [ADMIN, *OTHERS]:
+        for who in [ADMIN, *IN_ACCOUNT]:
             for role in (BROKER, ADMIN):
                 for action in ("iam:DeleteRole", "iam:PassRole"):
                     with self.subTest(who=who, role=role, action=action):

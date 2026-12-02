@@ -239,6 +239,15 @@ locals {
           Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.key_admin_role_arn } }
         },
       ],
+      # A1 opens EventBridge in the recovery Region for this alarm alone; nothing else there may use it, so no rule
+      # there forwards anything elsewhere.
+      var.replica_region == null ? [] : [{
+        Sid         = "RecoveryRegionEventBridgeOnlyForTheKeyGuard"
+        Effect      = "Deny"
+        Action      = ["events:DeleteRule", "events:EnableRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets", "events:TagResource", "events:UntagResource"]
+        NotResource = local.replica_guard_rule_arn
+        Condition   = { StringEquals = { "aws:RequestedRegion" = var.replica_region } }
+      }],
       local.alarm_on ? [{
         Sid    = "AlarmChangedOnlyByTheAdministeringRole"
         Effect = "Deny"

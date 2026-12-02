@@ -376,13 +376,23 @@ run "the_person_token_issuers_are_named" {
   expect_failures = [var.person_token_issuers]
 }
 
+# Each refusal below changes one thing, so only the check it names can fail.
 run "a_provider_in_another_account_is_refused" {
   command = plan
   override_data {
     target = data.aws_caller_identity.primary
-    values = { account_id = "999988887777" }
+    values = { account_id = "999988887777", arn = "arn:aws:sts::111122223333:assumed-role/ExampleBootstrapRole/terraform" }
   }
   expect_failures = [aws_iam_openid_connect_provider.federation]
+}
+
+run "a_replica_provider_in_another_account_is_refused" {
+  command = plan
+  override_data {
+    target = data.aws_caller_identity.replica
+    values = { account_id = "999988887777", arn = "arn:aws:sts::111122223333:assumed-role/ExampleBootstrapRole/terraform" }
+  }
+  expect_failures = [aws_kms_replica_key.replica]
 }
 
 run "a_provider_that_is_not_the_administering_role_is_refused" {
