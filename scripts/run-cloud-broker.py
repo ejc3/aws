@@ -12,16 +12,24 @@ of RUN_CLOUD_API_KEY. The broker forwards only what one simulator session needs,
   /run-cloud/...                    the run.cloud API, for this lease only (lease token as the Bearer):
     POST   /run-cloud/{platform}            create: one session per lease; timeouts capped to the lease, tagged lease=<id>
     GET    /run-cloud/{platform}            list: only this lease's session
-    any    /run-cloud/{platform}/{sid}/...  only the lease's session; never .../tags (a keep=true tag would dodge the reaper)
-    DELETE /run-cloud/{platform}/{sid}      ends the lease too
+    GET|DELETE /run-cloud/{platform}/{sid}            the lease's session; DELETE ends the lease too
+    GET|POST|DELETE /run-cloud/{platform}/{sid}/a[/b[/c]]  its calls (tap, screenshot, logs, ...); never .../tags
     POST   /run-cloud/assets/uploads, POST /run-cloud/assets/{id}/finalize, GET /run-cloud/assets/{id}  (app upload)
     anything else                           403
+  Paths are checked segment by segment (letters, digits, - and _; no %, no dot segment, no empty segment) and rebuilt
+  before they are forwarded, so nothing a caller writes can reach another run.cloud route. PUT and PATCH are never
+  forwarded. A create keeps only the documented session fields (no orgId), and its tags never include keep.
 
-CONTROLS: callers must be an allowed repository (ALLOWED_REPOSITORIES) with a GitHub OIDC token for AUDIENCE (fork pull
-requests get none); a lease is at most MAX_LEASE_MINUTES at a time and MAX_TOTAL_MINUTES in all with renewals; at most
-MAX_ACTIVE_PER_REPO and MAX_ACTIVE leases at once; at most DAILY_MINUTES leased per UTC day. Every request is logged
-as one JSON line (lease, repo, run, actor, route, status), never a token or the key. The sweep ({"sweep": true}, every
-minute) deletes the session of every lease past its expiry and ends the lease; run-cloud-reaper stays the backstop.
+CONTROLS: callers must be an allowed repository (ALLOWED_REPOSITORIES, name:repository_id:owner_id, so a deleted and
+re-created repository of the same name is refused) with a GitHub OIDC token for AUDIENCE (fork pull requests get none;
+pull_request_target, which runs with the base repository's token on a fork's event, is refused); a lease is at most
+MAX_LEASE_MINUTES at a time and MAX_TOTAL_MINUTES in all with renewals; at most MAX_ACTIVE_PER_REPO and MAX_ACTIVE
+leases at once; at most DAILY_MINUTES leased per UTC day. Every request is logged as one JSON line (lease, repo, run,
+actor, route, status), never a token or the key. The sweep ({"sweep": true}, every minute) deletes the session of
+every lease past its expiry and ends the lease; run-cloud-reaper stays the backstop. A lease and the counters it moves
+change in one DynamoDB transaction, so they cannot drift apart. A session whose create was sent but never recorded
+(the function stopped mid-create) is found by its lease tag and deleted with the lease. Unused minutes go back to the
+day's budget when a lease ends early.
 
 Standard library and boto3 only (the Lambda runtime). The JWT check is RS256 by hand: RSASSA-PKCS1-v1_5 over SHA-256.
 """
@@ -45,8 +53,16 @@ PLATFORMS = ("ios", "android")
 # DigestInfo for SHA-256 (RFC 8017, 9.2 note 1).
 SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
 LEASE_ID = re.compile(r"^[a-z0-9]{20}$")
-SESSION_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
-ASSET_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")      # a sub-resource or asset id: no dot, no %, never empty
+QUERY_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
+QUERY_KEYS_DROPPED = {"orgid", "all", "tag"}                     # another org, every session, another lease's tag
+MAX_SUBPATH = 3
+# CreateSessionOptions in @run-cloud/sdk: everything a session create may carry. orgId is left out on purpose.
+CREATE_FIELDS = {"restoreState", "platformName", "runcloud:options", "model", "region", "displayName", "tags", "labels",
+                 "installAssets", "placementAssetId", "zone", "inactivityTimeout", "hardTimeout", "codec",
+                 "needsHostClipboard", "idempotencyKey"}
+MIN_IDLE_SECONDS = 30
 SKEW = 60
 
 
@@ -57,7 +73,9 @@ def env_int(name, default):
 CONFIG = {
     "api_url": os.environ.get("API_URL", "https://api.run.cloud").rstrip("/"),
     "audience": os.environ.get("AUDIENCE", "run-cloud-broker"),
-    "repos": [r for r in os.environ.get("ALLOWED_REPOSITORIES", "").split(",") if r],
+    # name:repository_id:repository_owner_id, comma separated
+    "repos": {r.split(":")[0]: tuple(r.split(":")[1:3]) for r in os.environ.get("ALLOWED_REPOSITORIES", "").split(",")
+              if r.count(":") == 2},
     "max_lease": env_int("MAX_LEASE_MINUTES", 30),
     "max_total": env_int("MAX_TOTAL_MINUTES", 55),
     "max_active_repo": env_int("MAX_ACTIVE_PER_REPO", 3),
@@ -95,9 +113,16 @@ def urllib_get_json(url, timeout=10):
 def jwks_key(kid, fetch=urllib_get_json, now=None):
     now = time.time() if now is None else now
     if kid not in _JWKS["keys"] and now - _JWKS["at"] > 30:
-        data = fetch(JWKS_URL)
-        _JWKS["keys"] = {k["kid"]: k for k in data.get("keys", []) if k.get("kty") == "RSA" and k.get("kid")}
-        _JWKS["at"] = now
+        _JWKS["at"] = now                       # a failing fetch is not retried on every request either
+        try:
+            data = fetch(JWKS_URL)
+        except Exception:
+            raise HttpError(503, "could not read GitHub's signing keys")
+        if not isinstance(data, dict) or not isinstance(data.get("keys"), list):
+            raise HttpError(503, "could not read GitHub's signing keys")
+        _JWKS["keys"] = {k["kid"]: k for k in data["keys"]
+                         if isinstance(k, dict) and k.get("kty") == "RSA" and isinstance(k.get("kid"), str)
+                         and isinstance(k.get("n"), str) and isinstance(k.get("e"), str)}
     key = _JWKS["keys"].get(kid)
     if not key:
         raise HttpError(401, "unknown signing key")
@@ -128,7 +153,9 @@ def verify_github_token(token, now=None, fetch=urllib_get_json):
         header = json.loads(b64url(h))
         claims = json.loads(b64url(p))
         signature = b64url(s)
-    except (ValueError, TypeError, json.JSONDecodeError):
+    except (ValueError, TypeError, json.JSONDecodeError, AttributeError):
+        raise HttpError(401, "malformed token")
+    if not isinstance(header, dict) or not isinstance(claims, dict):
         raise HttpError(401, "malformed token")
     if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
         raise HttpError(401, "unsupported token")
@@ -141,8 +168,11 @@ def verify_github_token(token, now=None, fetch=urllib_get_json):
     exp, nbf = claims.get("exp"), claims.get("nbf", claims.get("iat", 0))
     if not isinstance(exp, (int, float)) or exp + SKEW < now or (isinstance(nbf, (int, float)) and nbf - SKEW > now):
         raise HttpError(401, "token expired or not yet valid")
-    if claims.get("repository") not in CONFIG["repos"]:
+    pinned = CONFIG["repos"].get(claims.get("repository"))
+    if not pinned or (str(claims.get("repository_id")), str(claims.get("repository_owner_id"))) != pinned:
         raise HttpError(403, "repository not allowed")
+    if claims.get("event_name") == "pull_request_target":
+        raise HttpError(403, "pull_request_target runs are not allowed")
     return claims
 
 
@@ -150,88 +180,107 @@ def verify_github_token(token, now=None, fetch=urllib_get_json):
 
 
 class Store:
-    """Leases and counters in one DynamoDB table (pk): lease#<id>, active#<repo>, active#*, day#<YYYY-MM-DD>."""
+    """Leases and counters in one DynamoDB table (pk): lease#<id>, active#<repo>, active#*, day#<YYYY-MM-DD>.
+    A lease and the counters it moves change in one transaction, so the counters cannot drift from the leases."""
 
     def __init__(self, client, table):
         self.db, self.table = client, table
 
-    def _cond_add(self, pk, attr, delta, limit):
+    def _key(self, pk):
+        return {"pk": {"S": pk}}
+
+    def _counter(self, pk, attr, delta, limit=None):
+        u = {"TableName": self.table, "Key": self._key(pk), "UpdateExpression": "ADD #a :d",
+             "ExpressionAttributeNames": {"#a": attr}, "ExpressionAttributeValues": {":d": {"N": str(delta)}}}
+        if limit is not None:
+            u["ConditionExpression"] = "attribute_not_exists(#a) OR #a <= :room"
+            u["ExpressionAttributeValues"][":room"] = {"N": str(limit - delta)}
+        return {"Update": u}
+
+    def _transact(self, items, refusals):
+        """Write every item or none; on a failed condition, HttpError for the first item that failed."""
         try:
-            self.db.update_item(
-                TableName=self.table, Key={"pk": {"S": pk}},
-                UpdateExpression="ADD #a :d",
-                ConditionExpression="attribute_not_exists(#a) OR #a <= :room",
-                ExpressionAttributeNames={"#a": attr},
-                ExpressionAttributeValues={":d": {"N": str(delta)}, ":room": {"N": str(limit - delta)}},
-            )
-            return True
-        except self.db.exceptions.ConditionalCheckFailedException:
-            return False
+            self.db.transact_write_items(TransactItems=items)
+        except self.db.exceptions.TransactionCanceledException as exc:
+            reasons = getattr(exc, "response", {}).get("CancellationReasons") or []
+            for i, r in enumerate(reasons):
+                if r.get("Code") == "ConditionalCheckFailed" and refusals[i]:
+                    raise refusals[i]
+            raise HttpError(409, "busy; try again")
 
-    def _add(self, pk, attr, delta):
-        self.db.update_item(TableName=self.table, Key={"pk": {"S": pk}}, UpdateExpression="ADD #a :d",
-                            ExpressionAttributeNames={"#a": attr}, ExpressionAttributeValues={":d": {"N": str(delta)}})
+    def open_lease(self, lease, day):
+        """Take today's minutes, a global slot and a repository slot, and store the lease: all or nothing."""
+        self._transact([
+            self._counter("day#" + day, "minutes", lease["minutes"], CONFIG["daily"]),
+            self._counter("active#*", "n", 1, CONFIG["max_active"]),
+            self._counter("active#" + lease["repo"], "n", 1, CONFIG["max_active_repo"]),
+            {"Put": {"TableName": self.table, "Item": to_item(lease), "ConditionExpression": "attribute_not_exists(pk)"}},
+        ], [HttpError(429, "today's lease budget is spent"), HttpError(429, "too many leases open"),
+            HttpError(429, "too many leases open for this repository"), HttpError(409, "lease id taken; try again")])
 
-    def reserve(self, repo, minutes, day):
-        """Take a slot for repo, a global slot and `minutes` of today's budget, all or nothing."""
-        if not self._cond_add("day#" + day, "minutes", minutes, CONFIG["daily"]):
-            raise HttpError(429, "today's lease budget is spent")
-        if not self._cond_add("active#*", "n", 1, CONFIG["max_active"]):
-            self._add("day#" + day, "minutes", -minutes)
-            raise HttpError(429, "too many leases open")
-        if not self._cond_add("active#" + repo, "n", 1, CONFIG["max_active_repo"]):
-            self._add("active#*", "n", -1)
-            self._add("day#" + day, "minutes", -minutes)
-            raise HttpError(429, "too many leases open for this repository")
-
-    def budget(self, minutes, day):
-        if not self._cond_add("day#" + day, "minutes", minutes, CONFIG["daily"]):
-            raise HttpError(429, "today's lease budget is spent")
-
-    def put_lease(self, lease):
-        self.db.put_item(TableName=self.table, Item=to_item(lease), ConditionExpression="attribute_not_exists(pk)")
-
-    def get_lease(self, lease_id):
-        item = self.db.get_item(TableName=self.table, Key={"pk": {"S": "lease#" + lease_id}}, ConsistentRead=True).get("Item")
-        return from_item(item) if item else None
-
-    def set_session(self, lease_id, session_id):
-        try:
-            self.db.update_item(
-                TableName=self.table, Key={"pk": {"S": "lease#" + lease_id}},
-                UpdateExpression="SET session_id = :s", ConditionExpression="attribute_not_exists(session_id) AND #st = :a",
-                ExpressionAttributeNames={"#st": "state"}, ExpressionAttributeValues={":s": {"S": session_id}, ":a": {"S": "active"}},
-            )
-            return True
-        except self.db.exceptions.ConditionalCheckFailedException:
-            return False
-
-    def extend(self, lease_id, expires_at):
-        try:
-            self.db.update_item(
-                TableName=self.table, Key={"pk": {"S": "lease#" + lease_id}},
-                UpdateExpression="SET expires_at = :e", ConditionExpression="#st = :a AND expires_at < :e",
-                ExpressionAttributeNames={"#st": "state"},
-                ExpressionAttributeValues={":e": {"N": str(expires_at)}, ":a": {"S": "active"}},
-            )
-            return True
-        except self.db.exceptions.ConditionalCheckFailedException:
-            return False
+    def extend(self, lease, expires_at, day, added):
+        """Move the expiry and charge `added` minutes to `day`, which the lease remembers for a refund."""
+        charged = lease.get("charged_minutes", 0) + added if lease.get("charged_day") == day else added
+        self._transact([
+            self._counter("day#" + day, "minutes", added, CONFIG["daily"]),
+            {"Update": {"TableName": self.table, "Key": self._key("lease#" + lease["lease_id"]),
+                        "UpdateExpression": "SET expires_at = :e, charged_day = :d, charged_minutes = :c, minutes = :m",
+                        "ConditionExpression": "#st = :a AND expires_at < :e",
+                        "ExpressionAttributeNames": {"#st": "state"},
+                        "ExpressionAttributeValues": {":e": {"N": str(expires_at)}, ":a": {"S": "active"}, ":d": {"S": day},
+                                                      ":c": {"N": str(charged)}, ":m": {"N": str(lease["minutes"] + added)}}}},
+        ], [HttpError(429, "today's lease budget is spent"), HttpError(409, "lease changed; try again")])
+        lease.update(expires_at=expires_at, charged_day=day, charged_minutes=charged, minutes=lease["minutes"] + added)
 
     def end(self, lease, reason, now):
-        """Mark the lease ended (once) and give back its slots. True only for the call that ended it."""
+        """Mark the lease ended, give back its slots and its unused minutes. True only for the call that ended it."""
+        items = [
+            {"Update": {"TableName": self.table, "Key": self._key("lease#" + lease["lease_id"]),
+                        "UpdateExpression": "SET #st = :e, ended_at = :t, end_reason = :r",
+                        "ConditionExpression": "#st = :a", "ExpressionAttributeNames": {"#st": "state"},
+                        "ExpressionAttributeValues": {":e": {"S": "ended"}, ":a": {"S": "active"},
+                                                      ":t": {"N": str(int(now))}, ":r": {"S": reason}}}},
+            self._counter("active#*", "n", -1),
+            self._counter("active#" + lease["repo"], "n", -1),
+        ]
+        unused = min(max(0, (lease["expires_at"] - int(now)) // 60), lease.get("charged_minutes", 0))
+        if unused and lease.get("charged_day"):
+            items.append(self._counter("day#" + lease["charged_day"], "minutes", -unused))
         try:
-            self.db.update_item(
-                TableName=self.table, Key={"pk": {"S": "lease#" + lease["lease_id"]}},
-                UpdateExpression="SET #st = :e, ended_at = :t, end_reason = :r",
-                ConditionExpression="#st = :a", ExpressionAttributeNames={"#st": "state"},
-                ExpressionAttributeValues={":e": {"S": "ended"}, ":a": {"S": "active"}, ":t": {"N": str(int(now))}, ":r": {"S": reason}},
-            )
+            self._transact(items, [HttpError(410, "ended")] + [None] * (len(items) - 1))
+        except HttpError as exc:
+            if exc.status == 410:
+                return False
+            raise
+        return True
+
+    def get_lease(self, lease_id):
+        item = self.db.get_item(TableName=self.table, Key=self._key("lease#" + lease_id), ConsistentRead=True).get("Item")
+        return from_item(item) if item else None
+
+    def _try(self, **kwargs):
+        try:
+            self.db.update_item(TableName=self.table, **kwargs)
+            return True
         except self.db.exceptions.ConditionalCheckFailedException:
             return False
-        self._add("active#*", "n", -1)
-        self._add("active#" + lease["repo"], "n", -1)
-        return True
+
+    def mark_creating(self, lease_id, now):
+        """Claim the lease's one create before it is sent, so a create that is never recorded can be found by its tag."""
+        return self._try(
+            Key=self._key("lease#" + lease_id), UpdateExpression="SET creating = :t",
+            ConditionExpression="attribute_not_exists(session_id) AND attribute_not_exists(creating) AND #st = :a",
+            ExpressionAttributeNames={"#st": "state"}, ExpressionAttributeValues={":t": {"N": str(int(now))}, ":a": {"S": "active"}})
+
+    def clear_creating(self, lease_id):
+        """run.cloud refused the create: nothing was made, so the lease may try again."""
+        self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="REMOVE creating")
+
+    def set_session(self, lease_id, session_id):
+        return self._try(
+            Key=self._key("lease#" + lease_id), UpdateExpression="SET session_id = :s",
+            ConditionExpression="attribute_not_exists(session_id) AND #st = :a",
+            ExpressionAttributeNames={"#st": "state"}, ExpressionAttributeValues={":s": {"S": session_id}, ":a": {"S": "active"}})
 
     def active_leases(self):
         out, kwargs = [], {
@@ -249,7 +298,7 @@ class Store:
 
 LEASE_FIELDS = {"lease_id": "S", "token_hash": "S", "repo": "S", "run_id": "S", "actor": "S", "ref": "S", "workflow": "S",
                 "platform": "S", "state": "S", "session_id": "S", "created_at": "N", "expires_at": "N", "max_expires_at": "N",
-                "minutes": "N", "ttl": "N"}
+                "minutes": "N", "ttl": "N", "creating": "N", "charged_day": "S", "charged_minutes": "N"}
 
 
 def to_item(lease):
@@ -303,6 +352,19 @@ class RunCloud:
         if status not in (200, 202, 204, 404, 410):
             raise HttpError(502, "run.cloud delete answered %d" % status)
         return status
+
+    def tagged_sessions(self, platform, lease_id):
+        """The ids of the sessions run.cloud has tagged lease=<lease_id> (the SDK's list filter)."""
+        query = urllib.parse.urlencode({"tag": "lease:" + lease_id})
+        status, _, body = self.call("GET", "/run-cloud/%s?%s" % (platform, query))
+        if status != 200:
+            raise HttpError(502, "run.cloud list answered %d" % status)
+        data = json.loads(body or b"null")
+        rows = data if isinstance(data, list) else (data.get("sessions") if isinstance(data, dict) else None)
+        if not isinstance(rows, list):
+            raise HttpError(502, "run.cloud list answered something else")
+        return [r["id"] for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)
+                and isinstance(r.get("tags"), dict) and r["tags"].get("lease") == lease_id]
 
 
 # ---------------------------------------------------------------- the API
@@ -358,7 +420,7 @@ def create_lease(store, claims, body, now):
     if platform not in PLATFORMS:
         raise HttpError(400, "platform must be one of %s" % ", ".join(PLATFORMS))
     repo = claims["repository"]
-    store.reserve(repo, minutes, time.strftime("%Y-%m-%d", time.gmtime(now)))
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
     lease_id = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(20))
     token = "rcl_%s.%s" % (lease_id, secrets.token_urlsafe(32))
     lease = {
@@ -367,8 +429,9 @@ def create_lease(store, claims, body, now):
         "workflow": str(claims.get("workflow", ""))[:200], "platform": platform, "state": "active",
         "created_at": int(now), "expires_at": int(now + minutes * 60),
         "max_expires_at": int(now + CONFIG["max_total"] * 60), "minutes": minutes, "ttl": int(now + 7 * 86400),
+        "charged_day": day, "charged_minutes": minutes,
     }
-    store.put_lease(lease)
+    store.open_lease(lease, day)
     return lease, token
 
 
@@ -378,16 +441,18 @@ def renew_lease(store, lease, body, now):
     if new_exp <= lease["expires_at"]:
         raise HttpError(409, "lease is at its maximum length")
     added = math.ceil((new_exp - lease["expires_at"]) / 60)
-    store.budget(added, time.strftime("%Y-%m-%d", time.gmtime(now)))
-    if not store.extend(lease["lease_id"], new_exp):
-        raise HttpError(409, "lease changed; try again")
-    lease["expires_at"], lease["minutes"] = new_exp, lease["minutes"] + added
+    store.extend(lease, new_exp, time.strftime("%Y-%m-%d", time.gmtime(now)), added)
     return lease
 
 
 def release(store, rc, lease, reason, now):
+    """Delete the lease's session (or, if its create was never recorded, whatever run.cloud tagged with the lease),
+    then end the lease. A failure leaves the lease active, so the sweep tries again."""
     if lease.get("session_id"):
         rc.delete_session(lease["platform"], lease["session_id"])
+    elif lease.get("creating"):
+        for sid in rc.tagged_sessions(lease["platform"], lease["lease_id"]):
+            rc.delete_session(lease["platform"], sid)
     store.end(lease, reason, now)
 
 
@@ -401,48 +466,84 @@ def duration_seconds(value):
     return {"ms": n / 1000, "s": n, "m": n * 60, "h": n * 3600}[unit]
 
 
+def split_path(path):
+    """The segments after /run-cloud/, or HttpError: no %, no backslash, no empty or dot segment anywhere."""
+    if "%" in path or "\\" in path or not path.startswith("/run-cloud/"):
+        raise HttpError(400, "malformed path")
+    parts = path[len("/run-cloud/"):].split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise HttpError(400, "malformed path")
+    return parts
+
+
+def clean_query(query, drop_all=False):
+    """The caller's query string re-encoded, without the keys that would widen a call past this lease."""
+    if drop_all or not query:
+        return ""
+    pairs = []
+    for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=False):
+        if not QUERY_KEY.match(k):
+            raise HttpError(400, "malformed query")
+        if k.lower() not in QUERY_KEYS_DROPPED:
+            pairs.append((k, v))
+    return ("?" + urllib.parse.urlencode(pairs)) if pairs else ""
+
+
 def proxy(store, rc, lease, method, path, query, headers, body, now):
-    """Forward one run.cloud call for this lease, or refuse it. Returns (status, headers, body, lease_ended)."""
-    parts = path.strip("/").split("/")   # ["run-cloud", platform|assets, ...]
-    qs = ("?" + query) if query else ""
-    if len(parts) >= 2 and parts[1] == "assets":
-        ok = (method == "POST" and parts[2:] == ["uploads"]) or \
-             (method == "POST" and len(parts) == 4 and ASSET_ID.match(parts[2]) and parts[3] == "finalize") or \
-             (method == "GET" and len(parts) == 3 and ASSET_ID.match(parts[2]))
+    """Forward one run.cloud call for this lease, or refuse it. Returns (status, headers, body, lease_ended).
+    The upstream path is rebuilt from checked segments, never passed through."""
+    parts = split_path(path)               # [platform|assets, ...]
+    if method not in ("GET", "POST", "DELETE"):
+        raise HttpError(403, "not allowed through the broker")
+    if parts[0] == "assets":
+        ok = (method == "POST" and parts[1:] == ["uploads"]) or \
+             (method == "POST" and len(parts) == 3 and SEGMENT.match(parts[1]) and parts[2] == "finalize") or \
+             (method == "GET" and len(parts) == 2 and SEGMENT.match(parts[1]) and parts[1] != "uploads")
         if not ok:
             raise HttpError(403, "not allowed through the broker")
-        return rc.call(method, path + qs, body, headers) + (False,)
-    if len(parts) < 2 or parts[1] != lease["platform"]:
+        return rc.call(method, "/run-cloud/" + "/".join(parts) + clean_query(query), body, headers) + (False,)
+    if parts[0] != lease["platform"]:
         raise HttpError(403, "not allowed through the broker")
-    if len(parts) == 2 and method == "POST":
-        return create_session(store, rc, lease, path, headers, body, now) + (False,)
-    if len(parts) == 2 and method == "GET":
-        status, h, raw = rc.call("GET", path + qs, None, headers)
+    base = "/run-cloud/" + lease["platform"]
+    if len(parts) == 1 and method == "POST":
+        return create_session(store, rc, lease, base, headers, body, now) + (False,)
+    if len(parts) == 1 and method == "GET":
+        status, h, raw = rc.call("GET", base + "?" + urllib.parse.urlencode({"tag": "lease:" + lease["lease_id"]}),
+                                 None, headers)
         if status != 200:
             return status, h, raw, False
-        data = json.loads(raw or b"null")
-        keep = lambda rows: [r for r in rows if isinstance(r, dict) and r.get("id") and r.get("id") == lease.get("session_id")]
+        try:
+            data = json.loads(raw or b"null")
+        except json.JSONDecodeError:
+            raise HttpError(502, "run.cloud list answered something other than JSON")
+        mine = lambda r: isinstance(r, dict) and isinstance(r.get("id"), str) and (
+            r["id"] == lease.get("session_id") or (isinstance(r.get("tags"), dict) and r["tags"].get("lease") == lease["lease_id"]))
         if isinstance(data, list):
-            data = keep(data)
+            data = [r for r in data if mine(r)]
         elif isinstance(data, dict) and isinstance(data.get("sessions"), list):
             data = {k: v for k, v in data.items() if k not in ("cursor", "nextCursor")}
-            data["sessions"] = keep(data["sessions"])
+            data["sessions"] = [r for r in data["sessions"] if mine(r)]
         else:
             data = []
         return 200, {"Content-Type": "application/json"}, json.dumps(data).encode(), False
-    sid = urllib.parse.unquote(parts[2])
-    if not lease.get("session_id") or sid != lease["session_id"]:
+    if not lease.get("session_id") or parts[1] != lease["session_id"]:
         raise HttpError(403, "not this lease's session")
-    if len(parts) >= 4 and parts[3] == "tags":
+    rest = parts[2:]
+    if len(rest) > MAX_SUBPATH or not all(SEGMENT.match(p) for p in rest):
+        raise HttpError(403, "not allowed through the broker")
+    if any(p.lower() == "tags" for p in rest):
         raise HttpError(403, "tags are set by the broker")
-    status, h, raw = rc.call(method, path + qs, body, headers)
+    if not rest and method == "POST":
+        raise HttpError(403, "not allowed through the broker")
+    upstream = base + "/" + urllib.parse.quote(lease["session_id"], safe="") + "".join("/" + p for p in rest)
+    status, h, raw = rc.call(method, upstream + clean_query(query), body, headers)
     ended = False
-    if len(parts) == 3 and method == "DELETE" and status in (200, 202, 204, 404, 410):
+    if not rest and method == "DELETE" and status in (200, 202, 204, 404, 410):
         ended = store.end(lease, "deleted", now)
     return status, h, raw, ended
 
 
-def create_session(store, rc, lease, path, headers, body, now):
+def create_session(store, rc, lease, base, headers, body, now):
     if lease.get("session_id"):
         raise HttpError(409, "this lease already has a session")
     try:
@@ -451,25 +552,42 @@ def create_session(store, rc, lease, path, headers, body, now):
         raise HttpError(400, "create body must be JSON")
     if not isinstance(req, dict):
         raise HttpError(400, "create body must be a JSON object")
+    unknown = sorted(k for k in req if k not in CREATE_FIELDS)
+    if unknown:
+        raise HttpError(400, "not a session create field: %s" % ", ".join(unknown)[:200])
     idle = duration_seconds(req.get("inactivityTimeout"))
-    req["inactivityTimeout"] = "%ds" % min(idle or CONFIG["idle_cap_seconds"], CONFIG["idle_cap_seconds"])
+    req["inactivityTimeout"] = "%ds" % max(MIN_IDLE_SECONDS, min(idle or CONFIG["idle_cap_seconds"], CONFIG["idle_cap_seconds"]))
     left = max(60, lease["max_expires_at"] - int(now))
     hard = duration_seconds(req.get("hardTimeout"))
-    req["hardTimeout"] = "%dm" % math.ceil(min(hard or left, left) / 60)
-    tags = {k: v for k, v in (req.get("tags") or req.get("labels") or {}).items() if k != "keep"} if isinstance(req.get("tags") or req.get("labels") or {}, dict) else {}
+    req["hardTimeout"] = "%dm" % max(1, math.ceil(min(hard or left, left) / 60))
+    given = req.pop("tags", None) or req.pop("labels", None) or {}
+    req.pop("labels", None)
+    if not isinstance(given, dict):
+        raise HttpError(400, "tags must be an object")
+    tags = {str(k): str(v) for k, v in given.items() if str(k).lower() not in ("keep", "lease")}
     tags["lease"] = lease["lease_id"]
     req["tags"] = tags
-    req.pop("labels", None)
-    status, h, raw = rc.call("POST", path, json.dumps(req).encode(), {**headers, "content-type": "application/json"})
-    if 200 <= status < 300:
+    if not store.mark_creating(lease["lease_id"], now):
+        raise HttpError(409, "this lease already has a session")
+    lease["creating"] = int(now)
+    status, h, raw = rc.call("POST", base, json.dumps(req).encode(), {**headers, "content-type": "application/json"})
+    if not 200 <= status < 300:
+        if status >= 500:      # a gateway error can still have made one: delete what carries the lease's tag first
+            for sid in rc.tagged_sessions(lease["platform"], lease["lease_id"]):
+                rc.delete_session(lease["platform"], sid)
+        store.clear_creating(lease["lease_id"])
+        return status, h, raw
+    try:
         made = json.loads(raw or b"{}")
-        sid = made.get("id") or (made.get("session") or {}).get("id")
-        if not isinstance(sid, str) or not SESSION_ID.match(sid):
-            raise HttpError(502, "run.cloud made no session id")
-        if not store.set_session(lease["lease_id"], sid):
-            rc.delete_session(lease["platform"], sid)
-            raise HttpError(409, "this lease already has a session")
-        lease["session_id"] = sid
+    except json.JSONDecodeError:
+        made = {}
+    sid = made.get("id") or (made.get("session") or {}).get("id") if isinstance(made, dict) else None
+    if not isinstance(sid, str) or not SESSION_ID.match(sid):
+        raise HttpError(502, "run.cloud made no session id")   # left marked creating: the lease's end deletes it by tag
+    if not store.set_session(lease["lease_id"], sid):
+        rc.delete_session(lease["platform"], sid)
+        raise HttpError(409, "this lease ended while its session was being made")
+    lease["session_id"] = sid
     return status, h, raw
 
 
@@ -483,7 +601,7 @@ def sweep(store, rc, now, log):
             ended += 1
             log({"event": "sweep", "lease": lease["lease_id"], "repo": lease["repo"], "session": lease.get("session_id")})
         except Exception as exc:  # retried by the next sweep
-            errors.append("%s: %s" % (lease["lease_id"], exc))
+            errors.append("%s: %s" % (lease["lease_id"], type(exc).__name__))
     if errors:
         raise RuntimeError("sweep failed for %d lease(s): %s" % (len(errors), "; ".join(errors)[:500]))
     return {"ended": ended}
@@ -552,6 +670,9 @@ def handle_http(event, store, rc_factory, now, log=log_line, verify=verify_githu
     except json.JSONDecodeError:
         record["error"] = "bad JSON"
         return respond(400, {"error": "body must be JSON"})
+    except Exception as exc:   # never a traceback or upstream text to the caller; the type is in the log
+        record["error"] = "internal: " + type(exc).__name__
+        return respond(500, {"error": "internal error"})
     finally:
         log(record)
 

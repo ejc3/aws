@@ -9,31 +9,42 @@
 # HOW: scripts/run-cloud-broker.py behind a Lambda function URL.
 #   1. A job asks for a LEASE: POST /v1/leases {"minutes": N} with a GitHub Actions OIDC token (audience
 #      run-cloud-broker). The function checks the token's signature against GitHub's keys, its issuer, audience and
-#      expiry, and that its repository is in var.run_cloud_broker_repositories. Pull requests from forks get no OIDC
-#      token. It answers with a lease id and a lease token.
+#      expiry, that its repository is in var.run_cloud_broker_repositories with the same repository and owner ids (a
+#      deleted and re-created repository of that name is refused), and that it is not a pull_request_target run (the
+#      base repository's token on a fork's event). Pull requests from forks get no OIDC token. It answers with a lease
+#      id and a lease token.
 #   2. The job runs the runcloud CLI (or @run-cloud/sdk) with RUN_CLOUD_API_URL = this URL and RUN_CLOUD_API_KEY = the
 #      lease token. The broker forwards only what one simulator session needs, adding the real key: create (one session
-#      per lease, its timeouts capped to the lease, tagged lease=<id>, never keep=true), that session's own calls (never
-#      its tags), a list showing only that session, and the asset upload calls an install makes. Everything else is 403.
+#      per lease, only the SDK's session fields, its timeouts capped to the lease, tagged lease=<id>, never keep=true),
+#      that session's own calls (never its tags; never PUT or PATCH), a list showing only that session, and the asset
+#      upload calls an install makes. Paths are checked segment by segment and rebuilt, never passed through.
+#      Everything else is refused.
 #   3. GET/DELETE /v1/leases/{id} and POST /v1/leases/{id}/renew read, cancel or extend it. Every minute the same
 #      function sweeps: the session of every lease past its expiry is deleted and the lease ended.
 # CONTROLS: a lease is at most var.run_cloud_broker_max_lease_minutes at a time and
 # var.run_cloud_broker_max_total_minutes in all (below run-cloud-reaper's age cap, so the reaper never fights it, and
 # stays the backstop); at most var.run_cloud_broker_max_active_per_repo and var.run_cloud_broker_max_active leases at
 # once; at most var.run_cloud_broker_daily_minutes leased per UTC day ($0.02 a simulator-minute: 600 is $12 a day).
-# Each request is one JSON log line (lease, repo, run, actor, route, status); no token or key is ever logged.
+# Each request is one JSON log line (lease, repo, run, actor, route, status); no token or key is ever logged. A lease and
+# the counters it moves change in one DynamoDB transaction; unused minutes go back to the day when a lease ends early.
+# At most 10 copies of the function run at once (reserved concurrency), so a flood of calls cannot run up the account.
 #
 # STATE: the DynamoDB table run-cloud-broker (leases, open-lease counters, the day's minutes), leases kept a week.
-# The role reads the one secret (whose resource policy, dev-ai-services.tf, names it), its table, its own logs and
-# metrics: nothing else in AWS. Its power is the run.cloud key, held only inside the function.
+# The role reads the one secret (whose resource policy, dev-ai-services.tf, names it), its table and its own logs:
+# nothing else in AWS. Its power is the run.cloud key, held only inside the function.
 #
 # GitHub: dolphin-labs-hq/dolphin-labs gets the repository variable RUN_CLOUD_BROKER_URL; its workflows request
 # `id-token: write`, mint a token for audience run-cloud-broker and call the API (see AGENTS.md, "run.cloud broker").
 
 variable "run_cloud_broker_repositories" {
-  description = "Repositories whose GitHub Actions OIDC tokens may open run.cloud leases (owner/name)."
-  type        = list(string)
-  default     = ["dolphin-labs-hq/dolphin-labs"]
+  description = "Repositories whose GitHub Actions OIDC tokens may open run.cloud leases: owner/name to its GitHub repository and owner ids (the token's repository_id and repository_owner_id claims)."
+  type = map(object({
+    repository_id = string
+    owner_id      = string
+  }))
+  default = {
+    "dolphin-labs-hq/dolphin-labs" = { repository_id = "1330391842", owner_id = "316189183" }
+  }
 }
 
 variable "run_cloud_broker_max_lease_minutes" {
@@ -67,9 +78,8 @@ variable "run_cloud_broker_daily_minutes" {
 }
 
 locals {
-  run_cloud_broker_name      = "run-cloud-broker"
-  run_cloud_broker_audience  = "run-cloud-broker"
-  run_cloud_broker_namespace = "RunCloudBroker"
+  run_cloud_broker_name     = "run-cloud-broker"
+  run_cloud_broker_audience = "run-cloud-broker"
 }
 
 data "archive_file" "run_cloud_broker" {
@@ -149,14 +159,17 @@ resource "aws_cloudwatch_log_group" "run_cloud_broker" {
 }
 
 resource "aws_lambda_function" "run_cloud_broker" {
-  function_name    = local.run_cloud_broker_name
-  role             = aws_iam_role.run_cloud_broker.arn
-  handler          = "index.lambda_handler"
-  runtime          = "python3.12"
-  timeout          = 300 # a create that installs the app waits on run.cloud
-  memory_size      = 256
-  filename         = data.archive_file.run_cloud_broker.output_path
-  source_code_hash = data.archive_file.run_cloud_broker.output_base64sha256
+  function_name = local.run_cloud_broker_name
+  role          = aws_iam_role.run_cloud_broker.arn
+  handler       = "index.lambda_handler"
+  runtime       = "python3.12"
+  timeout       = 300 # a create that installs the app waits on run.cloud
+  memory_size   = 256
+  # Every caller is CI, a few at a time; the cap keeps a flood of unauthenticated calls from using the account's
+  # concurrency (and the bill) and leaves room for the minute's sweep.
+  reserved_concurrent_executions = 10
+  filename                       = data.archive_file.run_cloud_broker.output_path
+  source_code_hash               = data.archive_file.run_cloud_broker.output_base64sha256
 
   environment {
     variables = {
@@ -164,7 +177,7 @@ resource "aws_lambda_function" "run_cloud_broker" {
       API_URL              = "https://api.run.cloud"
       TABLE                = aws_dynamodb_table.run_cloud_broker.name
       AUDIENCE             = local.run_cloud_broker_audience
-      ALLOWED_REPOSITORIES = join(",", var.run_cloud_broker_repositories)
+      ALLOWED_REPOSITORIES = join(",", [for name, r in var.run_cloud_broker_repositories : "${name}:${r.repository_id}:${r.owner_id}"])
       MAX_LEASE_MINUTES    = tostring(var.run_cloud_broker_max_lease_minutes)
       MAX_TOTAL_MINUTES    = tostring(var.run_cloud_broker_max_total_minutes)
       MAX_ACTIVE_PER_REPO  = tostring(var.run_cloud_broker_max_active_per_repo)
@@ -194,6 +207,24 @@ resource "aws_lambda_function" "run_cloud_broker" {
 resource "aws_lambda_function_url" "run_cloud_broker" {
   function_name      = aws_lambda_function.run_cloud_broker.function_name
   authorization_type = "NONE"
+}
+
+# A NONE-auth URL still needs a resource policy: lambda:InvokeFunctionUrl for everyone, and (for URLs made since
+# October 2025) lambda:InvokeFunction for everyone only when the call arrives through the function URL.
+resource "aws_lambda_permission" "run_cloud_broker_url" {
+  statement_id           = "FunctionURLAllowPublicAccess"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.run_cloud_broker.function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "run_cloud_broker_url_invoke" {
+  statement_id             = "FunctionURLInvokeAllowPublicAccess"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.run_cloud_broker.function_name
+  principal                = "*"
+  invoked_via_function_url = true
 }
 
 resource "aws_cloudwatch_event_rule" "run_cloud_broker_sweep" {
@@ -236,19 +267,20 @@ resource "aws_cloudwatch_metric_alarm" "run_cloud_broker_errors" {
   dimensions          = { FunctionName = aws_lambda_function.run_cloud_broker.function_name }
 }
 
+# Counts the schedule's own deliveries, not every invocation: HTTP calls must not hide a stopped sweep.
 resource "aws_cloudwatch_metric_alarm" "run_cloud_broker_not_running" {
   alarm_name          = "run-cloud-broker-not-sweeping"
   comparison_operator = "LessThanThreshold"
   evaluation_periods  = 1
   metric_name         = "Invocations"
-  namespace           = "AWS/Lambda"
+  namespace           = "AWS/Events"
   period              = 900
   statistic           = "Sum"
   threshold           = 5
-  alarm_description   = "The run-cloud-broker Lambda ran fewer than 5 times in 15 minutes (it sweeps every minute): expired leases are not being ended."
+  alarm_description   = "The run-cloud-broker sweep rule ran fewer than 5 times in 15 minutes (it runs every minute): expired leases are not being ended. run-cloud-reaper is the backstop."
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   treat_missing_data  = "breaching"
-  dimensions          = { FunctionName = aws_lambda_function.run_cloud_broker.function_name }
+  dimensions          = { RuleName = aws_cloudwatch_event_rule.run_cloud_broker_sweep.name }
 }
 
 # Where dolphin-labs' workflows find the broker (not a secret: the URL is useless without a GitHub OIDC token).

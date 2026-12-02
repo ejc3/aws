@@ -8,6 +8,7 @@ import json
 import random
 import re
 import unittest
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,12 +59,16 @@ JWKS = {"keys": [{"kty": "RSA", "kid": "k1", "n": b64u(N.to_bytes(K, "big")), "e
 
 def token(**over):
     claims = {"iss": B.ISSUER, "aud": "run-cloud-broker", "exp": NOW + 300, "iat": NOW - 5, "nbf": NOW - 5,
-              "repository": "dolphin-labs-hq/dolphin-labs", "run_id": "123", "actor": "ejc3", "ref": "refs/pull/9/merge",
-              "workflow": "native"}
+              "repository": "dolphin-labs-hq/dolphin-labs", "repository_id": "1330391842",
+              "repository_owner_id": "316189183", "event_name": "pull_request", "run_id": "123", "actor": "ejc3",
+              "ref": "refs/pull/9/merge", "workflow": "native"}
     claims.update(over)
     h = b64u(json.dumps({"alg": "RS256", "kid": "k1", "typ": "JWT"}).encode())
     p = b64u(json.dumps(claims).encode())
     return "%s.%s.%s" % (h, p, b64u(sign(("%s.%s" % (h, p)).encode())))
+
+
+REPOS = {"dolphin-labs-hq/dolphin-labs": ("1330391842", "316189183")}
 
 
 def verify(tok, now):
@@ -78,9 +83,16 @@ class CCF(Exception):
     pass
 
 
+class TCE(Exception):
+    def __init__(self, reasons):
+        super().__init__("cancelled")
+        self.response = {"CancellationReasons": reasons}
+
+
 class FakeDynamo:
     class exceptions:
         ConditionalCheckFailedException = CCF
+        TransactionCanceledException = TCE
 
     def __init__(self):
         self.items = {}
@@ -130,10 +142,33 @@ class FakeDynamo:
             a, v = expr[4:].split()
             cur = self._val(item[a]) if a in item else 0
             item[a] = {"N": str(cur + self._val(values[v]))}
+        elif expr.startswith("REMOVE "):
+            item.pop(expr[7:].strip(), None)
         else:
             for part in expr[4:].split(","):
                 a, v = [s.strip() for s in part.split("=")]
                 item[a] = values[v]
+
+    def transact_write_items(self, TransactItems):
+        reasons, failed = [], False
+        for t in TransactItems:
+            if "Put" in t:
+                ok = t["Put"]["Item"]["pk"]["S"] not in self.items
+            else:
+                u = t["Update"]
+                ok = self._cond(self.items.get(u["Key"]["pk"]["S"], {}), u.get("ConditionExpression"),
+                                u.get("ExpressionAttributeNames"), u.get("ExpressionAttributeValues"))
+            reasons.append({"Code": "None" if ok else "ConditionalCheckFailed"})
+            failed |= not ok
+        if failed:
+            raise TCE(reasons)
+        for t in TransactItems:
+            if "Put" in t:
+                self.items[t["Put"]["Item"]["pk"]["S"]] = dict(t["Put"]["Item"])
+            else:
+                u = dict(t["Update"])
+                u.pop("TableName", None)
+                self.update_item("t", **u)
 
     def put_item(self, TableName, Item, ConditionExpression=None):
         if Item["pk"]["S"] in self.items:
@@ -156,20 +191,29 @@ class FakeDynamo:
 class FakeRunCloud:
     def __init__(self):
         self.calls = []
-        self.sessions = {"other-1": {"id": "other-1"}}
+        self.sessions = {"other-1": {"id": "other-1", "tags": {"lease": "someoneelse"}}}
         self.next = 0
+        self.refuse_create = False
+        self.lose_create = False
 
     def __call__(self, method, url, headers, body, timeout):
         assert headers["Authorization"] == "Bearer real-key", headers
         path = url[len("https://api.run.cloud"):]
         self.calls.append((method, path, json.loads(body) if body else None))
         if method == "POST" and path == "/run-cloud/ios":
+            if self.refuse_create:
+                return 503, {"Content-Type": "application/json"}, b'{"error": "no capacity"}'
             self.next += 1
             sid = "sess-%d" % self.next
-            self.sessions[sid] = {"id": sid}
+            self.sessions[sid] = {"id": sid, "tags": json.loads(body).get("tags", {})}
+            if self.lose_create:      # the session is made but the answer never arrives
+                raise TimeoutError("read timed out")
             return 201, {"Content-Type": "application/json"}, json.dumps({"id": sid, "status": "active"}).encode()
-        if method == "GET" and path == "/run-cloud/ios":
-            return 200, {"Content-Type": "application/json"}, json.dumps({"sessions": list(self.sessions.values()), "nextCursor": "x"}).encode()
+        if method == "GET" and path.split("?")[0] == "/run-cloud/ios":
+            want = dict(urllib.parse.parse_qsl(path.split("?", 1)[1])) if "?" in path else {}
+            rows = [r for r in self.sessions.values()
+                    if "tag" not in want or "lease:" + r.get("tags", {}).get("lease", "") == want["tag"]]
+            return 200, {"Content-Type": "application/json"}, json.dumps({"sessions": rows, "nextCursor": "x"}).encode()
         if method == "DELETE" and path.startswith("/run-cloud/ios/"):
             self.sessions.pop(path.rsplit("/", 1)[1], None)
             return 204, {}, b""
@@ -185,6 +229,9 @@ class World:
         self.rc = FakeRunCloud()
         self.logs = []
         self.now = NOW
+
+    def rc_client(self):
+        return B.RunCloud("real-key", self.rc, "https://api.run.cloud")
 
     def http(self, method, path, auth=None, body=None, query=""):
         event = {"requestContext": {"http": {"method": method}}, "rawPath": path, "rawQueryString": query,
@@ -202,7 +249,7 @@ class World:
 
 class AuthTests(unittest.TestCase):
     def setUp(self):
-        B.CONFIG.update(repos=["dolphin-labs-hq/dolphin-labs"], audience="run-cloud-broker")
+        B.CONFIG.update(repos=dict(REPOS), audience="run-cloud-broker")
 
     def test_a_good_token_passes(self):
         self.assertEqual(verify(token(), NOW)["repository"], "dolphin-labs-hq/dolphin-labs")
@@ -227,6 +274,33 @@ class AuthTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(B.HttpError):
                 verify(tok, NOW)
 
+    def test_the_repository_is_pinned_by_id_and_pull_request_target_is_refused(self):
+        for name, tok in {"repository_id": token(repository_id="999"), "owner_id": token(repository_owner_id="1"),
+                          "pull_request_target": token(event_name="pull_request_target")}.items():
+            with self.subTest(name), self.assertRaises(B.HttpError) as cm:
+                verify(tok, NOW)
+            self.assertEqual(cm.exception.status, 403)
+
+    def test_a_token_whose_parts_are_not_objects_is_refused_not_a_crash(self):
+        sig = b64u(b"x" * K)
+        for header, body in (([1], {}), ({"alg": "RS256", "kid": "k1"}, [1]), ("s", "s"), (None, None)):
+            with self.subTest(header=header, body=body), self.assertRaises(B.HttpError) as cm:
+                verify("%s.%s.%s" % (b64u(json.dumps(header).encode()), b64u(json.dumps(body).encode()), sig), NOW)
+            self.assertEqual(cm.exception.status, 401)
+
+    def test_github_keys_unreachable_is_503_and_not_retried_at_once(self):
+        calls = []
+
+        def down(url):
+            calls.append(url)
+            raise OSError("down")
+        B._JWKS.update(keys={}, at=0.0)
+        for _ in range(3):
+            with self.assertRaises(B.HttpError) as cm:
+                B.verify_github_token(token(), NOW, fetch=down)
+            self.assertIn(cm.exception.status, (401, 503))
+        self.assertEqual(len(calls), 1)
+
     def test_a_signature_from_another_key_is_refused(self):
         h = b64u(json.dumps({"alg": "RS256", "kid": "k1"}).encode())
         p = b64u(json.dumps({"iss": B.ISSUER, "aud": "run-cloud-broker", "exp": NOW + 60,
@@ -237,7 +311,7 @@ class AuthTests(unittest.TestCase):
 
 class LeaseTests(unittest.TestCase):
     def setUp(self):
-        B.CONFIG.update(repos=["dolphin-labs-hq/dolphin-labs"], max_lease=30, max_total=55, max_active_repo=2,
+        B.CONFIG.update(repos=dict(REPOS), max_lease=30, max_total=55, max_active_repo=2,
                         max_active=3, daily=100, idle_cap_seconds=300)
         self.w = World()
 
@@ -294,10 +368,27 @@ class LeaseTests(unittest.TestCase):
         wrong = "rcl_%s.%s" % (a["lease_id"], "x" * 43)
         self.assertEqual(self.w.http("GET", "/v1/leases/" + a["lease_id"], wrong)[0], 401)
 
+    def test_a_refused_lease_changes_no_counter(self):
+        B.CONFIG.update(max_active_repo=1)
+        self.w.lease(minutes=10)
+        before = {k: dict(v) for k, v in self.w.db.items.items() if not k.startswith("lease#")}
+        self.assertEqual(self.w.http("POST", "/v1/leases", token(), {"minutes": 10})[0], 429)
+        after = {k: dict(v) for k, v in self.w.db.items.items() if not k.startswith("lease#")}
+        self.assertEqual(before, after)
+
+    def test_unused_minutes_go_back_to_the_day(self):
+        lease = self.w.lease(minutes=30)
+        self.w.http("POST", "/v1/leases/%s/renew" % lease["lease_id"], lease["token"], {"minutes": 10})
+        self.assertEqual(self.w.db.n("day#2027-01-15", "minutes"), 40)
+        self.w.now = NOW + 5 * 60
+        self.w.http("DELETE", "/v1/leases/" + lease["lease_id"], lease["token"])
+        self.assertEqual(self.w.db.n("day#2027-01-15", "minutes"), 5)          # 35 unused of 40
+        self.assertEqual(self.w.db.n("active#*", "n"), 0)
+
     def test_the_sweep_ends_expired_leases(self):
         lease = self.w.lease(minutes=10)
         self.w.http("POST", "/run-cloud/ios", lease["token"], {})
-        self.assertEqual(B.sweep(self.w.store, B.RunCloud("real-key", self.w.rc, "https://api.run.cloud"), NOW + 300, print)["ended"], 0)
+        self.assertEqual(B.sweep(self.w.store, B.RunCloud("real-key", self.w.rc, "https://api.run.cloud"), NOW + 300, lambda r: None)["ended"], 0)
         self.assertEqual(B.sweep(self.w.store, B.RunCloud("real-key", self.w.rc, "https://api.run.cloud"), NOW + 601, lambda r: None)["ended"], 1)
         self.assertEqual(list(self.w.rc.sessions), ["other-1"])
         self.assertEqual(self.w.db.n("active#dolphin-labs-hq/dolphin-labs", "n"), 0)
@@ -307,7 +398,7 @@ class LeaseTests(unittest.TestCase):
 
 class ProxyTests(unittest.TestCase):
     def setUp(self):
-        B.CONFIG.update(repos=["dolphin-labs-hq/dolphin-labs"], max_lease=30, max_total=55, max_active_repo=3,
+        B.CONFIG.update(repos=dict(REPOS), max_lease=30, max_total=55, max_active_repo=3,
                         max_active=6, daily=600, idle_cap_seconds=300)
         self.w = World()
         self.lease = self.w.lease(minutes=20)
@@ -341,6 +432,7 @@ class ProxyTests(unittest.TestCase):
         self.create({})
         self.assertEqual(self.w.http("POST", "/run-cloud/ios/sess-1/interactions", self.tok, {"action": "tap"})[0], 200)
         self.assertEqual(self.w.http("POST", "/run-cloud/ios/other-1/interactions", self.tok, {})[0], 403)
+        self.assertEqual(self.w.http("POST", "/run-cloud/ios/sess-1/tags", self.tok, {"tags": {"keep": "true"}})[0], 403)
         self.assertEqual(self.w.http("PATCH", "/run-cloud/ios/sess-1/tags", self.tok, {"tags": {"keep": "true"}})[0], 403)
         self.assertEqual(self.w.http("DELETE", "/run-cloud/ios/other-1", self.tok)[0], 403)
 
@@ -352,9 +444,72 @@ class ProxyTests(unittest.TestCase):
                 self.assertEqual(self.w.http(method, path, self.tok, {})[0], 403)
         self.assertEqual(len(self.w.rc.calls), 0)
 
+    def test_no_path_reaches_another_route(self):
+        self.create({})
+        tricks = [
+            ("POST", "/run-cloud/ios/sess-1/../../sandboxes"), ("POST", "/run-cloud/ios/sess-1/%2e%2e/%2e%2e/boxes"),
+            ("PATCH", "/run-cloud/ios/sess-1/%74ags"), ("POST", "/run-cloud/ios/sess-1//tags"),
+            ("POST", "/run-cloud/ios/sess-1/TAGS"), ("POST", "/run-cloud/ios/sess-1/a%2Fb"),
+            ("GET", "/run-cloud/assets/.."), ("GET", "/run-cloud/assets/../api-keys"),
+            ("POST", "/run-cloud/assets/../../run-cloud/sandboxes/finalize"), ("GET", "/run-cloud/ios/sess-1/./x"),
+            ("PUT", "/run-cloud/ios/sess-1"), ("PATCH", "/run-cloud/ios/sess-1"), ("POST", "/run-cloud/ios/sess-1"),
+            ("GET", "/run-cloud/ios/sess-1/a/b/c/d"), ("GET", "/run-cloud/ios/sess-1/a\\b"),
+            ("GET", "/run-cloud/ios/sess-1/.hidden"),
+        ]
+        calls = len(self.w.rc.calls)
+        for method, path in tricks:
+            with self.subTest(method=method, path=path):
+                self.assertIn(self.w.http(method, path, self.tok, {})[0], (400, 403))
+        self.assertEqual(len(self.w.rc.calls), calls)
+
+    def test_the_forwarded_path_is_rebuilt_and_the_query_narrowed(self):
+        self.create({})
+        self.w.http("GET", "/run-cloud/ios/sess-1/logs", self.tok, query="since=5&orgId=other&all=1&tag=lease:x")
+        self.assertEqual(self.w.rc.calls[-1][1], "/run-cloud/ios/sess-1/logs?since=5")
+        self.w.http("GET", "/run-cloud/ios", self.tok, query="all=1&orgId=x")
+        self.assertEqual(self.w.rc.calls[-1][1], "/run-cloud/ios?tag=lease%3A" + self.lease["lease_id"])
+
+    def test_create_keeps_only_session_fields(self):
+        self.assertEqual(self.create({"orgId": "another-org"})[0], 400)
+        self.assertEqual(self.create({"persistent": True})[0], 400)
+        self.assertEqual(self.create({"inactivityTimeout": "1s", "displayName": "smoke",
+                                      "tags": {"KEEP": "true", "Lease": "x"}})[0], 201)
+        sent = self.w.rc.calls[-1][2]
+        self.assertEqual(sent["inactivityTimeout"], "30s")            # at least 30 s, so a session is usable
+        self.assertEqual(sent["tags"], {"lease": self.lease["lease_id"]})
+        self.assertEqual(sent["displayName"], "smoke")
+
+    def test_a_refused_create_can_be_tried_again(self):
+        self.w.rc.refuse_create = True
+        self.w.rc.sessions["ghost"] = {"id": "ghost", "tags": {"lease": self.lease["lease_id"]}}   # made despite the 503
+        self.assertEqual(self.create({})[0], 503)
+        self.assertNotIn("ghost", self.w.rc.sessions)
+        self.w.rc.refuse_create = False
+        self.assertEqual(self.create({})[0], 201)
+
+    def test_a_create_whose_answer_is_lost_is_deleted_by_its_tag(self):
+        self.w.rc.lose_create = True
+        self.assertEqual(self.create({})[0], 500)                    # the function died mid-create, as far as anyone knows
+        self.w.rc.lose_create = False
+        made = [sid for sid, r in self.w.rc.sessions.items() if r["tags"].get("lease") == self.lease["lease_id"]]
+        self.assertEqual(len(made), 1)
+        self.assertEqual(self.create({})[0], 409)                    # no second session while the first is unaccounted for
+        self.assertEqual(self.w.http("DELETE", "/v1/leases/" + self.lease["lease_id"], self.tok)[0], 200)
+        self.assertEqual(list(self.w.rc.sessions), ["other-1"])
+
+    def test_an_internal_error_is_a_500_without_details(self):
+        self.create({})
+        def boom(*a):
+            raise KeyError("secret detail")
+        self.w.rc.__class__ = type("Broken", (FakeRunCloud,), {"__call__": lambda self, *a: boom()})
+        status, body = self.w.http("GET", "/run-cloud/ios/sess-1/logs", self.tok)
+        self.assertEqual((status, body), (500, {"error": "internal error"}))
+        self.assertNotIn("secret detail", json.dumps(self.w.logs))
+
     def test_asset_upload_paths_pass(self):
         self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a.zip"})[0], 200)
         self.assertEqual(self.w.http("POST", "/run-cloud/assets/as_1/finalize", self.tok, {})[0], 200)
+        self.assertEqual(self.w.rc.calls[-1][1], "/run-cloud/assets/as_1/finalize")
         self.assertEqual(self.w.http("GET", "/run-cloud/assets/as_1", self.tok)[0], 200)
 
     def test_the_key_never_leaves(self):
@@ -388,6 +543,13 @@ class TerraformTests(unittest.TestCase):
         for name in ("MAX_LEASE_MINUTES", "MAX_TOTAL_MINUTES", "MAX_ACTIVE_PER_REPO", "MAX_ACTIVE", "DAILY_MINUTES",
                      "ALLOWED_REPOSITORIES", "AUDIENCE"):
             self.assertIn(name, TF)
+
+    def test_the_public_url_has_both_permissions_and_a_concurrency_cap(self):
+        self.assertRegex(TF, r'action\s+= "lambda:InvokeFunctionUrl"[\s\S]*?function_url_auth_type\s+= "NONE"')
+        self.assertRegex(TF, r'action\s+= "lambda:InvokeFunction"[\s\S]*?invoked_via_function_url\s+= true')
+        self.assertRegex(TF, r"reserved_concurrent_executions\s+= \d+")
+        self.assertIn('namespace           = "AWS/Events"', TF)            # the sweep alarm counts the schedule's runs
+        self.assertIn('repository_id', TF)
 
     def test_the_lease_fits_under_the_reaper(self):
         total = int(re.search(r'variable "run_cloud_broker_max_total_minutes" \{.*?default\s+= (\d+)', TF, re.S).group(1))
