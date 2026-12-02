@@ -213,7 +213,8 @@ resource "aws_secretsmanager_secret_policy" "run_cloud_api_key" {
 }
 
 locals {
-  run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn])
+  # The reaper deletes left-running sessions; spend-crawl.tf reads the billing counters.
+  run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn, aws_iam_role.spend_crawl.arn])
 }
 
 # Reuse elevenlabs_read above: dev-server-role is already at its managed-policy
@@ -282,7 +283,9 @@ resource "aws_secretsmanager_secret_policy" "browserbase" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.browserbase.arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers) } }
+      # spend-crawl.tf reads the usage counters. Named here, not in browserbase_readers, which the search and fetch keys
+      # share (search_fetch_api_key_readers): the crawler reads this secret only.
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers, [aws_iam_role.spend_crawl.arn]) } }
     }]
   })
 }

@@ -286,6 +286,40 @@ broad `terraform init -upgrade`, which can advance unrelated `~>` providers.
 - There is no application database. DynamoDB is limited to Terraform locking and runner
   registration claims. Older notes about Aurora Serverless auto-pause no longer apply
 
+### Spend crawl (spend-crawl.tf)
+
+Every 15 minutes the Lambda `spend-crawl` (`scripts/spend-crawl.py`) records what we spend on things billed by the
+minute, second or hour, with dimensions (service, kind, project or repository, person, box, account, CI job, session).
+Owner, 2026-12-02: each provider's own billing data where one exists, a feed rather than polling where one is offered,
+and an estimate only as a labelled fallback. Every row carries its `basis`: `billed`, `billed-quantity` (the provider's
+billed quantity times our plan's price) or `estimate`.
+
+- **Sources.** run.cloud `/run-cloud/usage` counters (billed), Browserbase `/v1/projects/{id}/usage` counters
+  (billed-quantity), GitHub's billing usage API (billed, daily, replaces today and yesterday), and a CUR 2.0 Data Export
+  (`aws_bcmdataexports_export.spend_crawl`: hourly, resource level, every account in the organization) that AWS delivers
+  into the crawler's bucket at least daily; the crawler reads it when its `Manifest.json` changes. The counters'
+  change is shared among the sessions that ran in the window, so the shares add up to the bill. For the hours the export
+  has not settled (later than its newest EC2 hour minus 6), this account's instances times spot or list price stand in
+  (`aws-estimate`); an hour counts one or the other, never both. Claude and Bedrock use is in `ClawMaster`, not here.
+- **Data.** Bucket `spend-crawl-<account id>` (us-west-1): `rollup/latest.json` (24 h at 15 minutes, a week hourly
+  and daily, 30 days daily, by service, project, person and kind, top spenders, burn rate), `raw/date=YYYY-MM-DD/` (every
+  row with its session, instance and CI job ids; 400 days), `state/state.json.gz` (its memory; versioned), `cur/` (the
+  export). The claw-master dashboard Worker's read-only key may `GetObject` `rollup/latest.json` only. CloudWatch
+  namespace `Spend` holds a few series (`SpendUSD`, `ActiveUnits`, `SourceUp`); keep per-person and per-session detail out
+  of it (every dimension value is a billed metric).
+- **Dimensions come from tags.** The export carries the cost allocation tags activated here (`Name`, `PboxOwner`,
+  `PboxLaunchedBy`, `Repo`, `JobId`, `Role`, `RunnerGroup`, plus `Project`, `Purpose` and `Fleet` from elsewhere), from
+  activation onward. run.cloud sessions are attributed by their `tags` (`project`/`repo`, `user`, `run`) and Browserbase
+  sessions by `userMetadata` (same keys): set them at create and the crawl shows them.
+- **GitHub is inert until the owner mints a token** (no App or admin PAT here can read billing: both 403). Put
+  `{"owners": [{"name": "dolphin-labs-hq", "type": "org", "token": "..."}, {"name": "ejc3", "type": "user", "token": "..."}]}`
+  into `spend-crawl/github` from a 0600 file: fine-grained tokens with read-only billing access (organization
+  Administration read for the organization, Plan read for the user). Until then the source reports `unconfigured`.
+- **Not crawled:** Namespace, Blacksmith and MacRun (no credential of theirs exists here; a read-only billing key from
+  each would add them).
+- `aws lambda invoke --function-name spend-crawl --payload '{"dry_run": true}' --cli-binary-format raw-in-base64-out
+  /dev/stdout` crawls and writes nothing. Alarms (cost-alerts): two failed runs in 30 minutes, none for 45.
+
 ### Ohio (us-east-2) is being prepared, not yet used
 
 The 2026-10-03 cost review found us-west-1 is the most expensive US region (on-demand and EBS 17-20% over the

@@ -47,7 +47,9 @@ class ElevenLabsSecretTests(unittest.TestCase):
         self.assertNotRegex(TF, r"bb_live_[A-Za-z0-9]{6,}")
         policy = block("aws_secretsmanager_secret_policy", "browserbase")
         self.assertIn('Effect    = "Deny"', policy)
-        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers)', policy)
+        # spend-crawl reads this secret alone, so it is named on this policy, not in browserbase_readers (which the
+        # search and fetch keys share).
+        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers, [aws_iam_role.spend_crawl.arn])', policy)
         self.assertIn("browserbase_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn, aws_iam_role.dolphin_maps_loop.arn, aws_iam_role.search_fetch_usage.arn]", TF)
         # dev-ebs-only is the I/O box's role too (io-box.tf): never a reader.
         self.assertNotIn("dev_ebs_only", TF[TF.index("browserbase_readers"):TF.index("browserbase_readers") + 300])
