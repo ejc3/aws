@@ -40,7 +40,7 @@ locals {
   family_mcp_stage_secrets  = "workers-stage/family-mcp"
 
   # Access for SaaS (OIDC) endpoints are per application, under the team domain and the application's client id.
-  family_mcp_oidc_base = local.family_mcp_stage_enabled ? "${local.browser_manager_issuer}/cdn-cgi/access/sso/oidc/${cloudflare_zero_trust_access_application.family_mcp_stage_oidc[0].saas_app.client_id}" : null
+  family_mcp_oidc_base = local.family_mcp_stage_enabled ? "${local.browser_manager_issuer}/cdn-cgi/access/sso/oidc/${cloudflare_zero_trust_access_application.family_mcp_stage_oidc[0].saas_app.client_id}" : "" # "" not null: the secret's templates below are checked even when count is 0
 }
 
 resource "cloudflare_zero_trust_access_application" "family_mcp_stage_oidc" {
