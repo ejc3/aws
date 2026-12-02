@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from release import Release
+from release import Release, handler
 
 ACCOUNT = "111122223333"
 REGION = "us-west-1"
@@ -103,6 +103,17 @@ class Ecs:
         if self.lost_response:
             raise TimeoutError("response lost after the service changed")
         return {"service": {"taskDefinition": taskDefinition}}
+
+
+class BarrierTests(unittest.TestCase):
+    @patch.dict(sys.modules, {"boto3": None})
+    def test_barrier_completes_without_loading_aws_clients(self):
+        self.assertEqual(handler({"action": "barrier"}, None), {"phase": "drained"})
+
+    @patch.dict(sys.modules, {"boto3": None})
+    def test_barrier_refuses_release_fields_without_loading_aws_clients(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected fields for the Family release barrier"):
+            handler({"action": "barrier", "run_number": 2}, None)
 
 
 class ReleaseTests(unittest.TestCase):

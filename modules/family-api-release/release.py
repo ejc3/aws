@@ -294,6 +294,14 @@ class Release:
 
 
 def handler(event, context):
+    # With dispatch paused, a synchronous reply from this function's single slot
+    # proves earlier invocations released that slot. The operator re-reads ECS and
+    # the journal after the reply, since prior ECS work can still be settling.
+    if isinstance(event, dict) and event.get("action") == "barrier":
+        if event.keys() != {"action"}:
+            raise ValueError("Unexpected fields for the Family release barrier")
+        return {"phase": "drained"}
+
     import boto3
     from botocore.config import Config
 
