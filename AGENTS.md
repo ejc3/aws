@@ -2188,6 +2188,13 @@ stock server answers that with an empty 500, and the token is checked before any
 replaced: 74 s measured for a stopped task. A probe Lambda, alarms on the topic `dolphin-alerts` and the dashboard
 `dolphin-platform` watch it.
 
+Staging is moving to a tunnel, a task and a Valkey of its own (dolphin-labs#2300): a staging-only load test on 2026-12-02
+saturated the shared task's CPU (srh-stage and the shared cloudflared) and production's probe took 7.2 s. Here that is
+the `dolphin-redis-stage` tunnel and the `dolphin-redis/stage` secret (its connector token and the staging REST token);
+`local.dolphin_redis_stage_own_tunnel` moves kv-stage's DNS to it once dolphin-aws's `redis-stage` service is running,
+and `local.dolphin_redis_shared_serves_stage = false` then drops kv-stage from the shared tunnel. The header of
+`dolphin-redis.tf` has the order.
+
 This repository still owns what the task reads: the tunnel, its DNS (`https://kv.gamesworthwatching.com` for production,
 `https://kv-stage.gamesworthwatching.com` for staging) and the tokens, in `dolphin-redis/instance` (tunnel and REST tokens,
 read by the task) and `dolphin-redis/clients` (each consumer's URL and token) in the Dolphin account, because they are
@@ -2195,7 +2202,9 @@ Cloudflare's and Cloudflare credentials stay off nextjs-dev. No inbound rule: th
 with Upstash. Consumers: the production Worker (via `vercel-env/dolphin-labs/production`), the staging Worker
 (`workers-stage/dolphin-labs`), the news pass (`dolphin-labs/news`) and the dolphin-labs repository's `KV_REST_API_*`
 Actions secrets. Rotate a token with `terraform apply -replace='random_password.dolphin_redis_token["prod"]'` here, then
-start a new task so it reads the secret again, and copy the new value to those consumers. The service is in the Dolphin
+start a new task so it reads the secret again, and copy the new value to those consumers. The staging token is also in
+`dolphin-redis/stage`, read by dolphin-aws's `redis-stage` service: after rotating `["stage"]`, force a new deployment of
+that service too (`--service redis-stage`), and of `redis` while it still runs srh-stage. The service is in the Dolphin
 account, so the restart needs a session there, not this account's credentials: from a jumpbox, assume
 `OrganizationAccountAccessRole` in the Dolphin account as `scripts/workers-stage-secrets.sh` does (output
 `dolphin_account_id` has the id) and run `aws ecs update-service --region us-west-1 --cluster dolphin --service redis
