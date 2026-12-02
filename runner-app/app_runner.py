@@ -60,6 +60,8 @@ PROD_WORKFLOW = '.github/workflows/cloudflare-stage.yml'
 PROD_WORKFLOW_REF = f'{PROD_REPO}/{PROD_WORKFLOW}@refs/heads/main'
 PROD_JOB = 'build and deploy dolphin-labs-prod'
 PROD_SIZE = 'prod-l'
+# The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
+PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
 DOLPHIN_GROUP_MAX_HOSTS = 24
 DOLPHIN_GROUP_MAX_VCPUS = 768
 ORG_GROUP_TAG = 'RunnerGroup'
@@ -1354,7 +1356,9 @@ def production_job(repo, cfg, job, pat):
         return False
     run = github('GET', f"/repos/{repo}/actions/runs/{job['run_id']}", pat)
     # workflow_run: dolphin-labs' releases run after main's CI and ship its newest green commit (dolphin-labs #3077).
-    return (run.get('event') in ('push', 'workflow_dispatch', 'workflow_run') and run.get('head_branch') == 'main'
+    # repository_dispatch: its release kick (`main-ci-gates`, sent by ci.yml once main's Linux gates pass) starts the same
+    # release before the whole CI run ends, and is often the run that reaches the deploy. Both run the workflow from main.
+    return (run.get('event') in PROD_EVENTS and run.get('head_branch') == 'main'
             and run.get('path') == PROD_WORKFLOW and (run.get('head_repository') or {}).get('full_name') == repo)
 
 

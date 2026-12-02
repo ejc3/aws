@@ -2582,6 +2582,9 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
             # A release after main's CI (workflow_run) is the deploy from main too.
             with mock.patch.object(app, "github", return_value=dict(run, event="workflow_run")):
                 self.assertTrue(app.production_job(DOLPHIN, cfgs[DOLPHIN], job, "PAT"))
+            # So is the release kick ci.yml sends once main's Linux gates pass (repository_dispatch, main-ci-gates).
+            with mock.patch.object(app, "github", return_value=dict(run, event="repository_dispatch")):
+                self.assertTrue(app.production_job(DOLPHIN, cfgs[DOLPHIN], job, "PAT"))
             for change in ({}, {"event": "pull_request_target"}, {"path": ".github/workflows/ci.yml"},
                            {"head_branch": "feature"}, {"head_repository": {"full_name": FILMS}}):
                 with self.subTest(change=change), mock.patch.object(app, "github", return_value=dict(run, **change)):
