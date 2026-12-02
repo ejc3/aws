@@ -2168,6 +2168,54 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against
   its real routes.
 
+### The Family key broker (family-key-broker.tf, modules/family-key-broker)
+
+A7 of dolphin-labs `docs/family/PRODUCTION.md` (and `ENCRYPTION.md` 5.3; the owner chose the federated role on
+2026-12-02, dolphin-labs#3340): the AWS side of the broker in Family's identity instance. Each environment gets its own
+set, in its own account:
+
+- **The key.** A symmetric multi-Region key that wraps the identity instance's root keys (`kmsWrapper` in
+  `services/identity`). Rotation is on, the deletion window is 30 days, and it has `prevent_destroy`. Production adds a
+  replica in the recovery Region. The alias is `alias/<env>-key-broker`.
+- **The key policy, the same on both keys.** It has no account-root statement, so IAM policies grant nothing on the
+  key. The broker role may call `Encrypt` and `Decrypt` only, and only with the context `{"dolphin-identity": "root/..."}`
+  and no other context key. The administering role, which this repository applies with in that account, manages the key
+  and its policy but cannot use it. Every principal, the administering role included, is refused `ScheduleKeyDeletion`,
+  `DisableKey` and `CreateGrant`. Nobody but the broker role may use the key, and nobody but the administering role may
+  change it. The key may be replicated only to the recovery Region.
+- **The role.** `<env>-key-broker` can be assumed only through `AssumeRoleWithWebIdentity`, with a token from the
+  identity instance's own federation issuer, never the directory's person, app, device or model tokens. `aud` and `sub`
+  are pinned. A guard policy refuses the role everything but those two calls on its own keys. Sessions last an hour.
+- **No grants, and no AWS service.** Neither key encrypts the database. RDS uses a key through grants, which this key
+  refuses. So the database's recovery points (the instance and its second-Region copy), the dump bucket and its writer
+  use keys of their own. dolphin-labs#3585 records the clarification this needs in the plan's wording.
+- **The alarm (production).** An EventBridge rule in each Region matches any `ScheduleKeyDeletion`, `DisableKey`,
+  `PutKeyPolicy`, `CancelKeyDeletion`, `DisableKeyRotation`, `ReplicateKey` or `UpdatePrimaryRegion` on a key in the
+  account, refused calls too. The recovery Region's rule forwards to the primary Region's default bus. The primary rule
+  publishes to A6's alert topic. The organization trail records every call in both Regions; A1 adds the production
+  account to the trail key's policy.
+- **Off until set.** While `local.family_key_broker_federation.<env>` is null, nothing is created. Set it once the owner
+  has confirmed the identity instance's hostname (K1.3), and once K1 serves the issuer's discovery document and keys:
+  IAM fetches the issuer's certificate when it creates the federation provider.
+- **Production, after A1.** Production is a second call of the module with A1's names, shown in the header of
+  `family-key-broker.tf`. A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`.
+  `alarm_topic_arn` is A6's topic, and its policy must let `events.amazonaws.com` publish from
+  `arn:aws:events:<primary Region>:<account>:rule/family-prod-key-guard`.
+- **Break-glass. The key is never deleted.** A deletion can be scheduled only after a change removes the policy's
+  `NeverDeletedOrDisabled` statement, and that `PutKeyPolicy` pages the owner. If the alarm reports `ScheduleKeyDeletion`
+  or `DisableKey`:
+  1. From the primary jumpbox, as the administering role, run `aws kms cancel-key-deletion` on that key in its Region.
+  2. Run `aws kms enable-key` on it: a cancelled deletion leaves the key disabled.
+  3. Apply this file again and confirm the follow-up plan is empty. That restores the policy.
+
+  In the recovery Region, A1's SCP refuses `ScheduleKeyDeletion`, `DisableKey`, `CancelKeyDeletion` and `EnableKey` to
+  the whole account. Deleting the replica there would need that SCP changed first. KMS deletes no primary key while it
+  has a replica. No step deletes a key, and no principal gets a standing exception.
+- **Tests,** both run in `drift.yml`:
+  - `scripts/test-family-key-broker.py` renders the policies with Terraform's console and decides each request with a
+    small evaluator. This is offline evidence about the policy text, not a live refusal.
+  - `modules/family-key-broker/tests` holds mocked plans of both shapes and the refused inputs.
+
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
 
 The ej alias on dolphin-labs.dev receives through Cloudflare Email Routing (`dolphin-labs-email.tf`) and sends through

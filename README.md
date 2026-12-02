@@ -135,6 +135,20 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family key broker (A7)
+
+`family-key-broker.tf` holds the KMS key that wraps the root keys of Family's identity instance, and the one role
+allowed to use it. Each environment is off until `local.family_key_broker_federation` names its federation issuer.
+Before switching one on:
+
+1. The owner confirms the identity instance's hostname.
+2. The issuer serves its discovery document and keys.
+3. For production, A1 (the accounts) and A6 (the alert topic) are applied, and the production call is added (the
+   file's header shows it).
+
+Plan it, and check that the key policy names only the administering role and the broker role. Nothing can delete or
+disable these keys. AGENTS.md, "The Family key broker", has the break-glass step.
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
