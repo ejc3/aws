@@ -596,6 +596,7 @@ resource "aws_lambda_function" "runner_app" {
       # Group creation does not change registration. Activate only once the runtime app has the org permission.
       DOLPHIN_POOL_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_linux[0].id : "0"
       DOLPHIN_POOL_REPOS    = jsonencode(local.dolphin_runner_pool_repos)
+      DOLPHIN_PROD_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_production[0].id : "0"
 
       # The budget buckets (locals above): one item per group in BUDGET_TABLE.
       BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name
@@ -1204,6 +1205,25 @@ resource "github_actions_runner_group" "dolphin_linux" {
   }
 }
 
+
+# A production host cannot take PR jobs or another repo's work, even if they ask for its label.
+resource "github_actions_runner_group" "dolphin_production" {
+  count                      = local.dolphin_runner_pool_active ? 1 : 0
+  provider                   = github.dolphin_labs
+  name                       = "dolphin-production"
+  visibility                 = "selected"
+  allows_public_repositories = false
+  selected_repository_ids    = [data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].repo_id]
+  restricted_to_workflows    = true
+  selected_workflows         = ["dolphin-labs-hq/dolphin-labs/.github/workflows/cloudflare-stage.yml@refs/heads/main"]
+
+  lifecycle {
+    precondition {
+      condition     = data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].visibility == "private" && !data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].archived
+      error_message = "The production group requires the active private Dolphin Labs repository."
+    }
+  }
+}
 
 resource "github_repository_webhook" "runner_app_colton_games" {
   count      = local.runner_app_webhooks ? 1 : 0

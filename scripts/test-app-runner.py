@@ -2491,6 +2491,196 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
         app.reap(DOLPHIN, cfg, "ORG", [], runners, pooled_dead={"i-34567890"})
         self.assertEqual(app.github.calls, [("DELETE", "/orgs/dolphin-labs-hq/actions/runners/18", "ORG")])
 
+    def test_production_borrows_one_charged_host_at_both_throttled_caps(self):
+        app, ec2 = self.load()
+        bucket(app, "dolphin", 1.0, throttled=True)
+        ec2.instances = aged(DOLPHIN, ["l"] * 8, 1, first=100)
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            original = app.github
+            labels = ["self-hosted", "dolphin", "prod-l"]
+            for job_id in (1, 2):
+                original.job_details[job_id] = {"labels": labels, "run_id": 90, "name": app.PROD_JOB}
+            run = {"event": "push", "head_branch": "main", "path": app.PROD_WORKFLOW,
+                                     "head_repository": {"full_name": DOLPHIN}}
+            jit = []
+            def github(method, path, token, body=None):
+                if path == f"/repos/{DOLPHIN}/actions/runs/90":
+                    return run
+                if path.endswith("/generate-jitconfig"):
+                    jit.append(body)
+                    return {"runner": {"name": body["name"]}, "encoded_jit_config": "a2V5"}
+                return original(method, path, token, body)
+
+            def launch(job, size):
+                return app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", str(job), size, [])[0]
+
+            with mock.patch.object(app, "github", side_effect=github), \
+                    mock.patch.object(app, "org_pool_token", return_value="ORG"):
+                self.assertEqual(launch(20, "l"), "cap")
+                self.assertEqual(launch(1, app.PROD_SIZE), "launched")
+                self.assertEqual(jit[0]["runner_group_id"], 456)
+                self.assertIn("prod-l", jit[0]["labels"])
+                self.assertNotIn("l", jit[0]["labels"])
+                dedicated = ec2.instances.pop()
+                self.assertEqual(app.host_rate(dedicated, cfg), RATE["l"])
+                self.assertEqual(launch(2, app.PROD_SIZE), "production lane busy", "before EC2 sees the host")
+                ec2.instances.append(dedicated)
+                self.assertEqual(launch(2, app.PROD_SIZE), "production lane busy")
+                self.assertEqual(launch(1, app.PROD_SIZE), "exists")
+                self.assertEqual(launch(20, "l"), "cap")
+                self.assertFalse(ec2.terminated)
+                self.assertEqual(len(ec2.launched), 1)
+
+    def test_production_job_must_be_the_deploy_from_the_main_workflow(self):
+        app, _ = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfgs = app.config()[0]
+            labels = ["self-hosted", "dolphin", app.PROD_SIZE]
+            self.assertIsNone(app.job_size(cfgs[FILMS], labels))
+            job = {"name": app.PROD_JOB, "run_id": 99, "labels": labels}
+            run = {"event": "workflow_dispatch", "head_branch": "main", "path": app.PROD_WORKFLOW,
+                   "head_repository": {"full_name": DOLPHIN}}
+            for change in ({}, {"event": "pull_request_target"}, {"path": ".github/workflows/ci.yml"},
+                           {"head_branch": "feature"}, {"head_repository": {"full_name": FILMS}}):
+                with self.subTest(change=change), mock.patch.object(app, "github", return_value=dict(run, **change)):
+                    self.assertEqual(app.production_job(DOLPHIN, cfgs[DOLPHIN], job, "PAT"), not change)
+            with mock.patch.object(app, "github", side_effect=AssertionError):
+                for change in ({"name": "stage"}, {"labels": ["self-hosted", "dolphin", "l"]}):
+                    self.assertFalse(app.production_job(DOLPHIN, cfgs[DOLPHIN], dict(job, **change), "PAT"))
+
+    def test_missed_delivery_behind_ci_is_found_from_the_workflow_and_offered_first(self):
+        app, _ = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            api = app.github
+            api.runs[DOLPHIN, "queued"] = [1]
+            api.jobs[1] = [{"id": 1, "status": "queued", "labels": ["dolphin", "lq"]}]
+            api.jobs[98] = [{"id": 500, "status": "queued", "name": app.PROD_JOB, "labels": ["dolphin", "prod-l"]}]
+            def github(method, path, token, body=None):
+                if path.startswith(f"/repos/{DOLPHIN}/actions/workflows/cloudflare-stage.yml/runs?"):
+                    return {"workflow_runs": [{"id": 98}]}
+                return api(method, path, token, body)
+            with mock.patch.object(app, "github", side_effect=github):
+                self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"), [("500", "prod-l"), ("1", "lq")])
+
+    def test_production_group_rejects_ordinary_groups_and_other_workflow_refs(self):
+        app, _ = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.production_group(app.config()[0][DOLPHIN])
+            expected = {"id": 456, "name": "dolphin-production", "visibility": "selected", "inherited": False,
+                        "allows_public_repositories": False, "default": False, "restricted_to_workflows": True,
+                        "selected_workflows": [app.PROD_WORKFLOW_REF]}
+            tokens = {"token": "ghs_test", "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+            members = {"total_count": 1, "repositories": [{"full_name": DOLPHIN, "private": True}]}
+            for change in ({"restricted_to_workflows": False}, {"selected_workflows": []},
+                           {"selected_workflows": [app.PROD_WORKFLOW_REF.replace("main", "feature")]}, {}):
+                with self.subTest(change=change), mock.patch.object(app, "app_credentials", return_value=(1, "JWT")), \
+                        mock.patch.object(app, "github", side_effect=[tokens, dict(expected, **change), members]):
+                    if change:
+                        with self.assertRaisesRegex(RuntimeError, "policy"):
+                            app.org_pool_token(cfg)
+                    else:
+                        self.assertEqual(app.org_pool_token(cfg), "ghs_test")
+
+    def test_a_full_burst_leaves_one_host_and_its_vcpus_for_production(self):
+        app, ec2 = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            for existing, request in ((["s"] * 23, "s"), (["xl"] * 11 + ["l"], "xl")):
+                ec2.instances = aged(FILMS, existing, 0, first=100)
+                with self.subTest(existing=len(existing)), mock.patch.object(app, "org_pool_token") as token:
+                    self.assertEqual(app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", "8", request, [])[0], "cap")
+                    token.assert_not_called()
+
+    def test_production_and_ci_respect_the_repos_burst_ceiling_even_when_throttled(self):
+        app, ec2 = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            # The raw max_vcpus is unset. The standing budget defines a separate 512-vCPU burst ceiling.
+            self.assertEqual(app.limits(cfg, False)[1], 512)
+            for throttled, count, size in [(False, 15, "l"), (False, 16, app.PROD_SIZE), (True, 16, app.PROD_SIZE)]:
+                ec2.instances = aged(DOLPHIN, ["l"] * count, 1, first=100)
+                with self.subTest(throttled=throttled, count=count), \
+                        mock.patch.object(app, "production_job", return_value=True), \
+                        mock.patch.object(app, "update_bucket", return_value={"throttled": throttled, "group": "dolphin",
+                                                                            "level_usd": 50., "capacity": 100.}), \
+                        mock.patch.object(app, "org_pool_token") as token:
+                    self.assertEqual(app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", "9", size, [])[0], "cap")
+                    token.assert_not_called()
+
+    def test_failed_production_index_does_not_stop_ordinary_ci_recovery(self):
+        app, _ = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            api = app.github
+            api.runs[DOLPHIN, "queued"] = [1]
+            api.jobs[1] = [{"id": 9, "status": "queued", "labels": ["dolphin", "lq"]}]
+            def github(method, path, token, body=None):
+                if "/actions/workflows/" in path:
+                    raise urllib.error.HTTPError(path, 503, "unavailable", {}, io.BytesIO())
+                return api(method, path, token, body)
+            with mock.patch.object(app, "github", side_effect=github):
+                self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"), [("9", "lq")])
+
+    def test_production_verification_errors_defer_only_that_job(self):
+        app, ec2 = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            job = {"status": "queued", "name": app.PROD_JOB, "run_id": 90, "labels": ["dolphin", "prod-l"]}
+            for code, where in ((404, "jobs"), (503, "runs")):
+                def github(method, path, token, body=None):
+                    if f"/actions/{where}/" in path:
+                        raise urllib.error.HTTPError(path, code, "unavailable", {}, io.BytesIO())
+                    return job
+                with self.subTest(code=code), mock.patch.object(app, "github", side_effect=github):
+                    self.assertEqual(app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", "10", app.PROD_SIZE, [])[0],
+                                     "production verification unavailable")
+                    self.assertFalse(ec2.launched)
+
+    def test_reconcile_reaps_the_production_host_from_its_own_group(self):
+        app, ec2 = self.load()
+        name = "i-12345678"
+        host = instance(name, DOLPHIN, "7", 20, app.PROD_SIZE)
+        host["Tags"].append({"Key": "RunnerGroup", "Value": "456"})
+        ec2.instances.append(host)
+        api = app.github
+        def github(method, path, token, body=None):
+            if "/runner-groups/" in path:
+                records = [{"id": 19, "name": name, "busy": True, "status": "online"}] if "/456/" in path else []
+                return {"runners": records}
+            return api(method, path, token, body)
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}), \
+                mock.patch.object(app, "github", side_effect=github), mock.patch.object(app, "org_pool_token", return_value="ORG"):
+            result = app.reconcile(DOLPHIN, app.config()[0][DOLPHIN], SUBNETS)
+            self.assertEqual(result["live"], 1)
+            self.assertEqual(result["vcpus"], 32)
+            self.assertFalse(ec2.terminated)
+
+    def test_production_inventory_failure_preserves_host_and_regular_dispatch(self):
+        app, ec2 = self.load()
+        name = "i-12345678"
+        host = instance(name, DOLPHIN, "7", 20, app.PROD_SIZE)
+        host["Tags"].append({"Key": "RunnerGroup", "Value": "456"})
+        ec2.instances.append(host)
+        api = app.github
+        api.runs[DOLPHIN, "queued"] = [1]
+        api.jobs[1] = [{"id": 9, "status": "queued", "labels": ["dolphin", "s"]}]
+        def github(method, path, token, body=None):
+            if path.endswith("/generate-jitconfig"):
+                return {"runner": {"name": body["name"]}, "encoded_jit_config": "a2V5"}
+            return api(method, path, token, body)
+        def token(cfg):
+            if cfg["org_group"] == 456:
+                raise app.RunnerGroupUnavailable("production policy unavailable")
+            return "ORG"
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}), \
+                mock.patch.object(app, "github", side_effect=github), mock.patch.object(app, "org_pool_token", side_effect=token):
+            result = app.reconcile(DOLPHIN, app.config()[0][DOLPHIN], SUBNETS)
+            self.assertEqual(result["outcomes"], {"launched": 1})
+            self.assertEqual(result["live"], 2)
+            self.assertFalse(ec2.terminated)
+
     def test_no_org_grant_keeps_ec2_unchanged_and_releases_launch_claim(self):
         app, ec2 = self.load()
         cfg = app.config()[0][DOLPHIN]

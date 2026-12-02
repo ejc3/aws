@@ -387,7 +387,9 @@ console or AWS CLI without printing their values.
 In a new installation, enable the Dolphin runner webhooks with
 `enable_dolphin_runner_pool=false` to create the group and keep per-repository registration.
 Enable the pool after the dedicated runners App can read the `dolphin-linux` group and its
-three selected repositories and issue a single-job registration.
+three selected repositories and issue a single-job registration. The pool also provisions
+`dolphin-production`, restricted to the Web deploy workflow on Dolphin Labs' `main`.
+Its production job can launch one 32-vCPU runner while ordinary CI is throttled.
 See the [Dolphin Linux pool rollout](GITHUB-RUNNERS.md#dolphin-organization-linux-pool).
 If a `dolphin` job is stuck, [read the controller's decisions and queue age from a dev box](GITHUB-RUNNERS.md#investigate-a-queued-dolphin-job).
 

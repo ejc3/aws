@@ -55,6 +55,11 @@ REGION = 'us-west-1'
 ROLE = 'github-app-runner'
 DOLPHIN_ORG = 'dolphin-labs-hq'
 DOLPHIN_GROUP_NAME = 'dolphin-linux'
+PROD_REPO = 'dolphin-labs-hq/dolphin-labs'
+PROD_WORKFLOW = '.github/workflows/cloudflare-stage.yml'
+PROD_WORKFLOW_REF = f'{PROD_REPO}/{PROD_WORKFLOW}@refs/heads/main'
+PROD_JOB = 'build and deploy dolphin-labs-prod'
+PROD_SIZE = 'prod-l'
 DOLPHIN_GROUP_MAX_HOSTS = 24
 DOLPHIN_GROUP_MAX_VCPUS = 768
 ORG_GROUP_TAG = 'RunnerGroup'
@@ -129,6 +134,10 @@ REFUSED_POOLS_KEY = 'pools/refused'
 class LaunchRefused(Exception):
     pass
 
+
+class RunnerGroupUnavailable(RuntimeError):
+    """GitHub refused the scoped runner group or its registration."""
+
 def now():
     return datetime.now(timezone.utc)
 
@@ -150,6 +159,14 @@ def config():
         if group_id and repo in members:
             cfg['org_group'] = group_id
             cfg['org_members'] = members
+    prod_group = int(os.environ.get('DOLPHIN_PROD_GROUP_ID') or '0')
+    if prod_group:
+        if prod_group < 1 or prod_group == group_id or not group_id or PROD_REPO not in members:
+            raise RuntimeError('invalid Dolphin production group configuration')
+        cfg = repos[PROD_REPO]
+        cfg['prod_group'] = prod_group
+        cfg['sizes'] = {**cfg['sizes'], PROD_SIZE: cfg['sizes']['l']}
+        cfg['vcpus'] = {**cfg['vcpus'], PROD_SIZE: cfg['vcpus']['l']}
     return repos, json.loads(os.environ['LAUNCH_SUBNETS'])
 
 
@@ -275,6 +292,10 @@ def org_group_path(cfg):
     return f"/orgs/{DOLPHIN_ORG}/actions/runner-groups/{cfg['org_group']}"
 
 
+def production_group(cfg):
+    return {**cfg, 'org_group': cfg['prod_group'], 'org_members': {PROD_REPO}}
+
+
 def org_pool_token(cfg):
     """The runtime app's runner-only token. Never substitute a repo PAT or use the admin app."""
     key = (cfg['org_group'], frozenset(cfg['org_members']))
@@ -283,28 +304,31 @@ def org_pool_token(cfg):
     if expires - ts <= 600:
         pair = app_credentials(DOLPHIN_ORG)
         if pair is None:
-            raise RuntimeError('Dolphin organization runner app is not configured')
+            raise RunnerGroupUnavailable('Dolphin organization runner app is not configured')
         installation, jwt = pair
         out = github('POST', f'/app/installations/{installation}/access_tokens', jwt,
                      body={'permissions': {'organization_self_hosted_runners': 'write'}})
         token = out.get('token')
         if not isinstance(token, str) or not token.startswith('ghs_'):
-            raise RuntimeError('Dolphin runner app returned no organization installation token')
+            raise RunnerGroupUnavailable('Dolphin runner app returned no organization installation token')
         expires = datetime.fromisoformat(out['expires_at'].replace('Z', '+00:00')).timestamp()
         checked_until = 0
     if ts >= checked_until:
         path = org_group_path(cfg)
         group = github('GET', path, token)
-        if (group.get('id') != cfg['org_group'] or group.get('name') != DOLPHIN_GROUP_NAME or
+        production = cfg['org_group'] == cfg.get('prod_group')
+        name = 'dolphin-production' if production else DOLPHIN_GROUP_NAME
+        if (group.get('id') != cfg['org_group'] or group.get('name') != name or
                 group.get('visibility') != 'selected' or group.get('allows_public_repositories') is not False or
                 group.get('default') is not False or group.get('inherited') is not False or
-                group.get('restricted_to_workflows') is not False):
-            raise RuntimeError('Dolphin Linux runner group does not match its private selected-repository policy')
+                group.get('restricted_to_workflows') is not production or
+                (production and group.get('selected_workflows') != [PROD_WORKFLOW_REF])):
+            raise RunnerGroupUnavailable('Dolphin Linux runner group does not match its private selected-repository policy')
         listing = github('GET', f'{path}/repositories?per_page=100', token)
         selected = listing.get('repositories') or []
         names = {r.get('full_name') for r in selected if r.get('private') is True and not r.get('archived')}
         if listing.get('total_count') != len(selected) or len(names) != len(selected) or names != cfg['org_members']:
-            raise RuntimeError('Dolphin Linux runner group repository access differs from the controller allowlist')
+            raise RunnerGroupUnavailable('Dolphin Linux runner group repository access differs from the controller allowlist')
         checked_until = ts + 300
     _ORG_TOKENS[key] = (token, expires, checked_until)
     return token
@@ -320,7 +344,7 @@ def org_jit_config(cfg, token, instance_id, size):
     runner = out.get('runner') or {}
     if (runner.get('name') != instance_id or not isinstance(blob, str) or
             not re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', blob) or len(blob) > 8192):
-        raise RuntimeError('GitHub returned no usable single-runner JIT configuration')
+        raise RunnerGroupUnavailable('GitHub returned no usable single-runner JIT configuration')
     # JIT has no expires_at field. The host consumes this once; the parameter reaper has a
     # short upper bound for undelivered credentials, independent of GitHub's validity window.
     return blob, now() + BOOT_GRACE
@@ -811,6 +835,32 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
 PRIORITY_SIZES = frozenset({'lq'})
 
 
+def queued_production(repo, cfg, pat, budget):
+    """Look directly in in-progress main deploys, even if a saturated CI run holds the normal scan cursor."""
+    if not cfg.get('prod_group') or out_of_time():
+        return []
+    path = f"/repos/{repo}/actions/workflows/cloudflare-stage.yml/runs?branch=main&status=in_progress"
+    budget[0] -= 1
+    runs = github('GET', path + '&per_page=100', pat).get('workflow_runs') or []
+    if not runs:
+        return []
+    # The production job has a stage prerequisite in the same run. Rotate through up to two active
+    # runs each round, bounding API and time use independently of how long the CI queue is.
+    offset = int(time.time() // 120) * 2 % len(runs)
+    found = []
+    for run in (runs[offset:] + runs[:offset])[:2]:
+        if out_of_time():
+            break
+        budget[0] -= 1
+        path = f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100&page=1"
+        # This workflow defines fewer than 100 jobs. Leave any later pages to the normal
+        # paginated scan; priority discovery consumes at most three of the shared call budget.
+        for job in github('GET', path, pat).get('jobs') or []:
+            if job.get('status') == 'queued' and job.get('name') == PROD_JOB and job_size(cfg, job.get('labels')) == PROD_SIZE:
+                found.append(job)
+    return found
+
+
 def queued_jobs(repo, cfg, pat, running_on=None):
     """[(job_id, size)] for this repo's queued jobs that ask for our labels.
 
@@ -834,6 +884,14 @@ def queued_jobs(repo, cfg, pat, running_on=None):
     """
     found, seen, runs_seen, budget = [], set(), set(), [SCAN_CALL_BUDGET]
     cursor, ages, runs, done, ended = scan_cursor(repo), {}, {}, {}, {}
+    try:
+        priority = queued_production(repo, cfg, pat, budget)
+    except OSError as error:
+        print(f'{repo}: production workflow index unavailable ({type(error).__name__}); using the normal run scan')
+        priority = []
+    for job in priority:
+        seen.add(job['id'])
+        ages[str(job['id'])] = queued_age(job)
     group = cfg.get('budget_group')
     reserved = 0
     if group and len(group_repos(group, repos := config()[0])) > 1 and not out_of_time():
@@ -887,8 +945,9 @@ def queued_jobs(repo, cfg, pat, running_on=None):
         found += [(job_id, size) for _, job_id, size in sorted(batch, key=lambda b: b[0])]
     SCANNED[repo] = {'read': cursor, 'ages': ages, 'runs': runs, 'done': done, 'ended': ended}
     # A priority size's jobs first, oldest first among them; then the rest, oldest first. The group's reserved
-    # waiter keeps its place at the front: its reservation is the turn a throttled group promised it.
-    return found[:reserved] + sorted(found[reserved:], key=lambda job: job[1] not in PRIORITY_SIZES)
+    # waiter stays ahead of normal CI. Production has independent capacity and goes ahead of both.
+    ordered = found[:reserved] + sorted(found[reserved:], key=lambda job: job[1] not in PRIORITY_SIZES)
+    return [(str(job['id']), PROD_SIZE) for job in priority] + sorted(ordered, key=lambda job: job[1] != PROD_SIZE)
 
 
 def next_cursor(scanned, waiting):
@@ -1246,19 +1305,21 @@ def settle(repo, instance_id, instance_type, subnet, job_id, labels, token):
             except Exception:
                 pass
         if callable(token):
-            raise RuntimeError(f'{repo}: could not provision a JIT runner for {instance_id}') from None
+            raise RunnerGroupUnavailable(f'{repo}: could not provision a JIT runner for {instance_id}') from None
         return None, True
     print(f"{repo}: launched {instance_id} ({instance_type}, {subnet['availability_zone']}) for job {job_id} [{labels}]")
     return instance_id, False
 
 
 # ---------------------------------------------------------------- policy
-def claim(repo, job_id, vcpus):
+def claim(repo, job_id, vcpus, *, production=False):
     """The claim's nonce if this invocation may launch for the job (see CLAIM_SECONDS), else None.
 
     The claim records the vCPUs of the host it launches, so a launch EC2 does not list yet counts its own size against
     the repo's vCPU cap (ensure_runner)."""
     t, nonce = int(now().timestamp()), uuid.uuid4().hex
+    if production:
+        nonce = 'prod-' + nonce  # the consistent claim identifies the single lane before EC2 lists the host
     try:
         dynamodb.put_item(
             TableName=os.environ['CLAIMS_TABLE'],
@@ -1296,6 +1357,15 @@ def release(repo, job_id):
             dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'], Key={'repo': {'S': repo}, 'job': {'S': job_id}})
     except Exception as error:  # the claim then just expires
         print(f'{repo}: could not release the claim for job {job_id}: {type(error).__name__}')
+
+
+def production_job(repo, cfg, job, pat):
+    if (repo != PROD_REPO or not cfg.get('prod_group') or not job or job.get('name') != PROD_JOB
+            or job_size(cfg, job.get('labels')) != PROD_SIZE or not isinstance(job.get('run_id'), int)):
+        return False
+    run = github('GET', f"/repos/{repo}/actions/runs/{job['run_id']}", pat)
+    return (run.get('event') in ('push', 'workflow_dispatch') and run.get('head_branch') == 'main'
+            and run.get('path') == PROD_WORKFLOW and (run.get('head_repository') or {}).get('full_name') == repo)
 
 
 def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=frozenset()):
@@ -1348,10 +1418,19 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     if job_id in claimed:
         return 'claimed', token
     queued = None
-    if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
-        queued = queued_job(repo, job_id, pat)
-        if not queued:
-            return 'not queued', token
+    production = size == PROD_SIZE
+    try:
+        if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
+            queued = queued_job(repo, job_id, pat)
+            if not queued:
+                return 'not queued', token
+        if production and not production_job(repo, cfg, queued, pat):
+            return 'ineligible production job', token
+    except OSError as error:
+        if not production:
+            raise
+        print(f'{repo}: production job {job_id} could not be verified ({type(error).__name__}); deferring that job')
+        return 'production verification unavailable', token
     max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
     if budget:
         # Refill and drain to now, and decide the mode counting the host this job would add.
@@ -1370,6 +1449,21 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     held = {i.get('ClientToken') or '' for i in running}
     unseen = {job for job, (nonce, _) in claimed.items() if not (nonce and any(t.startswith(nonce + '-') for t in held))}
     in_use = {i['InstanceId'] for i in running} | unseen
+    if cfg.get('prod_group'):
+        lane_occupied = (any(tag(host, 'Size') == PROD_SIZE for host in running)
+                         or any(claimed[job][0].startswith('prod-') for job in unseen))
+        burst_hosts, burst_vcpus = limits(cfg, False)
+        if production:
+            if lane_occupied:
+                return 'production lane busy', token
+            # A transition to throttle can leave CI over its steady cap. Preserve the absolute
+            # host limit and the budget group's per-repo burst ceiling in both modes.
+            max_hosts, max_vcpus = burst_hosts, burst_vcpus
+        elif not lane_occupied:
+            max_hosts = min(max_hosts, burst_hosts - 1)
+            if burst_vcpus is not None:
+                remaining = burst_vcpus - size_vcpus(cfg, PROD_SIZE)
+                max_vcpus = remaining if max_vcpus is None else min(max_vcpus, remaining)
     if len(in_use) >= max_hosts:
         print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
         return 'cap', token
@@ -1391,11 +1485,13 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
                                        unseen, claimed, size, job_id, mode, state['throttled'], pat, queued)
         if outcome:
             return outcome, token
-    nonce = claim(repo, job_id, need)
+    nonce = claim(repo, job_id, need, production=production)
     if not nonce:
         return 'claimed', token
     try:
         if cfg.get('org_group'):
+            if production:
+                cfg = production_group(cfg)
             org_token = org_pool_token(cfg)
             bootstrap = lambda instance_id: org_jit_config(cfg, org_token, instance_id, size)
         else:
@@ -1510,6 +1606,8 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
     used = sum(host_vcpus(i, repos.get(tag(i, 'Repo')) or cfg) for i in hosts.values())
     used += sum(claimed[job][1] if claimed[job][1] is not None else largest_vcpus(cfg) for job in unseen)
     others = 0
+    lane_occupied = (any(tag(host, 'Size') == PROD_SIZE for host in hosts.values())
+                     or any(claimed[job][0].startswith('prod-') for job in unseen))
     for member in group_repos(group, repos):
         if member == repo:
             continue
@@ -1517,12 +1615,24 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
             if not (nonce and any(t.startswith(nonce + '-') for t in tokens)):
                 used += vcpus if vcpus is not None else largest_vcpus(cfg)
                 others += 1
+                if member == PROD_REPO and nonce.startswith('prod-'):
+                    lane_occupied = True
     need = size_vcpus(cfg, size)
-    if cfg.get('org_group') and len(hosts) + len(unseen) + others >= DOLPHIN_GROUP_MAX_HOSTS:
-        print(f"{repo}: at its shared pool cap of {DOLPHIN_GROUP_MAX_HOSTS} hosts; job {job_id} waits{mode}")
+    # Keep one place at the shared hard ceiling for a production job even during a full burst.
+    reserve = bool(cfg.get('org_group') and repos.get(PROD_REPO, {}).get('prod_group')
+                   and not lane_occupied and size != PROD_SIZE)
+    hard_hosts = DOLPHIN_GROUP_MAX_HOSTS - int(reserve)
+    hard_vcpus = DOLPHIN_GROUP_MAX_VCPUS - (size_vcpus(repos[PROD_REPO], PROD_SIZE) if reserve else 0)
+    cap = min(cap, hard_vcpus)
+    if cfg.get('org_group') and len(hosts) + len(unseen) + others >= hard_hosts:
+        print(f"{repo}: at its shared pool cap of {hard_hosts} hosts; job {job_id} waits{mode}")
         return 'cap'
     empty = not hosts and not unseen and not others
-    if throttled and len(group_repos(group, repos)) > 1:
+    if size == PROD_SIZE:
+        # The verified lane can borrow one L beyond the throttle, even when CI has a reservation.
+        # The pool's absolute backstop still applies. CI includes this host in all future decisions.
+        cap = hard_vcpus
+    elif throttled and len(group_repos(group, repos)) > 1:
         # The empty-pool exception still admits an oversized job, but cannot
         # let a later job take the last room reserved for an older one.
         outcome = waiting_for_group(group, repos, repo, job_id, min(need, cap) if empty else need,
@@ -1633,20 +1743,41 @@ def reconcile_repo(repo, cfg, subnets, result):
         return {'repo': repo, 'skipped': 'no time left'}
     live = app_instances(repo)
     if cfg.get('org_group'):
-        org_token = org_pool_token(cfg)
-        pooled_runners, pooled_complete = list_runners(repo, org_token, path=f'{org_group_path(cfg)}/runners')
-        pooled_hosts = {i['InstanceId']: i for i in group_listing('dolphin', config()[0])
-                        if tag(i, ORG_GROUP_TAG) == str(cfg['org_group'])}
-        pooled_dead = {i for i, host in pooled_hosts.items()
-                       if host.get('State', {}).get('Name') in ('terminated', 'stopped')}
-        pool = [i for i in live if tag(i, ORG_GROUP_TAG) == str(cfg['org_group'])]
+        listed = group_listing('dolphin', config()[0])
+        groups = [cfg]
+        if cfg.get('prod_group') and any(tag(i, ORG_GROUP_TAG) == str(cfg['prod_group']) for i in listed + live):
+            groups.append(production_group(cfg))
+        pooled_hosts = {i['InstanceId'] for i in listed if tag(i, ORG_GROUP_TAG)}
+        repo_runners = {name: r for name, r in runners.items() if not r.get('runner_group_id') and name not in pooled_hosts}
         legacy = [i for i in live if not tag(i, ORG_GROUP_TAG)]
-        # GitHub may include group runners in the repository listing. Never reap those there.
-        runners = {name: r for name, r in runners.items() if not r.get('runner_group_id') and
-                   name not in pooled_hosts and name not in pooled_runners}
-        live = (reap(repo, cfg, pat, legacy, runners, complete and pooled_complete, sweep_offline=False) +
-                reap(repo, cfg, org_token, pool, pooled_runners, pooled_complete, pooled_dead=pooled_dead))
-        runners.update(pooled_runners)
+        # An unconfigured group after rollback is still present and charged until its jobs finish.
+        group_ids = {str(g['org_group']) for g in groups}
+        survivors = [i for i in live if tag(i, ORG_GROUP_TAG) and tag(i, ORG_GROUP_TAG) not in group_ids]
+        pool = []
+        for group_cfg in groups:
+            group_id = str(group_cfg['org_group'])
+            group_live = [i for i in live if tag(i, ORG_GROUP_TAG) == group_id]
+            try:
+                org_token = org_pool_token(group_cfg)
+                pooled_runners, pooled_complete = list_runners(repo, org_token, path=f'{org_group_path(group_cfg)}/runners')
+            except (OSError, RunnerGroupUnavailable) as error:
+                if group_cfg is cfg:
+                    raise
+                print(f'{repo}: production runner inventory unavailable ({type(error).__name__}); keeping its hosts')
+                survivors += group_live
+                complete = False
+                continue
+            pooled_dead = {i['InstanceId'] for i in listed if tag(i, ORG_GROUP_TAG) == group_id
+                           and i.get('State', {}).get('Name') in ('terminated', 'stopped')}
+            survivors += reap(repo, group_cfg, org_token, group_live, pooled_runners, pooled_complete,
+                              pooled_dead=pooled_dead)
+            if group_cfg is cfg:  # only shared runners can be busy in a sibling repository
+                pool = group_live
+            for name in pooled_runners:
+                repo_runners.pop(name, None)
+            runners.update(pooled_runners)
+            complete = complete and pooled_complete
+        live = survivors + reap(repo, cfg, pat, legacy, repo_runners, complete, sweep_offline=False)
     else:
         # If the launch gate was shut with pooled jobs still running, a repository listing
         # cannot prove their registrations are absent. Leave those hosts to finish normally.
@@ -1698,6 +1829,12 @@ def reconcile_repo(repo, cfg, subnets, result):
                 outcome, token = ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token, busy)
             except OutOfTime:
                 raise   # the round ran out, not the job: it keeps its place
+            except (OSError, RunnerGroupUnavailable) as error:
+                if size != PROD_SIZE:
+                    outcome_of[job_id] = 'error'
+                    raise
+                print(f'{repo}: production runner access unavailable ({type(error).__name__}); CI scan continues')
+                outcome = 'production unavailable'
             except Exception:
                 outcome_of[job_id] = 'error'   # this job, not the scan: it must not hold the cursor every round
                 raise
@@ -1706,7 +1843,7 @@ def reconcile_repo(repo, cfg, subnets, result):
             result['live'] = len(live)
             if cfg.get('vcpus'):
                 result['vcpus'] = sum(host_vcpus(i, cfg) for i in live)
-            if outcome in ('cap', 'deferred'):
+            if size != PROD_SIZE and outcome in ('cap', 'deferred'):
                 break
     finally:
         if scanned:
