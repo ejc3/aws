@@ -182,6 +182,11 @@ module "family_prod_account" {
     peer_vpc_arn = data.aws_vpc.selected.arn
     actions      = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)
   }
+  email_sender = var.family_production_email_enabled ? merge(local.family_email_sender, {
+    manage_mail_from_dns     = false
+    configuration_set        = module.family_production_email[0].configuration_set
+    email_forwarding_enabled = false
+  }) : null
   monthly_budget_usd = 150
   budget_email       = local.browser_manager_owner
   depends_on         = [terraform_data.family_production_addresses, aws_iam_role_policy.family_bootstrap_pin]

@@ -135,8 +135,8 @@ class StateAndPointerTests(unittest.TestCase):
         self.assertEqual(keys, {"account_id", "region", "state_bucket", "terraform_role", "stage", "email"})
         stage = block("stage_pointer = local.stage_on ? {", STAGE)
         self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "tunnel_secret_name"})
-        email = block("email_pointer = local.email_on ? {", EMAIL)
-        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from"})
+        email = EMAIL.split("  email_pointer =", 1)[1].split("\n}", 1)[0]
+        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from", "configuration_set_arn"})
 
 
 class ProductionAccountTests(unittest.TestCase):
@@ -147,7 +147,9 @@ class ProductionAccountTests(unittest.TestCase):
             self.assertRegex(module, rf"email\s+= try\(local\.people\.family_{name}_account, null\)")
             self.assertRegex(module, rf"aws\.app = aws\.family_{name}")
             self.assertRegex(module, r"appliers\s+= local\.family_production_appliers")
-            self.assertNotRegex(module, r"\b(stage|email_sender)\s*=")
+            self.assertNotRegex(module, r"\bstage\s*=")
+            if name == "backup":
+                self.assertNotRegex(module, r"\bemail_sender\s*=")
         self.assertIn('distinct([', block('resource "terraform_data" "family_production_addresses"', PRODUCTION))
         self.assertNotRegex(PRODUCTION, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}")
 
@@ -302,8 +304,8 @@ class StageTests(unittest.TestCase):
 class EmailTests(unittest.TestCase):
     def test_the_identity_is_in_the_apps_account_with_dkim_and_its_own_mail_from(self):
         identity = block('resource "aws_sesv2_email_identity" "sender"', EMAIL)
-        self.assertIn("provider       = aws.app", identity)
-        self.assertIn("email_identity = var.email_sender.domain", identity)
+        self.assertRegex(identity, r"provider\s+= aws\.app")
+        self.assertRegex(identity, r"email_identity\s+= var\.email_sender\.domain")
         mail_from = block('resource "aws_sesv2_email_identity_mail_from_attributes" "sender"', EMAIL)
         self.assertIn("provider               = aws.app", mail_from)
         self.assertIn('local.email_on ? "bounce.${var.email_sender.domain}" : null', EMAIL)
@@ -320,7 +322,7 @@ class EmailTests(unittest.TestCase):
             self.assertNotIn(word, code)
 
     def test_family_sends_from_its_own_subdomain_never_the_apex(self):
-        sender = block("email_sender = {", FAMILY)
+        sender = block("family_email_sender = {", FAMILY)
         domain = re.search(r'domain\s+= "([^"]+)"', sender).group(1)
         self.assertTrue(domain.endswith(".dolphin-labs.dev"), domain)
         # The apex is the work address's SES identity in the Dolphin account (dolphin-labs-email-send.tf).
