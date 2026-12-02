@@ -151,6 +151,28 @@ For the first release, target `cloudflare_workers_custom_domain.family_stage_pub
 first and verify both documents with the staging Access service token. Apply the
 public path application after the authenticated responses match the two digests.
 
+### Family production connector
+
+The `family_production_tunnel_enabled` switch defaults off. After A1 provisions
+the production account and the owner approves W2, the jumpbox can enable the
+connector in a reviewed Terraform change. This provisions a remote-managed
+tunnel and writes its connector token under `TUNNEL_TOKEN` in
+`family-prod/prod/tunnel` in the production account. O3 reads
+`ingress.hostname` and `ingress.tunnel_secret_name` from `/infra/family-prod`.
+The pointer contains the secret's name. The task's execution role reads
+the token from Secrets Manager.
+
+On `family-api.dolphin-labs.dev`, the tunnel sends `/family/v1/` and
+`/healthz` to the API, returns 404 for the legacy native and task-local Zero
+paths, and sends the remaining paths to zero-cache. The staging connector,
+sign-in gate and pinned legal Worker are managed separately and stay in place.
+
+Publishing the hostname and its native-route rate limit waits for the owner's
+decision on the shared wildcard Access application. Keep the production
+hostname unpublished through this connector preparation. The approved rollout
+needs actual Family-on health on IPv4 and IPv6 and a 404 on the legacy sign-in
+path. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+
 ### PatchDoctor: autonomous critical security patches
 
 The owner authorizes PatchDoctor to investigate verified **CRITICAL CVEs**, apply

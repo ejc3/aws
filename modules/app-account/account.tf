@@ -359,7 +359,11 @@ locals {
     stage          = var.stage == null ? null : local.stage_pointer
     email          = local.email_pointer
   }
-  pointer = merge(local.account_pointer, var.recovery == null ? {} : { recovery_region = var.recovery.region })
+  pointer = merge(
+    local.account_pointer,
+    var.recovery == null ? {} : { recovery_region = var.recovery.region },
+    local.production_ingress_pointer == null ? {} : { ingress = local.production_ingress_pointer },
+  )
 }
 #   aws ssm get-parameter --region <region> --name /infra/<app> --query Parameter.Value --output text
 resource "aws_ssm_parameter" "pointer" {
@@ -368,4 +372,6 @@ resource "aws_ssm_parameter" "pointer" {
   type        = "String"
   tier        = "Standard"
   value       = jsonencode(local.pointer)
+
+  depends_on = [aws_secretsmanager_secret_version.production_tunnel]
 }

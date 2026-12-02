@@ -1,0 +1,112 @@
+mock_provider "aws" {}
+mock_provider "aws" { alias = "app" }
+mock_provider "cloudflare" {}
+
+variables {
+  app                  = "example-family"
+  ou_name              = "Example App"
+  email                = "root@example.com"
+  organization_root_id = "r-example"
+  region               = "us-west-1"
+  global_actions       = ["iam:*"]
+  appliers = {
+    pinned_role_arn      = "arn:aws:iam::111122223333:role/example-admin"
+    applier_instance_arn = "arn:aws:ec2:us-west-1:111122223333:instance/i-0123456789abcdef0"
+  }
+  stage = {
+    cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+    zone_id               = "0123456789abcdef0123456789abcdef"
+    hostname              = "family-sync-stage.example.com"
+    team_name             = "example-team"
+    access_issuer         = "https://example-team.cloudflareaccess.com"
+    idp_ids               = ["example-idp"]
+    api_port              = 8081
+    zero_port             = 4848
+    login_path            = "/family/native/login"
+    api_path_regex        = "^/(family/(v1|native)/|healthz$)"
+    login_policy_ids      = ["example-policy"]
+  }
+}
+
+run "staging_keeps_its_existing_login_and_connector" {
+  command = plan
+
+  assert {
+    condition = (
+      length(cloudflare_zero_trust_tunnel_cloudflared.production) == 0 &&
+      length(aws_secretsmanager_secret.production_tunnel) == 0 &&
+      !contains(keys(local.pointer), "ingress") &&
+      aws_secretsmanager_secret.tunnel[0].name == "example-family/nonprod/tunnel" &&
+      cloudflare_dns_record.stage[0].name == "family-sync-stage.example.com" &&
+      cloudflare_zero_trust_access_application.login[0].domain == "family-sync-stage.example.com/family/native/login" &&
+      cloudflare_zero_trust_tunnel_cloudflared_config.stage[0].config.ingress[0].origin_request.access.required
+    )
+    error_message = "Staging retains its original DNS, secret, Access sign-in path and connector check."
+  }
+}
+
+run "dormant_production_routes_and_pointer" {
+  command = plan
+
+  variables {
+    app   = "family-prod"
+    stage = null
+    production_tunnel = {
+      cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+      hostname              = "family-api.example.com"
+      api_port              = 8081
+      sync_port             = 4848
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for request in [
+        { host = "family-api.example.com", path = "/healthz", service = "http://localhost:8081" },
+        { host = "family-api.example.com", path = "/family/v1/native/email/start", service = "http://localhost:8081" },
+        { host = "family-api.example.com", path = "/family/native/login", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/family/zero/query", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/", service = "http://localhost:4848" },
+        { host = "unrouted.example.com", path = "/healthz", service = "http_status:404" },
+        ] : [
+        for rule in cloudflare_zero_trust_tunnel_cloudflared_config.production[0].config.ingress : rule.service
+        if(rule.hostname == null || rule.hostname == request.host) && (rule.path == null || can(regex(rule.path, request.path)))
+      ][0] == request.service
+    ])
+    error_message = "Canonical requests must select the expected first matching API, 404, or sync rule."
+  }
+
+  assert {
+    condition = (
+      length(cloudflare_dns_record.stage) == 0 &&
+      length(cloudflare_zero_trust_access_application.login) == 0 &&
+      length(cloudflare_zero_trust_access_application.public) == 0 &&
+      alltrue([
+        for rule in cloudflare_zero_trust_tunnel_cloudflared_config.production[0].config.ingress :
+        rule.origin_request == null
+      ]) &&
+      aws_secretsmanager_secret.production_tunnel[0].name == "family-prod/prod/tunnel" &&
+      local.pointer.stage == null &&
+      local.pointer.ingress == {
+        hostname           = "family-api.example.com"
+        tunnel_secret_name = "family-prod/prod/tunnel"
+      }
+    )
+    error_message = "The dormant production connector has no stage gate and publishes only its non-secret pointer inputs."
+  }
+}
+
+run "refuse_a_production_tunnel_in_the_staging_account" {
+  command = plan
+
+  variables {
+    production_tunnel = {
+      cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+      hostname              = "family-api.example.com"
+      api_port              = 8081
+      sync_port             = 4848
+    }
+  }
+
+  expect_failures = [var.production_tunnel]
+}
