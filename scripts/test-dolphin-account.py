@@ -47,13 +47,38 @@ class DolphinAccountTests(unittest.TestCase):
 
     def test_the_org_trail_can_encrypt_its_events_without_the_account_being_trusted(self):
         mon = (ROOT / "security-monitoring.tf").read_text()
-        ids = re.search(r"  security_account_ids = \[\n(.*?)\n  \]", mon, re.S).group(1)
-        self.assertNotIn("dolphin", ids)  # that list admits an account's principals to the Config bucket and key
-        self.assertIn('concat(local.security_account_ids, [aws_organizations_account.dolphin.id]) : "arn:aws:cloudtrail:*:${account}:trail/*"', mon)
+        # This list admits an account's principals to the Config bucket and key.
+        ids = re.search(r"  security_account_ids\s*=\s*\[\n(.*?)\n  \]", mon, re.S)
+        self.assertIsNotNone(ids)
+        self.assertCountEqual([entry.strip() for entry in ids[1].split(",") if entry.strip()], [
+            "data.aws_caller_identity.current.account_id",
+            "aws_organizations_account.dev_staging[0].id",
+        ])
+        trail_key = block(mon, 'resource "aws_kms_key" "security_cloudtrail"')
+        encryption = re.search(r'Sid\s*=\s*"CloudTrailEncryption"(.*?)\n      \}', trail_key, re.S)
+        self.assertIsNotNone(encryption)
+        self.assertRegex(encryption[1], r'Principal\s*=\s*\{\s*Service\s*=\s*"cloudtrail\.amazonaws\.com"\s*\}')
+        self.assertRegex(encryption[1], r'Action\s*=\s*"kms:GenerateDataKey\*"')
+        self.assertRegex(encryption[1], r'"aws:SourceArn"\s*=\s*local\.security_trail_arn')
+        members = re.search(
+            r'"kms:EncryptionContext:aws:cloudtrail:arn"\s*=\s*\[for account in '
+            r'concat\(\s*local\.security_account_ids\s*,\s*\[([^\]]*)\]\s*\)\s*:\s*'
+            r'"arn:aws:cloudtrail:\*:\$\{account\}:trail/\*"\s*\]',
+            encryption[1],
+        )
+        self.assertIsNotNone(members)
+        additions = [entry.strip() for entry in members[1].split(",") if entry.strip()]
+        family_accounts = [
+            "module.family_prod_account.account_id",
+            "module.family_backup_account.account_id",
+        ]
+        self.assertCountEqual(additions, ["aws_organizations_account.dolphin.id", *family_accounts])
         # The other use: security-alerts-notify matches the Dolphin id in events this account's own rules forward
         # (an administrator's copy of a member finding). A pattern, not a grant.
         self.assertIn("event_pattern = jsonencode({ account = concat(local.security_account_ids, [aws_organizations_account.dolphin.id]) })", mon)
         self.assertEqual(mon.count("aws_organizations_account.dolphin"), 2)
+        for account in family_accounts:
+            self.assertEqual(mon.count(account), 1)
 
 
 class DolphinBootstrapTests(unittest.TestCase):
