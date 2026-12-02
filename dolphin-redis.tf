@@ -25,7 +25,10 @@
 #      and standings its polls write again, and one local-development subscriptions hash; nothing acknowledged);
 #   4. local.dolphin_redis_shared_serves_stage = false: the shared tunnel stops routing kv-stage, with dolphin-aws's
 #      redis_prod_serves_stage = false (srh-stage leaves production's task) in a window with no live game. The probe
-#      keeps reading stage_token from dolphin-redis/instance.
+#      keeps reading stage_token from dolphin-redis/instance. Production's Valkey still holds staging's old db 1: of its
+#      15 keys all expire within 7 days but `gww:local:subscriptions` (no TTL, about 3 KB), which is deleted then
+#      (`valkey-cli -n 1 DEL gww:local:subscriptions` through ECS Exec on production's task), leaving db 1 empty.
+#      A plan refuses step 4 before step 3 (the precondition on the shared tunnel's config).
 #
 # Consumers take the URL and token from `dolphin-redis/clients` in the Dolphin account (one JSON per environment):
 # the production Worker (through vercel-env/dolphin-labs/production, its secrets' source), the staging Worker
@@ -67,6 +70,12 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "dolphin_redis" {
       [{ service = "http_status:404" }],
     )
   }
+  lifecycle {
+    precondition {
+      condition     = local.dolphin_redis_shared_serves_stage || local.dolphin_redis_stage_own_tunnel
+      error_message = "Step 4 (dolphin_redis_shared_serves_stage = false) needs step 3 first (dolphin_redis_stage_own_tunnel = true): kv-stage would point at a tunnel that no longer routes it."
+    }
+  }
 }
 
 resource "cloudflare_dns_record" "dolphin_redis" {
@@ -78,7 +87,7 @@ resource "cloudflare_dns_record" "dolphin_redis" {
   proxied    = true
   ttl        = 1
   comment    = "Dolphin Redis REST (${each.key}); dolphin-redis.tf"
-  depends_on = [cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis_stage]
+  depends_on = [cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis, cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis_stage]
 }
 
 data "cloudflare_zero_trust_tunnel_cloudflared_token" "dolphin_redis" {
