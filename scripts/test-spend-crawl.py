@@ -59,6 +59,11 @@ class FakeS3:
             raise ClientError("404")
         return {"ETag": '"%d"' % hash(self.objects[Key])}
 
+    def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
+        keys = sorted(k for k in self.objects if k.startswith(Prefix))
+        return {"Contents": [{"Key": k, "ETag": '"%d"' % hash(self.objects[k]),
+                              "LastModified": datetime.datetime.fromtimestamp(NOW, UTC)} for k in keys]}
+
     def put_object(self, Bucket, Key, Body, **kw):
         self.objects[Key] = Body
         self.puts.append(Key)
@@ -460,6 +465,139 @@ class RollupAndRun(unittest.TestCase):
         h.run(NOW - 10 * 3600)
         out = h.run(NOW)
         self.assertEqual(out["window"][0], sc.iso(NOW - sc.MAX_WINDOW))
+
+
+class Context:
+    """A Lambda context with a fixed amount of time left."""
+
+    def __init__(self, seconds):
+        self.ms = seconds * 1000
+
+    def get_remaining_time_in_millis(self):
+        return self.ms
+
+
+def fold_row(i, usd, metered="time"):
+    return dict(service="S%d" % i, kind="", project="", user="", box="b%d" % i, account="", metered=metered, usd=usd)
+
+
+class ReviewFindings(unittest.TestCase):
+    def test_repeated_merges_past_the_cap_lose_no_money(self):
+        bucket = {}
+        total = 0.0
+
+        def check():
+            got = bucket["aws-estimate"]
+            keys = [sc.dims_key(r) for r in got]
+            self.assertEqual(len(keys), len(set(keys)), "every row has its own key")
+            self.assertLessEqual(sum(1 for r in got if r["box"] == "(other)"), 1)
+            self.assertNotIn("(other)", [r["box"] for r in got][:-1], "the fold is never ranked among the others")
+
+        for round_ in range(3):
+            rows = [fold_row(100 * round_ + i, 1.0 + i / 100.0) for i in range(70)]
+            total += sum(r["usd"] for r in rows)
+            sc.merge_rows(bucket, "aws-estimate", rows)
+            check()
+            for r in rows[:5]:  # and a few one at a time, as apply_result merges them
+                sc.merge_rows(bucket, "aws-estimate", [dict(r, usd=0.5)])
+                total += 0.5
+                check()
+        got = bucket["aws-estimate"]
+        self.assertLessEqual(len(got), sc.ROWS_PER_BUCKET)
+        self.assertEqual(sum(1 for r in got if r["box"] == "(other)"), 1)
+        self.assertAlmostEqual(sum(r["usd"] for r in got), total, places=4)
+
+    def test_the_manifest_is_found_under_either_documented_name(self):
+        h = Harness()
+        h.run(NOW - 900)
+        period = datetime.datetime.fromtimestamp(NOW, UTC).strftime("%Y-%m")
+        uri = "s3://%s/cur/spend-crawl/data/BILLING_PERIOD=%s/spend-crawl-00001.csv.gz" % (ENV["BUCKET"], period)
+        h.s3.objects[uri.split("/", 3)[3]] = cur_gz([])
+        h.s3.objects["cur/spend-crawl/metadata/BILLING_PERIOD=%s/spend-crawl-Manifest.json" % period] = json.dumps(
+            {"dataFiles": [uri]}).encode()
+        # A Manifest.json in a subdirectory (create-new mode's per-execution copy) is not the period's manifest.
+        h.s3.objects["cur/spend-crawl/metadata/BILLING_PERIOD=%s/x-1/Manifest.json" % period] = b"not json"
+        out = h.run(NOW)
+        self.assertEqual(out["sources"]["aws-cur"], "ok")
+
+    def test_an_export_that_never_arrives_fails_after_48_hours(self):
+        h = Harness()
+        self.assertEqual(h.run(NOW - 49 * 3600)["sources"]["aws-cur"], "waiting")
+        self.assertEqual(h.run(NOW - 3 * 3600)["sources"]["aws-cur"], "waiting")  # 46 hours: still waiting
+        self.assertEqual(h.cw.value("SourceUp", Source="aws-cur"), [1.0, 1.0])
+        h.cw.data.clear()
+        with self.assertRaises(RuntimeError) as err:
+            h.run(NOW)
+        self.assertIn("no manifest in 49 hours", str(err.exception))
+        self.assertEqual(h.cw.value("SourceUp", Source="aws-cur"), [0.0])
+
+    def test_a_slow_export_read_stops_in_time_and_everything_else_is_written(self):
+        h = Harness()
+        h.run(NOW - 900)
+        period = datetime.datetime.fromtimestamp(NOW, UTC).strftime("%Y-%m")
+        uri = "s3://%s/cur/spend-crawl/data/BILLING_PERIOD=%s/spend-crawl-00001.csv.gz" % (ENV["BUCKET"], period)
+        h.s3.objects[uri.split("/", 3)[3]] = cur_gz([])
+        h.s3.objects["cur/spend-crawl/metadata/BILLING_PERIOD=%s/Manifest.json" % period] = json.dumps({"dataFiles": [uri]}).encode()
+        deps = sc.Deps(s3=h.s3, sm=h.sm, cw=h.cw, pricing=FakePricing(), ec2=lambda r: h.ec2, transport=h.api, now=lambda: NOW)
+        with mock.patch.dict(sc.os.environ, ENV), contextlib.redirect_stdout(h.out), self.assertRaises(RuntimeError) as err:
+            sc.lambda_handler({}, Context(60), deps=deps)
+        self.assertIn("export read stopped", str(err.exception))
+        self.assertNotIn(period, h.state()["cur"], "no fingerprint: the next crawl reads it again")
+        self.assertTrue([r for r in h.raw_rows() if r["source"] == "aws-estimate" and r["crawl"] == sc.iso(NOW)])
+        self.assertEqual(h.state()["last_end"], NOW)
+
+    def test_a_released_session_with_no_release_time_takes_no_share(self):
+        h = Harness()
+        h.run(NOW - 900)
+        h.api.rc_ios = [{"id": "ancient", "status": "released", "displayName": "old", "tags": {}, "createdAt": iso(NOW - 86400)},
+                        {"id": "now", "status": "active", "displayName": "live", "tags": {}, "createdAt": iso(NOW - 600)}]
+        h.api.rc_usage = [{"meter": "simulator.ios", "seconds": 160, "costUsd": 1.2}]
+        h.run(NOW)
+        rows = [x for x in h.raw_rows() if x["source"] == "run-cloud" and x["crawl"] == sc.iso(NOW)]
+        self.assertEqual([(r.get("session"), round(r["usd"], 6)) for r in rows], [("now", 0.2)])
+
+    def test_a_meter_missing_for_one_crawl_keeps_its_reading(self):
+        h = Harness()
+        h.run(NOW - 1800)
+        h.api.rc_usage = []
+        h.run(NOW - 900)
+        h.api.rc_usage = [{"meter": "simulator.ios", "seconds": 160, "costUsd": 1.4}]
+        h.run(NOW)
+        rows = [x for x in h.raw_rows() if x["source"] == "run-cloud" and x["crawl"] == sc.iso(NOW)]
+        self.assertAlmostEqual(sum(r["usd"] for r in rows), 0.4, places=9)
+
+    def test_a_run_cloud_drop_is_an_anomaly_not_a_reset(self):
+        h = Harness()
+        h.run(NOW - 900)
+        h.api.rc_usage = [{"meter": "simulator.ios", "seconds": 10, "costUsd": 0.3}]
+        out = h.run(NOW)
+        self.assertFalse([x for x in h.raw_rows() if x["source"] == "run-cloud" and x["crawl"] == sc.iso(NOW)])
+        self.assertIn("dropped", h.rollup()["sources"]["run-cloud"]["detail"])
+        self.assertEqual(out["sources"]["run-cloud"], "ok")
+        self.assertEqual(sc.counter_delta(5.0, 1.5, resets=False), 0.0)
+
+    def test_an_aws_error_reports_its_code_never_its_message(self):
+        class ClientError(Exception):
+            response = {"Error": {"Code": "AccessDenied"}}
+        exc = ClientError("User: arn:aws:sts::123456789012:assumed-role/spend-crawl/x is not authorized")
+        self.assertEqual(sc.error_detail(exc), "ClientError AccessDenied")
+
+    def test_github_rereads_three_days(self):
+        h = Harness(github=json.dumps({"owners": [{"name": "ejc3", "type": "user", "token": GH_TOKEN}]}))
+        h.run(NOW)
+        self.assertEqual(len([c for c in h.api.calls if "billing/usage" in c]), 3)
+
+    def test_the_secrets_registry_does_not_grow_across_invocations(self):
+        h = Harness()
+        h.run(NOW - 900)
+        size = len(sc._SECRETS)
+        h.run(NOW)
+        self.assertEqual(len(sc._SECRETS), size)
+
+    def test_the_rollup_explains_the_step_at_the_billed_boundary(self):
+        h = Harness()
+        h.run(NOW)
+        self.assertIn("this account's EC2 instances only", h.rollup()["aws_note"])
 
 
 class Terraform(unittest.TestCase):

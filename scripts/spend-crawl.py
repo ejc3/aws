@@ -79,7 +79,7 @@ def env(name, default=""):
 
 # ------------------------------------------------------------------ never print a secret
 
-_SECRETS = []
+_SECRETS = set()  # a set, cleared per invocation: a warm Lambda does not grow it
 
 
 def redact(text):
@@ -96,7 +96,7 @@ def emit(record):
 
 def remember_secret(value):
     if isinstance(value, str) and value:
-        _SECRETS.append(value)
+        _SECRETS.add(value)
     return value
 
 
@@ -201,11 +201,15 @@ def share(total, items, weight_of):
     return [(i, total * x / w) for i, x in zip(items, weights) if x > 0]
 
 
-def counter_delta(prev, cur):
-    """The change of a cumulative counter; a drop means it was reset (a new billing period) and counts from zero."""
+def counter_delta(prev, cur, resets=True):
+    """The change of a cumulative counter. A drop is a reset that counts from zero when the counter is per billing
+    period (resets=True), and an anomaly when it is a lifetime total (resets=False): then nothing is counted and the
+    new value becomes the baseline, rather than booking a lifetime of spend in one window."""
     if prev is None or cur is None:
         return None
-    return cur - prev if cur >= prev else cur
+    if cur >= prev:
+        return cur - prev
+    return cur if resets else 0.0
 
 
 # ------------------------------------------------------------------ HTTP
@@ -216,13 +220,20 @@ class ApiError(Exception):
         self.status = status
 
 
+MAX_BODY = 32 * 1024 * 1024  # Browserbase's full session list was about 2 MB (5,000 sessions) on 2026-12-02
+
+
 def urllib_transport(method, url, headers, timeout):
+    """(status, body). A body over MAX_BODY fails the call rather than filling the Lambda's memory."""
     req = urllib.request.Request(url, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
+            body = resp.read(MAX_BODY + 1)
+            if len(body) > MAX_BODY:
+                raise ApiError(resp.status, "%s %s: answer larger than %d bytes" % (method, url.split("?")[0], MAX_BODY))
+            return resp.status, body
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+        return exc.code, exc.read(64 * 1024)
 
 
 def get_json(transport, url, headers, what):
@@ -241,8 +252,13 @@ def get_json(transport, url, headers, what):
 class Ctx:
     """What a source needs: clock, window, state, AWS clients and HTTP."""
 
-    def __init__(self, deps, state, start, end):
-        self.deps, self.state, self.start, self.end = deps, state, start, end
+    def __init__(self, deps, state, start, end, context=None):
+        self.deps, self.state, self.start, self.end, self.context = deps, state, start, end, context
+
+    def time_left(self):
+        """Seconds left in this invocation (unbounded when there is no Lambda context, as in the tests)."""
+        get = getattr(self.context, "get_remaining_time_in_millis", None)
+        return get() / 1000.0 if get else float("inf")
 
     def secret(self, secret_id):
         """The secret's string, or None when the container has no value yet (not configured)."""
@@ -351,16 +367,18 @@ def run_cloud(ctx):
             if isinstance(cost, (int, float)) and not isinstance(cost, bool):
                 now_meters[str(item["meter"])] = {"usd": float(cost), "seconds": float(item.get("seconds") or 0)}
     prev = (ctx.state.get("meters") or {}).get("run-cloud") or {}
-    res.meters = now_meters
+    # A meter missing from one answer keeps its last reading, so its spend is counted when it comes back.
+    res.meters = dict(prev, **now_meters)
 
     sessions = {"ios": [], "android": [], "sandbox": []}
     for kind in ("ios", "android"):
         for s in _run_cloud_sessions(api, "/run-cloud/%s?all=1" % kind):
             if isinstance(s, dict):
                 t0 = parse_time(s.get("createdAt"))
-                t1 = parse_time(s.get("releasedAt")) if s.get("status") != "active" else ctx.end
+                # Not active and no releasedAt: its end is unknown, so it takes no share (as for sandboxes).
+                t1 = ctx.end if s.get("status") == "active" else parse_time(s.get("releasedAt"))
                 if t0 is not None:
-                    sessions[kind].append((s, t0, t1 if t1 is not None else ctx.end))
+                    sessions[kind].append((s, t0, t1 if t1 is not None else t0))
     for s in _run_cloud_sandboxes(api):
         if isinstance(s, dict):
             t0 = parse_time(_f(s, "createdAt", "created_at"))
@@ -373,12 +391,16 @@ def run_cloud(ctx):
     res.active = sum(1 for k in ("ios", "android") for s, _, _ in sessions[k] if s.get("status") == "active") + \
         sum(1 for s, _, _ in sessions["sandbox"] if s.get("state") == "running")
 
-    baseline = []
+    baseline, dropped = [], []
     for meter, m in sorted(now_meters.items()):
         if meter not in prev:
             baseline.append(meter)
             continue
-        delta = counter_delta(prev[meter].get("usd"), m["usd"])
+        # The SDK documents usage as "a running total, not a per-billing-period figure": a drop is an anomaly, so
+        # it re-baselines (counts nothing) and is reported, rather than booking the whole new total as one window.
+        delta = counter_delta(prev[meter].get("usd"), m["usd"], resets=False)
+        if m["usd"] < (prev[meter].get("usd") or 0):
+            dropped.append(meter)
         if not delta:
             continue
         kind = next((k for prefix, k in RUN_CLOUD_METER_KINDS if meter.startswith(prefix)), None)
@@ -394,8 +416,12 @@ def run_cloud(ctx):
                                seconds=round(overlap(t0, t1, ctx.start, ctx.end), 1)))
         if not shares:
             res.add.append(row("run-cloud", "billed", delta, ctx.start, ctx.end, "run.cloud", meter, box="(unattributed)"))
+    notes = []
     if baseline:
-        res.detail = "first reading of %s: counted from the next crawl" % ", ".join(baseline)
+        notes.append("first reading of %s: counted from the next crawl" % ", ".join(baseline))
+    if dropped:
+        notes.append("lifetime counter dropped for %s: re-baselined, nothing counted" % ", ".join(dropped))
+    res.detail = "; ".join(notes)
     return res
 
 
@@ -417,9 +443,12 @@ def browserbase(ctx):
     minutes, proxy = usage.get("browserMinutes"), usage.get("proxyBytes")
     if not isinstance(minutes, (int, float)) or isinstance(minutes, bool):
         raise ApiError(0, "Browserbase /usage returned no numeric browserMinutes")
-    res.meters = {"browser-minutes": {"qty": float(minutes)},
-                  "proxy-bytes": {"qty": float(proxy) if isinstance(proxy, (int, float)) and not isinstance(proxy, bool) else 0.0}}
+    now_meters = {"browser-minutes": {"qty": float(minutes)}}
+    if isinstance(proxy, (int, float)) and not isinstance(proxy, bool):
+        now_meters["proxy-bytes"] = {"qty": float(proxy)}
     prev = (ctx.state.get("meters") or {}).get("browserbase") or {}
+    # A meter missing from one answer keeps its last reading (never a 0 that would later read as a reset).
+    res.meters = dict(prev, **now_meters)
 
     listed = api("/v1/sessions", "/v1/sessions")
     if not isinstance(listed, list):
@@ -437,7 +466,7 @@ def browserbase(ctx):
     rates = {"browser-minutes": float(env("BROWSERBASE_USD_PER_MINUTE", "0.002")),
              "proxy-bytes": float(env("BROWSERBASE_USD_PER_GB", "12")) / 1e9}
     baseline = []
-    for meter, cur in res.meters.items():
+    for meter, cur in now_meters.items():
         if meter not in prev:
             baseline.append(meter)
             continue
@@ -475,7 +504,7 @@ def github(ctx):
     if not isinstance(owners, list) or not owners:
         raise RuntimeError("spend-crawl/github is not {\"owners\": [{name, type, token}, ...]}")
     days = {}
-    for day_t in (ctx.end - DAY, ctx.end):
+    for day_t in (ctx.end - 2 * DAY, ctx.end - DAY, ctx.end):  # three days: late corrections land in older days
         days[key_day(day_t)] = []
     for o in owners:
         name, kind, token = o.get("name"), o.get("type"), o.get("token")
@@ -714,12 +743,15 @@ def _s3_key(uri, bucket):
     return uri
 
 
-def ingest_cur_file(body, agg):
-    """Stream one gzipped CSV of the export into agg {(hour, dims...): usd}; returns the newest hour with time usage."""
+def ingest_cur_file(body, agg, check_time=lambda: None):
+    """Stream one gzipped CSV of the export into agg {(hour, dims...): usd}; returns the newest hour with time usage.
+    check_time() is called every 10,000 rows and raises when the invocation is running out of time."""
     newest = None
     with gzip.GzipFile(fileobj=body) as gz:
         reader = csv.DictReader(io.TextIOWrapper(gz, encoding="utf-8", newline=""))
-        for r in reader:
+        for i, r in enumerate(reader):
+            if i % 10000 == 0:
+                check_time()
             t = parse_time(r.get("line_item_usage_start_date"))
             try:
                 usd = float(r.get("line_item_unblended_cost") or 0)
@@ -749,6 +781,28 @@ def ingest_cur_file(body, agg):
     return newest
 
 
+def _cur_manifest(s3, bucket, prefix):
+    """(key, etag) of the period's manifest, or None before the first delivery. AWS's pages name it both Manifest.json
+    and <export-name>-Manifest.json, so the period's metadata directory is listed for either (not its subdirectories)."""
+    found, token = [], None
+    for _ in range(MAX_PAGES):
+        kw = {"Bucket": bucket, "Prefix": prefix}
+        if token:
+            kw["ContinuationToken"] = token
+        resp = s3.list_objects_v2(**kw)
+        for o in resp.get("Contents") or []:
+            rest = o["Key"][len(prefix):]
+            if "/" not in rest and rest.endswith("Manifest.json"):
+                found.append(o)
+        token = resp.get("NextContinuationToken")
+        if not token:
+            break
+    if not found:
+        return None
+    newest = max(found, key=lambda o: parse_time(o.get("LastModified")) or 0)
+    return newest["Key"], newest.get("ETag")
+
+
 def aws_cur(ctx):
     res = Result(mechanism="CUR 2.0 Data Export in this bucket, read when its Manifest.json changes (billed, hourly; replaces the period)",
                  basis="billed")
@@ -758,24 +812,28 @@ def aws_cur(ctx):
     seen = {k: dict(v) for k, v in (ctx.state.get("cur") or {}).items() if isinstance(v, dict)}
     res.extra_state["cur"] = seen
     replace, delivered, changed = {}, [], []
+    reserve = float(env("CUR_RESERVE_SECONDS", "120"))
+
+    def check_time():
+        # Stop the export read (the source fails, nothing of it is recorded) while there is still time to write
+        # every other source's rows, the state and the rollup. The next crawl reads the export again.
+        if ctx.time_left() < reserve:
+            raise RuntimeError("export read stopped with under %d s of the invocation left" % reserve)
+
     for period in _cur_periods(ctx.end):
-        mkey = "%s/metadata/BILLING_PERIOD=%s/Manifest.json" % (prefix, period)
-        try:
-            head = s3.head_object(Bucket=bucket, Key=mkey)
-        except Exception as exc:
-            code = (getattr(exc, "response", {}) or {}).get("Error", {}).get("Code", "")
-            if code in ("404", "NoSuchKey", "NotFound"):
-                continue
-            raise
+        found = _cur_manifest(s3, bucket, "%s/metadata/BILLING_PERIOD=%s/" % (prefix, period))
+        if found is None:
+            continue
+        mkey, etag = found
         delivered.append(period)
-        etag = head.get("ETag")
         if (seen.get(period) or {}).get("etag") == etag:
             continue
         manifest = json.loads(s3.get_object(Bucket=bucket, Key=mkey)["Body"].read())
         agg, newest = {}, None
         for uri in manifest.get("dataFiles") or []:
+            check_time()
             body = s3.get_object(Bucket=bucket, Key=_s3_key(uri, bucket))["Body"]
-            n = ingest_cur_file(body, agg)
+            n = ingest_cur_file(body, agg, check_time)
             if n is not None and (newest is None or n > newest):
                 newest = n
         y, m = (int(x) for x in period.split("-"))
@@ -793,8 +851,15 @@ def aws_cur(ctx):
         seen[period] = {"etag": etag, "newest_ec2_hour": newest, "read_at": ctx.end}
         changed.append(period)
     if not delivered:
-        res.status, res.detail = "waiting", "the export has not delivered a Manifest.json yet (AWS: within 24 hours of creation)"
+        # AWS delivers the first export within 24 hours of creation. Past 48 hours of waiting it is an error: the run
+        # fails (the Errors alarm) and SourceUp reads 0, so an export that never arrives does not wait silently.
+        since = ctx.state.get("cur_waiting_since") or ctx.end
+        res.extra_state["cur_waiting_since"] = since
+        if ctx.end - since > float(env("CUR_WAIT_HOURS", "48")) * HOUR:
+            raise RuntimeError("the export has delivered no manifest in %d hours" % ((ctx.end - since) // HOUR))
+        res.status, res.detail = "waiting", "the export has not delivered a manifest yet (AWS: within 24 hours of creation)"
         return res
+    res.extra_state["cur_waiting_since"] = None
     res.replace_hours = replace
     newest = [v.get("newest_ec2_hour") for v in seen.values() if isinstance(v, dict) and v.get("newest_ec2_hour")]
     settle = float(env("CUR_SETTLE_HOURS", "6")) * HOUR
@@ -803,15 +868,16 @@ def aws_cur(ctx):
     return res
 
 
+# The export is read last: it is the one slow read, and it stops itself while the others' rows can still be written.
 SOURCES = (("run-cloud", run_cloud), ("browserbase", browserbase), ("github", github),
-           ("aws-cur", aws_cur), ("aws-estimate", aws_estimate))
+           ("aws-estimate", aws_estimate), ("aws-cur", aws_cur))
 REALTIME = ("run-cloud", "browserbase", "aws-estimate")
 
 
 # ------------------------------------------------------------------ state
 
 def new_state():
-    return {"version": 1, "last_end": None, "source_end": {}, "meters": {}, "hours": {}, "quarters": {}, "days": {}, "cur": {},
+    return {"version": 1, "last_end": None, "source_end": {}, "cur_waiting_since": None, "meters": {}, "hours": {}, "quarters": {}, "days": {}, "cur": {},
             "prices": {}, "cur_through": None, "last_burn": None}
 
 
@@ -819,25 +885,36 @@ def dims_key(r):
     return "\x1f".join(str(r.get(d, "")) for d in DIMS)
 
 
+FOLD = "(other)"
+
+
+def _is_fold(r):
+    return r.get("service") == FOLD and r.get("box") == FOLD
+
+
 def merge_rows(bucket, source, rows, replace=False):
     """bucket[source] = aggregated rows (dims + usd), capped at ROWS_PER_BUCKET with the rest folded into (other)."""
-    acc = {} if replace else {dims_key(r): dict(r) for r in bucket.get(source, [])}
-    for r in rows:
+    acc = {}
+    for r in ([] if replace else bucket.get(source, [])) + list(rows):  # summed by key, existing rows included
         k = dims_key(r)
         if k in acc:
             acc[k]["usd"] += r["usd"]
         else:
             acc[k] = {d: r.get(d, "") for d in DIMS}
             acc[k]["usd"] = r["usd"]
-    rows = sorted(acc.values(), key=lambda r: -abs(r["usd"]))
-    if len(rows) > ROWS_PER_BUCKET:
-        # One fold row per billing category (time, other), so the cap never moves a non-time charge into time spend.
-        rest, folds = rows[ROWS_PER_BUCKET - 2:], {}
-        for r in rest:
-            folds[r.get("metered") or "time"] = folds.get(r.get("metered") or "time", 0.0) + r["usd"]
-        rows = rows[:ROWS_PER_BUCKET - 2] + [
-            {"service": "(other)", "kind": "", "project": "", "user": "", "box": "(other)", "account": "", "metered": m,
-             "usd": usd} for m, usd in sorted(folds.items())]
+    # The fold rows ("(other)", one per billing category, so the cap never moves a non-time charge into time spend)
+    # are never ranked with the others: overflow is always ADDED to the existing fold of its category.
+    folds = {r.get("metered") or "time": r for r in acc.values() if _is_fold(r)}
+    ordinary = sorted((r for r in acc.values() if not _is_fold(r)), key=lambda r: -abs(r["usd"]))
+    keep = ROWS_PER_BUCKET - 2
+    if len(ordinary) + len(folds) > ROWS_PER_BUCKET:
+        for r in ordinary[keep:]:
+            m = r.get("metered") or "time"
+            fold = folds.setdefault(m, {"service": FOLD, "kind": "", "project": "", "user": "", "box": FOLD,
+                                        "account": "", "metered": m, "usd": 0.0})
+            fold["usd"] += r["usd"]
+        ordinary = ordinary[:keep]
+    rows = ordinary + [folds[m] for m in sorted(folds)]
     for r in rows:
         r["usd"] = round(r["usd"], 6)
     if rows:
@@ -972,6 +1049,9 @@ def build_rollup(state, now, sources):
         "currency": "USD",
         "sources": sources,
         "aws_billed_through": iso(state["cur_through"]) if state.get("cur_through") else None,
+        "aws_note": ("AWS hours up to aws_billed_through are the organization-wide billed export (every account, every "
+                     "service); later hours are an estimate of this account's EC2 instances only, so a step at "
+                     "aws_billed_through is expected and is not a change in spending."),
         "burn": state.get("last_burn"),
         "views": {
             "day": dict(_view("15m", q_starts, day_points),
@@ -1046,9 +1126,19 @@ def publish(cw, namespace, window, results, burn_by_service):
         cw.put_metric_data(Namespace=namespace, MetricData=data[i:i + 20])
 
 
+def error_detail(exc):
+    """What a failed source reports in the rollup, which the dashboard's key can read. An AWS error is its class and
+    code only: its message names role ARNs and the account id. The crawler's own errors carry their (redacted) text."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        return "%s %s" % (exc.__class__.__name__, (response.get("Error") or {}).get("Code") or "")
+    return redact("%s: %s" % (exc.__class__.__name__, exc))[:300]
+
+
 def lambda_handler(event, context, deps=None):
     event = event or {}
     dry_run = bool(event.get("dry_run"))
+    _SECRETS.clear()
     deps = deps or Deps.real()
     bucket = env("BUCKET")
     now = deps.now()
@@ -1064,12 +1154,12 @@ def lambda_handler(event, context, deps=None):
 
     results, errors, starts = {}, [], {}
     for name, fn in SOURCES:
-        ctx = Ctx(deps, state, window_start(name), now)
+        ctx = Ctx(deps, state, window_start(name), now, context)
         starts[name] = ctx.start
         try:
             res = fn(ctx)
         except Exception as exc:  # report, carry on with the others, fail the run at the end
-            res = Result(status="error", detail=redact("%s: %s" % (exc.__class__.__name__, exc))[:300])
+            res = Result(status="error", detail=error_detail(exc))
             errors.append("%s: %s" % (name, res.detail))
         results[name] = res
         emit({"source": name, "status": res.status, "basis": res.basis, "rows": len(res.add) + len(res.raw),
