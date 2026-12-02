@@ -157,11 +157,14 @@ resource "aws_s3_bucket_policy" "spend_crawl" {
       },
       {
         # The policy AWS Data Exports documents, narrowed to the export's own prefix.
+        # AWS's documented Data Exports policy (dataexports-s3-bucket.html): PutObject on the whole bucket. Narrowed to
+        # the export prefix, CreateExport failed on 2026-12-02 with "S3 bucket permission validation failed": the
+        # validation writes outside the prefix. Still only this account's own exports (SourceArn and SourceAccount).
         Sid       = "DataExportsWritesTheExport"
         Effect    = "Allow"
         Principal = { Service = "bcm-data-exports.amazonaws.com" }
         Action    = ["s3:PutObject", "s3:GetBucketPolicy"]
-        Resource  = [aws_s3_bucket.spend_crawl.arn, "${aws_s3_bucket.spend_crawl.arn}/${local.spend_crawl_cur_prefix}/*"]
+        Resource  = [aws_s3_bucket.spend_crawl.arn, "${aws_s3_bucket.spend_crawl.arn}/*"]
         Condition = {
           ArnLike      = { "aws:SourceArn" = "arn:aws:bcm-data-exports:us-east-1:${data.aws_caller_identity.current.account_id}:export/*" }
           StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
