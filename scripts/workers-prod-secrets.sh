@@ -53,6 +53,11 @@ case "$SITE" in
     # The trivia queue's bearer token (dolphin-maps#2050, ejc3/aws#1054): random, its own value per environment.
     OUT_OF_BAND_NAMES+=" TRIVIA_QUEUE_TOKEN"
     ;;
+  lights)
+    # lights-prod.tf: workers-prod/lights/terraform, and the stock's hosted browser, the two names Lights uses from the
+    # shared browserbase/credentials in this account (as workers-stage-secrets.sh lights does for staging).
+    OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY BROWSERBASE_PROJECT_ID"
+    ;;
   *) echo "no production Worker secrets are defined for $SITE (workers-prod-secrets.tf)" >&2; exit 2 ;;
 esac
 
@@ -93,6 +98,18 @@ except (ValueError, TypeError, KeyError):
     sys.exit("missing or invalid Dolphin scorebook credential")
 ') || exit 1
   unset scrapingdog browserbase
+elif [[ "$SITE" == lights ]]; then
+  # The shared credential may hold fields for other consumers: only the two Lights uses, values off the command line.
+  browserbase=$(read_container "browserbase/credentials") || exit 1
+  OUT_OF_BAND=$(BROWSERBASE="$browserbase" python3 -c '
+import json, os, sys
+try:
+    source = json.loads(os.environ["BROWSERBASE"])
+    print(json.dumps({k: source[k] for k in ("BROWSERBASE_API_KEY", "BROWSERBASE_PROJECT_ID")}))
+except (ValueError, TypeError, KeyError):
+    sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
+') || exit 1
+  unset browserbase
 else
   OUT_OF_BAND=$(read_container "workers-prod/$SITE") || exit 1
 fi
@@ -146,9 +163,16 @@ for label in ("OUT_OF_BAND", "MANAGED"):
         merged[k] = v
     if label == "OUT_OF_BAND" and sorted(d) != sorted(os.environ["OUT_OF_BAND_NAMES"].split()):
         sys.exit("workers-prod/%s must hold exactly: %s (it holds: %s)" % (sys.argv[1], os.environ["OUT_OF_BAND_NAMES"], " ".join(sorted(d))))
+required = set()
 if sys.argv[1] == "dolphin-maps":
     required = {"MODERATION_AWS_ACCESS_KEY_ID", "MODERATION_AWS_SECRET_ACCESS_KEY",
                 "MODERATION_AWS_REGION", "MODERATION_TEXT_REGION"}
+elif sys.argv[1] == "lights":
+    # Production Lights skips Access on its bypassed paths (lights-prod.tf, step 3) and trusts the Access token on the
+    # rest only once it can verify it, which needs the team and the audience of the host application. ACCESS_AUD joins
+    # the container at step 2, so the loader runs then, and never loads a Worker that cannot check the token.
+    required = {"ACCESS_TEAM_DOMAIN", "ACCESS_AUD"}
+if required:
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
@@ -173,7 +197,7 @@ if musickit:
         sys.exit("dolphin-maps/musickit: MUSICKIT_KEY_ID and MUSICKIT_TEAM_ID are 10-character Apple ids")
     if "-----BEGIN PRIVATE KEY-----" not in d["MUSICKIT_PRIVATE_KEY"]:
         sys.exit("dolphin-maps/musickit: MUSICKIT_PRIVATE_KEY is not the PEM text of the .p8")
-source = "Dolphin news" if sys.argv[1] == "dolphin-labs" else "workers-prod/" + sys.argv[1]
+source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and workers-prod/lights/terraform"}.get(sys.argv[1], "workers-prod/" + sys.argv[1])
 print("%s: loading %d names into %s: %s" % (source, len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")

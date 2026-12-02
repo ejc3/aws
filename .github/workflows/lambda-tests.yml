@@ -119,6 +119,8 @@ jobs:
         run: python3 -S -B scripts/test-lights-signin.py
       - name: "Lights receipts by email: one literal rule to the Worker, the parser calls Haiku 5.5 only, the Worker's key invokes it through its IAM URL only, the deploy updates code only"
         run: python3 -S -B scripts/test-lights-receipts.py
+      - name: "Lights production: the domain, its Access and the open paths come in their ORDER, its key, user and buckets are its own, and the loader loads Terraform's container with two Browserbase names"
+        run: python3 -S -B scripts/test-lights-prod.py
       - name: Lights staging skips Access on exactly /privacy, /support and the visitor page /v/*
         run: python3 -S -B scripts/test-lights-public-pages.py
       - name: dolphin-labs podcasts R2 (a private bucket, a token for its objects only, written to the Dolphin account)
