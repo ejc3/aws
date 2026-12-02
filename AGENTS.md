@@ -2191,19 +2191,23 @@ set, in its own account:
   - Every principal, the administering role included, is refused `ScheduleKeyDeletion`, `DisableKey` and `CreateGrant`.
 - **The account guards.** Two service control policies from the management account, attached to the environment's
   account only (two of the ten Organizations allows on an account). They hold even if a key policy were rewritten from
-  inside the account:
+  inside the account. Like every service control policy, they govern principals in that account only, not an AWS
+  service or another account:
   - the identity guard, attached before anything else is made: nobody deletes or passes the broker role or the
     administering role, and only the administering role changes the broker role, its federation provider, itself, or
     the alarm's rules, targets, roles and delivery alarm. Each environment's workload apply role
-    (`family-terraform`, `family-prod-terraform`) has `AdministratorAccess` and is refused these;
+    (`family-terraform`, `family-prod-terraform`) has `AdministratorAccess` and is refused these. In the recovery
+    Region, which A1 opens to EventBridge for this alarm alone, no rule but the key guard's may be made or changed;
   - the key guard, attached once the keys exist: nobody, the administering role included, deletes, disables or grants
     on the broker's keys, or rewrites a key policy with KMS's lockout check turned off (the check that refuses a policy
     its caller could not change again).
 
   Lifting a guard is an Organizations change, which only the management account makes.
-- **What the guards leave to the administering role.** It can still rewrite a key policy (to let another principal use
-  a key, say) or the broker role's trust. That role is the jumpbox's, its changes go through this repository's review,
-  and a key-policy change pages the owner in production.
+- **What the guards leave to the administering role.** It is trusted fully: A1 makes the jumpbox's apply principal the
+  only administrator of these accounts. It can rewrite a key policy (to let another principal, even one in another
+  account, use a key) or the broker role's trust, and so could assume the broker role and use the key. A key-policy
+  change pages the owner in production; a trust change and the use that follows show in CloudTrail (IAM's change and
+  the broker's own `Decrypt`), not in the alarm. Its changes go through this repository's review.
 - **The role.** `family-<env>-key-broker` can be assumed only through `AssumeRoleWithWebIdentity`, with a token from the
   identity instance's own federation issuer, never the directory's person, app, device or model tokens. The trust pins
   `aud` and `sub`. IAM reads `aud` from a token's `azp` claim when it has one, so the issuer signs these tokens with one
@@ -2218,11 +2222,12 @@ set, in its own account:
 - **The alarm (production; staging only if given a topic, for O8's test).** An EventBridge rule in each Region matches
   `ScheduleKeyDeletion`, `DisableKey`, `PutKeyPolicy`, `CancelKeyDeletion`, `DisableKeyRotation`, `ReplicateKey` and
   `UpdatePrimaryRegion` on any key in the account, as CloudTrail delivers them to that Region's bus, refused calls
-  included. The recovery Region's rule forwards to the primary Region's default bus. The primary rule publishes to A6's
+  included as far as CloudTrail delivers them (O8's deliberate fault, a refused `ScheduleKeyDeletion`, shows it does). The recovery Region's rule forwards to the primary Region's default bus. The primary rule publishes to A6's
   alert topic through its own role (`family-<env>-key-guard-publish`), and a CloudWatch alarm pages through the same
   topic if that delivery fails. Two gaps: a failed forward from the recovery Region is not alarmed (its metric stays in
   that Region; O8's deliberate fault checks the path, and dolphin-labs#3585 tracks a standing check), and a topic that
-  refuses every publisher silences both.
+  refuses every publisher silences both. The topic, its subscriptions and the function that posts to the owner are
+  A6's, and A6 protects them.
 - **Audit.** The organization trail records every management event in both Regions, KMS's `Encrypt` and `Decrypt`
   included; A1 adds the production account to the trail key's policy. A refused call from another account is logged
   only in the caller's account, and does not reach this account's alarm.
@@ -2241,7 +2246,8 @@ set, in its own account:
   `family-key-broker.tf`. The default provider stays the management account (for the guards); `aws.primary` and
   `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
   - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
-    calls, and `CancelKeyDeletion` and `EnableKey` so break-glass can undo a deletion or a disabling there.
+    calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
+    undo a deletion or a disabling there. The identity guard keeps that EventBridge opening to the key guard's rule.
   - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
     role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
     cannot take the alarm. When the production call is added, A6's topic policy adds the module's
