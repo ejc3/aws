@@ -2225,7 +2225,8 @@ set, in its own account:
   included as far as CloudTrail delivers them (O8's deliberate fault, a refused `ScheduleKeyDeletion`, shows it does). The recovery Region's rule forwards to the primary Region's default bus. The primary rule publishes to A6's
   alert topic through its own role (`family-<env>-key-guard-publish`), and a CloudWatch alarm pages through the same
   topic if that delivery fails. Two gaps: a failed forward from the recovery Region is not alarmed (its metric stays in
-  that Region; O8's deliberate fault checks the path, and dolphin-labs#3585 tracks a standing check), and a topic that
+  that Region; O8's deliberate fault checks the path, and dolphin-labs#3585 tracks a standing check, to settle with O8
+  and A6 before production is switched on), and a topic that
   refuses every publisher silences both. The topic, its subscriptions and the function that posts to the owner are
   A6's, and A6 protects them.
 - **Audit.** The organization trail records every management event in both Regions, KMS's `Encrypt` and `Decrypt`
@@ -2233,7 +2234,8 @@ set, in its own account:
   only in the caller's account, and does not reach this account's alarm.
 - **Off until first set.** While `local.family_key_broker_federation.<env>` has never been set, nothing is created.
   Once an environment is on, setting it back to null is a plan that fails: the keys, the broker role and both guards
-  have `prevent_destroy`. The order for each environment:
+  have `prevent_destroy`. Deleting the module call or those blocks would remove that protection, so never apply a
+  plan that destroys or replaces a key, the broker role or a guard. The order for each environment:
   1. The owner confirms the identity instance's hostname (K1.3; dolphin-labs#3605 proposes the names).
   2. K1's issuer-only first step: the federation issuer serves its OIDC discovery document and public signing keys
      (JWKS), which AWS must be able to retrieve: not behind a Cloudflare Access sign-in, and not challenged by

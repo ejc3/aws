@@ -137,8 +137,9 @@ locals {
 # ------------------------------------------------------------------------------------------ account guards
 # In the management account (the default provider), attached to the environment's account only: two of the ten
 # service control policies Organizations allows on an account. The identity guard comes first, before anything it
-# protects exists; the key guard follows the keys. Neither is ever removed by Terraform: switching an environment off
-# again is a plan that fails, as the keys and the broker role also refuse it.
+# protects exists; the key guard follows the keys. While these blocks keep prevent_destroy, switching an environment
+# off again is a plan that fails, as it is for the keys and the broker role. Deleting the module call or these blocks
+# would remove that protection, so a plan that destroys or replaces a guard is refused in review.
 resource "aws_organizations_policy" "identity_guard" {
   name        = "${var.name}-key-broker-identity-guard"
   description = "${var.name}: only the administering role changes the broker role, its federation provider, itself or the key alarm (ejc3/aws modules/family-key-broker)."
