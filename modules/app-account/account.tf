@@ -97,11 +97,12 @@ resource "aws_organizations_policy" "recovery" {
   type        = "SERVICE_CONTROL_POLICY"
   content = jsonencode({
     Version = "2012-10-17"
-    Statement = concat([
+    Statement = [
       {
-        Sid       = "DenyNonRecoveryActionsInRecoveryRegion"
-        Effect    = "Deny"
-        NotAction = concat(var.global_actions, var.recovery.actions, local.recovery_table_actions)
+        Sid    = "DenyNonRecoveryActionsInRecoveryRegion"
+        Effect = "Deny"
+        # The separately attached ledger SCP binds the DynamoDB carve-out.
+        NotAction = concat(var.global_actions, var.recovery.actions, local.recovery_table_name == null ? [] : ["dynamodb:*"])
         Resource  = "*"
         Condition = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
       },
@@ -190,32 +191,65 @@ resource "aws_organizations_policy" "recovery" {
         )
         Resource = "*"
       },
-      ], [for statement in [
-        {
-          Sid         = "DenyOtherRecoveryTables"
-          Effect      = "Deny"
-          Action      = local.recovery_table_actions
-          NotResource = "arn:aws:dynamodb:${var.recovery.region}:*:table/${coalesce(local.recovery_table_name, "disabled")}"
-          Condition   = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
-        },
-        {
-          Sid         = "DenyOtherGlobalTableReplicas"
-          Effect      = "Deny"
-          Action      = "dynamodb:CreateTableReplica"
-          NotResource = "arn:aws:dynamodb:${var.recovery.region}:*:table/${coalesce(local.recovery_table_name, "disabled")}"
-        },
-        {
-          Sid      = "DenyReplicaCreationByOtherRoles"
-          Effect   = "Deny"
-          Action   = "dynamodb:CreateTableReplica"
-          Resource = "*"
-          # This OU has one account. Its ID is not assigned until after this SCP attaches.
-          Condition = { ArnNotLike = {
-            "aws:PrincipalArn" = "arn:aws:iam::*:role/${var.appliers.bootstrap_role_name}"
-          } }
-        },
-    ] : statement if local.recovery_table_name != null])
+    ]
   })
+  depends_on = [aws_organizations_policy_attachment.recovery_ledger]
+
+  lifecycle {
+    postcondition {
+      condition     = length(self.content) <= 5120
+      error_message = "The rendered recovery SCP exceeds the Organizations policy size limit."
+    }
+  }
+}
+
+# Attach this ceiling before relaxing the main recovery policy. The account
+# does not get an ID until its OU policies are attached.
+resource "aws_organizations_policy" "recovery_ledger" {
+  count       = local.recovery_table_name == null ? 0 : 1
+  name        = "${var.app}-recovery-ledger"
+  description = "${var.ou_name} OU: only the named DynamoDB recovery replica"
+  type        = "SERVICE_CONTROL_POLICY"
+  content = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid         = "DenyOtherRecoveryTables"
+        Effect      = "Deny"
+        Action      = "dynamodb:*"
+        NotResource = "arn:aws:dynamodb:${var.recovery.region}:*:table/${local.recovery_table_name}"
+        Condition   = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
+      },
+      {
+        Sid       = "DenyUndeclaredLedgerRecoveryActions"
+        Effect    = "Deny"
+        NotAction = local.recovery_table_actions
+        Resource  = "arn:aws:dynamodb:${var.recovery.region}:*:table/${local.recovery_table_name}"
+        Condition = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
+      },
+      {
+        Sid         = "DenyOtherGlobalTableReplicas"
+        Effect      = "Deny"
+        Action      = "dynamodb:CreateTableReplica"
+        NotResource = "arn:aws:dynamodb:${var.recovery.region}:*:table/${local.recovery_table_name}"
+      },
+      {
+        Sid      = "DenyReplicaCreationByOtherRoles"
+        Effect   = "Deny"
+        Action   = "dynamodb:CreateTableReplica"
+        Resource = "*"
+        Condition = { ArnNotLike = {
+          "aws:PrincipalArn" = "arn:aws:iam::*:role/${var.appliers.bootstrap_role_name}"
+        } }
+      },
+    ]
+  })
+}
+
+resource "aws_organizations_policy_attachment" "recovery_ledger" {
+  count     = length(aws_organizations_policy.recovery_ledger)
+  policy_id = aws_organizations_policy.recovery_ledger[0].id
+  target_id = aws_organizations_organizational_unit.this.id
 }
 
 resource "aws_organizations_policy_attachment" "guardrails" {

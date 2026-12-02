@@ -26,6 +26,7 @@ run "retention_preserves_locked_versions_and_cleans_markers" {
       aws_s3_bucket_public_access_block.this.block_public_policy &&
       aws_s3_bucket_public_access_block.this.restrict_public_buckets &&
       aws_s3_bucket_public_access_block.this.ignore_public_acls &&
+      one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default[0].sse_algorithm == "aws:kms" &&
       one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default[0].kms_master_key_id == var.kms_key_arn &&
       !one(aws_s3_bucket_server_side_encryption_configuration.this.rule).bucket_key_enabled
     )

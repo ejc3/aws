@@ -2,6 +2,7 @@ terraform {
   required_providers {
     aws = {
       source                = "hashicorp/aws"
+      version               = ">= 6.64.0"
       configuration_aliases = [aws.backup_recovery, aws.prod, aws.prod_recovery]
     }
   }
@@ -53,7 +54,6 @@ variable "ledger_name" {
 }
 
 locals {
-  production_root  = "arn:aws:iam::${var.production_account_id}:root"
   backup_root      = "arn:aws:iam::${var.backup_account_id}:root"
   backup_bootstrap = "arn:aws:iam::${var.backup_account_id}:role/${var.bootstrap_role_name}"
 }
@@ -70,7 +70,6 @@ output "recovery" {
     }
     ledger = var.ledger_name == null ? null : {
       primary_table_arn = aws_dynamodb_table.ledger[0].arn
-      writer_role_arn   = aws_iam_role.ledger_writer[0].arn
       key_secret_arn    = aws_secretsmanager_secret.ledger_key[0].arn
     }
   }

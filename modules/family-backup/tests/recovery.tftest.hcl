@@ -101,14 +101,18 @@ run "logical_dumps_only" {
       ))) &&
       alltrue([for statement in jsondecode(aws_s3_bucket_policy.dump_recovery.policy).Statement : statement.Effect == "Deny"]) &&
       one([for statement in jsondecode(aws_kms_key.dump.policy).Statement : statement
-      if statement.Sid == "AllowProductionWriterS3DataKey"]).Condition ==
-      jsondecode(aws_iam_role_policy.dump_writer.policy).Statement[1].Condition
+        if statement.Sid == "AllowProductionWriterS3DataKey"]) == jsondecode(jsonencode(merge(
+          jsondecode(aws_iam_role_policy.dump_writer.policy).Statement[1],
+          { Sid = "AllowProductionWriterS3DataKey", Principal = { AWS = output.recovery.dumps.writer_role_arn }, Resource = "*" }
+      )))
     )
     error_message = "The exact cross-account bucket grant and KMS grant both enforce the writer's identity, encryption and primary destination."
   }
 
   assert {
     condition = (
+      aws_s3_bucket_replication_configuration.dump.bucket == output.recovery.dumps.primary_bucket &&
+      aws_s3_bucket_replication_configuration.dump.role == "arn:aws:iam::444455556666:role/family-backup-s3-replication" &&
       one(aws_s3_bucket_replication_configuration.dump.rule).filter[0].prefix == "dumps/" &&
       one(aws_s3_bucket_replication_configuration.dump.rule).delete_marker_replication[0].status == "Disabled" &&
       one(aws_s3_bucket_replication_configuration.dump.rule).source_selection_criteria[0].sse_kms_encrypted_objects[0].status == "Enabled" &&
@@ -119,17 +123,66 @@ run "logical_dumps_only" {
   }
 
   assert {
+    condition = jsondecode(aws_iam_role_policy.dump_replication.policy).Statement == jsondecode(jsonencode([
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetReplicationConfiguration", "s3:ListBucket"]
+        Resource = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObjectLegalHold", "s3:GetObjectRetention", "s3:GetObjectVersionAcl",
+          "s3:GetObjectVersionForReplication", "s3:GetObjectVersionTagging",
+        ]
+        Resource = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:ReplicateObject", "s3:ReplicateTags"]
+        Resource = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = output.recovery.dumps.primary_key_arn
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.us-west-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Encrypt", "kms:GenerateDataKey"]
+        Resource = output.recovery.dumps.recovery_key_arn
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*" }
+        }
+      },
+    ]))
+    error_message = "The S3 role carries locked versions and their metadata between the exact buckets and keys."
+  }
+
+  assert {
     condition = (
       jsondecode(aws_iam_role.dump_replication.assume_role_policy).Statement[0].Principal.Service == "s3.amazonaws.com" &&
-      toset(jsondecode(aws_iam_role_policy.dump_replication.policy).Statement[1].Action) == toset([
-        "s3:GetObjectLegalHold", "s3:GetObjectRetention", "s3:GetObjectVersionAcl",
-        "s3:GetObjectVersionForReplication", "s3:GetObjectVersionTagging",
-      ]) &&
-      toset(jsondecode(aws_iam_role_policy.dump_replication.policy).Statement[2].Action) == toset(["s3:ReplicateObject", "s3:ReplicateTags"]) &&
-      jsondecode(aws_iam_role_policy.dump_replication.policy).Statement[3].Resource == output.recovery.dumps.primary_key_arn &&
-      jsondecode(aws_iam_role_policy.dump_replication.policy).Statement[4].Resource == output.recovery.dumps.recovery_key_arn
+      jsondecode(aws_iam_role.dump_writer.assume_role_policy).Statement[0].Principal.Service == "ecs-tasks.amazonaws.com" &&
+      jsondecode(aws_iam_role.dump_writer.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+      jsondecode(aws_iam_role.dump_writer.assume_role_policy).Statement[0].Condition.ArnLike["aws:SourceArn"] == "arn:aws:ecs:us-west-1:111122223333:*"
     )
-    error_message = "The S3 role carries lock metadata and can replicate, but cannot delete the destination or assume backup administration."
+    error_message = "S3 assumes the replication role. Only ECS tasks in the production account and primary region assume the writer."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [aws_kms_key.dump.policy, aws_kms_replica_key.dump.policy] :
+      one([for statement in jsondecode(policy).Statement : statement
+      if statement.Sid == "ProtectDumpKey"]).Condition.ArnNotEquals["aws:PrincipalArn"] == "arn:aws:iam::444455556666:role/ExampleBootstrap" &&
+      contains(one([for statement in jsondecode(policy).Statement : statement
+      if statement.Sid == "ProtectDumpKey"]).Action, "kms:PutKeyPolicy")
+    ])
+    error_message = "The backup account bootstrap role alone can rewrite either key policy."
   }
 }
 
@@ -143,9 +196,12 @@ run "erasure_ledger_has_an_independent_recovery_copy" {
   assert {
     condition = (
       aws_dynamodb_table.ledger[0].deletion_protection_enabled &&
+      one(aws_dynamodb_table.ledger[0].ttl).enabled &&
       one(aws_dynamodb_table.ledger[0].ttl).attribute_name == "expiresAt" &&
+      one(aws_dynamodb_table.ledger[0].point_in_time_recovery).enabled &&
       one(aws_dynamodb_table.ledger[0].point_in_time_recovery).recovery_period_in_days == 35 &&
       one(aws_dynamodb_table.ledger[0].replica).region_name == "us-west-2" &&
+      one(aws_dynamodb_table.ledger[0].replica).consistency_mode == "EVENTUAL" &&
       one(aws_dynamodb_table.ledger[0].replica).deletion_protection_enabled &&
       one(aws_dynamodb_table.ledger[0].replica).point_in_time_recovery
     )
@@ -154,14 +210,10 @@ run "erasure_ledger_has_an_independent_recovery_copy" {
 
   assert {
     condition = (
-      jsondecode(aws_iam_role.ledger_writer[0].assume_role_policy).Statement[0].Condition.ArnEquals["aws:PrincipalArn"] == "arn:aws:iam::111122223333:role/family-prod-task" &&
-      jsondecode(aws_iam_role_policy.ledger_writer[0].policy).Statement[0].Action == "dynamodb:PutItem" &&
-      jsondecode(aws_iam_role_policy.ledger_writer[0].policy).Statement[0].Resource == "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" &&
-      jsondecode(aws_iam_role_policy.ledger_writer[0].policy).Statement[0].Condition.StringEqualsIfExists["dynamodb:ReturnValues"] == "NONE" &&
-      length(jsondecode(aws_iam_role_policy.ledger_writer[0].policy).Statement) == 2 &&
-      jsondecode(aws_iam_role_policy.ledger_writer[0].policy).Statement[1].Action == "secretsmanager:GetSecretValue" &&
-      jsondecode(aws_iam_role_policy.ledger_writer[0].policy).Statement[1].Resource == output.recovery.ledger.key_secret_arn
+      output.recovery.ledger.primary_table_arn == "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" &&
+      output.recovery.ledger.key_secret_arn == "arn:aws:secretsmanager:us-west-1:444455556666:secret:family-backup/erasure-ledger-hmac-EXAMPL" &&
+      aws_secretsmanager_secret.ledger_key[0].recovery_window_in_days == 30
     )
-    error_message = "Only the production API task can assume the dedicated ledger role. It may put new records in the primary table and read only its HMAC key."
+    error_message = "Only backup-account metadata and the secret container are provisioned for O4."
   }
 }

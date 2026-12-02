@@ -91,6 +91,8 @@ run "the_existing_single_region_policy_is_exact" {
       length(aws_iam_role.organization_access) == 0 &&
       length(aws_organizations_policy.recovery) == 0 &&
       length(aws_organizations_policy_attachment.recovery) == 0 &&
+      length(aws_organizations_policy.recovery_ledger) == 0 &&
+      length(aws_organizations_policy_attachment.recovery_ledger) == 0 &&
       aws_organizations_account.this.role_name == "OrganizationAccountAccessRole" &&
       aws_budgets_budget.monthly[0].limit_amount == "60"
     )
@@ -264,7 +266,7 @@ run "one_named_backup_ledger_replica_can_be_created" {
     condition = contains(one([
       for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
       statement.NotAction if statement.Sid == "DenyNonRecoveryActionsInRecoveryRegion"
-    ]), "dynamodb:CreateTableReplica")
+    ]), "dynamodb:*")
     error_message = "The regional ceiling must admit the declared replica operation."
   }
 
@@ -273,13 +275,13 @@ run "one_named_backup_ledger_replica_can_be_created" {
       !contains(one([
         for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
         statement.Action if statement.Sid == "DenyUnreviewedCrossRegionCopies"
-      ]), "dynamodb:CreateTableReplica") &&
+      ]), "dynamodb:*") &&
       one([
-        for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+        for statement in jsondecode(aws_organizations_policy.recovery_ledger[0].content).Statement :
         statement.NotResource if statement.Sid == "DenyOtherGlobalTableReplicas"
       ]) == "arn:aws:dynamodb:us-west-2:*:table/family-backup-erasure" &&
       one([
-        for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+        for statement in jsondecode(aws_organizations_policy.recovery_ledger[0].content).Statement :
         statement.Condition.ArnNotLike["aws:PrincipalArn"] if statement.Sid == "DenyReplicaCreationByOtherRoles"
       ]) == "arn:aws:iam::*:role/ExampleBootstrap"
     )

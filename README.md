@@ -987,83 +987,110 @@ Use `status` for the start time, result and selected host's Availability Zone. T
 active experiment, call `spot_drill` with `{"action":"stop","experiment_id":"EXP…"}`
 using its returned ID. An interruption notice already delivered can still take effect.
 
-### Family production backup and recovery
+## Family production backup and recovery
 
-Family has two independent recovery paths. The controls in
-`family-production-backup.tf` default to off and depend on the [A1 account setup](https://github.com/ejc3/aws/pull/1206).
-The jumpbox owns any enablement under the owner's W2 approval. Keep staging, CI and
+Family has two independent recovery paths. Both are disabled by default.
+Before enabling `family_backup_storage_enabled`, A1 must have created the
+two accounts and imported and restricted their bootstrap roles. The ledger
+and RDS replication have separate switches and also require the storage switch.
+The jumpbox applies the approved W2 configuration. Keep staging, CI and
 ordinary API tasks outside the dump and recovery administration roles.
+[A1 account setup](https://github.com/ejc3/aws/pull/1206) · [Family production plan and drill](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md)
 
 | Copy | AWS owner and region | Retention and use |
 | --- | --- | --- |
-| RDS automated snapshots and transaction logs | `family-prod`, N. California to Oregon | Seven-day RDS replication. W6 restores in Oregon from the replicated automated-backup ARN, which is different from the production DB ARN. |
-| Nightly PostgreSQL dump and checksum manifest | `family-backup`, N. California inbox replicated by S3 to Oregon | Both buckets are versioned, bucket-owned and locked in compliance mode for 28 days. The backup account owns both regional keys and the S3 replication role. |
-| Erasure ledger | `family-backup`, primary DynamoDB in N. California with an Oregon replica | Each table has deletion protection and point-in-time recovery. The time-to-live attribute is `expiresAt`. O4 sets it beyond the longest recoverable database copy and keeps only keyed hashes and metadata. |
+| RDS automated snapshots and transaction logs | `family-prod`, `us-west-1` to `us-west-2` | Seven-day automated-backup retention in Oregon. W6 restores in Oregon from the replicated automated-backup ARN, which is different from the production DB ARN. |
+| Nightly PostgreSQL dump and checksum manifest | `family-backup`, `us-west-1` inbox replicated by S3 to `us-west-2` | Both buckets are versioned, bucket-owned and locked in compliance mode for 28 days. The backup account owns both regional keys and the S3 replication role. |
+| Erasure ledger | `family-backup`, DynamoDB in `us-west-1` and `us-west-2` | Each replica has deletion protection and point-in-time recovery. The time-to-live attribute is `expiresAt`. O4 sets it beyond the longest recoverable database copy and keeps only keyed hashes and metadata. |
 
 Enable the dump storage only after the A1 production and backup accounts exist.
-O5 reads the inbox bucket, regional key and `family-prod-dump` task role from
-the `family_backup.dumps` Terraform output. Use a distinct key under
-`dumps/` for each dump and manifest. Upload each using a single HTTPS
-`PutObject`, the inbox's exact SSE-KMS key ARN, and `If-None-Match: *`.
-The execution role and database read grant live with O5. The writer receives no
-inbox read, delete, retention or restore grant. A write bigger than S3's
-single-PUT limit must fail visibly until O5 implements and reviews any larger
-upload protocol. S3 adds the bucket's default lock at upload. Replicas carry
-the source version's retention and are encrypted under the Oregon dump key.
-Replication excludes delete markers.
+The jumpbox reads `dumps` from the root's `family_backup` Terraform output.
+It supplies the bucket, key ARN and `family-prod-dump` task role to the O5
+dump job. Use a fresh, known key under `dumps/` for each dump and manifest.
+Write the dump to scratch task storage to calculate its length and checksum.
+Upload each using a single HTTPS
+`PutObject` with the inbox's exact SSE-KMS key ARN, `If-None-Match: *`,
+and an S3 request checksum. Keep the SHA-256 manifest for restore validation.
+[Uploading to an Object Lock bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html#object-lock-uploading-objects)
+
+O5 owns the execution role, database read grant and the scheduler's exact
+pass-role scope. Upload the manifest after the dump. Verify the pair in the
+backup account before using it to restore. The writer has no inbox read,
+delete, retention or restore grant. Treat an HTTP 412 as an existing key.
+Confirm the existing artifact from the backup account before recording success.
+Fail visibly if the dump exceeds S3's 5 GB single-request limit.
+Start with synthetic content. Object Lock cannot be disabled after creation,
+and compliance retention cannot be shortened. Replicas keep the source
+version's lock and use the Oregon dump key. Replication is asynchronous and
+excludes delete markers. Lifecycle cleanup can outlast the lock.
 
 The RDS storage key decision remains open on
 [Family A7](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585).
 A5 creates neither the RDS storage keys nor the broker keys. After the owner records
 the approved key choice and O3 creates the encrypted Multi-AZ PostgreSQL instance,
 supply the approved production primary and Oregon recovery storage key ARNs in
-`family_rds_recovery_storage_keys`. Enable regional RDS replication separately.
+`family_rds_recovery_storage_keys`. Set `family_regional_rds_backup_enabled`
+in the reviewed enablement change.
 The plan compares the configured primary ARN with the existing DB's storage key,
 verifies seven-day automated backups, and directs the copy to the recovery ARN.
-Verify both sides' RDS key grants on the jumpbox. A rendered key ARN does not
-demonstrate that RDS can use it. The second-region recovery point is a launch
+Verify that the jumpbox role can describe each storage key and create the
+RDS grant, and that RDS can use each regional key. A rendered key ARN does
+not demonstrate those grants. The second-region recovery point is a launch
 requirement. Confirm regional storage and transfer costs before enabling.
 
-Enable the ledger only after O4 confirms this table and field contract. Limit
-production's `family-prod-task` role to assuming the exact ledger writer ARN for
-ledger work. The writer can put records in the primary table and read the one
-ledger key secret. The backup administrator runs replay. The secret container is
-managed here and the value belongs to the owner. Terraform state must never
-hold it. Keep an approved offline recovery copy before accepting writes. O4 uses
-a conditional put on the unique `entryId`, because DynamoDB IAM cannot enforce
-a particular `ConditionExpression`. W6 must check the ledger canary and prove
-coverage through the recovery cutoff before serving. A reachable global table
-replica or a successful canary read alone cannot establish that the last deletion
-replicated. If completeness cannot be verified after a regional outage, keep
-the restored stack private.
+Keep the ledger disabled until O4 confirms the storage contract and supplies
+a backup-account writer that validates records and conditionally inserts each
+unique entry. This draft creates no route for the production API to call
+DynamoDB or read the ledger key. DynamoDB IAM does not require callers to
+supply a conditional expression. O4 must prove a production submission
+cannot rewrite a committed entry, shorten its retention or include raw
+household identifiers. The jumpbox uses the backup account's A1 bootstrap
+role for ledger replay. Both replicas enable point-in-time recovery with a
+35-day window. The secret stays in `us-west-1`. The owner holds its value and
+an approved offline copy. Terraform manages only the secret container.
+W6 checks the canary and verifies that the ledger includes
+deletions through the recovery cutoff. DynamoDB replication is asynchronous.
+Keep the restored stack private if the ledger's completeness is uncertain.
 
-For A5 and W6, the owner and jumpbox must record all of the following before
-public traffic:
+First, use synthetic data to verify the A5 write and restore contracts. For W6,
+the owner and jumpbox repeat both restore paths with actual backup artifacts
+in private Oregon scratch networks. Use the production account's backup ARN
+for RDS and the backup-account jumpbox role for the dump. Drill tasks get
+scratch credentials and a scratch token key. Disable SES, Apple sign-in,
+review access and external notifications. Record the date, commit and
+outcomes, then verify removal of scratch instances, snapshots and secrets.
+The production service stays isolated from the drill.
+
+Record these results before public traffic:
 
 1. A synthetic dump and manifest written by the designated production task arrive
    in Oregon with their checksums, original lock and expected KMS key. The same
-   task is refused a read, deletion, version deletion, lock change and restore
-   operation. Restore the Oregon dump into an isolated empty database and
+   task is refused a read, deletion, version deletion, lock change, restore
+   operation, and assumption of a backup-account administration role. Restore the Oregon dump into an isolated empty database and
    verify its manifest, restore list, row counts and known writes. Weekly scratch
    restores remain O5's responsibility.
 2. The Oregon RDS automated-backup ARN has a recent restorable time. Restore it in
    Oregon to a private scratch instance at the selected time and in a separate
    trial at the latest restorable time. Record successful decrypt and verify
-   the synthetic rows. The targets are five minutes of data loss and one hour
-   to a working stack from RDS, and 24 hours and two hours from the dump.
+   the synthetic rows. The RDS targets are at most five minutes of data loss
+   and under one hour to a working stack. The dump targets are at most 24 hours
+   of data loss and under two hours to a working stack.
    Measure each path through the application and record the actual results.
-3. Against both paths, replay erasures, check deleted rows stay deleted, revoke
-   restored sessions and test the isolated API and Zero path before any
-   cutover. If the approved ledger key or recovery coverage is unavailable,
-   keep traffic off.
+3. Use a known pre-deletion point for both paths. Replay erasures after
+   validating the ledger canary and coverage through the cutoff. Verify that
+   deleted rows stay deleted and that a restored sign-in is refused. Once
+   household encryption is in use, verify key-store recovery and reapply key
+   destruction before serving. Time recovery through a passing isolated API
+   and Zero smoke. Keep traffic off if the key or coverage is unavailable.
 4. Record actual permanent version removal in both dump buckets. S3 Lifecycle
    eligibility is asynchronous and AWS gives no deletion deadline. Keep the
    [privacy release](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3589)
-   held until the owner approves and verifies a deadline control. It must check
-   exact versions and timestamps, act only on unlocked versions in the two
-   dump prefixes, alert on overdue versions and on its own failure, and
-   demonstrate permanent removal of a synthetic version by ID. Neither a
-   delete marker nor a mock plan counts as permanent deletion.
+   held until the owner approves and verifies a deadline control run by the
+   backup account. Its new permission for exact, unlocked versions in the two
+   dump prefixes needs review. The Oregon SCP currently denies version
+   deletion. Measure from upload to permanent removal of a synthetic version by
+   ID without accepting a delete marker as proof. Simulate a missed cleanup and
+   verify the overdue-version alert and the control's own failure alert.
 
 [AWS RDS cross-region backup support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.RDS_Fea_Regions_DB-eng.Feature.CrossRegionAutomatedBackups.html)
 and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/how-to-set-lifecycle-configuration-intro.html)

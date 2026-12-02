@@ -25,7 +25,15 @@ locals {
       Sid       = "ProtectDumpKey"
       Effect    = "Deny"
       Principal = "*"
-      Action    = ["kms:DisableKey", "kms:ScheduleKeyDeletion"]
+      Action = [
+        "kms:CreateGrant",
+        "kms:DisableKey",
+        "kms:DisableKeyRotation",
+        "kms:PutKeyPolicy",
+        "kms:ReplicateKey",
+        "kms:ScheduleKeyDeletion",
+        "kms:UpdatePrimaryRegion",
+      ]
       Resource  = "*"
       Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.backup_bootstrap } }
     },
