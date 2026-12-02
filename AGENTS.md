@@ -1593,7 +1593,8 @@ Available if a task needs them; neither needs a key on disk.
   the `runcloud` CLI works as before for ONE session (create with the SDK's session fields only, its own calls, the asset
   upload an `--install` makes; a list shows only it; tags, PUT/PATCH, other sessions, sandboxes and account calls are
   refused; paths are checked segment by segment and rebuilt, so `..`, `%` and empty segments are refused). Uploads are
-  capped (4 a lease, 2 GiB each) and only a lease's own uploads can be finalized, read or installed; `restoreState`,
+  capped (4 a lease, 2 GiB each), only a lease's own uploads can be finalized, read, deleted or named by a session call
+  (install, camera-video, microphone-audio, gallery), and they are deleted when the lease ends; `restoreState`,
   `saveState`, `orgId` and `devHost` are refused, and an idempotency key is scoped to the lease. Not through the broker:
   the SDK's `settings` (PATCH), streamed logs and audio, and answers over 6 MB (the Lambda limit). dolphin-labs'
   `.github/actions/run-cloud-lease` does the lease and its release.

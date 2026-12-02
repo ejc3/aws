@@ -66,6 +66,8 @@ MAX_SUBPATH = 3
 CREATE_FIELDS = {"platformName", "runcloud:options", "model", "region", "displayName", "tags", "labels",
                  "installAssets", "placementAssetId", "zone", "inactivityTimeout", "hardTimeout", "codec",
                  "needsHostClipboard", "idempotencyKey", "autoDelete"}
+# RunCloudIosOptions as the runcloud CLI sends them.
+IOS_OPTIONS = {"capabilities", "platformVersion", "deviceName"}
 # AssetCreateUploadOptions, without orgId.
 UPLOAD_FIELDS = {"filename", "byteSize", "md5", "contentType", "name", "uploadBatchId", "uploadRunId", "partNumber"}
 MIN_IDLE_SECONDS = 30
@@ -237,9 +239,10 @@ class Store:
         self._transact([
             self._counter("day#" + day, "minutes", added, CONFIG["daily"]),
             {"Update": {"TableName": self.table, "Key": self._key("lease#" + lease["lease_id"]),
-                        "UpdateExpression": "SET expires_at = :e, charged_day = :d, charged_minutes = :c, minutes = :m",
-                        "ConditionExpression": "#st = :a AND expires_at < :e",
-                        "ExpressionAttributeNames": {"#st": "state"},
+                        "UpdateExpression": "SET #ex = :e, #cd = :d, #cm = :c, #mi = :m",
+                        "ConditionExpression": "#st = :a AND #ex < :e",
+                        "ExpressionAttributeNames": {"#st": "state", "#ex": "expires_at", "#cd": "charged_day",
+                                                     "#cm": "charged_minutes", "#mi": "minutes"},
                         "ExpressionAttributeValues": {":e": {"N": str(expires_at)}, ":a": {"S": "active"}, ":d": {"S": day},
                                                       ":c": {"N": str(charged)}, ":m": {"N": str(lease["minutes"] + added)}}}},
         ], [HttpError(429, "today's lease budget is spent"), HttpError(409, "lease changed; try again")])
@@ -249,8 +252,9 @@ class Store:
         """Mark the lease ended, give back its slots and its unused minutes. True only for the call that ended it."""
         items = [
             {"Update": {"TableName": self.table, "Key": self._key("lease#" + lease["lease_id"]),
-                        "UpdateExpression": "SET #st = :e, ended_at = :t, end_reason = :r",
-                        "ConditionExpression": "#st = :a", "ExpressionAttributeNames": {"#st": "state"},
+                        "UpdateExpression": "SET #st = :e, #ea = :t, #er = :r",
+                        "ConditionExpression": "#st = :a",
+                        "ExpressionAttributeNames": {"#st": "state", "#ea": "ended_at", "#er": "end_reason"},
                         "ExpressionAttributeValues": {":e": {"S": "ended"}, ":a": {"S": "active"},
                                                       ":t": {"N": str(int(now))}, ":r": {"S": reason}}}},
             self._counter("active#*", "n", -1),
@@ -282,30 +286,35 @@ class Store:
         """Claim the lease's one create before it is sent. `tagged` stays set for good: from then on the lease's end also
         deletes every session run.cloud has tagged with the lease, whatever was recorded."""
         return self._try(
-            Key=self._key("lease#" + lease_id), UpdateExpression="SET creating = :t, tagged = :t",
-            ConditionExpression="attribute_not_exists(session_id) AND attribute_not_exists(creating) AND #st = :a",
-            ExpressionAttributeNames={"#st": "state"}, ExpressionAttributeValues={":t": {"N": str(int(now))}, ":a": {"S": "active"}})
+            Key=self._key("lease#" + lease_id), UpdateExpression="SET #cr = :t, #tg = :t",
+            ConditionExpression="attribute_not_exists(#si) AND attribute_not_exists(#cr) AND #st = :a",
+            ExpressionAttributeNames={"#st": "state", "#cr": "creating", "#tg": "tagged", "#si": "session_id"}, ExpressionAttributeValues={":t": {"N": str(int(now))}, ":a": {"S": "active"}})
 
     def clear_creating(self, lease_id):
         """run.cloud refused the create: nothing was made, so the lease may try again."""
-        self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="REMOVE creating")
+        self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="REMOVE #cr",
+                            ExpressionAttributeNames={"#cr": "creating"})
 
     def reserve_upload(self, lease_id):
         return self._try(
-            Key=self._key("lease#" + lease_id), UpdateExpression="ADD uploads :one",
-            ConditionExpression="(attribute_not_exists(uploads) OR uploads < :max) AND #st = :a",
-            ExpressionAttributeNames={"#st": "state"},
+            Key=self._key("lease#" + lease_id), UpdateExpression="ADD #up :one",
+            ConditionExpression="(attribute_not_exists(#up) OR #up < :max) AND #st = :a",
+            ExpressionAttributeNames={"#st": "state", "#up": "uploads"},
             ExpressionAttributeValues={":one": {"N": "1"}, ":max": {"N": str(CONFIG["max_uploads"])}, ":a": {"S": "active"}})
 
     def add_asset(self, lease_id, asset_id):
-        self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="ADD assets :s",
-                            ExpressionAttributeValues={":s": {"SS": [asset_id]}})
+        self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="ADD #as :s",
+                            ExpressionAttributeNames={"#as": "assets"}, ExpressionAttributeValues={":s": {"SS": [asset_id]}})
+
+    def refund_upload(self, lease_id):
+        self.db.update_item(TableName=self.table, Key=self._key("lease#" + lease_id), UpdateExpression="ADD #up :d",
+                            ExpressionAttributeNames={"#up": "uploads"}, ExpressionAttributeValues={":d": {"N": "-1"}})
 
     def set_session(self, lease_id, session_id):
         return self._try(
-            Key=self._key("lease#" + lease_id), UpdateExpression="SET session_id = :s",
-            ConditionExpression="attribute_not_exists(session_id) AND #st = :a",
-            ExpressionAttributeNames={"#st": "state"}, ExpressionAttributeValues={":s": {"S": session_id}, ":a": {"S": "active"}})
+            Key=self._key("lease#" + lease_id), UpdateExpression="SET #si = :s",
+            ConditionExpression="attribute_not_exists(#si) AND #st = :a",
+            ExpressionAttributeNames={"#st": "state", "#si": "session_id"}, ExpressionAttributeValues={":s": {"S": session_id}, ":a": {"S": "active"}})
 
     def active_leases(self):
         out, kwargs = [], {
@@ -379,6 +388,12 @@ class RunCloud:
         status, _, body = self.call("DELETE", "/run-cloud/%s/%s" % (platform, urllib.parse.quote(session_id, safe="")))
         if status not in (200, 202, 204, 404, 410):
             raise HttpError(502, "run.cloud delete answered %d" % status)
+        return status
+
+    def delete_asset(self, asset_id):
+        status, _, _ = self.call("DELETE", "/run-cloud/assets/%s" % urllib.parse.quote(asset_id, safe=""))
+        if status not in (200, 202, 204, 404, 410):
+            raise HttpError(502, "run.cloud asset delete answered %d" % status)
         return status
 
     def tagged_sessions(self, platform, lease_id):
@@ -484,6 +499,8 @@ def release(store, rc, lease, reason, now):
         for sid in rc.tagged_sessions(lease["platform"], lease["lease_id"]):
             if sid not in done:
                 rc.delete_session(lease["platform"], sid)
+    for aid in sorted(lease.get("assets", ())):     # the uploads go with the lease: nothing of it outlives it
+        rc.delete_asset(aid)
     store.end(lease, reason, now)
 
 
@@ -532,7 +549,7 @@ def proxy(store, rc, lease, method, path, query, headers, body, now):
             return upload_asset(store, rc, lease, body, headers) + (False,)
         own = len(parts) >= 2 and parts[1] in lease.get("assets", set())
         ok = own and ((method == "POST" and len(parts) == 3 and parts[2] == "finalize") or
-                      (method == "GET" and len(parts) == 2))
+                      (method in ("GET", "DELETE") and len(parts) == 2))
         if not ok:
             raise HttpError(403, "only this lease's own uploads")
         return rc.call(method, "/run-cloud/" + "/".join(parts) + clean_query(query), body, headers) + (False,)
@@ -569,6 +586,8 @@ def proxy(store, rc, lease, method, path, query, headers, body, now):
         raise HttpError(403, "tags are set by the broker")
     if not rest and method == "POST":
         raise HttpError(403, "not allowed through the broker")
+    if rest and method == "POST":
+        check_asset_refs(body, lease)
     upstream = base + "/" + urllib.parse.quote(lease["session_id"], safe="") + "".join("/" + p for p in rest)
     # The bare session path takes no query: DELETE ?saveState=1 would save the simulator's apps and data as a state that
     # outlives the lease and that nothing here can delete.
@@ -579,12 +598,42 @@ def proxy(store, rc, lease, method, path, query, headers, body, now):
     return status, h, raw, ended
 
 
+def scoped_key(lease, key):
+    """An idempotency key scoped to the lease (one lease cannot replay another's call), 53 characters whatever its length."""
+    return "%s:%s" % (lease["lease_id"], hashlib.sha256(str(key).encode()).hexdigest()[:32])
+
+
 def scoped_headers(headers, lease):
-    """An Idempotency-Key is scoped to the lease, so one lease cannot replay another's call."""
     out = dict(headers)
     if out.get("idempotency-key"):
-        out["idempotency-key"] = "%s:%s" % (lease["lease_id"], out["idempotency-key"][:200])
+        out["idempotency-key"] = scoped_key(lease, out["idempotency-key"])
     return out
+
+
+def check_asset_refs(body, lease):
+    """A session call that names assets (install, camera-video, microphone-audio, gallery) may name only this lease's
+    own uploads: every key with "asset" in its name, at any depth, holding an id or a list of ids."""
+    if not body:
+        return
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return                                   # not JSON: names no asset run.cloud could resolve
+    mine = lease.get("assets", set())
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if "asset" in str(k).lower():
+                    ids = v if isinstance(v, list) else [v]
+                    if not all(isinstance(i, str) and i in mine for i in ids):
+                        raise HttpError(403, "only this lease's own uploads")
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(data)
 
 
 def upload_asset(store, rc, lease, body, headers):
@@ -603,9 +652,12 @@ def upload_asset(store, rc, lease, body, headers):
         raise HttpError(400, "byteSize must be a whole number of bytes, at most %d" % CONFIG["max_upload_bytes"])
     if not store.reserve_upload(lease["lease_id"]):
         raise HttpError(429, "this lease has made its %d uploads" % CONFIG["max_uploads"])
+    # A call that raises may still have made the asset upstream, so its slot stays spent; a refusal gives it back.
     status, h, raw = rc.call("POST", "/run-cloud/assets/uploads", json.dumps(req).encode(),
                              {**headers, "content-type": "application/json"})
-    if 200 <= status < 300:
+    if not 200 <= status < 300:
+        store.refund_upload(lease["lease_id"])
+    else:
         try:
             made = json.loads(raw or b"{}")
         except json.JSONDecodeError:
@@ -632,11 +684,15 @@ def create_session(store, rc, lease, base, headers, body, now):
         raise HttpError(400, "not a session create field: %s" % ", ".join(unknown)[:200])
     mine = lease.get("assets", set())
     wanted = req.get("installAssets") or []
+    placement = req.get("placementAssetId")
     if not isinstance(wanted, list) or not all(isinstance(a, str) and a in mine for a in wanted) or \
-            ("placementAssetId" in req and req["placementAssetId"] not in mine):
+            ("placementAssetId" in req and not (isinstance(placement, str) and placement in mine)):
         raise HttpError(403, "installAssets and placementAssetId must be this lease's own uploads")
     if "idempotencyKey" in req:
-        req["idempotencyKey"] = "%s:%s" % (lease["lease_id"], str(req["idempotencyKey"])[:200])
+        req["idempotencyKey"] = scoped_key(lease, req["idempotencyKey"])
+    ios = req.get("runcloud:options")
+    if ios is not None and (not isinstance(ios, dict) or set(ios) - IOS_OPTIONS):
+        raise HttpError(400, "runcloud:options takes only %s" % ", ".join(sorted(IOS_OPTIONS)))
     idle = duration_seconds(req.get("inactivityTimeout"))
     req["inactivityTimeout"] = "%ds" % max(MIN_IDLE_SECONDS, min(idle or CONFIG["idle_cap_seconds"], CONFIG["idle_cap_seconds"]))
     left = max(60, lease["max_expires_at"] - int(now))

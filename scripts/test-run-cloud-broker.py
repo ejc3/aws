@@ -105,9 +105,10 @@ class FakeDynamo:
             return True
         names = names or {}
         env = {"item": item, "v": {k: self._val(x) for k, x in (values or {}).items()}}
-        e = expr.replace("(attribute_not_exists", "attribute_not_exists").replace("uploads) AND", "uploads AND")
-        for k, n in names.items():
+        e = expr
+        for k, n in sorted(names.items(), key=lambda kv: -len(kv[0])):
             e = e.replace(k, n)
+        e = e.replace("(attribute_not_exists", "attribute_not_exists").replace("uploads) AND", "uploads AND")
         if e.startswith("attribute_not_exists(uploads) OR uploads < :max AND"):     # (A OR B) AND C
             rest = e.split(" AND ", 1)[1]
             return self._cond(item, rest, {}, values) and (
@@ -140,7 +141,7 @@ class FakeDynamo:
         names = ExpressionAttributeNames or {}
         values = ExpressionAttributeValues or {}
         expr = UpdateExpression
-        for k, n in names.items():
+        for k, n in sorted(names.items(), key=lambda kv: -len(kv[0])):
             expr = expr.replace(k, n)
         if expr.startswith("ADD "):
             for part in expr[4:].split(","):
@@ -205,6 +206,7 @@ class FakeRunCloud:
         self.lose_create = False
         self.replay_of = None
         self.assets = 0
+        self.deleted_assets = []
 
     def __call__(self, method, url, headers, body, timeout):
         assert headers["Authorization"] == "Bearer real-key", headers
@@ -232,6 +234,9 @@ class FakeRunCloud:
             rows = [r for r in self.sessions.values()
                     if "tag" not in want or "lease:" + r.get("tags", {}).get("lease", "") == want["tag"]]
             return 200, {"Content-Type": "application/json"}, json.dumps({"sessions": rows, "nextCursor": "x"}).encode()
+        if method == "DELETE" and path.startswith("/run-cloud/assets/"):
+            self.deleted_assets.append(path.rsplit("/", 1)[1])
+            return 204, {}, b""
         if method == "DELETE" and path.startswith("/run-cloud/ios/"):
             self.sessions.pop(path.rsplit("/", 1)[1], None)
             return 204, {}, b""
@@ -509,7 +514,8 @@ class ProxyTests(unittest.TestCase):
     def test_a_replayed_create_never_hands_over_another_lease_session(self):
         other = self.w.lease()
         self.w.http("POST", "/run-cloud/ios", other["token"], {"idempotencyKey": "k1"})
-        self.assertEqual(self.w.rc.calls[-1][2]["idempotencyKey"], other["lease_id"] + ":k1")   # scoped to the lease
+        sent = self.w.rc.calls[-1][2]["idempotencyKey"]
+        self.assertTrue(sent.startswith(other["lease_id"] + ":") and len(sent) == 53)       # scoped to the lease
         self.w.rc.replay_of = "sess-1"
         self.assertEqual(self.create({"idempotencyKey": "k1"})[0], 409)
         self.assertIn("sess-1", self.w.rc.sessions)                       # not deleted: it is the other lease's
@@ -552,6 +558,46 @@ class ProxyTests(unittest.TestCase):
         self.w.db.transact_write_items = flaky
         self.assertEqual(self.w.http("DELETE", "/v1/leases/" + self.lease["lease_id"], self.tok)[0], 200)
         self.assertEqual(len(tries), 3)
+
+    def test_session_calls_name_only_the_lease_assets_and_the_uploads_go_with_the_lease(self):
+        self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a.zip", "byteSize": 9})
+        self.create({})
+        ok = self.w.http("POST", "/run-cloud/ios/sess-1/install", self.tok, {"assetId": "as_1"})[0]
+        self.assertEqual(ok, 200)
+        for body in ({"assetId": "as_9"}, {"assetIds": ["as_1", "as_9"]}, {"media": {"assetId": "as_9"}}, {"assetId": ["x"]}):
+            with self.subTest(body=body):
+                self.assertEqual(self.w.http("POST", "/run-cloud/ios/sess-1/camera-video", self.tok, body)[0], 403)
+        self.assertEqual(self.w.http("DELETE", "/run-cloud/assets/as_1", self.tok)[0], 204)
+        self.assertEqual(self.w.http("DELETE", "/run-cloud/assets/as_9", self.tok)[0], 403)
+        self.w.http("DELETE", "/v1/leases/" + self.lease["lease_id"], self.tok)
+        self.assertIn("as_1", self.w.rc.deleted_assets)
+
+    def test_create_options_are_checked(self):
+        self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a.zip", "byteSize": 9})
+        self.assertEqual(self.create({"placementAssetId": ["as_1"]})[0], 403)          # not a 500
+        self.assertEqual(self.create({"runcloud:options": {"deviceName": "x", "hostId": "h"}})[0], 400)
+        self.assertEqual(self.create({"runcloud:options": "x"})[0], 400)
+        self.assertEqual(self.create({"runcloud:options": {"capabilities": ["push"], "platformVersion": "26.5"}})[0], 201)
+
+    def test_a_refused_upload_gives_its_slot_back(self):
+        real = self.w.rc.__call__
+        B.CONFIG["max_uploads"] = 1
+        try:
+            self.w.rc.__class__ = type("Refusing", (FakeRunCloud,), {"__call__": lambda self, m, u, h, b, t: (
+                (429, {"Content-Type": "application/json"}, b'{"error":"slow down"}') if u.endswith("/uploads")
+                else real(m, u, h, b, t))})
+            self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a", "byteSize": 9})[0], 429)
+            self.w.rc.__class__ = FakeRunCloud
+            self.assertEqual(self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a", "byteSize": 9})[0], 200)
+        finally:
+            B.CONFIG["max_uploads"] = 4
+
+    def test_every_attribute_in_an_expression_is_aliased(self):
+        src = (ROOT / "scripts" / "run-cloud-broker.py").read_text()
+        for expr in re.findall(r'(?:Update|Condition|Filter)Expression"?\s*[:=]\s*"([^"]+)"', src):
+            bare = [w for w in re.findall(r"(?<![#:\w])([a-z_]+)(?![\w(])", expr)
+                    if w not in ("pk",) and w.upper() not in ("SET", "ADD", "REMOVE", "AND", "OR")]
+            self.assertEqual(bare, [], expr)      # MINUTES and friends are DynamoDB reserved words
 
     def test_a_refused_create_can_be_tried_again(self):
         self.w.rc.refuse_create = True
