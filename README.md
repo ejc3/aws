@@ -109,7 +109,7 @@ is required when the stack eventually returns to the upstream provider namespace
 
 ### Family API staging releases
 
-Merging `ejc3/constellation` main runs its Family API deployment. The GitHub
+Merging `dolphin-labs-hq/dolphin-labs` main runs its Family API deployment (`family-deploy-api.yml`). The GitHub
 `family-stage` environment supplies `FAMILY_STAGE_DEPLOY_ROLE_ARN`. AWS verifies
 the GitHub-issued environment subject, repository identity and main branch before
 issuing short-lived credentials in the Family account. The ECR push permission
@@ -124,18 +124,38 @@ started and rejects stale retries. Its response acknowledges the roll request.
 The workflow verifies the commit and Family route on the public staging hostname.
 
 For the initial cutover, seed the rolling tag from the running API task's image
-digest. Apply the Family app stack from constellation to make only that ECR tag
+digest. Apply the Family app stack from dolphin-labs (`apps/family/infra`) to make only that ECR tag
 mutable and point the staging task at it. The release function refuses to roll
 a task that still uses the old fixed tag. To roll back after a failed smoke
 check, revert the change on main and deploy that commit through the same workflow.
 
-**Moving into `dolphin-labs-hq/dolphin-labs`** (its `docs/MONOREPO-MOVE.md`, phases 5 to 8). During the
-cutover `family-stage-api-ci` trusts two workflows, each on `main` in its repository's `family-stage`
-environment and pinned by `job_workflow_ref`: constellation's `deploy-family-api.yml` and dolphin-labs'
-`family-deploy-api.yml`. Both repositories have the main-only `family-stage` environment with
-`FAMILY_STAGE_DEPLOY_ROLE_ARN` (`family-stage-github.tf`). dolphin-labs sends `run_number + 1000` to the
-release function, because run numbers count per workflow. Phase 6 disables constellation's workflow before
-the first deploy from dolphin-labs. Phase 8 removes constellation's subject and environment.
+**Where it deploys from.** `family-stage-api-ci` trusts one workflow, dolphin-labs' `family-deploy-api.yml`, on
+`main` in its main-only `family-stage` environment, pinned by `job_workflow_ref`. That environment holds
+`FAMILY_STAGE_DEPLOY_ROLE_ARN` (`family-stage-github.tf`). dolphin-labs sends `run_number + 1000` to the release
+function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
+`docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
+
+### Family web staging
+
+Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms
+the existing staging review account belongs to the designated synthetic household. Add
+the object with `review_email` and `household_id` (a string) to the protected `people/addresses`
+input alongside its existing keys, then apply from the jumpbox. Keep both values out of Git
+and logs.
+
+Terraform sets the `FAMILY_STAGE_REVIEW_EMAIL` secret and the `FAMILY_STAGE_SMOKE_HOUSEHOLD`
+and `FAMILY_STAGE_SYNC_URL` variables in the `dolphin-labs` repository's main-only
+`cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
+
+Before releasing the web build, copy the public `stage.site_access_aud` from `/infra/family`
+into the Family app stack's private staging settings and apply that stack. The API uses the
+audience of `cloudflare_zero_trust_access_application.family_stage_check` to verify the
+signed assertion from the exact `family-stage` Worker hostname. People sign in once through
+Cloudflare Access.
+
+The workflow stops before deploying if a required input is missing. The browser smoke opens
+the Worker with its existing hostname-scoped Access service token. It then signs in to Family
+with the synthetic review account, verifies household membership and cleans up the changes it makes.
 
 ### Family public pages
 
@@ -462,6 +482,12 @@ simulator sessions and running non-persistent sandboxes left running: no inactiv
 cap (after 5 minutes), idle for 10 minutes (sandboxes only report activity, so for simulators it goes by age), or older
 than 60 minutes, whatever its timeouts. Anything tagged `keep=true`, persistent sandboxes and boxes are never deleted. The
 three numbers are the `run_cloud_reaper_*` variables; `{"dry_run": true}` shows the decisions without deleting.
+
+CI uses run.cloud through the `run-cloud-broker` Lambda (`run-cloud-broker.tf`), never with the key itself. Its URL is
+output `run_cloud_broker` and dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`. A job with `id-token: write`
+mints a GitHub OIDC token for audience `run-cloud-broker` and leases one simulator session for a few minutes; dolphin-labs'
+`.github/actions/run-cloud-lease` does it. The repositories it admits and the limits are the `run_cloud_broker_*`
+variables; AGENTS.md has the API. A rotated key reaches the broker within five minutes.
 
 The optional offline Suno utility uses games/suno-cookie (us-west-1), fetched at use time
 as SUNO_COOKIE through the same two dev roles. This is a full authenticated website
@@ -2020,6 +2046,33 @@ environment. Terraform creates that environment, limited to `main`, with the var
 named `AWS_TESTFLIGHT_ROLE_ARN`, because that name is GWW's repository variable. The environment holds no
 secrets. The beta review contact is set in App Store Connect itself.
 
+**Costume Party's internal TestFlight job (`testflight-costume.yml`).**
+`dolphin-labs-costume-testflight.tf` creates the `dolphin-labs-costume-testflight`
+role and `testflight-costume` environment in `dolphin-labs-hq/dolphin-labs`.
+The environment permits only `main`. The role's OIDC trust also pins that branch,
+this workflow, the environment, and the organization and repository IDs.
+
+Set `costume_testflight_bundle_id` and `costume_testflight_spotify_client_id` in
+the jumpbox checkout's git-ignored `terraform.tfvars`. Copy the existing values
+from Costume's app configuration, checking the bundle ID against App Store
+Connect and the client ID against the Spotify Developer Dashboard. Terraform
+checks for a dotted bundle ID and a 32-character alphanumeric client ID. Both
+inputs default to `null` so the role and environment can be provisioned first.
+Omitting either input later removes its GitHub variable, so retain both in every
+administration checkout used to apply. If either is absent, the workflow fails
+before building.
+
+Terraform supplies `COSTUME_API` from Costume staging and
+`COSTUME_TESTFLIGHT_ROLE_ARN` from the dedicated role. Verify all four variables
+with `terraform output dolphin_labs_costume_testflight`. These identifiers are
+plain GitHub environment variables and appear in Terraform plans and outputs;
+keep their values and raw output out of git and public issues. The role reads
+`games-worth-watching/app-store-connect` from AWS Secrets Manager; GitHub holds
+no signing secret. Before dispatching the merged workflow from `main`, complete
+the data cutover in dolphin-labs-hq/dolphin-labs#2503, confirm that the existing
+App Store Connect key and CI signing setup cover the app's team, and check the
+next build number against App Store Connect.
+
 #### Agent builds on the physical mini
 
 Use `ssh mini` from fcvm-arm as `ubuntu` or the Next.js `ejc3` container for new macOS CLI builds,
@@ -2243,6 +2296,10 @@ sudo systemctl enable --now "codex-rc@$USER.service"
 systemctl status "codex-rc@$USER.service" --no-pager
 codex remote-control start --json
 ```
+
+When the launcher opens a repository in Codex, it runs the automated welcome message
+read-only and restores the account and project's configured permissions for your first turn.
+Continuing the same thread preserves its history.
 
 Open Remote in ChatGPT while signed in to that same account and workspace. If it asks for
 a manual pairing code, generate one with:
@@ -2943,7 +3000,8 @@ TestFlight uploads from nextjs-dev stay unavailable until it holds a key. Once, 
    upload succeeds; on a failure, fix the cause and run the pipeline again.
 
 Only administration, nextjs-dev's role, fcvm-metal-arm's instance (dev-server-role pinned by `ec2:SourceInstanceARN`,
-so fcvm-metal-x86 cannot), and the two TestFlight upload roles can read it. `dolphin-labs-testflight` and
+so fcvm-metal-x86 cannot), and the dedicated TestFlight upload roles can read it. Family and Costume use the
+workflow-specific roles described above. `dolphin-labs-testflight` and
 `kid-sports-highlights-testflight` each accept GitHub OIDC only from their own repository's
 `.github/workflows/testflight.yml` on `main`. The output `kid_sports_highlights_testflight` supplies that
 repository's three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has

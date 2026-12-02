@@ -308,6 +308,14 @@ resource "aws_iam_policy" "dev_server_constellation_terraform" {
         [for k, c in local.mac_vm_ssh_clients : aws_secretsmanager_secret.mac_vm_ssh_access[k].arn if c.box == "fcvm"],
       )
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
+      }, {
+      # fcvm-arm checks the claw-master Messages API on the apps' own path (claw-master-tunnel.tf) with the agent-checks
+      # token only, its instance only. Here for the same reason as the statement above.
+      Sid       = "ReadTheClawMasterApiChecksToken"
+      Effect    = "Allow"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = [for name, app in local.claw_master_api_apps : aws_secretsmanager_secret.claw_master_api_access[name].arn if app.agent_checks]
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
     }]
   })
   tags = { Name = "assume-constellation-terraform", Managed = "terraform" }

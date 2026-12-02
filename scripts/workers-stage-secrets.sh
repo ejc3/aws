@@ -141,7 +141,7 @@ if sys.argv[1] == "dolphin-labs":
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "lights":
-    required = {"LIGHTS_AWS_ACCESS_KEY_ID", "LIGHTS_AWS_SECRET_ACCESS_KEY", "LIGHTS_BEDROCK_REGION", "LIGHTS_BEDROCK_MODEL"}
+    required = {"LIGHTS_AWS_ACCESS_KEY_ID", "LIGHTS_AWS_SECRET_ACCESS_KEY", "LIGHTS_BEDROCK_REGION", "LIGHTS_BEDROCK_MODEL", "LIGHTS_ADMIN_SECRET"}
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))

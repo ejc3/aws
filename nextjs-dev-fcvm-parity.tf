@@ -142,7 +142,7 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         Resource = aws_ssm_parameter.astryx.arn
       },
       {
-        # Apply ejc3/constellation's infra/apps/family (family-account.tf): its apply role trusts nextjs-dev-role too.
+        # Apply dolphin-labs-hq/dolphin-labs's apps/family/infra/apps/family (family-account.tf): its apply role trusts nextjs-dev-role too.
         Sid      = "FamilyApply"
         Effect   = "Allow"
         Action   = "sts:AssumeRole"

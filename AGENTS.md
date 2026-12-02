@@ -286,6 +286,55 @@ broad `terraform init -upgrade`, which can advance unrelated `~>` providers.
 - There is no application database. DynamoDB is limited to Terraform locking and runner
   registration claims. Older notes about Aurora Serverless auto-pause no longer apply
 
+### Spend crawl (spend-crawl.tf)
+
+Every 15 minutes the Lambda `spend-crawl` (`scripts/spend-crawl.py`) records what we spend on things billed by the
+minute, second or hour, with dimensions (service, kind, project or repository, person, box, account, CI job, session).
+Owner, 2026-12-02: each provider's own billing data where one exists, a feed rather than polling where one is offered,
+and an estimate only as a labelled fallback. Every row carries its `basis`: `billed`, `billed-quantity` (the provider's
+billed quantity times our plan's price) or `estimate`.
+
+- **Sources.** run.cloud `/run-cloud/usage` counters (billed), Browserbase `/v1/projects/{id}/usage` counters
+  (billed-quantity), GitHub's billing usage API (billed, daily, replaces today and yesterday), and a CUR 2.0 Data Export
+  (`aws_bcmdataexports_export.spend_crawl`: hourly, resource level, every account in the organization) that AWS delivers
+  into the crawler's bucket at least daily; the crawler reads it when its `Manifest.json` changes. The counters'
+  change is shared among the sessions that ran in the window, so the shares add up to the bill. For the hours the export
+  has not settled (later than its newest EC2 hour minus 6), this account's instances times spot or list price stand in
+  (`aws-estimate`); an hour counts one or the other, never both. Claude and Bedrock use is in `ClawMaster`, not here.
+- **The fetchers and scrapers** (owner, 2026-12-02: "make sure we have pulls for all our fetcher / scraper services"):
+  - **DeepSeek:** `/user/balance` (billed). A drop in the USD balance is spend; a rise is a top-up, re-baselined and
+    reported.
+  - **ScrapingDog:** `/account` credits used x `spend_crawl_scrapingdog_usd_per_credit` (billed-quantity). A drop is
+    the monthly credit period restarting.
+  - **Cloudflare Browser Run:** browser time per hour from GraphQL `browserRenderingBrowserTimeUsageAdaptiveGroups`,
+    read with the read-only `cloudflare-observability-token` and never the Browser Run write token, x
+    `spend_crawl_cloudflare_browser_usd_per_hour`. It leaves out the 10 included hours and the concurrent-browser charge.
+  - **Exa:** per-key daily cost from its Team Management API (billed). Inert until `spend-crawl/exa` holds a service key.
+  - **Secret policies:** the crawler reads `deepseek/api-key`, `scrapingdog/api-key` and the observability token by exact
+    ARN. Each of their policies names it for that secret alone (`local.spend_crawl_search_keys`, not the shared reader
+    lists).
+- **Data.** Bucket `spend-crawl-<account id>` (us-west-1): `rollup/latest.json` (24 h at 15 minutes, a week hourly
+  and daily, 30 days daily, by service, project, person and kind, top spenders, burn rate), `raw/date=YYYY-MM-DD/` (every
+  row with its session, instance and CI job ids; 400 days), `state/state.json.gz` (its memory; versioned), `cur/` (the
+  export). The claw-master dashboard Worker's read-only key may `GetObject` `rollup/latest.json` only. CloudWatch
+  namespace `Spend` holds a few series (`SpendUSD`, `ActiveUnits`, `SourceUp`); keep per-person and per-session detail out
+  of it (every dimension value is a billed metric).
+- **Dimensions come from tags.** The export carries the cost allocation tags activated here (`Name`, `PboxOwner`,
+  `PboxLaunchedBy`, `Repo`, `JobId`, `Role`, `RunnerGroup`, plus `Project`, `Purpose` and `Fleet` from elsewhere), from
+  activation onward. run.cloud sessions are attributed by their `tags` (`project`/`repo`, `user`, `run`) and Browserbase
+  sessions by `userMetadata` (same keys): set them at create and the crawl shows them.
+- **GitHub is inert until the owner mints a token** (no App or admin PAT here can read billing: both 403). Put
+  `{"owners": [{"name": "dolphin-labs-hq", "type": "org", "token": "..."}, {"name": "ejc3", "type": "user", "token": "..."}]}`
+  into `spend-crawl/github` from a 0600 file: fine-grained tokens with read-only billing access (organization
+  Administration read for the organization, Plan read for the user). Until then the source reports `unconfigured`.
+- **Exa is inert until the owner has a Team Management service key** (Exa enables it per team, on request). Put
+  `{"service_key": "...", "api_keys": [{"id": "<key publicId>", "name": "<what it is for>"}]}` into `spend-crawl/exa`
+  from a 0600 file.
+- **Not crawled:** Namespace, Blacksmith and MacRun (no credential of theirs exists here; a read-only billing key from
+  each would add them).
+- `aws lambda invoke --function-name spend-crawl --payload '{"dry_run": true}' --cli-binary-format raw-in-base64-out
+  /dev/stdout` crawls and writes nothing. Alarms (cost-alerts): two failed runs in 30 minutes, none for 45.
+
 ### Ohio (us-east-2) is being prepared, not yet used
 
 The 2026-10-03 cost review found us-west-1 is the most expensive US region (on-demand and EBS 17-20% over the
@@ -908,6 +957,34 @@ access token returns 401). One box therefore owns each login: `claude-master-ser
   `scripts/claw-master-mac-bundle.sh OUTDIR` (an administrator action; it contains the token). The
   certificate listener on the private address is unchanged: dev boxes keep per-box certificates. Never
   put the open port in a security group or bind it to anything but loopback.
+- **Apps calling Claude through the pool** (the Messages API endpoint; `claw-master-tunnel.tf`). An app (a site's
+  server code, a script, the Agent SDK) calls `https://inference-api.cc-games.dev/v1/messages` (and
+  `/v1/messages/count_tokens`, nothing else) with its own Cloudflare Access service token. No certificate, no AWS access
+  and no Anthropic key: the token is the whole credential. Only the credit API keys, then Bedrock, then the paid key serve
+  it, never a subscription (a subscription's login is for Claude Code and claude.ai, and the credits' terms cover the API
+  and the Agent SDK, not Claude Code); interactive Claude Code pointed at it is refused.
+  - **Getting a token.** Each app has an entry in `local.claw_master_api_apps` and its own secret
+    `claude-master/api-access/<name>` (us-west-1), JSON `{"base_url","client_id","client_secret"}`, readable by
+    administrators only (`agent-checks` also by fcvm-arm, for checking the endpoint). A new app is a pull request adding
+    its entry; once applied, give the app the value in its own environment (a site's server-side variables, written the
+    `vercel-env.tf` way; never `NEXT_PUBLIC_`, a repository or a log). Revoking one app is removing its entry.
+  - **Calling it.** Point the SDK at the base URL and send the two Access headers on every request. The SDK's API key is
+    required by the SDK but unused (it is dropped):
+    `new Anthropic({ baseURL: env.CLAW_API_BASE_URL, apiKey: "unused", defaultHeaders: { "CF-Access-Client-Id": env.CLAW_API_CLIENT_ID, "CF-Access-Client-Secret": env.CLAW_API_CLIENT_SECRET } })`;
+    in Python `anthropic.Anthropic(base_url=..., api_key="unused", default_headers={...})`. From a shell, send the
+    headers on curl's stdin, never as arguments:
+    `printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\nanthropic-version: 2023-06-01\ncontent-type: application/json\n' "$ID" "$SECRET" | curl -sS -H @- https://inference-api.cc-games.dev/v1/messages/count_tokens -d '{"model":"claude-haiku-4-5","messages":[{"role":"user","content":"hi"}]}'`
+    (a token count is free on Bedrock and on the credit keys). Without a valid token, Access refuses the request (a redirect to
+    its login page or a 403); it never reaches the API.
+  - **What it serves.** The credit keys serve every model their organizations have; Bedrock only the models it was
+    checked to serve (in `us-east-1`: Opus 5.5, Opus 5, Sonnet 5, Opus 4.8, Haiku 4.5; not Sonnet 5.5, Haiku 5.5 or
+    Fable 5.2). With nothing able to take a request the answer is a 429; back off and retry. Stream long requests:
+    Cloudflare ends a response that sends nothing for 100 seconds.
+  - **On the server.** Envoy listens on `127.0.0.1:8445` and passes it to the active color's `--api-loopback` port
+    (18445 / 28445); `claw-master-status` says `apps' API: listening`. Envoy takes a new listener only when restarted,
+    which the bootstrap never does: after the apply that added it, restart Envoy once at a quiet moment
+    (`sudo systemctl restart envoy` drops the connections in flight). Never put 8445 in a security group or bind it to
+    anything but loopback.
 - **Client certificates renew themselves** (`claw-master-cert-renew.tf`, `scripts/claw-master-cert-renew.py`). A Lambda runs daily at
   08:00 UTC; for each client in `local.claw_master_clients` it reads the certificate's end date over SSM and, with under 14 days
   left, renews it: the client makes a NEW key and request (the key never leaves the box), the server signs it, the client verifies it
@@ -1504,13 +1581,15 @@ Available if a task needs them; neither needs a key on disk.
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
-  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games` and `dolphin-maps-loop-signals` (one bundle) on EventBridge
+  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals` and `dolphin-maps-loop-pems` (one bundle) on EventBridge
   schedules in America/Los_Angeles time (live samples every 5 minutes on weekday mornings, the sweep on Sunday night,
   the refit an hour later, the games at 05:15 daily with `balldontlie/api-key`; all off until
   `dolphin_maps_loop_enabled`; one failed sweep, refit or games pass alarms; the sweep function also runs the week passes
   on the month's first Saturday from 20:00, one a day of the week 20 minutes apart, and the weekend pass on
   Thursday 23:00, on the same switch; the signals pass nightly at 02:30 on its own, `dolphin_maps_signals_enabled`,
-  with `dolphin-maps/drives-read`), reading `browserbase/credentials`
+  with `dolphin-maps/drives-read`; `dolphin-maps-loop-pems` every 5 minutes on its own switch,
+  `dolphin_maps_pems_feed_enabled`, keeping each snapshot of Caltrans PeMS's real-time feed under `pems-feed/` in the
+  bucket, never replaced, which only administration deletes and dev-server-role reads), reading `browserbase/credentials`
   and committing to the repository through its own GitHub App (`github-app/dolphin-maps-loop`, contents
   write on dolphin-maps only; the function and the jumpbox role read it). Every pass journals each page's
   text to `journal/` in the `dolphin-maps-loop-<account>` bucket; dev-server-role reads it for replays.
@@ -1554,8 +1633,30 @@ Available if a task needs them; neither needs a key on disk.
   secret, writes its own log group and publishes its own namespace, nothing else. Alarms (cost-alerts): two failed runs in 15
   minutes, or no run for 15. `aws lambda invoke --function-name run-cloud-reaper --payload '{"dry_run": true}'
   --cli-binary-format raw-in-base64-out /dev/stdout` shows the decisions without deleting anything.
+- **The run.cloud broker** (`run-cloud-broker.tf`, `scripts/run-cloud-broker.py`; owner, 2026-12-02): how CI uses run.cloud
+  WITHOUT the key. A Lambda function URL (output `run_cloud_broker`; dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`).
+  A job with `permissions: id-token: write` mints a GitHub OIDC token for audience `run-cloud-broker` and calls
+  `POST /v1/leases` `{"minutes": 20}` with it as the Bearer; only repositories in `var.run_cloud_broker_repositories` are
+  admitted, pinned to their repository and owner ids, and never from a `pull_request_target` run (fork PRs get no token).
+  The answer holds a lease token: set `RUN_CLOUD_API_URL` to the broker URL and `RUN_CLOUD_API_KEY` to the lease token and
+  the `runcloud` CLI works as before for ONE session (create with the SDK's session fields only, its own calls, the asset
+  upload an `--install` makes; a list shows only it; tags, PUT/PATCH, other sessions, sandboxes and account calls are
+  refused; paths are checked segment by segment and rebuilt, so `..`, `%` and empty segments are refused). Uploads are
+  capped (4 a lease, 2 GiB each), only a lease's own uploads can be finalized, read, deleted or named by a session call
+  (install, camera-video, microphone-audio, gallery), and they are deleted when the lease ends; `restoreState`,
+  `saveState`, `orgId` and `devHost` are refused, and an idempotency key is scoped to the lease. Not through the broker:
+  the SDK's `settings` (PATCH), streamed logs and audio, and answers over 6 MB (the Lambda limit). dolphin-labs'
+  `.github/actions/run-cloud-lease` does the lease and its release.
+  `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends the lease (not a session's own `--hard-timeout`, which run.cloud
+  enforces: ask for a hard timeout as long as the lease may run), `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
+  sweep every minute deletes the session of an expired lease. Limits: 30 minutes a lease, 55 with renewals (under the
+  reaper's 60), 3 open per repository, 6 in all, 600 minutes a UTC day (the variables; unused minutes come back when a lease
+  ends early), 10 concurrent function runs. A lease and its counters change in one transaction. A create whose answer was
+  lost is found by its `lease` tag and deleted with the lease. Leases are in the DynamoDB table
+  `run-cloud-broker` for a week; each request is one JSON line in `/aws/lambda/run-cloud-broker` (lease, repo, run, actor,
+  route, status). Prefer it to a repository secret holding the key: the key stays in Secrets Manager and the function.
 
-- **Family's Telegram bot** (constellation `docs/FAMILY.md`, "Messaging surfaces").
+- **Family's Telegram bot** (dolphin-labs `docs/family/FAMILY.md`, "Messaging surfaces").
   `family/telegram-bot` in us-west-1, JSON `{"TELEGRAM_BOT_TOKEN": ...}`. The secret's own policy, in
   `family/apple-development`'s shape (`family-apple-signing.tf`), admits administration, the metal boxes (read) and the owner's
   nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
@@ -1633,6 +1734,14 @@ Available if a task needs them; neither needs a key on disk.
   `retry-after` included, and it backs off itself. Readable by dev-server-role, nextjs-dev-role (the owner's container: every
   member container's session denies it) and admins. Export it as `CLAUDE_MASTER_BACKUP_API_KEY` from
   `get-secret-value`; never into a file in a repo, a command line or a commit.
+- **claw-master's backups before that key** (server only). From the release with `--credit-api-keys`,
+  `--bedrock-region` and `--api-loopback` (ejc3/CLIProxyAPI#51, #53), the apps' API endpoint (below, "Apps calling
+  Claude through the pool"; never Claude Code, which keeps the subscriptions and the paid key) is served by, in order:
+  the API keys holding the subscriptions' monthly API credits (`claude-master/credit-api-keys`, a JSON list `[{"name","key","renews_day"}]`, soonest renewal
+  first; readable by the server's role and admins only, value set out of band once a Console organization is linked to
+  a plan under claude.ai Settings > Billing > API credits), then Claude in Amazon Bedrock (bedrock-mantle in
+  `us-east-1`, signed with the server's role, `bedrock-mantle:CreateInference` and `CountTokens` on its projects there only), then the paid key above.
+  The server log names the backup in use; the routing summary's `backup=` lists each one's state.
 - **Cloudflare logs and metrics**, metal boxes and nextjs-dev. `cloudflare-observability-token` (us-west-1) is a
   long-lived READ-ONLY Cloudflare token (`cloudflare-observability.tf`): Workers Logs and the telemetry query API, live
   `wrangler tail`, the GraphQL Analytics API, Workers versions and deployments, Logpush jobs and the request tracer for
@@ -1886,6 +1995,18 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   `LIGHTS_PHOTOS_ARCHIVE`; load with `scripts/workers-stage-secrets.sh lights` after a deploy. Alarm
   `lights-gear-photos-moderation-volume` (constellation account, on `constellation-alerts`) fires above 200 checks an
   hour. Rotate: `terraform apply -replace='aws_iam_access_key.lights_gear_photos_worker["stage"]'`, then the loader.
+- **Lights' nightly backups** (`lights-backups.tf`): the private R2 bucket `lights-backups` (no public domain, `prevent_destroy`,
+  bound in constellation's `apps/lights-web/wrangler.jsonc` as `BACKUPS`; the deploy token binds it by name, no R2 grant). Each
+  night, per account, between 02:00 and 05:59 UTC, the Worker writes a dump of each house's and the account's Durable Object
+  SQLite, plus receipts and tracking records, under `backups/<account key>/<YYYY-MM-DD>/...`, never overwriting an earlier
+  day (R2 has no versioning: the days are the versions). Retention: a lifecycle rule deletes objects 31 days after creation,
+  so a backup is kept 30 full days and no copy outlives about a month (the privacy policy's "deleted within 30 days, backups
+  included"; Delete My Data also removes an account's backups itself on day 23). A precondition fails a plan whose days leave
+  30 to 31. Not in it: photos of gear (the versioned S3 archive above) and raw receipt mail (`lights-receipts`). Restore
+  commands: constellation `docs/LIGHTS.md`, "Restore steps". The operator secret is `lights/admin-secret` (us-west-1, a random
+  string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
+  in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
+  `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
@@ -2081,7 +2202,7 @@ Astryx sync (the sync server of ejc3/astryx-swift: Postgres, zero-cache and the 
 Each app moves to a member account of its own (ejc3/constellation `docs/APP-ACCOUNTS.md`), built by one call of
 `modules/app-account`, which is what `astryx-account.tf` and `astryx-stage.tf` build for Astryx, generalised. Family is the
 first: `family`, in OU `Family`, root address the `family_account` key of `people/addresses`. What runs inside is
-ejc3/constellation's `infra/apps/family` (from its `infra/modules/app`), applied there with `family-terraform`.
+dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/family/infra/modules/app`), applied there with `family-terraform`.
 
 - **The module builds:** the account (`close_on_deletion = false`, `prevent_destroy`) and its OU; the guardrail SCP on that
   OU only (the app's region, global services exempt; no leaving the organization; no IAM users, keys or console passwords;
@@ -2101,7 +2222,7 @@ ejc3/constellation's `infra/apps/family` (from its `infra/modules/app`), applied
 - **Sending domain (optional, `email.tf`):** an SES domain identity in the app's account with Easy DKIM and a custom MAIL
   FROM (`bounce.<domain>`), their records in the zone, and the From address in the pointer (`email`). Nothing here can
   send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
-  `family-mail.dolphin-labs.dev`, its sign-in codes (constellation docs/FAMILY.md, "Family's own sign-in"). Once, by
+  `family-mail.dolphin-labs.dev`, its sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"). Once, by
   hand: SES production access for the app's account in its region, as for the work address below.
 - **First apply** of a new account: the account first (`-target=module.<app>_account.aws_organizations_account.this`), then
   everything, as for every account.
@@ -2150,6 +2271,13 @@ stock server answers that with an empty 500, and the token is checked before any
 replaced: 74 s measured for a stopped task. A probe Lambda, alarms on the topic `dolphin-alerts` and the dashboard
 `dolphin-platform` watch it.
 
+Staging is moving to a tunnel, a task and a Valkey of its own (dolphin-labs#2300): a staging-only load test on 2026-12-02
+saturated the shared task's CPU (srh-stage and the shared cloudflared) and production's probe took 7.2 s. Here that is
+the `dolphin-redis-stage` tunnel and the `dolphin-redis/stage` secret (its connector token and the staging REST token);
+`local.dolphin_redis_stage_own_tunnel` moves kv-stage's DNS to it once dolphin-aws's `redis-stage` service is running,
+and `local.dolphin_redis_shared_serves_stage = false` then drops kv-stage from the shared tunnel. The header of
+`dolphin-redis.tf` has the order.
+
 This repository still owns what the task reads: the tunnel, its DNS (`https://kv.gamesworthwatching.com` for production,
 `https://kv-stage.gamesworthwatching.com` for staging) and the tokens, in `dolphin-redis/instance` (tunnel and REST tokens,
 read by the task) and `dolphin-redis/clients` (each consumer's URL and token) in the Dolphin account, because they are
@@ -2157,7 +2285,9 @@ Cloudflare's and Cloudflare credentials stay off nextjs-dev. No inbound rule: th
 with Upstash. Consumers: the production Worker (via `vercel-env/dolphin-labs/production`), the staging Worker
 (`workers-stage/dolphin-labs`), the news pass (`dolphin-labs/news`) and the dolphin-labs repository's `KV_REST_API_*`
 Actions secrets. Rotate a token with `terraform apply -replace='random_password.dolphin_redis_token["prod"]'` here, then
-start a new task so it reads the secret again, and copy the new value to those consumers. The service is in the Dolphin
+start a new task so it reads the secret again, and copy the new value to those consumers. The staging token is also in
+`dolphin-redis/stage`, read by dolphin-aws's `redis-stage` service: after rotating `["stage"]`, force a new deployment of
+that service too (`--service redis-stage`), and of `redis` while it still runs srh-stage. The service is in the Dolphin
 account, so the restart needs a session there, not this account's credentials: from a jumpbox, assume
 `OrganizationAccountAccessRole` in the Dolphin account as `scripts/workers-stage-secrets.sh` does (output
 `dolphin_account_id` has the id) and run `aws ecs update-service --region us-west-1 --cluster dolphin --service redis
