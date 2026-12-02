@@ -40,6 +40,8 @@ EXPECTED_RULES = {
     "config-custom-recorder-role-by-design": (["Config.1"], "", []),
     "public-ip-assignment-by-design": (["EC2.25", "ECS.2"], "", []),
     "nextjs-ct-session-policies-by-design": (["IAM.1"], "PREFIX", [IAM_PREFIX]),
+    # The one public Lambda function: run-cloud-broker's URL, which authenticates every call itself.
+    "run-cloud-broker-public-url-by-design": (["Lambda.1"], "EQUALS", ["aws_lambda_function.run_cloud_broker.arn"]),
 }
 # The one tag-scoped rule: Dolphin's podcast speech-to-text workers, whose instance ids change every Batch run.
 WHISPER_RULE = "dolphin-podcast-whisper-public-ip-by-design"

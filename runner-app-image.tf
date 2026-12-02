@@ -71,7 +71,9 @@ locals {
       script = "node-web-runner.sh"
       # .github/workflows/ci.yml, cloudflare-stage.yml, refresh-publish.yml; web/package-lock.json;
       # rust-toolchain.toml (the engine, built natively and to WebAssembly by cf:build and the engine job, and the
-      # policy lint; every job installs it through .github/actions/engine-rust);
+      # policy lint; every job installs it through .github/actions/engine-rust; the iPhone and Mac app's static
+      # library, cross-compiled for the four Apple targets and checked with llvm-tools' llvm-nm by
+      # apps/native/scripts/engines.mjs --cross, dolphin-labs#3421);
       # ci.yml's PostgreSQL step (the Aurora DSQL shadow tests start a throwaway PostgreSQL 16 with initdb).
       versions = {
         NODE_MAJOR          = "22"
@@ -79,8 +81,8 @@ locals {
         PLAYWRIGHT_VERSION  = "1.62.1"
         PLAYWRIGHT_BROWSERS = "chromium,webkit"
         RUST_TOOLCHAIN      = "1.99.1"
-        RUST_COMPONENTS     = "rustfmt,clippy"
-        RUST_TARGETS        = "wasm32-unknown-unknown"
+        RUST_COMPONENTS     = "rustfmt,clippy,llvm-tools"
+        RUST_TARGETS        = "wasm32-unknown-unknown,aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin"
         APT_PACKAGES        = "postgresql-16"
       }
     }

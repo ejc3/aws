@@ -163,6 +163,42 @@ class ServiceTests(unittest.TestCase):
         # An invalid reserve fails the plan instead of reaching the server.
         self.assertIn("r.reserve >= 0 && r.reserve <= 100", TF)
 
+    def test_the_backups_reach_the_server_only_when_its_binary_has_them(self):
+        serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]
+        # Each flag goes only to a binary that has it, so an older binary still starts.
+        self.assertIn('grep -qa -- --credit-api-keys "$bin"', serve)
+        self.assertIn('grep -qa -- --bedrock-region "$bin"', serve)
+        self.assertIn('"$${backups[@]}"', serve)
+        # The credit keys come from their secret into the environment, never argv or disk, like the paid key.
+        self.assertIn("--secret-id claude-master/credit-api-keys", serve)
+        self.assertIn('export CLAW_MASTER_CREDIT_API_KEYS="$credit"', serve)
+        self.assertIn("backups+=(--credit-api-keys env:CLAW_MASTER_CREDIT_API_KEYS)", serve)
+        # The one pipe allowed is the shape check into jq (printf is a builtin: no argv, no file).
+        self.assertNotRegex(serve.replace("printf '%s' \"$credit\" | jq -e", ""), r'\$credit"?\s*[|>]')
+        self.assertIn('claw_master_bedrock_region = "us-east-1"', TF)
+
+    def test_only_administration_and_the_server_read_the_credit_keys_and_bedrock_is_one_action(self):
+        secret = block("aws_secretsmanager_secret", "claw_master_credit_api_keys")
+        self.assertIn('name                    = "claude-master/credit-api-keys"', secret)
+        policy = block("aws_secretsmanager_secret_policy", "claw_master_credit_api_keys")
+        self.assertIn('Effect    = "Deny"', policy)
+        self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.claw_master_server[0].arn])", policy)
+        grant = block("aws_iam_role_policy", "claw_master_server_backups")
+        self.assertIn("Resource = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn", grant)
+        self.assertIn('Action    = ["bedrock-mantle:CreateInference", "bedrock-mantle:CountTokens"]', grant)
+        self.assertIn('Resource  = "arn:aws:bedrock-mantle:${local.claw_master_bedrock_region}:${data.aws_caller_identity.current.account_id}:project/*"', grant)
+        self.assertIn('"aws:RequestedRegion" = local.claw_master_bedrock_region', grant)
+        self.assertNotIn("bedrock:*", grant)
+        self.assertNotIn("bedrock-mantle:*", grant)
+
+    def test_a_malformed_credit_keys_value_is_ignored_not_fatal(self):
+        serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]
+        gate = serve[serve.index('if [ -n "$credit" ]'):serve.index("unset credit")]
+        self.assertIn("printf '%s' \"$credit\" | jq -e", gate)
+        self.assertIn('keys == ["key", "name", "renews_day"]', gate)
+        self.assertIn("credit keys ignored", gate)
+        self.assertLess(gate.index("jq -e"), gate.index("export CLAW_MASTER_CREDIT_API_KEYS"))
+
     def test_the_rendered_script_is_valid_bash(self):
         m = re.search(r"claw_master_server_user_data = <<SCRIPT\n(.*?)\nSCRIPT", TF, re.S)
         self.assertTrue(m)
@@ -651,6 +687,94 @@ class TunnelTests(unittest.TestCase):
         self.assertIn("cloudflared access tcp", BUNDLE)
 
 
+class AppAPITests(unittest.TestCase):
+    """The apps' Messages API: its own hostname, one service token per app, a loopback port behind Envoy."""
+
+    def test_the_api_port_is_loopback_only_and_never_in_a_security_group(self):
+        self.assertIn('api = "127.0.0.1:${local.claw_master_api_port}"', TF)
+        self.assertIn("apps=(--api-loopback 127.0.0.1:$api)", TF)
+        self.assertNotRegex(TF, r"--api-loopback\s+(0\.0\.0\.0|\$\{local\.claw_master_server_ip\})")
+        sg = block("aws_security_group", "claw_master_server")
+        self.assertNotIn("claw_master_api_port", sg)
+        self.assertRegex(TUN, r"claw_master_api_port\s+=\s+8445")
+
+    def test_the_tunnel_routes_the_api_hostname_over_http_to_loopback_before_the_catch_all(self):
+        cfg = tblock("cloudflare_zero_trust_tunnel_cloudflared_config", "claw_master")
+        rule = 'hostname = local.claw_master_api_hostname\n        service  = "http://127.0.0.1:${local.claw_master_api_port}"'
+        self.assertIn(rule, cfg)
+        self.assertLess(cfg.index(rule), cfg.index("http_status:404"))
+        self.assertIn("cloudflare_zero_trust_access_application.claw_master_api", cfg)  # no routing before Access
+        dns = tblock("cloudflare_dns_record", "claw_master_api")
+        self.assertIn("cloudflare_zero_trust_access_application.claw_master_api", dns)
+        self.assertIn("proxied = true", dns)
+
+    def test_only_the_apps_tokens_reach_it_no_person_no_mac_and_no_wildcard(self):
+        pol = tblock("cloudflare_zero_trust_access_policy", "claw_master_api")
+        self.assertIn('decision         = "non_identity"', pol)
+        self.assertIn("cloudflare_zero_trust_access_service_token.claw_master_api[name].id", pol)
+        self.assertNotRegex(pol, r"email|everyone|group|login_method|claw_master_macs|windows_pc")
+        app = tblock("cloudflare_zero_trust_access_application", "claw_master_api")
+        self.assertIn("domain           = local.claw_master_api_hostname", app)
+        self.assertEqual(app.count("id         ="), 1, "exactly one policy")
+        self.assertNotIn("*", re.search(r'claw_master_api_hostname\s+=\s+"([^"]+)"', TUN).group(1))
+        # The Macs' application does not admit the apps.
+        self.assertNotIn("claw_master_api", tblock("cloudflare_zero_trust_access_policy", "claw_master_macs"))
+
+    def test_each_app_has_its_own_token_and_secret_and_only_the_checker_is_readable_from_fcvm(self):
+        apps = re.search(r"claw_master_api_apps = \{(.*?)\n  \}", TUN, re.S).group(1)
+        self.assertIn('"dolphin-labs" = { description = "dolphin-labs apps (the news pass)", agent_checks = false }', apps)
+        self.assertIn('"agent-checks" = { description = "checks of the endpoint from fcvm-arm", agent_checks = true }', apps)
+        for kind, name in (("cloudflare_zero_trust_access_service_token", "claw_master_api"),
+                           ("aws_secretsmanager_secret", "claw_master_api_access"),
+                           ("aws_secretsmanager_secret_version", "claw_master_api_access"),
+                           ("aws_secretsmanager_secret_policy", "claw_master_api_access")):
+            self.assertIn("for_each", tblock(kind, name))
+        self.assertIn('name                    = "claude-master/api-access/${each.key}"', tblock("aws_secretsmanager_secret", "claw_master_api_access"))
+        ver = tblock("aws_secretsmanager_secret_version", "claw_master_api_access")
+        self.assertIn("claw_master_api[each.key].client_secret", ver)
+        self.assertIn('base_url      = "https://${local.claw_master_api_hostname}"', ver)
+        pol = tblock("aws_secretsmanager_secret_policy", "claw_master_api_access")
+        self.assertIn('Effect    = "Deny"', pol)
+        self.assertIn("concat(local.games_mp_admin_principals, each.value.agent_checks ? [aws_iam_role.dev_server.arn] : [])", pol)
+        self.assertNotIn("claw_master_server", pol)  # the server never needs an app's token
+        # dev-server-role's inline policies are full: the read rides on the managed assume-constellation-terraform.
+        self.assertNotIn('resource "aws_iam_role_policy" "dev_server_claw_master_api_checks"', TUN)
+        managed = (ROOT / "constellation-account.tf").read_text()
+        grant = managed[managed.index('Sid       = "ReadTheClawMasterApiChecksToken"'):]
+        grant = grant[:grant.index("}, {") if "}, {" in grant else len(grant)]
+        self.assertIn("aws_secretsmanager_secret.claw_master_api_access[name].arn if app.agent_checks", grant)
+        self.assertIn('"ec2:SourceInstanceARN" = local.constellation_applier_instance_arn', grant)
+
+    def test_the_connector_checks_access_on_the_api_hostname(self):
+        cfg = tblock("cloudflare_zero_trust_tunnel_cloudflared_config", "claw_master")
+        api = cfg[cfg.index("hostname = local.claw_master_api_hostname"):cfg.index('{ service = "http_status:404" }')]
+        self.assertIn("required  = true", api)
+        self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.claw_master_api.aud]", api)
+
+    def test_the_server_gets_the_flag_only_when_its_binary_has_it(self):
+        serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]
+        self.assertIn('if grep -qa -- --api-loopback "$bin"; then apps=(--api-loopback 127.0.0.1:$api); fi', serve)
+        self.assertIn('"$${apps[@]}"', serve)
+        colors = re.search(r"claw_master_colors = \{(.*?)\n  \}", TF, re.S).group(1)
+        self.assertIn("blue  = { port = 18443, open_port = 18444, api_port = 18445 }", colors)
+        self.assertIn("green = { port = 28443, open_port = 28444, api_port = 28445 }", colors)
+
+    def test_envoy_passes_the_api_port_and_an_older_box_gets_only_the_new_endpoint(self):
+        cfg = envoy_config()
+        self.assertIn('api = "127.0.0.1:${local.claw_master_api_port}"', cfg)
+        self.assertIn('%{for name in ["cert", "open", "api"]~}', cfg)
+        e = TF[TF.index("cat > /usr/local/bin/claw-master-envoy-endpoints"):TF.index("chmod 0755 /usr/local/bin/claw-master-envoy-endpoints")]
+        self.assertIn('write api 127.0.0.1 "$api"', e)
+        self.assertLess(e.index('if [ "$${2:-}" != api ]; then'), e.index("write cert"))
+        boot = TF[TF.index("chmod 0755 /usr/local/bin/claw-master-envoy-endpoints"):TF.index("cat > /etc/systemd/system/envoy.service")]
+        self.assertIn('[ -e /etc/envoy/eds/api.yaml ] || /usr/local/bin/claw-master-envoy-endpoints "$(cat /etc/claude-master/active-color)" api', boot)
+
+    def test_status_says_whether_the_apps_api_is_served(self):
+        status = TF[TF.index("cat > /usr/local/bin/claw-master-status"):TF.index("chmod 0755 /usr/local/bin/claw-master-status")]
+        for line in ("apps' API: listening", "apps' API: NOT listening", "apps' API: Envoy listening, no server behind it"):
+            self.assertIn(line, status)
+
+
 class MacSetupTests(unittest.TestCase):
     """Setting a Mac up over its reverse tunnel: additive, pinned, token through stdin only."""
 
@@ -1100,7 +1224,7 @@ class EnvoyTests(unittest.TestCase):
     def test_without_a_color_the_server_is_the_one_from_before_envoy(self):
         serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]
         self.assertIn("color=$${1:-legacy}", serve)
-        self.assertIn('legacy) port=${local.claw_master_server_port}; open=${local.claw_master_open_port}; balancer="" ;;', serve)
+        self.assertIn('legacy) port=${local.claw_master_server_port}; open=${local.claw_master_open_port}; api=${local.claw_master_api_port}; balancer="" ;;', serve)
 
 
 class LoginDefaultsTests(unittest.TestCase):

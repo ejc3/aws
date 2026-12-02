@@ -60,7 +60,9 @@ resource "aws_secretsmanager_secret_policy" "cloudflare_observability_token" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.cloudflare_observability_token.arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.cloudflare_observability_readers) } }
+      # spend-crawl.tf reads Browser Run's browser time through GraphQL with this read-only token. Named here, not in
+      # cloudflare_observability_readers, so it gains this secret's read and no other grant that list feeds.
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.cloudflare_observability_readers, [aws_iam_role.spend_crawl.arn]) } }
     }]
   })
 }
