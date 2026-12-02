@@ -35,7 +35,7 @@ def check_event(event):
         fields |= {"commit", "digest"}
         if not is_commit(event.get("commit")) or not is_digest(event.get("digest")):
             raise ValueError("Promotion requires a full commit and SHA-256 image digest")
-    elif action not in ("promote_previous", "confirm", "rollback"):
+    elif action not in ("promote_previous", "confirm_bootstrap", "confirm", "rollback"):
         raise ValueError("Unknown Family production release action")
     if event.keys() != fields:
         raise ValueError("Unexpected fields for this release action")
@@ -67,6 +67,14 @@ class Release:
         run = event["run_number"]
         if run < current.get("run_number", 0):
             raise ValueError("A newer workflow run already owns the Family release")
+        if event["action"] == "confirm_bootstrap":
+            if not current:
+                return self.confirm_bootstrap(event)
+            if current["request"] == event:
+                return self.result(current)
+            raise ValueError("Bootstrap may only be confirmed before the first release")
+        if not current:
+            raise ValueError("Confirm the staging-tested bootstrap after its production smoke first")
         if event["action"] in ("confirm", "rollback"):
             if run != current.get("run_number"):
                 raise ValueError("Only the current workflow run may confirm or roll back")
@@ -84,6 +92,24 @@ class Release:
             return self.submit(current)
         return self.result(current)
 
+    def confirm_bootstrap(self, event):
+        service = self.service()
+        revision = service["taskDefinition"]
+        if not self.healthy(service, revision):
+            raise ValueError("The bootstrap is not running and healthy")
+        response = self.ecs.describe_task_definition(taskDefinition=revision, include=["TAGS"])
+        image = self.api_container(response["taskDefinition"])["image"]
+        digest = image.removeprefix(f"{self.repository_uri}@")
+        commits = [tag["value"] for tag in response.get("tags", []) if tag["key"] == "FamilyCommit"]
+        if len(commits) != 1:
+            raise ValueError("The starting task must name its staging-tested FamilyCommit")
+        self.check_proof(commits[0], digest)
+        return self.save({
+            "service": FAMILY, "run_number": event["run_number"], "request": event,
+            "commit": commits[0], "digest": digest, "target": revision,
+            "last_good": {"commit": commits[0], "digest": digest},
+        }, "confirmed")
+
     def prepare(self, event, prior):
         candidate = event
         if event["action"] == "promote_previous":
@@ -99,18 +125,9 @@ class Release:
         definition = response["taskDefinition"]
         image = self.api_container(definition)["image"]
         baseline_digest = image.removeprefix(f"{self.repository_uri}@")
-        if "last_good" in prior:
-            baseline_commit = prior["last_good"]["commit"]
-            if prior["last_good"]["digest"] != baseline_digest:
-                raise ValueError("The current task differs from the last confirmed Family release")
-        else:
-            # O3 provides a staging-tested digest and the matching commit tag for
-            # the starting task definition, so the first rollback has a safe target.
-            commits = [tag["value"] for tag in response.get("tags", []) if tag["key"] == "FamilyCommit"]
-            if len(commits) != 1:
-                raise ValueError("The starting task must name its staging-tested FamilyCommit")
-            baseline_commit = commits[0]
-            self.check_proof(baseline_commit, baseline_digest)
+        baseline_commit = prior["last_good"]["commit"]
+        if prior["last_good"]["digest"] != baseline_digest:
+            raise ValueError("The current task differs from the last confirmed Family release")
 
         revision = baseline
         if image != f"{self.repository_uri}@{digest}":
@@ -141,10 +158,10 @@ class Release:
         if (proof.get("digest") != digest or not isinstance(proof.get("stage_run_id"), str)
                 or not VALID_RUN_ID.fullmatch(proof["stage_run_id"])):
             raise ValueError("The selected digest has no successful staging smoke receipt")
-        result = self.ecr.batch_get_image(repositoryName=self.repository_name, imageIds=[{"imageTag": commit}])
+        result = self.ecr.batch_get_image(repositoryName=self.repository_name, imageIds=[{"imageDigest": digest}])
         images = result.get("images", [])
         if result.get("failures") or len(images) != 1 or images[0]["imageId"]["imageDigest"] != digest:
-            raise ValueError("The production commit image is missing or has a different digest")
+            raise ValueError("The selected digest is absent from the production repository")
 
     def service(self):
         response = self.ecs.describe_services(cluster=FAMILY, services=[FAMILY])
@@ -192,17 +209,16 @@ class Release:
             if record["phase"] != "rolling_back":
                 self.save(record, "rolling_back")
             self.update(record, record["baseline"])
-            return self.save(record, "rolled_back")
+            if self.healthy(self.service(), record["baseline"]):
+                return self.save(record, "rolled_back")
+            return self.result(record)
 
         if record["phase"] == "confirmed":
             return self.result(record)
         if record["phase"] != "submitted":
             raise ValueError("Only a submitted release may be confirmed")
         service = self.service()
-        primary = [d for d in service["deployments"] if d["status"] == "PRIMARY"]
-        if (service["taskDefinition"] != record["target"] or len(primary) != 1
-                or primary[0]["taskDefinition"] != record["target"]
-                or primary[0].get("rolloutState") != "COMPLETED" or service["runningCount"] != 1):
+        if not self.healthy(service, record["target"]):
             raise ValueError("The selected task revision is not running and healthy")
         good = {"commit": record["commit"], "digest": record["digest"]}
         last_good = record.get("last_good")
@@ -210,6 +226,13 @@ class Release:
             record["previous_good"] = last_good
         record["last_good"] = good
         return self.save(record, "confirmed")
+
+    @staticmethod
+    def healthy(service, revision):
+        primary = [d for d in service["deployments"] if d["status"] == "PRIMARY"]
+        return (service["taskDefinition"] == revision and len(primary) == 1
+                and primary[0]["taskDefinition"] == revision
+                and primary[0].get("rolloutState") == "COMPLETED" and service["runningCount"] == 1)
 
     def update(self, record, target):
         service = self.service()
@@ -230,13 +253,13 @@ class Release:
 
     @staticmethod
     def result(record):
-        rolled_back = record["phase"] == "rolled_back"
+        rolling_back = record["phase"] in ("rolling_back", "rolled_back")
         return {
             "run_number": int(record["run_number"]),
-            "commit": record["baseline_commit"] if rolled_back else record["commit"],
-            "digest": record["baseline_digest"] if rolled_back else record["digest"],
+            "commit": record["baseline_commit"] if rolling_back else record["commit"],
+            "digest": record["baseline_digest"] if rolling_back else record["digest"],
             "phase": record["phase"],
-            "task_definition": record["baseline"] if rolled_back else record["target"],
+            "task_definition": record["baseline"] if rolling_back else record["target"],
         }
 
 

@@ -34,8 +34,10 @@ class Ecr:
 
     def batch_get_image(self, *, repositoryName, imageIds):
         assert repositoryName == "family-prod/api"
-        commit = imageIds[0]["imageTag"]
-        return {"images": [{"imageId": {"imageDigest": self.images[commit]}}]}
+        digest = imageIds[0]["imageDigest"]
+        if digest not in self.images.values():
+            return {"images": [], "failures": [{"failureCode": "ImageNotFound"}]}
+        return {"images": [{"imageId": {"imageDigest": digest}}]}
 
 
 class Ecs:
@@ -107,8 +109,9 @@ class ReleaseTests(unittest.TestCase):
             commit: {"commit": commit, "digest": digest, "stage_run_id": str(i)}
             for i, (commit, digest) in enumerate(IMAGES.items(), 1)
         })
+        self.dispatch("confirm_bootstrap", 1)
 
-    def dispatch(self, action, run=1, **fields):
+    def dispatch(self, action, run=2, **fields):
         # Create a fresh handler instance for every request. Only AWS state survives.
         return Release(self.ecr, self.ecs, self.journal, self.tested, "family-prod/api", REPO, SERVICE).dispatch({
             "action": action,
@@ -116,7 +119,7 @@ class ReleaseTests(unittest.TestCase):
             **fields,
         })
 
-    def promote(self, commit=NEXT, run=1):
+    def promote(self, commit=NEXT, run=2):
         return self.dispatch("promote", run, commit=commit, digest=IMAGES[commit])
 
     def test_promote_pins_the_digest_and_preserves_other_containers(self):
@@ -134,19 +137,27 @@ class ReleaseTests(unittest.TestCase):
             self.promote()
         self.assertEqual(self.ecs.updated, [])
         self.assertEqual(len(self.ecs.definitions), 1)
-        self.assertEqual(self.journal.items, {})
+        self.assertEqual(self.journal.items["family-prod"]["request"]["action"], "confirm_bootstrap")
 
     def test_staged_digest_must_match_the_image_copied_to_production(self):
         self.ecr.images[NEXT] = IMAGES[THIRD]
-        with self.assertRaisesRegex(ValueError, "different digest"):
+        with self.assertRaisesRegex(ValueError, "absent from the production repository"):
             self.promote()
         self.assertEqual(self.ecs.updated, [])
 
-    def test_reject_an_unknown_first_rollback_target(self):
+    def test_bootstrap_has_to_be_confirmed_and_have_required_staging_evidence(self):
+        self.journal = Table()
+        with self.assertRaisesRegex(ValueError, "Confirm the staging-tested bootstrap"):
+            self.promote()
         del self.tested.items[BASE]
         with self.assertRaisesRegex(ValueError, "no successful staging smoke receipt"):
-            self.promote()
+            self.dispatch("confirm_bootstrap", 1)
         self.assertEqual(self.ecs.updated, [])
+
+    def test_a_wrong_tag_does_not_block_a_digest_uploaded_under_another_tag(self):
+        self.ecr.images[NEXT] = IMAGES[THIRD]
+        self.ecr.images["candidate"] = IMAGES[NEXT]
+        self.assertEqual(self.promote()["digest"], IMAGES[NEXT])
 
     def test_retry_reconciles_a_lost_response_without_registering_or_updating_again(self):
         self.ecs.lost_response = True
@@ -164,18 +175,18 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same run cannot change"):
             self.promote(THIRD)
         with self.assertRaisesRegex(ValueError, "previous workflow run first"):
-            self.promote(THIRD, 2)
+            self.promote(THIRD, 3)
         self.dispatch("confirm")
-        self.promote(THIRD, 2)
+        self.promote(THIRD, 3)
         with self.assertRaisesRegex(ValueError, "newer workflow run"):
-            self.dispatch("rollback", 1)
+            self.dispatch("rollback", 2)
 
     def test_only_healthy_running_target_can_be_marked_good(self):
         self.promote()
         self.ecs.rollout = "IN_PROGRESS"
         with self.assertRaisesRegex(ValueError, "not running and healthy"):
             self.dispatch("confirm")
-        self.assertNotIn("last_good", self.journal.items["family-prod"])
+        self.assertEqual(self.journal.items["family-prod"]["last_good"]["digest"], IMAGES[BASE])
 
     def test_same_run_rolls_back_once_to_its_original_staged_revision(self):
         self.promote()
@@ -188,9 +199,26 @@ class ReleaseTests(unittest.TestCase):
     def test_promote_previous_can_only_select_the_previous_confirmed_digest(self):
         self.promote()
         self.dispatch("confirm")
-        self.promote(THIRD, 2)
-        self.dispatch("confirm", 2)
-        self.assertEqual(self.dispatch("promote_previous", 3)["digest"], IMAGES[NEXT])
+        self.promote(THIRD, 3)
+        self.dispatch("confirm", 3)
+        self.assertEqual(self.dispatch("promote_previous", 4)["digest"], IMAGES[NEXT])
+
+    def test_bootstrap_is_previous_after_the_first_promotion_is_confirmed(self):
+        self.promote()
+        self.dispatch("confirm")
+        self.assertEqual(self.dispatch("promote_previous", 3)["digest"], IMAGES[BASE])
+
+    def test_rollback_stays_pending_until_the_original_revision_is_healthy(self):
+        self.promote()
+        self.ecs.rollout = "IN_PROGRESS"
+        pending = self.dispatch("rollback")
+        self.assertEqual(pending["phase"], "rolling_back")
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "rolling_back")
+        self.ecs.current = TASK + "2"  # ECS fell back to the candidate.
+        self.ecs.rollout = "COMPLETED"
+        result = self.dispatch("rollback")
+        self.assertEqual(result["phase"], "rolled_back")
+        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1", TASK + "1"])
 
     def test_a_stopped_or_wrong_role_service_cannot_be_started_by_the_deployer(self):
         self.ecs.desired = 0

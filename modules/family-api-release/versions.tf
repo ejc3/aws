@@ -32,7 +32,3 @@ variable "staging_oidc_arn" {
 variable "owner_reviewer_id" {
   type = number
 }
-
-variable "stage_environment" {
-  type = string
-}

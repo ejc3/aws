@@ -25,7 +25,6 @@ variables {
   staging_account_id = "333322221111"
   staging_oidc_arn   = "arn:aws:iam::333322221111:oidc-provider/token.actions.githubusercontent.com"
   owner_reviewer_id  = 123456
-  stage_environment  = "family-stage"
 }
 
 run "production_assumption_requires_four_exact_claims_and_the_owner_environment" {
@@ -71,7 +70,7 @@ run "the_production_workflow_and_stage_smoke_cannot_do_each_others_work" {
   assert {
     condition = one(jsondecode(aws_iam_role.stage_attest.assume_role_policy).Statement).Condition.StringEquals == jsondecode(jsonencode({
       "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
-      "token.actions.githubusercontent.com:sub"              = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-stage"
+      "token.actions.githubusercontent.com:sub"              = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-stage-proof"
       "token.actions.githubusercontent.com:ref"              = "refs/heads/main"
       "token.actions.githubusercontent.com:job_workflow_ref" = "dolphin-labs-hq/dolphin-labs/.github/workflows/family-deploy-api.yml@refs/heads/main"
     }))
@@ -82,7 +81,8 @@ run "the_production_workflow_and_stage_smoke_cannot_do_each_others_work" {
     condition = (
       one(jsondecode(aws_iam_role_policy.stage_attest.policy).Statement).Action == "dynamodb:PutItem" &&
       one(jsondecode(aws_iam_role_policy.stage_attest.policy).Statement).Resource == aws_dynamodb_table.stage_tested.arn &&
-      !can(regex("dynamodb:|ecs:|iam:|secretsmanager:|kms:", aws_iam_role_policy.deploy.policy))
+      github_repository_environment_deployment_policy.stage_proof_main.branch_pattern == "main" &&
+      !can(regex("dynamodb:PutItem|ecs:|iam:|secretsmanager:|kms:", aws_iam_role_policy.deploy.policy))
     )
     error_message = "The staging workflow must only attest, and the production workflow must not attest or update ECS directly."
   }

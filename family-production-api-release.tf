@@ -26,5 +26,4 @@ module "family_prod_api_release" {
   staging_account_id = module.family_account.account_id
   staging_oidc_arn   = aws_iam_openid_connect_provider.family_github.arn
   owner_reviewer_id  = tonumber(data.github_user.family_prod_release_owner[0].id)
-  stage_environment  = github_repository_environment.dolphin_labs_family_stage_api.environment
 }

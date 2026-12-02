@@ -8,6 +8,7 @@ locals {
   prod_workflow   = "family-deploy-api-prod.yml"
   stage_workflow  = "family-deploy-api.yml"
   prod            = "family-prod"
+  proof_env       = "family-stage-proof"
   stage_repo      = "arn:aws:ecr:${var.region}:${var.staging_account_id}:repository/family/api"
   prod_repo_name  = "${local.prod}/api"
   prod_repo       = "arn:aws:ecr:${var.region}:${var.account_id}:repository/${local.prod_repo_name}"
@@ -27,7 +28,7 @@ locals {
   }
   stage_claims = {
     "${local.oidc}:aud"              = "sts.amazonaws.com"
-    "${local.oidc}:sub"              = "${local.subject_prefix}${var.stage_environment}"
+    "${local.oidc}:sub"              = "${local.subject_prefix}${local.proof_env}"
     "${local.oidc}:ref"              = local.main_ref
     "${local.oidc}:job_workflow_ref" = "${local.workflow_prefix}${local.stage_workflow}@${local.main_ref}"
   }
@@ -89,6 +90,7 @@ resource "aws_iam_role_policy" "deploy" {
         Resource = local.prod_repo
       },
       { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.release.arn },
+      { Effect = "Allow", Action = "dynamodb:GetItem", Resource = aws_dynamodb_table.stage_tested.arn },
       {
         Effect   = "Allow", Action = ["rds:CreateDBSnapshot", "rds:DescribeDBSnapshots"]
         Resource = ["${local.rds}:db:${local.prod}", "${local.rds}:snapshot:${local.prod}-predeploy-*"]
@@ -142,6 +144,23 @@ resource "aws_dynamodb_table" "stage_tested" {
   }
 }
 
+# A separate GitHub job after the outside smoke gets this environment. The build
+# job's existing family-stage token cannot assume the attestor.
+resource "github_repository_environment" "stage_proof" {
+  repository  = local.repository
+  environment = local.proof_env
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+}
+
+resource "github_repository_environment_deployment_policy" "stage_proof_main" {
+  repository     = local.repository
+  environment    = github_repository_environment.stage_proof.environment
+  branch_pattern = "main"
+}
+
 resource "aws_iam_role" "stage_attest" {
   name = "family-prod-api-stage-attest"
   assume_role_policy = jsonencode({
@@ -153,6 +172,7 @@ resource "aws_iam_role" "stage_attest" {
       Condition = { StringEquals = local.stage_claims }
     }]
   })
+  depends_on = [github_repository_environment_deployment_policy.stage_proof_main]
 }
 
 resource "aws_iam_role_policy" "stage_attest" {
@@ -173,17 +193,22 @@ resource "aws_iam_role_policy" "stage_attest" {
 }
 
 resource "github_actions_environment_variable" "stage_attestor" {
+  for_each = {
+    FAMILY_STAGE_ATTEST_ROLE_ARN = aws_iam_role.stage_attest.arn
+    FAMILY_STAGE_PROOF_TABLE     = aws_dynamodb_table.stage_tested.name
+  }
   repository    = local.repository
-  environment   = var.stage_environment
-  variable_name = "FAMILY_STAGE_ATTEST_ROLE_ARN"
-  value         = aws_iam_role.stage_attest.arn
+  environment   = github_repository_environment.stage_proof.environment
+  variable_name = each.key
+  value         = each.value
 }
 
 resource "github_actions_environment_variable" "production" {
   for_each = {
-    FAMILY_PROD_DEPLOY_ROLE_ARN = aws_iam_role.deploy.arn
-    FAMILY_STAGE_PULL_ROLE_ARN  = aws_iam_role.stage_pull.arn
-    FAMILY_PROD_RELEASE_LAMBDA  = aws_lambda_function.release.function_name
+    FAMILY_PROD_DEPLOY_ROLE_ARN   = aws_iam_role.deploy.arn
+    FAMILY_STAGE_PULL_ROLE_ARN    = aws_iam_role.stage_pull.arn
+    FAMILY_PROD_RELEASE_LAMBDA    = aws_lambda_function.release.function_name
+    FAMILY_PROD_STAGE_PROOF_TABLE = aws_dynamodb_table.stage_tested.name
   }
   repository    = local.repository
   environment   = github_repository_environment.production.environment
