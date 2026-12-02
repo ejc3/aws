@@ -1598,7 +1598,8 @@ Available if a task needs them; neither needs a key on disk.
   `saveState`, `orgId` and `devHost` are refused, and an idempotency key is scoped to the lease. Not through the broker:
   the SDK's `settings` (PATCH), streamed logs and audio, and answers over 6 MB (the Lambda limit). dolphin-labs'
   `.github/actions/run-cloud-lease` does the lease and its release.
-  `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends it, `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
+  `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends the lease (not a session's own `--hard-timeout`, which run.cloud
+  enforces: ask for a hard timeout as long as the lease may run), `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
   sweep every minute deletes the session of an expired lease. Limits: 30 minutes a lease, 55 with renewals (under the
   reaper's 60), 3 open per repository, 6 in all, 600 minutes a UTC day (the variables; unused minutes come back when a lease
   ends early), 10 concurrent function runs. A lease and its counters change in one transaction. A create whose answer was

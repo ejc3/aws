@@ -51,30 +51,55 @@ variable "run_cloud_broker_max_lease_minutes" {
   description = "run.cloud broker: the longest a lease (or one renewal) asks for at once."
   type        = number
   default     = 30
+
+  validation {
+    condition     = var.run_cloud_broker_max_lease_minutes == floor(var.run_cloud_broker_max_lease_minutes) && var.run_cloud_broker_max_lease_minutes >= 1 && var.run_cloud_broker_max_lease_minutes <= 60
+    error_message = "A whole number from 1 to 60: the function reads it with int()."
+  }
 }
 
 variable "run_cloud_broker_max_total_minutes" {
   description = "run.cloud broker: the longest a lease lives with every renewal; under the reaper's age cap."
   type        = number
   default     = 55
+
+  validation {
+    condition     = var.run_cloud_broker_max_total_minutes == floor(var.run_cloud_broker_max_total_minutes) && var.run_cloud_broker_max_total_minutes >= 1 && var.run_cloud_broker_max_total_minutes <= 240
+    error_message = "A whole number from 1 to 240: the function reads it with int()."
+  }
 }
 
 variable "run_cloud_broker_max_active_per_repo" {
   description = "run.cloud broker: leases one repository may hold open at once."
   type        = number
   default     = 3
+
+  validation {
+    condition     = var.run_cloud_broker_max_active_per_repo == floor(var.run_cloud_broker_max_active_per_repo) && var.run_cloud_broker_max_active_per_repo >= 1 && var.run_cloud_broker_max_active_per_repo <= 50
+    error_message = "A whole number from 1 to 50: the function reads it with int()."
+  }
 }
 
 variable "run_cloud_broker_max_active" {
   description = "run.cloud broker: leases open at once across every repository."
   type        = number
   default     = 6
+
+  validation {
+    condition     = var.run_cloud_broker_max_active == floor(var.run_cloud_broker_max_active) && var.run_cloud_broker_max_active >= 1 && var.run_cloud_broker_max_active <= 100
+    error_message = "A whole number from 1 to 100: the function reads it with int()."
+  }
 }
 
 variable "run_cloud_broker_daily_minutes" {
   description = "run.cloud broker: lease minutes granted per UTC day across every repository ($0.02 a simulator-minute)."
   type        = number
   default     = 600
+
+  validation {
+    condition     = var.run_cloud_broker_daily_minutes == floor(var.run_cloud_broker_daily_minutes) && var.run_cloud_broker_daily_minutes >= 1 && var.run_cloud_broker_daily_minutes <= 10000
+    error_message = "A whole number from 1 to 10000: the function reads it with int()."
+  }
 }
 
 locals {
@@ -271,20 +296,33 @@ resource "aws_cloudwatch_metric_alarm" "run_cloud_broker_errors" {
   dimensions          = { FunctionName = aws_lambda_function.run_cloud_broker.function_name }
 }
 
-# Counts the schedule's own deliveries, not every invocation: HTTP calls must not hide a stopped sweep.
+# Counts sweeps that FINISHED (the function's sweep-summary log line), not deliveries or invocations: neither HTTP
+# calls nor a schedule that fires into a throttled or failing function can hide a stopped sweep.
+resource "aws_cloudwatch_log_metric_filter" "run_cloud_broker_sweeps" {
+  name           = "run-cloud-broker-sweeps"
+  log_group_name = aws_cloudwatch_log_group.run_cloud_broker.name
+  pattern        = "{ $.event = \"sweep-summary\" }"
+
+  metric_transformation {
+    name          = "SweepsCompleted"
+    namespace     = "RunCloudBroker"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
 resource "aws_cloudwatch_metric_alarm" "run_cloud_broker_not_running" {
   alarm_name          = "run-cloud-broker-not-sweeping"
   comparison_operator = "LessThanThreshold"
   evaluation_periods  = 1
-  metric_name         = "Invocations"
-  namespace           = "AWS/Events"
+  metric_name         = aws_cloudwatch_log_metric_filter.run_cloud_broker_sweeps.metric_transformation[0].name
+  namespace           = aws_cloudwatch_log_metric_filter.run_cloud_broker_sweeps.metric_transformation[0].namespace
   period              = 900
   statistic           = "Sum"
   threshold           = 5
-  alarm_description   = "The run-cloud-broker sweep rule ran fewer than 5 times in 15 minutes (it runs every minute): expired leases are not being ended. run-cloud-reaper is the backstop."
+  alarm_description   = "Fewer than 5 run-cloud-broker sweeps finished in 15 minutes (one runs every minute): expired leases are not being ended. Its log says why; run-cloud-reaper is the backstop."
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   treat_missing_data  = "breaching"
-  dimensions          = { RuleName = aws_cloudwatch_event_rule.run_cloud_broker_sweep.name }
 }
 
 # Where dolphin-labs' workflows find the broker (not a secret: the URL is useless without a GitHub OIDC token).

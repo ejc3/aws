@@ -225,6 +225,8 @@ class Store:
 
     def open_lease(self, lease, day):
         """Take today's minutes, a global slot and a repository slot, and store the lease: all or nothing."""
+        if lease["minutes"] > CONFIG["daily"]:     # a day's first charge is not checked by the counter's condition
+            raise HttpError(429, "today's lease budget is spent")
         self._transact([
             self._counter("day#" + day, "minutes", lease["minutes"], CONFIG["daily"]),
             self._counter("active#*", "n", 1, CONFIG["max_active"]),
@@ -236,14 +238,17 @@ class Store:
     def extend(self, lease, expires_at, day, added):
         """Move the expiry and charge `added` minutes to `day`, which the lease remembers for a refund."""
         charged = lease.get("charged_minutes", 0) + added if lease.get("charged_day") == day else added
+        if added > CONFIG["daily"]:
+            raise HttpError(429, "today's lease budget is spent")
         self._transact([
             self._counter("day#" + day, "minutes", added, CONFIG["daily"]),
             {"Update": {"TableName": self.table, "Key": self._key("lease#" + lease["lease_id"]),
                         "UpdateExpression": "SET #ex = :e, #cd = :d, #cm = :c, #mi = :m",
-                        "ConditionExpression": "#st = :a AND #ex < :e",
+                        "ConditionExpression": "#st = :a AND #ex = :old",
                         "ExpressionAttributeNames": {"#st": "state", "#ex": "expires_at", "#cd": "charged_day",
                                                      "#cm": "charged_minutes", "#mi": "minutes"},
                         "ExpressionAttributeValues": {":e": {"N": str(expires_at)}, ":a": {"S": "active"}, ":d": {"S": day},
+                                                      ":old": {"N": str(lease["expires_at"])},
                                                       ":c": {"N": str(charged)}, ":m": {"N": str(lease["minutes"] + added)}}}},
         ], [HttpError(429, "today's lease budget is spent"), HttpError(409, "lease changed; try again")])
         lease.update(expires_at=expires_at, charged_day=day, charged_minutes=charged, minutes=lease["minutes"] + added)
@@ -252,11 +257,13 @@ class Store:
         """Mark the lease ended, give back its slots and its unused minutes. True only for the call that ended it."""
         items = [
             {"Update": {"TableName": self.table, "Key": self._key("lease#" + lease["lease_id"]),
-                        "UpdateExpression": "SET #st = :e, #ea = :t, #er = :r",
-                        "ConditionExpression": "#st = :a",
-                        "ExpressionAttributeNames": {"#st": "state", "#ea": "ended_at", "#er": "end_reason"},
-                        "ExpressionAttributeValues": {":e": {"S": "ended"}, ":a": {"S": "active"},
-                                                      ":t": {"N": str(int(now))}, ":r": {"S": reason}}}},
+                        "UpdateExpression": "SET #st = :e, #ea = :t, #er = :r, #tt = :ttl",
+                        "ConditionExpression": "#st = :a OR #st = :g",
+                        "ExpressionAttributeNames": {"#st": "state", "#ea": "ended_at", "#er": "end_reason", "#tt": "ttl"},
+                        # Only an ended lease expires from the table: an active one holds counter slots.
+                        "ExpressionAttributeValues": {":e": {"S": "ended"}, ":a": {"S": "active"}, ":g": {"S": "ending"},
+                                                      ":t": {"N": str(int(now))}, ":r": {"S": reason},
+                                                      ":ttl": {"N": str(int(now + 7 * 86400))}}}},
             self._counter("active#*", "n", -1),
             self._counter("active#" + lease["repo"], "n", -1),
         ]
@@ -270,6 +277,20 @@ class Store:
                 return False
             raise
         return True
+
+    def claim(self, lease, now, expired_only=False):
+        """Mark the lease `ending` before anything is deleted upstream, so a renewal that has not committed yet fails
+        instead of extending a lease whose simulator is being deleted. An `ending` lease (its cleanup failed) can be
+        claimed again. True when this call may clean it up."""
+        cond = "#st = :a AND #ex <= :now OR #st = :g" if expired_only else "#st = :a OR #st = :g"
+        ok = self._try(
+            Key=self._key("lease#" + lease["lease_id"]), UpdateExpression="SET #st = :g", ConditionExpression=cond,
+            ExpressionAttributeNames={"#st": "state", "#ex": "expires_at"} if expired_only else {"#st": "state"},
+            ExpressionAttributeValues={":a": {"S": "active"}, ":g": {"S": "ending"},
+                                       **({":now": {"N": str(int(now))}} if expired_only else {})})
+        if ok:
+            lease["state"] = "ending"
+        return ok
 
     def get_lease(self, lease_id):
         item = self.db.get_item(TableName=self.table, Key=self._key("lease#" + lease_id), ConsistentRead=True).get("Item")
@@ -318,9 +339,9 @@ class Store:
 
     def active_leases(self):
         out, kwargs = [], {
-            "TableName": self.table, "FilterExpression": "begins_with(pk, :p) AND #st = :a",
+            "TableName": self.table, "FilterExpression": "begins_with(pk, :p) AND (#st = :a OR #st = :g)",
             "ExpressionAttributeNames": {"#st": "state"},
-            "ExpressionAttributeValues": {":p": {"S": "lease#"}, ":a": {"S": "active"}},
+            "ExpressionAttributeValues": {":p": {"S": "lease#"}, ":a": {"S": "active"}, ":g": {"S": "ending"}},
         }
         while True:
             page = self.db.scan(**kwargs)
@@ -471,7 +492,7 @@ def create_lease(store, claims, body, now):
         "run_id": str(claims.get("run_id", "")), "actor": str(claims.get("actor", "")), "ref": str(claims.get("ref", "")),
         "workflow": str(claims.get("workflow", ""))[:200], "platform": platform, "state": "active",
         "created_at": int(now), "expires_at": int(now + min(minutes, CONFIG["max_total"]) * 60),
-        "max_expires_at": int(now + CONFIG["max_total"] * 60), "minutes": minutes, "ttl": int(now + 7 * 86400),
+        "max_expires_at": int(now + CONFIG["max_total"] * 60), "minutes": minutes,
         "charged_day": day, "charged_minutes": minutes,
     }
     store.open_lease(lease, day)
@@ -488,11 +509,10 @@ def renew_lease(store, lease, body, now):
     return lease
 
 
-def release(store, rc, lease, reason, now):
-    """Delete the lease's session (or, if its create was never recorded, whatever run.cloud tagged with the lease),
-    then end the lease. A failure leaves the lease active, so the sweep tries again."""
-    done = set()
-    if lease.get("session_id"):
+def clean_upstream(rc, lease, already_gone=()):
+    """Delete everything of the lease's at run.cloud: its session, any session tagged with it, its uploads."""
+    done = set(already_gone)
+    if lease.get("session_id") and lease["session_id"] not in done:
         rc.delete_session(lease["platform"], lease["session_id"])
         done.add(lease["session_id"])
     if lease.get("tagged") or lease.get("creating"):
@@ -501,7 +521,15 @@ def release(store, rc, lease, reason, now):
                 rc.delete_session(lease["platform"], sid)
     for aid in sorted(lease.get("assets", ())):     # the uploads go with the lease: nothing of it outlives it
         rc.delete_asset(aid)
-    store.end(lease, reason, now)
+
+
+def release(store, rc, lease, reason, now, expired_only=False):
+    """Claim the lease, delete what it has at run.cloud, then end it. A failure leaves it `ending`, and the sweep
+    tries again. False when another call (a renewal, another sweep) got there first."""
+    if not store.claim(lease, now, expired_only):
+        return False
+    clean_upstream(rc, lease)
+    return store.end(lease, reason, now)
 
 
 def duration_seconds(value):
@@ -593,7 +621,8 @@ def proxy(store, rc, lease, method, path, query, headers, body, now):
     # outlives the lease and that nothing here can delete.
     status, h, raw = rc.call(method, upstream + clean_query(query, drop_all=not rest), body, headers)
     ended = False
-    if not rest and method == "DELETE" and status in (200, 202, 204, 404, 410):
+    if not rest and method == "DELETE" and status in (200, 202, 204, 404, 410) and store.claim(lease, now):
+        clean_upstream(rc, lease, already_gone={lease["session_id"]})   # tagged sessions and uploads go too
         ended = store.end(lease, "deleted", now)
     return status, h, raw, ended
 
@@ -737,11 +766,11 @@ def create_session(store, rc, lease, base, headers, body, now):
 def sweep(store, rc, now, log):
     ended, errors = 0, []
     for lease in store.active_leases():
-        if lease["expires_at"] > now:
+        if lease["expires_at"] > now and lease["state"] != "ending":
             continue
         try:
-            release(store, rc, lease, "expired", now)
-            ended += 1
+            if release(store, rc, lease, "expired", now, expired_only=True):
+                ended += 1
             log({"event": "sweep", "lease": lease["lease_id"], "repo": lease["repo"], "session": lease.get("session_id")})
         except Exception as exc:  # retried by the next sweep
             errors.append("%s: %s" % (lease["lease_id"], type(exc).__name__))
@@ -778,13 +807,23 @@ def json_object(body):
 
 
 def handle_http(event, store, rc_factory, now, log=log_line, verify=verify_github_token):
+    record = {}
+    try:
+        out = route(event, store, rc_factory, now, verify, record)
+        record["status"] = out["statusCode"]
+        return out
+    finally:
+        log(record)
+
+
+def route(event, store, rc_factory, now, verify, record):
     method = event.get("requestContext", {}).get("http", {}).get("method", "GET")
     path = event.get("rawPath", "/")
     query = event.get("rawQueryString", "")
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     raw = event.get("body") or ""
     body = base64.b64decode(raw) if event.get("isBase64Encoded") else raw.encode()
-    record = {"method": method, "route": re.sub(r"/[A-Za-z0-9_.:-]{12,}", "/:id", path)}
+    record.update(method=method, route=re.sub(r"/[A-Za-z0-9_.:-]{12,}", "/:id", path))
     try:
         if path == "/v1/leases" and method == "POST":
             claims = verify(bearer(headers), now)
@@ -803,7 +842,8 @@ def handle_http(event, store, rc_factory, now, log=log_line, verify=verify_githu
             if not m.group(2) and method == "GET":
                 return respond(200, lease_view(lease))
             if not m.group(2) and method == "DELETE":
-                release(store, rc_factory(), lease, "cancelled", now)
+                if not release(store, rc_factory(), lease, "cancelled", now):
+                    raise HttpError(410, "lease ended or expired")
                 lease["state"] = "ended"
                 return respond(200, lease_view(lease))
             raise HttpError(405, "method not allowed")
@@ -823,15 +863,17 @@ def handle_http(event, store, rc_factory, now, log=log_line, verify=verify_githu
     except Exception as exc:   # never a traceback or upstream text to the caller; the type is in the log
         record["error"] = "internal: " + type(exc).__name__
         return respond(500, {"error": "internal error"})
-    finally:
-        log(record)
 
 
 _KEY = {}
 
 
+KEY_TTL_SECONDS = 300      # a rotated key reaches a warm function within five minutes
+
+
 def run_cloud_key():
-    if "key" not in _KEY:
+    if "key" not in _KEY or time.time() - _KEY.get("at", 0) > KEY_TTL_SECONDS:
+        _KEY["at"] = time.time()
         import boto3
         raw = boto3.client("secretsmanager").get_secret_value(SecretId=CONFIG["secret_id"])["SecretString"]
         try:
@@ -847,7 +889,7 @@ def lambda_handler(event, context):
     rc_factory = lambda: RunCloud(run_cloud_key())
     now = now_s()
     if isinstance(event, dict) and (event.get("sweep") or event.get("source") == "aws.events"):
-        result = sweep(store, rc_factory(), now, log_line)
+        result = sweep(store, rc_factory(), now, log_line)   # its sweep-summary line feeds the not-sweeping alarm
         log_line({"event": "sweep-summary", **result})
         return result
     return handle_http(event, store, rc_factory, now)

@@ -190,7 +190,7 @@ class FakeDynamo:
 
     def scan(self, TableName, FilterExpression, ExpressionAttributeNames, ExpressionAttributeValues, **kw):
         return {"Items": [dict(i) for k, i in self.items.items()
-                          if k.startswith("lease#") and i.get("state", {}).get("S") == "active"]}
+                          if k.startswith("lease#") and i.get("state", {}).get("S") in ("active", "ending")]}
 
     def n(self, pk, attr):
         item = self.items.get(pk, {})
@@ -318,18 +318,19 @@ class AuthTests(unittest.TestCase):
             calls.append(url)
             raise OSError("down")
         B._JWKS.update(keys={}, at=0.0)
+        statuses = []
         for _ in range(3):
             with self.assertRaises(B.HttpError) as cm:
                 B.verify_github_token(token(), NOW, fetch=down)
-            self.assertIn(cm.exception.status, (401, 503))
+            statuses.append(cm.exception.status)
+        self.assertEqual(statuses, [503, 401, 401])     # GitHub's keys down is a 503, not "your token is bad"
         self.assertEqual(len(calls), 1)
 
     def test_a_signature_from_another_key_is_refused(self):
-        h = b64u(json.dumps({"alg": "RS256", "kid": "k1"}).encode())
-        p = b64u(json.dumps({"iss": B.ISSUER, "aud": "run-cloud-broker", "exp": NOW + 60,
-                             "repository": "dolphin-labs-hq/dolphin-labs"}).encode())
-        with self.assertRaises(B.HttpError):
+        h, p, _ = token().split(".")                  # a payload that would pass every other check
+        with self.assertRaises(B.HttpError) as cm:
             verify("%s.%s.%s" % (h, p, b64u(sign(("%s.%s" % (h, p)).encode(), d=D + 2))), NOW)
+        self.assertEqual((cm.exception.status, cm.exception.message), (401, "bad signature"))
 
 
 class LeaseTests(unittest.TestCase):
@@ -398,6 +399,61 @@ class LeaseTests(unittest.TestCase):
         self.assertEqual(self.w.http("POST", "/v1/leases", token(), {"minutes": 10})[0], 429)
         after = {k: dict(v) for k, v in self.w.db.items.items() if not k.startswith("lease#")}
         self.assertEqual(before, after)
+
+    def test_a_first_charge_over_the_daily_limit_is_refused(self):
+        B.CONFIG.update(daily=10, max_lease=30)
+        status, body = self.w.http("POST", "/v1/leases", token(), {"minutes": 20})
+        self.assertEqual((status, body["error"]), (429, "today's lease budget is spent"))
+        self.assertEqual(self.w.db.n("active#*", "n"), 0)
+
+    def test_two_renewals_of_the_same_read_cannot_both_commit(self):
+        lease = self.w.lease(minutes=20)
+        stale = self.w.store.get_lease(lease["lease_id"])
+        self.assertEqual(self.w.http("POST", "/v1/leases/%s/renew" % lease["lease_id"], lease["token"], {"minutes": 10})[0], 200)
+        with self.assertRaises(B.HttpError) as cm:
+            B.renew_lease(self.w.store, stale, {"minutes": 20}, NOW)
+        self.assertEqual(cm.exception.status, 409)
+        self.assertEqual(self.w.db.n("day#2027-01-15", "minutes"), 30)          # charged once, 20 + 10
+
+    def test_the_sweep_claims_a_lease_before_deleting_and_a_late_renewal_fails(self):
+        lease = self.w.lease(minutes=10)
+        self.w.http("POST", "/run-cloud/ios", lease["token"], {})
+        stale = self.w.store.get_lease(lease["lease_id"])
+        rc = B.RunCloud("real-key", self.w.rc, "https://api.run.cloud")
+        self.assertEqual(B.sweep(self.w.store, rc, NOW + 601, lambda r: None)["ended"], 1)
+        with self.assertRaises(B.HttpError):
+            B.renew_lease(self.w.store, stale, {"minutes": 10}, NOW + 590)
+        # and the other way round: a renewal that committed first keeps the sweep away
+        other = self.w.lease(minutes=10)
+        self.w.http("POST", "/v1/leases/%s/renew" % other["lease_id"], other["token"], {"minutes": 10})
+        self.assertFalse(B.release(self.w.store, rc, self.w.store.get_lease(other["lease_id"]) | {"expires_at": NOW},
+                                   "expired", NOW + 601, expired_only=True))
+
+    def test_a_failed_cleanup_is_retried_by_the_sweep(self):
+        lease = self.w.lease(minutes=10)
+        self.w.http("POST", "/run-cloud/ios", lease["token"], {})
+        rc = B.RunCloud("real-key", self.w.rc, "https://api.run.cloud")
+        real = self.w.rc.__class__
+        self.w.rc.__class__ = type("Down", (FakeRunCloud,), {"__call__": lambda self, *a: (503, {}, b"")})
+        with self.assertRaises(RuntimeError):
+            B.sweep(self.w.store, rc, NOW + 601, lambda r: None)
+        self.assertEqual(self.w.store.get_lease(lease["lease_id"])["state"], "ending")
+        self.w.rc.__class__ = real
+        self.assertEqual(B.sweep(self.w.store, rc, NOW + 700, lambda r: None)["ended"], 1)
+        self.assertEqual(self.w.db.n("active#*", "n"), 0)
+
+    def test_only_an_ended_lease_expires_from_the_table(self):
+        lease = self.w.lease(minutes=10)
+        self.assertNotIn("ttl", self.w.db.items["lease#" + lease["lease_id"]])
+        self.w.http("DELETE", "/v1/leases/" + lease["lease_id"], lease["token"])
+        self.assertIn("ttl", self.w.db.items["lease#" + lease["lease_id"]])
+
+    def test_every_request_logs_its_status(self):
+        self.w.http("POST", "/v1/leases", None, {})
+        lease = self.w.lease()
+        self.w.http("GET", "/v1/leases/" + lease["lease_id"], lease["token"])
+        self.w.http("GET", "/nowhere", lease["token"])
+        self.assertEqual([r.get("status") for r in self.w.logs], [401, 201, 200, 404])
 
     def test_unused_minutes_go_back_to_the_day(self):
         lease = self.w.lease(minutes=30)
@@ -524,7 +580,8 @@ class ProxyTests(unittest.TestCase):
     def test_the_session_delete_takes_no_query(self):
         self.create({})
         self.w.http("DELETE", "/run-cloud/ios/sess-1", self.tok, query="saveState=1")
-        self.assertEqual(self.w.rc.calls[-1][1], "/run-cloud/ios/sess-1")
+        deletes = [c[1] for c in self.w.rc.calls if c[0] == "DELETE"]
+        self.assertEqual(deletes, ["/run-cloud/ios/sess-1"])
 
     def test_restore_state_is_refused(self):
         self.assertEqual(self.create({"restoreState": "st_1"})[0], 400)
@@ -558,6 +615,15 @@ class ProxyTests(unittest.TestCase):
         self.w.db.transact_write_items = flaky
         self.assertEqual(self.w.http("DELETE", "/v1/leases/" + self.lease["lease_id"], self.tok)[0], 200)
         self.assertEqual(len(tries), 3)
+
+    def test_deleting_the_session_also_cleans_up_tagged_sessions_and_uploads(self):
+        self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a.zip", "byteSize": 9})
+        self.create({})
+        self.w.rc.sessions["stray"] = {"id": "stray", "tags": {"lease": self.lease["lease_id"]}}
+        self.assertEqual(self.w.http("DELETE", "/run-cloud/ios/sess-1", self.tok)[0], 204)
+        self.assertEqual(list(self.w.rc.sessions), ["other-1"])
+        self.assertEqual(self.w.rc.deleted_assets, ["as_1"])
+        self.assertEqual(self.w.db.n("active#*", "n"), 0)
 
     def test_session_calls_name_only_the_lease_assets_and_the_uploads_go_with_the_lease(self):
         self.w.http("POST", "/run-cloud/assets/uploads", self.tok, {"filename": "a.zip", "byteSize": 9})
@@ -679,7 +745,7 @@ class TerraformTests(unittest.TestCase):
         self.assertRegex(TF, r'action\s+= "lambda:InvokeFunctionUrl"[\s\S]*?function_url_auth_type\s+= "NONE"')
         self.assertRegex(TF, r'action\s+= "lambda:InvokeFunction"[\s\S]*?invoked_via_function_url\s+= true')
         self.assertRegex(TF, r"reserved_concurrent_executions\s+= \d+")
-        self.assertIn('namespace           = "AWS/Events"', TF)            # the sweep alarm counts the schedule's runs
+        self.assertIn('pattern        = "{ $.event = \\"sweep-summary\\" }"', TF)   # the alarm counts finished sweeps
         self.assertIn('repository_id', TF)
 
     def test_the_lease_fits_under_the_reaper(self):
