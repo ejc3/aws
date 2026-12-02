@@ -15,6 +15,8 @@
 # deploy has finished: a secret change made while a deploy is uploading can be lost when that deploy activates.
 # dolphin-maps also gets dolphin-maps/musickit (Apple Music's developer-token key, dolphin-maps-musickit.tf), kept in THIS
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
+# lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
+# LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 set -euo pipefail
 { set +x; } 2>/dev/null
 
@@ -105,9 +107,28 @@ if [[ "$SITE" == dolphin-maps ]]; then
   rm -f "$MKERR"
 fi
 
+# The 17TRACK key (lights/tracking-api-key): a plain string in THIS account, read with the caller's own credentials. With no
+# value yet the site is loaded without it (the Worker reports tracking off); any other failure refuses the whole load.
+TRACKING=""
+if [[ "$SITE" == lights ]]; then
+  TKERR=$(mktemp)
+  if ! TRACKING=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/tracking-api-key --query SecretString --output text 2>"$TKERR"); then
+    TRACKING=""
+    if grep -q ResourceNotFoundException "$TKERR"; then
+      echo "lights/tracking-api-key has no value yet: loading without the tracking key (tracking stays off)" >&2
+    else
+      echo "could not read lights/tracking-api-key in this account:" >&2
+      sed 's/^/  /' "$TKERR" >&2
+      rm -f "$TKERR"
+      exit 1
+    fi
+  fi
+  rm -f "$TKERR"
+fi
+
 # Refuse anything that is not a plain {NAME: non-empty string} object, or that is Vercel's placeholder for a hidden value,
 # and a name in both containers; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
@@ -145,6 +166,11 @@ if sys.argv[1] == "lights":
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
+tracking = os.environ.get("TRACKING", "").strip()
+if sys.argv[1] == "lights" and tracking:
+    if "LIGHTS_TRACKING_API_KEY" in merged:
+        sys.exit("LIGHTS_TRACKING_API_KEY is in both containers: each name has one owner (lights/tracking-api-key)")
+    merged["LIGHTS_TRACKING_API_KEY"] = tracking
 musickit = os.environ.get("MUSICKIT", "")
 if musickit:
     try:
@@ -169,7 +195,7 @@ if musickit:
 print("workers-stage/%s: loading %d names into %s: %s" % (sys.argv[1], len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT
+unset OUT_OF_BAND MANAGED MUSICKIT TRACKING
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')

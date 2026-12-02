@@ -132,6 +132,13 @@ elif "dolphin-maps/musickit" in a:
     if p == "DENIED":
         sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
     print(p)
+elif "lights/tracking-api-key" in a:
+    p = os.environ.get("FAKE_TRACKING")
+    if p is None:
+        sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
+    if p == "DENIED":
+        sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
+    print(p)
 elif "cloudflare-workers-deploy-token" in a:
     print("cfat_fake-deploy-token-value-for-the-test-0000000000")
 else:
@@ -167,7 +174,7 @@ class LoaderTests(unittest.TestCase):
             managed_json = json.dumps(self.FANTASY if args[:1] == ("dolphin-labs",) else self.MANAGED)
         env = dict(os.environ, PATH="%s:%s" % (self.tmp, os.environ["PATH"]), NPX_LOG=str(self.log),
                    NPX_STDIN=str(self.stdin), NPX_ENV=str(self.env), AWS_LOG=str(self.aws_log), AWS_PROFILE="example-profile")
-        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE"):
+        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING"):
             env.pop(k, None)
         env.update(extra_env)
         for name, value in (("FAKE_STAGE_JSON", stage_json), ("FAKE_MANAGED_JSON", managed_json)):
@@ -438,6 +445,41 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("AccessDeniedException", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_lights_gets_the_tracking_key_from_this_account_and_no_other_site_reads_it(self):
+        key = "test-tracking-key-0123456789"
+        r, out = self.run_loader("lights", managed_json=json.dumps(self.LIGHTS), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING=key)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.LIGHTS, **self.BROWSERBASE, "LIGHTS_TRACKING_API_KEY": key})
+        self.assertIn("LIGHTS_TRACKING_API_KEY", out)
+        read = [c for c in self.aws_calls() if "lights/tracking-api-key" in c]
+        self.assertEqual(len(read), 1, read)
+        self.assertIn("KEY=- PROFILE=example-profile", read[0])
+        self.assertNotIn(key, out + self.log.read_text())
+        for site in ("imagine", "dolphin-maps"):
+            self.aws_log.unlink(missing_ok=True)
+            r, out = self.run_loader(site, stage_json=json.dumps({"AUTH_SECRET": "dolphin-value-0123456789"}), FAKE_TRACKING=key)
+            self.assertEqual(r.returncode, 0, out)
+            self.assertFalse([c for c in self.aws_calls() if "tracking" in c], site)
+            self.assertNotIn("LIGHTS_TRACKING_API_KEY", self.stdin.read_text())
+
+    def test_lights_loads_without_a_tracking_value_and_refuses_a_denied_read(self):
+        r, out = self.run_loader("lights", managed_json=json.dumps(self.LIGHTS), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("lights/tracking-api-key has no value yet", out)
+        self.assertNotIn("LIGHTS_TRACKING_API_KEY", self.stdin.read_text())
+        self.log.unlink()
+        r, out = self.run_loader("lights", managed_json=json.dumps(self.LIGHTS), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING="DENIED")
+        self.assertEqual(r.returncode, 1, out)
+        self.assertIn("AccessDeniedException", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_the_tracking_name_cannot_also_come_from_terraform(self):
+        managed = {**self.LIGHTS, "LIGHTS_TRACKING_API_KEY": "from-terraform-0123"}
+        r, out = self.run_loader("lights", managed_json=json.dumps(managed), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING="test-tracking-key-0123456789")
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("LIGHTS_TRACKING_API_KEY is in both", out)
+        self.assertFalse(self.log.exists())
 
 if __name__ == "__main__":
     unittest.main(buffer=True)
