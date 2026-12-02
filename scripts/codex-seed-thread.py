@@ -193,7 +193,9 @@ def finish_welcome(px, cwd, path, pending):
     tid = pending["threadId"]
     current = px.request("thread/resume", {"threadId": tid})
     thread = current["thread"]
-    if thread["id"] != tid or thread["cwd"] != cwd or thread.get("originator") != ORIGINATOR:
+    # The shared daemon can report another connected client as originator. The thread
+    # ID plus the unique user-message ID below identify the welcome we actually sent.
+    if thread["id"] != tid or thread["cwd"] != cwd:
         raise RuntimeError("cannot verify ownership of welcome thread %s" % tid)
     turns = thread["turns"]
     if thread["status"]["type"] == "active" or any(t["status"] == "inProgress" for t in turns):
@@ -214,7 +216,7 @@ def recover(px, cwd, path):
     tid = pending["threadId"]
     page = px.request("thread/list", {"cwd": cwd, "limit": 1, "includedThreadIds": [tid]})
     for thread in page["data"]:
-        if thread["id"] == tid and thread.get("cwd") == cwd and thread.get("originator") == ORIGINATOR:
+        if thread["id"] == tid and thread.get("cwd") == cwd:
             finish_welcome(px, cwd, path, pending)
             return
     # Before its first turn the thread is invisible. Normal seeding below covers that crash
