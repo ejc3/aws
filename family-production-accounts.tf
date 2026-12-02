@@ -38,43 +38,54 @@ locals {
     "kms:UpdateKeyDescription",
   ]
 
-  # Automated backup replication runs in the destination region. RDS supports Multi-AZ PostgreSQL
-  # DB instances from N. California to Oregon. The restore drill uses a separate non-public instance.
-  family_recovery_rds_actions = [
+  # Both recovery drills need isolated networking and an instance to clean up.
+  family_recovery_postgres_actions = [
     "ec2:AuthorizeSecurityGroupEgress",
     "ec2:AuthorizeSecurityGroupIngress",
     "ec2:CreateSecurityGroup",
+    "ec2:CreateSubnet",
     "ec2:CreateTags",
+    "ec2:CreateVpc",
     "ec2:DeleteSecurityGroup",
+    "ec2:DeleteSubnet",
     "ec2:DeleteTags",
+    "ec2:DeleteVpc",
     "ec2:DescribeAvailabilityZones",
     "ec2:DescribeNetworkInterfaces",
+    "ec2:DescribeRouteTables",
     "ec2:DescribeSecurityGroupRules",
     "ec2:DescribeSecurityGroups",
     "ec2:DescribeSubnets",
     "ec2:DescribeTags",
+    "ec2:DescribeVpcAttribute",
     "ec2:DescribeVpcs",
+    "ec2:ModifyVpcAttribute",
     "ec2:RevokeSecurityGroupEgress",
     "ec2:RevokeSecurityGroupIngress",
     "rds:AddTagsToResource",
     "rds:CreateDBParameterGroup",
     "rds:CreateDBSubnetGroup",
     "rds:DeleteDBInstance",
-    "rds:DeleteDBInstanceAutomatedBackup",
     "rds:DeleteDBParameterGroup",
     "rds:DeleteDBSubnetGroup",
     "rds:DescribeDBEngineVersions",
-    "rds:DescribeDBInstanceAutomatedBackups",
     "rds:DescribeDBInstances",
     "rds:DescribeDBParameterGroups",
     "rds:DescribeDBParameters",
     "rds:DescribeDBSubnetGroups",
     "rds:DescribeOrderableDBInstanceOptions",
-    "rds:DescribeSourceRegions",
     "rds:ListTagsForResource",
     "rds:ModifyDBInstance",
     "rds:ModifyDBParameterGroup",
     "rds:RebootDBInstance",
+  ]
+
+  # RDS starts automated backup replication in the destination. The AWS regional support table
+  # includes Multi-AZ PostgreSQL DB instances from N. California to Oregon.
+  family_recovery_instance_backup_actions = [
+    "rds:DeleteDBInstanceAutomatedBackup",
+    "rds:DescribeDBInstanceAutomatedBackups",
+    "rds:DescribeSourceRegions",
     "rds:RestoreDBInstanceToPointInTime",
     "rds:StartDBInstanceAutomatedBackupsReplication",
     "rds:StopDBInstanceAutomatedBackupsReplication",
@@ -152,16 +163,17 @@ module "family_prod_account" {
     aws     = aws
     aws.app = aws.family_prod
   }
-  app                  = "family-prod"
-  ou_name              = "Family Production"
-  email                = try(local.people.family_prod_account, null)
-  organization_root_id = aws_organizations_organization.security.roots[0].id
-  region               = local.family_primary_region
-  global_actions       = local.dolphin_region_scp_global_actions
-  appliers             = local.family_production_appliers
+  app                     = "family-prod"
+  ou_name                 = "Family Production"
+  email                   = try(local.people.family_prod_account, null)
+  organization_root_id    = aws_organizations_organization.security.roots[0].id
+  region                  = local.family_primary_region
+  global_actions          = local.dolphin_region_scp_global_actions
+  appliers                = local.family_production_appliers
+  bootstrap_audit_key_arn = aws_kms_key.security_cloudtrail.arn
   recovery = {
     region  = local.family_recovery_region
-    actions = concat(local.family_recovery_kms_actions, local.family_recovery_rds_actions)
+    actions = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)
   }
   monthly_budget_usd = 150
   budget_email       = local.browser_manager_owner
@@ -174,16 +186,17 @@ module "family_backup_account" {
     aws     = aws
     aws.app = aws.family_backup
   }
-  app                  = "family-backup"
-  ou_name              = "Family Backup"
-  email                = try(local.people.family_backup_account, null)
-  organization_root_id = aws_organizations_organization.security.roots[0].id
-  region               = local.family_primary_region
-  global_actions       = local.dolphin_region_scp_global_actions
-  appliers             = local.family_production_appliers
+  app                     = "family-backup"
+  ou_name                 = "Family Backup"
+  email                   = try(local.people.family_backup_account, null)
+  organization_root_id    = aws_organizations_organization.security.roots[0].id
+  region                  = local.family_primary_region
+  global_actions          = local.dolphin_region_scp_global_actions
+  appliers                = local.family_production_appliers
+  bootstrap_audit_key_arn = aws_kms_key.security_cloudtrail.arn
   recovery = {
     region        = local.family_recovery_region
-    actions       = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions)
+    actions       = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])
     allow_buckets = true
   }
   depends_on = [terraform_data.family_production_addresses, aws_iam_role_policy.family_bootstrap_pin]

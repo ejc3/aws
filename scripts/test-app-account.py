@@ -185,15 +185,32 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn('family_recovery_region = "us-west-2"', PRODUCTION)
         prod = block('module "family_prod_account"', PRODUCTION)
         backup = block('module "family_backup_account"', PRODUCTION)
-        self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_rds_actions)", prod)
-        self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions)", backup)
+        self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
+        self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])', backup)
+        self.assertNotIn('"rds:CreateDBInstance"', prod)
         self.assertIn("allow_buckets = true", backup)
         self.assertNotIn("allow_buckets", prod)
         self.assertNotRegex(PRODUCTION, r'"(?:rds|s3|kms|ec2):\*"')
         self.assertIn('"rds:StartDBInstanceAutomatedBackupsReplication"', PRODUCTION)
         self.assertIn('"rds:RestoreDBInstanceToPointInTime"', PRODUCTION)
+        self.assertIn('"ec2:CreateVpc"', PRODUCTION)
+        self.assertIn('"ec2:CreateSubnet"', PRODUCTION)
+        self.assertNotIn("InternetGateway", PRODUCTION)
         self.assertIn('"s3:ReplicateObject"', PRODUCTION)
         self.assertNotIn('"s3:ReplicateDelete"', PRODUCTION)
+
+    def test_account_bootstrap_follows_guards_and_audit(self):
+        account = block('resource "aws_organizations_account" "this"', ACCOUNT)
+        self.assertIn("depends_on = [aws_organizations_policy_attachment.guardrails, aws_organizations_policy_attachment.recovery]", account)
+        for scope in ("prod", "backup"):
+            module = block(f'module "family_{scope}_account"', PRODUCTION)
+            self.assertRegex(module, r"bootstrap_audit_key_arn\s+= aws_kms_key\.security_cloudtrail\.arn")
+        bootstrap = block('resource "aws_iam_role" "organization_access"', ACCOUNT)
+        self.assertIn("condition     = var.bootstrap_audit_key_arn != null", bootstrap)
+        apply_role = block('resource "aws_iam_role" "terraform"', ACCOUNT)
+        public_access = block('resource "aws_s3_account_public_access_block" "this"', ACCOUNT)
+        for resource in (apply_role, public_access):
+            self.assertRegex(resource, r"depends_on\s+= \[aws_iam_role\.organization_access\]")
 
     def test_budget_alert_is_production_only(self):
         self.assertRegex(block('module "family_prod_account"', PRODUCTION), r'monthly_budget_usd\s+= 150')

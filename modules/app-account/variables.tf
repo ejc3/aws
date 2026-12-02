@@ -43,6 +43,12 @@ variable "appliers" {
     error_message = "A restricted bootstrap role requires exactly one pinned applier."
   }
 }
+variable "bootstrap_audit_key_arn" {
+  type        = string
+  default     = null
+  description = "Reference the external organization audit key whose policy covers this account before importing a restricted bootstrap role."
+}
+
 variable "recovery" {
   type = object({
     region        = string

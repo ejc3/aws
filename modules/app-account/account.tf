@@ -24,17 +24,18 @@ resource "aws_organizations_account" "this" {
     prevent_destroy = true
     ignore_changes  = [role_name, iam_user_access_to_billing]
   }
-  tags = { Purpose = var.app, Managed = "terraform" }
+  tags       = { Purpose = var.app, Managed = "terraform" }
+  depends_on = [aws_organizations_policy_attachment.guardrails, aws_organizations_policy_attachment.recovery]
 }
 
 # ------------------------------------------------------------------------------------------ guardrails
 resource "aws_organizations_policy" "guardrails" {
   name        = "${var.app}-guardrails"
-  description = var.recovery == null ? "${var.ou_name} OU: ${var.region} only, no leaving the organization, no IAM users or access keys (modules/app-account)" : "${var.ou_name} OU: ${var.region} with scoped recovery in ${var.recovery.region}, no leaving the organization or IAM users and keys"
+  description = "${var.ou_name} OU: ${join(", ", local.allowed_regions)} only, no leaving the organization, no IAM users or access keys (modules/app-account)"
   type        = "SERVICE_CONTROL_POLICY"
   content = jsonencode({
     Version = "2012-10-17"
-    Statement = concat([
+    Statement = [
       {
         Sid       = "DenyOutsideTheAppsRegion"
         Effect    = "Deny"
@@ -65,63 +66,114 @@ resource "aws_organizations_policy" "guardrails" {
           Null            = { "s3:LocationConstraint" = "false" }
         }
       },
-      ], flatten([for recovery in var.recovery[*] : [
-        {
-          Sid       = "DenyNonRecoveryActionsInRecoveryRegion"
-          Effect    = "Deny"
-          NotAction = concat(var.global_actions, recovery.actions)
-          Resource  = "*"
-          Condition = { StringEquals = { "aws:RequestedRegion" = recovery.region } }
-        },
-        {
-          Sid       = "DenyKeyReplicationBeyondRecoveryRegion"
-          Effect    = "Deny"
-          Action    = "kms:ReplicateKey"
-          Resource  = "*"
-          Condition = { StringNotEquals = { "kms:ReplicaRegion" = recovery.region } }
-        },
-        {
-          # ReplicateKey authorizes CreateKey in the destination as a replica.
-          Sid      = "DenyNonReplicaKeysInRecoveryRegion"
-          Effect   = "Deny"
-          Action   = "kms:CreateKey"
-          Resource = "*"
-          Condition = {
-            StringEquals    = { "aws:RequestedRegion" = recovery.region }
-            StringNotEquals = { "kms:MultiRegionKeyType" = "REPLICA" }
-          }
-        },
-        {
-          Sid      = "DenyPublicRecoveryDatabases"
-          Effect   = "Deny"
-          Action   = ["rds:RestoreDBInstanceToPointInTime", "rds:ModifyDBInstance"]
-          Resource = "*"
-          Condition = {
-            StringEquals = { "aws:RequestedRegion" = recovery.region }
-            Bool         = { "rds:PubliclyAccessible" = "true" }
-          }
-        },
-        {
-          # These calls can initiate writes elsewhere from the primary region. The backup account's
-          # role and destination policies in A5 constrain its S3 replication to the dump buckets.
-          Sid    = "DenyUnreviewedCrossRegionCopies"
-          Effect = "Deny"
-          Action = concat([
-            "backup:StartCopyJob",
-            "cloudformation:CreateStackInstances",
-            "dynamodb:CreateTableReplica",
-            "ecr:PutReplicationConfiguration",
-            "lambda:EnableReplication*",
-            "secretsmanager:ReplicateSecretToRegions",
-          ], recovery.allow_buckets ? [] : ["s3:PutReplicationConfiguration"])
-          Resource = "*"
-        },
-    ]]))
+    ]
+  })
+}
+
+# Keep these two SCPs separate so the recovery allowlist and the shared global exemptions
+# fit the Organizations 5,120-character per-policy limit.
+resource "aws_organizations_policy" "recovery" {
+  count       = var.recovery == null ? 0 : 1
+  name        = "${var.app}-recovery"
+  description = "${var.ou_name} OU: scoped recovery in ${var.recovery.region}"
+  type        = "SERVICE_CONTROL_POLICY"
+  content = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "DenyNonRecoveryActionsInRecoveryRegion"
+        Effect    = "Deny"
+        NotAction = concat(var.global_actions, var.recovery.actions)
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = var.recovery.region } }
+      },
+      {
+        Sid       = "DenyKeyReplicationBeyondRecoveryRegion"
+        Effect    = "Deny"
+        Action    = "kms:ReplicateKey"
+        Resource  = "*"
+        Condition = { StringNotEquals = { "kms:ReplicaRegion" = var.recovery.region } }
+      },
+      {
+        # ReplicateKey authorizes CreateKey in the destination as a replica.
+        Sid      = "DenyNonReplicaKeysInRecoveryRegion"
+        Effect   = "Deny"
+        Action   = "kms:CreateKey"
+        Resource = "*"
+        Condition = {
+          StringEquals    = { "aws:RequestedRegion" = var.recovery.region }
+          StringNotEquals = { "kms:MultiRegionKeyType" = "REPLICA" }
+        }
+      },
+      {
+        # RDS can default a new instance to public if the request omits this setting.
+        Sid      = "DenyPublicRecoveryDatabases"
+        Effect   = "Deny"
+        Action   = ["rds:CreateDBInstance", "rds:RestoreDBInstanceToPointInTime"]
+        Resource = "arn:aws:rds:${var.recovery.region}:*:db:*"
+        Condition = {
+          StringEquals = { "aws:RequestedRegion" = var.recovery.region }
+          BoolIfExists = { "rds:PubliclyAccessible" = "true" }
+        }
+      },
+      {
+        Sid      = "DenyPublicRecoveryDatabaseModification"
+        Effect   = "Deny"
+        Action   = "rds:ModifyDBInstance"
+        Resource = "*"
+        Condition = {
+          StringEquals = { "aws:RequestedRegion" = var.recovery.region }
+          Bool         = { "rds:PubliclyAccessible" = "true" }
+        }
+      },
+      {
+        # The independent dump drill creates an empty PostgreSQL instance in the backup account.
+        Sid      = "DenyUnencryptedRecoveryDatabaseCreation"
+        Effect   = "Deny"
+        Action   = "rds:CreateDBInstance"
+        Resource = "arn:aws:rds:${var.recovery.region}:*:db:*"
+        Condition = {
+          StringEquals = { "aws:RequestedRegion" = var.recovery.region }
+          BoolIfExists = { "rds:StorageEncrypted" = "false" }
+        }
+      },
+      {
+        Sid      = "DenyNonPostgresRecoveryDatabaseCreation"
+        Effect   = "Deny"
+        Action   = "rds:CreateDBInstance"
+        Resource = "arn:aws:rds:${var.recovery.region}:*:db:*"
+        Condition = {
+          StringEquals    = { "aws:RequestedRegion" = var.recovery.region }
+          StringNotEquals = { "rds:DatabaseEngine" = "postgres" }
+        }
+      },
+      {
+        # These calls can initiate writes elsewhere from the primary region. The backup account's
+        # role and destination policies in A5 constrain its S3 replication to the dump buckets.
+        Sid    = "DenyUnreviewedCrossRegionCopies"
+        Effect = "Deny"
+        Action = concat([
+          "backup:StartCopyJob",
+          "cloudformation:CreateStackInstances",
+          "dynamodb:CreateTableReplica",
+          "ecr:PutReplicationConfiguration",
+          "lambda:EnableReplication*",
+          "secretsmanager:ReplicateSecretToRegions",
+        ], var.recovery.allow_buckets ? [] : ["s3:PutReplicationConfiguration"])
+        Resource = "*"
+      },
+    ]
   })
 }
 
 resource "aws_organizations_policy_attachment" "guardrails" {
   policy_id = aws_organizations_policy.guardrails.id
+  target_id = aws_organizations_organizational_unit.this.id
+}
+
+resource "aws_organizations_policy_attachment" "recovery" {
+  count     = var.recovery == null ? 0 : 1
+  policy_id = aws_organizations_policy.recovery[0].id
   target_id = aws_organizations_organizational_unit.this.id
 }
 
@@ -131,13 +183,15 @@ resource "aws_s3_account_public_access_block" "this" {
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
+  depends_on              = [aws_iam_role.organization_access]
 }
 
 # ------------------------------------------------------------------------------------------ state bucket
 resource "aws_s3_bucket" "state" {
-  provider = aws.app
-  bucket   = "${var.app}-terraform-state-${local.account_id}"
-  tags     = { Name = "${var.app}-terraform-state", Managed = "terraform" }
+  provider   = aws.app
+  bucket     = "${var.app}-terraform-state-${local.account_id}"
+  tags       = { Name = "${var.app}-terraform-state", Managed = "terraform" }
+  depends_on = [aws_s3_account_public_access_block.this]
   lifecycle {
     prevent_destroy = true
   }
@@ -229,6 +283,10 @@ resource "aws_iam_role" "organization_access" {
   assume_role_policy = local.apply_trust
   lifecycle {
     prevent_destroy = true
+    precondition {
+      condition     = var.bootstrap_audit_key_arn != null
+      error_message = "The restricted account's bootstrap role requires the external audit key."
+    }
   }
 }
 
@@ -239,6 +297,7 @@ resource "aws_iam_role" "terraform" {
   max_session_duration = 3600
   assume_role_policy   = local.apply_trust
   tags                 = { Name = "${var.app}-terraform", Managed = "terraform" }
+  depends_on           = [aws_iam_role.organization_access]
 }
 resource "aws_iam_role_policy_attachment" "terraform_admin" {
   provider   = aws.app
@@ -255,6 +314,7 @@ resource "aws_budgets_budget" "monthly" {
   limit_amount = tostring(var.monthly_budget_usd)
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
+  depends_on   = [aws_iam_role.organization_access]
   notification {
     comparison_operator        = "GREATER_THAN"
     threshold                  = 80

@@ -3,12 +3,13 @@ mock_provider "aws" { alias = "app" }
 mock_provider "cloudflare" {}
 
 variables {
-  app                  = "example-app"
-  ou_name              = "Example App"
-  email                = "example-root@example.com"
-  organization_root_id = "r-example"
-  region               = "us-west-1"
-  global_actions       = ["iam:*", "sts:*"]
+  app                     = "example-app"
+  ou_name                 = "Example App"
+  email                   = "example-root@example.com"
+  organization_root_id    = "r-example"
+  region                  = "us-west-1"
+  global_actions          = ["iam:*", "sts:*"]
+  bootstrap_audit_key_arn = "arn:aws:kms:us-west-1:111122223333:key/12345678-1234-1234-1234-123456789012"
   appliers = {
     pinned_role_arn      = "arn:aws:iam::111122223333:role/example-admin"
     applier_instance_arn = "arn:aws:ec2:us-west-1:111122223333:instance/i-0123456789abcdef0"
@@ -19,9 +20,10 @@ run "the_existing_single_region_policy_is_exact" {
   command = plan
 
   variables {
-    appliers           = merge(var.appliers, { nextjs_dev_role_arn = "arn:aws:iam::111122223333:role/example-staging-dev" })
-    monthly_budget_usd = 60
-    budget_email       = "example-alert@example.com"
+    appliers                = merge(var.appliers, { nextjs_dev_role_arn = "arn:aws:iam::111122223333:role/example-staging-dev" })
+    bootstrap_audit_key_arn = null
+    monthly_budget_usd      = 60
+    budget_email            = "example-alert@example.com"
   }
 
   assert {
@@ -87,6 +89,8 @@ run "the_existing_single_region_policy_is_exact" {
   assert {
     condition = (
       length(aws_iam_role.organization_access) == 0 &&
+      length(aws_organizations_policy.recovery) == 0 &&
+      length(aws_organizations_policy_attachment.recovery) == 0 &&
       aws_organizations_account.this.role_name == "OrganizationAccountAccessRole" &&
       aws_budgets_budget.monthly[0].limit_amount == "60"
     )
@@ -131,7 +135,7 @@ run "recovery_adds_a_narrow_regional_ceiling_and_pins_both_roles" {
 
   assert {
     condition = one([
-      for statement in jsondecode(aws_organizations_policy.guardrails.content).Statement : statement
+      for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement : statement
       if statement.Sid == "DenyNonRecoveryActionsInRecoveryRegion"
       ]) == jsondecode(jsonencode({
         Sid       = "DenyNonRecoveryActionsInRecoveryRegion"
@@ -154,7 +158,7 @@ run "recovery_adds_a_narrow_regional_ceiling_and_pins_both_roles" {
 
   assert {
     condition = one([
-      for statement in jsondecode(aws_organizations_policy.guardrails.content).Statement :
+      for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
       statement.Condition.StringNotEquals["kms:MultiRegionKeyType"]
       if statement.Sid == "DenyNonReplicaKeysInRecoveryRegion"
     ]) == "REPLICA"
@@ -175,6 +179,17 @@ run "a_restricted_account_cannot_admit_a_second_development_principal" {
   expect_failures = [var.appliers]
 }
 
+run "a_restricted_bootstrap_depends_on_the_external_audit_key" {
+  command = plan
+
+  variables {
+    appliers                = merge(var.appliers, { restrict_bootstrap = true })
+    bootstrap_audit_key_arn = null
+  }
+
+  expect_failures = [aws_iam_role.organization_access]
+}
+
 run "the_dump_account_can_create_the_destination_bucket_without_a_budget" {
   command = plan
 
@@ -182,7 +197,7 @@ run "the_dump_account_can_create_the_destination_bucket_without_a_budget" {
     appliers = merge(var.appliers, { restrict_bootstrap = true })
     recovery = {
       region        = "us-west-2"
-      actions       = ["s3:CreateBucket", "s3:ReplicateObject", "kms:CreateKey"]
+      actions       = ["s3:CreateBucket", "s3:ReplicateObject", "kms:CreateKey", "rds:CreateDBInstance"]
       allow_buckets = true
     }
   }
@@ -199,5 +214,23 @@ run "the_dump_account_can_create_the_destination_bucket_without_a_budget" {
   assert {
     condition     = length(aws_budgets_budget.monthly) == 0
     error_message = "No budget is created when the caller supplies none."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+      statement.Condition.BoolIfExists["rds:StorageEncrypted"]
+      if statement.Sid == "DenyUnencryptedRecoveryDatabaseCreation"
+    ]) == "false"
+    error_message = "A new recovery database for the dump drill must be encrypted."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+      statement.Condition.BoolIfExists["rds:PubliclyAccessible"]
+      if statement.Sid == "DenyPublicRecoveryDatabases"
+    ]) == "true"
+    error_message = "Recovery database creation must refuse the public default if accessibility is omitted."
   }
 }
