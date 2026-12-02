@@ -32,6 +32,14 @@ variable "replica_region" {
     condition     = var.replica_region == null || (can(regex("^[a-z]{2}-[a-z]+-[1-9]$", var.replica_region)) && var.replica_region != var.primary_region)
     error_message = "replica_region must be another AWS Region than primary_region."
   }
+  validation {
+    condition     = var.name != "family-prod" || var.replica_region != null
+    error_message = "Production's key is multi-Region with a replica in the recovery Region (PRODUCTION.md B)."
+  }
+  validation {
+    condition     = var.name != "family-stage" || var.replica_region == null
+    error_message = "Staging's key is never replicated: only production has a recovery Region."
+  }
 }
 
 variable "key_admin_role_arn" {
@@ -49,7 +57,7 @@ variable "federation" {
     audience   = string
     subject    = string
   })
-  description = "The identity instance's issuer for AWS federation, with its own signing key, used for nothing else: never the directory's person, app, device or model tokens (dolphin-labs docs/family/ENCRYPTION.md 5.3). No default: the owner confirms the identity instance's hostname."
+  description = "The identity instance's issuer for AWS federation, with its own signing key, used for nothing else: never the directory's person, app, device or model tokens (dolphin-labs docs/family/ENCRYPTION.md 5.3). Its tokens carry exactly this one aud, this sub and no azp claim. No default: the owner confirms the identity instance's hostname."
   validation {
     condition     = can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[A-Za-z0-9._~-]+)*$", var.federation.issuer_url)) && length(var.federation.issuer_url) <= 255
     error_message = "issuer_url must be https://host[/path], lower-case host, no port, query, fragment or trailing slash."
@@ -62,40 +70,21 @@ variable "federation" {
 
 variable "person_token_issuers" {
   type        = list(string)
-  default     = []
-  description = "The directory's own issuers (person, app, device and model tokens). The federation issuer must be none of them."
+  description = "The directory's own issuers (person, app, device and model tokens) for this environment. Required: the federation issuer must be none of them."
+  validation {
+    condition     = length(var.person_token_issuers) > 0
+    error_message = "Name the directory's own issuers, so the federation issuer can be checked against them."
+  }
   validation {
     condition     = !contains([for i in var.person_token_issuers : lower(trimsuffix(i, "/"))], lower(var.federation.issuer_url))
     error_message = "The federation issuer must not be an issuer of person, app, device or model tokens."
   }
 }
 
-variable "encryption_context" {
-  type = object({
-    key            = string
-    value_patterns = list(string)
-  })
-  # services/identity/src/keywrap.ts kmsWrapper binds each root key to {"dolphin-identity": context}, and
-  # keychain.ts wraps only root keys through it, with rootContext: "root/<id>/<scope type>/<scope id>".
-  default = {
-    key            = "dolphin-identity"
-    value_patterns = ["root/*"]
-  }
-  description = "The one encryption context key the broker must send, and the patterns its value may take."
-  validation {
-    condition = (
-      can(regex("^[A-Za-z0-9_-]{1,64}$", var.encryption_context.key)) &&
-      length(var.encryption_context.value_patterns) > 0 &&
-      alltrue([for p in var.encryption_context.value_patterns : can(regex("^[A-Za-z0-9_-]+/", p))])
-    )
-    error_message = "encryption_context needs one plain key and value patterns that each begin with a fixed prefix and a slash."
-  }
-}
-
 variable "alarm_topic_arn" {
   type        = string
   default     = null
-  description = "The alert topic in the primary Region (PRODUCTION.md A6's family-alerts). Required with a replica: production alarms on both keys."
+  description = "The alert topic in the primary Region (PRODUCTION.md A6's family-alerts). Required with a replica: production alarms on both keys. Optional for staging, for O8's test of the primary rule."
   validation {
     condition     = var.alarm_topic_arn == null || can(regex("^arn:aws:sns:${var.primary_region}:${var.account_id}:[A-Za-z0-9_-]{1,256}$", var.alarm_topic_arn))
     error_message = "alarm_topic_arn must be an SNS topic in primary_region of account_id."

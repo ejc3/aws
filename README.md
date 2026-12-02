@@ -137,17 +137,33 @@ function, because run numbers count per workflow. Family moved out of ejc3/const
 
 ### Family key broker (A7)
 
-`family-key-broker.tf` holds the KMS key that wraps the root keys of Family's identity instance, and the one role
-allowed to use it. Each environment is off until `local.family_key_broker_federation` names its federation issuer.
-Before switching one on:
+A7 is a step of the Family production plan (`docs/family/PRODUCTION.md` in dolphin-labs-hq/dolphin-labs; A1 there is
+the production accounts, A6 the alert topic, K1 the identity service's first deployment). `family-key-broker.tf`
+holds, per environment, in that environment's own account: the KMS key that encrypts ("wraps") the root keys of
+Family's identity instance, the federation provider and the one role allowed to use the key, and two service control
+policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators.
+Production adds a replica in the recovery Region and an alarm in both Regions. Staging is wired and off; production is
+a second call of the same module, added after A1 (the file's header shows it).
+
+An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
+cannot be switched off by Terraform: the keys, the role and the guards refuse deletion. Before switching one on:
 
 1. The owner confirms the identity instance's hostname.
-2. The issuer serves its discovery document and keys.
-3. For production, A1 (the accounts) and A6 (the alert topic) are applied, and the production call is added (the
-   file's header shows it).
+2. K1 serves the issuer's OIDC discovery document and public signing keys where AWS can retrieve them: not behind a
+   Cloudflare Access sign-in, and not challenged by Cloudflare's browser or bot checks.
+3. For production:
+   - A1 is applied, and its recovery Region allows `local.family_key_broker_recovery_actions`;
+   - A6's topic exists (an encrypted one needs a key that lets CloudWatch and the module's publish role use it; never
+     `alias/aws/sns`), and its policy carries the module's `alarm_topic_statement`;
+   - the production call is added;
+   - the question of the database's recovery-point key on dolphin-labs#3585 is answered.
 
-Plan it, and check that the key policy names only the administering role and the broker role. Nothing can delete or
-disable these keys. AGENTS.md, "The Family key broker", has the break-glass step.
+Switch staging on first, and production in a later change. Run `terraform plan` from a fresh worktree and check that
+each key policy's allow statements name only the administering role and the broker role, and that both guards are
+attached to that environment's account only. No principal in the account can delete or disable these keys: the key
+policies and the guards both refuse it, and only the management account can lift a guard. Never rename or recreate an
+environment's administering role. AGENTS.md, "The Family key broker", has the checks after an apply and the
+break-glass steps.
 
 ### Family public pages
 

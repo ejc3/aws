@@ -3,25 +3,31 @@
 # account: a multi-Region KMS key that wraps the identity instance's root keys, the one role that may use it (only
 # Encrypt and Decrypt, only with the root-key encryption context), assumable only with a token from the instance's
 # own AWS-federation issuer, never with a person's token. No principal can delete or disable the key, the
-# administering role included. Production adds the replica in the recovery Region and an alarm in both Regions.
+# administering role included: the key policy says so, and a service control policy from this (the management)
+# account says so again, out of reach of the account's own administrators. A second one keeps the broker role, its
+# federation provider and the alarm to the administering role. Production adds the replica in the recovery Region and
+# an alarm in both Regions.
 #
 # Staging is here; production follows A1. Both stay off (nothing is created) until their federation issuer is set,
 # because the owner has not chosen the identity instance's hostname (PRODUCTION.md section 1; ENCRYPTION.md K1.3
-# proposes it). IAM also fetches the issuer's certificate when the federation provider is created, so K1 serves the
-# issuer's discovery document and keys before an environment is switched on here.
+# proposes it, dolphin-labs#3605 asks). IAM connects to the issuer when it creates the federation provider, and STS
+# reads the issuer's discovery document and keys at every sign-in, so K1 first serves those two, reachable from AWS
+# without a Cloudflare Access sign-in; then an environment is switched on here; then K1 uses the broker.
 #
 # Production, once A1 (ejc3/aws#1206) has landed, is a second call of the same module with A1's names:
-#   providers          = { aws.primary = aws.family_prod, aws.replica = <A1's account in local.family_recovery_region> }
+#   providers          = { aws = aws, aws.primary = aws.family_prod, aws.replica = <A1's account in local.family_recovery_region> }
 #   name               = "family-prod"
 #   account_id         = module.family_prod_account.account_id
 #   primary_region     = local.family_primary_region
 #   replica_region     = local.family_recovery_region
 #   key_admin_role_arn = the role A1 applies with there (local.family_production_appliers.bootstrap_role_name)
-#   alarm_topic_arn    = A6's family-alerts topic in the primary Region
-# and A1's family-prod recovery actions gain local.family_key_broker_recovery_actions, for the replica's alarm.
+#   alarm_topic_arn    = A6's family-alerts topic in the primary Region (its policy takes the module's
+#                        alarm_topic_statement output, for the delivery alarm)
+# and A1's family-prod recovery actions gain local.family_key_broker_recovery_actions.
 #
-# Neither key serves the database. RDS recovery points, the dump bucket and the backup writer use keys of their
-# own: the broker key refuses every grant, and every use by any principal but the broker role.
+# Neither key serves the database. The proposal (dolphin-labs#3585 asks for the plan's wording to match) is that RDS
+# recovery points, the dump bucket and the backup writer use keys of their own: the broker key refuses every grant,
+# and every use by any principal but the broker role.
 
 locals {
   # One object per environment: { issuer_url, audience, subject, person_token_issuers }. null: off.
@@ -29,8 +35,11 @@ locals {
     stage = null
   }
 
-  # What the replica's alarm needs in the recovery Region beyond A1's KMS actions: its rule and the rule's target.
-  # The role it passes is IAM's, which the region guardrail exempts.
+  # What the replica needs in the recovery Region beyond A1's KMS actions: its alarm's rule and target (the role it
+  # passes is IAM's, which the region guardrail exempts), and the two calls that undo a deletion or a disabling for
+  # break-glass. The key policy allows those two to the administering role alone, and nothing there can delete or
+  # disable a key in the first place. Left out on purpose: kms:DeleteAlias (the replica's alias never changes name),
+  # kms:ScheduleKeyDeletion and kms:DisableKey. scripts/test-family-key-broker.py holds the call-by-call decision.
   family_key_broker_recovery_actions = [
     "events:DeleteRule",
     "events:DescribeRule",
@@ -41,6 +50,8 @@ locals {
     "events:RemoveTargets",
     "events:TagResource",
     "events:UntagResource",
+    "kms:CancelKeyDeletion",
+    "kms:EnableKey",
   ]
 }
 
@@ -49,6 +60,7 @@ module "family_key_broker_stage" {
   for_each = local.family_key_broker_federation.stage == null ? {} : { stage = local.family_key_broker_federation.stage }
   source   = "./modules/family-key-broker"
   providers = {
+    aws         = aws # the management account: the account guard
     aws.primary = aws.family
     aws.replica = aws.family
   }

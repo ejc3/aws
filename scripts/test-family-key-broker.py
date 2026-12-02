@@ -31,6 +31,7 @@ ISSUER = "https://identity.example.com/aws-federation"
 PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/identity.example.com/aws-federation"
 PRIMARY_ARN = f"arn:aws:kms:us-west-1:{ACCOUNT}:key/mrk-0123456789abcdef0123456789abcdef"
 REPLICA_ARN = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/mrk-0123456789abcdef0123456789abcdef"
+TOPIC = f"arn:aws:sns:us-west-1:{ACCOUNT}:example-alerts"
 ROOT_CONTEXT = {"dolphin-identity": "root/7/group/g1"}
 # Everyone who must not touch the key: the workload's own apply role, a dev box role, the account root, a backup
 # writer, the RDS service, a role in another account.
@@ -54,7 +55,7 @@ def render(replica):
         "replica_region": "us-west-2" if replica else None,
         "key_admin_role_arn": ADMIN,
         "federation": {"issuer_url": ISSUER, "audience": "family-prod-key-broker", "subject": "example-directory"},
-        "encryption_context": {"key": "dolphin-identity", "value_patterns": ["root/*"]},
+        "alarm_topic_arn": TOPIC if replica else None,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     arns = [PRIMARY_ARN, REPLICA_ARN] if replica else [PRIMARY_ARN]
@@ -63,7 +64,11 @@ def render(replica):
         "jsonencode({ primary = jsondecode(local.key_policies.primary), replica = jsondecode(local.key_policies.replica),"
         " trust = jsondecode(local.trust_policy), guard = jsondecode(local.broker_guard_policy),"
         " pattern = jsondecode(local.guard_event_pattern), forward_trust = try(jsondecode(local.forward_trust_policy), null),"
-        " forward = try(jsondecode(local.forward_policy), null), replica_rule = local.replica_guard_rule_arn })\n"
+        " forward = try(jsondecode(local.forward_policy), null), replica_rule = local.replica_guard_rule_arn,"
+        " identity_guard = jsondecode(local.identity_guard_policy), identity_guard_size = length(local.identity_guard_policy),"
+        " key_guard = jsondecode(local.key_guard_policy), key_guard_size = length(local.key_guard_policy),"
+        " publish_trust = try(jsondecode(local.publish_trust_policy), null), publish = try(jsondecode(local.publish_policy), null),"
+        " topic_statement = local.alarm_topic_statement, context = local.encryption_context })\n"
     )
     with tempfile.TemporaryDirectory(prefix="family-key-broker-test-") as tmp:
         Path(tmp, "main.tf").write_text(text)
@@ -81,7 +86,12 @@ def as_list(value):
 
 
 def condition_holds(op, key, expected, request):
-    """Only the operators these policies use; anything else fails the test."""
+    """Only the operators these policies use; anything else fails the test.
+
+    An absent key: a positive operator is false. A negated one is true ("If the policy condition requires that the key
+    is not matched ... and the right key is not present, the condition is true": IAM's condition operators page), and
+    an IfExists operator is true.
+    """
     actual = request.get(key)
     if op == "StringLike":
         return actual is not None and any(fnmatchcase(actual, p) for p in as_list(expected))
@@ -89,15 +99,21 @@ def condition_holds(op, key, expected, request):
         return all(v in as_list(expected) for v in (actual or []))
     if op in ("StringEquals", "ArnEquals"):
         return actual is not None and actual in as_list(expected)
+    if op == "Bool":
+        return actual is not None and str(actual).lower() in [str(e).lower() for e in as_list(expected)]
+    if op == "StringEqualsIfExists":
+        return actual is None or actual in as_list(expected)
     if op in ("StringNotEquals", "ArnNotEquals"):
-        return actual is None or actual not in as_list(expected)  # a negated operator matches an absent key
+        return actual is None or actual not in as_list(expected)
     raise AssertionError(f"unmodelled operator {op}")
 
 
 def decide(policy, principal, action, resource="*", context=None, extra=None):
     """Explicit deny wins, then an allow; otherwise nothing grants it."""
     context = context or {}
-    request = {"aws:PrincipalArn": principal, "kms:EncryptionContextKeys": sorted(context)}
+    request = {"kms:EncryptionContextKeys": sorted(context)}
+    if principal.startswith("arn:"):  # an AWS service has no aws:PrincipalArn
+        request["aws:PrincipalArn"] = principal
     request.update({f"kms:EncryptionContext:{k}": v for k, v in context.items()})
     request.update(extra or {})
     effects = set()
@@ -208,6 +224,10 @@ class FederationTests(unittest.TestCase):
         for key, value in (("aud", "family"), ("aud", "sts.amazonaws.com"), ("sub", "a-person")):
             claims = dict(good, **{f"identity.example.com/aws-federation:{key}": value})
             self.assertEqual(decide(trust, PROVIDER, call, extra=claims), "NoGrant", (key, value))
+        # IAM reads :aud from azp when the token has one; the token's own aud is then :oaud, and must match too.
+        oaud = "identity.example.com/aws-federation:oaud"
+        self.assertEqual(decide(trust, PROVIDER, call, extra=dict(good, **{oaud: "family-prod-key-broker"})), "Allow")
+        self.assertEqual(decide(trust, PROVIDER, call, extra=dict(good, **{oaud: "another-client"})), "NoGrant")
         person = f"arn:aws:iam::{ACCOUNT}:oidc-provider/identity.example.com"
         self.assertEqual(decide(trust, person, call, extra=good), "NoGrant")
         self.assertEqual(decide(trust, ADMIN, "sts:AssumeRole"), "NoGrant")
@@ -223,6 +243,106 @@ class FederationTests(unittest.TestCase):
         self.assertEqual(decide(guard, BROKER, "kms:Decrypt", resource=other_key), "Deny")
         for action in ("kms:CreateGrant", "kms:GenerateDataKey", "s3:GetObject", "iam:PassRole", "sts:AssumeRole"):
             self.assertEqual(decide(guard, BROKER, action, resource=PRIMARY_ARN), "Deny", action)
+        self.assertEqual(decide(guard, BROKER, "kms:Encrypt", resource="*"), "Deny")
+        self.assertEqual({st["Effect"] for st in guard["Statement"]}, {"Deny"})  # the key policies are the grant
+        stage_guard = render(replica=False)["guard"]
+        self.assertNotEqual(decide(stage_guard, STAGE_BROKER, "kms:Decrypt", resource=PRIMARY_ARN), "Deny")
+        self.assertEqual(decide(stage_guard, STAGE_BROKER, "kms:Decrypt", resource=REPLICA_ARN), "Deny")
+
+
+RULE_PRIMARY = f"arn:aws:events:us-west-1:{ACCOUNT}:rule/family-prod-key-guard"
+RULE_REPLICA = f"arn:aws:events:us-west-2:{ACCOUNT}:rule/family-prod-key-guard"
+DELIVERY_ALARM = f"arn:aws:cloudwatch:us-west-1:{ACCOUNT}:alarm:family-prod-key-guard-delivery-failed"
+FORWARD_ROLE = f"arn:aws:iam::{ACCOUNT}:role/family-prod-key-guard-forward"
+PUBLISH_ROLE = f"arn:aws:iam::{ACCOUNT}:role/family-prod-key-guard-publish"
+
+
+class AccountGuardTests(unittest.TestCase):
+    """The two service control policies: what holds even if a key policy or the broker role's trust were rewritten."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prod = render(replica=True)
+        cls.stage = render(replica=False)
+
+    def test_nobody_in_the_account_deletes_disables_or_grants_on_either_key(self):
+        guard = self.prod["key_guard"]
+        for who in [ADMIN, BROKER, *OTHERS]:
+            for key in (PRIMARY_ARN, REPLICA_ARN):
+                for action in ("kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:CreateGrant"):
+                    with self.subTest(who=who, key=key, action=action):
+                        self.assertEqual(decide(guard, who, action, resource=key), "Deny")
+        other_key = f"arn:aws:kms:us-west-1:{ACCOUNT}:key/0123abcd-0000-0000-0000-000000000000"
+        self.assertEqual(decide(guard, ADMIN, "kms:ScheduleKeyDeletion", resource=other_key), "NoGrant")
+        # Restoring is not refused: the key policy gives it to the administering role.
+        self.assertEqual(decide(guard, ADMIN, "kms:CancelKeyDeletion", resource=PRIMARY_ARN), "NoGrant")
+        self.assertEqual(decide(guard, ADMIN, "kms:EnableKey", resource=REPLICA_ARN), "NoGrant")
+
+    def test_nobody_rewrites_a_key_policy_without_kms_lockout_check(self):
+        guard = self.prod["key_guard"]
+        bypass = {"kms:BypassPolicyLockoutSafetyCheck": "true"}
+        for key in (PRIMARY_ARN, REPLICA_ARN):
+            self.assertEqual(decide(guard, ADMIN, "kms:PutKeyPolicy", resource=key, extra=bypass), "Deny")
+            # An ordinary repair, with the check (the parameter absent or false), is the key policy's to decide.
+            self.assertEqual(decide(guard, ADMIN, "kms:PutKeyPolicy", resource=key), "NoGrant")
+            self.assertEqual(decide(guard, ADMIN, "kms:PutKeyPolicy", resource=key,
+                                    extra={"kms:BypassPolicyLockoutSafetyCheck": "false"}), "NoGrant")
+
+    def test_only_the_administering_role_changes_the_broker_role_its_provider_or_itself(self):
+        guard = self.prod["identity_guard"]
+        workload_admin = OTHERS[0]
+        for resource in (BROKER, ADMIN, PROVIDER, FORWARD_ROLE, PUBLISH_ROLE):
+            for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy",
+                           "iam:DeleteRolePolicy", "iam:PutRolePermissionsBoundary", "iam:UpdateRole",
+                           "iam:UpdateOpenIDConnectProviderThumbprint", "iam:AddClientIDToOpenIDConnectProvider",
+                           "iam:DeleteOpenIDConnectProvider"):
+                with self.subTest(resource=resource, action=action):
+                    self.assertEqual(decide(guard, workload_admin, action, resource=resource), "Deny")
+                    self.assertEqual(decide(guard, ADMIN, action, resource=resource), "NoGrant")
+        other_role = f"arn:aws:iam::{ACCOUNT}:role/example-app-role"
+        self.assertEqual(decide(guard, workload_admin, "iam:UpdateAssumeRolePolicy", resource=other_role), "NoGrant")
+
+    def test_only_the_administering_role_changes_the_alarm(self):
+        guard = self.prod["identity_guard"]
+        workload_admin = OTHERS[0]
+        cases = [(RULE_PRIMARY, "events:RemoveTargets"), (RULE_PRIMARY, "events:DisableRule"),
+                 (RULE_REPLICA, "events:PutTargets"), (RULE_REPLICA, "events:DeleteRule"),
+                 (DELIVERY_ALARM, "cloudwatch:DeleteAlarms"), (DELIVERY_ALARM, "cloudwatch:DisableAlarmActions"),
+                 (FORWARD_ROLE, "iam:DeleteRole"), (PUBLISH_ROLE, "iam:DeleteRole")]
+        for resource, action in cases:
+            with self.subTest(resource=resource, action=action):
+                self.assertEqual(decide(guard, workload_admin, action, resource=resource), "Deny")
+                self.assertEqual(decide(guard, ADMIN, action, resource=resource), "NoGrant")
+        other_rule = f"arn:aws:events:us-west-1:{ACCOUNT}:rule/example-app-rule"
+        self.assertEqual(decide(guard, workload_admin, "events:PutTargets", resource=other_rule), "NoGrant")
+        self.assertNotIn("events:", json.dumps(self.stage["identity_guard"]))  # staging here has no alarm
+
+    def test_neither_role_is_deleted_or_passed_by_anyone(self):
+        guard = self.prod["identity_guard"]
+        for who in [ADMIN, *OTHERS]:
+            for role in (BROKER, ADMIN):
+                for action in ("iam:DeleteRole", "iam:PassRole"):
+                    with self.subTest(who=who, role=role, action=action):
+                        self.assertEqual(decide(guard, who, action, resource=role), "Deny")
+
+    def test_the_identity_guard_names_no_key_so_it_can_come_first(self):
+        self.assertNotIn(":kms:", json.dumps(self.prod["identity_guard"]))
+        body = POLICIES[POLICIES.index("  identity_guard_policy = jsonencode("):POLICIES.index("  key_guard_policy = jsonencode(")]
+        self.assertNotIn("key_arns", body)
+
+    def test_staging_guards_cover_its_own_key_and_role(self):
+        self.assertEqual(decide(self.stage["key_guard"], ADMIN, "kms:ScheduleKeyDeletion", resource=PRIMARY_ARN), "Deny")
+        self.assertEqual(decide(self.stage["key_guard"], ADMIN, "kms:DisableKey", resource=REPLICA_ARN), "NoGrant")
+        guard = self.stage["identity_guard"]
+        self.assertEqual(decide(guard, OTHERS[0], "iam:UpdateAssumeRolePolicy", resource=STAGE_BROKER), "Deny")
+        self.assertEqual(decide(guard, ADMIN, "iam:UpdateAssumeRolePolicy", resource=STAGE_BROKER), "NoGrant")
+
+    def test_they_are_only_denies_and_fit_the_cap(self):
+        for r in (self.prod, self.stage):
+            for name in ("identity_guard", "key_guard"):
+                self.assertEqual({st["Effect"] for st in r[name]["Statement"]}, {"Deny"}, name)
+                self.assertLessEqual(r[name + "_size"], 5120, name)
+                self.assertNotIn("IfExists", json.dumps(r[name]), name)
 
 
 class AlarmTests(unittest.TestCase):
@@ -233,14 +353,37 @@ class AlarmTests(unittest.TestCase):
         self.assertTrue({"ScheduleKeyDeletion", "DisableKey", "PutKeyPolicy"} <= set(pattern["detail"]["eventName"]))
         self.assertNotIn("region", pattern)
         self.assertNotIn("resources", pattern["detail"])  # a refused call may not name the key's ARN
-        rule = f"arn:aws:events:us-west-2:{ACCOUNT}:rule/family-prod-key-guard"
-        self.assertEqual(r["replica_rule"], rule)
-        events = {"aws:SourceAccount": ACCOUNT, "aws:SourceArn": rule}
+        self.assertEqual(r["replica_rule"], RULE_REPLICA)
+        events = {"aws:SourceAccount": ACCOUNT, "aws:SourceArn": RULE_REPLICA}
         self.assertEqual(decide(r["forward_trust"], "events.amazonaws.com", "sts:AssumeRole", extra=events), "Allow")
         self.assertEqual(decide(r["forward_trust"], "events.amazonaws.com", "sts:AssumeRole",
-                                extra=dict(events, **{"aws:SourceArn": rule.replace("key-guard", "other")})), "NoGrant")
+                                extra=dict(events, **{"aws:SourceArn": RULE_PRIMARY})), "NoGrant")
         self.assertEqual(r["forward"]["Statement"], [{"Effect": "Allow", "Action": "events:PutEvents",
                          "Resource": f"arn:aws:events:us-west-1:{ACCOUNT}:event-bus/default"}])
+
+    def test_eventbridge_publishes_through_a_role_only_the_primary_rule_assumes(self):
+        r = render(replica=True)
+        events = {"aws:SourceAccount": ACCOUNT, "aws:SourceArn": RULE_PRIMARY}
+        self.assertEqual(decide(r["publish_trust"], "events.amazonaws.com", "sts:AssumeRole", extra=events), "Allow")
+        self.assertEqual(decide(r["publish_trust"], "events.amazonaws.com", "sts:AssumeRole",
+                                extra=dict(events, **{"aws:SourceArn": RULE_REPLICA})), "NoGrant")
+        publish = r["publish"]
+        self.assertEqual(decide(publish, PUBLISH_ROLE, "sns:Publish", resource=TOPIC), "Allow")
+        self.assertEqual(decide(publish, PUBLISH_ROLE, "sns:Publish", resource=TOPIC + "-other"), "NoGrant")
+        via = {"kms:ViaService": "sns.us-west-1.amazonaws.com"}
+        self.assertEqual(decide(publish, PUBLISH_ROLE, "kms:GenerateDataKey", extra=via), "Allow")
+        self.assertEqual(decide(publish, PUBLISH_ROLE, "kms:Decrypt"), "NoGrant")
+        self.assertEqual(decide(publish, PUBLISH_ROLE, "kms:Decrypt", extra={"kms:ViaService": "s3.us-west-1.amazonaws.com"}), "NoGrant")
+
+    def test_the_topic_statement_lets_only_the_delivery_alarm_publish(self):
+        prod, stage = render(replica=True), render(replica=False)
+        statement = {"Version": "2012-10-17", "Statement": [prod["topic_statement"]]}
+        alarm = {"aws:SourceArn": DELIVERY_ALARM, "aws:SourceAccount": ACCOUNT}
+        self.assertEqual(decide(statement, "cloudwatch.amazonaws.com", "sns:Publish", resource=TOPIC, extra=alarm), "Allow")
+        self.assertEqual(decide(statement, "cloudwatch.amazonaws.com", "sns:Publish", resource=TOPIC,
+                                extra=dict(alarm, **{"aws:SourceArn": DELIVERY_ALARM + "-other"})), "NoGrant")
+        self.assertEqual(decide(statement, "events.amazonaws.com", "sns:Publish", resource=TOPIC, extra=alarm), "NoGrant")
+        self.assertIsNone(stage["topic_statement"])
 
     def test_the_module_wires_rules_in_both_regions_and_staging_has_none(self):
         self.assertRegex(MAIN, r'resource "aws_cloudwatch_event_rule" "guard_primary" \{\n  count\s+= var\.alarm_topic_arn == null \? 0 : 1\n  provider\s+= aws\.primary')
@@ -249,8 +392,70 @@ class AlarmTests(unittest.TestCase):
         self.assertNotIn("alarm_topic_arn", WIRING.split('module "family_key_broker_stage"', 1)[1])
 
 
+def block(text, header):
+    """One top-level block of a .tf file, by its header line."""
+    start = text.index(header + " {\n")
+    return text[start:text.index("\n}\n", start) + 2]
+
+
 class ModuleShapeTests(unittest.TestCase):
+    def test_every_attachment_names_its_own_resource(self):
+        # What a mocked plan cannot see (the ARNs and ids are unknown until apply), read from the configuration.
+        expect = {
+            'resource "aws_iam_role_policy" "broker_guard"': [r"role\s+= aws_iam_role\.broker\.id\n", r"policy\s+= local\.broker_guard_policy\n"],
+            'resource "aws_organizations_policy" "identity_guard"': [r"content\s+= local\.identity_guard_policy\n", r'type\s+= "SERVICE_CONTROL_POLICY"\n', r"prevent_destroy = true"],
+            'resource "aws_organizations_policy_attachment" "identity_guard"': [r"policy_id = aws_organizations_policy\.identity_guard\.id\n", r"target_id = var\.account_id\n", r"prevent_destroy = true"],
+            'resource "aws_organizations_policy" "key_guard"': [r"content\s+= local\.key_guard_policy\n", r'type\s+= "SERVICE_CONTROL_POLICY"\n', r"prevent_destroy = true"],
+            'resource "aws_organizations_policy_attachment" "key_guard"': [r"policy_id = aws_organizations_policy\.key_guard\.id\n", r"target_id = var\.account_id\n", r"prevent_destroy = true"],
+            'resource "aws_cloudwatch_event_target" "guard_primary"': [r"rule\s+= aws_cloudwatch_event_rule\.guard_primary\[0\]\.name\n", r"arn\s+= var\.alarm_topic_arn\n", r"role_arn\s+= aws_iam_role\.guard_publish\[0\]\.arn\n"],
+            'resource "aws_iam_role" "guard_publish"': [r"assume_role_policy = local\.publish_trust_policy\n"],
+            'resource "aws_iam_role_policy" "guard_publish"': [r"role\s+= aws_iam_role\.guard_publish\[0\]\.id\n", r"policy\s+= local\.publish_policy\n"],
+            'resource "aws_cloudwatch_event_target" "guard_replica"': [r"rule\s+= aws_cloudwatch_event_rule\.guard_replica\[0\]\.name\n", r"arn\s+= local\.primary_default_bus_arn\n", r"role_arn\s+= aws_iam_role\.guard_forward\[0\]\.arn\n"],
+            'resource "aws_iam_role_policy" "guard_forward"': [r"role\s+= aws_iam_role\.guard_forward\[0\]\.id\n", r"policy\s+= local\.forward_policy\n"],
+            'resource "aws_iam_role" "guard_forward"': [r"assume_role_policy = local\.forward_trust_policy\n"],
+            'resource "aws_kms_replica_key" "replica"': [r"primary_key_arn\s+= aws_kms_key\.primary\.arn\n"],
+            'resource "aws_kms_alias" "primary"': [r"target_key_id = aws_kms_key\.primary\.key_id\n"],
+            'resource "aws_kms_alias" "replica"': [r"target_key_id = aws_kms_replica_key\.replica\[0\]\.key_id\n"],
+            'resource "aws_cloudwatch_metric_alarm" "guard_delivery"': [r"dimensions\s+= \{ RuleName = aws_cloudwatch_event_rule\.guard_primary\[0\]\.name \}\n"],
+        }
+        for header, patterns in expect.items():
+            body = block(MAIN, header)
+            for pattern in patterns:
+                self.assertRegex(body, pattern, header)
+        # The guards are the management account's: no provider alias, so the default provider.
+        for guard in ("identity_guard", "key_guard"):
+            self.assertNotRegex(block(MAIN, f'resource "aws_organizations_policy" "{guard}"'), r"\n  provider\s+=")
+            self.assertNotRegex(block(MAIN, f'resource "aws_organizations_policy_attachment" "{guard}"'), r"\n  provider\s+=")
+        # The identity guard is attached before anything it protects is made.
+        for header in ('resource "aws_iam_openid_connect_provider" "federation"', 'resource "aws_iam_role" "guard_forward"',
+                       'resource "aws_iam_role" "guard_publish"', 'resource "aws_cloudwatch_event_rule" "guard_primary"',
+                       'resource "aws_cloudwatch_event_rule" "guard_replica"', 'resource "aws_cloudwatch_metric_alarm" "guard_delivery"'):
+            self.assertRegex(block(MAIN, header), r"depends_on\s+= \[aws_organizations_policy_attachment\.identity_guard\]", header)
+        self.assertRegex(block(MAIN, 'resource "aws_iam_role" "broker"'), r"depends_on\s+= \[aws_iam_openid_connect_provider\.federation\]")
+        outputs = (MOD / "outputs.tf").read_text()
+        self.assertRegex(outputs, r"key_arns\s+= local\.key_arns\n")
+        self.assertRegex(outputs, r"encryption_context = local\.encryption_context\n")
+
+    def test_the_context_is_a_constant_matching_the_wrapper(self):
+        # services/identity/src/keywrap.ts kmsWrapper: {"dolphin-identity": rootContext}, rootContext "root/...".
+        self.assertEqual(render(replica=False)["context"], {"key": "dolphin-identity", "value_patterns": ["root/*"]})
+        self.assertNotIn('variable "encryption_context"', VARS)
+
+    def test_negated_operators_refuse_a_caller_without_the_key(self):
+        # IAM: a negated operator is true when the key is absent, so these denies also refuse an AWS service.
+        self.assertTrue(condition_holds("ArnNotEquals", "aws:PrincipalArn", BROKER, {}))
+        self.assertTrue(condition_holds("StringNotEquals", "kms:ReplicaRegion", "us-west-2", {}))
+        self.assertFalse(condition_holds("ArnEquals", "aws:PrincipalArn", BROKER, {}))
+        self.assertTrue(condition_holds("StringEqualsIfExists", "x:oaud", "a", {}))
+        self.assertFalse(condition_holds("StringEqualsIfExists", "x:oaud", "a", {"x:oaud": "b"}))
+        r = render(replica=True)
+        self.assertNotIn("NotEqualsIfExists", json.dumps([r["primary"], r["replica"], r["identity_guard"], r["key_guard"]]))
+        for policy in (r["primary"], r["replica"]):
+            for action in ("kms:Decrypt", "kms:PutKeyPolicy"):
+                self.assertEqual(decide(policy, "rds.amazonaws.com", action, context=ROOT_CONTEXT), "Deny")
+
     def test_the_policy_block_reads_only_inputs_and_the_keys_arns(self):
+        self.assertEqual(len(re.findall(r"^locals \{", POLICIES, re.M)), 1)
         body = re.search(r"^locals \{\n(.*?)^\}", POLICIES, re.M | re.S)[1]
         self.assertNotRegex(body, r"\b(aws_[a-z_]+|data)\.[a-z_]+")
         self.assertEqual(set(re.findall(r"local\.key_arns", POLICIES)), {"local.key_arns"})
@@ -285,7 +490,7 @@ class WiringTests(unittest.TestCase):
     def test_staging_is_in_the_staging_account_administered_by_this_repositorys_role(self):
         call = WIRING[WIRING.index('module "family_key_broker_stage"'):]
         call = call[:call.index("\n}\n")]
-        self.assertIn("aws.primary = aws.family\n    aws.replica = aws.family", call)
+        self.assertRegex(call, r"aws\s+= aws # the management account: the account guard\n    aws\.primary = aws\.family\n    aws\.replica = aws\.family")
         self.assertIn('name           = "family-stage"', call)
         self.assertIn("account_id     = module.family_account.account_id", call)
         self.assertIn('key_admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"', call)
@@ -298,18 +503,54 @@ class WiringTests(unittest.TestCase):
                    "family_production_appliers"):
             self.assertNotIn(a1, code)
 
-    def test_the_recovery_region_actions_cover_exactly_the_replicas_alarm(self):
+    # The recovery Region's decision, call by call: what each resource there needs, as this module uses it, and what
+    # is refused there on purpose. A1's KMS list is proposed in ejc3/aws#1206 (family_recovery_kms_actions); IAM and STS
+    # are in its global exemptions. A new recovery-Region resource fails this test until its calls are decided here.
+    A1_RECOVERY_KMS = {"kms:CreateAlias", "kms:CreateGrant", "kms:CreateKey", "kms:Decrypt", "kms:DescribeKey",
+                       "kms:Encrypt", "kms:GenerateDataKey*", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus",
+                       "kms:ListAliases", "kms:ListGrants", "kms:ListResourceTags", "kms:PutKeyPolicy", "kms:ReEncrypt*",
+                       "kms:RetireGrant", "kms:RevokeGrant", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias",
+                       "kms:UpdateKeyDescription"}
+    RECOVERY_CALLS = {
+        # ReplicateKey itself is called in the primary Region; in the recovery Region it authorizes CreateKey.
+        "aws_kms_replica_key": {"kms:CreateKey", "kms:TagResource", "kms:DescribeKey", "kms:GetKeyPolicy",
+                                "kms:ListResourceTags", "kms:PutKeyPolicy", "kms:UpdateKeyDescription", "kms:UntagResource",
+                                "kms:EnableKey"},
+        "aws_kms_alias": {"kms:CreateAlias", "kms:ListAliases", "kms:UpdateAlias"},
+        "aws_cloudwatch_event_rule": {"events:PutRule", "events:DescribeRule", "events:ListTagsForResource",
+                                      "events:TagResource", "events:UntagResource", "events:DeleteRule"},
+        "aws_cloudwatch_event_target": {"events:PutTargets", "events:ListTargetsByRule", "events:RemoveTargets"},
+        "aws_caller_identity": {"sts:GetCallerIdentity"},
+        "aws_region": set(),
+    }
+    # Refused there on purpose: deleting or disabling a key, and removing the alias (its name never changes).
+    RECOVERY_REFUSED = {"kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DeleteAlias"}
+
+    def test_the_recovery_region_actions_are_the_replicas_alarm_and_the_two_undo_calls(self):
         actions = re.search(r"family_key_broker_recovery_actions = \[(.*?)\]", WIRING, re.S)[1]
         actions = re.findall(r'"([^"]+)"', actions)
         self.assertEqual(actions, sorted(actions))
-        self.assertTrue(all(a.startswith("events:") for a in actions))
-        for needed in ("events:PutRule", "events:PutTargets", "events:DescribeRule", "events:ListTargetsByRule",
-                       "events:ListTagsForResource", "events:TagResource"):
-            self.assertIn(needed, actions)
-        replica_types = set(re.findall(r'(?:resource|data) "([a-z_]+)" "[a-z_]+" \{\n(?:  count[^\n]*\n)?  provider\s+= aws\.replica', MAIN))
-        self.assertEqual(replica_types, {"aws_caller_identity", "aws_region", "aws_kms_replica_key", "aws_kms_alias",
-                                         "aws_cloudwatch_event_rule", "aws_cloudwatch_event_target"})
+        self.assertEqual([a for a in actions if not a.startswith("events:")], ["kms:CancelKeyDeletion", "kms:EnableKey"])
+        for never in (*self.RECOVERY_REFUSED, "kms:CreateGrant", "kms:*", "events:*"):
+            self.assertNotIn(never, actions)
+        replica_types = {t for t, body in re.findall(r'^(?:resource|data) "([a-z_]+)" "[a-z_]+" \{\n(.*?)^\}', MAIN, re.M | re.S)
+                         if re.search(r"^  provider\s+= aws\.replica$", body, re.M)}
+        self.assertEqual(replica_types, set(self.RECOVERY_CALLS))
+        allowed = set(actions) | self.A1_RECOVERY_KMS
+        for resource, calls in self.RECOVERY_CALLS.items():
+            for call in calls:
+                with self.subTest(resource=resource, call=call):
+                    self.assertTrue(call in allowed or call.startswith(("iam:", "sts:")), call)
+        self.assertFalse(self.RECOVERY_REFUSED & allowed)
+        # Break-glass: the two undo calls are A7's to add, and nothing else A7 adds is KMS.
+        self.assertFalse({"kms:CancelKeyDeletion", "kms:EnableKey"} & self.A1_RECOVERY_KMS)
 
+    def test_a1s_list_is_the_one_this_table_assumes_once_a1_is_on_main(self):
+        a1 = ROOT / "family-production-accounts.tf"
+        if not a1.exists():
+            self.skipTest("A1 (ejc3/aws#1206) is not on this branch; the table above states what it proposes")
+        listed = re.search(r"family_recovery_kms_actions = \[(.*?)\]", a1.read_text(), re.S)[1]
+        self.assertEqual(set(re.findall(r'"([^"]+)"', listed)), self.A1_RECOVERY_KMS)
 
 if __name__ == "__main__":
     unittest.main(buffer=True)
