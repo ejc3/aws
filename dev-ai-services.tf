@@ -351,7 +351,9 @@ resource "aws_secretsmanager_secret_policy" "search_fetch_api_key" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.search_fetch_api_key[each.key].arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers) } }
+      # spend-crawl.tf reads the DeepSeek balance and the ScrapingDog credits: those two keys only, never Exa's.
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers,
+      contains(local.spend_crawl_search_keys, each.key) ? [aws_iam_role.spend_crawl.arn] : []) } }
     }]
   })
 }

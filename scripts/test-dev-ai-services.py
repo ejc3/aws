@@ -66,7 +66,9 @@ class ElevenLabsSecretTests(unittest.TestCase):
             self.assertRegex(TF, rf"\n    {key} +=")
         policy = block("aws_secretsmanager_secret_policy", "search_fetch_api_key")
         self.assertIn('Effect    = "Deny"', policy)
-        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers)', policy)
+        # spend-crawl reads the DeepSeek and ScrapingDog keys (their balance and credits), named per key, never Exa's.
+        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers,\n'
+                      '      contains(local.spend_crawl_search_keys, each.key) ? [aws_iam_role.spend_crawl.arn] : [])', policy)
         self.assertIn("search_fetch_api_key_readers = local.browserbase_readers", TF)
         doc = block("aws_iam_policy_document", "search_fetch_api_keys_read")
         self.assertIn("resources = [for s in aws_secretsmanager_secret.search_fetch_api_key : s.arn]", doc)

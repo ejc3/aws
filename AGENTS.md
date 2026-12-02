@@ -301,6 +301,18 @@ billed quantity times our plan's price) or `estimate`.
   change is shared among the sessions that ran in the window, so the shares add up to the bill. For the hours the export
   has not settled (later than its newest EC2 hour minus 6), this account's instances times spot or list price stand in
   (`aws-estimate`); an hour counts one or the other, never both. Claude and Bedrock use is in `ClawMaster`, not here.
+- **The fetchers and scrapers** (owner, 2026-12-02: "make sure we have pulls for all our fetcher / scraper services"):
+  - **DeepSeek:** `/user/balance` (billed). A drop in the USD balance is spend; a rise is a top-up, re-baselined and
+    reported.
+  - **ScrapingDog:** `/account` credits used x `spend_crawl_scrapingdog_usd_per_credit` (billed-quantity). A drop is
+    the monthly credit period restarting.
+  - **Cloudflare Browser Run:** browser time per hour from GraphQL `browserRenderingBrowserTimeUsageAdaptiveGroups`,
+    read with the read-only `cloudflare-observability-token` and never the Browser Run write token, x
+    `spend_crawl_cloudflare_browser_usd_per_hour`. It leaves out the 10 included hours and the concurrent-browser charge.
+  - **Exa:** per-key daily cost from its Team Management API (billed). Inert until `spend-crawl/exa` holds a service key.
+  - **Secret policies:** the crawler reads `deepseek/api-key`, `scrapingdog/api-key` and the observability token by exact
+    ARN. Each of their policies names it for that secret alone (`local.spend_crawl_search_keys`, not the shared reader
+    lists).
 - **Data.** Bucket `spend-crawl-<account id>` (us-west-1): `rollup/latest.json` (24 h at 15 minutes, a week hourly
   and daily, 30 days daily, by service, project, person and kind, top spenders, burn rate), `raw/date=YYYY-MM-DD/` (every
   row with its session, instance and CI job ids; 400 days), `state/state.json.gz` (its memory; versioned), `cur/` (the
@@ -315,6 +327,9 @@ billed quantity times our plan's price) or `estimate`.
   `{"owners": [{"name": "dolphin-labs-hq", "type": "org", "token": "..."}, {"name": "ejc3", "type": "user", "token": "..."}]}`
   into `spend-crawl/github` from a 0600 file: fine-grained tokens with read-only billing access (organization
   Administration read for the organization, Plan read for the user). Until then the source reports `unconfigured`.
+- **Exa is inert until the owner has a Team Management service key** (Exa enables it per team, on request). Put
+  `{"service_key": "...", "api_keys": [{"id": "<key publicId>", "name": "<what it is for>"}]}` into `spend-crawl/exa`
+  from a 0600 file.
 - **Not crawled:** Namespace, Blacksmith and MacRun (no credential of theirs exists here; a read-only billing key from
   each would add them).
 - `aws lambda invoke --function-name spend-crawl --payload '{"dry_run": true}' --cli-binary-format raw-in-base64-out

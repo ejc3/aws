@@ -30,6 +30,18 @@
 #                                  or stopped/terminated in the last hour, still listed), times the spot price or the
 #                                  on-demand list price. Member accounts (fcvm-fleet GPU hosts) appear only through the
 #                                  export. An hour is counted from the export OR the estimate, never both.
+#   deepseek      billed           GET /user/balance: a drop in the USD total_balance between crawls is spend; a rise is
+#                                  a top-up, re-baselined and reported (spend in that same window is hidden by it).
+#   scrapingdog   billed-quantity  GET /account requestUsed: credits used since the last crawl x the plan's price per
+#                                  credit (variable below); a drop is the monthly credit period restarting, counted
+#                                  from zero. The answer echoes the key and the account's address: never printed.
+#   exa           billed           GET admin-api.exa.ai/team-management/api-keys/{id}/usage total_cost_usd per key and
+#                                  day (replaces the last three days). INERT until spend-crawl/exa holds a Team
+#                                  Management service key, which Exa enables per team on request.
+#   cloudflare-browser-run  billed-quantity  GraphQL browserRenderingBrowserTimeUsageAdaptiveGroups with the READ-ONLY
+#                                  cloudflare-observability-token: browser time per hour (replaces the last 48 hours)
+#                                  x the Workers Paid price per browser hour. Not counted: the 10 included hours and
+#                                  the concurrent-browser charge ($2 per averaged browser beyond 10).
 #   Not crawled (no credential we hold; AGENTS.md lists what the owner would mint): Namespace, Blacksmith, MacRun.
 #   Already metered elsewhere, not re-crawled: Claude/Bedrock through claw-master (namespace ClawMaster).
 #
@@ -45,9 +57,10 @@
 # CloudWatch namespace Spend, kept to a handful of series (every dimension value is a billed custom metric):
 # SpendUSD (total and by Service, for the real-time sources' last window), ActiveUnits and SourceUp by Source.
 #
-# The role reads three secrets, its bucket, EC2 instance lists and spot prices in the four regions we run in, and the
-# public Price List; it writes its bucket, its log group and its namespace. Nothing else. Each secret's resource policy
-# names it (dev-ai-services.tf, and the GitHub one below).
+# The role reads seven secrets by exact ARN (run.cloud, Browserbase, DeepSeek, ScrapingDog, the Cloudflare observability
+# token, spend-crawl/github and spend-crawl/exa), its bucket, EC2 instance lists and spot prices in the four regions we
+# run in, and the public Price List; it writes its bucket, its log group and its namespace. Nothing else. Each secret's
+# resource policy names it for that secret alone (dev-ai-services.tf, cloudflare-observability.tf, and the two below).
 #
 # `aws lambda invoke --function-name spend-crawl --payload '{"dry_run": true}' --cli-binary-format raw-in-base64-out
 # /dev/stdout` crawls and returns what it found without writing anything.
@@ -74,6 +87,20 @@ locals {
   # Tags the export carries as dimensions. Project, Purpose and Fleet are activated elsewhere (boot-race.tf,
   # fcvm-fleet-budget.tf); these are the rest the classifier reads. Each is a key already seen in billing data.
   spend_crawl_cost_tags = ["Name", "PboxOwner", "PboxLaunchedBy", "Repo", "JobId", "Role", "RunnerGroup"]
+  # The search and fetch keys (dev-ai-services.tf) the crawler reads: their secret policies admit it for these alone.
+  spend_crawl_search_keys = ["deepseek", "scrapingdog"]
+}
+
+variable "spend_crawl_scrapingdog_usd_per_credit" {
+  description = "Spend crawl: ScrapingDog price per credit (Standard plan: $90 a month for 1,000,000 credits)."
+  type        = number
+  default     = 0.00009
+}
+
+variable "spend_crawl_cloudflare_browser_usd_per_hour" {
+  description = "Spend crawl: Cloudflare Browser Run price per browser hour beyond the plan's 10 included hours (Workers Paid)."
+  type        = number
+  default     = 0.09
 }
 
 # ---------------------------------------------------------------------------------------------------------- bucket
@@ -300,6 +327,33 @@ resource "aws_secretsmanager_secret_policy" "spend_crawl_github" {
   })
 }
 
+# ---------------------------------------------------------------------------------------------------------- Exa
+
+# Empty until the owner holds an Exa Team Management service key (Exa enables it per team, on request):
+# {"service_key": "...", "api_keys": [{"id": "<key publicId>", "name": "<what it is for>"}]}. The crawler then reads
+# each key's daily cost. Reported "unconfigured" (not an error) while it has no value.
+resource "aws_secretsmanager_secret" "spend_crawl_exa" {
+  name                    = "spend-crawl/exa"
+  description             = "Exa Team Management service key and the API key ids whose usage spend-crawl reads (JSON: service_key, api_keys [{id, name}]). Value set out of band; see spend-crawl.tf."
+  recovery_window_in_days = 7
+  tags                    = { Name = "spend-crawl/exa", Project = "spend-crawl" }
+}
+
+resource "aws_secretsmanager_secret_policy" "spend_crawl_exa" {
+  secret_arn = aws_secretsmanager_secret.spend_crawl_exa.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheCrawlerCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.spend_crawl_exa.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.spend_crawl.arn]) } }
+    }]
+  })
+}
+
 # ---------------------------------------------------------------------------------------------------------- the Lambda
 
 data "archive_file" "spend_crawl" {
@@ -334,11 +388,13 @@ resource "aws_iam_role_policy" "spend_crawl" {
         Sid    = "ReadTheProviderKeys"
         Effect = "Allow"
         Action = "secretsmanager:GetSecretValue"
-        Resource = [
+        Resource = concat([
           aws_secretsmanager_secret.run_cloud_api_key.arn,
           aws_secretsmanager_secret.browserbase.arn,
           aws_secretsmanager_secret.spend_crawl_github.arn,
-        ]
+          aws_secretsmanager_secret.spend_crawl_exa.arn,
+          aws_secretsmanager_secret.cloudflare_observability_token.arn,
+        ], [for k in local.spend_crawl_search_keys : aws_secretsmanager_secret.search_fetch_api_key[k].arn])
       },
       {
         # Without ListBucket a missing key answers 403, not 404, and the first crawl could not tell "no state yet".
@@ -425,6 +481,13 @@ resource "aws_lambda_function" "spend_crawl" {
       BROWSERBASE_USD_PER_MINUTE = tostring(var.spend_crawl_browserbase_usd_per_minute)
       BROWSERBASE_USD_PER_GB     = tostring(var.spend_crawl_browserbase_usd_per_gb)
       GITHUB_SECRET_ID           = aws_secretsmanager_secret.spend_crawl_github.name
+      DEEPSEEK_SECRET_ID         = aws_secretsmanager_secret.search_fetch_api_key["deepseek"].name
+      SCRAPINGDOG_SECRET_ID      = aws_secretsmanager_secret.search_fetch_api_key["scrapingdog"].name
+      SCRAPINGDOG_USD_PER_CREDIT = tostring(var.spend_crawl_scrapingdog_usd_per_credit)
+      EXA_SECRET_ID              = aws_secretsmanager_secret.spend_crawl_exa.name
+      CF_OBSERVABILITY_SECRET_ID = aws_secretsmanager_secret.cloudflare_observability_token.name
+      CF_ACCOUNT_ID              = var.cloudflare_account_id
+      CF_BROWSER_USD_PER_HOUR    = tostring(var.spend_crawl_cloudflare_browser_usd_per_hour)
       CUR_PREFIX                 = local.spend_crawl_cur_prefix
       CUR_EXPORT_NAME            = local.spend_crawl_export_name
       CUR_SETTLE_HOURS           = "6"
@@ -442,6 +505,9 @@ resource "aws_lambda_function" "spend_crawl" {
     aws_secretsmanager_secret_policy.run_cloud_api_key,
     aws_secretsmanager_secret_policy.browserbase,
     aws_secretsmanager_secret_policy.spend_crawl_github,
+    aws_secretsmanager_secret_policy.spend_crawl_exa,
+    aws_secretsmanager_secret_policy.search_fetch_api_key,
+    aws_secretsmanager_secret_policy.cloudflare_observability_token,
   ]
 }
 

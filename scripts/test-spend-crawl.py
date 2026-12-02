@@ -11,6 +11,7 @@ import io
 import json
 import re
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +26,10 @@ WORKFLOW = (ROOT / ".github" / "workflows" / "lambda-tests.yml").read_text()
 RC_KEY = "rc_live_TESTKEY_0123456789abcdef"
 BB_KEY = "bb_live_TESTKEY_fedcba9876543210"
 GH_TOKEN = "github_pat_TESTTOKEN_0123456789"
+DS_KEY = "sk-deepseekTESTKEY0123456789"
+SD_KEY = "sdTESTKEY0123456789abc"
+EXA_KEY = "exa-service-TESTKEY-0123456789"
+CF_TOKEN = "cfTESTTOKEN0123456789abcdef"
 VIEWER_TOKEN = "eyJVIEWERTOKEN.secret.part"
 NOW = 1_800_000_000.0  # 2027-01-15T08:00:00Z
 UTC = datetime.timezone.utc
@@ -32,7 +37,9 @@ ENV = {"BUCKET": "spend-crawl-123", "ACCOUNT_ID": "123", "METRIC_NAMESPACE": "Sp
        "RUN_CLOUD_SECRET_ID": "run-cloud/api-key", "BROWSERBASE_SECRET_ID": "browserbase/credentials",
        "GITHUB_SECRET_ID": "spend-crawl/github", "CUR_PREFIX": "cur", "CUR_EXPORT_NAME": "spend-crawl",
        "CUR_SETTLE_HOURS": "6", "ESTIMATE_REGIONS": "us-west-1", "BROWSERBASE_USD_PER_MINUTE": "0.002",
-       "BROWSERBASE_USD_PER_GB": "12"}
+       "BROWSERBASE_USD_PER_GB": "12", "DEEPSEEK_SECRET_ID": "deepseek/api-key",
+       "SCRAPINGDOG_SECRET_ID": "scrapingdog/api-key", "SCRAPINGDOG_USD_PER_CREDIT": "0.00009", "EXA_SECRET_ID": "spend-crawl/exa",
+       "CF_OBSERVABILITY_SECRET_ID": "cloudflare-observability-token", "CF_ACCOUNT_ID": "acct123", "CF_BROWSER_USD_PER_HOUR": "0.09"}
 
 
 def iso(t):
@@ -142,11 +149,47 @@ class FakeAPI:
                         "createdAt": iso(NOW - 900), "url": "https://ios.example/?token=" + VIEWER_TOKEN}]
         self.bb_minutes = 100
         self.gh_items = {}
+        self.ds_balance = "50.00"
+        self.sd_used = 1000
+        self.exa_cost = {}       # (key id, day) -> usd
+        self.cf_hours = []       # [(hour epoch, ms, sessions)]
+        self.cf_errors = None
         self.calls = []
+        self.posts = []
         self.fail = set()
 
-    def __call__(self, method, url, headers, timeout):
+    def __call__(self, method, url, headers, timeout, data=None):
         self.calls.append(url)
+        if data is not None:
+            self.posts.append(json.loads(data))
+        for prefix in self.fail:
+            if url.startswith(prefix):
+                return 500, b'{"error": "boom ' + RC_KEY.encode() + b'"}'
+        if url.startswith("https://api.deepseek.com"):
+            assert headers["Authorization"] == "Bearer " + DS_KEY and url.endswith("/user/balance")
+            return 200, json.dumps({"is_available": True, "balance_infos": [
+                {"currency": "USD", "total_balance": self.ds_balance, "granted_balance": "0.00",
+                 "topped_up_balance": self.ds_balance}]}).encode()
+        if url.startswith("https://api.scrapingdog.com/account?"):
+            assert "api_key=" + SD_KEY in url
+            # The real answer echoes the key and the account's address: neither may reach a log or a row.
+            return 200, json.dumps({"requestLimit": 1000100, "requestUsed": self.sd_used, "api_key": SD_KEY,
+                                    "email": "owner@example.com", "validity": 20}).encode()
+        if url.startswith(sc.EXA_ADMIN):
+            assert headers["x-api-key"] == EXA_KEY
+            kid = url.split("/api-keys/")[1].split("/")[0]
+            start = dict(p.split("=", 1) for p in url.split("?")[1].split("&"))["start_date"]
+            day = urllib.parse.unquote(start)[:10]
+            return 200, json.dumps({"id": kid, "total_cost_usd": self.exa_cost.get((kid, day), 0)}).encode()
+        if url == sc.CF_GRAPHQL:
+            assert headers["Authorization"] == "Bearer " + CF_TOKEN and method == "POST"
+            if self.cf_errors:
+                return 200, json.dumps({"data": None, "errors": self.cf_errors}).encode()
+            groups = [{"count": n, "sum": {"totalSessionDurationMs": ms},
+                       "dimensions": {"datetimeHour": datetime.datetime.fromtimestamp(h, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+                      for h, ms, n in self.cf_hours]
+            return 200, json.dumps({"data": {"viewer": {"accounts": [
+                {"browserRenderingBrowserTimeUsageAdaptiveGroups": groups}]}}, "errors": None}).encode()
         assert headers.get("User-Agent") == sc.USER_AGENT
         for prefix in self.fail:
             if url.startswith(prefix):
@@ -191,11 +234,15 @@ def cur_gz(rows):
 
 
 class Harness:
-    def __init__(self, github=None, instances=None):
+    def __init__(self, github=None, instances=None, exa=None):
         self.s3, self.api, self.cw = FakeS3(), FakeAPI(), FakeCW()
         self.sm = FakeSM({"run-cloud/api-key": json.dumps({"RUN_CLOUD_API_KEY": RC_KEY}),
                           "browserbase/credentials": json.dumps({"BROWSERBASE_API_KEY": BB_KEY, "BROWSERBASE_PROJECT_ID": "proj"}),
-                          "spend-crawl/github": github})
+                          "spend-crawl/github": github,
+                          "deepseek/api-key": json.dumps({"DEEPSEEK_API_KEY": DS_KEY}),
+                          "scrapingdog/api-key": json.dumps({"SCRAPINGDOG_API_KEY": SD_KEY}),
+                          "spend-crawl/exa": exa,
+                          "cloudflare-observability-token": CF_TOKEN})
         self.ec2 = FakeEC2(instances if instances is not None else [
             instance("i-od", "nextjs-dev", "m7g.2xlarge", 6000),
             instance("i-pb", "pbox-colton", "r8g.8xlarge", 10, spot=True),
@@ -437,7 +484,7 @@ class RollupAndRun(unittest.TestCase):
                 for vals in dim.values():
                     self.assertEqual(len(vals), v["points"])
         self.assertGreater(r["views"]["day"]["series"]["service"]["run.cloud"][-1], 0)
-        self.assertEqual(set(r["sources"]), {"run-cloud", "browserbase", "github", "aws-cur", "aws-estimate"})
+        self.assertEqual(set(r["sources"]), {"run-cloud", "browserbase", "deepseek", "scrapingdog", "github", "exa", "cloudflare-browser-run", "aws-cur", "aws-estimate"})
         self.assertGreater(r["burn"]["usd_per_hour"], 0)
         self.assertIn("by_service", r["burn"])
 
@@ -633,6 +680,97 @@ class ReviewFindings(unittest.TestCase):
         self.assertIn("this account's EC2 instances only", h.rollup()["aws_note"])
 
 
+class FetcherSources(unittest.TestCase):
+    def rows(self, h, source, at):
+        return [r for r in h.raw_rows() if r["source"] == source and r["crawl"] == sc.iso(at)]
+
+    def test_deepseek_counts_a_balance_drop_and_never_a_top_up(self):
+        h = Harness()
+        h.run(NOW - 1800)  # baseline 50.00
+        h.api.ds_balance = "48.50"
+        h.run(NOW - 900)
+        self.assertEqual([(r["service"], r["basis"], round(r["usd"], 6)) for r in self.rows(h, "deepseek", NOW - 900)],
+                         [("DeepSeek", "billed", 1.5)])
+        h.api.ds_balance = "100.00"  # a top-up
+        h.run(NOW)
+        self.assertEqual(self.rows(h, "deepseek", NOW), [])
+        self.assertIn("top-up", h.rollup()["sources"]["deepseek"]["detail"])
+        h.api.ds_balance = "99.75"   # spend from the new baseline
+        h.run(NOW + 900)
+        self.assertAlmostEqual(sum(r["usd"] for r in self.rows(h, "deepseek", NOW + 900)), 0.25)
+
+    def test_scrapingdog_prices_credits_and_counts_a_new_period_from_zero(self):
+        h = Harness()
+        h.run(NOW - 1800)  # baseline 1,000 credits used
+        h.api.sd_used = 3000
+        h.run(NOW - 900)
+        r = self.rows(h, "scrapingdog", NOW - 900)
+        self.assertEqual([(x["basis"], x["quantity"], round(x["usd"], 6)) for x in r], [("billed-quantity", 2000.0, 0.18)])
+        h.api.sd_used = 500  # the monthly credit period restarted
+        h.run(NOW)
+        self.assertAlmostEqual(sum(x["usd"] for x in self.rows(h, "scrapingdog", NOW)), 500 * 0.00009)
+        self.assertIn("new credit period", h.rollup()["sources"]["scrapingdog"]["detail"])
+
+    def test_a_failing_provider_is_down_alone_and_its_key_never_leaks(self):
+        h = Harness(exa=json.dumps({"service_key": EXA_KEY, "api_keys": [{"id": "k1", "name": "news"}]}))
+        h.run(NOW - 900)
+        h.api.fail = {"https://api.scrapingdog.com", "https://api.deepseek.com"}
+        h.api.sd_used = 5000
+        with self.assertRaises(RuntimeError) as err:
+            h.run(NOW)
+        self.assertEqual(h.cw.value("SourceUp", Source="scrapingdog")[-1], 0.0)
+        self.assertEqual(h.cw.value("SourceUp", Source="deepseek")[-1], 0.0)
+        self.assertEqual(h.cw.value("SourceUp", Source="run-cloud")[-1], 1.0)
+        self.assertEqual(h.rollup()["sources"]["scrapingdog"]["status"], "error")
+        self.assertEqual(h.rollup()["sources"]["browserbase"]["status"], "ok")
+        # The missed credits are counted when it recovers: its counter was not advanced.
+        h.api.fail = set()
+        h.run(NOW + 900)
+        self.assertAlmostEqual(sum(x["usd"] for x in self.rows(h, "scrapingdog", NOW + 900)), 4000 * 0.00009)
+        text = h.everything_written() + str(err.exception)
+        for secret in (DS_KEY, SD_KEY, EXA_KEY, CF_TOKEN, "owner@example.com"):
+            self.assertNotIn(secret, text)
+
+    def test_exa_is_inert_until_configured_then_replaces_days_per_key(self):
+        h = Harness()
+        self.assertEqual(h.run(NOW)["sources"]["exa"], "unconfigured")
+        self.assertFalse([c for c in h.api.calls if c.startswith(sc.EXA_ADMIN)])
+        h = Harness(exa=json.dumps({"service_key": EXA_KEY, "api_keys": [{"id": "k1", "name": "news-pass"}, {"id": "k2"}]}))
+        today = sc.key_day(NOW)
+        h.api.exa_cost = {("k1", today): 1.25, ("k2", today): 0.5}
+        h.run(NOW - 900)
+        h.api.exa_cost[("k1", today)] = 1.5  # later in the day: replaced, not added
+        h.run(NOW)
+        days = {(r["project"], r["usd"]) for r in h.state()["days"][today]["exa"]}
+        self.assertEqual(days, {("news-pass", 1.5), ("k2", 0.5)})
+        self.assertEqual(len([c for c in h.api.calls if c.startswith(sc.EXA_ADMIN)]), 2 * 3 * 2)
+
+    def test_cloudflare_browser_time_replaces_hours_and_spreads_into_quarters(self):
+        h = Harness()
+        hour = sc.floor(NOW, 3600) - 3600
+        h.api.cf_hours = [(hour, 1800000, 12)]  # half an hour of browser time
+        h.run(NOW - 900)
+        h.run(NOW)  # the same hours read again: replaced, not added
+        rows = h.state()["hours"][sc.key_minute(hour)]["cloudflare-browser-run"]
+        self.assertEqual([(r["service"], round(r["usd"], 6)) for r in rows], [("Cloudflare Browser Run", 0.045)])
+        post = h.api.posts[-1]
+        self.assertEqual(post["variables"]["account"], "acct123")
+        self.assertIn("browserRenderingBrowserTimeUsageAdaptiveGroups", post["query"])
+        day = h.rollup()["views"]["day"]["series"]["service"]["Cloudflare Browser Run"]
+        self.assertAlmostEqual(sum(day), 0.045, places=3)  # each quarter is rounded to 4 places
+        self.assertEqual(sum(1 for v in day if v), 4, "an hour spread over its four quarters")
+
+    def test_cloudflare_graphql_errors_make_the_source_down_with_codes_only(self):
+        h = Harness()
+        h.api.cf_errors = [{"message": "not authorized for " + CF_TOKEN, "extensions": {"code": "authz"}}]
+        with self.assertRaises(RuntimeError):
+            h.run(NOW)
+        detail = h.rollup()["sources"]["cloudflare-browser-run"]["detail"]
+        self.assertIn("authz", detail)
+        self.assertNotIn("not authorized", detail)
+        self.assertNotIn(CF_TOKEN, h.everything_written())
+
+
 class Terraform(unittest.TestCase):
     def test_schedule_concurrency_and_runtime(self):
         self.assertIn('schedule_expression = "rate(15 minutes)"', TF)
@@ -667,6 +805,23 @@ class Terraform(unittest.TestCase):
         self.assertNotRegex(AI_TF, r"browserbase_readers\s*=\s*\[[^\]]*spend_crawl", "only the Browserbase secret, not the search keys")
         gh = TF.split('resource "aws_secretsmanager_secret_policy" "spend_crawl_github"')[1].split("\n}\n")[0]
         self.assertIn("aws_iam_role.spend_crawl.arn", gh)
+
+    def test_the_fetcher_keys_are_read_by_exact_arn_and_admit_the_crawler_alone(self):
+        policy = TF.split('resource "aws_iam_role_policy" "spend_crawl"')[1].split("\n}\n")[0]
+        for ref in ("aws_secretsmanager_secret.spend_crawl_exa.arn", "aws_secretsmanager_secret.cloudflare_observability_token.arn",
+                    "aws_secretsmanager_secret.search_fetch_api_key[k].arn for k in local.spend_crawl_search_keys"):
+            self.assertIn(ref.split(" for ")[0], policy)
+        self.assertIn('spend_crawl_search_keys = ["deepseek", "scrapingdog"]', TF)
+        search = AI_TF.split('resource "aws_secretsmanager_secret_policy" "search_fetch_api_key"')[1].split("\n}\n")[0]
+        self.assertIn("contains(local.spend_crawl_search_keys, each.key) ? [aws_iam_role.spend_crawl.arn] : []", search)
+        self.assertNotRegex(AI_TF, r"search_fetch_api_key_readers\s*=\s*[^\n]*spend_crawl")
+        cf = (ROOT / "cloudflare-observability.tf").read_text()
+        pol = cf.split('resource "aws_secretsmanager_secret_policy" "cloudflare_observability_token"')[1].split("\n}\n")[0]
+        self.assertIn("[aws_iam_role.spend_crawl.arn]", pol)
+        self.assertNotRegex(cf, r"cloudflare_observability_readers\s*=\s*\[[^\]]*spend_crawl")
+        exa = TF.split('resource "aws_secretsmanager_secret_policy" "spend_crawl_exa"')[1].split("\n}\n")[0]
+        self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.spend_crawl.arn])", exa)
+        self.assertNotIn("cloudflare_account_token.browser_run", TF, "never the Browser Run write token")
 
     def test_the_export_and_tags(self):
         export = TF.split('resource "aws_bcmdataexports_export" "spend_crawl"')[1].split("\n}\n")[0]

@@ -223,9 +223,9 @@ class ApiError(Exception):
 MAX_BODY = 32 * 1024 * 1024  # Browserbase's full session list was about 2 MB (5,000 sessions) on 2026-12-02
 
 
-def urllib_transport(method, url, headers, timeout):
+def urllib_transport(method, url, headers, timeout, data=None):
     """(status, body). A body over MAX_BODY fails the call rather than filling the Lambda's memory."""
-    req = urllib.request.Request(url, method=method, headers=headers)
+    req = urllib.request.Request(url, method=method, headers=headers, data=data)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read(MAX_BODY + 1)
@@ -236,9 +236,15 @@ def urllib_transport(method, url, headers, timeout):
         return exc.code, exc.read(64 * 1024)
 
 
-def get_json(transport, url, headers, what):
-    status, body = transport("GET", url, dict(headers, **{"Accept": "application/json", "User-Agent": USER_AGENT}),
-                             REQUEST_TIMEOUT)
+def get_json(transport, url, headers, what, post=None):
+    """GET url, or POST the JSON `post` to it; the parsed answer. Errors name `what` and the status, never the body
+    or the URL: some providers echo the key, and ScrapingDog takes it in the query string."""
+    hdrs = dict(headers, **{"Accept": "application/json", "User-Agent": USER_AGENT})
+    if post is None:
+        status, body = transport("GET", url, hdrs, REQUEST_TIMEOUT)
+    else:
+        hdrs["Content-Type"] = "application/json"
+        status, body = transport("POST", url, hdrs, REQUEST_TIMEOUT, json.dumps(post).encode())
     if status >= 400:
         raise ApiError(status, "%s: HTTP %d" % (what, status))  # never the body: some echo the key
     try:
@@ -284,7 +290,7 @@ class Ctx:
         return data
 
 
-SECRET_FIELD = re.compile(r"key|token|secret|password", re.I)
+SECRET_FIELD = re.compile(r"(?:^|_)(?:key|token|secret|password)$", re.I)  # DEEPSEEK_API_KEY, service_key, token; not api_keys or names
 
 
 def _secret_fields(obj, secret=False):
@@ -539,6 +545,171 @@ def github(ctx):
                                           unit=unit, gross_usd=it.get("grossAmount")))
     res.replace_days = days
     res.raw = [r for rows in days.values() for r in rows]
+    return res
+
+
+# ------------------------------------------------------------------ fetcher and scraper services
+
+def _num(value):
+    """A number from an int, float or numeric string (DeepSeek's balances are strings); None otherwise."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def deepseek(ctx):
+    res = Result(mechanism="GET /user/balance: a drop in total_balance is spend; a rise is a top-up, re-baselined",
+                 basis="billed")
+    cfg = ctx.secret_json(env("DEEPSEEK_SECRET_ID", "deepseek/api-key"))
+    if cfg is None:
+        res.status, res.detail = "unconfigured", "deepseek/api-key has no value"
+        return res
+    key = cfg.get("DEEPSEEK_API_KEY") if isinstance(cfg, dict) else None
+    if not key:
+        raise RuntimeError("deepseek/api-key lacks DEEPSEEK_API_KEY")
+    data = get_json(ctx.deps.transport, "https://api.deepseek.com/user/balance", {"Authorization": "Bearer " + key},
+                    "DeepSeek GET /user/balance")
+    now_meters = {}
+    for info in (data.get("balance_infos") if isinstance(data, dict) else None) or []:
+        if isinstance(info, dict) and info.get("currency") and _num(info.get("total_balance")) is not None:
+            now_meters["balance-" + str(info["currency"])] = {"qty": _num(info["total_balance"])}
+    if not now_meters:
+        raise ApiError(0, "DeepSeek /user/balance returned no numeric total_balance")
+    prev = (ctx.state.get("meters") or {}).get("deepseek") or {}
+    res.meters = dict(prev, **now_meters)
+    notes = []
+    for meter, cur in sorted(now_meters.items()):
+        currency = meter.split("-", 1)[1]
+        if meter not in prev:
+            notes.append("first reading of the %s balance: counted from the next crawl" % currency)
+            continue
+        before = prev[meter].get("qty") or 0.0
+        if cur["qty"] > before:
+            # A top-up (or a grant). Spend in the same window is hidden by it: counted as nothing, and said so.
+            notes.append("%s balance rose by %.2f (a top-up): re-baselined, nothing counted" % (currency, cur["qty"] - before))
+            continue
+        spent = before - cur["qty"]
+        if spent <= 0:
+            continue
+        if currency != "USD":
+            notes.append("%s spend of %.4f not converted to USD" % (currency, spent))
+            continue
+        res.add.append(row("deepseek", "billed", spent, ctx.start, ctx.end, "DeepSeek", "api-balance", box="(account)",
+                           balance=cur["qty"]))
+    res.detail = "; ".join(notes)
+    return res
+
+
+def scrapingdog(ctx):
+    res = Result(mechanism="GET /account requestUsed: credits used since the last crawl x the plan's price per credit",
+                 basis="billed-quantity")
+    cfg = ctx.secret_json(env("SCRAPINGDOG_SECRET_ID", "scrapingdog/api-key"))
+    if cfg is None:
+        res.status, res.detail = "unconfigured", "scrapingdog/api-key has no value"
+        return res
+    key = cfg.get("SCRAPINGDOG_API_KEY") if isinstance(cfg, dict) else None
+    if not key:
+        raise RuntimeError("scrapingdog/api-key lacks SCRAPINGDOG_API_KEY")
+    # The key goes in the query string, as ScrapingDog requires; get_json never prints a URL or a body (the answer
+    # echoes the key and the account's address), and the key is registered for redaction.
+    data = get_json(ctx.deps.transport, "https://api.scrapingdog.com/account?" + urllib.parse.urlencode({"api_key": key}),
+                    {}, "ScrapingDog GET /account")
+    used = _num(data.get("requestUsed")) if isinstance(data, dict) else None
+    if used is None:
+        raise ApiError(0, "ScrapingDog /account returned no numeric requestUsed")
+    now_meters = {"credits-used": {"qty": used}}
+    prev = (ctx.state.get("meters") or {}).get("scrapingdog") or {}
+    res.meters = dict(prev, **now_meters)
+    if "credits-used" not in prev:
+        res.detail = "first reading of credits used: counted from the next crawl"
+        return res
+    before = prev["credits-used"].get("qty") or 0.0
+    credits = counter_delta(before, used, resets=True)  # requestUsed restarts with each monthly credit period
+    if used < before:
+        res.detail = "credits used fell from %d to %d: a new credit period, counted from zero" % (before, used)
+    if credits:
+        res.add.append(row("scrapingdog", "billed-quantity", credits * float(env("SCRAPINGDOG_USD_PER_CREDIT", "0.00009")),
+                           ctx.start, ctx.end, "ScrapingDog", "credits", box="(account)", quantity=credits))
+    return res
+
+
+EXA_ADMIN = "https://admin-api.exa.ai/team-management"
+
+
+def exa(ctx):
+    res = Result(mechanism="GET /team-management/api-keys/{id}/usage total_cost_usd per key and day (billed, replaces "
+                           "the last three days); needs a Team Management service key", basis="billed")
+    cfg = ctx.secret_json(env("EXA_SECRET_ID", "spend-crawl/exa"))
+    if cfg is None:
+        res.status, res.detail = "unconfigured", "spend-crawl/exa has no value: Exa enables a Team Management service key on request"
+        return res
+    service_key = cfg.get("service_key") if isinstance(cfg, dict) else None
+    keys = cfg.get("api_keys") if isinstance(cfg, dict) else None
+    if not service_key or not isinstance(keys, list) or not keys:
+        raise RuntimeError('spend-crawl/exa is not {"service_key": ..., "api_keys": [{"id": ..., "name": ...}]}')
+    days = {key_day(ctx.end - n * DAY): [] for n in (2, 1, 0)}
+    for k in keys:
+        kid, name = (k.get("id"), k.get("name") or k.get("id")) if isinstance(k, dict) else (None, None)
+        if not (isinstance(kid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", kid)):
+            raise RuntimeError("spend-crawl/exa: each api_keys entry needs an id")
+        for day in days:
+            t0 = from_key(day)
+            q = urllib.parse.urlencode({"start_date": iso(t0), "end_date": iso(min(t0 + DAY, ctx.end))})
+            data = get_json(ctx.deps.transport, "%s/api-keys/%s/usage?%s" % (EXA_ADMIN, kid, q),
+                            {"x-api-key": service_key}, "Exa GET api-keys/{id}/usage")
+            usd = _num(data.get("total_cost_usd")) if isinstance(data, dict) else None
+            if usd is None:
+                raise ApiError(0, "Exa usage for a key returned no numeric total_cost_usd")
+            if usd:
+                days[day].append(row("exa", "billed", usd, t0, t0 + DAY, "Exa", "api", project=name, box=name, key=kid))
+    res.replace_days = days
+    res.raw = [r for rows in days.values() for r in rows]
+    return res
+
+
+CF_GRAPHQL = "https://api.cloudflare.com/client/v4/graphql"
+CF_BROWSER_QUERY = """query ($account: string!, $since: Time!, $until: Time!) { viewer { accounts(filter: {accountTag: $account}) {
+  browserRenderingBrowserTimeUsageAdaptiveGroups(limit: 1000, filter: {datetimeHour_geq: $since, datetimeHour_lt: $until},
+    orderBy: [datetimeHour_ASC]) { count sum { totalSessionDurationMs } dimensions { datetimeHour } } } } }"""
+
+
+def cloudflare_browser_run(ctx):
+    res = Result(mechanism="GraphQL browserRenderingBrowserTimeUsageAdaptiveGroups: browser time per hour x the "
+                           "Workers Paid price per browser hour (replaces the last 48 hours)", basis="billed-quantity")
+    token = ctx.secret(env("CF_OBSERVABILITY_SECRET_ID", "cloudflare-observability-token"))
+    if token is None:
+        res.status, res.detail = "unconfigured", "cloudflare-observability-token has no value"
+        return res
+    token = remember_secret(token.strip())
+    since, until = floor(ctx.end - 48 * HOUR, HOUR), floor(ctx.end, HOUR) + HOUR
+    data = get_json(ctx.deps.transport, CF_GRAPHQL, {"Authorization": "Bearer " + token},
+                    "Cloudflare GraphQL browser time",
+                    post={"query": CF_BROWSER_QUERY,
+                          "variables": {"account": env("CF_ACCOUNT_ID"), "since": iso(since), "until": iso(until)}})
+    if not isinstance(data, dict) or data.get("errors"):
+        codes = [((e or {}).get("extensions") or {}).get("code") or "error" for e in (data or {}).get("errors") or []]
+        raise ApiError(0, "Cloudflare GraphQL browser time: %s" % ", ".join(map(str, codes[:3])))
+    accounts = ((data.get("data") or {}).get("viewer") or {}).get("accounts")
+    if not isinstance(accounts, list) or len(accounts) != 1:
+        raise ApiError(0, "Cloudflare GraphQL browser time: the account was not returned")
+    rate = float(env("CF_BROWSER_USD_PER_HOUR", "0.09"))
+    hours = {key_minute(h): [] for h in range(int(since), int(until), HOUR)}
+    for g in accounts[0].get("browserRenderingBrowserTimeUsageAdaptiveGroups") or []:
+        h = parse_time(((g or {}).get("dimensions") or {}).get("datetimeHour"))
+        ms = _num(((g or {}).get("sum") or {}).get("totalSessionDurationMs"))
+        if h is None or ms is None or key_minute(floor(h, HOUR)) not in hours:
+            continue
+        hours[key_minute(floor(h, HOUR))].append(
+            row("cloudflare-browser-run", "billed-quantity", ms / 3.6e6 * rate, h, h + HOUR, "Cloudflare Browser Run",
+                "browser-hours", box="(account)", quantity=ms / 3.6e6, sessions=g.get("count")))
+    res.replace_hours = hours
     return res
 
 
@@ -896,9 +1067,13 @@ def aws_cur(ctx):
 
 
 # The export is read last: it is the one slow read, and it stops itself while the others' rows can still be written.
-SOURCES = (("run-cloud", run_cloud), ("browserbase", browserbase), ("github", github),
+SOURCES = (("run-cloud", run_cloud), ("browserbase", browserbase), ("deepseek", deepseek), ("scrapingdog", scrapingdog),
+           ("github", github), ("exa", exa), ("cloudflare-browser-run", cloudflare_browser_run),
            ("aws-estimate", aws_estimate), ("aws-cur", aws_cur))
-REALTIME = ("run-cloud", "browserbase", "aws-estimate")
+# Accrued over each crawl's window (counter deltas and the estimate): the burn rate and the quarter-hour view.
+REALTIME = ("run-cloud", "browserbase", "deepseek", "scrapingdog", "aws-estimate")
+# Hourly-only sources, split evenly into their four quarters in the 24-hour view.
+HOURLY = ("cloudflare-browser-run",)
 
 
 # ------------------------------------------------------------------ state
@@ -1001,9 +1176,10 @@ def _quarter_rows(state, q):
         if src == "aws-estimate" and settled:
             continue
         out.extend(dict(r, source=src) for r in rows)
-    if settled:
-        for r in (state["hours"].get(key_minute(h)) or {}).get("aws-cur", []):
-            out.append(dict(r, source="aws-cur", usd=r["usd"] / 4.0))
+    hour_rows = state["hours"].get(key_minute(h)) or {}
+    for src in HOURLY + (("aws-cur",) if settled else ()):
+        for r in hour_rows.get(src, []):
+            out.append(dict(r, source=src, usd=r["usd"] / 4.0))
     return out
 
 
@@ -1082,8 +1258,8 @@ def build_rollup(state, now, sources):
         "burn": state.get("last_burn"),
         "views": {
             "day": dict(_view("15m", q_starts, day_points),
-                        note="aws-cur hours are split evenly into their four quarters; GitHub is daily, see week_daily/month"),
-            "week": dict(_view("1h", h_starts, week_points), note="hourly sources only; GitHub is daily, see week_daily"),
+                        note="hourly-only sources (aws-cur, cloudflare-browser-run) are split evenly into their four quarters; GitHub and Exa are daily, see week_daily/month"),
+            "week": dict(_view("1h", h_starts, week_points), note="hourly sources only; GitHub and Exa are daily, see week_daily"),
             "week_daily": _view("1d", d_starts[-7:], week_daily),
             "month": _view("1d", d_starts, month_points),
         },

@@ -68,7 +68,8 @@ class TokenTests(unittest.TestCase):
 class ReaderTests(unittest.TestCase):
     def test_administration_and_the_two_dev_box_roles_read_it_and_no_one_else(self):
         self.assertIn("cloudflare_observability_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]", TF)
-        self.assertIn("concat(local.games_mp_admin_principals, local.cloudflare_observability_readers)", TF)
+        # spend-crawl reads Browser Run's browser time with this token: named on this policy alone.
+        self.assertIn("concat(local.games_mp_admin_principals, local.cloudflare_observability_readers, [aws_iam_role.spend_crawl.arn])", TF)
         self.assertIn('for_each   = { dev_server = aws_iam_role.dev_server.name, nextjs_dev = aws_iam_role.nextjs_dev.name }', TF)
         self.assertIn('actions   = ["secretsmanager:GetSecretValue"]', TF)
 
