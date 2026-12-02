@@ -1556,6 +1556,18 @@ Available if a task needs them; neither needs a key on disk.
   secret, writes its own log group and publishes its own namespace, nothing else. Alarms (cost-alerts): two failed runs in 15
   minutes, or no run for 15. `aws lambda invoke --function-name run-cloud-reaper --payload '{"dry_run": true}'
   --cli-binary-format raw-in-base64-out /dev/stdout` shows the decisions without deleting anything.
+- **The run.cloud broker** (`run-cloud-broker.tf`, `scripts/run-cloud-broker.py`; owner, 2026-12-02): how CI uses run.cloud
+  WITHOUT the key. A Lambda function URL (output `run_cloud_broker`; dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`).
+  A job with `permissions: id-token: write` mints a GitHub OIDC token for audience `run-cloud-broker` and calls
+  `POST /v1/leases` `{"minutes": 20}` with it as the Bearer; only repositories in `var.run_cloud_broker_repositories` are
+  admitted (fork PRs get no token). The answer holds a lease token: set `RUN_CLOUD_API_URL` to the broker URL and
+  `RUN_CLOUD_API_KEY` to the lease token and the `runcloud` CLI works as before for ONE session (create, its own calls, the
+  asset upload an `--install` makes; a list shows only it; tags, other sessions, sandboxes and account calls are refused).
+  `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends it, `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
+  sweep every minute deletes the session of an expired lease. Limits: 30 minutes a lease, 55 with renewals (under the
+  reaper's 60), 3 open per repository, 6 in all, 600 minutes a UTC day (the variables). Leases are in the DynamoDB table
+  `run-cloud-broker` for a week; each request is one JSON line in `/aws/lambda/run-cloud-broker` (lease, repo, run, actor,
+  route, status). Prefer it to a repository secret holding the key: the key stays in Secrets Manager and the function.
 
 - **Family's Telegram bot** (dolphin-labs `docs/family/FAMILY.md`, "Messaging surfaces").
   `family/telegram-bot` in us-west-1, JSON `{"TELEGRAM_BOT_TOKEN": ...}`. The secret's own policy, in

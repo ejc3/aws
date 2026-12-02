@@ -213,7 +213,7 @@ resource "aws_secretsmanager_secret_policy" "run_cloud_api_key" {
 }
 
 locals {
-  run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn])
+  run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn, aws_iam_role.run_cloud_broker.arn])
 }
 
 # Reuse elevenlabs_read above: dev-server-role is already at its managed-policy
