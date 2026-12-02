@@ -823,6 +823,16 @@ class Terraform(unittest.TestCase):
         self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.spend_crawl.arn])", exa)
         self.assertNotIn("cloudflare_account_token.browser_run", TF, "never the Browser Run write token")
 
+    def test_the_export_may_write_the_bucket_only_for_this_accounts_exports(self):
+        # AWS's documented Data Exports policy; a prefix-narrowed resource failed CreateExport's bucket validation.
+        stmt = TF.split('Sid       = "DataExportsWritesTheExport"')[1].split("      },")[0]
+        self.assertIn('Principal = { Service = "bcm-data-exports.amazonaws.com" }', stmt)
+        self.assertIn('Action    = ["s3:PutObject", "s3:GetBucketPolicy"]', stmt)
+        self.assertIn('Resource  = [aws_s3_bucket.spend_crawl.arn, "${aws_s3_bucket.spend_crawl.arn}/*"]', stmt)
+        self.assertIn('"aws:SourceArn" = "arn:aws:bcm-data-exports:us-east-1:${data.aws_caller_identity.current.account_id}:export/*"', stmt)
+        self.assertIn('"aws:SourceAccount" = data.aws_caller_identity.current.account_id', stmt)
+        self.assertNotIn("Delete", stmt)
+
     def test_the_export_and_tags(self):
         export = TF.split('resource "aws_bcmdataexports_export" "spend_crawl"')[1].split("\n}\n")[0]
         self.assertIn("provider = aws.dr", export)
