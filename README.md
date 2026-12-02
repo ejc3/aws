@@ -2242,6 +2242,10 @@ systemctl status "codex-rc@$USER.service" --no-pager
 codex remote-control start --json
 ```
 
+When the launcher opens a repository in Codex, it runs the automated welcome message
+read-only and restores the account and project's configured permissions for your first turn.
+Continuing the same thread preserves its history.
+
 Open Remote in ChatGPT while signed in to that same account and workspace. If it asks for
 a manual pairing code, generate one with:
 
