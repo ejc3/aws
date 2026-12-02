@@ -23,16 +23,21 @@ sub now { ($ENV{MAC_DEVICE_NOW} // '') =~ /^(\d+)$/ ? $1 : time }
 sub usage { print STDERR "usage: mac-device take DEVICE --owner TEXT --minutes N | release DEVICE --owner TEXT | --status\n"; exit 2 }
 sub when { my @t = localtime($_[0]); sprintf('%04d-%02d-%02d %02d:%02d', $t[5] + 1900, $t[4] + 1, @t[3, 2, 1]) }
 
-# Attached devices: [identifier, name]. Best effort; a UDID needs no list.
+# Attached devices: [key, name, ids...]. Asked with the UDID column (Apple's `--columns UDID`), so a line carries the
+# CoreDevice identifier and the hardware UDID. The key is the UDID when one is listed, else the identifier: every
+# way of naming a phone (its name, either identifier) resolves to the same key, so the same phone cannot get two claims.
+my $UUID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/;
+my $UDID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}/;
 sub devices {
-    my $cmd = $ENV{MAC_DEVICE_LIST} // 'xcrun devicectl list devices 2>/dev/null';
+    my $cmd = $ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID' 2>/dev/null";
     my @d;
     open(my $p, '-|', '/bin/sh', '-c', $cmd) or return @d;
     while (<$p>) {
-        next unless /\b([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16})\b/;
-        my $id = $1;
+        my @uuid = /\b($UUID)\b/g;
+        my @udid = /\b($UDID)\b/g;
+        next unless @uuid || @udid;
         my ($name) = /^(.*?)(?:\s{2,}|\t|$)/;
-        push @d, [$id, $name // ''];
+        push @d, [$udid[0] // $uuid[0], $name // '', @uuid, @udid];
     }
     close $p;
     return @d;
@@ -40,9 +45,13 @@ sub devices {
 
 sub resolve {
     my $q = shift;
-    return $q if $q =~ /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/
-              || $q =~ /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}$/;
-    my @hit = grep { index(lc $_->[1], lc $q) >= 0 } devices();
+    my @d = devices();
+    # An identifier in either form is the phone it names in the list, keyed by that phone's UDID.
+    if ($q =~ /^(?:$UUID|$UDID)$/) {
+        for my $dev (@d) { return $dev->[0] if grep { lc $_ eq lc $q } @{$dev}[2 .. $#$dev] }
+        return $q;    # not attached now: the identifier as given (a UDID needs no list)
+    }
+    my @hit = grep { index(lc $_->[1], lc $q) >= 0 } @d;
     die "mac-device: no attached device matches '$q' (use its UDID)\n" unless @hit;
     die "mac-device: '$q' matches " . join(', ', map { "$_->[1] ($_->[0])" } @hit) . "; use the UDID\n" if @hit > 1;
     return $hit[0][0];

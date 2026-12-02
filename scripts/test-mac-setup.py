@@ -167,6 +167,23 @@ class Device(Base):
         self.assertIn("60 min left", self.dev("--status", now=1000300).stdout)
         self.assertEqual(self.dev("take", self.A, "--owner", "one", "--minutes", "241").returncode, 2)
 
+    def test_every_name_for_a_phone_is_one_claim(self):
+        # devicectl with --columns UDID lists the CoreDevice identifier and the hardware UDID (Apple's own example).
+        core = "6A2F1B6C-0E3D-4A57-9C1B-2D8E7F6A5B4C"
+        lst = self.temp / "list-udid"
+        lst.write_text(f"Name  Hostname  Identifier  State  Model  UDID\n"
+                       f"example-phone-a  phone-a.local  {core}  connected  iPhone 14 Pro Max  {self.A}\n")
+        self.env["MAC_DEVICE_LIST"] = f"cat {lst}"
+        self.assertEqual(self.dev("take", "phone-a", "--owner", "one", "--minutes", "30").returncode, 0)
+        for name in (self.A, core, core.lower(), "example-phone-a"):
+            r = self.dev("take", name, "--owner", "two", "--minutes", "30")
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn("held by one", r.stderr)
+        self.assertEqual(sorted(p.name for p in (self.temp / "devices").iterdir() if not p.name.startswith(".")),
+                         [self.A], "one claim file, keyed by the UDID")
+        self.assertEqual(self.dev("release", core, "--owner", "one").returncode, 0)
+        self.assertIn(f"{self.A} (example-phone-a): free", self.dev("--status").stdout)
+
     def test_an_unknown_name_is_refused(self):
         self.assertEqual(self.dev("take", "no-such", "--owner", "one", "--minutes", "5").returncode, 2)
 
