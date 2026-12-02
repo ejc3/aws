@@ -461,6 +461,12 @@ cap (after 5 minutes), idle for 10 minutes (sandboxes only report activity, so f
 than 60 minutes, whatever its timeouts. Anything tagged `keep=true`, persistent sandboxes and boxes are never deleted. The
 three numbers are the `run_cloud_reaper_*` variables; `{"dry_run": true}` shows the decisions without deleting.
 
+CI uses run.cloud through the `run-cloud-broker` Lambda (`run-cloud-broker.tf`), never with the key itself. Its URL is
+output `run_cloud_broker` and dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`. A job with `id-token: write`
+mints a GitHub OIDC token for audience `run-cloud-broker` and leases one simulator session for a few minutes; dolphin-labs'
+`.github/actions/run-cloud-lease` does it. The repositories it admits and the limits are the `run_cloud_broker_*`
+variables; AGENTS.md has the API. A rotated key reaches the broker within five minutes.
+
 The optional offline Suno utility uses games/suno-cookie (us-west-1), fetched at use time
 as SUNO_COOKIE through the same two dev roles. This is a full authenticated website
 session, not an official API key. Terraform manages only its empty container and grants;
@@ -2241,6 +2247,10 @@ sudo systemctl enable --now "codex-rc@$USER.service"
 systemctl status "codex-rc@$USER.service" --no-pager
 codex remote-control start --json
 ```
+
+When the launcher opens a repository in Codex, it runs the automated welcome message
+read-only and restores the account and project's configured permissions for your first turn.
+Continuing the same thread preserves its history.
 
 Open Remote in ChatGPT while signed in to that same account and workspace. If it asks for
 a manual pairing code, generate one with:

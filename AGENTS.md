@@ -942,6 +942,34 @@ access token returns 401). One box therefore owns each login: `claude-master-ser
   `scripts/claw-master-mac-bundle.sh OUTDIR` (an administrator action; it contains the token). The
   certificate listener on the private address is unchanged: dev boxes keep per-box certificates. Never
   put the open port in a security group or bind it to anything but loopback.
+- **Apps calling Claude through the pool** (the Messages API endpoint; `claw-master-tunnel.tf`). An app (a site's
+  server code, a script, the Agent SDK) calls `https://inference-api.cc-games.dev/v1/messages` (and
+  `/v1/messages/count_tokens`, nothing else) with its own Cloudflare Access service token. No certificate, no AWS access
+  and no Anthropic key: the token is the whole credential. Only the credit API keys, then Bedrock, then the paid key serve
+  it, never a subscription (a subscription's login is for Claude Code and claude.ai, and the credits' terms cover the API
+  and the Agent SDK, not Claude Code); interactive Claude Code pointed at it is refused.
+  - **Getting a token.** Each app has an entry in `local.claw_master_api_apps` and its own secret
+    `claude-master/api-access/<name>` (us-west-1), JSON `{"base_url","client_id","client_secret"}`, readable by
+    administrators only (`agent-checks` also by fcvm-arm, for checking the endpoint). A new app is a pull request adding
+    its entry; once applied, give the app the value in its own environment (a site's server-side variables, written the
+    `vercel-env.tf` way; never `NEXT_PUBLIC_`, a repository or a log). Revoking one app is removing its entry.
+  - **Calling it.** Point the SDK at the base URL and send the two Access headers on every request. The SDK's API key is
+    required by the SDK but unused (it is dropped):
+    `new Anthropic({ baseURL: env.CLAW_API_BASE_URL, apiKey: "unused", defaultHeaders: { "CF-Access-Client-Id": env.CLAW_API_CLIENT_ID, "CF-Access-Client-Secret": env.CLAW_API_CLIENT_SECRET } })`;
+    in Python `anthropic.Anthropic(base_url=..., api_key="unused", default_headers={...})`. From a shell, send the
+    headers on curl's stdin, never as arguments:
+    `printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\nanthropic-version: 2023-06-01\ncontent-type: application/json\n' "$ID" "$SECRET" | curl -sS -H @- https://inference-api.cc-games.dev/v1/messages/count_tokens -d '{"model":"claude-haiku-4-5","messages":[{"role":"user","content":"hi"}]}'`
+    (a token count is free on Bedrock and on the credit keys). Without a valid token, Access refuses the request (a redirect to
+    its login page or a 403); it never reaches the API.
+  - **What it serves.** The credit keys serve every model their organizations have; Bedrock only the models it was
+    checked to serve (in `us-east-1`: Opus 5.5, Opus 5, Sonnet 5, Opus 4.8, Haiku 4.5; not Sonnet 5.5, Haiku 5.5 or
+    Fable 5.2). With nothing able to take a request the answer is a 429; back off and retry. Stream long requests:
+    Cloudflare ends a response that sends nothing for 100 seconds.
+  - **On the server.** Envoy listens on `127.0.0.1:8445` and passes it to the active color's `--api-loopback` port
+    (18445 / 28445); `claw-master-status` says `apps' API: listening`. Envoy takes a new listener only when restarted,
+    which the bootstrap never does: after the apply that added it, restart Envoy once at a quiet moment
+    (`sudo systemctl restart envoy` drops the connections in flight). Never put 8445 in a security group or bind it to
+    anything but loopback.
 - **Client certificates renew themselves** (`claw-master-cert-renew.tf`, `scripts/claw-master-cert-renew.py`). A Lambda runs daily at
   08:00 UTC; for each client in `local.claw_master_clients` it reads the certificate's end date over SSM and, with under 14 days
   left, renews it: the client makes a NEW key and request (the key never leaves the box), the server signs it, the client verifies it
@@ -1590,6 +1618,28 @@ Available if a task needs them; neither needs a key on disk.
   secret, writes its own log group and publishes its own namespace, nothing else. Alarms (cost-alerts): two failed runs in 15
   minutes, or no run for 15. `aws lambda invoke --function-name run-cloud-reaper --payload '{"dry_run": true}'
   --cli-binary-format raw-in-base64-out /dev/stdout` shows the decisions without deleting anything.
+- **The run.cloud broker** (`run-cloud-broker.tf`, `scripts/run-cloud-broker.py`; owner, 2026-12-02): how CI uses run.cloud
+  WITHOUT the key. A Lambda function URL (output `run_cloud_broker`; dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`).
+  A job with `permissions: id-token: write` mints a GitHub OIDC token for audience `run-cloud-broker` and calls
+  `POST /v1/leases` `{"minutes": 20}` with it as the Bearer; only repositories in `var.run_cloud_broker_repositories` are
+  admitted, pinned to their repository and owner ids, and never from a `pull_request_target` run (fork PRs get no token).
+  The answer holds a lease token: set `RUN_CLOUD_API_URL` to the broker URL and `RUN_CLOUD_API_KEY` to the lease token and
+  the `runcloud` CLI works as before for ONE session (create with the SDK's session fields only, its own calls, the asset
+  upload an `--install` makes; a list shows only it; tags, PUT/PATCH, other sessions, sandboxes and account calls are
+  refused; paths are checked segment by segment and rebuilt, so `..`, `%` and empty segments are refused). Uploads are
+  capped (4 a lease, 2 GiB each), only a lease's own uploads can be finalized, read, deleted or named by a session call
+  (install, camera-video, microphone-audio, gallery), and they are deleted when the lease ends; `restoreState`,
+  `saveState`, `orgId` and `devHost` are refused, and an idempotency key is scoped to the lease. Not through the broker:
+  the SDK's `settings` (PATCH), streamed logs and audio, and answers over 6 MB (the Lambda limit). dolphin-labs'
+  `.github/actions/run-cloud-lease` does the lease and its release.
+  `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends the lease (not a session's own `--hard-timeout`, which run.cloud
+  enforces: ask for a hard timeout as long as the lease may run), `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
+  sweep every minute deletes the session of an expired lease. Limits: 30 minutes a lease, 55 with renewals (under the
+  reaper's 60), 3 open per repository, 6 in all, 600 minutes a UTC day (the variables; unused minutes come back when a lease
+  ends early), 10 concurrent function runs. A lease and its counters change in one transaction. A create whose answer was
+  lost is found by its `lease` tag and deleted with the lease. Leases are in the DynamoDB table
+  `run-cloud-broker` for a week; each request is one JSON line in `/aws/lambda/run-cloud-broker` (lease, repo, run, actor,
+  route, status). Prefer it to a repository secret holding the key: the key stays in Secrets Manager and the function.
 
 - **Family's Telegram bot** (dolphin-labs `docs/family/FAMILY.md`, "Messaging surfaces").
   `family/telegram-bot` in us-west-1, JSON `{"TELEGRAM_BOT_TOKEN": ...}`. The secret's own policy, in
@@ -1669,6 +1719,14 @@ Available if a task needs them; neither needs a key on disk.
   `retry-after` included, and it backs off itself. Readable by dev-server-role, nextjs-dev-role (the owner's container: every
   member container's session denies it) and admins. Export it as `CLAUDE_MASTER_BACKUP_API_KEY` from
   `get-secret-value`; never into a file in a repo, a command line or a commit.
+- **claw-master's backups before that key** (server only). From the release with `--credit-api-keys`,
+  `--bedrock-region` and `--api-loopback` (ejc3/CLIProxyAPI#51, #53), the apps' API endpoint (below, "Apps calling
+  Claude through the pool"; never Claude Code, which keeps the subscriptions and the paid key) is served by, in order:
+  the API keys holding the subscriptions' monthly API credits (`claude-master/credit-api-keys`, a JSON list `[{"name","key","renews_day"}]`, soonest renewal
+  first; readable by the server's role and admins only, value set out of band once a Console organization is linked to
+  a plan under claude.ai Settings > Billing > API credits), then Claude in Amazon Bedrock (bedrock-mantle in
+  `us-east-1`, signed with the server's role, `bedrock-mantle:CreateInference` and `CountTokens` on its projects there only), then the paid key above.
+  The server log names the backup in use; the routing summary's `backup=` lists each one's state.
 - **Cloudflare logs and metrics**, metal boxes and nextjs-dev. `cloudflare-observability-token` (us-west-1) is a
   long-lived READ-ONLY Cloudflare token (`cloudflare-observability.tf`): Workers Logs and the telemetry query API, live
   `wrangler tail`, the GraphQL Analytics API, Workers versions and deployments, Logpush jobs and the request tracer for
@@ -2186,6 +2244,13 @@ stock server answers that with an empty 500, and the token is checked before any
 replaced: 74 s measured for a stopped task. A probe Lambda, alarms on the topic `dolphin-alerts` and the dashboard
 `dolphin-platform` watch it.
 
+Staging is moving to a tunnel, a task and a Valkey of its own (dolphin-labs#2300): a staging-only load test on 2026-12-02
+saturated the shared task's CPU (srh-stage and the shared cloudflared) and production's probe took 7.2 s. Here that is
+the `dolphin-redis-stage` tunnel and the `dolphin-redis/stage` secret (its connector token and the staging REST token);
+`local.dolphin_redis_stage_own_tunnel` moves kv-stage's DNS to it once dolphin-aws's `redis-stage` service is running,
+and `local.dolphin_redis_shared_serves_stage = false` then drops kv-stage from the shared tunnel. The header of
+`dolphin-redis.tf` has the order.
+
 This repository still owns what the task reads: the tunnel, its DNS (`https://kv.gamesworthwatching.com` for production,
 `https://kv-stage.gamesworthwatching.com` for staging) and the tokens, in `dolphin-redis/instance` (tunnel and REST tokens,
 read by the task) and `dolphin-redis/clients` (each consumer's URL and token) in the Dolphin account, because they are
@@ -2193,7 +2258,9 @@ Cloudflare's and Cloudflare credentials stay off nextjs-dev. No inbound rule: th
 with Upstash. Consumers: the production Worker (via `vercel-env/dolphin-labs/production`), the staging Worker
 (`workers-stage/dolphin-labs`), the news pass (`dolphin-labs/news`) and the dolphin-labs repository's `KV_REST_API_*`
 Actions secrets. Rotate a token with `terraform apply -replace='random_password.dolphin_redis_token["prod"]'` here, then
-start a new task so it reads the secret again, and copy the new value to those consumers. The service is in the Dolphin
+start a new task so it reads the secret again, and copy the new value to those consumers. The staging token is also in
+`dolphin-redis/stage`, read by dolphin-aws's `redis-stage` service: after rotating `["stage"]`, force a new deployment of
+that service too (`--service redis-stage`), and of `redis` while it still runs srh-stage. The service is in the Dolphin
 account, so the restart needs a session there, not this account's credentials: from a jumpbox, assume
 `OrganizationAccountAccessRole` in the Dolphin account as `scripts/workers-stage-secrets.sh` does (output
 `dolphin_account_id` has the id) and run `aws ecs update-service --region us-west-1 --cluster dolphin --service redis
