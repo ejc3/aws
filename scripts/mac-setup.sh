@@ -4,6 +4,7 @@
 #
 #   mac-gui      run a command in the logged-in GUI session (the login keychain: codesign, archive, export)
 #   mac-lease    the desktop lease: who is driving the screen right now (advisory)
+#   mac-device   claims on the attached iPhones (take, release, --status); a claim expires by itself
 #   mac-build    at most two heavy builds at once; swift/xcodebuild/xcrun shims route builds through it
 #   peekaboo     the Peekaboo CLI through the app's Bridge, waiting while another session holds the lease
 #   agy          Google Antigravity for the owner's, Colton's and Colin's Macs
@@ -39,7 +40,7 @@ done
 [[ $alias_ =~ ^[a-z][a-z0-9-]{0,30}$ ]] || usage
 mode=$update
 entry='/bin/zsh "$d/install.zsh"'
-files=(install.zsh set-zshenv.sh bin/mac-build bin/mac-build-shim)
+files=(install.zsh set-zshenv.sh bin/mac-build bin/mac-build-shim bin/mac-device)
 if [[ -n $cleaner_only ]]; then
   [[ $alias_ = mac && -z $update ]] || usage
   files=(bin/mac-build)

@@ -1,0 +1,134 @@
+#!/usr/bin/perl
+# mac-device take DEVICE --owner "project, agent, PR" --minutes N | release DEVICE --owner "..." | --status
+#
+# A reservation for the Mac's attached iPhones, modelled on mac-build's slots. Take a claim before any UI
+# test, CPU recording or TestFlight install on a phone; release it after. DEVICE is a UDID, or a name
+# (or part of one) from `xcrun devicectl list devices`.
+#
+# One file per device in ~/agent-work/devices/<udid> (MAC_DEVICE_DIR overrides), written under an flock on
+# .lock and renamed into place, so a reader never sees half a claim. A claim expires by itself after its
+# minutes (at most MAC_DEVICE_MAX_MINUTES, default 240), so a dead session cannot hold a phone: an expired
+# claim reads as free and the next take replaces it. Only the holder (the same --owner text) releases
+# early or renews; take on a phone another holds exits 1 and says who, since when and until when.
+# MAC_DEVICE_NOW (epoch seconds) and MAC_DEVICE_LIST (a command printing the device list) are test seams.
+# Installed by ejc3/aws scripts/mac-setup.sh.
+use strict;
+use warnings;
+use Fcntl qw(:flock O_RDWR O_CREAT);
+use File::Path qw(make_path);
+
+my $dir = $ENV{MAC_DEVICE_DIR} // "$ENV{HOME}/agent-work/devices";
+my $max = ($ENV{MAC_DEVICE_MAX_MINUTES} // '') =~ /^([1-9]\d*)$/ ? $1 : 240;
+sub now { ($ENV{MAC_DEVICE_NOW} // '') =~ /^(\d+)$/ ? $1 : time }
+sub usage { print STDERR "usage: mac-device take DEVICE --owner TEXT --minutes N | release DEVICE --owner TEXT | --status\n"; exit 2 }
+sub when { my @t = localtime($_[0]); sprintf('%04d-%02d-%02d %02d:%02d', $t[5] + 1900, $t[4] + 1, @t[3, 2, 1]) }
+
+# Attached devices: [key, name, ids...]. Asked with the UDID column (Apple's `--columns UDID`), so a line carries the
+# CoreDevice identifier and the hardware UDID. The key is the UDID when one is listed, else the identifier: every
+# way of naming a phone (its name, either identifier) resolves to the same key, so the same phone cannot get two claims.
+my $UUID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/;
+my $UDID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}/;
+sub devices {
+    my $cmd = $ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID' 2>/dev/null";
+    my @d;
+    open(my $p, '-|', '/bin/sh', '-c', $cmd) or return @d;
+    while (<$p>) {
+        my @uuid = /\b($UUID)\b/g;
+        my @udid = /\b($UDID)\b/g;
+        next unless @uuid || @udid;
+        my ($name) = /^(.*?)(?:\s{2,}|\t|$)/;
+        push @d, [$udid[0] // $uuid[0], $name // '', @uuid, @udid];
+    }
+    close $p;
+    return @d;
+}
+
+sub resolve {
+    my $q = shift;
+    my @d = devices();
+    # An identifier in either form is the phone it names in the list, keyed by that phone's UDID.
+    if ($q =~ /^(?:$UUID|$UDID)$/) {
+        for my $dev (@d) { return $dev->[0] if grep { lc $_ eq lc $q } @{$dev}[2 .. $#$dev] }
+        return $q;    # not attached now: the identifier as given (a UDID needs no list)
+    }
+    my @hit = grep { index(lc $_->[1], lc $q) >= 0 } @d;
+    die "mac-device: no attached device matches '$q' (use its UDID)\n" unless @hit;
+    die "mac-device: '$q' matches " . join(', ', map { "$_->[1] ($_->[0])" } @hit) . "; use the UDID\n" if @hit > 1;
+    return $hit[0][0];
+}
+
+sub read_claim {
+    my ($id) = @_;
+    open(my $fh, '<', "$dir/$id") or return;
+    my %c;
+    while (<$fh>) { chomp; $c{$1} = $2 if /^(\w+)=(.*)$/ }
+    return unless defined $c{until} && $c{until} =~ /^\d+$/ && defined $c{owner};
+    return \%c;
+}
+
+make_path($dir, { mode => 0700 });
+sysopen(my $lock, "$dir/.lock", O_RDWR | O_CREAT, 0600) or die "mac-device: $dir/.lock: $!\n";
+flock($lock, LOCK_EX) or die "mac-device: lock: $!\n";
+
+my $cmd = shift @ARGV // usage();
+$cmd = 'status' if $cmd eq '--status';
+my ($owner, $minutes, $dev);
+while (@ARGV) {
+    my $a = shift @ARGV;
+    if ($a eq '--owner') { $owner = shift @ARGV }
+    elsif ($a eq '--minutes') { $minutes = shift @ARGV }
+    elsif (!defined $dev && $a !~ /^-/) { $dev = $a }
+    else { usage() }
+}
+my $now = now();
+
+if ($cmd eq 'status') {
+    my %name = map { $_->[0] => $_->[1] } devices();
+    opendir(my $dh, $dir) or die "mac-device: $dir: $!\n";
+    my %seen = map { $_ => 1 } grep { !/^\./ && !/\.tmp\./ } readdir $dh;
+    $seen{$_} = 1 for keys %name;
+    for my $id (sort keys %seen) {
+        my $c = read_claim($id);
+        my $n = $name{$id} ? " ($name{$id})" : '';
+        if ($c && $c->{until} > $now) {
+            printf "%s%s: held by %s since %s until %s (%d min left)\n", $id, $n, $c->{owner},
+                when($c->{since} // $now), when($c->{until}), int(($c->{until} - $now + 59) / 60);
+        } else {
+            print "$id$n: free\n";
+        }
+    }
+    exit 0;
+}
+usage() unless ($cmd eq 'take' || $cmd eq 'release') && defined $dev && defined $owner && length $owner;
+my $id = eval { resolve($dev) } // do { print STDERR $@; exit 2 };
+my $c = read_claim($id);
+my $live = $c && $c->{until} > $now;
+
+if ($cmd eq 'take') {
+    usage() unless defined $minutes && $minutes =~ /^[1-9]\d*$/;
+    if ($minutes > $max) { print STDERR "mac-device: at most $max minutes; take again to renew\n"; exit 2 }
+    if ($live && $c->{owner} ne $owner) {
+        printf STDERR "mac-device: %s is held by %s since %s until %s (mac-device --status)\n", $id, $c->{owner},
+            when($c->{since} // $now), when($c->{until});
+        exit 1;
+    }
+    my $since = $live ? ($c->{since} // $now) : $now;
+    my $tmp = "$dir/$id.tmp.$$";
+    open(my $o, '>', $tmp) or die "mac-device: $tmp: $!\n";
+    (my $one = $owner) =~ s/[\r\n]+/ /g;
+    print $o "owner=$one\nsince=$since\nuntil=" . ($now + 60 * $minutes) . "\n";
+    close $o or die "mac-device: write: $!\n";
+    rename($tmp, "$dir/$id") or die "mac-device: rename: $!\n";
+    printf "mac-device: %s is yours until %s; release it when done\n", $id, when($now + 60 * $minutes);
+    exit 0;
+}
+
+# release
+if (!$live) { unlink "$dir/$id" if $c; print "mac-device: $id is free\n"; exit 0 }
+if ($c->{owner} ne $owner) {
+    printf STDERR "mac-device: %s is held by %s, not by you; only the holder releases it (it expires %s)\n",
+        $id, $c->{owner}, when($c->{until});
+    exit 1;
+}
+unlink "$dir/$id" or die "mac-device: $!\n";
+print "mac-device: released $id\n";
