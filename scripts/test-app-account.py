@@ -128,7 +128,9 @@ class StateAndPointerTests(unittest.TestCase):
         keys = set(re.findall(r"^\s+(\w+)\s+=", pointer, re.M))
         self.assertEqual(keys, {"account_id", "region", "state_bucket", "terraform_role", "stage", "email"})
         stage = block("stage_pointer = local.stage_on ? {", STAGE)
-        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "tunnel_secret_name"})
+        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "site_access_aud", "tunnel_secret_name"})
+        self.assertIn("site_access_aud    = var.stage.site_access_aud", stage)
+        self.assertRegex(VARS, r"site_access_aud\s*= optional\(string\)")
         email = block("email_pointer = local.email_on ? {", EMAIL)
         self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from"})
 
@@ -169,7 +171,7 @@ class StageTests(unittest.TestCase):
         for path in ("/family/v1/native/token", "/healthz", "/", "/x/family/native/login"):
             self.assertFalse(login.search(path), path)
         # The API's routes the app calls (dolphin-labs apps/family/server/src/family/http.ts, FamilySession.swift).
-        for path in ("/family/v1/native/token", "/family/v1/refresh", "/family/v1/sign-out", "/family/native/login", "/healthz",
+        for path in ("/family/v1/native/token", "/family/v1/site/token", "/family/v1/refresh", "/family/v1/sign-out", "/family/native/login", "/healthz",
                      # Family's own sign-in (Sign in with Apple, email codes, adding a way, Apple's notifications).
                      "/family/v1/native/apple", "/family/v1/native/email/start", "/family/v1/native/email/verify",
                      "/family/v1/native/methods", "/family/v1/native/methods/email/verify",

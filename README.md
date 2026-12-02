@@ -135,6 +135,20 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family web staging
+
+Read `stage.site_access_aud` from the updated `/infra/family` pointer into the Family app
+stack's private staging settings. This is the audience for the exact `family-stage` Worker
+hostname. The staging API uses it to verify an Access person's sign-in.
+
+Before enabling the live web smoke, confirm the existing staging review sign-in belongs to
+the designated synthetic household. Add `family_stage_smoke` with `review_email` and
+`household_id` to the administration-only `people/addresses` input. Terraform writes the
+review address as an Actions secret and the household ID and Family sync URL as variables in
+dolphin-labs' main-only `cloudflare-deploy` environment. Apply these settings before releasing
+the web smoke. It uses the existing Access service token to open staging and the review
+sign-in to exercise Family.
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)

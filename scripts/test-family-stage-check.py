@@ -9,6 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "family-stage-check.tf").read_text()
 STAGE = (ROOT / "workers-stage.tf").read_text()
+FAMILY = (ROOT / "family-account.tf").read_text()
+PEOPLE = (ROOT / "people.tf").read_text()
 EVERYTHING = "\n".join(path.read_text() for path in sorted(ROOT.glob("*.tf")))
 TOKEN = "cloudflare_zero_trust_access_service_token.family_stage_check"
 POLICY = "cloudflare_zero_trust_access_policy.family_stage_check.id"
@@ -41,6 +43,9 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(re.findall(policy, app), re.findall(policy, shared) + [(POLICY, "4")])
         self.assertIn('"family-stage"', STAGE)
 
+    def test_the_api_pointer_uses_the_exact_hostname_audience(self):
+        self.assertRegex(FAMILY, r"(?m)^\s+site_access_aud\s*= cloudflare_zero_trust_access_application\.family_stage_check\.aud$")
+
 
 class GitHubTests(unittest.TestCase):
     def test_both_halves_are_secrets_of_the_main_only_deploy_environment(self):
@@ -57,6 +62,33 @@ class GitHubTests(unittest.TestCase):
             self.assertIn("depends_on = [cloudflare_zero_trust_access_application.family_stage_check]", sec)
         # The dolphin-labs-stage token keeps the environment's STAGE_ACCESS_* names; these never take them.
         self.assertNotRegex(TF, r'secret_name\s*= "STAGE_ACCESS_')
+
+    def test_the_stage_sync_origin_is_the_same_as_testflight(self):
+        var = block(TF, "github_actions_environment_variable", "family_stage_sync_url")
+        self.assertIn('variable_name = "FAMILY_STAGE_SYNC_URL"', var)
+        self.assertIn("value         = local.family_stage_url", var)
+        self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", var)
+
+    def test_only_the_deploy_environment_receives_the_private_fixture(self):
+        source_policy = block(PEOPLE, "aws_secretsmanager_secret_policy", "people")
+        self.assertIn('Action    = "secretsmanager:GetSecretValue"', source_policy)
+        self.assertIn('Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }', source_policy)
+        self.assertRegex(TF, r"try\(local\.people\.family_stage_smoke, null\)")
+        for kind, resource, field, name in (
+            ("secret", "family_stage_smoke_email", "secret_name", "FAMILY_STAGE_REVIEW_EMAIL"),
+            ("variable", "family_stage_smoke_household", "variable_name", "FAMILY_STAGE_SMOKE_HOUSEHOLD"),
+        ):
+            setting = block(TF, f"github_actions_environment_{kind}", resource)
+            self.assertRegex(setting, r"provider\s*= github\.dolphin_labs_ci")
+            self.assertRegex(setting, r"repository\s*= local\.dolphin_labs_ci_repository")
+            self.assertRegex(setting, r"environment\s*= github_repository_environment\.dolphin_labs_cloudflare_deploy\.environment")
+            self.assertRegex(setting, rf'{field}\s*= "{name}"')
+            self.assertRegex(setting, r"count\s*= local\.family_stage_smoke == null \? 0 : 1")
+            self.assertEqual(EVERYTHING.count(f'"{name}"'), 1)
+        email = block(TF, "github_actions_environment_secret", "family_stage_smoke_email")
+        self.assertIn("plaintext_value = try(local.family_stage_smoke.review_email, \"\")", email)
+        household = block(TF, "github_actions_environment_variable", "family_stage_smoke_household")
+        self.assertIn('value         = try(nonsensitive(local.family_stage_smoke.household_id), "")', household)
 
     def test_no_copy_for_a_dev_box(self):
         self.assertNotIn("aws_secretsmanager_secret", TF)
