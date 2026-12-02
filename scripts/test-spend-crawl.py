@@ -520,6 +520,39 @@ class ReviewFindings(unittest.TestCase):
         out = h.run(NOW)
         self.assertEqual(out["sources"]["aws-cur"], "ok")
 
+    def test_export_rows_reach_raw_once_per_manifest_with_their_detail(self):
+        h = Harness()
+        h.run(NOW - 900)
+        period = datetime.datetime.fromtimestamp(NOW, UTC).strftime("%Y-%m")
+        hour = datetime.datetime.fromtimestamp(sc.floor(NOW, 3600) - 10 * 3600, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        line = {"line_item_usage_start_date": hour, "line_item_usage_account_id": "210987654321",
+                "line_item_usage_account_name": "fleet", "line_item_product_code": "AmazonEC2",
+                "line_item_line_item_type": "Usage", "line_item_usage_type": "USE1-SpotUsage:g4dn.metal",
+                "line_item_resource_id": "i-0abc123", "line_item_unblended_cost": "1.25", "line_item_usage_amount": "1",
+                "pricing_unit": "Hrs", "product_region_code": "us-east-1",
+                "resource_tags": json.dumps({"user_name": "github-app-runner-dolphin-l", "user_repo": "dolphin-labs-hq/dolphin-labs",
+                                             "user_job_id": "777"})}
+        # Two lines of the same resource-hour fold into one raw row; storage stays per hour, service and region.
+        storage = dict(line, line_item_product_code="AmazonS3", line_item_usage_type="TimedStorage-ByteHrs",
+                       line_item_resource_id="bucket-a", pricing_unit="GB-Mo", line_item_unblended_cost="0.5", resource_tags="")
+        uri = "s3://%s/cur/spend-crawl/data/BILLING_PERIOD=%s/spend-crawl-00001.csv.gz" % (ENV["BUCKET"], period)
+        h.s3.objects[uri.split("/", 3)[3]] = cur_gz([line, dict(line, line_item_unblended_cost="0.75"), storage,
+                                                     dict(storage, line_item_resource_id="bucket-b")])
+        h.s3.objects["cur/spend-crawl/metadata/BILLING_PERIOD=%s/Manifest.json" % period] = json.dumps({"dataFiles": [uri]}).encode()
+        h.run(NOW)
+        cur = [r for r in h.raw_rows() if r["source"] == "aws-cur"]
+        ec2 = [r for r in cur if r["service"] == "AmazonEC2"]
+        self.assertEqual(len(ec2), 1)
+        self.assertEqual((ec2[0]["run"], ec2[0]["region"], ec2[0]["resource"], ec2[0]["usage_type"], ec2[0]["usd"]),
+                         ("777", "us-east-1", "i-0abc123", "USE1-SpotUsage:g4dn.metal", 2.0))
+        self.assertEqual((ec2[0]["project"], ec2[0]["kind"], ec2[0]["account"], ec2[0]["basis"], ec2[0]["cur_period"]),
+                         ("dolphin-labs-hq/dolphin-labs", "runner-app", "fleet", "billed", period))
+        s3_rows = [r for r in cur if r["service"] == "AmazonS3"]
+        self.assertEqual([(r["metered"], r.get("resource", ""), r["usd"]) for r in s3_rows], [("other", "", 1.0)])
+        # The same manifest again: nothing more for aws-cur in raw/.
+        h.run(NOW + 900)
+        self.assertEqual(len([r for r in h.raw_rows() if r["source"] == "aws-cur"]), len(cur))
+
     def test_an_export_that_never_arrives_fails_after_48_hours(self):
         h = Harness()
         self.assertEqual(h.run(NOW - 49 * 3600)["sources"]["aws-cur"], "waiting")

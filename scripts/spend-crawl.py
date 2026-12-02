@@ -743,9 +743,13 @@ def _s3_key(uri, bucket):
     return uri
 
 
-def ingest_cur_file(body, agg, check_time=lambda: None):
+def ingest_cur_file(body, agg, check_time=lambda: None, detail=None):
     """Stream one gzipped CSV of the export into agg {(hour, dims...): usd}; returns the newest hour with time usage.
-    check_time() is called every 10,000 rows and raises when the invocation is running out of time."""
+    check_time() is called every 10,000 rows and raises when the invocation is running out of time.
+
+    detail, when given, collects the raw/ rows the aggregates drop, bounded by what was billed rather than by line:
+    a time-billed charge per resource-hour (resource id, region, CI job id, usage type) and every other charge per
+    hour, service, line type, account and region (no resource id: storage and requests would be one row per object)."""
     newest = None
     with gzip.GzipFile(fileobj=body) as gz:
         reader = csv.DictReader(io.TextIOWrapper(gz, encoding="utf-8", newline=""))
@@ -778,7 +782,27 @@ def ingest_cur_file(body, agg, check_time=lambda: None):
             else:
                 k = (hour, service, r.get("line_item_line_item_type") or "", str(tags.get("project") or ""), "", "", account, "other")
             agg[k] = agg.get(k, 0.0) + usd
+            if detail is not None:
+                region = r.get("product_region_code") or ""
+                if timed:
+                    dk = k + (region, r.get("line_item_resource_id") or "", str(tags.get("jobid") or ""),
+                              (r.get("line_item_usage_type") or "")[:60])
+                else:
+                    dk = k + (region, "", "", "")
+                detail[dk] = detail.get(dk, 0.0) + usd
     return newest
+
+
+def cur_raw_rows(detail, period, etag):
+    """The raw/ rows of one export read: one per detail key, tagged with the billing period and the manifest's ETag."""
+    out = []
+    for (hour, *dims), usd in detail.items():
+        d = dict(zip(DIMS, dims[:len(DIMS)]))
+        region, resource, job, usage_type = dims[len(DIMS):]
+        out.append(row("aws-cur", "billed", usd, hour, hour + HOUR, d["service"], d["kind"], project=d["project"],
+                       user=d["user"], box=d["box"], account=d["account"], metered=d["metered"], region=region,
+                       resource=resource, run=job, usage_type=usage_type, cur_period=period, cur_etag=etag))
+    return out
 
 
 def _cur_manifest(s3, bucket, prefix):
@@ -829,13 +853,16 @@ def aws_cur(ctx):
         if (seen.get(period) or {}).get("etag") == etag:
             continue
         manifest = json.loads(s3.get_object(Bucket=bucket, Key=mkey)["Body"].read())
-        agg, newest = {}, None
+        agg, detail, newest = {}, {}, None
         for uri in manifest.get("dataFiles") or []:
             check_time()
             body = s3.get_object(Bucket=bucket, Key=_s3_key(uri, bucket))["Body"]
-            n = ingest_cur_file(body, agg, check_time)
+            n = ingest_cur_file(body, agg, check_time, detail)
             if n is not None and (newest is None or n > newest):
                 newest = n
+        # Written to raw/ only here, when this manifest is read: once per export fingerprint. Each read is the whole
+        # period again (AWS refreshes it in place), so the newest cur_etag of a period supersedes its earlier ones.
+        res.raw.extend(cur_raw_rows(detail, period, etag))
         y, m = (int(x) for x in period.split("-"))
         p0 = calendar.timegm((y, m, 1, 0, 0, 0))
         p1 = calendar.timegm((y + (m == 12), m % 12 + 1, 1, 0, 0, 0))
