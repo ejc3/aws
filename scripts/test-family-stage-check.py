@@ -88,7 +88,7 @@ class GitHubTests(unittest.TestCase):
         email = block(TF, "github_actions_environment_secret", "family_stage_smoke_email")
         self.assertIn('value       = try(local.family_stage_smoke.review_email, "")', email)
         household = block(TF, "github_actions_environment_variable", "family_stage_smoke_household")
-        self.assertIn('value         = try(nonsensitive(local.family_stage_smoke.household_id), "")', household)
+        self.assertIn('value         = try(local.family_stage_smoke.household_id, "")', household)
         self.assertIn("local.family_stage_smoke.household_id == tostring(local.family_stage_smoke.household_id)", household)
 
     def test_no_copy_for_a_dev_box(self):

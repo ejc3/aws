@@ -109,7 +109,7 @@ resource "github_actions_environment_variable" "family_stage_smoke_household" {
   repository    = local.dolphin_labs_ci_repository
   environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   variable_name = "FAMILY_STAGE_SMOKE_HOUSEHOLD"
-  value         = try(nonsensitive(local.family_stage_smoke.household_id), "")
+  value         = try(local.family_stage_smoke.household_id, "")
 
   lifecycle {
     precondition {
