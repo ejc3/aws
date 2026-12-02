@@ -88,6 +88,9 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     LIGHTS_TOKEN_KEY   = random_bytes.lights_token_key.hex
     ACCESS_TEAM_DOMAIN = local.browser_manager_issuer
     ACCESS_AUD         = cloudflare_zero_trust_access_application.lights_stage_smoke.aud
+    # Sign in with Apple (constellation worker/apple.ts): the audience Apple's identity tokens name, the iPhone app's bundle
+    # id (public, visible on the App Store). Not a secret; here so the Worker has one place to read it from.
+    APPLE_BUNDLE_ID = "dev.dolphinlabs.lights"
     # The agent token route (POST /api/v1/token): the remote MCP Worker presents this shared secret for a
     # token for the person it signed in (constellation-mcp-stage.tf holds the other side).
     LIGHTS_SERVICE_SECRET = random_password.constellation_lights_service.result
