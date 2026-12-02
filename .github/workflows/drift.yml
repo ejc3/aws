@@ -37,9 +37,6 @@ jobs:
       - name: Validate Terraform configuration
         run: terraform validate
 
-      - name: Verify Family backup storage and recovery policies with mock providers
-        run: bash scripts/test-family-production-backup.sh
-
       - name: Verify CI privilege boundaries
         run: python3 scripts/test-ci-security.py
 
@@ -51,3 +48,6 @@ jobs:
 
       - name: Saved plans reject intervening coordinator releases (synthetic SSM only)
         run: python3 -S -B scripts/test-fcvm-stale-plan.py
+
+      - name: Verify Family backup storage and recovery policies with mock providers
+        run: bash scripts/test-family-production-backup.sh
