@@ -10,6 +10,16 @@
 # dolphin-labs.dev because *.dolphin-labs.dev is behind an Access application for people. Nothing here trusts or reaches
 # back into this account.
 #
+# Staging gets a tunnel, a task and a Valkey of its own (dolphin-labs#2300, 2026-12-02): a staging-only load test at
+# 300-600 rps put srh-stage and the shared cloudflared at the shared task's whole 0.5 vCPU, and production's probe took
+# 7.2 s. One server also meant one maxmemory and one keyspace: db numbers are not a boundary (serverless-redis-http
+# passes FLUSHALL, SELECT and CONFIG through). The move, in order:
+#   1. this file creates `dolphin-redis-stage` (tunnel) and `dolphin-redis/stage` (its connector token and the staging
+#      REST token, the same token as today), with local.dolphin_redis_stage_own_tunnel = false: nothing moves yet;
+#   2. dolphin-aws starts the staging task (redis-stage.tf there), which dials this tunnel;
+#   3. local.dolphin_redis_stage_own_tunnel = true: kv-stage's DNS points at the new tunnel and the shared tunnel stops
+#      serving it. Staging's Worker keeps its URL and token; its data starts empty on the new server.
+#
 # Consumers take the URL and token from `dolphin-redis/clients` in the Dolphin account (one JSON per environment):
 # the production Worker (through vercel-env/dolphin-labs/production, its secrets' source), the staging Worker
 # (workers-stage/dolphin-labs), the news pass (dolphin-labs/news) and the dolphin-labs repository's KV_REST_API_* secrets.
@@ -20,6 +30,10 @@ locals {
     prod  = { host = "kv.gamesworthwatching.com", port = 8079, db = 0 }
     stage = { host = "kv-stage.gamesworthwatching.com", port = 8078, db = 1 }
   }
+  # Step 3 of the move above: flip only once dolphin-aws's redis-stage service is running and connected.
+  dolphin_redis_stage_own_tunnel = false
+  # Which environments the shared tunnel (production's task) still serves, and which tunnel each hostname points at.
+  dolphin_redis_shared_hosts = local.dolphin_redis_stage_own_tunnel ? { prod = local.dolphin_redis.prod } : local.dolphin_redis
 }
 
 resource "random_password" "dolphin_redis_token" {
@@ -41,7 +55,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "dolphin_redis" {
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis.id
   config = {
     ingress = concat(
-      [for env, r in local.dolphin_redis : { hostname = r.host, service = "http://127.0.0.1:${r.port}" }],
+      [for env, r in local.dolphin_redis_shared_hosts : { hostname = r.host, service = "http://127.0.0.1:${r.port}" }],
       [{ service = "http_status:404" }],
     )
   }
@@ -52,16 +66,40 @@ resource "cloudflare_dns_record" "dolphin_redis" {
   zone_id    = var.gww_zone_id
   name       = each.value.host
   type       = "CNAME"
-  content    = "${cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis.id}.cfargotunnel.com"
+  content    = "${each.key == "stage" && local.dolphin_redis_stage_own_tunnel ? cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_stage.id : cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis.id}.cfargotunnel.com"
   proxied    = true
   ttl        = 1
   comment    = "Dolphin Redis REST (${each.key}); dolphin-redis.tf"
-  depends_on = [cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis]
+  depends_on = [cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis, cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis_stage]
 }
 
 data "cloudflare_zero_trust_tunnel_cloudflared_token" "dolphin_redis" {
   account_id = var.cloudflare_account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis.id
+}
+
+# Staging's own tunnel, served by staging's own task (dolphin-aws redis-stage.tf): no load on staging can reach
+# production's connector, REST server, CPU or Valkey.
+resource "cloudflare_zero_trust_tunnel_cloudflared" "dolphin_redis_stage" {
+  account_id = var.cloudflare_account_id
+  name       = "dolphin-redis-stage"
+  config_src = "cloudflare"
+}
+
+resource "cloudflare_zero_trust_tunnel_cloudflared_config" "dolphin_redis_stage" {
+  account_id = var.cloudflare_account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_stage.id
+  config = {
+    ingress = [
+      { hostname = local.dolphin_redis.stage.host, service = "http://127.0.0.1:${local.dolphin_redis.stage.port}" },
+      { service = "http_status:404" },
+    ]
+  }
+}
+
+data "cloudflare_zero_trust_tunnel_cloudflared_token" "dolphin_redis_stage" {
+  account_id = var.cloudflare_account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_stage.id
 }
 
 # ---------------------------------------------------------------------------------------------- Dolphin account side
@@ -81,6 +119,24 @@ resource "aws_secretsmanager_secret_version" "dolphin_redis_instance" {
   secret_string = jsonencode({
     tunnel_token = data.cloudflare_zero_trust_tunnel_cloudflared_token.dolphin_redis.token
     prod_token   = random_password.dolphin_redis_token["prod"].result
+    stage_token  = random_password.dolphin_redis_token["stage"].result
+  })
+}
+
+# What staging's task reads (dolphin-aws redis-stage.tf): its own connector token and the staging REST token only, so the
+# staging task never holds production's token.
+resource "aws_secretsmanager_secret" "dolphin_redis_stage" {
+  provider                = aws.dolphin
+  name                    = "dolphin-redis/stage"
+  description             = "Dolphin Redis staging task: its tunnel connector token and the staging REST token (dolphin-redis.tf in ejc3/aws)"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "dolphin_redis_stage" {
+  provider  = aws.dolphin
+  secret_id = aws_secretsmanager_secret.dolphin_redis_stage.id
+  secret_string = jsonencode({
+    tunnel_token = data.cloudflare_zero_trust_tunnel_cloudflared_token.dolphin_redis_stage.token
     stage_token  = random_password.dolphin_redis_token["stage"].result
   })
 }

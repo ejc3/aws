@@ -2152,6 +2152,12 @@ stock server answers that with an empty 500, and the token is checked before any
 replaced: 74 s measured for a stopped task. A probe Lambda, alarms on the topic `dolphin-alerts` and the dashboard
 `dolphin-platform` watch it.
 
+Staging is moving to a tunnel, a task and a Valkey of its own (dolphin-labs#2300): a staging-only load test on 2026-12-02
+saturated the shared task's CPU (srh-stage and the shared cloudflared) and production's probe took 7.2 s. Here that is
+the `dolphin-redis-stage` tunnel and the `dolphin-redis/stage` secret (its connector token and the staging REST token);
+`local.dolphin_redis_stage_own_tunnel` moves kv-stage's DNS to it once dolphin-aws's `redis-stage` service is running.
+The header of `dolphin-redis.tf` has the order.
+
 This repository still owns what the task reads: the tunnel, its DNS (`https://kv.gamesworthwatching.com` for production,
 `https://kv-stage.gamesworthwatching.com` for staging) and the tokens, in `dolphin-redis/instance` (tunnel and REST tokens,
 read by the task) and `dolphin-redis/clients` (each consumer's URL and token) in the Dolphin account, because they are
