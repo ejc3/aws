@@ -2,7 +2,12 @@
 
 How `ejc3` repos get CI into AWS account `928413605543` (us-west-1), and what crosses
 the GitHub↔AWS boundary to make it work. Defined in `github-actions.tf`,
-`runner-autoscale.tf`, and `runner-vpc.tf`.
+`github-ami-builder.tf`, `runner-autoscale.tf`, and `runner-vpc.tf`.
+
+This stage retires the shared main/staging CI identities and switches GitHub to
+credential-free Terraform validation. It does not remove the runner PAT grant or
+change controller/runner bootstrap. That separate cutoff requires controller-first
+rollout, own/other bootstrap canaries, and a fresh in-flight runner preflight.
 
 **The model:** two integrations, opposite directions of trust. GitHub-hosted runners
 reach *into* AWS with **no stored credential** — short-lived OIDC federation. Self-hosted
@@ -11,37 +16,51 @@ secret**, a PAT in SSM. Every resource below belongs to one of those two pattern
 
 |  | Pattern A — hosted → AWS | Pattern B — self-hosted in AWS |
 |--|--|--|
-| Repos | `ejc3/aws`, `ejc3/fcvm` | `ejc3/fcvm` (uses both) |
+| Repos | `ejc3/fcvm` owner-approved AMI build only | `ejc3/fcvm` |
 | Runs on | GitHub's `ubuntu-latest` | spot `*.metal` in this account |
 | Secret across the boundary | none (federated token) | GitHub PAT + webhook HMAC |
-| What it does | Terraform drift, AMI builds, CodeArtifact | KVM/Firecracker CI that needs bare metal |
+| What it does | isolated, non-admin AMI builds | KVM/Firecracker CI that needs bare metal |
 | Credential lifetime | ~1h STS session | PAT until manually rotated |
 
 ## Pattern A — hosted runners reach into AWS with OIDC (keyless)
 
 A GitHub-hosted job authenticates to AWS by presenting an OIDC token GitHub signs for it,
 which AWS STS exchanges for a ~1-hour role session. Nothing long-lived is stored on either
-side — there is no AWS access key in repo secrets to leak or rotate.
+side — there is no AWS access key in repo secrets to leak or rotate. OIDC by itself
+does not make permissions safe: the old role could pass the administrator role to
+an EC2 instance. The dedicated role explicitly denies passing any other role.
 
 The trust chain:
 - **OIDC provider** (`aws_iam_openid_connect_provider.github`) — `token.actions.githubusercontent.com`,
   audience `sts.amazonaws.com`, thumbprint `6938fd4d98bab03faadb97b34396831e3780aea1` pinned.
-- **Role** `github-actions-terraform` — assumable only via `sts:AssumeRoleWithWebIdentity`
-  when the token's `aud` is `sts.amazonaws.com` **and** its `sub` matches
-  `repo:ejc3/aws:*` or `repo:ejc3/fcvm:*`. The `sub` is the only thing tying a given
-  GitHub repo to this role.
-- **Permissions** on that role: account-wide read-only (`Describe*`/`Get*`/`List*` across
-  ec2, iam, s3, cloudwatch, logs, rds, lambda, apigateway, budgets, ses, ssm, backup,
-  events, sns, sms-voice); Terraform state on `aws-infrastructure-*-tf-state`; the lock table
-  `ejc3-terraform-locks` (`GetItem`/`PutItem`/`DeleteItem`); an AMI-builder block
-  (`RunInstances`, `Stop`/`TerminateInstances`, `CreateImage`, `CreateTags`, `Register`/`DeregisterImage`);
-  `iam:PassRole` on `jumpbox-admin-role`; and CodeArtifact read + publish.
+- **Role** `github-actions-ami-builder` — requires audience `sts.amazonaws.com` and
+  subject `repo:ejc3/fcvm:environment:runner-ami-publish`. This GitHub environment
+  permits only the `main` deployment branch and requires approval by `ejc3` with
+  administrator bypass disabled. Collaborators can request a main build; only
+  the owner may approve publishing the image used by future shared runners.
+- **Permissions:** Canonical Ubuntu images; the isolated runner subnet/security
+  group; tagged builder instances, volumes and ENIs; image creation from those
+  builders; c7gd.8xlarge with IMDSv2 and encrypted 40 GiB gp3 root; `PassRole` only on `ami-builder-role` and
+  only to EC2. It cannot mutate IAM, assume another role, read state/SSM parameters/
+  Secrets Manager payloads, or launch the administrator profile.
+- **Builder host** `ami-builder-profile`: SSM agent connectivity and progress tags,
+  no credentials or delegation authority. CI reads progress tags, not arbitrary
+  SSM command output. Detailed builder diagnostics remain administration-only.
 
-The consumer is `.github/workflows/drift.yml` — daily at 08:00 UTC (and `workflow_dispatch`),
-requesting `id-token: write`, then `aws-actions/configure-aws-credentials@v4` with
-`role-to-assume: arn:aws:iam::928413605543:role/github-actions-terraform` and a
-`terraform plan -detailed-exitcode` to detect drift. No `aws-access-key-id` anywhere in
-the workflow.
+The consumer is fcvm's `.github/workflows/build-runner-ami.yml`, after the producer
+role/profile exists. Its `workflow_run` must require successful, same-repository
+main builds; manual dispatch of main remains available to collaborators. Checkout
+uses the run's immutable `github.sha`, so environment approval covers that exact
+source tree. Normal CI does not require this publishing approval.
+
+`ejc3/aws/.github/workflows/drift.yml` now runs **Terraform Validation**, not live
+drift: formatting, locked provider installation with `-backend=false`, `validate`,
+and offline security tests. It receives no AWS identity, state, or secret values.
+Full plans stay on an administration jumpbox. A plan reads credential-bearing state
+and refreshes managed secrets; `sensitive = true` masks display, not access. Do not
+broaden a secret policy or restore CI state access just to make a plan green.
+Both old `github-actions-terraform` identities (main and staging) are retained with
+explicit `Deny *`; they provide no authority, including for old role sessions.
 
 ## Pattern B — self-hosted autoscaling runners on spot metal
 
@@ -464,10 +483,10 @@ and the webhook Lambda stays the single authority on the cap.
 
 | Secret | Where it lives | Direction | Who reads it | Set / rotated by |
 |--|--|--|--|--|
-| **GitHub PAT** | `/github-runner/pat`, SSM `SecureString` | GitHub-issued, stored in AWS | `github-runner-instance-role`, `github-runner-lambda-role` | manual `put-parameter`; TF stores `placeholder` with `ignore_changes = [value]` |
+| **GitHub PAT** | `/github-runner/pat`, SSM `SecureString` | GitHub-issued, stored in AWS | `github-runner-instance-role`, `github-runner-lambda-role` until the separate runner cutoff | populated out of band; refresh can persist it in protected TF state despite `ignore_changes = [value]` |
 | **Webhook HMAC** | `random_password.github_webhook` → Lambda env `WEBHOOK_SECRET` *and* the GitHub hook's `configuration.secret` | shared, both sides | the webhook Lambda; GitHub signs with it | Terraform generates it; both sides written in one apply. Rotate with `terraform apply -replace='random_password.github_webhook[0]'` |
 | **Registration token** | minted at boot, never persisted | GitHub-issued, ephemeral | the booting runner only | GitHub API, single use, ~1h TTL |
-| **OIDC federation** | no secret — thumbprint pinned on the provider | GitHub asserts, AWS verifies | n/a | trust policy on `github-actions-terraform` |
+| **OIDC federation** | no secret — thumbprint pinned on the provider | GitHub asserts, AWS verifies | n/a | exact owner-approved environment trust on `github-actions-ami-builder` |
 | **`dev_to_runner` SSH key** | private in SSM `SecureString` `/dev-servers/runner-ssh-key`, public baked into runner `authorized_keys` | AWS-internal (dev box → runner) | dev-server role fetches the private key | TF-generated `tls_private_key` (ED25519) |
 | **`fcvm-ec2` keypair** | EC2 keypair `fcvm-ec2` (launch `KeyName`); public key baked into runner `authorized_keys` | AWS-internal (operator → runner) | whoever holds `~/.ssh/fcvm-ec2` (the jumpbox operator) | manual EC2 keypair, never rotated |
 | **Webhook admin PAT** | `github-webhook-admin-pat`, Secrets Manager `us-west-1` | GitHub-issued, stored in AWS | the `integrations/github` provider only — no instance role can read it | manual; fine-grained PAT, one permission: `Webhooks: Read and write` on `ejc3/fcvm` |
@@ -486,20 +505,25 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
 ## IAM boundaries — who can read what
 
 - **`github-runner-instance-role`** (on the runner): `AmazonSSMManagedInstanceCore` for
-  Session Manager, `ssm:GetParameter` scoped to **the PAT parameter only**, and
+  Session Manager, an explicit `ssm:GetParameter` grant for the PAT, and
   `ec2:AssignIpv6Addresses` + `ec2:DescribeNetworkInterfaces` (`Resource: *`, for the
   boot-time IPv6 self-assign); and `dynamodb:GetItem` + `dynamodb:PutItem` on
   `github-runner-registration`, restricted by `dynamodb:LeadingKeys` to
   `${ec2:SourceInstanceARN}`, so a runner can claim and read its own row and no other
-  (no `Scan`, `Query`, `UpdateItem` or `DeleteItem`). A runner cannot read the
-  `dev_to_runner` key or any other parameter.
+  (no `Scan`, `Query`, `UpdateItem` or `DeleteItem`). The managed SSM core policy
+  additionally allows `GetParameter`/`GetParameters` account-wide, including the
+  `dev_to_runner` key. This remains a risk until the separately canaried runner
+  policy cutoff; the additive bootstrap grant does not remove it.
 - **`github-runner-lambda-role`** (both Lambdas): logs; EC2
   `Describe`/`Run`/`Stop`/`Terminate`/`CreateTags`; `iam:PassRole`;
   `cloudwatch:GetMetricStatistics`; `ssm:GetParameter` on `/github-runner/*`;
   `lambda:InvokeFunction` on the webhook function (for the cleanup retry); and
   `dynamodb:GetItem` + `dynamodb:PutItem` on the registration table, for the cleanup claim.
-- **`github-actions-terraform`** (Pattern A): the read-only + state + AMI-builder set above.
-  Its only write into IAM is `PassRole` on `jumpbox-admin-role`.
+- **`github-actions-terraform`** (main and staging): explicit Deny `*`, no AWS
+  authority, state, or secret payload access. Old CodeArtifact token/publisher
+  resource-policy grants are removed; repositories and packages are retained.
+- **`github-actions-ami-builder`** (Pattern A): the exact owner-approved environment
+  and least-privilege build permissions above. No administrator delegation.
 
 ## Network posture
 
@@ -568,7 +592,8 @@ Still open (accepted for now):
   runners are live removes the registration row of every running instance; none is reaped
   for it (a runner GitHub still lists, or one carrying `RunnerSeenAt`, is held to the
   ceiling) but every new boot fails closed until the table is back.
-- Set the PAT out of band (it's never in Terraform state):
+- Populate the PAT out of band; Terraform refresh can retain it in protected state
+  even with `ignore_changes = [value]`. Never print it or grant CI backend access:
   `aws ssm put-parameter --name /github-runner/pat --value ghp_xxx --type SecureString --overwrite`.
 - The webhook is Terraform's, both halves. It is `github_repository_webhook.runner`, pointed
   at `runner_webhook_url`, event `workflow_job`, secret generated by
