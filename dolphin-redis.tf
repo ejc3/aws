@@ -4,8 +4,10 @@
 # t4g.micro built here, retired on 2026-10-16 once ECS had served a day cleanly.)
 #
 # What stays here, because it is Cloudflare's and Cloudflare credentials stay off the dev boxes (owner, 2026-10-12):
-#   the tunnel and its ingress (kv.gamesworthwatching.com -> 127.0.0.1:8079, kv-stage -> :8078: the task's REST servers),
-#   the two DNS records, the two REST tokens, and the two secrets in the Dolphin account the task and the consumers read.
+#   the shared tunnel and its ingress (kv.gamesworthwatching.com -> 127.0.0.1:8079, kv-stage -> :8078: the task's REST
+#   servers), staging's own tunnel (dolphin-redis-stage, kv-stage only), the two DNS records, the two REST tokens, and
+#   three secrets in the Dolphin account: dolphin-redis/instance (production's task and the probe), dolphin-redis/stage
+#   (staging's task) and dolphin-redis/clients (the consumers).
 # The REST token is the only credential, exactly as with Upstash. The hostnames are on gamesworthwatching.com and not
 # dolphin-labs.dev because *.dolphin-labs.dev is behind an Access application for people. Nothing here trusts or reaches
 # back into this account.
@@ -17,8 +19,13 @@
 #   1. this file creates `dolphin-redis-stage` (tunnel) and `dolphin-redis/stage` (its connector token and the staging
 #      REST token, the same token as today), with local.dolphin_redis_stage_own_tunnel = false: nothing moves yet;
 #   2. dolphin-aws starts the staging task (redis-stage.tf there), which dials this tunnel;
-#   3. local.dolphin_redis_stage_own_tunnel = true: kv-stage's DNS points at the new tunnel and the shared tunnel stops
-#      serving it. Staging's Worker keeps its URL and token; its data starts empty on the new server.
+#   3. local.dolphin_redis_stage_own_tunnel = true: kv-stage's DNS points at the new tunnel. The shared tunnel still
+#      routes kv-stage, so no request falls between the two while the record changes. Staging's Worker keeps its URL and
+#      token; its data starts empty on the new server (db 1 held 15 keys on 2026-12-02: probe keys, app-health minutes
+#      and standings its polls write again, and one local-development subscriptions hash; nothing acknowledged);
+#   4. local.dolphin_redis_shared_serves_stage = false: the shared tunnel stops routing kv-stage, with dolphin-aws's
+#      redis_prod_serves_stage = false (srh-stage leaves production's task) in a window with no live game. The probe
+#      keeps reading stage_token from dolphin-redis/instance.
 #
 # Consumers take the URL and token from `dolphin-redis/clients` in the Dolphin account (one JSON per environment):
 # the production Worker (through vercel-env/dolphin-labs/production, its secrets' source), the staging Worker
@@ -30,10 +37,11 @@ locals {
     prod  = { host = "kv.gamesworthwatching.com", port = 8079, db = 0 }
     stage = { host = "kv-stage.gamesworthwatching.com", port = 8078, db = 1 }
   }
-  # Step 3 of the move above: flip only once dolphin-aws's redis-stage service is running and connected.
+  # Step 3 of the move above (kv-stage's DNS): flip only once dolphin-aws's redis-stage service is running and connected.
   dolphin_redis_stage_own_tunnel = false
-  # Which environments the shared tunnel (production's task) still serves, and which tunnel each hostname points at.
-  dolphin_redis_shared_hosts = local.dolphin_redis_stage_own_tunnel ? { prod = local.dolphin_redis.prod } : local.dolphin_redis
+  # Step 4 (the shared tunnel's route for kv-stage): only after step 3 has applied.
+  dolphin_redis_shared_serves_stage = true
+  dolphin_redis_shared_hosts        = local.dolphin_redis_shared_serves_stage ? local.dolphin_redis : { prod = local.dolphin_redis.prod }
 }
 
 resource "random_password" "dolphin_redis_token" {
@@ -70,7 +78,7 @@ resource "cloudflare_dns_record" "dolphin_redis" {
   proxied    = true
   ttl        = 1
   comment    = "Dolphin Redis REST (${each.key}); dolphin-redis.tf"
-  depends_on = [cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis, cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis_stage]
+  depends_on = [cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis_stage]
 }
 
 data "cloudflare_zero_trust_tunnel_cloudflared_token" "dolphin_redis" {
