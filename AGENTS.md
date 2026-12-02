@@ -2224,6 +2224,16 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
   `family-mail.dolphin-labs.dev`, its sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"). Once, by
   hand: SES production access for the app's account in its region, as for the work address below.
+- **Family's remote MCP on staging** (`family-mcp-stage.tf`, the `constellation-mcp-stage.tf` pattern): the Worker
+  `family-mcp-stage` (dolphin-labs `apps/family/mcp`), its own OAuth server, signing people in through an Access for SaaS
+  application that admits `cc_games_allowed` (the family allowlist) only. Its OAuth KV id is `FAMILY_MCP_STAGE_KV_ID` in
+  dolphin-labs' main-only `cloudflare-deploy` environment. Its secrets are `workers-stage/family-mcp` (administration
+  only, all Terraform's), loaded by `scripts/workers-stage-secrets.sh family-mcp`. The service secret's other copy is the
+  API's `constellation/nonprod/family-service` in the Family account, put by hand from a jumpbox and injected by
+  dolphin-labs. Two switches, both false: `family_mcp_stage_enabled` (everything but routing) and then
+  `family_mcp_stage_routed` (the hostname `family-mcp-stage.dolphin-labs.dev`, then its exact-host bypass), flipped by the
+  stage operator only after checking the OAuth gate. The order is in README.md, "Family staging MCP". Pinned by
+  `scripts/test-family-mcp-stage.py`.
 - **First apply** of a new account: the account first (`-target=module.<app>_account.aws_organizations_account.this`), then
   everything, as for every account.
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against

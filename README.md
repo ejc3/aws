@@ -157,6 +157,48 @@ The workflow stops before deploying if a required input is missing. The browser 
 the Worker with its existing hostname-scoped Access service token. It then signs in to Family
 with the synthetic review account, verifies household membership and cleans up the changes it makes.
 
+### Family staging MCP
+
+`family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
+two switches. Both are false, so merging and applying creates nothing. Flip them in this order:
+
+1. **`family_mcp_stage_enabled = true`**, apply. It creates the Access for SaaS (OIDC) application, which admits the
+   family allowlist (`cc_games_allowed`) only, the `family-mcp-stage-oauth` KV namespace with its id as
+   `FAMILY_MCP_STAGE_KV_ID` in dolphin-labs' main-only `cloudflare-deploy` environment, the service secret, and
+   `workers-stage/family-mcp` (administration only, every value Terraform's). Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false.
+   Then run `scripts/workers-stage-secrets.sh family-mcp`. It refuses the load unless all eight names are present.
+3. Give the API the same service secret. In dolphin-labs, add `FAMILY_SERVICE_SECRET` to the staging task's `secrets`
+   (`apps/family/infra/apps/family`). From a jumpbox, put the value into the Family account's
+   `constellation/nonprod/family-service` on stdin:
+
+   ```bash
+   FAMILY=$(terraform output -json family_terraform | jq -r .account_id)
+   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::$FAMILY:role/OrganizationAccountAccessRole" \
+     --role-session-name family-service --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+   aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/family-mcp \
+     --query SecretString --output text | jq -c '{FAMILY_SERVICE_SECRET}' |
+     AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST aws secretsmanager put-secret-value \
+       --region us-west-1 --secret-id constellation/nonprod/family-service --secret-string file:///dev/stdin
+   unset AK SK ST
+   ```
+
+   Then apply the Family app stack, which starts a task that reads it.
+4. The stage operator checks the OAuth gate before routing. The application's only policy is `cc_games_allowed`.
+   A browser signed in outside the allowlist is refused at the application's authorization URL.
+   `npx wrangler secret list --name family-mcp-stage` shows the eight names.
+5. **`family_mcp_stage_routed = true`**, apply. The hostname `family-mcp-stage.dolphin-labs.dev` goes to the Worker,
+   and then an exact-host Access bypass, so MCP clients reach `/mcp` without the `*.dolphin-labs.dev` GitHub login. The
+   plan refuses this switch without the first one.
+
+Acceptance uses a synthetic household. Check that a signed-out call to `/mcp` gets 401. Start one change from an
+authorized staging MCP client and open the returned `/requests/` link as its parent. The change must start only after
+that approval. Remove the scratch fixture afterwards.
+
+To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes first, then the hostname. The first
+switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
+`terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
