@@ -2018,6 +2018,33 @@ environment. Terraform creates that environment, limited to `main`, with the var
 named `AWS_TESTFLIGHT_ROLE_ARN`, because that name is GWW's repository variable. The environment holds no
 secrets. The beta review contact is set in App Store Connect itself.
 
+**Costume Party's internal TestFlight job (`testflight-costume.yml`).**
+`dolphin-labs-costume-testflight.tf` creates the `dolphin-labs-costume-testflight`
+role and `testflight-costume` environment in `dolphin-labs-hq/dolphin-labs`.
+The environment permits only `main`. The role's OIDC trust also pins that branch,
+this workflow, the environment, and the organization and repository IDs.
+
+Set `costume_testflight_bundle_id` and `costume_testflight_spotify_client_id` in
+the jumpbox checkout's git-ignored `terraform.tfvars`. Copy the existing values
+from Costume's app configuration, checking the bundle ID against App Store
+Connect and the client ID against the Spotify Developer Dashboard. Terraform
+checks for a dotted bundle ID and a 32-character alphanumeric client ID. Both
+inputs default to `null` so the role and environment can be provisioned first.
+Omitting either input later removes its GitHub variable, so retain both in every
+administration checkout used to apply. If either is absent, the workflow fails
+before building.
+
+Terraform supplies `COSTUME_API` from Costume staging and
+`COSTUME_TESTFLIGHT_ROLE_ARN` from the dedicated role. Verify all four variables
+with `terraform output dolphin_labs_costume_testflight`. These identifiers are
+plain GitHub environment variables and appear in Terraform plans and outputs;
+keep their values and raw output out of git and public issues. The role reads
+`games-worth-watching/app-store-connect` from AWS Secrets Manager; GitHub holds
+no signing secret. Before dispatching the merged workflow from `main`, complete
+the data cutover in dolphin-labs-hq/dolphin-labs#2503, confirm that the existing
+App Store Connect key and CI signing setup cover the app's team, and check the
+next build number against App Store Connect.
+
 #### Agent builds on the physical mini
 
 Use `ssh mini` from fcvm-arm as `ubuntu` or the Next.js `ejc3` container for new macOS CLI builds,
@@ -2945,7 +2972,8 @@ TestFlight uploads from nextjs-dev stay unavailable until it holds a key. Once, 
    upload succeeds; on a failure, fix the cause and run the pipeline again.
 
 Only administration, nextjs-dev's role, fcvm-metal-arm's instance (dev-server-role pinned by `ec2:SourceInstanceARN`,
-so fcvm-metal-x86 cannot), and the two TestFlight upload roles can read it. `dolphin-labs-testflight` and
+so fcvm-metal-x86 cannot), and the dedicated TestFlight upload roles can read it. Family and Costume use the
+workflow-specific roles described above. `dolphin-labs-testflight` and
 `kid-sports-highlights-testflight` each accept GitHub OIDC only from their own repository's
 `.github/workflows/testflight.yml` on `main`. The output `kid_sports_highlights_testflight` supplies that
 repository's three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has
