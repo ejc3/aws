@@ -56,7 +56,7 @@ def send(msg):
 threads = json.load(open(state_path)) if os.path.exists(state_path) else {}
 settings_path = state_path + ".settings"
 settings = json.load(open(settings_path)) if os.path.exists(settings_path) else {}
-origin = "fcvm_codex_seed"
+origin = os.environ.get("FAKE_THREAD_ORIGIN", "fcvm_codex_seed")
 
 def summary(cwd, tid):
     return {"id": tid, "cwd": cwd, "originator": origin, "source": "vscode", "preview": "",
@@ -227,6 +227,18 @@ class SeederTests(unittest.TestCase):
         self.assertEqual(actual["activePermissionProfile"], {"id": "my-restrictions"})
         self.assertEqual(actual["approvalPolicy"], "on-request")
         self.assertNotIn("thread/settings/update ", self.log.read_text())
+
+    def test_shared_daemon_client_name_can_differ_on_creation_and_recovery(self):
+        # Remote control can persist another connected client's name on our own thread.
+        failed = self.run_seeder(str(self.a), FAKE_FAIL_RESTORE="true", FAKE_THREAD_ORIGIN="phone")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("simulated failed settings update", failed.stderr)
+        proc = self.run_seeder(str(self.a), FAKE_THREAD_ORIGIN="desktop")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.log.read_text().count("turn/start "), 1)
+        actual = json.loads(Path(str(self.state) + ".settings").read_text())["t1"]
+        self.assertEqual(actual["sandbox"], {"type": "dangerFullAccess"})
+        self.assertEqual(actual["approvalPolicy"], "on-request")
 
     def test_retry_preserves_a_permission_changed_by_the_user(self):
         failed = self.run_seeder(str(self.a), FAKE_FAIL_RESTORE="true")
