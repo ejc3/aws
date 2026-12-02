@@ -83,7 +83,7 @@ class GitHubTests(unittest.TestCase):
         self.assertIn("OG_FONTS_R2_ACCESS_KEY_ID     = cloudflare_account_token.dolphin_labs_media_r2.id", sec)
         self.assertIn("OG_FONTS_R2_SECRET_ACCESS_KEY = sha256(cloudflare_account_token.dolphin_labs_media_r2.value)", sec)
         self.assertIn("secret_name     = each.key", sec)
-        self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", sec)
+        self.assertIn("environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment", sec)
         self.assertNotIn("OG_FONTS_R2_TOKEN", TF)
 
     def test_every_github_resource_uses_the_app_provider(self):
