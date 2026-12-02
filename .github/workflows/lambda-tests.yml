@@ -395,6 +395,8 @@ jobs:
 
       - name: run.cloud sessions left running are deleted, persistent and keep=true ones never, the key never logged (run-cloud-reaper Lambda)
         run: python3 -S -B scripts/test-run-cloud-reaper.py
+      - name: Per-minute spend crawl (billed counters attributed exactly, the AWS export replaces the estimate, GitHub inert until configured, no key or viewer URL stored)
+        run: python3 -S -B scripts/test-spend-crawl.py
       - name: run.cloud leases for CI only with a GitHub OIDC token of an allowed repository, one session each, capped, swept, the key never leaving (run-cloud-broker Lambda)
         run: python3 -S -B scripts/test-run-cloud-broker.py
       - name: Alerts reach Telegram as one readable line, flapping alarms muted, inert until configured, the token never logged (alert-telegram Lambda)
