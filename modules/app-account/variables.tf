@@ -30,10 +30,11 @@ variable "global_actions" {
   description = "Actions exempt from the region guardrail (the global services; dolphin-region-scp.tf's list)."
 }
 variable "appliers" {
+  description = "The role of the designated apply instance. Only development accounts also admit the owner's container role."
   type = object({
-    dev_server_role_arn  = string # fcvm-arm's role, pinned by instance below
-    applier_instance_arn = string # fcvm-arm's instance
-    nextjs_dev_role_arn  = string # the owner's container (member sessions deny sts:AssumeRole)
+    pinned_role_arn      = string
+    applier_instance_arn = string
+    nextjs_dev_role_arn  = optional(string)
   })
 }
 variable "monthly_budget_usd" {

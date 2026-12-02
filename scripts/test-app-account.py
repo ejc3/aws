@@ -87,12 +87,12 @@ class ApplyRoleTests(unittest.TestCase):
     def test_the_apply_role_trusts_only_fcvm_arm_pinned_and_the_owners_container(self):
         role = block('resource "aws_iam_role" "terraform"', ACCOUNT)
         self.assertEqual(role.count("sts:AssumeRole"), 2)
-        self.assertIn("Principal = { AWS = var.appliers.dev_server_role_arn }", role)
+        self.assertIn("Principal = { AWS = var.appliers.pinned_role_arn }", role)
         self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = var.appliers.applier_instance_arn } }', role)
         self.assertIn("Principal = { AWS = var.appliers.nextjs_dev_role_arn }", role)
         self.assertIn("max_session_duration = 3600", role)
         self.assertIn("provider             = aws.app", role)
-        self.assertIn("dev_server_role_arn  = aws_iam_role.dev_server.arn", FAMILY)
+        self.assertIn("pinned_role_arn      = aws_iam_role.dev_server.arn", FAMILY)
         self.assertIn("applier_instance_arn = local.constellation_applier_instance_arn", FAMILY)
         self.assertIn("nextjs_dev_role_arn  = aws_iam_role.nextjs_dev.arn", FAMILY)
 

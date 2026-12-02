@@ -152,22 +152,22 @@ resource "aws_s3_bucket_policy" "state" {
 resource "aws_iam_role" "terraform" {
   provider             = aws.app
   name                 = "${var.app}-terraform"
-  description          = "Applies ${var.app}'s Terraform in this account. Assumable only from fcvm-metal-arm's instance and the owner's nextjs-ct container (ejc3/aws modules/app-account)."
+  description          = var.appliers.nextjs_dev_role_arn == null ? "Applies ${var.app}'s Terraform from the designated administration instance." : "Applies ${var.app}'s Terraform in this account. Assumable only from fcvm-metal-arm's instance and the owner's nextjs-ct container (ejc3/aws modules/app-account)."
   max_session_duration = 3600
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "FcvmArmOnly"
+    Statement = concat([{
+      Sid       = var.appliers.nextjs_dev_role_arn == null ? "DesignatedAdministrationInstance" : "FcvmArmOnly"
       Effect    = "Allow"
-      Principal = { AWS = var.appliers.dev_server_role_arn }
+      Principal = { AWS = var.appliers.pinned_role_arn }
       Action    = "sts:AssumeRole"
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = var.appliers.applier_instance_arn } }
-      }, {
+      }], var.appliers.nextjs_dev_role_arn == null ? [] : [{
       Sid       = "OwnersNextjsContainer"
       Effect    = "Allow"
       Principal = { AWS = var.appliers.nextjs_dev_role_arn }
       Action    = "sts:AssumeRole"
-    }]
+    }])
   })
   tags = { Name = "${var.app}-terraform", Managed = "terraform" }
 }

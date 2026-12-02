@@ -33,7 +33,7 @@ module "family_account" {
   region               = var.aws_region
   global_actions       = local.dolphin_region_scp_global_actions
   appliers = {
-    dev_server_role_arn  = aws_iam_role.dev_server.arn
+    pinned_role_arn      = aws_iam_role.dev_server.arn
     applier_instance_arn = local.constellation_applier_instance_arn
     nextjs_dev_role_arn  = aws_iam_role.nextjs_dev.arn
   }
