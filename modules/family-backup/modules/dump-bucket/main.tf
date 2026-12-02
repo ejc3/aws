@@ -15,6 +15,7 @@ variable "kms_key_arn" {
 resource "aws_s3_bucket" "this" {
   bucket              = var.name
   object_lock_enabled = true
+  force_destroy       = false
 
   lifecycle {
     prevent_destroy = true
