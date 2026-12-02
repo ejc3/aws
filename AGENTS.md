@@ -908,6 +908,34 @@ access token returns 401). One box therefore owns each login: `claude-master-ser
   `scripts/claw-master-mac-bundle.sh OUTDIR` (an administrator action; it contains the token). The
   certificate listener on the private address is unchanged: dev boxes keep per-box certificates. Never
   put the open port in a security group or bind it to anything but loopback.
+- **Apps calling Claude through the pool** (the Messages API endpoint; `claw-master-tunnel.tf`). An app (a site's
+  server code, a script, the Agent SDK) calls `https://inference-api.cc-games.dev/v1/messages` (and
+  `/v1/messages/count_tokens`, nothing else) with its own Cloudflare Access service token. No certificate, no AWS access
+  and no Anthropic key: the token is the whole credential. Only the credit API keys, then Bedrock, then the paid key serve
+  it, never a subscription (a subscription's login is for Claude Code and claude.ai, and the credits' terms cover the API
+  and the Agent SDK, not Claude Code); interactive Claude Code pointed at it is refused.
+  - **Getting a token.** Each app has an entry in `local.claw_master_api_apps` and its own secret
+    `claude-master/api-access/<name>` (us-west-1), JSON `{"base_url","client_id","client_secret"}`, readable by
+    administrators only (`agent-checks` also by fcvm-arm, for checking the endpoint). A new app is a pull request adding
+    its entry; once applied, give the app the value in its own environment (a site's server-side variables, written the
+    `vercel-env.tf` way; never `NEXT_PUBLIC_`, a repository or a log). Revoking one app is removing its entry.
+  - **Calling it.** Point the SDK at the base URL and send the two Access headers on every request. The SDK's API key is
+    required by the SDK but unused (it is dropped):
+    `new Anthropic({ baseURL: env.CLAW_API_BASE_URL, apiKey: "unused", defaultHeaders: { "CF-Access-Client-Id": env.CLAW_API_CLIENT_ID, "CF-Access-Client-Secret": env.CLAW_API_CLIENT_SECRET } })`;
+    in Python `anthropic.Anthropic(base_url=..., api_key="unused", default_headers={...})`. From a shell, send the
+    headers on curl's stdin, never as arguments:
+    `printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\nanthropic-version: 2023-06-01\ncontent-type: application/json\n' "$ID" "$SECRET" | curl -sS -H @- https://inference-api.cc-games.dev/v1/messages/count_tokens -d '{"model":"claude-haiku-4-5","messages":[{"role":"user","content":"hi"}]}'`
+    (a token count is free on Bedrock and on the credit keys). Without a valid token, Access refuses the request (a redirect to
+    its login page or a 403); it never reaches the API.
+  - **What it serves.** The credit keys serve every model their organizations have; Bedrock only the models it was
+    checked to serve (in `us-east-1`: Opus 5.5, Opus 5, Sonnet 5, Opus 4.8, Haiku 4.5; not Sonnet 5.5, Haiku 5.5 or
+    Fable 5.2). With nothing able to take a request the answer is a 429; back off and retry. Stream long requests:
+    Cloudflare ends a response that sends nothing for 100 seconds.
+  - **On the server.** Envoy listens on `127.0.0.1:8445` and passes it to the active color's `--api-loopback` port
+    (18445 / 28445); `claw-master-status` says `apps' API: listening`. Envoy takes a new listener only when restarted,
+    which the bootstrap never does: after the apply that added it, restart Envoy once at a quiet moment
+    (`sudo systemctl restart envoy` drops the connections in flight). Never put 8445 in a security group or bind it to
+    anything but loopback.
 - **Client certificates renew themselves** (`claw-master-cert-renew.tf`, `scripts/claw-master-cert-renew.py`). A Lambda runs daily at
   08:00 UTC; for each client in `local.claw_master_clients` it reads the certificate's end date over SSM and, with under 14 days
   left, renews it: the client makes a NEW key and request (the key never leaves the box), the server signs it, the client verifies it
@@ -1652,6 +1680,14 @@ Available if a task needs them; neither needs a key on disk.
   `retry-after` included, and it backs off itself. Readable by dev-server-role, nextjs-dev-role (the owner's container: every
   member container's session denies it) and admins. Export it as `CLAUDE_MASTER_BACKUP_API_KEY` from
   `get-secret-value`; never into a file in a repo, a command line or a commit.
+- **claw-master's backups before that key** (server only). From the release with `--credit-api-keys`,
+  `--bedrock-region` and `--api-loopback` (ejc3/CLIProxyAPI#51, #53), the apps' API endpoint (below, "Apps calling
+  Claude through the pool"; never Claude Code, which keeps the subscriptions and the paid key) is served by, in order:
+  the API keys holding the subscriptions' monthly API credits (`claude-master/credit-api-keys`, a JSON list `[{"name","key","renews_day"}]`, soonest renewal
+  first; readable by the server's role and admins only, value set out of band once a Console organization is linked to
+  a plan under claude.ai Settings > Billing > API credits), then Claude in Amazon Bedrock (bedrock-mantle in
+  `us-east-1`, signed with the server's role, `bedrock-mantle:CreateInference` and `CountTokens` on its projects there only), then the paid key above.
+  The server log names the backup in use; the routing summary's `backup=` lists each one's state.
 - **Cloudflare logs and metrics**, metal boxes and nextjs-dev. `cloudflare-observability-token` (us-west-1) is a
   long-lived READ-ONLY Cloudflare token (`cloudflare-observability.tf`): Workers Logs and the telemetry query API, live
   `wrangler tail`, the GraphQL Analytics API, Workers versions and deployments, Logpush jobs and the request tracer for
