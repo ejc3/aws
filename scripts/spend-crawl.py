@@ -811,7 +811,7 @@ REALTIME = ("run-cloud", "browserbase", "aws-estimate")
 # ------------------------------------------------------------------ state
 
 def new_state():
-    return {"version": 1, "last_end": None, "meters": {}, "hours": {}, "quarters": {}, "days": {}, "cur": {},
+    return {"version": 1, "last_end": None, "source_end": {}, "meters": {}, "hours": {}, "quarters": {}, "days": {}, "cur": {},
             "prices": {}, "cur_through": None, "last_burn": None}
 
 
@@ -831,9 +831,13 @@ def merge_rows(bucket, source, rows, replace=False):
             acc[k]["usd"] = r["usd"]
     rows = sorted(acc.values(), key=lambda r: -abs(r["usd"]))
     if len(rows) > ROWS_PER_BUCKET:
-        rest = rows[ROWS_PER_BUCKET - 1:]
-        rows = rows[:ROWS_PER_BUCKET - 1] + [{"service": "(other)", "kind": "", "project": "", "user": "", "box": "(other)",
-                                              "account": "", "metered": "time", "usd": sum(r["usd"] for r in rest)}]
+        # One fold row per billing category (time, other), so the cap never moves a non-time charge into time spend.
+        rest, folds = rows[ROWS_PER_BUCKET - 2:], {}
+        for r in rest:
+            folds[r.get("metered") or "time"] = folds.get(r.get("metered") or "time", 0.0) + r["usd"]
+        rows = rows[:ROWS_PER_BUCKET - 2] + [
+            {"service": "(other)", "kind": "", "project": "", "user": "", "box": "(other)", "account": "", "metered": m,
+             "usd": usd} for m, usd in sorted(folds.items())]
     for r in rows:
         r["usd"] = round(r["usd"], 6)
     if rows:
@@ -1050,11 +1054,18 @@ def lambda_handler(event, context, deps=None):
     now = deps.now()
     state = load_state(deps.s3, bucket)
     last = state.get("last_end")
-    start = max(last, now - MAX_WINDOW) if last else now - QUARTER
-    ctx = Ctx(deps, state, start, now)
+    # Each source's window starts at its own last SUCCESSFUL crawl: a source that failed keeps its counters at the old
+    # reading, so on recovery its delta and its attribution window cover the same span (and the others do not replay).
+    ends = state.setdefault("source_end", {})
 
-    results, errors = {}, []
+    def window_start(name):
+        prev = ends.get(name) or last
+        return max(prev, now - MAX_WINDOW) if prev else now - QUARTER
+
+    results, errors, starts = {}, [], {}
     for name, fn in SOURCES:
+        ctx = Ctx(deps, state, window_start(name), now)
+        starts[name] = ctx.start
         try:
             res = fn(ctx)
         except Exception as exc:  # report, carry on with the others, fail the run at the end
@@ -1064,13 +1075,15 @@ def lambda_handler(event, context, deps=None):
         emit({"source": name, "status": res.status, "basis": res.basis, "rows": len(res.add) + len(res.raw),
               "usd": round(sum(r["usd"] for r in res.add), 6), "detail": res.detail})
 
-    burn_by_service = {}
+    burn_by_service, per_hour = {}, 0.0
     for name in REALTIME:
+        usd = sum(r["usd"] for r in results[name].add)
+        per_hour += usd / (max(now - starts[name], 1.0) / HOUR)  # each source over its own window
         for r in results[name].add:
             burn_by_service[r["service"]] = burn_by_service.get(r["service"], 0.0) + r["usd"]
-    window_h = max(now - start, 1.0) / HOUR
+    start = min(starts[name] for name in REALTIME)
     burn = {"window_start": iso(start), "window_end": iso(now), "usd": round(sum(burn_by_service.values()), 6),
-            "usd_per_hour": round(sum(burn_by_service.values()) / window_h, 6),
+            "usd_per_hour": round(per_hour, 6),
             "by_service": {k: round(v, 6) for k, v in sorted(burn_by_service.items())}}
     sources = {name: {"status": r.status, "basis": r.basis, "mechanism": r.mechanism, "detail": r.detail}
                for name, r in results.items()}
@@ -1083,6 +1096,7 @@ def lambda_handler(event, context, deps=None):
     for name, res in results.items():
         if res.status != "error":
             apply_result(state, name, res)
+            ends[name] = now
     state["last_end"] = now
     state["last_burn"] = burn
     prune(state, now)

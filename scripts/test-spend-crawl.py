@@ -243,6 +243,34 @@ class CountersAndAttribution(unittest.TestCase):
         self.assertEqual(bb[0]["project"], "dolphin-maps")
         self.assertEqual(bb[0]["basis"], "billed-quantity")
 
+    def test_a_failed_source_keeps_its_window_so_recovery_attributes_the_whole_span(self):
+        h = Harness()
+        h.run(NOW - 1800)  # baseline
+        h.api.rc_ios = [{"id": "old", "status": "released", "displayName": "ran-during-the-outage", "tags": {},
+                         "createdAt": iso(NOW - 1700), "releasedAt": iso(NOW - 1000)}]
+        h.api.rc_usage = [{"meter": "simulator.ios", "seconds": 160, "costUsd": 1.5}]
+        h.api.fail = {"https://api.run.cloud"}
+        with self.assertRaises(RuntimeError):
+            h.run(NOW - 900)
+        h.api.fail = set()
+        out = h.run(NOW)
+        rows = [x for x in h.raw_rows() if x["source"] == "run-cloud" and x["crawl"] == sc.iso(NOW)]
+        self.assertEqual([(r.get("session"), round(r["usd"], 6), r["start"]) for r in rows], [("old", 0.5, NOW - 1800)])
+        est = [x for x in h.raw_rows() if x["source"] == "aws-estimate" and x["crawl"] == sc.iso(NOW)]
+        self.assertTrue(est and all(r["start"] >= NOW - 900 for r in est), "a source that succeeded does not replay")
+        # The burn rate counts each source over its own window: $0.5 over 30 minutes is $1 an hour from run.cloud.
+        self.assertGreaterEqual(out["burn"]["usd_per_hour"], 1.0 - 1e-9)
+
+    def test_overflow_folds_keep_billing_categories(self):
+        bucket = {}
+        rows = [dict(service="S%d" % i, kind="", project="", user="", box="", account="", metered="other", usd=1.0)
+                for i in range(61)]
+        sc.merge_rows(bucket, "aws-cur", rows)
+        got = bucket["aws-cur"]
+        self.assertLessEqual(len(got), sc.ROWS_PER_BUCKET)
+        self.assertEqual(sum(r["usd"] for r in got if r["metered"] == "time"), 0)
+        self.assertAlmostEqual(sum(r["usd"] for r in got), 61.0)
+
     def test_a_counter_that_drops_was_reset_and_counts_from_zero(self):
         self.assertEqual(sc.counter_delta(5.0, 7.0), 2.0)
         self.assertEqual(sc.counter_delta(5.0, 1.5), 1.5)
