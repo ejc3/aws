@@ -47,8 +47,10 @@ locals {
     prod  = { host = "kv.gamesworthwatching.com", port = 8079, db = 0 }
     stage = { host = "kv-stage.gamesworthwatching.com", port = 8078, db = 1 }
   }
-  # Step 3 of the move above (kv-stage's DNS): flip only once dolphin-aws's redis-stage service is running and connected.
-  dolphin_redis_stage_own_tunnel = false
+  # Step 3 of the move above (kv-stage's DNS): on since dolphin-aws's redis-stage service ran with its connector
+  # registered on dolphin-redis-stage (2026-12-03). Back to false sends kv-stage to the shared tunnel, which still routes
+  # it until step 4.
+  dolphin_redis_stage_own_tunnel = true
   # Step 4 (the shared tunnel's route for kv-stage): only after step 3 has applied.
   dolphin_redis_shared_serves_stage = true
   dolphin_redis_shared_hosts        = local.dolphin_redis_shared_serves_stage ? local.dolphin_redis : { prod = local.dolphin_redis.prod }
