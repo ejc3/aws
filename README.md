@@ -1999,36 +1999,45 @@ with the `games-worth-watching/app-store-connect` key, and `POST /v1/devices` if
 signing (`-allowProvisioningUpdates`) adds a registered phone to the development profile on the next build. Keep
 UDIDs out of this repository.
 
-**The MacBook Air** (owner, 2026-11-28: "not a personal machine") is CI capacity too: its Tart VM `air-ci` (6
-cores, 18 GB, the Air's own copy of Xcode mounted read-only) runs one runner, `air-1`, with the shared pool's
-labels (`ios-pool`, `mini`, `gww-ios`) and `ios-queue`. Keep it with `scripts/mac-vm-setup.sh air-ci --lan air --runners`;
-it retires `air-ci-1`, which dolphin-labs' `ci-vm.sh` registered by hand, and keeps that script's LaunchAgent for the
-VM rather than adding a second. `--simulator-slots` installs the guest's disk cleaner there as on the mini.
+**The MacBook Air** (owner, 2026-11-28: "not a personal machine") is the signing runner's (dolphin-labs#1891): its
+Tart VM `air-ci` (6 cores, 18 GB, the Air's own copy of Xcode mounted read-only) runs one runner, `air-sign-1`, which
+carries `gww-signing` and none of the pool's labels. It is the only VM with the build keychain
+(`~/Library/Keychains/ci.keychain-db`) and `~/.ci-keychain-password`, and it registers in the `dolphin-mac-signing`
+runner group (`runner-app.tf`), which admits only dolphin-labs' `testflight.yml`, `testflight-costume.yml` and
+`testflight-family.yml` on `main`. Every other runner here runs pull requests' code from any repository in the Default
+group, which could read the password and export the signing keys, so no other VM keeps one. Keep it with
+`scripts/mac-vm-setup.sh air-ci --lan air --runners` after the group exists; it retires `air-1` (the pool's runner
+here until #1891) and `air-ci-1`, and keeps dolphin-labs' `ci-vm.sh` LaunchAgent for the VM rather than adding a
+second. `--simulator-slots` installs the guest's disk cleaner there as on the mini.
+
+Moving signing here, in order, so no upload is left without a runner: apply the group; run `--runners` on `air-ci`;
+merge dolphin-labs' change that asks for `[self-hosted, macOS, gww-signing]`; move the mini keychain's Apple Development
+and Mac Installer Distribution identities into the Air's (or let the first uploads there make their own, within Apple's
+certificate limits); then `scripts/mac-vm-setup.sh ci --lan mini-lan --drop-keychain` deletes the keychain and its
+password from the mini's pool VM.
 
 **The CI VM's runners** are `mini-3` and `mini-4` (owner, 2026-11-28: two, not four; `mini-1` and `mini-2` are
 retired, and the script deregisters them). To rebuild them, run
 `scripts/mac-vm-setup.sh ci --lan mini-lan --runners` from the LAN Mac described below. It provisions Xcode,
-the build tools and a signing keychain in the guest, then registers each missing runner with the
+the build tools in the guest (no signing keychain: its runners run pull requests' code), then registers each missing runner with the
 `dolphin-labs-hq` organization. GitHub supplies `self-hosted`, `macOS` and `ARM64`. The script adds
 `ios-pool`, `mini` and the legacy `gww-ios` label. Registration uses the operator's org-admin GitHub login.
 `mini-4` also carries `ios-queue`, which dolphin-labs' merge queue batches ask for, and `mini-3` carries only
 `ios-queue`: no dolphin-labs PR job (they ask for `ios-pool`) and no dolphin-maps job (they ask for `mini`) takes it,
 so a batch's swift test runs there or on `mini-4`. Already-registered runners are relabelled by the same script.
-Every runner it registers (`mini-3`, `mini-4`, `air-1`) also carries `tart-vm`: they run in Tart VMs (a 1024x768
+Every pool runner it registers (`mini-3`, `mini-4`) also carries `tart-vm`: they run in Tart VMs (a 1024x768
 display, the `macos-tahoe-base` image), so a job that must run on one asks for `[self-hosted, macOS, ios-pool, tart-vm]`
 (dolphin-labs #3618: its reader-scroll tests fail only on these VMs). `macbook-kidsports-1`, in the MacBook's
 `kidsports-ci` VM, is not registered here and does not carry it.
 
 Only `mini-4` also has `mini-simulator`. Use `runs-on: [self-hosted, macOS, mini-simulator]` for each
 job that boots an iOS simulator. A single runner executes one job at a time across all eligible
-repositories. Three listeners also share `ios-simulator`: `mini-4`, `macbook-kidsports-1` in the MacBook's
+repositories. Listeners also share `ios-simulator`: `mini-4`, `mini-3`, `macbook-kidsports-1` in the MacBook's
 pool VM (`kidsports-ci`, 4 cores and 8 GB, Xcode 27.1 with the iOS 26.5, 27.0 and 27.1 runtimes, as its own `admin`;
-the owner, 2026-11-27: "MacBook Pro can be used for Mac testing"), and `air-1` in the MacBook Air's VM (`air-ci`,
-6 cores and 18 GB, Xcode 27.2, made by dolphin-labs' `apps/native/scripts/ci-vm.sh` with `GWW_CI_VM=air-ci`; the Air
-is used by nobody, owner 2026-11-27). A job that may run on any Mac's simulator asks
-for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so three such jobs run at once, one on
-each Mac; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
-`--dry-run` to look first) keeps the label on exactly those three runners and on no other, through the runner-labels
+the owner, 2026-11-27: "MacBook Pro can be used for Mac testing"), and the rented `macrun-unit-06`. The Air's
+`air-sign-1` is not one: it is the signing runner (dolphin-labs#1891). A job that may run on any Mac's simulator asks
+for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
+`--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
 API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
 labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
 runner is registered by kid-sports-highlights' `scripts/ci-vm.sh`. General builds and archives can still use all four mini runners. Setup adds a missing
@@ -2117,8 +2126,8 @@ match. An organization runner administrator can grant access with
 `gh api orgs/dolphin-labs-hq/actions/runner-groups/1/repositories --jq '.repositories[].full_name'`.
 
 **Family's TestFlight job (`dolphin-labs-hq/dolphin-labs`, `testflight-family.yml`).** It runs on the
-organization's pool (`[self-hosted, macOS, ios-pool]`), which already serves dolphin-labs, and signs with the CI
-VM's build keychain, as GWW's `testflight.yml` does. Its role, `dolphin-labs-family-testflight`
+signing runner (`[self-hosted, macOS, gww-signing]`) and signs with its VM's build keychain, as GWW's `testflight.yml`
+does. Its role, `dolphin-labs-family-testflight`
 (`dolphin-labs-family-testflight.tf`), admits only that workflow on `main` in the `testflight-family`
 environment. Terraform creates that environment, limited to `main`, with the variables
 `FAMILY_TESTFLIGHT_ROLE_ARN`, `FAMILY_BUNDLE_ID`, `FAMILY_API` and `FAMILY_ZERO_URL`. The role's variable is not
