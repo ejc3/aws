@@ -51,8 +51,9 @@ locals {
   # registered on dolphin-redis-stage (2026-12-03). Back to false sends kv-stage to the shared tunnel, which still routes
   # it until step 4.
   dolphin_redis_stage_own_tunnel = true
-  # Step 4 (the shared tunnel's route for kv-stage): only after step 3 has applied.
-  dolphin_redis_shared_serves_stage = true
+  # Step 4 (the shared tunnel's route for kv-stage): off once step 3 is live, in the same no-game window as dolphin-aws's
+  # redis_prod_serves_stage = false. Back to true (with that) is the rollback.
+  dolphin_redis_shared_serves_stage = false
   dolphin_redis_shared_hosts        = local.dolphin_redis_shared_serves_stage ? local.dolphin_redis : { prod = local.dolphin_redis.prod }
   # Production's cache store (dolphin-aws redis-cache.tf): its REST server's port in that task.
   dolphin_redis_cache = { host = "kv-cache.gamesworthwatching.com", port = 8077 }
