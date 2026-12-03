@@ -286,6 +286,55 @@ broad `terraform init -upgrade`, which can advance unrelated `~>` providers.
 - There is no application database. DynamoDB is limited to Terraform locking and runner
   registration claims. Older notes about Aurora Serverless auto-pause no longer apply
 
+### Spend crawl (spend-crawl.tf)
+
+Every 15 minutes the Lambda `spend-crawl` (`scripts/spend-crawl.py`) records what we spend on things billed by the
+minute, second or hour, with dimensions (service, kind, project or repository, person, box, account, CI job, session).
+Owner, 2026-12-02: each provider's own billing data where one exists, a feed rather than polling where one is offered,
+and an estimate only as a labelled fallback. Every row carries its `basis`: `billed`, `billed-quantity` (the provider's
+billed quantity times our plan's price) or `estimate`.
+
+- **Sources.** run.cloud `/run-cloud/usage` counters (billed), Browserbase `/v1/projects/{id}/usage` counters
+  (billed-quantity), GitHub's billing usage API (billed, daily, replaces today and yesterday), and a CUR 2.0 Data Export
+  (`aws_bcmdataexports_export.spend_crawl`: hourly, resource level, every account in the organization) that AWS delivers
+  into the crawler's bucket at least daily; the crawler reads it when its `Manifest.json` changes. The counters'
+  change is shared among the sessions that ran in the window, so the shares add up to the bill. For the hours the export
+  has not settled (later than its newest EC2 hour minus 6), this account's instances times spot or list price stand in
+  (`aws-estimate`); an hour counts one or the other, never both. Claude and Bedrock use is in `ClawMaster`, not here.
+- **The fetchers and scrapers** (owner, 2026-12-02: "make sure we have pulls for all our fetcher / scraper services"):
+  - **DeepSeek:** `/user/balance` (billed). A drop in the USD balance is spend; a rise is a top-up, re-baselined and
+    reported.
+  - **ScrapingDog:** `/account` credits used x `spend_crawl_scrapingdog_usd_per_credit` (billed-quantity). A drop is
+    the monthly credit period restarting.
+  - **Cloudflare Browser Run:** browser time per hour from GraphQL `browserRenderingBrowserTimeUsageAdaptiveGroups`,
+    read with the read-only `cloudflare-observability-token` and never the Browser Run write token, x
+    `spend_crawl_cloudflare_browser_usd_per_hour`. It leaves out the 10 included hours and the concurrent-browser charge.
+  - **Exa:** per-key daily cost from its Team Management API (billed). Inert until `spend-crawl/exa` holds a service key.
+  - **Secret policies:** the crawler reads `deepseek/api-key`, `scrapingdog/api-key` and the observability token by exact
+    ARN. Each of their policies names it for that secret alone (`local.spend_crawl_search_keys`, not the shared reader
+    lists).
+- **Data.** Bucket `spend-crawl-<account id>` (us-west-1): `rollup/latest.json` (24 h at 15 minutes, a week hourly
+  and daily, 30 days daily, by service, project, person and kind, top spenders, burn rate), `raw/date=YYYY-MM-DD/` (every
+  row with its session, instance and CI job ids; 400 days), `state/state.json.gz` (its memory; versioned), `cur/` (the
+  export). The claw-master dashboard Worker's read-only key may `GetObject` `rollup/latest.json` only. CloudWatch
+  namespace `Spend` holds a few series (`SpendUSD`, `ActiveUnits`, `SourceUp`); keep per-person and per-session detail out
+  of it (every dimension value is a billed metric).
+- **Dimensions come from tags.** The export carries the cost allocation tags activated here (`Name`, `PboxOwner`,
+  `PboxLaunchedBy`, `Repo`, `JobId`, `Role`, `RunnerGroup`, plus `Project`, `Purpose` and `Fleet` from elsewhere), from
+  activation onward. run.cloud sessions are attributed by their `tags` (`project`/`repo`, `user`, `run`) and Browserbase
+  sessions by `userMetadata` (same keys): set them at create and the crawl shows them.
+- **GitHub is inert until the owner mints a token** (no App or admin PAT here can read billing: both 403). Put
+  `{"owners": [{"name": "dolphin-labs-hq", "type": "org", "token": "..."}, {"name": "ejc3", "type": "user", "token": "..."}]}`
+  into `spend-crawl/github` from a 0600 file: fine-grained tokens with read-only billing access (organization
+  Administration read for the organization, Plan read for the user). Until then the source reports `unconfigured`.
+- **Exa is inert until the owner has a Team Management service key** (Exa enables it per team, on request). Put
+  `{"service_key": "...", "api_keys": [{"id": "<key publicId>", "name": "<what it is for>"}]}` into `spend-crawl/exa`
+  from a 0600 file.
+- **Not crawled:** Namespace, Blacksmith and MacRun (no credential of theirs exists here; a read-only billing key from
+  each would add them).
+- `aws lambda invoke --function-name spend-crawl --payload '{"dry_run": true}' --cli-binary-format raw-in-base64-out
+  /dev/stdout` crawls and writes nothing. Alarms (cost-alerts): two failed runs in 30 minutes, none for 45.
+
 ### Ohio (us-east-2) is being prepared, not yet used
 
 The 2026-10-03 cost review found us-west-1 is the most expensive US region (on-demand and EBS 17-20% over the
@@ -1946,6 +1995,18 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   `LIGHTS_PHOTOS_ARCHIVE`; load with `scripts/workers-stage-secrets.sh lights` after a deploy. Alarm
   `lights-gear-photos-moderation-volume` (constellation account, on `constellation-alerts`) fires above 200 checks an
   hour. Rotate: `terraform apply -replace='aws_iam_access_key.lights_gear_photos_worker["stage"]'`, then the loader.
+- **Lights' nightly backups** (`lights-backups.tf`): the private R2 bucket `lights-backups` (no public domain, `prevent_destroy`,
+  bound in constellation's `apps/lights-web/wrangler.jsonc` as `BACKUPS`; the deploy token binds it by name, no R2 grant). Each
+  night, per account, between 02:00 and 05:59 UTC, the Worker writes a dump of each house's and the account's Durable Object
+  SQLite, plus receipts and tracking records, under `backups/<account key>/<YYYY-MM-DD>/...`, never overwriting an earlier
+  day (R2 has no versioning: the days are the versions). Retention: a lifecycle rule deletes objects 31 days after creation,
+  so a backup is kept 30 full days and no copy outlives about a month (the privacy policy's "deleted within 30 days, backups
+  included"; Delete My Data also removes an account's backups itself on day 23). A precondition fails a plan whose days leave
+  30 to 31. Not in it: photos of gear (the versioned S3 archive above) and raw receipt mail (`lights-receipts`). Restore
+  commands: constellation `docs/LIGHTS.md`, "Restore steps". The operator secret is `lights/admin-secret` (us-west-1, a random
+  string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
+  in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
+  `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
@@ -2163,6 +2224,16 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
   `family-mail.dolphin-labs.dev`, its sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"). Once, by
   hand: SES production access for the app's account in its region, as for the work address below.
+- **Family's remote MCP on staging** (`family-mcp-stage.tf`, the `constellation-mcp-stage.tf` pattern): the Worker
+  `family-mcp-stage` (dolphin-labs `apps/family/mcp`), its own OAuth server, signing people in through an Access for SaaS
+  application that admits `cc_games_allowed` (the family allowlist) only. Its OAuth KV id is `FAMILY_MCP_STAGE_KV_ID` in
+  dolphin-labs' main-only `cloudflare-deploy` environment. Its secrets are `workers-stage/family-mcp` (administration
+  only, all Terraform's), loaded by `scripts/workers-stage-secrets.sh family-mcp`. The service secret's other copy is the
+  API's `constellation/nonprod/family-service` in the Family account, put by hand from a jumpbox and injected by
+  dolphin-labs. Two switches, both false: `family_mcp_stage_enabled` (everything but routing) and then
+  `family_mcp_stage_routed` (the hostname `family-mcp-stage.dolphin-labs.dev`, then its exact-host bypass), flipped by the
+  stage operator only after checking the OAuth gate. The order is in README.md, "Family staging MCP". Pinned by
+  `scripts/test-family-mcp-stage.py`.
 - **First apply** of a new account: the account first (`-target=module.<app>_account.aws_organizations_account.this`), then
   everything, as for every account.
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against

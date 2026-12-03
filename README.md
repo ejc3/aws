@@ -166,6 +166,70 @@ policies and the guards both refuse it, and only the management account can lift
 environment's administering role. AGENTS.md, "The Family key broker", has the checks after an apply and the
 break-glass steps.
 
+### Family web staging
+
+Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms
+the existing staging review account belongs to the designated synthetic household. Add
+the object with `review_email` and `household_id` (a string) to the protected `people/addresses`
+input alongside its existing keys, then apply from the jumpbox. Keep both values out of Git
+and logs.
+
+Terraform sets the `FAMILY_STAGE_REVIEW_EMAIL` secret and the `FAMILY_STAGE_SMOKE_HOUSEHOLD`
+and `FAMILY_STAGE_SYNC_URL` variables in the `dolphin-labs` repository's main-only
+`cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
+
+Before releasing the web build, copy the public `stage.site_access_aud` from `/infra/family`
+into the Family app stack's private staging settings and apply that stack. The API uses the
+audience of `cloudflare_zero_trust_access_application.family_stage_check` to verify the
+signed assertion from the exact `family-stage` Worker hostname. People sign in once through
+Cloudflare Access.
+
+The workflow stops before deploying if a required input is missing. The browser smoke opens
+the Worker with its existing hostname-scoped Access service token. It then signs in to Family
+with the synthetic review account, verifies household membership and cleans up the changes it makes.
+
+### Family staging MCP
+
+`family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
+two switches. Both are false, so merging and applying creates nothing. Flip them in this order:
+
+1. **`family_mcp_stage_enabled = true`**, apply. It creates the Access for SaaS (OIDC) application, which admits the
+   family allowlist (`cc_games_allowed`) only, the `family-mcp-stage-oauth` KV namespace with its id as
+   `FAMILY_MCP_STAGE_KV_ID` in dolphin-labs' main-only `cloudflare-deploy` environment, the service secret, and
+   `workers-stage/family-mcp` (administration only, every value Terraform's). Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false.
+   Then run `scripts/workers-stage-secrets.sh family-mcp`. It refuses the load unless all eight names are present.
+3. Give the API the same service secret. In dolphin-labs, add `FAMILY_SERVICE_SECRET` to the staging task's `secrets`
+   (`apps/family/infra/apps/family`). From a jumpbox, put the value into the Family account's
+   `constellation/nonprod/family-service` on stdin:
+
+   ```bash
+   FAMILY=$(terraform output -json family_terraform | jq -r .account_id)
+   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::$FAMILY:role/OrganizationAccountAccessRole" \
+     --role-session-name family-service --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+   aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/family-mcp \
+     --query SecretString --output text | jq -c '{FAMILY_SERVICE_SECRET}' |
+     AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST aws secretsmanager put-secret-value \
+       --region us-west-1 --secret-id constellation/nonprod/family-service --secret-string file:///dev/stdin
+   unset AK SK ST
+   ```
+
+   Then apply the Family app stack, which starts a task that reads it.
+4. The stage operator checks the OAuth gate before routing. The application's only policy is `cc_games_allowed`.
+   A browser signed in outside the allowlist is refused at the application's authorization URL.
+   `npx wrangler secret list --name family-mcp-stage` shows the eight names.
+5. **`family_mcp_stage_routed = true`**, apply. The hostname `family-mcp-stage.dolphin-labs.dev` goes to the Worker,
+   and then an exact-host Access bypass, so MCP clients reach `/mcp` without the `*.dolphin-labs.dev` GitHub login. The
+   plan refuses this switch without the first one.
+
+Acceptance uses a synthetic household. Check that a signed-out call to `/mcp` gets 401. Start one change from an
+authorized staging MCP client and open the returned `/requests/` link as its parent. The change must start only after
+that approval. Remove the scratch fixture afterwards.
+
+To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes first, then the hostname. The first
+switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
+`terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
@@ -1442,6 +1506,8 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   `xcrun` send `swift build|test|run`, xcodebuild actions and their `xcrun` forms through it, so every agent's builds
   take a slot without asking; a third waits and says so once. `mac-build --status` shows who holds the slots. Four
   parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`.
+- **`mac-device`**: a reservation for the attached iPhones. `mac-device take <udid|name> --owner TEXT --minutes N`, `release`, and
+  `--status`; one file per phone in `~/agent-work/devices/`, written under a lock, expiring by itself; only the holder releases.
 - **`peekaboo`**: the Peekaboo CLI through the app's Bridge, with the lease check above. It runs
   `~/Library/Application Support/Peekaboo/cli-current/peekaboo`, the CLI matching the installed app.
 - **Peekaboo itself**, pinned by `scripts/mac/peekaboo-install.sh` (openclaw/Peekaboo 4.9.5): the app in
@@ -1502,7 +1568,7 @@ managed block holds the same two keys.
 | Clients' keys | `~/.ssh/authorized_keys`, block `# >>> mac clients ...` | fcvm-arm `ubuntu`'s and nextjs-dev `ejc3`'s `to-mac` public keys (connector setup) |
 | Host key | `/etc/ssh/ssh_host_ed25519_key.pub` | `host_key` of `mac` in `local.mac_ssh_macs` |
 | Automation (`sshd-keygen-wrapper`) | System Settings > Privacy & Security > Automation | System Events and Google Chrome on |
-| Agent tools | `~/.local/bin/{mac-gui,mac-lease,mac-build,mac-build-shim,peekaboo}`, shims `swift`, `xcodebuild`, `xcrun` | `scripts/mac-setup.sh` |
+| Agent tools | `~/.local/bin/{mac-gui,mac-lease,mac-build,mac-build-shim,mac-device,peekaboo}`, shims `swift`, `xcodebuild`, `xcrun` | `scripts/mac-setup.sh` |
 | Peekaboo app and CLI | `~/Applications/Peekaboo.app`, `~/Library/Application Support/Peekaboo/cli-<version>` and `cli-current`, LaunchAgent `com.ccgames.peekaboo` | pinned (mac-setup); Screen Recording and Accessibility granted once at the Mac |
 | `cloudflared` | `~/.local/bin/cloudflared` (2026.9.3; 2025.4.0 or later for `--token-file`) | pinned in `scripts/claw-master-mac-setup.sh`, `scripts/claw-master-windows-setup.sh` and `scripts/mac-ssh-connector-setup.sh` (connector setup) |
 | Connector token | `~/.cloudflared/macbook-ssh.token`, mode 600 (from `macbook-ssh-tunnel-token`) | connector setup |
@@ -1948,6 +2014,10 @@ the build tools and a signing keychain in the guest, then registers each missing
 `mini-4` also carries `ios-queue`, which dolphin-labs' merge queue batches ask for, and `mini-3` carries only
 `ios-queue`: no dolphin-labs PR job (they ask for `ios-pool`) and no dolphin-maps job (they ask for `mini`) takes it,
 so a batch's swift test runs there or on `mini-4`. Already-registered runners are relabelled by the same script.
+Every runner it registers (`mini-3`, `mini-4`, `air-1`) also carries `tart-vm`: they run in Tart VMs (a 1024x768
+display, the `macos-tahoe-base` image), so a job that must run on one asks for `[self-hosted, macOS, ios-pool, tart-vm]`
+(dolphin-labs #3618: its reader-scroll tests fail only on these VMs). `macbook-kidsports-1`, in the MacBook's
+`kidsports-ci` VM, is not registered here and does not carry it.
 
 Only `mini-4` also has `mini-simulator`. Use `runs-on: [self-hosted, macOS, mini-simulator]` for each
 job that boots an iOS simulator. A single runner executes one job at a time across all eligible
@@ -2054,6 +2124,33 @@ environment. Terraform creates that environment, limited to `main`, with the var
 `FAMILY_TESTFLIGHT_ROLE_ARN`, `FAMILY_BUNDLE_ID`, `FAMILY_API` and `FAMILY_ZERO_URL`. The role's variable is not
 named `AWS_TESTFLIGHT_ROLE_ARN`, because that name is GWW's repository variable. The environment holds no
 secrets. The beta review contact is set in App Store Connect itself.
+
+**Costume Party's internal TestFlight job (`testflight-costume.yml`).**
+`dolphin-labs-costume-testflight.tf` creates the `dolphin-labs-costume-testflight`
+role and `testflight-costume` environment in `dolphin-labs-hq/dolphin-labs`.
+The environment permits only `main`. The role's OIDC trust also pins that branch,
+this workflow, the environment, and the organization and repository IDs.
+
+`costume_testflight_bundle_id` and `costume_testflight_spotify_client_id` default
+to the shipped app's public identifiers: the bundle ID App Store Connect lists for
+Dolphin Labs Costume Party, and the Spotify PKCE client ID (no secret) its
+TestFlight archive of 2026-10-30 carries, the "Costume Party" app in the Spotify
+Developer Dashboard. They are defaults in the file, not `terraform.tfvars`, because
+applies run from a fresh worktree of `origin/main`, which never sees that ignored
+file. Terraform checks for a dotted bundle ID and a 32-character alphanumeric client
+ID; set one to `null` to leave its GitHub variable unset, and the workflow then
+fails before building.
+
+Terraform supplies `COSTUME_API` from Costume staging and
+`COSTUME_TESTFLIGHT_ROLE_ARN` from the dedicated role. Verify all four variables
+with `terraform output dolphin_labs_costume_testflight`. These identifiers are
+plain GitHub environment variables and appear in Terraform plans and outputs;
+keep their values and raw output out of git and public issues. The role reads
+`games-worth-watching/app-store-connect` from AWS Secrets Manager; GitHub holds
+no signing secret. Before dispatching the merged workflow from `main`, complete
+the data cutover in dolphin-labs-hq/dolphin-labs#2503, confirm that the existing
+App Store Connect key and CI signing setup cover the app's team, and check the
+next build number against App Store Connect.
 
 #### Agent builds on the physical mini
 
@@ -2982,7 +3079,8 @@ TestFlight uploads from nextjs-dev stay unavailable until it holds a key. Once, 
    upload succeeds; on a failure, fix the cause and run the pipeline again.
 
 Only administration, nextjs-dev's role, fcvm-metal-arm's instance (dev-server-role pinned by `ec2:SourceInstanceARN`,
-so fcvm-metal-x86 cannot), and the two TestFlight upload roles can read it. `dolphin-labs-testflight` and
+so fcvm-metal-x86 cannot), and the dedicated TestFlight upload roles can read it. Family and Costume use the
+workflow-specific roles described above. `dolphin-labs-testflight` and
 `kid-sports-highlights-testflight` each accept GitHub OIDC only from their own repository's
 `.github/workflows/testflight.yml` on `main`. The output `kid_sports_highlights_testflight` supplies that
 repository's three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has

@@ -517,9 +517,10 @@ class TerraformTests(unittest.TestCase):
         policy = block(AI_TF, "aws_secretsmanager_secret_policy", "run_cloud_api_key")
         self.assertIn('Effect    = "Deny"', policy)
         self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.run_cloud_api_key_readers)', policy)
-        # The reaper and the broker (run-cloud-broker.tf), and nobody else beyond ElevenLabs' readers.
+        # The reaper, the broker (run-cloud-broker.tf) and the spend crawl (spend-crawl.tf, the billing counters), and
+        # nobody else beyond ElevenLabs' readers.
         self.assertIn("run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn, "
-                      "aws_iam_role.run_cloud_broker.arn])", AI_TF)
+                      "aws_iam_role.run_cloud_broker.arn, aws_iam_role.spend_crawl.arn])", AI_TF)
         self.assertIn("elevenlabs_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]", AI_TF,
                       "ElevenLabs keeps its two readers")
         # No other secret, here or anywhere, names the reaper.

@@ -807,15 +807,24 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 - **Labels.** A job is served only if every label it asks for is one these runners carry:
   `self-hosted`, `linux`, `x64`, the repo label (`cc-games`, `dolphin`, `imagine` or `constellation`) and one size
   (`s` 2xlarge, `l` 8xlarge, `xl` 16xlarge). So `runs-on: [self-hosted, dolphin, l]`.
-  One more size, `lq`, is `l` for a merge queue's batch jobs alone (dolphin-labs' pooled queue, its
-  `MERGE_QUEUE_RUNNER_SIZE` variable): its runners carry `lq`, not `l`, so they take only those jobs, and the
-  controller launches for `lq` jobs first, ahead of older jobs of every other size (`PRIORITY_SIZES`), so a batch,
-  which is what lands on main, does not wait behind PR runs at the repo's cap.
+  One more size, `lq`, is `l` for what lands and releases: dolphin-labs' merge queue batches and main's own CI runs
+  (its pushes and the queue's control), through its `MERGE_QUEUE_RUNNER_SIZE` variable (dolphin-labs #3755): its runners
+  carry `lq`, not `l`, so no job on `l` can take them (the controller matches labels only: it does not check which
+  branch, event or workflow asks for `lq`, so the exclusivity is dolphin-labs' convention), and the controller launches for `lq` jobs first, ahead
+  of older jobs of every other size (`PRIORITY_SIZES`), so landing does not wait behind PR runs at the repo's cap.
+  **A launch is not a reservation.** The controller launches a host for one queued job, but GitHub gives the new
+  runner to whichever queued job its labels match, often a newer one. So the controller's oldest-first order holds
+  only between labels, never within one. On 2026-12-02 (dolphin-labs #3749), with dolphin-labs at its 512-vCPU
+  cap, the controller launched twelve `l` hosts for main's three waiting Family jobs, oldest first. Newer
+  pull-request jobs took every one (for example `i-0ce7f74378912c32b`, launched for job 143550486988, ran job
+  143561688668), and main's jobs waited 34 minutes until they were cancelled. A job class that must go first needs
+  its own label.
   And `lp`, `l` again, for the jobs that go ahead of even a batch: dolphin-labs' data refresh validations
   (`refresh-publish.yml`) and its production releases (`cloudflare-stage.yml`), through its
   `PRIORITY_RUNNER_SIZE` variable. The controller launches for `lp` first, then `lq`, then the rest, each oldest
   first (`PRIORITY_ORDER`). The production job's own lane (`prod-l`) also takes a release started after main's CI
-  (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077).
+  (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077), and one its CI
+  kicks once main's Linux gates pass (`repository_dispatch`, `main-ci-gates`).
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
@@ -982,8 +991,8 @@ a week, so a quiet stretch banks room for a busy day.
   (dolphin-labs, dolphin-films, dolphin-maps, and dolphin-family once its token gate is on; they share the `dolphin`
   label and one owner) and `constellation` (ejc3/constellation, once its token gate is on: until then the group has no
   bucket, metric or alarm). Imagine and Constellation each refill at **$50 a day**. Dolphin normally refills at
-  **$120 a day ($5/hour)**. From **November 28, 2026 at 17:04:30 UTC** until **December 5, 2026 at 17:04:30 UTC**,
-  the Dolphin launch-week rate is **$192 a day ($8/hour)**. Every admission and reconcile reads the effective rate.
+  **$240 a day ($10/hour)**. From **November 28, 2026 at 17:04:30 UTC** until **December 5, 2026 at 17:04:30 UTC**,
+  the Dolphin launch-week rate is **$384 a day ($16/hour)** (both doubled on 2026-12-02). Every admission and reconcile reads the effective rate.
   The first update preserves the previously earned balance and begins accruing the higher rate going forward.
   At expiry the standing rate and $240 bank ceiling return automatically. The existing balance is kept up to that ceiling;
   running jobs finish. Colton Games has its own cap of eight hosts.
@@ -1004,11 +1013,11 @@ a week, so a quiet stretch banks room for a busy day.
     and gone already (EC2 lists terminated hosts for about an hour) is charged from its launch to now. A host live at the
     last update and gone now is charged the whole interval. Each errs high.
 - **Modes.** In **burst** each repo may hold 512 vCPUs and 64 hosts (`burst_max_vcpus`, `burst_max`; 64 `s` hosts are
-  512 vCPUs). In **throttled** each repo falls back to its old host cap (`throttled_max`: Imagine 8, constellation 4, dolphin-labs 8,
+  512 vCPUs); the Dolphin group's repos 1,024 vCPUs and 128 hosts (doubled on 2026-12-02; dolphin-labs' `max` is 128). In **throttled** each repo falls back to its old host cap (`throttled_max`: Imagine 8, constellation 4, dolphin-labs 8,
   dolphin-films, dolphin-maps and dolphin-family 2), and the group's repos **together** may hold at most the group's
   `throttled_vcpus`: the refill rate's worth of vCPUs, less the overhead of every host the throttled caps allow, rounded
   down. Terraform computes it from the same constants, `floor((daily_usd / 24 - hosts x host_hour_usd) / vcpu_hour_usd)`:
-  **72** for imagine (8 hosts, $50 a day), **176** for Dolphin (14 hosts, $120 a day; **288** during launch week) and **74** for constellation (4 hosts, $50 a day). Held there, a throttled group spends no
+  **72** for imagine (8 hosts, $50 a day), **362** for Dolphin (14 hosts, $240 a day; **584** during launch week) and **74** for constellation (4 hosts, $50 a day). Held there, a throttled group spends no
   more than it refills, so the bucket cannot drain further while throttled. The cap is the group's because the bucket
   is: dolphin-labs' hosts count against dolphin-films' room. So that no job waits forever, a group holding nothing (no
   host and no launch in flight) may launch one host of any size; one `xl` alone ($1.74/h) is still under the $2.08/h
@@ -1030,7 +1039,7 @@ a week, so a quiet stretch banks room for a busy day.
   starts at its full standing capacity. Time that moved backwards counts as no time. A gap longer than 3 hours (the controller was not running)
   counts as 3 hours: no host outlives 3 hours, so none can be owed for longer, and the refill lost for a longer outage
   errs on the safe side.
-- **What it bounds.** Over the long run, burst spend averages at most the group's daily budget ($50; Dolphin $120, temporarily $192). In any
+- **What it bounds.** Over the long run, burst spend averages at most the group's daily budget ($50; Dolphin $240, temporarily $384). In any
   one day a group can burst through at most its full bucket plus that day's refill, about $150 (Dolphin $360 normally, up to $576 during launch week), so a
   quiet weekend banks room for a busy Monday. Over any 7 days it is at most 7 days of refill plus whatever was banked at
   the start, so up to $450 (Dolphin $1,080 normally; a launch week starting with $240 banked allows $1,584). A dolphin burst day alone can exceed the account's `ec2-daily` budget alert
@@ -1659,7 +1668,7 @@ admits SSH only from itself and the operator addresses.
 **Cost limits.** Each repo may run at most its cap of VMs at once, enforced by the controller before every launch: for
 the budgeted repos the cap their [budget bucket](#budget-buckets) allows (64 hosts and 512 vCPUs in burst; throttled, the old host
 caps and the group's refill-rate vCPU cap), for colton-games 8. Each bucket bounds its group's spend to its daily budget on
-average ($50; Dolphin $120, temporarily $192), about three days' budget in any one day, and its daily budget while throttled. `too-many-app-runners` fires when the total stays above the sum of the burst ceilings (264; 328 with constellation) for 15 minutes: it
+average ($50; Dolphin $240, temporarily $384), about three days' budget in any one day, and its daily budget while throttled. `too-many-app-runners` fires when the total stays above the sum of the burst ceilings (328; 392 with constellation) for 15 minutes: it
 detects the controller launching past its caps, not the caps being reached. The reconcile terminates any VM older than
 3 hours, but only while reconciles run and `TerminateInstances` succeeds; a root job can suppress the VM's own shutdown,
 and if the reconcile stops, `github-app-runner-errors` or `github-app-runner-reconcile-silent` fires and the VM runs

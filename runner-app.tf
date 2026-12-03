@@ -24,8 +24,8 @@ locals {
   runner_app_sizes = {
     xl = ["c7a.16xlarge", "c7i.16xlarge", "c8i.16xlarge", "c6a.16xlarge", "c6i.16xlarge"]
     l  = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
-    # `l` for a merge queue's batch jobs alone (dolphin-labs' pooled queue): a runner of this
-    # size carries the label `lq`, not `l`, so it takes only those jobs, and the controller
+    # `l` for what lands and releases (dolphin-labs' merge queue batches and main's own CI, GITHUB-RUNNERS.md): a runner
+    # of this size carries the label `lq`, not `l`, so it takes only `lq` jobs, and the controller
     # launches for them ahead of every other queued job (PRIORITY_SIZES in app_runner.py).
     lq = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
     # `l` for the jobs that go ahead of even the merge queue's: dolphin-labs' data refresh
@@ -69,7 +69,7 @@ locals {
   # still stops a repo outright. For these repos `max` is the burst host ceiling, 64.
   runner_app_repos = merge({
     "CoderColton/colton-games"      = { label = "cc-games", max = 8, image = "colton-games-runner" }
-    "dolphin-labs-hq/dolphin-labs"  = { label = "dolphin", max = 64, throttled_max = 8, image = "dolphin-labs-runner" }
+    "dolphin-labs-hq/dolphin-labs"  = { label = "dolphin", max = 128, throttled_max = 8, image = "dolphin-labs-runner" }
     "dolphin-labs-hq/dolphin-films" = { label = "dolphin", max = 64, throttled_max = 2, image = "dolphin-films-runner", alarm = "dolphin-films" }
     "dolphin-labs-hq/dolphin-maps"  = { label = "dolphin", max = 64, throttled_max = 2, image = "dolphin-maps-runner", alarm = "dolphin-maps" }
     "ejc3/imagine"                  = { label = "imagine", max = 64, throttled_max = 8, image = "imagine-runner" }
@@ -116,12 +116,17 @@ locals {
   runner_budget_groups = {
     imagine = { daily_usd = 50, repos = ["ejc3/imagine"] }
     dolphin = {
+      # Doubled on 2026-12-02 (owner: "our runners are clogged, double limits"): twice the burst ceiling of the
+      # defaults (128 hosts, 1,024 vCPUs per repo; dolphin-labs' `max` backstop 128) and twice the budget, so the
+      # bigger burst does not throttle at once. us-west-1's spot quota (1,148 vCPUs) is the limit above it.
+      burst_max       = 128
+      burst_max_vcpus = 1024
       # After launch week the controller automatically returns to this standing budget.
-      daily_usd = 120
+      daily_usd = 240
       launch_week = {
         start     = "2026-11-28T17:04:30Z"
         end       = "2026-12-05T17:04:30Z"
-        daily_usd = 192
+        daily_usd = 384
       }
       repos = concat(local.dolphin_runner_pool_repos, ["dolphin-labs-hq/dolphin-family"])
     }
@@ -131,8 +136,8 @@ locals {
   }
   # throttled_vcpus: the vCPUs the group's repos may hold together while throttled. The refill rate (daily_usd / 24 an
   # hour), less the overhead of every host the throttled caps allow (the sum of the group's throttled_max, each at
-  # host_hour_usd), at vcpu_hour_usd, rounded down: imagine 72 vCPUs (8 hosts, $50 a day), dolphin 176 (14 hosts,
-  # $120 a day; 288 at $192 during launch week) and constellation 74 (4 hosts, $50 a day).
+  # host_hour_usd), at vcpu_hour_usd, rounded down: imagine 72 vCPUs (8 hosts, $50 a day), dolphin 362 (14 hosts,
+  # $240 a day; 584 at $384 during launch week) and constellation 74 (4 hosts, $50 a day).
   # Held there, the group spends no more than it refills. A group holding nothing may still launch one host of any size
   # (app_runner.py ensure_runner), so a job larger than this cap never waits forever; one `xl` host alone ($1.74/h) is
   # still under the refill ($2.08/h).

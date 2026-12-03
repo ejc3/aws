@@ -121,6 +121,73 @@ class Build(Base):
         self.assertEqual(self.run_(BIN / "mac-build", "sh", "-c", "exit 7").returncode, 7)
 
 
+class Device(Base):
+    A = "00008120-000A1B2C3D4E5F60"
+    B = "00008101-000A1B2C3D4E5F61"
+
+    def setUp(self):
+        super().setUp()
+        lst = self.temp / "list"
+        lst.write_text(f"Name  Identifier  State\nexample-phone-a  {self.A}  connected\nexample-phone-b  {self.B}  connected\n")
+        self.env.update(MAC_DEVICE_DIR=str(self.temp / "devices"), MAC_DEVICE_LIST=f"cat {lst}", MAC_DEVICE_NOW="1000000")
+
+    def dev(self, *args, now=None):
+        env = dict(self.env, MAC_DEVICE_NOW=str(now)) if now else self.env
+        return self.run_(BIN / "mac-device", *args, env=env)
+
+    def test_take_blocks_others_and_release_frees(self):
+        self.assertEqual(self.dev("take", self.A, "--owner", "one", "--minutes", "30").returncode, 0)
+        r = self.dev("take", "phone-a", "--owner", "two", "--minutes", "30")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("held by one", r.stderr)
+        self.assertEqual(self.dev("take", self.B, "--owner", "two", "--minutes", "30").returncode, 0)
+        status = self.dev("--status").stdout
+        self.assertIn(f"{self.A} (example-phone-a): held by one", status)
+        self.assertIn("30 min left", status)
+        self.assertEqual(self.dev("release", self.A, "--owner", "one").returncode, 0)
+        self.assertIn(f"{self.A} (example-phone-a): free", self.dev("--status").stdout)
+        self.assertEqual(self.dev("take", self.A, "--owner", "two", "--minutes", "5").returncode, 0)
+
+    def test_only_the_holder_releases(self):
+        self.dev("take", self.A, "--owner", "one", "--minutes", "30")
+        r = self.dev("release", self.A, "--owner", "two")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("held by one", self.dev("--status").stdout)
+
+    def test_a_claim_expires_on_its_own(self):
+        self.dev("take", self.A, "--owner", "one", "--minutes", "10")
+        self.assertEqual(self.dev("take", self.A, "--owner", "two", "--minutes", "5", now=1000000 + 599).returncode, 1)
+        self.assertIn("free", self.dev("--status", now=1000000 + 600).stdout.splitlines()[0])
+        self.assertEqual(self.dev("take", self.A, "--owner", "two", "--minutes", "5", now=1000000 + 600).returncode, 0)
+        self.assertIn("held by two", self.dev("--status", now=1000000 + 601).stdout)
+
+    def test_the_holder_renews_and_the_cap_holds(self):
+        self.dev("take", self.A, "--owner", "one", "--minutes", "10")
+        self.assertEqual(self.dev("take", self.A, "--owner", "one", "--minutes", "60", now=1000300).returncode, 0)
+        self.assertIn("60 min left", self.dev("--status", now=1000300).stdout)
+        self.assertEqual(self.dev("take", self.A, "--owner", "one", "--minutes", "241").returncode, 2)
+
+    def test_every_name_for_a_phone_is_one_claim(self):
+        # devicectl with --columns UDID lists the CoreDevice identifier and the hardware UDID (Apple's own example).
+        core = "6A2F1B6C-0E3D-4A57-9C1B-2D8E7F6A5B4C"
+        lst = self.temp / "list-udid"
+        lst.write_text(f"Name  Hostname  Identifier  State  Model  UDID\n"
+                       f"example-phone-a  phone-a.local  {core}  connected  iPhone 14 Pro Max  {self.A}\n")
+        self.env["MAC_DEVICE_LIST"] = f"cat {lst}"
+        self.assertEqual(self.dev("take", "phone-a", "--owner", "one", "--minutes", "30").returncode, 0)
+        for name in (self.A, core, core.lower(), "example-phone-a"):
+            r = self.dev("take", name, "--owner", "two", "--minutes", "30")
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn("held by one", r.stderr)
+        self.assertEqual(sorted(p.name for p in (self.temp / "devices").iterdir() if not p.name.startswith(".")),
+                         [self.A], "one claim file, keyed by the UDID")
+        self.assertEqual(self.dev("release", core, "--owner", "one").returncode, 0)
+        self.assertIn(f"{self.A} (example-phone-a): free", self.dev("--status").stdout)
+
+    def test_an_unknown_name_is_refused(self):
+        self.assertEqual(self.dev("take", "no-such", "--owner", "one", "--minutes", "5").returncode, 2)
+
+
 class Lease(Base):
     def lease(self, *args, **kw):
         return self.run_(BIN / "mac-lease", *args, **kw)
@@ -797,7 +864,7 @@ class Files(unittest.TestCase):
         for f in (BIN / "mac-build-shim", BIN / "peekaboo", ROOT / "scripts" / "mac" / "set-zshenv.sh",
                   ROOT / "scripts" / "mac" / "peekaboo-install.sh"):
             subprocess.run(["sh", "-n", str(f)], check=True)
-        for f in ("mac-lease", "mac-build"):
+        for f in ("mac-lease", "mac-build", "mac-device"):
             subprocess.run(["perl", "-c", str(BIN / f)], check=True, capture_output=True)
         if shutil.which("zsh"):
             for f in (BIN / "mac-gui", ROOT / "scripts" / "mac" / "install.zsh"):
@@ -824,7 +891,7 @@ class Files(unittest.TestCase):
             ssh.chmod(0o755)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], OUT=tmp)
             agy = {"antigravity-install.sh", "antigravity-models.md", "antigravity-owner-models.pl"}
-            build = {"install.zsh", "set-zshenv.sh", "bin/mac-build", "bin/mac-build-shim"}
+            build = {"install.zsh", "set-zshenv.sh", "bin/mac-build", "bin/mac-build-shim", "bin/mac-device"}
             desktop = {"peekaboo-install.sh", "bin/mac-gui", "bin/mac-lease", "bin/peekaboo", "bin/mac-agents-md",
                        "mac-AGENTS.md"}
             member = desktop - {"mac-AGENTS.md"} | {"member-mac-AGENTS.md"}
