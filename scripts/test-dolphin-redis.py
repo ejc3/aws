@@ -30,6 +30,19 @@ class DolphinRedisTests(unittest.TestCase):
         self.assertIn('service = "http://127.0.0.1:${r.port}"', TF)
         self.assertNotIn("dolphin-labs.dev\"", TF)
 
+    def test_the_cache_store_has_its_own_tunnel_token_and_secret(self):
+        # dolphin-labs#1937: production's cache store (dolphin-aws redis-cache.tf) evicts; nothing of it may route
+        # through production's shared tunnel, and its task never holds production's tokens.
+        self.assertIn('dolphin_redis_cache = { host = "kv-cache.gamesworthwatching.com", port = 8077 }', TF)
+        cache_cfg = re.search(r'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "dolphin_redis_cache" \{(.*?)\n\}', TF, re.S).group(1)
+        self.assertIn("cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_cache.id", cache_cfg)
+        self.assertIn('{ service = "http_status:404" }', cache_cfg)
+        self.assertNotIn("dolphin_redis_cache", re.search(
+            r'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "dolphin_redis" \{(.*?)\n\}', TF, re.S).group(1))
+        cache_secret = re.search(r'resource "aws_secretsmanager_secret_version" "dolphin_redis_cache" \{(.*?)\n\}', TF, re.S).group(1)
+        self.assertNotIn("dolphin_redis_token", cache_secret)
+        self.assertIn("random_password.dolphin_redis_cache_token.result", cache_secret)
+
     def test_no_secret_is_written_here(self):
         self.assertNotRegex(TF, r"(eyJ[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})")
         self.assertIn("random_password.dolphin_redis_token", TF)

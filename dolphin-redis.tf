@@ -30,6 +30,13 @@
 #      (`valkey-cli -n 1 DEL gww:local:subscriptions` through ECS Exec on production's task), leaving db 1 empty.
 #      A plan refuses step 4 before step 3 (the precondition on the shared tunnel's config).
 #
+# Production also gets a cache store that evicts (dolphin-labs#1937): a second Valkey on a task of its own
+# (dolphin-aws redis-cache.tf, allkeys-lru, nothing saved), behind its own tunnel `dolphin-redis-cache` and
+# kv-cache.gamesworthwatching.com. The sites send it only keys the next read rebuilds; acknowledged state stays on
+# production's noeviction server. Here: the tunnel, its DNS, a REST token, `dolphin-redis/cache` (what that task reads)
+# and `cache_token` in dolphin-redis/instance (for the probe). Consumers get it as KV_CACHE_REST_API_URL /
+# KV_CACHE_REST_API_TOKEN, in dolphin-redis/clients' `prod` entry; until they are given them nothing reads it.
+#
 # Consumers take the URL and token from `dolphin-redis/clients` in the Dolphin account (one JSON per environment):
 # the production Worker (through vercel-env/dolphin-labs/production, its secrets' source), the staging Worker
 # (workers-stage/dolphin-labs), the news pass (dolphin-labs/news) and the dolphin-labs repository's KV_REST_API_* secrets.
@@ -45,6 +52,8 @@ locals {
   # Step 4 (the shared tunnel's route for kv-stage): only after step 3 has applied.
   dolphin_redis_shared_serves_stage = true
   dolphin_redis_shared_hosts        = local.dolphin_redis_shared_serves_stage ? local.dolphin_redis : { prod = local.dolphin_redis.prod }
+  # Production's cache store (dolphin-aws redis-cache.tf): its REST server's port in that task.
+  dolphin_redis_cache = { host = "kv-cache.gamesworthwatching.com", port = 8077 }
 }
 
 resource "random_password" "dolphin_redis_token" {
@@ -119,6 +128,45 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "dolphin_redis_stage" {
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_stage.id
 }
 
+# Production's cache store's own tunnel, served by its own task (dolphin-aws redis-cache.tf).
+resource "random_password" "dolphin_redis_cache_token" {
+  length  = 48
+  special = false
+}
+
+resource "cloudflare_zero_trust_tunnel_cloudflared" "dolphin_redis_cache" {
+  account_id = var.cloudflare_account_id
+  name       = "dolphin-redis-cache"
+  config_src = "cloudflare"
+}
+
+resource "cloudflare_zero_trust_tunnel_cloudflared_config" "dolphin_redis_cache" {
+  account_id = var.cloudflare_account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_cache.id
+  config = {
+    ingress = [
+      { hostname = local.dolphin_redis_cache.host, service = "http://127.0.0.1:${local.dolphin_redis_cache.port}" },
+      { service = "http_status:404" },
+    ]
+  }
+}
+
+resource "cloudflare_dns_record" "dolphin_redis_cache" {
+  zone_id    = var.gww_zone_id
+  name       = local.dolphin_redis_cache.host
+  type       = "CNAME"
+  content    = "${cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_cache.id}.cfargotunnel.com"
+  proxied    = true
+  ttl        = 1
+  comment    = "Dolphin Redis REST (production's cache store); dolphin-redis.tf"
+  depends_on = [cloudflare_zero_trust_tunnel_cloudflared_config.dolphin_redis_cache]
+}
+
+data "cloudflare_zero_trust_tunnel_cloudflared_token" "dolphin_redis_cache" {
+  account_id = var.cloudflare_account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.dolphin_redis_cache.id
+}
+
 # ---------------------------------------------------------------------------------------------- Dolphin account side
 
 # What the Redis task reads at start (dolphin-aws redis.tf): the connector token and both REST tokens. The name is kept from
@@ -137,6 +185,25 @@ resource "aws_secretsmanager_secret_version" "dolphin_redis_instance" {
     tunnel_token = data.cloudflare_zero_trust_tunnel_cloudflared_token.dolphin_redis.token
     prod_token   = random_password.dolphin_redis_token["prod"].result
     stage_token  = random_password.dolphin_redis_token["stage"].result
+    # Read by the probe only (dolphin-aws monitoring.tf); the cache task reads dolphin-redis/cache.
+    cache_token = random_password.dolphin_redis_cache_token.result
+  })
+}
+
+# What the cache store's task reads (dolphin-aws redis-cache.tf): its own connector token and the cache's REST token only.
+resource "aws_secretsmanager_secret" "dolphin_redis_cache" {
+  provider                = aws.dolphin
+  name                    = "dolphin-redis/cache"
+  description             = "Dolphin Redis cache store task: its tunnel connector token and the cache's REST token (dolphin-redis.tf in ejc3/aws)"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "dolphin_redis_cache" {
+  provider  = aws.dolphin
+  secret_id = aws_secretsmanager_secret.dolphin_redis_cache.id
+  secret_string = jsonencode({
+    tunnel_token = data.cloudflare_zero_trust_tunnel_cloudflared_token.dolphin_redis_cache.token
+    cache_token  = random_password.dolphin_redis_cache_token.result
   })
 }
 
@@ -169,15 +236,19 @@ resource "aws_secretsmanager_secret" "dolphin_redis_clients" {
 resource "aws_secretsmanager_secret_version" "dolphin_redis_clients" {
   provider  = aws.dolphin
   secret_id = aws_secretsmanager_secret.dolphin_redis_clients.id
+  # Production's entry also carries its cache store, for the consumers that route cache keys there.
   secret_string = jsonencode({
-    for env, r in local.dolphin_redis : env => {
+    for env, r in local.dolphin_redis : env => merge({
       KV_REST_API_URL   = "https://${r.host}"
       KV_REST_API_TOKEN = random_password.dolphin_redis_token[env].result
-    }
+      }, env == "prod" ? {
+      KV_CACHE_REST_API_URL   = "https://${local.dolphin_redis_cache.host}"
+      KV_CACHE_REST_API_TOKEN = random_password.dolphin_redis_cache_token.result
+    } : {})
   })
 }
 
 output "dolphin_redis" {
   description = "Dolphin Redis REST hostnames (tokens: dolphin-redis/clients in the Dolphin account)"
-  value       = { for env, r in local.dolphin_redis : env => "https://${r.host}" }
+  value       = merge({ for env, r in local.dolphin_redis : env => "https://${r.host}" }, { cache = "https://${local.dolphin_redis_cache.host}" })
 }
