@@ -1166,6 +1166,14 @@ switching any job that might rely on a prebuilt tool.
    alone so active jobs can finish; check and remove any abandoned group registrations or instances
    after verifying they are idle.
 
+### Mac CI runner labels for WebKit
+
+WebKit's GPU process hangs at start in the Mac CI VMs (VideoToolbox's paravirtualization set-up), so a job that needs a
+live WebKit page asks for `[self-hosted, macOS, bare-metal]`. `bare-metal` is on the Mac runners that are not virtual
+machines and on nothing else: today `macrun-unit-06`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
+login; `--dry-run` shows what it would change), and refuses a holder that carries `tart-vm`, the label
+`scripts/mac-vm-setup.sh` gives every VM runner it registers. A new bare-metal Mac joins the script's `HOLDERS`.
+
 ### `ejc3/imagine`
 
 Imagine (`ejc3/imagine`: Rust built to WebAssembly and to a NIF, an Elixir server, a Next.js app tested in Chromium,
