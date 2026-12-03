@@ -18,7 +18,8 @@
 # uploading can be lost when that deploy activates.
 #
 # dolphin-labs-prod reads the two scorebook fetch keys straight from the Dolphin news functions’
-# source secrets. Load just those bindings after the site deploys; Wrangler keeps all other bindings.
+# source secrets, and TheRundown's key (THERUNDOWN_API_KEY, for its lines: dolphin-labs #2205) from the Dolphin
+# account's therundown/api-key. Load just those bindings after the site deploys; Wrangler keeps all other bindings.
 #
 # Production values only ever go to `<SITE>-prod`; staging has its own containers and loader (workers-stage-secrets.sh).
 set -euo pipefail
@@ -41,7 +42,7 @@ case "$SITE" in
   dolphin-labs)
     SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID
     MANAGED_CONTAINER=""
-    OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY SCRAPINGDOG_API_KEY"
+    OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY SCRAPINGDOG_API_KEY THERUNDOWN_API_KEY"
     ;;
   dolphin-maps)
     SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID
@@ -86,18 +87,20 @@ read_container() {
   ) || { echo "$1 in account $SOURCE_ACCOUNT has no value yet: put one first (dolphin-labs-hq/dolphin-aws, secrets.tf; a /terraform container is written by an apply here)" >&2; return 1; }
 }
 if [[ "$SITE" == dolphin-labs ]]; then
-  # Each source can hold fields for other consumers. Only these two string values belong to the scorebook feed.
+  # Each source can hold fields for other consumers. Only these three string values belong to the site: the two
+  # scorebook fetch keys, and TheRundown's, which its lines are read with (the site's RUNDOWN_ODDS var, wrangler.jsonc).
   scrapingdog=$(read_container "scrapingdog/api-key") || exit 1
   browserbase=$(read_container "browserbase/credentials") || exit 1
-  OUT_OF_BAND=$(SCRAPINGDOG="$scrapingdog" BROWSERBASE="$browserbase" python3 -c '
+  therundown=$(read_container "therundown/api-key") || exit 1
+  OUT_OF_BAND=$(SCRAPINGDOG="$scrapingdog" BROWSERBASE="$browserbase" THERUNDOWN="$therundown" python3 -c '
 import json, os, sys
 try:
     print(json.dumps({key + "_API_KEY": json.loads(os.environ[key])[key + "_API_KEY"]
-                      for key in ("SCRAPINGDOG", "BROWSERBASE")}))
+                      for key in ("SCRAPINGDOG", "BROWSERBASE", "THERUNDOWN")}))
 except (ValueError, TypeError, KeyError):
-    sys.exit("missing or invalid Dolphin scorebook credential")
+    sys.exit("missing or invalid Dolphin site credential (scrapingdog, browserbase or therundown)")
 ') || exit 1
-  unset scrapingdog browserbase
+  unset scrapingdog browserbase therundown
 elif [[ "$SITE" == lights ]]; then
   # The shared credential may hold fields for other consumers: only the two Lights uses, values off the command line.
   browserbase=$(read_container "browserbase/credentials") || exit 1
