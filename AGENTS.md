@@ -2418,6 +2418,13 @@ the `dolphin-redis-stage` tunnel and the `dolphin-redis/stage` secret (its conne
 and `local.dolphin_redis_shared_serves_stage = false` then drops kv-stage from the shared tunnel. The header of
 `dolphin-redis.tf` has the order.
 
+Production also gets a cache store that evicts (dolphin-labs#1937): a second Valkey on a task of its own (dolphin-aws
+`redis-cache.tf`, `allkeys-lru`, nothing saved), behind the `dolphin-redis-cache` tunnel and
+`https://kv-cache.gamesworthwatching.com`. Here that is the tunnel, its DNS, its REST token, the `dolphin-redis/cache`
+secret (read by that task) and `cache_token` in `dolphin-redis/instance` (read by the probe). Consumers get
+`KV_CACHE_REST_API_URL` and `KV_CACHE_REST_API_TOKEN` from the `prod` entry of `dolphin-redis/clients`; the sites send it
+only keys the next read rebuilds, and taking the two variables away sends every key back to production's server.
+
 This repository still owns what the task reads: the tunnel, its DNS (`https://kv.gamesworthwatching.com` for production,
 `https://kv-stage.gamesworthwatching.com` for staging) and the tokens, in `dolphin-redis/instance` (tunnel and REST tokens,
 read by the task) and `dolphin-redis/clients` (each consumer's URL and token) in the Dolphin account, because they are
