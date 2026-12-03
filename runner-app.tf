@@ -1238,6 +1238,31 @@ resource "github_actions_runner_group" "dolphin_production" {
   }
 }
 
+# The Mac signing runner (scripts/mac-vm-setup.sh air-ci, air-sign-1; dolphin-labs#1891): the one runner whose VM keeps
+# the build keychain. Only dolphin-labs' TestFlight uploads on main reach it, so a pull request's job, or a branch's copy
+# of a workflow that names its label, gets no runner. A new signing workflow is added here and to dolphin-labs'
+# web/__tests__/ciSigningRunners.test.ts in step.
+resource "github_actions_runner_group" "dolphin_mac_signing" {
+  count                      = local.dolphin_runner_group ? 1 : 0
+  provider                   = github.dolphin_labs
+  name                       = "dolphin-mac-signing"
+  visibility                 = "selected"
+  allows_public_repositories = false
+  selected_repository_ids    = [data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].repo_id]
+  restricted_to_workflows    = true
+  selected_workflows = [
+    for workflow in ["testflight.yml", "testflight-costume.yml", "testflight-family.yml"] :
+    "dolphin-labs-hq/dolphin-labs/.github/workflows/${workflow}@refs/heads/main"
+  ]
+
+  lifecycle {
+    precondition {
+      condition     = data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].visibility == "private" && !data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].archived
+      error_message = "The Mac signing group requires the active private Dolphin Labs repository."
+    }
+  }
+}
+
 resource "github_repository_webhook" "runner_app_colton_games" {
   count      = local.runner_app_webhooks ? 1 : 0
   provider   = github.colton_games

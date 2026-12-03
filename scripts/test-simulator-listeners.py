@@ -47,7 +47,7 @@ class SimulatorListeners(unittest.TestCase):
             runner(717, "mini-4", "ios-pool", "mini", "mini-simulator"),
             runner(703, "mini-3", "ios-queue"),
             runner(318, "macbook-kidsports-1", "ios-pool", "macbook"),
-            runner(330, "air-1", "ios-pool"),
+            runner(331, "air-sign-1", "gww-signing"),
             runner(940, "macrun-unit-06", "ios-pool"),
             runner(701, "mini-1", "ios-pool", "mini"),
         ])
@@ -56,7 +56,6 @@ class SimulatorListeners(unittest.TestCase):
             "-X POST orgs/dolphin-labs-hq/actions/runners/717/labels -f labels[]=ios-simulator --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/703/labels -f labels[]=ios-simulator --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/318/labels -f labels[]=ios-simulator --silent",
-            "-X POST orgs/dolphin-labs-hq/actions/runners/330/labels -f labels[]=ios-simulator --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/940/labels -f labels[]=ios-simulator --silent",
         ])
 
@@ -65,19 +64,20 @@ class SimulatorListeners(unittest.TestCase):
             runner(717, "mini-4", "ios-simulator"),
             runner(703, "mini-3", "ios-simulator"),
             runner(318, "macbook-kidsports-1", "ios-simulator"),
-            runner(330, "air-1", "ios-simulator"),
+            runner(331, "air-sign-1", "gww-signing", "ios-simulator"),
             runner(940, "macrun-unit-06", "ios-simulator"),
             runner(702, "mini-2", "ios-simulator"),
         ])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["-X DELETE orgs/dolphin-labs-hq/actions/runners/702/labels/ios-simulator --silent"])
+        # The signing runner (dolphin-labs #1891) takes no simulator job.
+        self.assertEqual(calls, ["-X DELETE orgs/dolphin-labs-hq/actions/runners/331/labels/ios-simulator --silent",
+                                 "-X DELETE orgs/dolphin-labs-hq/actions/runners/702/labels/ios-simulator --silent"])
 
     def test_already_right_changes_nothing(self):
         result, calls = self.run_script([
             runner(717, "mini-4", "ios-simulator"),
             runner(703, "mini-3", "ios-simulator"),
             runner(318, "macbook-kidsports-1", "ios-simulator"),
-            runner(330, "air-1", "ios-simulator"),
             runner(940, "macrun-unit-06", "ios-simulator"),
         ])
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -86,30 +86,28 @@ class SimulatorListeners(unittest.TestCase):
 
     def test_a_missing_or_doubled_listener_changes_nothing(self):
         for runners in (
-            [runner(717, "mini-4"), runner(703, "mini-3"), runner(330, "air-1"), runner(940, "macrun-unit-06")],
+            [runner(717, "mini-4"), runner(703, "mini-3"), runner(940, "macrun-unit-06")],
             [runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"), runner(319, "macbook-kidsports-1"),
-             runner(330, "air-1"), runner(940, "macrun-unit-06")],
+             runner(940, "macrun-unit-06")],
         ):
             result, calls = self.run_script(runners)
             self.assertEqual(result.returncode, 1)
             self.assertIn("macbook-kidsports-1 is registered", result.stderr)
             self.assertEqual(calls, [])
-        # The Air's runner missing (its VM not registered yet) changes nothing either.
-        result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"),
-                                         runner(940, "macrun-unit-06")])
+        # The rented Mac missing changes nothing either.
+        result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1")])
         self.assertEqual(result.returncode, 1)
-        self.assertIn("air-1 is registered 0 times", result.stderr)
+        self.assertIn("macrun-unit-06 is registered 0 times", result.stderr)
         self.assertEqual(calls, [])
 
     def test_a_dry_run_says_and_does_not_change(self):
         result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"),
-                                         runner(330, "air-1"), runner(940, "macrun-unit-06")], "--dry-run")
+                                         runner(940, "macrun-unit-06")], "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
         self.assertIn("mini-4: add ios-simulator", result.stdout)
         self.assertIn("mini-3: add ios-simulator", result.stdout)
         self.assertIn("macbook-kidsports-1: add ios-simulator", result.stdout)
-        self.assertIn("air-1: add ios-simulator", result.stdout)
 
     def test_anything_else_is_refused(self):
         result, _ = self.run_script([], "--now")
