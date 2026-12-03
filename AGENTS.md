@@ -2239,6 +2239,136 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against
   its real routes.
 
+### The Family key broker (family-key-broker.tf, modules/family-key-broker)
+
+A7 of dolphin-labs `docs/family/PRODUCTION.md` (and `ENCRYPTION.md` 5.3; the owner chose the federated role on
+2026-12-02, dolphin-labs#3340): the AWS side of the broker in Family's identity instance. Each environment gets its own
+set, in its own account:
+
+- **The key.** A symmetric multi-Region KMS key that encrypts ("wraps") the identity instance's root keys (`kmsWrapper`
+  in `services/identity`). KMS rotates it in place every year; no key is ever scheduled for deletion, which replaces
+  `docs/IDENTITY.md`'s rotate-and-destroy bound (PRODUCTION.md, "Encryption keys"). Terraform's 30-day deletion window
+  and `prevent_destroy` cover only Terraform's own requests. Production adds a replica in the recovery Region. The alias
+  is `alias/family-<env>-key-broker`.
+- **The key policies.** Both keys enforce the same use and retention rules; only production's primary allows
+  replication, and only to the recovery Region.
+  - No account-root statement: the key policy does not delegate access to the account's IAM policies.
+  - The broker role may call `Encrypt` and `Decrypt` only, and only with the context `{"dolphin-identity": "root/*"}`
+    and no other context key. The context is a constant in the module, matching `kmsWrapper`: a change to one is a
+    change to the other.
+  - The administering role (production: A1's `FamilyAccountBootstrapRole`; staging: `OrganizationAccountAccessRole`),
+    which this repository applies with in that account, manages the keys and their policies. Under the policies as
+    written it cannot use them, rotate them on demand, disable their rotation or move the primary Region.
+  - Every principal, the administering role included, is refused `ScheduleKeyDeletion`, `DisableKey` and `CreateGrant`.
+- **The account guards.** Two service control policies from the management account, attached to the environment's
+  account only (two of the ten Organizations allows on an account). They hold even if a key policy were rewritten from
+  inside the account. Like every service control policy, they govern principals in that account only, not an AWS
+  service or another account:
+  - the identity guard, attached before anything else is made: nobody deletes or passes the broker role or the
+    administering role, and only the administering role changes the broker role, its federation provider, itself, or
+    the alarm's rules, targets, roles and delivery alarm. Each environment's workload apply role
+    (`family-terraform`, `family-prod-terraform`) has `AdministratorAccess` and is refused these. In the recovery
+    Region, which A1 opens to EventBridge for this alarm alone, no rule but the key guard's may be made or changed;
+  - the key guard, attached once the keys exist: nobody, the administering role included, deletes, disables or grants
+    on the broker's keys, or rewrites a key policy with KMS's lockout check turned off (the check that refuses a policy
+    its caller could not change again).
+
+  Lifting a guard is an Organizations change, which only the management account makes.
+- **What the guards leave to the administering role.** It is trusted fully: A1 makes the jumpbox's apply principal the
+  only administrator of these accounts. It can rewrite a key policy (to let another principal, even one in another
+  account, use a key) or the broker role's trust, and so could assume the broker role and use the key. A key-policy
+  change pages the owner in production; a trust change and the use that follows show in CloudTrail (IAM's change and
+  the broker's own `Decrypt`), not in the alarm. Its changes go through this repository's review.
+- **The role.** `family-<env>-key-broker` can be assumed only through `AssumeRoleWithWebIdentity`, with a token from the
+  identity instance's own federation issuer, never the directory's person, app, device or model tokens. The trust pins
+  `aud` and `sub`. IAM reads `aud` from a token's `azp` claim when it has one, so the issuer signs these tokens with one
+  `aud` and no `azp`, and the trust also requires the token's own audience (`oaud`) to match whenever IAM sets it. A
+  guard policy on the role refuses it everything but `kms:Encrypt` and `kms:Decrypt` on its own keys. Sessions are
+  capped at one hour. KMS knows the role by its unique id, so the role has `prevent_destroy` and the guard refuses its
+  deletion.
+- **No grants, and no AWS service (proposed).** Neither key encrypts the database. RDS uses a key through grants, which
+  this key refuses. The proposal is that the database's recovery points (the instance and its second-Region copy) and
+  the dump bucket use keys of their own. The plan's text ties the recovery point to this key's replica, so
+  dolphin-labs#3585 asks for its wording to be clarified; this module decides nothing for the owner.
+- **The alarm (production; staging only if given a topic, for O8's test).** An EventBridge rule in each Region matches
+  `ScheduleKeyDeletion`, `DisableKey`, `PutKeyPolicy`, `CancelKeyDeletion`, `DisableKeyRotation`, `ReplicateKey` and
+  `UpdatePrimaryRegion` on any key in the account, as CloudTrail delivers them to that Region's bus, refused calls
+  included as far as CloudTrail delivers them (O8's deliberate fault, a refused `ScheduleKeyDeletion`, shows it does). The recovery Region's rule forwards to the primary Region's default bus. The primary rule publishes to A6's
+  alert topic through its own role (`family-<env>-key-guard-publish`), and a CloudWatch alarm pages through the same
+  topic if that delivery fails. Two gaps: a failed forward from the recovery Region is not alarmed (its metric stays in
+  that Region; O8's deliberate fault checks the path, and dolphin-labs#3585 tracks a standing check, to settle with O8
+  and A6 before production is switched on), and a topic that
+  refuses every publisher silences both. The topic, its subscriptions and the function that posts to the owner are
+  A6's, and A6 protects them.
+- **Audit.** The organization trail records every management event in both Regions, KMS's `Encrypt` and `Decrypt`
+  included; A1 adds the production account to the trail key's policy. A refused call from another account is logged
+  only in the caller's account, and does not reach this account's alarm.
+- **Off until first set.** While `local.family_key_broker_federation.<env>` has never been set, nothing is created.
+  Once an environment is on, setting it back to null is a plan that fails: the keys, the broker role and both guards
+  have `prevent_destroy`. Deleting the module call or those blocks would remove that protection, so never apply a
+  plan that destroys or replaces a key, the broker role or a guard. The order for each environment:
+  1. The owner confirms the identity instance's hostname (K1.3; dolphin-labs#3605 proposes the names).
+  2. K1's issuer-only first step: the federation issuer serves its OIDC discovery document and public signing keys
+     (JWKS), which AWS must be able to retrieve: not behind a Cloudflare Access sign-in, and not challenged by
+     Cloudflare's browser or bot checks. Only those two are public; signing and the application's routes keep their
+     own access rules.
+  3. That environment's federation object is set here and applied: staging first, production in a later change.
+  4. The checks after the apply, below.
+  5. K1 starts using the broker.
+- **Production, after A1.** Production is a second call of the module with A1's names, shown in the header of
+  `family-key-broker.tf`. The default provider stays the management account (for the guards); `aws.primary` and
+  `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
+  - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
+    calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
+    undo a deletion or a disabling there. The identity guard keeps that EventBridge opening to the key guard's rule.
+  - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
+    role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
+    cannot take the alarm. When the production call is added, A6's topic policy adds the module's
+    `alarm_topic_statement`, which lets the delivery alarm publish as CloudWatch. The publish role is in the same
+    account and needs no statement unless the topic policy refuses other principals.
+- **The administering role.** Never rename, delete or recreate it. KMS knows a role in a key policy by its unique id,
+  and with no account-root statement, a key whose only administrator is gone cannot be repaired from inside the
+  account. The identity guard refuses its deletion.
+- **After each apply** (not testable offline; PRODUCTION.md A7's acceptance and O8):
+  - the replica is created under A1's policy (A1 refuses `CreateKey` in the recovery Region unless
+    `kms:MultiRegionKeyType` is `REPLICA`, and AWS's documentation does not say whether the `CreateKey` that
+    `ReplicateKey` authorizes passes that check) and stays in step with the primary;
+  - a test wrap and unwrap works from the broker only, the replica decrypts a test object, and any other role is
+    refused;
+  - the alarm fires from a deliberate fault in each Region, and the delivery alarm fires when publishing is refused;
+  - each use is in CloudTrail, and both guards are attached to that environment's account only.
+- **Break-glass.** Under the guards nothing in the account can delete or disable a broker key; these steps are for a
+  guard that was lifted or a policy that was changed. Your own undo calls and every reviewed key-policy apply page too:
+  check the caller. Act at once: a key pending deletion or disabled already fails every wrap and unwrap, and its caller
+  may have chosen a seven-day wait. From the primary jumpbox, as the environment's administering role, with `--region`
+  set:
+  1. Find the broker's key ARNs (`terraform output family_key_broker`). The rule watches every key in the account, and
+     a refused call may name none. Read the event's `errorCode`, key and Region, and run `aws kms describe-key` on the
+     broker's key in that Region.
+  2. Refused, and the key is `Enabled`: nothing to restore. Find out who called, and why.
+  3. Allowed, and the key is `Enabled` (a `PutKeyPolicy`, `DisableKeyRotation`, `ReplicateKey` or
+     `UpdatePrimaryRegion`): read its policy, rotation status and replicas, find the caller, then step 6.
+  4. `PendingDeletion` or `PendingReplicaDeletion`: run `aws kms cancel-key-deletion`, then `aws kms enable-key` (a
+     cancelled deletion leaves the key disabled).
+  5. `Disabled`: run `aws kms enable-key`.
+  6. From the management account, check that both guards exist and are attached to the account. Then plan and apply
+     reviewed `main` from a fresh worktree and check that the follow-up plan is empty. That puts back both key policies
+     and both guards, as long as the key policy still lets the administering role call `PutKeyPolicy`. If it does not
+     (every call on the key is refused), stop and escalate to AWS Support: nothing in the account can repair it, and
+     that recovery is unverified.
+
+  In the recovery Region, A1's policy allows the two undo calls once its recovery actions include
+  `local.family_key_broker_recovery_actions`; until then both are refused there. KMS deletes no primary key while it
+  has a replica. No step deletes a key, and no principal gets a standing exception.
+- **Tests,** both run in `drift.yml`:
+  - `scripts/test-family-key-broker.py` renders the policies with Terraform's console and decides each request with a
+    small evaluator: the key policies, the trust, the role's guard, both account guards, the publish role and the topic
+    statement. It also reads from the configuration what a mocked plan cannot see (which role each policy is on, the
+    order the guards come in), and holds the recovery Region's call-by-call decision. This is offline evidence about
+    the policy text, not a live refusal.
+  - `modules/family-key-broker/tests` holds mocked plans of the production and staging shapes and the refused inputs.
+    CI initializes it with the provider the root's init installed from the root's lock file (`-plugin-dir`).
+
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
 
 The ej alias on dolphin-labs.dev receives through Cloudflare Email Routing (`dolphin-labs-email.tf`) and sends through
