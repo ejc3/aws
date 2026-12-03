@@ -219,8 +219,20 @@ else
   tart clone "$BASE" "$VM"
   tart set "$VM" --cpu $CPU --memory $MEMORY_MB --disk-size $DISK_GB
   echo "$VM cloned: $CPU cores, $MEMORY_MB MB, $DISK_GB GB"
+  # On the host, outside the VM: this VM was cloned from the base image by this script, so no pull request has run in it.
+  if [ -n "$SIGNING_RUNNER" ]; then mkdir -p "\$HOME/.local/state/mac-vm-setup" && touch "\$HOME/.local/state/mac-vm-setup/$VM.signing-fresh"; fi
 fi
 REMOTE
+
+# The signing runner's VM must be one this script cloned for signing (Codex on ejc3/aws#1243): a VM that ran pull
+# requests' code (air-ci ran air-ci-1 for the pool) can hold anything a job left in the admin's home, a ~/.zprofile or a
+# LaunchAgent, which would read the keychain password once the signing identities are there. The marker lives on the
+# host, where no job runs. To move an existing VM over: retire its runners, `tart delete` it on the host, run this again.
+if [ -n "$SIGNING_RUNNER" ] && ! on_host "test -f \$HOME/.local/state/mac-vm-setup/$VM.signing-fresh"; then
+  echo "$VM was not cloned fresh for signing: it ran pull requests' code. Retire its runners, delete it on the host" \
+    "(tart delete $VM) and run this again; no keychain is made in a VM a job has used." >&2
+  exit 1
+fi
 
 echo "2/4 its LaunchAgent"
 on_host bash -s <<REMOTE

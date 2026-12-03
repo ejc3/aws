@@ -36,6 +36,8 @@ if Path(sys.argv[0]).name == "ssh":
                                                          "ci/ci-coreaudio-check", "ci/ci-runner-keepalive", "ci/swift-test-shim",
                                                          "install-ci-sim-slots.sh"}
         print("test: installed CI test slots")
+    elif ".signing-fresh" in cmd and cmd.startswith("test -f"):
+        sys.exit(1 if config.get("signing_vm_reused") else 0)
     elif "Print :CFBundleShortVersionString" in cmd:
         print("27.0\n27A123")
     elif ".ci-vm-copied 2>" in cmd:
@@ -160,6 +162,18 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(calls, [
             "mini-3 ios-queue,ios-simulator,tart-vm", "mini-4 gww-ios,mini,ios-pool,ios-queue,tart-vm,mini-simulator,ios-simulator",
         ])
+
+    def test_the_signing_runner_refuses_a_vm_that_pull_requests_ran_in(self):
+        # Codex on #1243: air-ci ran air-ci-1 for the pool, so its home can hold a job's leftovers. Without the host's
+        # marker that this script cloned the VM for signing, nothing is made or registered in it.
+        result, calls = self.run_setup(vm="air-ci", fresh=True, signing_vm_reused=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("was not cloned fresh for signing", result.stderr)
+        self.assertNotIn("keychain", calls)
+        self.assertFalse([c for c in calls if c.startswith("air-sign-1")], calls)
+        # The pool's VM needs no marker: it gets no keychain.
+        result, _ = self.run_setup(fresh=True, signing_vm_reused=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_rust_alone_needs_no_registration_slots_or_vm_setup(self):
         result, calls = self.run_setup(mode="--rust")
