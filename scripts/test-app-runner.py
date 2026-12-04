@@ -663,6 +663,32 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(len(app.fake_dynamo.deleted), 1)
         self.assertEqual(len(ec2.attempts), 1, "a definite refusal must not be tried on every other pool")
 
+    def test_a_spot_quota_refusal_is_counted_and_published_once_at_the_end(self):
+        # #1250: the region's spot quota refused the Dolphin pool's launches and only the error alarm said so.
+        app, ec2, *_ = load_app()
+        ec2.refuse_code = "MaxSpotInstanceCountExceeded"
+        with self.assertRaises(app.LaunchRefused):
+            self.deliver(app)
+        refusals = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "LaunchRefusals"]
+        self.assertEqual(refusals, [{"MetricName": "LaunchRefusals", "Dimensions": [{"Name": "Reason", "Value": "spot-quota"}],
+                                     "Value": 1, "Unit": "Count"}])
+        self.assertEqual(app.REFUSALS, {}, "the count is cleared once published")
+
+    def test_no_refusal_publishes_no_refusal_metric(self):
+        app, ec2, *_ = load_app()
+        ec2.refuse_code = "UnauthorizedOperation"
+        with self.assertRaises(app.LaunchRefused):
+            self.deliver(app)
+        self.assertFalse([d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "LaunchRefusals"])
+
+    def test_a_lost_refusal_count_does_not_fail_the_invocation(self):
+        app, *_ = load_app()
+        app.count_refusal("spot-quota")
+        with mock.patch.object(app.fake_cloudwatch, "put_metric_data", side_effect=RuntimeError("down")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            app.flush_refusals()
+        self.assertIn("not published", out.getvalue())
+
     def test_throttling_is_ambiguous_and_keeps_the_claim(self):
         app, ec2, *_ = load_app()
         ec2.refuse_code = "RequestLimitExceeded"
@@ -2506,11 +2532,29 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
 
     def test_the_pool_backstop_is_the_doubled_burst_ceiling(self):
         # #1248: the backstop must not sit below the dolphin group's burst ceiling (runner-app.tf), or doubling that
-        # ceiling changes nothing; and it must fit us-west-1's spot quota (1,148 vCPUs) shared with the other pools.
+        # ceiling changes nothing.
         app = self.load()[0]
         self.assertEqual((app.DOLPHIN_GROUP_MAX_HOSTS, app.DOLPHIN_GROUP_MAX_VCPUS), (32, 1024))
         tf = (ROOT / "runner-app.tf").read_text()
         self.assertIn("burst_max_vcpus = 1024", tf)
+
+    def test_the_region_spot_quota_covers_every_app_pool_at_its_peak(self):
+        # #1250: at 1,148 vCPUs us-west-1's spot quota, not the backstop, stopped the pool. It must hold the Dolphin pool's
+        # backstop, imagine's and constellation's burst ceilings, colton-games at `max` hosts of its largest size and the
+        # two metal dev boxes (96 vCPUs each), and Terraform may only raise it.
+        app = self.load()[0]
+        tf = (ROOT / "runner-app.tf").read_text()
+        quota = int(re.search(r"app_runner_spot_quota_vcpus = (\d+)", tf).group(1))
+        default_burst = int(re.search(r"burst_max_vcpus = (\d+) # vCPUs per repo in burst", tf).group(1))
+        colton = int(re.search(r'"CoderColton/colton-games" += \{[^}]*max = (\d+)', tf).group(1))
+        peak = app.DOLPHIN_GROUP_MAX_VCPUS + 2 * default_burst + colton * VCPUS["xl"] + 2 * 96
+        self.assertGreaterEqual(quota, peak)
+        self.assertIn('quota_code   = "L-34B43A08"', tf)
+        self.assertIn("value        = max(local.app_runner_spot_quota_vcpus, data.aws_servicequotas_service_quota.app_runner_spot.value)", tf)
+        alarm = tf.split('resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota"')[1].split("\n}\n")[0]
+        self.assertIn('dimensions          = { Reason = "spot-quota" }', alarm)
+        self.assertIn('metric_name         = "LaunchRefusals"', alarm)
+        self.assertEqual(app.QUOTA_CODE, "MaxSpotInstanceCountExceeded")
 
     def test_shared_burst_limits_include_cross_repo_hosts_and_unseen_claims(self):
         # At the pool's backstop by hosts (all s), and by vCPUs (all xl): DOLPHIN_GROUP_MAX_HOSTS and _MAX_VCPUS.
@@ -2524,6 +2568,8 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
                 with mock.patch.object(app, "org_pool_token") as token:
                     self.assertEqual(app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", "1", new_size, [])[0], "cap")
                     token.assert_not_called()
+                # #1250: each backstop refusal is counted under its own reason.
+                self.assertEqual(app.REFUSALS, {"pool-hosts" if sizes[0] == "s" else "pool-vcpus": 1})
 
     def test_cross_repo_spot_attribution_and_cleanup_remain_inside_the_group(self):
         app, ec2 = self.load()

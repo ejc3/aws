@@ -118,7 +118,7 @@ locals {
     dolphin = {
       # Doubled on 2026-12-02 (owner: "our runners are clogged, double limits"): twice the burst ceiling of the
       # defaults (128 hosts, 1,024 vCPUs per repo; dolphin-labs' `max` backstop 128) and twice the budget, so the
-      # bigger burst does not throttle at once. us-west-1's spot quota (1,148 vCPUs) is the limit above it.
+      # bigger burst does not throttle at once. us-west-1's spot quota (app_runner_spot_quota, below) is the limit above it.
       burst_max       = 128
       burst_max_vcpus = 1024
       # After launch week the controller automatically returns to this standing budget.
@@ -823,6 +823,52 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_reconcile_silent" {
   statistic           = "SampleCount"
   period              = 300
   treat_missing_data  = "breaching"
+}
+
+# us-west-1's Standard spot vCPU quota (L-34B43A08, "All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests"),
+# which every app pool shares with the metal dev boxes and the fcvm runners' fallback (runner-autoscale.tf). At 1,148 it
+# stopped the Dolphin pool on 2026-12-04 (issue #1250): once #1249 raised the pool's own backstop to 1,024 vCPUs,
+# RunInstances answered MaxSpotInstanceCountExceeded with the pool near 20 hosts and colton-games' runners beside it.
+# The app pools at their peaks: the Dolphin pool 1,024 (DOLPHIN_GROUP_MAX_VCPUS, its production host inside it),
+# imagine and constellation 512 each (burst_max_vcpus), colton-games 512 (8 hosts, up to `xl`), 2,560 in all; the two
+# metal boxes add 192, so 3,072 leaves about 300 for the rest. A full fcvm fallback (up to 1,408) still meets it: Ohio is
+# that pool's primary. The current value is read at plan time and only ever raised (pbox-flavors.tf's pattern); the
+# apply files a RequestServiceQuotaIncrease, which AWS may grant in part or after review.
+locals {
+  app_runner_spot_quota_vcpus = 3072
+}
+
+data "aws_servicequotas_service_quota" "app_runner_spot" {
+  service_code = "ec2"
+  quota_code   = "L-34B43A08"
+}
+
+resource "aws_servicequotas_service_quota" "app_runner_spot" {
+  service_code = "ec2"
+  quota_code   = "L-34B43A08"
+  value        = max(local.app_runner_spot_quota_vcpus, data.aws_servicequotas_service_quota.app_runner_spot.value)
+}
+
+# A launch the spot quota refused (GitHubAppRunner/LaunchRefusals, Reason=spot-quota: app_runner.py count_refusal) in
+# two five-minute periods running: jobs are queueing behind the region's quota, not the controller's caps. The backstop
+# refusals (Reason=pool-hosts, pool-vcpus) are published beside it for the dashboard and are not alarmed: a burst at the
+# pool's ceiling is the ceiling working.
+resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-spot-quota"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 1
+  alarm_description   = "us-west-1's spot vCPU quota (L-34B43A08) refused app runner launches for 10+ minutes: jobs queue behind it (issue #1250)"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LaunchRefusals"
+  dimensions          = { Reason = "spot-quota" }
+  statistic           = "Sum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
 }
 
 # Per repo: the combined alarm above fires only when EVERY repo is saturated together, so one
