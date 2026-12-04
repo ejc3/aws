@@ -174,13 +174,19 @@ locals {
   # a viewer connects to is declared once, in ejc3/fcvm fleet/published-ports.json, copied here byte for byte as
   # fcvm-fleet-published-ports.json (scripts/test-fcvm-fleet.py fails when the copy differs from ejc3/fcvm main). The agent
   # allocates each mode's ports inside that mode's range and refuses a place outside it, so the agent's --tls-publish-base,
-  # its --windows and --minecraft counts and the fleet security group's port range all come from the same file.
+  # its --windows count and the fleet security group's port range all come from the same file. A range the file marks
+  # not published (Minecraft's, ejc3/fcvm#2119) is host-local: IPv4 viewers reach those places only through the host's
+  # front on 443, so the group does not admit it and its count is not the agent's --minecraft.
   fcvm_fleet_published_ports    = jsondecode(file("${path.module}/fcvm-fleet-published-ports.json"))
   fcvm_fleet_tls_port_ranges    = { for r in local.fcvm_fleet_published_ports.gpu_host_ipv4.ranges : r.mode => r }
   fcvm_fleet_slot_tls_port_base = local.fcvm_fleet_published_ports.gpu_host_ipv4.base
   fcvm_fleet_host_gpu_slots     = local.fcvm_fleet_tls_port_ranges.slot.count # a g4dn.metal's T4s
   fcvm_fleet_host_windows       = local.fcvm_fleet_tls_port_ranges.windows.count
-  fcvm_fleet_host_minecraft     = local.fcvm_fleet_tls_port_ranges.minecraft.count
+  # How many Minecraft servers a host runs, by environment. A host's bootstrap gives its image no more than the image's
+  # /etc/fcvm-fleet/minecraft.env says its agent runs (MINECRAFT_SERVERS_MAX), and 4 to an image without that line:
+  # an agent from before ejc3/fcvm#2119 refuses a fifth server.
+  fcvm_fleet_host_minecraft      = 16
+  fcvm_fleet_prod_host_minecraft = 4
 
   # Aggregated streaming (ejc3/fcvm#1232): each GPU host's aggregator, and the EC2 half's beside the coordinator, serve
   # browsers with TLS under per-launch names (agg-<host>-<token>, agg-ec2-<token>). Off: the page runs direct (one stream
@@ -199,17 +205,24 @@ locals {
   # the shared group also serves independently launched lab hosts. Opening a mode there is its own reviewed change: the
   # bootstrap and these ports together. Only these mode lists differ by region: every range is computed
   # from fcvm-fleet-published-ports.json by the one expression in fcvm_fleet_ipv4_viewer_ports, so a mode, count or base
-  # fcvm changes reaches every region's group together.
+  # fcvm changes reaches every region's group together. Only published ranges are admitted, and in us-east-1 the
+  # declaration's retired ranges too: ports an agent from before a range moved still listens on (Minecraft's view sockets
+  # at offsets 12 to 15, before ejc3/fcvm#2119), while a host can boot such an image (minecraft_host_amis below).
   fcvm_fleet_ipv4_viewer_modes = {
     "us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? [
-      for m in keys(local.fcvm_fleet_tls_port_ranges) : m if m != "aggregate" || local.fcvm_fleet_aggregated
+      for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated)
     ] : ["slot"]
     "us-east-2" = ["slot"]
     "us-west-2" = ["slot"]
   }
+  fcvm_fleet_ipv4_retired_ports = {
+    "us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? local.fcvm_fleet_published_ports.gpu_host_ipv4.retired : []
+    "us-east-2" = []
+    "us-west-2" = []
+  }
   fcvm_fleet_ipv4_viewer_ports = { for region, modes in local.fcvm_fleet_ipv4_viewer_modes : region => {
-    from = local.fcvm_fleet_slot_tls_port_base + min([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset]...)
-    to   = local.fcvm_fleet_slot_tls_port_base + max([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count]...) - 1
+    from = local.fcvm_fleet_slot_tls_port_base + min(concat([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset], [for r in local.fcvm_fleet_ipv4_retired_ports[region] : r.offset])...)
+    to   = local.fcvm_fleet_slot_tls_port_base + max(concat([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count], [for r in local.fcvm_fleet_ipv4_retired_ports[region] : r.offset + r.count])...) - 1
   } }
   fcvm_fleet_host_agent_args = join(" ", concat([
     "--dial wss://${local.fcvm_dev_agent_path}",
@@ -635,7 +648,7 @@ module "fcvm_fleet_east1" {
   windows_host_amis = concat(data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/cad0ddad"].ids, data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/c12ad070"].ids, ["ami-089b83ada9f380d5e"])
   # Minecraft mode (?mode=minecraft, ejc3/fcvm docs/fleet/minecraft.md): a host booted from the publisher's copy of the
   # 853eb034 host, the first with fcvm's --minecraft and the tile image (ejc3/fcvm#1757 to #1762), runs four Pumpkin
-  # servers (--minecraft 4), CPU-only fcvm VMs restored from a gold snapshot the agent makes of the tile image, each at
+  # servers (--minecraft 4, the most its agent runs), CPU-only fcvm VMs restored from a gold snapshot the agent makes of the tile image, each at
   # its own IPv6 address. Older images' agents have no --minecraft, so the argument follows the boot image. The
   # 0e910245 host (generation ten) carries ejc3/fcvm#1824, with which a restored server keeps its bots connected.
   minecraft_host_amis = concat(data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/853eb034"].ids, data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/0e910245"].ids, data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/cad0ddad"].ids)
