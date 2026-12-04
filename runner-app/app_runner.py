@@ -2461,10 +2461,13 @@ def deliver(repo, cfg, subnets, job, size):
 # not list), and takes them through deliver(), the webhook's own launch path, oldest first with the priority sizes ahead,
 # across every repo, until its work time ends. A job with a host already (the webhook's or an earlier tick's) comes back
 # 'exists' or 'claimed' and launches nothing; every cap and the budget bucket apply as they do to a delivery.
-# Of each minute, at most this much: the rest of the serialized function is the reconcile's and the deliveries'. With the
-# 45-second reserve it stays inside the 120-second timeout. A launch takes about 2 to 4 s, and one starts only while
-# LAUNCH_ATTEMPT_SECONDS of the work time is left.
-TICK_WORK_SECONDS = 20     # with the reconcile's up to 75 s every two minutes, under the minute the function has
+# Of each minute, the tick takes at most TICK_FIND_SECONDS to find jobs, then starts launches for TICK_LAUNCH_SECONDS,
+# the last of which may run its full LAUNCH_ATTEMPT_SECONDS: 29 s at worst, about 20 s when launches take their usual 2
+# to 4 s. With the reconcile's up to 75 s every two minutes that stays under the minute this one-at-a-time function has,
+# leaving the deliveries the rest. The launch window is its own, so a slow find can never leave too little time for a
+# launch attempt (out_of_time(LAUNCH_ATTEMPT_SECONDS) would then refuse every one).
+TICK_FIND_SECONDS = 8
+TICK_LAUNCH_SECONDS = 8
 TICK_CALL_BUDGET = 20       # GitHub calls per repo per tick to find jobs: the queued-run list's pages and their job lists
 TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy')
 # Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
@@ -2505,17 +2508,17 @@ def tick_order(item):
 def tick(repos, subnets, context):
     started = time.monotonic()
     seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
-    work_end = started + min(TICK_WORK_SECONDS, max(0.0, seconds - RESERVE_SECONDS))
-    RECONCILE_END[0] = DEADLINE[0] = work_end
+    hard_end = started + max(0.0, seconds - RESERVE_SECONDS)
+    find_end = min(hard_end, started + TICK_FIND_SECONDS)
+    RECONCILE_END[0] = DEADLINE[0] = find_end
     pending, failed, calls = [], [], {}
     found = collections.Counter()
     labels = {cfg['label'] for cfg in repos.values()}
     unscanned = set()   # labels with a repo whose queue this tick did not read to the end
     order = rotated(list(repos.items()), int(time.time() // 60))
-    # Find first, each repo in its share of half the work time (as the reconcile shares its time), so a slow repo
+    # Find first, each repo in its share of TICK_FIND_SECONDS (as the reconcile shares its time), so a slow repo
     # cannot leave the later ones nothing; then launch across all of them in one order, so the time goes to the oldest
     # waiting jobs wherever they are rather than to an equal share of each repo.
-    find_end = started + (work_end - started) / 2
     for index, (repo, cfg) in enumerate(order):
         t = time.monotonic()
         DEADLINE[0] = t + max(0.0, find_end - t) / (len(order) - index)
@@ -2536,7 +2539,8 @@ def tick(repos, subnets, context):
         if not complete[0]:
             unscanned.add(cfg['label'])
         calls[repo] = GITHUB_CALLS[0] - before
-    DEADLINE[0] = work_end
+    work_end = min(hard_end, time.monotonic() + TICK_LAUNCH_SECONDS + LAUNCH_ATTEMPT_SECONDS)
+    RECONCILE_END[0] = DEADLINE[0] = work_end
     launched, unlaunched, outcomes, stopped = collections.Counter(), collections.Counter(), {}, {}
     handled = collections.defaultdict(set)
     for repo, job_id, size, _ in sorted(pending, key=tick_order):

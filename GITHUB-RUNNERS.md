@@ -957,9 +957,10 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   every cap and the budget bucket. So a job the webhook already launched for comes back `exists` or `claimed`, and a
   late delivery after the tick does too. A repo stops at its first cap, as in the reconcile, and at an EC2 refusal of
   the launch itself (`LaunchRefused`: the quota, an authorization); a job whose own record or claim fails is skipped and
-  the rest go. The tick finds jobs in the first half of at most 20 seconds of work, each repo in its share of that half,
-  and launches in the rest, so its time goes to the oldest waiting jobs wherever they are rather than to an equal share of
-  each repo. 20 seconds a minute leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
+  the rest go. The tick finds jobs for up to 8 seconds, each repo in its share of them, then starts launches for 8
+  seconds more (the last may take its full 13-second attempt), so its time goes to the oldest waiting jobs wherever they
+  are rather than to an equal share of each repo, and a slow find never leaves too little time to launch. About 20
+  seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
   of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
   `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
   - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.

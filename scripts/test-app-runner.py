@@ -1706,6 +1706,24 @@ class TickTests(unittest.TestCase):
         self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "cc-games"), 0)
         self.assertIn("tick did not finish reading the queues of dolphin", log)
 
+    def test_a_slow_find_still_leaves_time_to_launch(self):
+        # Codex on #1252: with one window for both, a find that used its share left under LAUNCH_ATTEMPT_SECONDS and
+        # out_of_time(LAUNCH_ATTEMPT_SECONDS) refused every launch. Each GitHub call here takes a second.
+        app, ec2, *_ = load_app()
+        for run in range(100, 140):
+            self.queued_run(app, run=run, jobs=(run * 10,), labels=["ubuntu-latest"])
+        self.queued_run(app, run=99, jobs=(51,))   # the oldest run, with our job
+        clock = [1000.0]
+        fake = app.github
+        def slow(method, path, pat, body=None):
+            clock[0] += 1.0
+            return fake(method, path, pat, body)
+        app.github = slow
+        with mock.patch.object(app.time, "monotonic", side_effect=lambda: clock[0]):
+            result, log = self.tick(app)
+        self.assertIn(f"{DOLPHIN}: tick stopped", log, "its find ran out of time with runs left to read")
+        self.assertEqual(self.launched_jobs(ec2), ["51"])
+
     def test_the_tick_reads_the_oldest_queued_runs_first(self):
         # GitHub lists newest first; with a backlog past the call budget the oldest runs must be the ones reached.
         app, ec2, *_ = load_app()
