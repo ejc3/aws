@@ -986,10 +986,13 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     launch for: refused by every pool, a launch that raised, or not reached in its time; 0 when none). Jobs waiting at a
     cap or the budget's group wait are not counted: that is the cap working (`LaunchRefusals` and `Throttled` show when
     they bind). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched` that tick unless it
-    already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. The log line is
-    `<repo>: tick {outcome: count}; N GitHub calls`.
-  - **Alarm.** `github-app-runner-poller-unlaunched-<label>`: `PollerQueuedUnlaunched` above 0 in every 5 minutes of
-    15, or missing (a tick that stopped running, or never read the label's queues to the end).
+    already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. Every tick:
+    `PollerTicks`, its heartbeat. The log line is `<repo>: tick {outcome: count}; N GitHub calls`.
+  - **Alarms.** `github-app-runner-poller-unlaunched-<label>`: `PollerQueuedUnlaunched` above 0 in every 5 minutes of
+    15. A missing point is unknown, not failing: a busy dolphin-labs queue (18 queued runs on 2026-12-04) is more than
+    its share of the tick's find reads, and with missing as breaching the alarm fired on every busy hour. Jobs that really
+    wait fire `github-app-runner-queued-too-long-<label>` (the reconcile's own count). `github-app-runner-tick-silent`:
+    no `PollerTicks` for 15 minutes, a tick that stopped running.
 - **Spot reruns (#488).** A host is one-time spot, so when AWS reclaims it mid-job the runner dies, GitHub fails the job
   about ten minutes later ("The self-hosted runner lost communication with the server", no log), and nothing queues it
   again. On 2026-10-18 two `ejc3/imagine` jobs went that way during a burst of about 18 pull requests: one host

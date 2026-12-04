@@ -1820,7 +1820,18 @@ class TickTests(unittest.TestCase):
         self.assertIn("source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn", permission)
         unlaunched = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn('metric_name         = "PollerQueuedUnlaunched"', unlaunched)
-        self.assertIn('treat_missing_data  = "breaching"', unlaunched, "a tick that stops running must fire it too")
+        # An unread queue publishes no 0, and a busy dolphin-labs queue is never read to the end in the tick's share, so a
+        # missing point must not fire it; the heartbeat's own alarm sees a tick that stopped.
+        self.assertIn('treat_missing_data  = "notBreaching"', unlaunched)
+        silent = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_tick_silent" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "PollerTicks"', silent)
+        self.assertIn('treat_missing_data  = "breaching"', silent, "a tick that stops running must fire it")
+
+    def test_every_tick_publishes_its_heartbeat(self):
+        app, *_ = load_app()
+        self.tick(app)
+        beats = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "PollerTicks"]
+        self.assertEqual(beats, [{"MetricName": "PollerTicks", "Value": 1, "Unit": "Count"}])
 
 
 class BootstrapTests(unittest.TestCase):
