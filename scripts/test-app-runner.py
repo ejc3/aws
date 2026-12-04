@@ -2213,7 +2213,7 @@ class VcpuCapTests(unittest.TestCase):
         ec2.instances += hosts(IMAGINE, ["l"] * 5 + ["s"] * 3)          # 160 + 24 = 184 of 192: 8 left, room for one s
         self.assertEqual(self.ensure(app, cfg, 1, "s")[0], "launched", "8 vCPUs left fit an s host exactly")
         outcome, log = self.ensure(app, cfg, 2, "s")                     # 192 of 192 in use: nothing left
-        self.assertEqual(outcome, "cap", "at the vCPU cap (9 hosts, under the 24-host backstop) an s job waits")
+        self.assertEqual(outcome, "cap", "at the vCPU cap (9 hosts, under the host backstop) an s job waits")
         self.assertIn("at its cap of 192 vCPUs (192 in use, an s runner needs 8); job 2 waits", log)
         self.assertEqual(len(ec2.launched), 1)
 
@@ -2504,8 +2504,18 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
                 api.assert_any_call("POST", "/app/installations/456/access_tokens", "JWT",
                                     body={"permissions": {"organization_self_hosted_runners": "write"}})
 
+    def test_the_pool_backstop_is_the_doubled_burst_ceiling(self):
+        # #1248: the backstop must not sit below the dolphin group's burst ceiling (runner-app.tf), or doubling that
+        # ceiling changes nothing; and it must fit us-west-1's spot quota (1,148 vCPUs) shared with the other pools.
+        app = self.load()[0]
+        self.assertEqual((app.DOLPHIN_GROUP_MAX_HOSTS, app.DOLPHIN_GROUP_MAX_VCPUS), (32, 1024))
+        tf = (ROOT / "runner-app.tf").read_text()
+        self.assertIn("burst_max_vcpus = 1024", tf)
+
     def test_shared_burst_limits_include_cross_repo_hosts_and_unseen_claims(self):
-        for sizes, new_size in [(["s"] * 24, "s"), (["xl"] * 12, "s")]:
+        # At the pool's backstop by hosts (all s), and by vCPUs (all xl): DOLPHIN_GROUP_MAX_HOSTS and _MAX_VCPUS.
+        hosts, vcpus = self.load()[0].DOLPHIN_GROUP_MAX_HOSTS, self.load()[0].DOLPHIN_GROUP_MAX_VCPUS
+        for sizes, new_size in [(["s"] * hosts, "s"), (["xl"] * (vcpus // VCPUS["xl"]), "s")]:
             with self.subTest(sizes=sizes):
                 app, ec2 = self.load()
                 ec2.instances = aged(FILMS, sizes[:-1], 0)
@@ -2631,7 +2641,11 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
         app, ec2 = self.load()
         with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
             cfg = app.config()[0][DOLPHIN]
-            for existing, request in ((["s"] * 23, "s"), (["xl"] * 11 + ["l"], "xl")):
+            # One host and one l's vCPUs short of the backstop: the place kept for production.
+            room = app.DOLPHIN_GROUP_MAX_VCPUS - 2 * VCPUS["l"]
+            self.assertEqual(room % VCPUS["xl"], 0)
+            for existing, request in ((["s"] * (app.DOLPHIN_GROUP_MAX_HOSTS - 1), "s"),
+                                      (["xl"] * (room // VCPUS["xl"]) + ["l"], "xl")):
                 ec2.instances = aged(FILMS, existing, 0, first=100)
                 with self.subTest(existing=len(existing)), mock.patch.object(app, "org_pool_token") as token:
                     self.assertEqual(app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", "8", request, [])[0], "cap")

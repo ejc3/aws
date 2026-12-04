@@ -62,8 +62,12 @@ PROD_JOB = 'build and deploy dolphin-labs-prod'
 PROD_SIZE = 'prod-l'
 # The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
 PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
-DOLPHIN_GROUP_MAX_HOSTS = 24
-DOLPHIN_GROUP_MAX_VCPUS = 768
+# The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
+# and 768 vCPUs on 2026-12-04 (#1248): #1229 doubled the dolphin group's burst_max_vcpus to 1024 (owner: "our runners
+# are clogged, double limits"), but this backstop still stopped the pool at 23 hosts with CI and the merge queue queued.
+# 1024 vCPUs is the group's burst ceiling and fits us-west-1's 1,148-vCPU spot quota, shared with the other app runners.
+DOLPHIN_GROUP_MAX_HOSTS = 32
+DOLPHIN_GROUP_MAX_VCPUS = 1024
 ORG_GROUP_TAG = 'RunnerGroup'
 ORG_RUNNERS_PATH = f'/orgs/{DOLPHIN_ORG}/actions/runners'
 CANONICAL_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
