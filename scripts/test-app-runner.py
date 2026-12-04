@@ -1678,9 +1678,11 @@ class TickTests(unittest.TestCase):
         self.queued_run(app, run=7, jobs=(71, 72), repo=COLTON, labels=["self-hosted", "cc-games", "s"])
         result, log = self.tick(app)
         self.assertEqual(ec2.launched, [])
-        self.assertEqual(result["unlaunched"], {"cc-games": 2}, "the second job waits behind the first at the cap")
-        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "cc-games"), 2)
+        # Waiting at the cap is the cap working: not counted, so a burst at its ceiling does not page.
+        self.assertEqual(result["unlaunched"], {})
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "cc-games"), 0)
         self.assertIn("CoderColton/colton-games: at its cap of 3 runners; job ", log)
+        self.assertIn("CoderColton/colton-games: tick {'cap': 2}", log, "the second waits behind the first, at the cap")
 
     def test_the_tick_bounds_the_github_calls_it_spends_finding_jobs(self):
         app, ec2, *_ = load_app()
@@ -1699,6 +1701,68 @@ class TickTests(unittest.TestCase):
         published = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "PollerGitHubCalls"
                      and d["Dimensions"] == [{"Name": "Repo", "Value": DOLPHIN}]]
         self.assertEqual([d["Value"] for d in published], [app.TICK_CALL_BUDGET])
+        # Its queue was not read to the end, so no 0 says it is empty (Codex, #1252); the other labels' are.
+        self.assertIsNone(self.metric(app, "PollerQueuedUnlaunched", "dolphin"))
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "cc-games"), 0)
+        self.assertIn("tick did not finish reading the queues of dolphin", log)
+
+    def test_the_tick_reads_the_oldest_queued_runs_first(self):
+        # GitHub lists newest first; with a backlog past the call budget the oldest runs must be the ones reached.
+        app, ec2, *_ = load_app()
+        for run in range(149, 99, -1):   # newest first, as GitHub answers
+            self.queued_run(app, run=run, jobs=(run * 10,), labels=["ubuntu-latest"])
+        self.tick(app)
+        jobs = [c[1] for c in app.github.calls if re.search(rf"/repos/{DOLPHIN}/actions/runs/\d+/jobs", c[1])]
+        self.assertEqual(jobs[0].split("/")[-2], "100", "the oldest queued run first")
+
+    def test_what_the_tick_found_before_its_time_ran_out_is_kept(self):
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        self.queued_run(app, run=6, jobs=(61,))
+        fake = app.github
+        def slow(method, path, pat, body=None):
+            if "/runs/6/jobs" in path:
+                raise app.OutOfTime("GitHub")
+            return fake(method, path, pat, body)
+        app.github = slow
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            found = app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertEqual(set(found), {"51"})
+        self.assertFalse(complete[0])
+
+    def test_a_job_whose_launch_raises_neither_stops_its_repo_nor_is_saved_for_the_tick(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51, 52))
+        app.github.job_status[51] = 500   # its own record fails; job 52 must still launch
+        with self.assertRaises(RuntimeError):
+            self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["52"])
+        self.assertNotIn("error", app.WAITING_OUTCOMES, "a job that raised would raise again at the head of every tick")
+
+    def test_an_ec2_refusal_stops_the_repo_for_this_tick(self):
+        # The region's spot quota (or an authorization) refuses every launch of the repo the same way.
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51, 52))
+        ec2.refuse_code = "MaxSpotInstanceCountExceeded"
+        with self.assertRaises(RuntimeError), contextlib.redirect_stdout(io.StringIO()) as out:
+            app.handler({"tick": True}, None)
+        self.assertEqual(len(ec2.attempts), 1)
+        self.assertIn(f"{DOLPHIN}: tick {{'error': 1, 'not reached': 1}}", out.getvalue())
+
+    def test_the_tick_drops_what_it_handled_from_the_waiting_list(self):
+        # Otherwise each later tick delivers it again, oldest first, ahead of newer work, for up to five minutes.
+        app, ec2, *_ = load_app()
+        at = int(NOW.timestamp()) - 30
+        app.fake_dynamo.state[f"queue/{COLTON}"] = {
+            "group": {"S": f"queue/{COLTON}"}, "at": {"N": str(at)},
+            "jobs": {"S": json.dumps({"11": ["xl", at - 60], "12": ["xl", at - 50]})}}
+        app.github.job_status[12] = "in_progress"   # its host already has it
+        self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["11"])
+        item = app.fake_dynamo.state[f"queue/{COLTON}"]
+        self.assertEqual(json.loads(item["jobs"]["S"]), {}, "11 launched, 12 no longer queued")
+        self.assertEqual(item["at"]["N"], str(at), "the list keeps its age")
 
     def test_the_tick_takes_the_priority_sizes_and_then_the_oldest_jobs_first_across_repos(self):
         app, *_ = load_app()

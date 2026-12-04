@@ -943,20 +943,25 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   idle host's runner is deregistered before the host is terminated, and kept if GitHub refuses
   because it took a job since the listing)
   that never registered after 10 minutes, sat idle 10 minutes, or are older than 3 hours.
-  After its launches it stores the jobs it found and left waiting (not reached, deferred at its share, at a cap, refused
-  by every pool, or whose launch raised; the oldest 100) as `queue/<repo>` in the budget table, for the tick.
+  After its launches it stores the jobs it found and left waiting (not reached, deferred at its share, at a cap, or
+  refused by every pool; the oldest 100) as `queue/<repo>` in the budget table, for the tick. A job whose launch raised
+  is left out: it would raise again at the head of every tick.
 - **Tick (#1250).** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
   Every minute EventBridge rule `github-app-runner-tick` invokes the same function with `{"tick": true}`. For each
-  served repo it lists the queued runs (`GET /actions/runs?status=queued`, paged) and the jobs of each
-  (`jobs?filter=latest`), at most 20 GitHub calls a repo, and adds what the last reconcile left waiting (`queue/<repo>`,
+  served repo it lists the queued runs oldest first (`GET /actions/runs?status=queued`, walked back from the last page as
+  the reconcile does) and the jobs of each (`jobs?filter=latest`), at most 20 GitHub calls a repo, and adds what the last reconcile left waiting (`queue/<repo>`,
   used only while under 5 minutes old). That list is how it reaches a queued job of a run already in progress (a later
   stage of a workflow), which it does not list itself. It then takes every job found, across all repos, production first, then `lp`,
   `lq` and the rest, each oldest first, through `deliver()`, the webhook's own path: GitHub's record of the job must
   still say queued, and `ensure_runner()` launches only for a job with no host tagged for it and no live claim, within
   every cap and the budget bucket. So a job the webhook already launched for comes back `exists` or `claimed`, and a
-  late delivery after the tick does too. A repo stops at its first cap, as in the reconcile. The tick finds jobs in the
-  first half of at most 40 seconds of work and launches in the rest, so its time goes to the oldest waiting jobs wherever
-  they are rather than to an equal share of each repo.
+  late delivery after the tick does too. A repo stops at its first cap, as in the reconcile, and at an EC2 refusal of
+  the launch itself (`LaunchRefused`: the quota, an authorization); a job whose own record or claim fails is skipped and
+  the rest go. The tick finds jobs in the first half of at most 20 seconds of work, each repo in its share of that half,
+  and launches in the rest, so its time goes to the oldest waiting jobs wherever they are rather than to an equal share of
+  each repo. 20 seconds a minute leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
+  of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
+  `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
   - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
     The front received GitHub's deliveries and was never throttled. This function runs one
     execution at a time, though, and the 25 to 70 second reconciles held it: Lambda throttled the queued deliveries
@@ -977,11 +982,13 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     record in `deliver()`, again in `ensure_runner()` for the Dolphin pool, and a registration token for a repository
     runner). One DynamoDB read per repo per tick and one write per repo per reconcile.
   - **Metrics.** Per label, every tick: `PollerLaunched` and `PollerQueuedUnlaunched` (jobs it found queued and did not
-    launch for: a cap, the bucket, refused pools, or out of time; 0 when none). Per repo: `PollerGitHubCalls`. The log
-    line is `<repo>: tick {outcome: count}; N GitHub calls`.
+    launch for: refused by every pool, a launch that raised, or not reached in its time; 0 when none). Jobs waiting at a
+    cap or the budget's group wait are not counted: that is the cap working (`LaunchRefusals` and `Throttled` show when
+    they bind). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched` that tick unless it
+    already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. The log line is
+    `<repo>: tick {outcome: count}; N GitHub calls`.
   - **Alarm.** `github-app-runner-poller-unlaunched-<label>`: `PollerQueuedUnlaunched` above 0 in every 5 minutes of
-    15, or missing (a tick that stopped running). A throttled bucket can trip it too; `Throttled` and `LaunchRefusals`
-    say which.
+    15, or missing (a tick that stopped running, or never read the label's queues to the end).
 - **Spot reruns (#488).** A host is one-time spot, so when AWS reclaims it mid-job the runner dies, GitHub fails the job
   about ten minutes later ("The self-hosted runner lost communication with the server", no log), and nothing queues it
   again. On 2026-10-18 two `ejc3/imagine` jobs went that way during a burst of about 18 pull requests: one host

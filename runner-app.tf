@@ -965,9 +965,10 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
 }
 
 # The tick publishes PollerQueuedUnlaunched for every label on every run, 0 when nothing waits: the queued jobs it found
-# and could not launch for (a cap, the bucket, refused pools, out of time). Every tick of 15 minutes finding one is a
-# pool that is not keeping up, half the time queued-too-long waits for; a throttled bucket trips it too (Throttled and
-# LaunchRefusals say which). Missing data is breaching: a tick that stopped running is the failure this exists to see.
+# and could not launch for (refused pools, a launch that raised, out of time), not those waiting at a cap or the budget's
+# group wait, which is the cap working. Every tick of 15 minutes finding one is a pool that is not keeping up, half the
+# time queued-too-long waits for. Missing data is breaching: a tick that stopped running, or one that never read a label's
+# queues to the end (it then publishes no 0 for it), is the failure this exists to see.
 resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
   for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])
   alarm_name          = "github-app-runner-poller-unlaunched-${each.key}"
