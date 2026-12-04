@@ -10,10 +10,12 @@
 #   {"owner": "...", "family": ["...", "..."], "staging_account": "...", "colton_games_site_admins": {"prod": [...], "nonprod": [...]},
 #    "dolphin_films": {"prod": {"seeds": [...], "admins": [...]}, "nonprod": {"seeds": [...], "admins": [...]}},
 #    "claude_master_dashboard": ["...", "..."], "dolphin_account": "...", "constellation_account": "...", "fcvm_fleet_account": "...",
-#    "astryx_account": "...", "family_account": "...", "dolphin_steve": "..."}
+#    "astryx_account": "...", "family_account": "...", "family_prod_account": "...", "family_backup_account": "...",
+#    "dolphin_steve": "..."}
 #   (dolphin_account, constellation_account, fcvm_fleet_account, astryx_account and family_account are the root addresses of
 #   the Dolphin, constellation, fcvm-fleet, astryx and Family member accounts, dolphin-account.tf, constellation-account.tf,
-#   fcvm-fleet-account.tf, astryx-account.tf and family-account.tf. dolphin_steve is optional: Steve's
+#   fcvm-fleet-account.tf, astryx-account.tf and family-account.tf. family_prod_account and family_backup_account are
+#   separate root addresses validated in family-production-accounts.tf. dolphin_steve is optional: Steve's
 #   address, which creates his Identity Center user and read-only assignment, dolphin-identity-center.tf. dolphin_films is
 #   read by no Terraform: an administrator loads its lists into the Worker dolphin-films-prod as FILMS_SEED_EMAILS and
 #   FILMS_ADMIN_EMAILS. claude_master_dashboard is optional: the people besides the
