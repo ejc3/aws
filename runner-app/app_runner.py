@@ -2487,11 +2487,15 @@ def tick_jobs(repo, cfg, pat, complete):
             if budget[0] <= 0 or out_of_time():
                 print(f'{repo}: tick stopped listing queued runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
                 return found
-            for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget):
+            jobs_read = [False]
+            for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget,
+                             complete=jobs_read):
                 size = job_size(cfg, job.get('labels')) if job.get('status') == 'queued' else None
                 if size and job.get('id') is not None:
                     created = parse_time(job.get('created_at'))
                     found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
+            if not jobs_read[0]:   # this run's job list stopped part way: the queue was not read to the end
+                return found
     except OutOfTime as stop:
         print(f'{repo}: tick stopped finding jobs at its time, before {stop}; keeping the {len(found)} found')
         return found

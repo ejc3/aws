@@ -1724,6 +1724,29 @@ class TickTests(unittest.TestCase):
         self.assertIn(f"{DOLPHIN}: tick stopped", log, "its find ran out of time with runs left to read")
         self.assertEqual(self.launched_jobs(ec2), ["51"])
 
+    def test_a_run_whose_job_list_was_cut_short_leaves_the_queue_unread(self):
+        # Codex on #1252: the last run's jobs ran past the call budget on their second page; every run had been listed,
+        # but not every job, so no 0 may say the label's queue is empty.
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=range(1000, 1101), labels=["ubuntu-latest"])   # 101 jobs: two pages
+        fake = app.github
+        def paged(method, path, pat, body=None):
+            answer = fake(method, path, pat, body)
+            m = re.search(r"/runs/5/jobs.*page=(\d+)", path)
+            if m:
+                page = int(m.group(1))
+                answer = {"jobs": answer["jobs"][(page - 1) * 100:page * 100]}
+            return answer
+        app.github = paged
+        complete = [None]
+        with mock.patch.object(app, "TICK_CALL_BUDGET", 2), contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertFalse(complete[0])
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertTrue(complete[0], "with the budget for both pages, it was read to the end")
+
     def test_the_tick_reads_the_oldest_queued_runs_first(self):
         # GitHub lists newest first; with a backlog past the call budget the oldest runs must be the ones reached.
         app, ec2, *_ = load_app()
