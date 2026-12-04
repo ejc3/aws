@@ -132,9 +132,10 @@ fails in either region fails the launch (fail closed: a host it cannot see may b
 Hosts in both regions are counted toward the caps, reused and reaped, and the launch grants
 allow exactly the listed regions' subnets, security groups and runner AMIs. Ohio is first for
 price: on 2026-10-03 its `c7gd.metal` spot was $0.38/h against $1.16 in us-west-1, so a
-fallback runner costs about three times as much. The fallback's ceiling is us-west-1's 1,148
-vCPU Standard spot quota, which the app runners share: the fcvm pools at their caps plus
-headroom would take 1,216 to 1,408 vCPU there. A region taken off the list is no longer
+fallback runner costs about three times as much. The fallback's ceiling is us-west-1's
+Standard spot quota (3,072 vCPU, `app_runner_spot_quota` in `runner-app.tf`; 1,148 until
+2026-12-04), which the app runners share: the fcvm pools at their caps plus headroom would take
+1,216 to 1,408 vCPU there, and the app pools at their peaks 2,560. A region taken off the list is no longer
 reaped, so drop one only once no runner is left in it.
 
 **Refusals are remembered for 10 minutes.** A pool that refused in this invocation
@@ -1125,7 +1126,11 @@ vCPUs**, and 66% of samples had no hosts. These are live host counts in `GitHubA
 booting hosts and excluding jobs still queued or using GitHub-hosted runners. Start with a shared
 burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget and throttling. Raised to **32 hosts and
 1024 vCPUs** on 2026-12-04 (#1248), the dolphin group's doubled burst ceiling: at 24 the pool stopped at 23 hosts with
-CI and the merge queue waiting.
+CI and the merge queue waiting. Above that ceiling sits us-west-1's Standard spot quota, which every app pool
+shares: at 1,148 vCPUs it refused the pool's launches (`MaxSpotInstanceCountExceeded`) the same day (#1250), and
+`app_runner_spot_quota` in `runner-app.tf` now holds it at 3,072, every app pool at its peak plus the metal boxes.
+Each refused launch is counted in `GitHubAppRunner/LaunchRefusals` by `Reason`: `spot-quota` (the region's quota;
+alarm `github-app-runner-spot-quota` after ten minutes of it), `pool-hosts` and `pool-vcpus` (this backstop).
 Compare queue age and cap refusals with actual concurrency after migration before resizing. GitHub
 can refuse even self-hosted jobs when its organization billing limit trips, as it did in
 [the November outage](https://github.com/dolphin-labs-hq/dolphin-labs/issues/1511); the pool does not

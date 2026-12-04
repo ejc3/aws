@@ -129,6 +129,36 @@ AMBIGUOUS_CODES = {'InternalError', 'InternalFailure', 'ServiceUnavailable', 'Un
                    'RequestLimitExceeded', 'Throttling', 'ThrottlingException', 'RequestTimeout',
                    'RequestTimeoutException'}
 
+# Launches a limit refused, counted through one invocation and published once at its end (flush_refusals) as
+# GitHubAppRunner/LaunchRefusals, by Reason (issue #1250: the pool queued twice, first at the Dolphin backstop, then at
+# AWS's us-west-1 spot quota, and neither showed as a metric):
+#   spot-quota  RunInstances answered MaxSpotInstanceCountExceeded: the region's spot vCPU quota, which every app pool
+#               and the fcvm fallback share (runner-app.tf, app_runner_spot_quota)
+#   pool-hosts  the Dolphin pool's host backstop, DOLPHIN_GROUP_MAX_HOSTS
+#   pool-vcpus  the Dolphin pool's vCPU backstop, DOLPHIN_GROUP_MAX_VCPUS (in burst; a throttled cap is the budget's)
+# A job that waits is counted once per round it waits. Only reasons that occurred are published, so a missing point is 0.
+QUOTA_CODE = 'MaxSpotInstanceCountExceeded'
+REFUSALS = {}
+
+
+def count_refusal(reason):
+    REFUSALS[reason] = REFUSALS.get(reason, 0) + 1
+
+
+def flush_refusals():
+    counts = dict(REFUSALS)
+    REFUSALS.clear()
+    if not counts:
+        return
+    try:
+        cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=[
+            {'MetricName': 'LaunchRefusals', 'Dimensions': [{'Name': 'Reason', 'Value': reason}],
+             'Value': n, 'Unit': 'Count'} for reason, n in sorted(counts.items())])
+    except Exception as error:
+        # A lost count must not fail the invocation (and page as a controller error); the log line keeps the count.
+        print(f'launch refusals {counts} not published: {type(error).__name__}')
+
+
 # A pool (instance type, AZ) that refused capacity goes to the back of the order for REFUSED_POOL_SECONDS, for every repo
 # and round, so the next launch starts with a pool that has not just said no. Issue #991: c7a in us-west-1c refused about
 # 108 launches in four hours, and every one of them tried it first before the c7i that then launched. One item in
@@ -1272,6 +1302,8 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
             # and retrying other pools or later rounds will not help. Make it loud.
             # str(error) carries AWS's encoded authorization message for a denial; an
             # administrator decodes it with `aws sts decode-authorization-message`.
+            if code == QUOTA_CODE:
+                count_refusal('spot-quota')
             raise LaunchRefused(f'{repo}: RunInstances refused job {job_id}: {code}: {error}') from error
         instance_id = response['Instances'][0]['InstanceId']
         with handoff():
@@ -1612,6 +1644,7 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
     cap = min(cap, hard_vcpus)
     if cfg.get('org_group') and len(hosts) + len(unseen) + others >= hard_hosts:
         print(f"{repo}: at its shared pool cap of {hard_hosts} hosts; job {job_id} waits{mode}")
+        count_refusal('pool-hosts')
         return 'cap'
     empty = not hosts and not unseen and not others
     if size == PROD_SIZE:
@@ -1629,6 +1662,8 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
         limit = 'throttled cap' if throttled else 'shared pool cap'
         print(f"{repo}: at its group's {limit} of {cap} vCPUs ({used} in use across budget {group}, an {size} "
               f"runner needs {need}); job {job_id} waits{mode}")
+        if not throttled:
+            count_refusal('pool-vcpus')
         return 'cap'
     return None
 
@@ -2229,6 +2264,13 @@ def rotated(order, round_no):
 
 
 def handler(event, context):
+    try:
+        return handle(event, context)
+    finally:
+        flush_refusals()
+
+
+def handle(event, context):
     started = time.monotonic()
     RECONCILE_END[0] = None
     DEADLINE[0] = float('inf')
