@@ -967,8 +967,10 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
 # The tick publishes PollerQueuedUnlaunched for every label on every run, 0 when nothing waits: the queued jobs it found
 # and could not launch for (refused pools, a launch that raised, out of time), not those waiting at a cap or the budget's
 # group wait, which is the cap working. Every tick of 15 minutes finding one is a pool that is not keeping up, half the
-# time queued-too-long waits for. Missing data is breaching: a tick that stopped running, or one that never read a label's
-# queues to the end (it then publishes no 0 for it), is the failure this exists to see.
+# time queued-too-long waits for. Missing data is not breaching: a tick that did not read a label's queues to the end
+# publishes no 0 for it (an unread queue is unknown, not empty), and a busy dolphin-labs queue (18 queued runs on
+# 2026-12-04) is more than its share of the tick's find reads, so missing as breaching paged on every busy hour. Jobs
+# that really wait are queued-too-long's (the reconcile's own OldestQueuedSeconds); a tick that stopped is tick-silent's.
 resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
   for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])
   alarm_name          = "github-app-runner-poller-unlaunched-${each.key}"
@@ -983,6 +985,25 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
   metric_name         = "PollerQueuedUnlaunched"
   dimensions          = { Label = each.key }
   statistic           = "Minimum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# The tick's heartbeat (PollerTicks, one a tick): none in 15 minutes is a tick that stopped running (its rule, its
+# permission, or every invocation failing before it publishes). Missing data is the signal here.
+resource "aws_cloudwatch_metric_alarm" "app_runner_tick_silent" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-tick-silent"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 1
+  alarm_description   = "github-app-runner's one-minute tick published no heartbeat for 15 minutes: nothing launches for queued jobs between webhooks and reconciles"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "PollerTicks"
+  statistic           = "SampleCount"
   period              = 300
   treat_missing_data  = "breaching"
 }

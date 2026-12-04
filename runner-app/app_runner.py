@@ -2601,6 +2601,9 @@ def tick(repos, subnets, context):
         print(f"tick did not finish reading the queues of {', '.join(sorted(unscanned))}")
     data += [{'MetricName': 'PollerGitHubCalls', 'Dimensions': [{'Name': 'Repo', 'Value': repo}], 'Value': n, 'Unit': 'Count'}
              for repo, n in sorted(calls.items())]
+    # The heartbeat: one per tick that got this far, whatever it found or read. Its alarm (github-app-runner-tick-silent)
+    # sees a tick that stopped running; PollerQueuedUnlaunched's treats a missing point as unknown, not failing.
+    data.append({'MetricName': 'PollerTicks', 'Value': 1, 'Unit': 'Count'})
     cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=data)
     if failed:
         raise RuntimeError(f'tick failed for {", ".join(sorted(set(failed)))}')
