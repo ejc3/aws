@@ -157,7 +157,8 @@ class FakeDynamo:
         self.buckets, self.bucket_reads, self.bucket_writes, self.conflicts, self.rival = {}, [], [], 0, None
         self.reruns = {}
         self.waiting = {}
-        # The controller's other items in the budget table: scan/<repo> (queue scan cursors) and pools/refused.
+        # The controller's other items in the budget table: scan/<repo> (queue scan cursors), pools/refused and queue/<repo>
+        # (what the last reconcile left waiting, for the tick).
         self.state = {}
 
     def put_rerun(self, Item, ConditionExpression, ExpressionAttributeValues, ExpressionAttributeNames):
@@ -186,7 +187,7 @@ class FakeDynamo:
         if Key["group"]["S"].startswith("waiting/"):
             item = self.waiting.get(Key["group"]["S"])
             return {"Item": dict(item)} if item else {}
-        if Key["group"]["S"].startswith(("scan/", "pools/")):
+        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/")):
             item = self.state.get(Key["group"]["S"])
             return {"Item": json.loads(json.dumps(item))} if item else {}
         self.bucket_reads.append(Key["group"]["S"])
@@ -203,7 +204,7 @@ class FakeDynamo:
                 assert ConditionExpression is None
                 self.waiting[group] = dict(Item)
                 return
-            if group.startswith(("scan/", "pools/")):
+            if group.startswith(("scan/", "pools/", "queue/")):
                 assert ConditionExpression is None
                 self.state[group] = json.loads(json.dumps(Item))
                 return
@@ -1587,6 +1588,134 @@ class Issue991Tests(unittest.TestCase):
         self.assertIn("'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}]", source)
         # Its state lives in the budget table, which the controller may already read and write, and nowhere new.
         self.assertIn('Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]\n        Resource = aws_dynamodb_table.runner_app_budget[0].arn', APP_TF)
+
+
+class TickTests(unittest.TestCase):
+    """The one-minute tick (app_runner.py tick()): launches for queued jobs with no webhook at all. On 2026-12-04
+    (ejc3/aws #1250) deliveries waited up to 299 s in this serialized function's queue and up to 46 in ten minutes were
+    dropped, while the reconcile launched 0 to 4 dolphin-labs hosts a round."""
+
+    LABELS = ["self-hosted", "dolphin", "l"]
+
+    def tick(self, app):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = app.handler({"tick": True}, None)
+        return result, out.getvalue()
+
+    def launched_jobs(self, ec2):
+        return [{t["Key"]: t["Value"] for t in kw["TagSpecifications"][0]["Tags"]}["JobId"] for kw in ec2.launched]
+
+    def metric(self, app, name, label):
+        values = [d["Value"] for _, data in app.fake_cloudwatch.metrics for d in data
+                  if d["MetricName"] == name and d["Dimensions"] == [{"Name": "Label", "Value": label}]]
+        return values[-1] if values else None
+
+    def queued_run(self, app, run=5, jobs=(51,), repo=DOLPHIN, labels=None):
+        app.github.runs[(repo, "queued")] = app.github.runs.get((repo, "queued"), []) + [run]
+        app.github.jobs[run] = [{"id": j, "status": "queued", "labels": list(labels or self.LABELS),
+                                 "created_at": (NOW - timedelta(minutes=10)).isoformat()} for j in jobs]
+
+    def test_a_job_whose_webhook_never_arrives_gets_its_runner_from_the_tick(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app)   # GitHub queued job 51; no workflow_job delivery ever reaches the controller
+        result, log = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"])
+        tags = {t["Key"]: t["Value"] for t in ec2.launched[0]["TagSpecifications"][0]["Tags"]}
+        self.assertEqual((tags["Repo"], tags["Size"]), (DOLPHIN, "l"))
+        self.assertEqual(result["launched"], {"dolphin": 1})
+        self.assertEqual(self.metric(app, "PollerLaunched", "dolphin"), 1)
+        for label in ("dolphin", "cc-games", "imagine"):   # every label, every tick: a silent tick is a failing one
+            self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", label), 0, label)
+        self.assertIn(f"{DOLPHIN}: tick {{'launched': 1}}", log)
+
+    def test_a_job_the_webhook_already_launched_for_is_not_launched_again(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app)
+        delivered = app.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {"id": 51, "labels": self.LABELS}}, None)
+        self.assertEqual(delivered["outcome"], "launched")
+        result, _ = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"], "the tick must find the webhook's host (its JobId tag or claim)")
+        self.assertEqual(result["launched"], {})
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "dolphin"), 0)
+        # And the other way round: a late delivery after the tick launches nothing.
+        app2, ec2b, *_ = load_app()
+        self.queued_run(app2)
+        self.tick(app2)
+        late = app2.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {"id": 51, "labels": self.LABELS}}, None)
+        self.assertEqual(late["outcome"], "exists")
+        self.assertEqual(self.launched_jobs(ec2b), ["51"])
+
+    def test_the_tick_launches_what_the_reconcile_left_waiting_in_a_run_already_in_progress(self):
+        # The tick lists only queued runs; a queued job of a run already in progress (a later stage of a workflow) reaches
+        # it through what the last reconcile found and could not launch for (save_waiting).
+        app, ec2, *_ = load_app()
+        hosts = [instance(f"i-{n}", COLTON, str(100 + n), 1) for n in range(3)]
+        ec2.instances += hosts
+        app.github.runs[(COLTON, "in_progress")] = [1]
+        app.github.jobs[1] = [{"id": 11, "status": "queued", "labels": ["self-hosted", "cc-games", "xl"]}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.handler({"reconcile": True}, None)
+        self.assertEqual(ec2.launched, [], "colton-games is at its cap of 3")
+        self.assertIn(f"queue/{COLTON}", app.fake_dynamo.state)
+        for host in hosts:
+            host["State"]["Name"] = "terminated"   # their jobs ended; the room is back before the next reconcile
+        result, _ = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["11"])
+        self.assertEqual(result["launched"], {"cc-games": 1})
+
+    def test_a_stale_waiting_list_is_not_used(self):
+        app, ec2, *_ = load_app()
+        app.fake_dynamo.state[f"queue/{COLTON}"] = {
+            "group": {"S": f"queue/{COLTON}"}, "at": {"N": str(int(NOW.timestamp()) - 600)},
+            "jobs": {"S": json.dumps({"11": ["xl", int(NOW.timestamp()) - 900]})}}
+        self.tick(app)
+        self.assertEqual(ec2.launched, [], "a list older than WAITING_MAX_AGE may name jobs long since run")
+
+    def test_the_tick_waits_at_a_cap_and_says_so(self):
+        app, ec2, *_ = load_app()
+        ec2.instances += [instance(f"i-{n}", COLTON, str(100 + n), 1) for n in range(3)]
+        self.queued_run(app, run=7, jobs=(71, 72), repo=COLTON, labels=["self-hosted", "cc-games", "s"])
+        result, log = self.tick(app)
+        self.assertEqual(ec2.launched, [])
+        self.assertEqual(result["unlaunched"], {"cc-games": 2}, "the second job waits behind the first at the cap")
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "cc-games"), 2)
+        self.assertIn("CoderColton/colton-games: at its cap of 3 runners; job ", log)
+
+    def test_the_tick_bounds_the_github_calls_it_spends_finding_jobs(self):
+        app, ec2, *_ = load_app()
+        for run in range(100, 150):   # 50 queued runs, none with our labels
+            self.queued_run(app, run=run, jobs=(run * 10,), labels=["ubuntu-latest"])
+        fake = app.github
+        def counted(*args, **kwargs):   # as the real github() counts every request it makes
+            app.GITHUB_CALLS[0] += 1
+            return fake(*args, **kwargs)
+        app.github = counted
+        result, log = self.tick(app)
+        listing = [c for c in fake.calls if c[1].startswith(f"/repos/{DOLPHIN}/actions/runs")]
+        self.assertEqual(len(listing), app.TICK_CALL_BUDGET, "one list of queued runs, then one call per run until the budget")
+        self.assertEqual(result["calls"][DOLPHIN], len([c for c in fake.calls if f"/repos/{DOLPHIN}/" in c[1]]))
+        self.assertIn(f"{DOLPHIN}: tick stopped listing queued runs at its budget", log)
+        published = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "PollerGitHubCalls"
+                     and d["Dimensions"] == [{"Name": "Repo", "Value": DOLPHIN}]]
+        self.assertEqual([d["Value"] for d in published], [app.TICK_CALL_BUDGET])
+
+    def test_the_tick_takes_the_priority_sizes_and_then_the_oldest_jobs_first_across_repos(self):
+        app, *_ = load_app()
+        pending = [(COLTON, "3", "s", 300), (DOLPHIN, "2", "l", 200), (DOLPHIN, "4", "lq", 400), (IMAGINE, "1", "s", 100)]
+        self.assertEqual([j for _, j, _, _ in sorted(pending, key=app.tick_order)], ["4", "1", "2", "3"])
+
+    def test_the_tick_runs_every_minute_and_its_alarms_watch_it(self):
+        rule = re.search(r'resource "aws_cloudwatch_event_rule" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('schedule_expression = "rate(1 minute)"', rule)
+        target = re.search(r'resource "aws_cloudwatch_event_target" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("input = jsonencode({ tick = true })", target)
+        self.assertIn("arn   = aws_lambda_function.runner_app[0].arn", target, "the same serialized function as deliveries")
+        permission = re.search(r'resource "aws_lambda_permission" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn", permission)
+        unlaunched = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "PollerQueuedUnlaunched"', unlaunched)
+        self.assertIn('treat_missing_data  = "breaching"', unlaunched, "a tick that stops running must fire it too")
 
 
 class BootstrapTests(unittest.TestCase):

@@ -19,6 +19,10 @@ correct:
     launches for queued jobs that have no runner (a lost delivery, a spot refusal), and
     terminates hosts that never registered (BOOT_GRACE), sat idle (IDLE_LIMIT) or outlived
     any job (MAX_LIFETIME). Offline runner records left by dead hosts are deleted.
+  * A tick every minute (EventBridge, `{"tick": true}`) launches for queued jobs without any webhook: the jobs of the
+    repos' queued runs, and the jobs the last reconcile found waiting (deferred at its time share, at a cap, refused).
+    It takes each through deliver(), the webhook's own path, so a job the webhook already launched for is not launched
+    for again, and every cap and the budget bucket apply. See tick().
   * A job that failed because AWS reclaimed its spot host mid-job is rerun once, when its run has finished: see
     "spot reruns". A real failure is never rerun.
 
@@ -35,6 +39,7 @@ instance role can read and delete only the parameter tagged with its own ARN. Th
 appears in user data.
 """
 import base64
+import collections
 import contextlib
 import hashlib
 import json
@@ -84,6 +89,8 @@ VOLUME_GB = int(os.environ.get('VOLUME_GB', '80'))
 # per repo, 120 calls is at most 3,600/hour, inside the token's 5,000.
 SCAN_CALL_BUDGET = 120
 MAX_RUN_PAGES = 10   # GitHub lists at most 1,000 runs for a status-filtered query
+# GitHub requests this invocation made, whatever made them (github() counts): the tick publishes its own per repo.
+GITHUB_CALLS = [0]
 
 # Bounded clients: botocore's defaults (60 s reads, several retries) let one stalled call eat a
 # repo's time share and the publishing reserve. Every call here fails in well under that.
@@ -170,6 +177,7 @@ REFUSED_POOLS_KEY = 'pools/refused'
 class LaunchRefused(Exception):
     pass
 
+
 def now():
     return datetime.now(timezone.utc)
 
@@ -206,6 +214,7 @@ def config():
 def github(method, path, pat, body=None):
     if not HANDOFF[0] and out_of_time():
         raise OutOfTime(f'GitHub {method} {path}')
+    GITHUB_CALLS[0] += 1
     req = urllib.request.Request(
         'https://api.github.com' + path, method=method,
         data=None if body is None else json.dumps(body).encode(),
@@ -820,7 +829,7 @@ def pages(repo, path, key, pat, budget, complete=None):
                 complete[0] = True
             return
         page += 1
-    print(f'{repo}: queue scan stopped at its budget of {SCAN_CALL_BUDGET} GitHub calls')
+    print(f'{repo}: queue scan stopped at its GitHub call budget or its time share')
 
 
 def run_key(run):
@@ -1029,6 +1038,58 @@ def save_scan_cursor(repo, cursor):
                                                         'after': {'S': json.dumps({k: list(v) for k, v in cursor.items()})}})
     except Exception as error:
         print(f'{repo}: could not store where the queue scan stopped ({type(error).__name__})')
+
+
+# What the last reconcile found queued and did not launch for, one item per repo in BUDGET_TABLE: {"at": epoch, "jobs":
+# {job id: [size, created epoch]}}. The tick (below) launches these through deliver() between reconciles: on 2026-12-04
+# the reconcile's turn for dolphin-labs ended at its time share on most rounds ("deferring queued launches for the next
+# turn"), with 0 to 4 launches a round, while most of the invocation's time went unused. Outcomes that leave a job
+# waiting: not reached (None), deferred, at a cap, every pool refused ('failed'), or its launch raised ('error').
+WAITING_PREFIX = 'queue/'
+WAITING_OUTCOMES = (None, 'deferred', 'cap', 'failed', 'error')
+WAITING_MAX_AGE = 5 * 60   # two and a half reconciles: an older list is stale and the next reconcile writes a new one
+WAITING_MAX_JOBS = 100     # bounds the item (DynamoDB's 400 KB) and the tick's work; the oldest are kept
+
+
+def save_waiting(repo, waiting):
+    """Store the jobs this round left waiting for the tick. Written after the repo's turn, as a handoff, while the
+    invocation's work time lasts: the turn that runs out is the one whose jobs most need it. Best effort: without it the
+    tick still finds the jobs of queued runs, and the next reconcile finds the rest."""
+    if not BUDGET_TABLE:
+        return
+    end = RECONCILE_END[0] if RECONCILE_END[0] is not None else DEADLINE[0]
+    if time.monotonic() + 11 >= end:   # one bounded call (connect 3 s, read 8 s) must not eat the invocation's reserve
+        print(f'{repo}: no time left to store the {len(waiting)} jobs this round left waiting')
+        return
+    t = now().timestamp()
+    oldest = sorted(waiting.items(), key=lambda kv: -kv[1][1])[:WAITING_MAX_JOBS]
+    jobs = {job: [size, int(t - age)] for job, (size, age) in oldest}
+    try:
+        with handoff():
+            dynamodb.put_item(TableName=BUDGET_TABLE, Item={'group': {'S': WAITING_PREFIX + repo},
+                                                            'at': {'N': str(int(t))}, 'jobs': {'S': json.dumps(jobs)}})
+    except Exception as error:
+        print(f'{repo}: could not store the jobs this round left waiting ({type(error).__name__})')
+
+
+def read_waiting(repo):
+    """{job id: (size, created epoch)} the last reconcile left waiting, {} when none, stale or unreadable."""
+    if not BUDGET_TABLE or out_of_time():
+        return {}
+    try:
+        item = dynamodb.get_item(TableName=BUDGET_TABLE, Key={'group': {'S': WAITING_PREFIX + repo}},
+                                 ConsistentRead=True).get('Item') or {}
+    except OutOfTime:
+        raise
+    except Exception as error:
+        print(f'{repo}: could not read the jobs the last reconcile left waiting ({type(error).__name__})')
+        return {}
+    try:
+        if now().timestamp() - int(item['at']['N']) > WAITING_MAX_AGE:
+            return {}
+        return {str(job): (str(v[0]), int(v[1])) for job, v in json.loads(item['jobs']['S']).items()}
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return {}
 
 
 def queued_age(job):
@@ -1873,6 +1934,8 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'deferred')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
+    save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
+                        if outcome_of.get(job) in WAITING_OUTCOMES})
     # The oldest queued job no live host covers (ensure_runner's 'exists' rule). A job GitHub still lists as queued while
     # its own host runs it (issue #531) is covered, so it does not count: no in-progress job names that host, so it is not
     # in `busy`, which holds only hosts running another job. Nor does one the listing still calls queued after its host
@@ -2275,6 +2338,12 @@ def handle(event, context):
     RECONCILE_END[0] = None
     DEADLINE[0] = float('inf')
     repos, subnets = config()
+    if event.get('tick'):
+        try:
+            return tick(repos, subnets, context)
+        finally:
+            RECONCILE_END[0] = None
+            DEADLINE[0] = float('inf')
     if event.get('reconcile') or event.get('source') == 'aws.events':
         # Each repo on its own: one repo's revoked token or GitHub timeout must not stop the
         # other's launches and reaping. The invocation still fails afterwards, for the alarm.
@@ -2359,3 +2428,113 @@ def deliver(repo, cfg, subnets, job, size):
         return {'ignored': 'no longer queued'}
     outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size, app_instances(repo))
     return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome}
+
+
+# ---------------------------------------------------------------- the tick: launches without a webhook
+# The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook". That night (ejc3/aws
+# #1250) the front received GitHub's deliveries, but this function runs one execution at a time: its asynchronous queue
+# throttled them (up to 716 throttles in ten minutes), they waited up to 299 s, and up to 46 in ten minutes passed the
+# 300-second event age and were dropped. The reconcile, the only other launcher, then launched 0 to 4 dolphin-labs hosts
+# a round: its turn is a share of the invocation and ended at that share on most rounds.
+#
+# So every minute this lists each served repo's queued runs (one paged list) and the jobs of those runs, adds the jobs
+# the last reconcile found waiting (save_waiting: those cover queued jobs of runs already in progress, which the tick does
+# not list), and takes them through deliver(), the webhook's own launch path, oldest first with the priority sizes ahead,
+# across every repo, until its work time ends. A job with a host already (the webhook's or an earlier tick's) comes back
+# 'exists' or 'claimed' and launches nothing; every cap and the budget bucket apply as they do to a delivery.
+# Of each minute, at most this much: the rest of the serialized function is the reconcile's and the deliveries'. With the
+# 45-second reserve it stays inside the 120-second timeout. A launch takes about 2 to 4 s, and one starts only while
+# LAUNCH_ATTEMPT_SECONDS of the work time is left.
+TICK_WORK_SECONDS = 40
+TICK_CALL_BUDGET = 20       # GitHub calls per repo per tick to find jobs: the queued-run list's pages and their job lists
+TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy')
+
+
+def tick_jobs(repo, cfg, pat):
+    """{job id: (size, created epoch)}: queued jobs with our labels in this repo's queued runs, and the jobs its last
+    reconcile left waiting. Queued runs come newest first from GitHub; each run's jobs cost one call."""
+    found, budget = dict(read_waiting(repo)), [TICK_CALL_BUDGET]
+    for run in pages(repo, f'/repos/{repo}/actions/runs?status=queued', 'workflow_runs', pat, budget):
+        if budget[0] <= 0 or out_of_time():
+            print(f'{repo}: tick stopped listing queued runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
+            break
+        for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget):
+            size = job_size(cfg, job.get('labels')) if job.get('status') == 'queued' else None
+            if size and job.get('id') is not None:
+                created = parse_time(job.get('created_at'))
+                found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
+    return found
+
+
+def tick_order(item):
+    """Production first, then `lp` and `lq`, then the rest; oldest first within each."""
+    _, job_id, size, created = item
+    return (size != PROD_SIZE, PRIORITY_ORDER.get(size, len(PRIORITY_ORDER)), created, job_id)
+
+
+def tick(repos, subnets, context):
+    started = time.monotonic()
+    seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
+    work_end = started + min(TICK_WORK_SECONDS, max(0.0, seconds - RESERVE_SECONDS))
+    RECONCILE_END[0] = DEADLINE[0] = work_end
+    pending, failed, calls = [], [], {}
+    found = collections.Counter()
+    labels = {cfg['label'] for cfg in repos.values()}
+    order = rotated(list(repos.items()), int(time.time() // 60))
+    # Find first, every repo within half the work time; then launch across all of them in one order, so the time goes
+    # to the oldest waiting jobs wherever they are rather than to an equal share of each repo.
+    find_end = started + (work_end - started) / 2
+    for repo, cfg in order:
+        DEADLINE[0] = find_end
+        before = GITHUB_CALLS[0]
+        try:
+            pat = repo_pat(cfg)
+            if pat:
+                pending += [(repo, job_id, size, created) for job_id, (size, created) in tick_jobs(repo, cfg, pat).items()]
+        except OutOfTime as stop:
+            print(f'{repo}: tick stopped finding jobs at its time, before {stop}')
+        except Exception as error:
+            failed.append(repo)
+            print(f'{repo}: tick failed to find jobs: {type(error).__name__}: {error}')
+        calls[repo] = GITHUB_CALLS[0] - before
+    DEADLINE[0] = work_end
+    launched, unlaunched, outcomes, stopped = collections.Counter(), collections.Counter(), {}, set()
+    for repo, job_id, size, _ in sorted(pending, key=tick_order):
+        cfg = repos[repo]
+        outcome = None
+        if repo not in stopped and not out_of_time(LAUNCH_ATTEMPT_SECONDS):
+            before = GITHUB_CALLS[0]
+            try:
+                result = deliver(repo, cfg, subnets, {'id': job_id}, size)
+                outcome = result.get('outcome') or ('not queued' if result.get('ignored') else result.get('skipped'))
+            except OutOfTime:
+                outcome = None
+            except Exception as error:
+                failed.append(repo)
+                outcome = 'error'
+                print(f'{repo}: tick launch for job {job_id} failed: {type(error).__name__}: {error}')
+            calls[repo] = calls.get(repo, 0) + GITHUB_CALLS[0] - before
+        if outcome in ('cap', 'deferred', 'error'):
+            stopped.add(repo)   # as the reconcile: once at a cap, every later job of the repo waits too
+        outcomes.setdefault(repo, collections.Counter())[outcome or 'not reached'] += 1
+        if outcome == 'launched':
+            launched[cfg['label']] += 1
+        elif outcome not in TICK_HANDLED:
+            unlaunched[cfg['label']] += 1
+        found[cfg['label']] += 1
+    for repo, counts in outcomes.items():
+        print(f'{repo}: tick {dict(counts)}; {calls.get(repo, 0)} GitHub calls')
+    RECONCILE_END[0] = None
+    DEADLINE[0] = float('inf')
+    # Every label every tick, 0 when nothing waits: the alarm on PollerQueuedUnlaunched treats a missing tick as failing.
+    data = []
+    for label in sorted(labels):
+        dims = [{'Name': 'Label', 'Value': label}]
+        data += [{'MetricName': 'PollerLaunched', 'Dimensions': dims, 'Value': launched[label], 'Unit': 'Count'},
+                 {'MetricName': 'PollerQueuedUnlaunched', 'Dimensions': dims, 'Value': unlaunched[label], 'Unit': 'Count'}]
+    data += [{'MetricName': 'PollerGitHubCalls', 'Dimensions': [{'Name': 'Repo', 'Value': repo}], 'Value': n, 'Unit': 'Count'}
+             for repo, n in sorted(calls.items())]
+    cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=data)
+    if failed:
+        raise RuntimeError(f'tick failed for {", ".join(sorted(set(failed)))}')
+    return {'found': dict(found), 'launched': dict(launched), 'unlaunched': dict(unlaunched), 'calls': calls}
