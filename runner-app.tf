@@ -540,8 +540,8 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
       },
       {
         # The budget buckets (app_runner.py update_bucket): a consistent read, then a write conditional on the version.
-        # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>) and the pools that
-        # recently refused capacity (pools/refused).
+        # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>), the pools that
+        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>).
         Sid      = "BudgetBuckets"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
@@ -665,7 +665,7 @@ resource "aws_lambda_function" "runner_app" {
 }
 
 # Deliveries arrive asynchronously from the front. No retry after an error: a retry after a
-# launch could double it, and the two-minute reconcile covers anything dropped.
+# launch could double it, and the one-minute tick and two-minute reconcile cover anything dropped.
 resource "aws_lambda_function_event_invoke_config" "runner_app" {
   count                        = var.enable_github_runner ? 1 : 0
   function_name                = aws_lambda_function.runner_app[0].function_name
@@ -694,6 +694,34 @@ resource "aws_lambda_permission" "runner_app_reconcile" {
   function_name = aws_lambda_function.runner_app[0].function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.runner_app_reconcile[0].arn
+}
+
+# The tick (app_runner.py tick()): every minute, launch for queued jobs without any webhook. It runs in the same function
+# as the deliveries and the reconcile, so the one-at-a-time rule that keeps a job from getting two hosts holds for it
+# too. On 2026-12-04 (#1250) deliveries waited up to 299 s in this function's queue and up to 46 in ten minutes were
+# dropped at the 300-second event age; the reconcile then launched 0 to 4 dolphin-labs hosts a round. A tick that is
+# itself throttled waits in the same queue, and the next one comes a minute later.
+resource "aws_cloudwatch_event_rule" "runner_app_tick" {
+  count               = var.enable_github_runner ? 1 : 0
+  name                = "github-app-runner-tick"
+  description         = "Launch for queued app-runner jobs without waiting for a workflow_job webhook"
+  schedule_expression = "rate(1 minute)"
+}
+
+resource "aws_cloudwatch_event_target" "runner_app_tick" {
+  count = var.enable_github_runner ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.runner_app_tick[0].name
+  arn   = aws_lambda_function.runner_app[0].arn
+  input = jsonencode({ tick = true })
+}
+
+resource "aws_lambda_permission" "runner_app_tick" {
+  count         = var.enable_github_runner ? 1 : 0
+  statement_id  = "AllowEventBridgeTick"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.runner_app[0].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn
 }
 
 # ============================================ alarms
@@ -934,6 +962,29 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   statistic           = "Maximum"
   period              = 300
   treat_missing_data  = "notBreaching"
+}
+
+# The tick publishes PollerQueuedUnlaunched for every label on every run, 0 when nothing waits: the queued jobs it found
+# and could not launch for (refused pools, a launch that raised, out of time), not those waiting at a cap or the budget's
+# group wait, which is the cap working. Every tick of 15 minutes finding one is a pool that is not keeping up, half the
+# time queued-too-long waits for. Missing data is breaching: a tick that stopped running, or one that never read a label's
+# queues to the end (it then publishes no 0 for it), is the failure this exists to see.
+resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
+  for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])
+  alarm_name          = "github-app-runner-poller-unlaunched-${each.key}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 0
+  alarm_description   = "Every one-minute tick for 15 minutes found queued [self-hosted, ${each.key}, ...] jobs it could not launch for, or the tick stopped running. Read the github-app-runner log ('tick'), LaunchRefusals and Throttled."
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "PollerQueuedUnlaunched"
+  dimensions          = { Label = each.key }
+  statistic           = "Minimum"
+  period              = 300
+  treat_missing_data  = "breaching"
 }
 
 # ejc3/imagine's spend, measured apart from the bucket: LiveVcpus is the controller's own host count, not the bucket's

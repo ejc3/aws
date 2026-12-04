@@ -943,6 +943,53 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   idle host's runner is deregistered before the host is terminated, and kept if GitHub refuses
   because it took a job since the listing)
   that never registered after 10 minutes, sat idle 10 minutes, or are older than 3 hours.
+  After its launches it stores the jobs it found and left waiting (not reached, deferred at its share, at a cap, or
+  refused by every pool; the oldest 100) as `queue/<repo>` in the budget table, for the tick. A job whose launch raised
+  is left out: it would raise again at the head of every tick.
+- **Tick (#1250).** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
+  Every minute EventBridge rule `github-app-runner-tick` invokes the same function with `{"tick": true}`. For each
+  served repo it lists the queued runs oldest first (`GET /actions/runs?status=queued`, walked back from the last page as
+  the reconcile does) and the jobs of each (`jobs?filter=latest`), at most 20 GitHub calls a repo, and adds what the last reconcile left waiting (`queue/<repo>`,
+  used only while under 5 minutes old). That list is how it reaches a queued job of a run already in progress (a later
+  stage of a workflow), which it does not list itself. It then takes every job found, across all repos, production first, then `lp`,
+  `lq` and the rest, each oldest first, through `deliver()`, the webhook's own path: GitHub's record of the job must
+  still say queued, and `ensure_runner()` launches only for a job with no host tagged for it and no live claim, within
+  every cap and the budget bucket. So a job the webhook already launched for comes back `exists` or `claimed`, and a
+  late delivery after the tick does too. A repo stops at its first cap, as in the reconcile, and at an EC2 refusal of
+  the launch itself (`LaunchRefused`: the quota, an authorization); a job whose own record or claim fails is skipped and
+  the rest go. The tick finds jobs for up to 8 seconds, each repo in its share of them, then starts launches for 8
+  seconds more (the last may take its full 13-second attempt), so its time goes to the oldest waiting jobs wherever they
+  are rather than to an equal share of each repo, and a slow find never leaves too little time to launch. About 20
+  seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
+  of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
+  `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
+  - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
+    The front received GitHub's deliveries and was never throttled. This function runs one
+    execution at a time, though, and the 25 to 70 second reconciles held it: Lambda throttled the queued deliveries
+    (up to 716 throttles in ten minutes), they waited in its asynchronous queue up to 299 s, and up to 46 in ten minutes
+    were dropped at the 300-second event age (`AsyncEventsDropped`), in almost every ten minutes from 00:40Z. The reconcile, the
+    only launcher without a webhook, saw those jobs (`OldestQueuedSeconds` is its own count) but launched 0 to 4
+    dolphin-labs hosts a round: its turn ended at its share on most rounds ("deferring queued launches for the next turn",
+    "reconcile stopped at its time share") while the invocations ended after 25 to 50 of their 75 seconds of work.
+    From 03:14Z to 03:30Z EC2 also refused 27 dolphin launches with `MaxSpotInstanceCountExceeded`: the account's Spot
+    vCPU quota (then 1,148 in us-west-1; #1251 raised it to 3,072) was at 1,120.
+  - **Why here and not a new function or a faster reconcile.** Launch decisions stay in one serialized function, which
+    is what keeps a job from getting two hosts; a second function would need its own locking. A reconcile every minute
+    would double its scan (up to 120 calls a repo a round) and hold the function twice as long. A GitHub Actions
+    schedule needs the runners that are missing, and a cron on a workstation or jumpbox is not infrastructure.
+  - **Cost.** 1,440 invocations a day (about 43,200 a month, inside Lambda's free tier at 256 MB for a few seconds
+    each when nothing waits). GitHub: one call per served repo per tick when no run is queued (60 an hour per repo's
+    token; 300 an hour for the five repos served on 2026-12-04), at most 20 per repo to find jobs, then two or three per job it tries (the job's
+    record in `deliver()`, again in `ensure_runner()` for the Dolphin pool, and a registration token for a repository
+    runner). One DynamoDB read per repo per tick and one write per repo per reconcile.
+  - **Metrics.** Per label, every tick: `PollerLaunched` and `PollerQueuedUnlaunched` (jobs it found queued and did not
+    launch for: refused by every pool, a launch that raised, or not reached in its time; 0 when none). Jobs waiting at a
+    cap or the budget's group wait are not counted: that is the cap working (`LaunchRefusals` and `Throttled` show when
+    they bind). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched` that tick unless it
+    already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. The log line is
+    `<repo>: tick {outcome: count}; N GitHub calls`.
+  - **Alarm.** `github-app-runner-poller-unlaunched-<label>`: `PollerQueuedUnlaunched` above 0 in every 5 minutes of
+    15, or missing (a tick that stopped running, or never read the label's queues to the end).
 - **Spot reruns (#488).** A host is one-time spot, so when AWS reclaims it mid-job the runner dies, GitHub fails the job
   about ten minutes later ("The self-hosted runner lost communication with the server", no log), and nothing queues it
   again. On 2026-10-18 two `ejc3/imagine` jobs went that way during a burst of about 18 pull requests: one host
@@ -1055,8 +1102,10 @@ a week, so a quiet stretch banks room for a busy day.
     about 23 (about $16), both under the refill, so the groups should spend most of their time in burst.
   - **It bounds dollars a day, not vCPUs at an instant.** At once, Imagine may hold 512 vCPUs, the dolphin repos about
     1,900 together (each under its own 512, Dolphin Labs 544 with its production host), and colton-games 512 (8 `xl`): about 2,900 vCPUs in all, against 1,472
-    (1,600 with dolphin-family) under the old caps; constellation adds its own 512, about 3,400 in all. The account's spot vCPU quota (`L-34B43A08`, us-west-1) bounds it
-    below that; past the quota, launches fail as capacity refusals and jobs wait.
+    (1,600 with dolphin-family) under the old caps; constellation adds its own 512, about 3,400 in all. The account's spot vCPU quota (`L-34B43A08`, us-west-1,
+    3,072 since 2026-12-04, `app_runner_spot_quota`) bounds it below that. Past the quota EC2 answers
+    `MaxSpotInstanceCountExceeded`, which is not a capacity refusal: no other pool is tried, the repo's round ends
+    there and the invocation fails (`github-app-runner-errors`), and `LaunchRefusals` counts it under `spot-quota`.
 - **Alarms.**
   - `github-app-runner-budget-throttled-<group>`: throttled for at least half the hour in more than 8 of the last 24
     hours. Throttling is the bucket working; a third of a day means the work no longer fits the budget.
@@ -1110,6 +1159,25 @@ aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRun
 ```
 
 `GitHubAppRunner/LiveRunners` and `LiveVcpus` use the `Repo` dimension.
+What the one-minute tick did, and which limits refused launches (`LaunchRefusals`, by `Reason`):
+
+```sh
+aws logs tail /aws/lambda/github-app-runner --region us-west-1 --since 30m --filter-pattern '"tick"'
+for m in PollerLaunched PollerQueuedUnlaunched; do
+  aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRunner \
+    --metric-name "$m" --dimensions Name=Label,Value=dolphin \
+    --start-time "$(date -u -d '30 minutes ago' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" \
+    --period 300 --statistics Sum --query 'sort_by(Datapoints,&Timestamp)[].[Timestamp,Sum]' --output text
+done
+for r in pool-hosts pool-vcpus spot-quota; do
+  aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRunner \
+    --metric-name LaunchRefusals --dimensions Name=Reason,Value="$r" \
+    --start-time "$(date -u -d '1 hour ago' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" \
+    --period 300 --statistics Sum --query 'sort_by(Datapoints,&Timestamp)[].[Timestamp,Sum]' --output text
+done
+```
+
+Deliveries that never ran show as `AsyncEventsDropped` on the function (`AWS/Lambda`, `FunctionName=github-app-runner`).
 `GitHubRunners/ScaleUpStarved` measures the separate fcvm metal pool by architecture.
 
 The `build and deploy dolphin-labs-prod` job uses the `dolphin-production` runner group and
