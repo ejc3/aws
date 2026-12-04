@@ -1049,7 +1049,7 @@ a week, so a quiet stretch banks room for a busy day.
     hosts launched in burst, which run on after a throttle until their jobs end (3 hours at most) while the level is
     already at or near zero; that spend is not carried as debt. The other exception is Dolphin Labs' production host: one `prod-l` (32 vCPUs) may
     launch while the group is throttled, beyond its throttled cap, for as long as its deploy runs. It counts toward the
-    pool's 768-vCPU shared ceiling and costs about $0.88/h over the refill while it runs. Measured over the 24 hours before this change, Imagine
+    pool's 1024-vCPU shared ceiling and costs about $0.88/h over the refill while it runs. Measured over the 24 hours before this change, Imagine
     averaged about 42 vCPUs (about $28 a day at these constants, about $25 at the spot prices paid) and dolphin-labs
     about 23 (about $16), both under the refill, so the groups should spend most of their time in burst.
   - **It bounds dollars a day, not vCPUs at an instant.** At once, Imagine may hold 512 vCPUs, the dolphin repos about
@@ -1116,14 +1116,16 @@ The `build and deploy dolphin-labs-prod` job uses the `dolphin-production` runne
 `cloudflare-stage.yml` on `refs/heads/main`. The controller verifies the live job and run before
 launching one 32-vCPU Spot runner. Production can start while CI is throttled or a sibling
 repository holds a reservation. A second production job waits for the first host to exit.
-The usual Dolphin bucket pays for the host, and the 24-host / 768-vCPU shared ceiling includes it.
+The usual Dolphin bucket pays for the host, and the 32-host / 1024-vCPU shared ceiling includes it.
 At full burst the pool reserves room for that one host. Staging and ordinary CI share the usual queue.
 
 **Sizing.** Across 4,032 matched five-minute CloudWatch samples from November 2 to November 16, 2026,
 the existing Dolphin Linux runners used at most **18 hosts and 608 vCPUs**; p95 was **5 hosts and 168
 vCPUs**, and 66% of samples had no hosts. These are live host counts in `GitHubAppRunner`, including
 booting hosts and excluding jobs still queued or using GitHub-hosted runners. Start with a shared
-burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget and throttling.
+burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget and throttling. Raised to **32 hosts and
+1024 vCPUs** on 2026-12-04 (#1248), the dolphin group's doubled burst ceiling: at 24 the pool stopped at 23 hosts with
+CI and the merge queue waiting.
 Compare queue age and cap refusals with actual concurrency after migration before resizing. GitHub
 can refuse even self-hosted jobs when its organization billing limit trips, as it did in
 [the November outage](https://github.com/dolphin-labs-hq/dolphin-labs/issues/1511); the pool does not
