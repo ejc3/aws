@@ -21,7 +21,7 @@ locals {
   # that launched). That shares the Standard spot quota with the parallel boxes (ohio-pbox.tf).
   # Launches fall back to us-west-1 when Ohio refuses (runner_regions), where the same pools
   # can take 640 + 576 to 768 = 1,216 to 1,408 vCPU of that region's Standard spot quota
-  # (3,072 vCPU: app_runner_spot_quota in runner-app.tf; 1,148 until 2026-12-04), which the app
+  # (1,600 vCPU granted on 2026-12-04 of the 3,072 app_runner_spot_quota asks for), which the app
   # runners share and can fill at their peaks. A full fallback then leaves them less while it lasts.
   runner_max_by_arch = {
     arm64  = 8

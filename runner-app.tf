@@ -861,7 +861,9 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_reconcile_silent" {
 # imagine and constellation 512 each (burst_max_vcpus), colton-games 512 (8 hosts, up to `xl`), 2,560 in all; the two
 # metal boxes add 192, so 3,072 leaves about 300 for the rest. A full fcvm fallback (up to 1,408) still meets it: Ohio is
 # that pool's primary. The current value is read at plan time and only ever raised (pbox-flavors.tf's pattern); the
-# apply files a RequestServiceQuotaIncrease, which AWS may grant in part or after review.
+# apply files a RequestServiceQuotaIncrease, which AWS may grant in part or after review. AWS granted 1,600 of the 3,072
+# on 2026-12-04 (support case 179635742000083, open for an appeal; issue #1259), so the pools' ceilings together can
+# still ask for more than the quota: app_runner_spot_usage, below, says when that is near.
 locals {
   app_runner_spot_quota_vcpus = 3072
 }
@@ -897,6 +899,43 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   statistic           = "Sum"
   period              = 300
   treat_missing_data  = "notBreaching"
+}
+
+# How much of that quota is in use (AWS/Usage ResourceCount, Standard/Spot vCPUs, as a share of SERVICE_QUOTA(): the
+# quota as it is, whatever was asked for), over 80% in two five-minute periods running. It fires before launches are
+# refused, while one pool's burst is filling the room another pool needs (issue #1259: 1,120 of 1,148 at 03:15 on
+# 2026-12-04, when dolphin-labs and colton-games were both refused). The fcvm runners' fallback and the metal boxes
+# count too: they share the quota.
+resource "aws_cloudwatch_metric_alarm" "app_runner_spot_usage" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-spot-quota-usage"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 80
+  alarm_description   = "us-west-1 spot vCPUs in use above 80% of the quota (L-34B43A08) for 10+ minutes: the next burst is refused (issue #1259)"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  treat_missing_data  = "notBreaching"
+
+  metric_query {
+    id          = "usage"
+    return_data = false
+    metric {
+      namespace   = "AWS/Usage"
+      metric_name = "ResourceCount"
+      dimensions  = { Service = "EC2", Resource = "vCPU", Type = "Resource", Class = "Standard/Spot" }
+      stat        = "Maximum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "pct"
+    expression  = "usage / SERVICE_QUOTA(usage) * 100"
+    label       = "Spot vCPUs in use, % of quota"
+    return_data = true
+  }
 }
 
 # Per repo: the combined alarm above fires only when EVERY repo is saturated together, so one
