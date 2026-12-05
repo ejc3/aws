@@ -86,6 +86,18 @@ class ClaimTests(unittest.TestCase):
             self.assertEqual(self.claim(home, "/s/a", "claim", PATH=bin_dir + ":" + os.environ["PATH"], PR_WATCH_METRIC="1"),
                              "owner")
 
+    def test_a_slow_publish_does_not_hold_the_claim_lock(self):
+        # Codex on #1269: the background publish inherited the lock's descriptor, so the next claim waited for it.
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as bin_dir:
+            fake = pathlib.Path(bin_dir) / "aws"
+            fake.write_text("#!/bin/sh\nsleep 3\n")
+            fake.chmod(0o755)
+            path = bin_dir + ":" + os.environ["PATH"]
+            self.assertEqual(self.claim(home, "/s/a", "claim", PATH=path, PR_WATCH_METRIC="1"), "owner")
+            started = time.monotonic()
+            self.assertEqual(self.claim(home, "/s/b", "claim", PATH=path, PR_WATCH_METRIC="1"), "other")
+            self.assertLess(time.monotonic() - started, 2, "the second claim waited on the first one's publish")
+
     def test_the_silent_alarm_reads_the_heartbeat_and_treats_missing_as_breaching(self):
         tf = (ROOT / "pr-watch-alarm.tf").read_text()
         for line in ('namespace           = "PRWatch"', 'metric_name         = "Heartbeat"', 'period              = 1800',

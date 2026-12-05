@@ -43,7 +43,7 @@ claim)
   echo owner
   if [[ "${PR_WATCH_METRIC:-1}" != 0 ]]; then
     (timeout 20 aws cloudwatch put-metric-data --region us-west-1 --namespace PRWatch --metric-name Heartbeat \
-      --value 1 --unit Count </dev/null >/dev/null 2>&1 &) || true
+      --value 1 --unit Count </dev/null >/dev/null 2>&1 9>&- &) || true   # 9>&-: the publish must not hold the claim lock
   fi
   ;;
 *)
