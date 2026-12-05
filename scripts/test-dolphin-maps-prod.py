@@ -143,8 +143,9 @@ elif "workers-prod/" in a:
     if p is None or os.environ.get("AWS_ACCESS_KEY_ID") != "ASIAFAKEDOLPHIN":
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     print(p)
-elif "--secret-id scrapingdog/api-key " in a or "--secret-id browserbase/credentials " in a:
-    source = "FAKE_SCRAPINGDOG" if "--secret-id scrapingdog/api-key " in a else "FAKE_BROWSERBASE"
+elif any("--secret-id %s " % n in a for n in ("scrapingdog/api-key", "browserbase/credentials", "therundown/api-key")):
+    source = ("FAKE_SCRAPINGDOG" if "--secret-id scrapingdog/api-key " in a else
+              "FAKE_THERUNDOWN" if "--secret-id therundown/api-key " in a else "FAKE_BROWSERBASE")
     if os.environ.get("AWS_ACCESS_KEY_ID") != "ASIAFAKEDOLPHIN" or source not in os.environ:
         sys.exit(254)
     print(os.environ[source])
@@ -192,18 +193,21 @@ class LoaderTests(unittest.TestCase):
         r = subprocess.run(["bash", str(SCRIPT), site], capture_output=True, text=True, env=env, timeout=60)
         return r, r.stdout + r.stderr
 
-    def test_scorebook_uses_only_its_two_keys_from_the_dolphin_news_secrets(self):
-        expected = {"SCRAPINGDOG_API_KEY": "fake-dog-key-938", "BROWSERBASE_API_KEY": "fake-browser-key-938"}
+    def test_scorebook_uses_only_its_three_keys_from_the_dolphin_secrets(self):
+        # The two scorebook fetch keys and TheRundown's (dolphin-labs #2205), each only its one field.
+        expected = {"SCRAPINGDOG_API_KEY": "fake-dog-key-938", "BROWSERBASE_API_KEY": "fake-browser-key-938",
+                    "THERUNDOWN_API_KEY": "fake-rundown-key-938"}
         private_project = "unused-private-project-938"
         r, out = self.run_loader(None, site="dolphin-labs",
                                  FAKE_SCRAPINGDOG=json.dumps({"SCRAPINGDOG_API_KEY": expected["SCRAPINGDOG_API_KEY"]}),
                                  FAKE_BROWSERBASE=json.dumps({"BROWSERBASE_API_KEY": expected["BROWSERBASE_API_KEY"],
-                                                             "BROWSERBASE_PROJECT_ID": private_project}))
+                                                             "BROWSERBASE_PROJECT_ID": private_project}),
+                                 FAKE_THERUNDOWN=json.dumps({"THERUNDOWN_API_KEY": expected["THERUNDOWN_API_KEY"]}))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), expected)
         self.assertIn("secret bulk --name dolphin-labs-prod", self.log.read_text())
         calls = self.aws_log.read_text()
-        for name in ("browserbase/credentials", "scrapingdog/api-key"):
+        for name in ("browserbase/credentials", "scrapingdog/api-key", "therundown/api-key"):
             read, = [line for line in calls.splitlines() if "--secret-id " + name + " " in line]
             self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=-", read)
         self.assertNotIn("workers-stage/", calls)
@@ -213,7 +217,8 @@ class LoaderTests(unittest.TestCase):
 
     def test_scorebook_refuses_a_missing_malformed_or_empty_provider_key_before_upload(self):
         good = {"FAKE_SCRAPINGDOG": '{"SCRAPINGDOG_API_KEY":"fake-dog-key-938"}',
-                "FAKE_BROWSERBASE": '{"BROWSERBASE_API_KEY":"fake-browser-key-938"}'}
+                "FAKE_BROWSERBASE": '{"BROWSERBASE_API_KEY":"fake-browser-key-938"}',
+                "FAKE_THERUNDOWN": '{"THERUNDOWN_API_KEY":"fake-rundown-key-938"}'}
         for field in good:
             for invalid in (None, "{broken-json", "{}", "[]", '{"BROWSERBASE_API_KEY":"[SENSITIVE]"}'):
                 with self.subTest(field=field, invalid=invalid):
@@ -227,6 +232,7 @@ class LoaderTests(unittest.TestCase):
                     self.assertFalse(self.log.exists(), "no partial update of the production Worker")
                     self.assertNotIn("fake-browser-key-938", out)
                     self.assertNotIn("fake-dog-key-938", out)
+                    self.assertNotIn("fake-rundown-key-938", out)
 
     def test_it_loads_both_dolphin_account_containers_into_the_prod_worker(self):
         r, out = self.run_loader(self.VALUES)

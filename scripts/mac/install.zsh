@@ -39,7 +39,7 @@ PLIST
   "$bin/mac-agents-md"
 }
 
-tools=(mac-build mac-build-shim)
+tools=(mac-build mac-build-shim mac-device)
 if [[ $mode = --build-only ]]; then
   mkdir -p -m 700 "$HOME/agent-work"
   chmod 700 "$HOME/agent-work"

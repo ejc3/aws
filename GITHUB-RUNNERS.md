@@ -132,9 +132,10 @@ fails in either region fails the launch (fail closed: a host it cannot see may b
 Hosts in both regions are counted toward the caps, reused and reaped, and the launch grants
 allow exactly the listed regions' subnets, security groups and runner AMIs. Ohio is first for
 price: on 2026-10-03 its `c7gd.metal` spot was $0.38/h against $1.16 in us-west-1, so a
-fallback runner costs about three times as much. The fallback's ceiling is us-west-1's 1,148
-vCPU Standard spot quota, which the app runners share: the fcvm pools at their caps plus
-headroom would take 1,216 to 1,408 vCPU there. A region taken off the list is no longer
+fallback runner costs about three times as much. The fallback's ceiling is us-west-1's
+Standard spot quota (`app_runner_spot_quota` in `runner-app.tf` asks for 3,072 vCPU; AWS granted 1,600 on
+2026-12-04, up from 1,148), which the app runners share: the fcvm pools at their caps plus headroom would take
+1,216 to 1,408 vCPU there, and the app pools at their peaks 2,560. A region taken off the list is no longer
 reaped, so drop one only once no runner is left in it.
 
 **Refusals are remembered for 10 minutes.** A pool that refused in this invocation
@@ -807,15 +808,24 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 - **Labels.** A job is served only if every label it asks for is one these runners carry:
   `self-hosted`, `linux`, `x64`, the repo label (`cc-games`, `dolphin`, `imagine` or `constellation`) and one size
   (`s` 2xlarge, `l` 8xlarge, `xl` 16xlarge). So `runs-on: [self-hosted, dolphin, l]`.
-  One more size, `lq`, is `l` for a merge queue's batch jobs alone (dolphin-labs' pooled queue, its
-  `MERGE_QUEUE_RUNNER_SIZE` variable): its runners carry `lq`, not `l`, so they take only those jobs, and the
-  controller launches for `lq` jobs first, ahead of older jobs of every other size (`PRIORITY_SIZES`), so a batch,
-  which is what lands on main, does not wait behind PR runs at the repo's cap.
+  One more size, `lq`, is `l` for what lands and releases: dolphin-labs' merge queue batches and main's own CI runs
+  (its pushes and the queue's control), through its `MERGE_QUEUE_RUNNER_SIZE` variable (dolphin-labs #3755): its runners
+  carry `lq`, not `l`, so no job on `l` can take them (the controller matches labels only: it does not check which
+  branch, event or workflow asks for `lq`, so the exclusivity is dolphin-labs' convention), and the controller launches for `lq` jobs first, ahead
+  of older jobs of every other size (`PRIORITY_SIZES`), so landing does not wait behind PR runs at the repo's cap.
+  **A launch is not a reservation.** The controller launches a host for one queued job, but GitHub gives the new
+  runner to whichever queued job its labels match, often a newer one. So the controller's oldest-first order holds
+  only between labels, never within one. On 2026-12-02 (dolphin-labs #3749), with dolphin-labs at its 512-vCPU
+  cap, the controller launched twelve `l` hosts for main's three waiting Family jobs, oldest first. Newer
+  pull-request jobs took every one (for example `i-0ce7f74378912c32b`, launched for job 143550486988, ran job
+  143561688668), and main's jobs waited 34 minutes until they were cancelled. A job class that must go first needs
+  its own label.
   And `lp`, `l` again, for the jobs that go ahead of even a batch: dolphin-labs' data refresh validations
   (`refresh-publish.yml`) and its production releases (`cloudflare-stage.yml`), through its
   `PRIORITY_RUNNER_SIZE` variable. The controller launches for `lp` first, then `lq`, then the rest, each oldest
   first (`PRIORITY_ORDER`). The production job's own lane (`prod-l`) also takes a release started after main's CI
-  (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077).
+  (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077), and one its CI
+  kicks once main's Linux gates pass (`repository_dispatch`, `main-ci-gates`).
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
@@ -933,6 +943,56 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   idle host's runner is deregistered before the host is terminated, and kept if GitHub refuses
   because it took a job since the listing)
   that never registered after 10 minutes, sat idle 10 minutes, or are older than 3 hours.
+  After its launches it stores the jobs it found and left waiting (not reached, deferred at its share, at a cap, or
+  refused by every pool; the oldest 100) as `queue/<repo>` in the budget table, for the tick. A job whose launch raised
+  is left out: it would raise again at the head of every tick.
+- **Tick (#1250).** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
+  Every minute EventBridge rule `github-app-runner-tick` invokes the same function with `{"tick": true}`. For each
+  served repo it lists the queued runs oldest first (`GET /actions/runs?status=queued`, walked back from the last page as
+  the reconcile does) and the jobs of each (`jobs?filter=latest`), at most 20 GitHub calls a repo, and adds what the last reconcile left waiting (`queue/<repo>`,
+  used only while under 5 minutes old). That list is how it reaches a queued job of a run already in progress (a later
+  stage of a workflow), which it does not list itself. It then takes every job found, across all repos, production first, then `lp`,
+  `lq` and the rest, each oldest first, through `deliver()`, the webhook's own path: GitHub's record of the job must
+  still say queued, and `ensure_runner()` launches only for a job with no host tagged for it and no live claim, within
+  every cap and the budget bucket. So a job the webhook already launched for comes back `exists` or `claimed`, and a
+  late delivery after the tick does too. A repo stops at its first cap, as in the reconcile, and at an EC2 refusal of
+  the launch itself (`LaunchRefused`: the quota, an authorization); a job whose own record or claim fails is skipped and
+  the rest go. The tick finds jobs for up to 8 seconds, each repo in its share of them, then starts launches for 8
+  seconds more (the last may take its full 13-second attempt), so its time goes to the oldest waiting jobs wherever they
+  are rather than to an equal share of each repo, and a slow find never leaves too little time to launch. About 20
+  seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
+  of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
+  `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
+  - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
+    The front received GitHub's deliveries and was never throttled. This function runs one
+    execution at a time, though, and the 25 to 70 second reconciles held it: Lambda throttled the queued deliveries
+    (up to 716 throttles in ten minutes), they waited in its asynchronous queue up to 299 s, and up to 46 in ten minutes
+    were dropped at the 300-second event age (`AsyncEventsDropped`), in almost every ten minutes from 00:40Z. The reconcile, the
+    only launcher without a webhook, saw those jobs (`OldestQueuedSeconds` is its own count) but launched 0 to 4
+    dolphin-labs hosts a round: its turn ended at its share on most rounds ("deferring queued launches for the next turn",
+    "reconcile stopped at its time share") while the invocations ended after 25 to 50 of their 75 seconds of work.
+    From 03:14Z to 03:30Z EC2 also refused 27 dolphin launches with `MaxSpotInstanceCountExceeded`: the account's Spot
+    vCPU quota (then 1,148 in us-west-1; #1251 raised it to 3,072) was at 1,120.
+  - **Why here and not a new function or a faster reconcile.** Launch decisions stay in one serialized function, which
+    is what keeps a job from getting two hosts; a second function would need its own locking. A reconcile every minute
+    would double its scan (up to 120 calls a repo a round) and hold the function twice as long. A GitHub Actions
+    schedule needs the runners that are missing, and a cron on a workstation or jumpbox is not infrastructure.
+  - **Cost.** 1,440 invocations a day (about 43,200 a month, inside Lambda's free tier at 256 MB for a few seconds
+    each when nothing waits). GitHub: one call per served repo per tick when no run is queued (60 an hour per repo's
+    token; 300 an hour for the five repos served on 2026-12-04), at most 20 per repo to find jobs, then two or three per job it tries (the job's
+    record in `deliver()`, again in `ensure_runner()` for the Dolphin pool, and a registration token for a repository
+    runner). One DynamoDB read per repo per tick and one write per repo per reconcile.
+  - **Metrics.** Per label, every tick: `PollerLaunched` and `PollerQueuedUnlaunched` (jobs it found queued and did not
+    launch for: refused by every pool, a launch that raised, or not reached in its time; 0 when none). Jobs waiting at a
+    cap or the budget's group wait are not counted: that is the cap working (`LaunchRefusals` and `Throttled` show when
+    they bind). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched` that tick unless it
+    already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. Every tick:
+    `PollerTicks`, its heartbeat. The log line is `<repo>: tick {outcome: count}; N GitHub calls`.
+  - **Alarms.** `github-app-runner-poller-unlaunched-<label>`: `PollerQueuedUnlaunched` above 0 in every 5 minutes of
+    15. A missing point is unknown, not failing: a busy dolphin-labs queue (18 queued runs on 2026-12-04) is more than
+    its share of the tick's find reads, and with missing as breaching the alarm fired on every busy hour. Jobs that really
+    wait fire `github-app-runner-queued-too-long-<label>` (the reconcile's own count). `github-app-runner-tick-silent`:
+    no `PollerTicks` for 15 minutes, a tick that stopped running.
 - **Spot reruns (#488).** A host is one-time spot, so when AWS reclaims it mid-job the runner dies, GitHub fails the job
   about ten minutes later ("The self-hosted runner lost communication with the server", no log), and nothing queues it
   again. On 2026-10-18 two `ejc3/imagine` jobs went that way during a burst of about 18 pull requests: one host
@@ -982,8 +1042,8 @@ a week, so a quiet stretch banks room for a busy day.
   (dolphin-labs, dolphin-films, dolphin-maps, and dolphin-family once its token gate is on; they share the `dolphin`
   label and one owner) and `constellation` (ejc3/constellation, once its token gate is on: until then the group has no
   bucket, metric or alarm). Imagine and Constellation each refill at **$50 a day**. Dolphin normally refills at
-  **$120 a day ($5/hour)**. From **November 28, 2026 at 17:04:30 UTC** until **December 5, 2026 at 17:04:30 UTC**,
-  the Dolphin launch-week rate is **$192 a day ($8/hour)**. Every admission and reconcile reads the effective rate.
+  **$240 a day ($10/hour)**. From **November 28, 2026 at 17:04:30 UTC** until **December 5, 2026 at 17:04:30 UTC**,
+  the Dolphin launch-week rate is **$384 a day ($16/hour)** (both doubled on 2026-12-02). Every admission and reconcile reads the effective rate.
   The first update preserves the previously earned balance and begins accruing the higher rate going forward.
   At expiry the standing rate and $240 bank ceiling return automatically. The existing balance is kept up to that ceiling;
   running jobs finish. Colton Games has its own cap of eight hosts.
@@ -1004,11 +1064,11 @@ a week, so a quiet stretch banks room for a busy day.
     and gone already (EC2 lists terminated hosts for about an hour) is charged from its launch to now. A host live at the
     last update and gone now is charged the whole interval. Each errs high.
 - **Modes.** In **burst** each repo may hold 512 vCPUs and 64 hosts (`burst_max_vcpus`, `burst_max`; 64 `s` hosts are
-  512 vCPUs). In **throttled** each repo falls back to its old host cap (`throttled_max`: Imagine 8, constellation 4, dolphin-labs 8,
+  512 vCPUs); the Dolphin group's repos 1,024 vCPUs and 128 hosts (doubled on 2026-12-02; dolphin-labs' `max` is 128). In **throttled** each repo falls back to its old host cap (`throttled_max`: Imagine 8, constellation 4, dolphin-labs 8,
   dolphin-films, dolphin-maps and dolphin-family 2), and the group's repos **together** may hold at most the group's
   `throttled_vcpus`: the refill rate's worth of vCPUs, less the overhead of every host the throttled caps allow, rounded
   down. Terraform computes it from the same constants, `floor((daily_usd / 24 - hosts x host_hour_usd) / vcpu_hour_usd)`:
-  **72** for imagine (8 hosts, $50 a day), **176** for Dolphin (14 hosts, $120 a day; **288** during launch week) and **74** for constellation (4 hosts, $50 a day). Held there, a throttled group spends no
+  **72** for imagine (8 hosts, $50 a day), **362** for Dolphin (14 hosts, $240 a day; **584** during launch week) and **74** for constellation (4 hosts, $50 a day). Held there, a throttled group spends no
   more than it refills, so the bucket cannot drain further while throttled. The cap is the group's because the bucket
   is: dolphin-labs' hosts count against dolphin-films' room. So that no job waits forever, a group holding nothing (no
   host and no launch in flight) may launch one host of any size; one `xl` alone ($1.74/h) is still under the $2.08/h
@@ -1030,7 +1090,7 @@ a week, so a quiet stretch banks room for a busy day.
   starts at its full standing capacity. Time that moved backwards counts as no time. A gap longer than 3 hours (the controller was not running)
   counts as 3 hours: no host outlives 3 hours, so none can be owed for longer, and the refill lost for a longer outage
   errs on the safe side.
-- **What it bounds.** Over the long run, burst spend averages at most the group's daily budget ($50; Dolphin $120, temporarily $192). In any
+- **What it bounds.** Over the long run, burst spend averages at most the group's daily budget ($50; Dolphin $240, temporarily $384). In any
   one day a group can burst through at most its full bucket plus that day's refill, about $150 (Dolphin $360 normally, up to $576 during launch week), so a
   quiet weekend banks room for a busy Monday. Over any 7 days it is at most 7 days of refill plus whatever was banked at
   the start, so up to $450 (Dolphin $1,080 normally; a launch week starting with $240 banked allows $1,584). A dolphin burst day alone can exceed the account's `ec2-daily` budget alert
@@ -1040,13 +1100,15 @@ a week, so a quiet stretch banks room for a busy day.
     hosts launched in burst, which run on after a throttle until their jobs end (3 hours at most) while the level is
     already at or near zero; that spend is not carried as debt. The other exception is Dolphin Labs' production host: one `prod-l` (32 vCPUs) may
     launch while the group is throttled, beyond its throttled cap, for as long as its deploy runs. It counts toward the
-    pool's 768-vCPU shared ceiling and costs about $0.88/h over the refill while it runs. Measured over the 24 hours before this change, Imagine
+    pool's 1024-vCPU shared ceiling and costs about $0.88/h over the refill while it runs. Measured over the 24 hours before this change, Imagine
     averaged about 42 vCPUs (about $28 a day at these constants, about $25 at the spot prices paid) and dolphin-labs
     about 23 (about $16), both under the refill, so the groups should spend most of their time in burst.
   - **It bounds dollars a day, not vCPUs at an instant.** At once, Imagine may hold 512 vCPUs, the dolphin repos about
     1,900 together (each under its own 512, Dolphin Labs 544 with its production host), and colton-games 512 (8 `xl`): about 2,900 vCPUs in all, against 1,472
-    (1,600 with dolphin-family) under the old caps; constellation adds its own 512, about 3,400 in all. The account's spot vCPU quota (`L-34B43A08`, us-west-1) bounds it
-    below that; past the quota, launches fail as capacity refusals and jobs wait.
+    (1,600 with dolphin-family) under the old caps; constellation adds its own 512, about 3,400 in all. The account's spot vCPU quota (`L-34B43A08`, us-west-1,
+    1,600 since 2026-12-04 of the 3,072 `app_runner_spot_quota` asks for) bounds it below that. Past the quota EC2 answers
+    `MaxSpotInstanceCountExceeded`, which is not a capacity refusal: no other pool is tried, the repo's round ends
+    there and the invocation fails (`github-app-runner-errors`), and `LaunchRefusals` counts it under `spot-quota`.
 - **Alarms.**
   - `github-app-runner-budget-throttled-<group>`: throttled for at least half the hour in more than 8 of the last 24
     hours. Throttling is the bucket working; a third of a day means the work no longer fits the budget.
@@ -1100,6 +1162,25 @@ aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRun
 ```
 
 `GitHubAppRunner/LiveRunners` and `LiveVcpus` use the `Repo` dimension.
+What the one-minute tick did, and which limits refused launches (`LaunchRefusals`, by `Reason`):
+
+```sh
+aws logs tail /aws/lambda/github-app-runner --region us-west-1 --since 30m --filter-pattern '"tick"'
+for m in PollerLaunched PollerQueuedUnlaunched; do
+  aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRunner \
+    --metric-name "$m" --dimensions Name=Label,Value=dolphin \
+    --start-time "$(date -u -d '30 minutes ago' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" \
+    --period 300 --statistics Sum --query 'sort_by(Datapoints,&Timestamp)[].[Timestamp,Sum]' --output text
+done
+for r in pool-hosts pool-vcpus spot-quota; do
+  aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRunner \
+    --metric-name LaunchRefusals --dimensions Name=Reason,Value="$r" \
+    --start-time "$(date -u -d '1 hour ago' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" \
+    --period 300 --statistics Sum --query 'sort_by(Datapoints,&Timestamp)[].[Timestamp,Sum]' --output text
+done
+```
+
+Deliveries that never ran show as `AsyncEventsDropped` on the function (`AWS/Lambda`, `FunctionName=github-app-runner`).
 `GitHubRunners/ScaleUpStarved` measures the separate fcvm metal pool by architecture.
 
 The `build and deploy dolphin-labs-prod` job uses the `dolphin-production` runner group and
@@ -1107,14 +1188,25 @@ The `build and deploy dolphin-labs-prod` job uses the `dolphin-production` runne
 `cloudflare-stage.yml` on `refs/heads/main`. The controller verifies the live job and run before
 launching one 32-vCPU Spot runner. Production can start while CI is throttled or a sibling
 repository holds a reservation. A second production job waits for the first host to exit.
-The usual Dolphin bucket pays for the host, and the 24-host / 768-vCPU shared ceiling includes it.
+The usual Dolphin bucket pays for the host, and the 32-host / 1024-vCPU shared ceiling includes it.
 At full burst the pool reserves room for that one host. Staging and ordinary CI share the usual queue.
 
 **Sizing.** Across 4,032 matched five-minute CloudWatch samples from November 2 to November 16, 2026,
 the existing Dolphin Linux runners used at most **18 hosts and 608 vCPUs**; p95 was **5 hosts and 168
 vCPUs**, and 66% of samples had no hosts. These are live host counts in `GitHubAppRunner`, including
 booting hosts and excluding jobs still queued or using GitHub-hosted runners. Start with a shared
-burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget and throttling.
+burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget and throttling. Raised to **32 hosts and
+1024 vCPUs** on 2026-12-04 (#1248), the dolphin group's doubled burst ceiling: at 24 the pool stopped at 23 hosts with
+CI and the merge queue waiting. Above that ceiling sits us-west-1's Standard spot quota, which every app pool
+shares: at 1,148 vCPUs it refused the pool's launches (`MaxSpotInstanceCountExceeded`) the same day (#1250), and
+`app_runner_spot_quota` in `runner-app.tf` asks for 3,072, every app pool at its peak plus the metal boxes; AWS granted
+1,600 (#1259). `github-app-runner-spot-quota-usage` fires when spot vCPUs in use pass 80% of the quota as granted.
+Each refused launch is counted in `GitHubAppRunner/LaunchRefusals` by `Reason`: `spot-quota` (the region's quota;
+alarm `github-app-runner-spot-quota` after ten minutes of it), `pool-hosts` and `pool-vcpus` (this backstop).
+`github-app-runner-backstop-waiting` fires when this backstop refuses launches while a dolphin job has waited more than
+15 minutes, in two five-minute periods of three: a refusal alone is the cap working in a burst (#1257).
+`github-app-runner-queue-unread-<label>` fires when no reconcile read a label's queue for 15 minutes: a repo whose scan
+fails leaves its label's `OldestQueuedSeconds` unpublished rather than letting its siblings' ages stand for it.
 Compare queue age and cap refusals with actual concurrency after migration before resizing. GitHub
 can refuse even self-hosted jobs when its organization billing limit trips, as it did in
 [the November outage](https://github.com/dolphin-labs-hq/dolphin-labs/issues/1511); the pool does not
@@ -1156,6 +1248,34 @@ switching any job that might rely on a prebuilt tool.
    jobs resume. If the launch gate must be shut during a job, the legacy reaper leaves pooled hosts
    alone so active jobs can finish; check and remove any abandoned group registrations or instances
    after verifying they are idle.
+
+### Mac pool metrics (#1270)
+
+The Macs are the organization's self-hosted runners; this controller does not launch them, but its reconcile measures
+them in `GitHubAppRunner` (us-west-1):
+
+- `MacQueuedSeconds` {`LabelSet`}: the oldest queued Mac job the dolphin repos' queue scan found, by the labels it asks
+  for less `self-hosted`, `macOS`, `ARM64` and `X64` (`ios-pool`, `ios-pool+ios-simulator`, `bare-metal+ios-pool`, which
+  read 0 when nothing waits; at most ten sets a round, the rest as `other`). The scan reads part of a long queue each round,
+  as for `OldestQueuedSeconds`.
+- `MacRunnerOnline` and `MacRunnerBusy` {`Runner`}: 1 or 0 for each Mac runner, from the organization's runner list,
+  read once a round with the pool's own token. `MacRunners` {`State`: `online`, `busy`, `offline`} counts them.
+
+The dev boxes may read metrics (`applied-status.tf`, `ReadMetrics`), so "all busy" and "one offline" can be told apart:
+
+```sh
+aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRunner --metric-name MacRunners \
+  --dimensions Name=State,Value=offline --start-time "$(date -u -d '1 hour ago' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" \
+  --period 300 --statistics Maximum --query 'sort_by(Datapoints,&Timestamp)[].[Timestamp,Maximum]' --output text
+```
+
+### Mac CI runner labels for WebKit
+
+WebKit's GPU process hangs at start in the Mac CI VMs (VideoToolbox's paravirtualization set-up), so a job that needs a
+live WebKit page asks for `[self-hosted, macOS, bare-metal]`. `bare-metal` is on the Mac runners that are not virtual
+machines and on nothing else: today `macrun-unit-06`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
+login; `--dry-run` shows what it would change), and refuses a holder that carries `tart-vm`, the label
+`scripts/mac-vm-setup.sh` gives every VM runner it registers. A new bare-metal Mac joins the script's `HOLDERS`.
 
 ### `ejc3/imagine`
 
@@ -1659,7 +1779,7 @@ admits SSH only from itself and the operator addresses.
 **Cost limits.** Each repo may run at most its cap of VMs at once, enforced by the controller before every launch: for
 the budgeted repos the cap their [budget bucket](#budget-buckets) allows (64 hosts and 512 vCPUs in burst; throttled, the old host
 caps and the group's refill-rate vCPU cap), for colton-games 8. Each bucket bounds its group's spend to its daily budget on
-average ($50; Dolphin $120, temporarily $192), about three days' budget in any one day, and its daily budget while throttled. `too-many-app-runners` fires when the total stays above the sum of the burst ceilings (264; 328 with constellation) for 15 minutes: it
+average ($50; Dolphin $240, temporarily $384), about three days' budget in any one day, and its daily budget while throttled. `too-many-app-runners` fires when the total stays above the sum of the burst ceilings (328; 392 with constellation) for 15 minutes: it
 detects the controller launching past its caps, not the caps being reached. The reconcile terminates any VM older than
 3 hours, but only while reconciles run and `TerminateInstances` succeeds; a root job can suppress the VM's own shutdown,
 and if the reconcile stops, `github-app-runner-errors` or `github-app-runner-reconcile-silent` fires and the VM runs

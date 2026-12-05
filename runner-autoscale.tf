@@ -20,9 +20,9 @@ locals {
   # r7gd.metal are all 64 vCPU) plus (4 + 2) x 96 for x86 (128 when m6id.metal is the type
   # that launched). That shares the Standard spot quota with the parallel boxes (ohio-pbox.tf).
   # Launches fall back to us-west-1 when Ohio refuses (runner_regions), where the same pools
-  # can take 640 + 576 to 768 = 1,216 to 1,408 vCPU: more than that region's 1,148 vCPU
-  # Standard spot quota (2026-11-24), which the app runners (runner-app.tf) share. A full
-  # fallback is refused by the quota first, and leaves the app runners less while it lasts.
+  # can take 640 + 576 to 768 = 1,216 to 1,408 vCPU of that region's Standard spot quota
+  # (1,600 vCPU granted on 2026-12-04 of the 3,072 app_runner_spot_quota asks for), which the app
+  # runners share and can fill at their peaks. A full fallback then leaves them less while it lasts.
   runner_max_by_arch = {
     arm64  = 8
     x86_64 = 4

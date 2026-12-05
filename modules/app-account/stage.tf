@@ -10,6 +10,7 @@ locals {
     hostname           = var.stage.hostname
     access_team_domain = var.stage.access_issuer
     access_aud         = cloudflare_zero_trust_access_application.login[0].aud
+    site_access_aud    = var.stage.site_access_aud
     tunnel_secret_name = aws_secretsmanager_secret.tunnel[0].name
   } : null
 }

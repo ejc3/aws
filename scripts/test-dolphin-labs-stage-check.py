@@ -30,12 +30,21 @@ class AccessTests(unittest.TestCase):
         app = block(TF, "cloudflare_zero_trust_access_application", "dolphin_labs_stage_check")
         self.assertRegex(app, r'(?m)^  domain\s*= "dolphin-labs-stage\.cc-games\.workers\.dev"$')
         self.assertNotRegex(app, r'\b(destinations|self_hosted_domains)\s*=')
-        self.assertEqual(EVERYTHING.count(policy_id), 1)
+        # The same staging Worker on its dolphin-labs.dev hostname (dolphin-labs-stage-zone.tf, dolphin-labs#3501) is the one
+        # other application that admits the CI token, with the same four policies; nothing else may name it.
+        self.assertEqual(EVERYTHING.count(policy_id), 2)
+        zone = block((ROOT / "dolphin-labs-stage-zone.tf").read_text(), "cloudflare_zero_trust_access_application",
+                     "dolphin_labs_stage_zone")
+        self.assertIn("domain           = local.dolphin_labs_stage_zone_hostname", zone)
+        self.assertIn('dolphin_labs_stage_zone_hostname = "gww-stage.dolphin-labs.dev"',
+                      (ROOT / "dolphin-labs-stage-zone.tf").read_text())
+        self.assertIn('service    = "dolphin-labs-stage"', (ROOT / "dolphin-labs-stage-zone.tf").read_text())
         self.assertEqual(EVERYTHING.count("cloudflare_zero_trust_access_service_token.dolphin_labs_stage_check.id"), 1)
         shared = block(STAGE, "cloudflare_zero_trust_access_application", "workers_stage")
         policy = r"id\s*=\s*(cloudflare_zero_trust_access_policy\.\w+\.id),?\s+precedence\s*=\s*(\d+)"
         self.assertNotIn(policy_id, shared)
         self.assertEqual(re.findall(policy, app), re.findall(policy, shared) + [(policy_id, "4")])
+        self.assertEqual(re.findall(policy, zone), re.findall(policy, app))
         self.assertIn('for name in local.workers_stage_names', shared)
         self.assertIn('"dolphin-labs-stage"', STAGE)
 
