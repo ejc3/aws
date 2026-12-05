@@ -19,9 +19,14 @@
 #                           as dolphin-labs-podcasts.tf does; until dolphin-aws has created the container nothing is
 #                           written, and the next apply after it writes the value.
 #
+#   OG_FONTS_R2_*           The same S3 pair as secrets of dolphin-labs' main-only `cloudflare-deploy` environment
+#                           (dolphin-labs-ci-logs.tf), for the share-preview font upload (web/scripts/og-fonts.mjs),
+#                           which writes og/fonts/ in this bucket.
+#
 # The token is an account token with Workers R2 Storage Bucket Item Read and Write on this one bucket only, as the
 # podcasts' is (dolphin-labs-podcasts.tf: the S3 key id is the token's id, the secret the SHA-256 of its value). ROTATE
-# with `terraform apply -replace=cloudflare_account_token.dolphin_labs_media_r2`; the same apply rewrites the secret.
+# with `terraform apply -replace=cloudflare_account_token.dolphin_labs_media_r2`; the same apply rewrites the secret
+# and both CI secrets.
 
 locals {
   dolphin_labs_media_bucket = "dolphin-labs-media"

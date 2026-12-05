@@ -104,6 +104,21 @@ locals {
       resource_ids        = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/nextjs-ct-member-"]
       resource_tags       = []
     },
+    {
+      # Lambda.1 (the function policy allows public access) on run-cloud-broker only: its function URL is public on
+      # purpose (run-cloud-broker.tf). The policy admits lambda:InvokeFunctionUrl with FunctionUrlAuthType NONE and
+      # lambda:InvokeFunction only through the URL, and the function authenticates every route itself (a GitHub OIDC
+      # token from an allowed repository, then a lease token); it is capped at 10 concurrent runs. Any other public
+      # function still alerts.
+      name                = "run-cloud-broker-public-url-by-design"
+      order               = 12
+      description         = "Lambda.1 on the run-cloud-broker function only: its URL is public by design and the function authenticates every call itself (GitHub OIDC, then a lease token). Any other public function still alerts."
+      note                = "run-cloud-broker's function URL is public by design; the function authenticates every call (run-cloud-broker.tf). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = [aws_lambda_function.run_cloud_broker.arn]
+      resource_tags       = []
+    },
   ]
 
   # EC2.18 / EC2.19 (open to the internet) on exactly the groups that open SSH (22) and Eternal Terminal (2022) to the
@@ -139,7 +154,8 @@ locals {
   }) if contains(["guardduty-protection-plans-off-by-design", "inspector-ecr-lambda-code-off-by-design", "config-custom-recorder-role-by-design"], r.name)]
 
   # The Dolphin account (dolphin-security.tf, the same modules/security-region): Inspector's ECR and Lambda code scanning,
-  # plus ECS.2 on exactly its Redis, rundown-collector and Costume Party staging (dolphin-costume-stage) services, which
+  # plus ECS.2 on exactly its Redis (production's and, since dolphin-labs#2300, staging's own redis-stage), rundown-collector
+  # and Costume Party staging (dolphin-costume-stage) services, which
   # take a public IP only to egress (their groups
   # allow no inbound, they sit behind no load balancer, and the account has no NAT; dolphin-aws), and Config.1, which fails by design on the recorder's own role. A rule cannot
   # match the finding's status reason, so that one would also hide a stopped or deleted recorder: Dolphin has no
@@ -163,12 +179,13 @@ locals {
     {
       name                = "dolphin-redis-public-ip-by-design"
       order               = 9
-      description         = "ECS.2 on the Dolphin Redis, rundown-collector and Costume Party staging services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
-      note                = "Dolphin Redis, rundown-collector and Costume staging: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
+      description         = "ECS.2 on the Dolphin Redis (production and staging), rundown-collector and Costume Party staging services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
+      note                = "Dolphin Redis (prod and stage), rundown-collector and Costume staging: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
       controls            = ["ECS.2"]
       resource_comparison = "EQUALS"
       resource_ids = [
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/redis",
+        "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/redis-stage",
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/rundown-collector",
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-costume-stage",
       ]

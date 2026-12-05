@@ -14,24 +14,23 @@
 #                        ask for this label alone, do (owner, 2026-11-29: "We have other runners!").
 #   macbook-kidsports-1  the MacBook's pool VM `kidsports-ci` (kid-sports-highlights scripts/ci-vm.sh, under
 #                        TART_HOME=/Volumes/Scratch/.tart-kidsports), its own user `admin`, never the owner's session
-#   air-1                the MacBook Air's VM `air-ci` (scripts/mac-vm-setup.sh air-ci, 6 cores / 18 GB; owner,
-#                        2026-11-28: the Air "is not a personal machine"). It replaced air-ci-1, which dolphin-labs'
-#                        ci-vm.sh registered by hand.
 #   macrun-unit-06       a rented MacRun M6 (owner, 2026-11-29; 12 cores, 16 GB, Xcode 27.2, iOS 26.5 and 27.2
 #                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
 #                        cannot start connections into it). Registered by hand on the machine itself (its own user
 #                        `runner`, the service actions.runner.dolphin-labs-hq.macrun-unit-06) with ios-pool and this label.
-# Each runner runs one job at a time, so five listeners take five simulator jobs at once, two of them in the mini's VM.
+# The MacBook Air's VM `air-ci` is not a listener: its one runner, air-sign-1, is the signing runner and takes nothing
+# but dolphin-labs' TestFlight uploads (dolphin-labs #1891; it replaced air-1, a listener until then).
+# Each runner runs one job at a time, so four listeners take four simulator jobs at once, two of them in the mini's VM.
 #
 # It only labels: it never registers, replaces or removes a runner, and needs no registration token. A listener that
 # is not registered stops it with an error (register it where its VM is made). Re-registering a runner with
-# `config.sh --replace` resets its labels, so run this again after one (mac-vm-setup.sh --runners gives mini-4 and air-1 the
-# label itself). Needs a gh login with the admin:org scope (gh auth refresh -h github.com -s admin:org).
+# `config.sh --replace` resets its labels, so run this again after one (mac-vm-setup.sh --runners gives mini-4 the label
+# itself). Needs a gh login with the admin:org scope (gh auth refresh -h github.com -s admin:org).
 set -euo pipefail
 
 CI_ORG=dolphin-labs-hq
 LABEL=ios-simulator
-LISTENERS=(mini-4 mini-3 macbook-kidsports-1 air-1 macrun-unit-06)
+LISTENERS=(mini-4 mini-3 macbook-kidsports-1 macrun-unit-06)
 
 DRY=""
 case "${1:-}" in

@@ -121,9 +121,12 @@ class RetiredSiteTests(unittest.TestCase):
         self.assertIn('VOLTAG="$NAME-work"', SCRIPT)
 
     def test_the_spot_quota_fits_every_slot_at_full_size(self):
-        # one resource owns L-34B43A08 in Ohio, next to the slot list, and it grows with the slots
+        # one resource owns L-34B43A08 in Ohio, next to the slot list, and it grows with the slots (us-west-1's is the
+        # app runners', runner-app.tf: one per region, never two owners of one quota)
         tf = "".join(p.read_text() for p in ROOT.glob("*.tf"))
-        self.assertEqual(tf.count('quota_code   = "L-34B43A08"'), 1)
+        owners = [m.group(0) for m in re.finditer(r'resource "aws_servicequotas_service_quota" "[^"]+" \{\n(?:  .*\n)*?\}', tf)
+                  if 'quota_code   = "L-34B43A08"' in m.group(0)]
+        self.assertEqual(sorted(("provider     = aws.ohio" in o) for o in owners), [False, True])
         q = block(OHIO, 'resource "aws_servicequotas_service_quota" "ohio_spot_standard"')
         self.assertIn("provider     = aws.ohio", q)
         self.assertIn('service_code = "ec2"', q)

@@ -35,11 +35,35 @@ file beside it (read on this machine, never printed or copied off), and pass
 at their profiles, in your copy of the project, so the Pods targets keep theirs; a wildcard App
 ID's profile covers a UI-test runner.
 
+## Take a claim on a phone before you use it
+
+Several projects share the same phones. A message is not a lock: sessions close, inboxes fill, and a
+phone has sat free for hours while an agent waited for a reply that could not reach it (2026-12-02). Use
+`mac-device`, which works like `mac-build --status` for build slots:
+
+```sh
+mac-device --status                                   # who holds each phone, since when, until when
+mac-device take "<udid|name>" --owner "<project, agent, PR>" --minutes 30
+mac-device release "<udid|name>" --owner "<project, agent, PR>"
+```
+
+- **Take a claim before any UI test, CPU recording or TestFlight install on a phone, and release it
+  after.** Check `--status` first; do not message another session to ask whether a phone is free.
+- A claim expires by itself after its minutes (at most 240), so a dead session cannot hold a phone. Take
+  only as long as the job needs; to run longer, take again with the same `--owner` to renew.
+- Only the holder (the same `--owner` text) releases early. Never release another's claim: if it is
+  stale it expires, and if it is not, wait or use the other phone. `take` on a held phone exits 1 and says
+  who holds it and until when.
+- Claims are files under `~/agent-work/devices/`, one per UDID. Messages to another session are a
+  courtesy, never the lock.
+
 ## Testing on the attached iPhones
 
 The phones below are on USB with Developer Mode on, signed in to the owner's account. TestFlight is
-**not installed** on either (checked 2026-11-25, ejc3/aws#1062; installing it is the owner's). A check that needs a real device (a universal link tapped, a sign-in sheet, push, the
-camera) is yours to run: never hand the owner a step these phones can do.
+**installed on the iPhone 14 Pro Max** (the owner, 2026-12-02); the iPhone 12 did not have it when last
+checked (2026-11-25, ejc3/aws#1062), and installing it is the owner's. A check that needs a real device (a
+universal link tapped, a sign-in sheet, push, the camera) is yours to run: never hand the owner a step
+these phones can do.
 
 Limits on those phones: work only in the app under test, TestFlight and the system prompts it raises. No
 purchases, no payment or Apple Account sheets, no settings outside the app's own, and nothing in the
@@ -47,10 +71,15 @@ owner's other apps.
 
 - `xcrun devicectl device info apps` does not list App Store or TestFlight apps, not even with
   `--include-all-apps`. An app missing from it proves nothing.
-- Until TestFlight is installed, test a development build signed here (the agent keychain and the
-  "Agent wildcard dev mini two phones" profile cover both phones). To see whether it has arrived,
-  `XCUIApplication(bundleIdentifier: "com.apple.TestFlight").activate()` fails while it is missing.
-  Once it is there, use the build testers run first: the project's TestFlight build.
+- On the iPhone 14 Pro Max, test the build testers run first: the project's TestFlight build,
+  installed by a UI test driving `XCUIApplication(bundleIdentifier: "com.apple.TestFlight")`. Build and
+  sign a development build only when TestFlight lacks the change.
+- A development build signed here uses the agent keychain and the "Agent wildcard dev mini two phones"
+  profile, which covers both phones. A wildcard profile cannot carry Push Notifications or Sign in with
+  Apple, so an app with those entitlements will not sign with it. For a measurement-only build, leave
+  them out of that copy and say so beside the numbers; to prove push or Sign in with Apple, use the
+  TestFlight build. On a phone without TestFlight,
+  `XCUIApplication(bundleIdentifier: "com.apple.TestFlight").activate()` fails.
 - **A locked phone refuses every launch** ("Unable to launch … because the device is locked"). A
   phone asleep with no passcode asked for (`devicectl device info lockState`) wakes in the test with
   `XCUIDevice.shared.press(.home)` and a swipe up on the springboard; only a passcode needs the owner.

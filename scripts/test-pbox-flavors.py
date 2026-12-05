@@ -6,6 +6,7 @@ Offline: reads the Terraform and the script, and runs the real script against a 
 is `aws ec2 describe-instance-type-offerings` in us-east-2c (every type but g5g.metal offered, checked 2026-10-19; g5g.metal
 in us-west-2a/b/c, checked 2026-10-22; g4dn.metal in us-east-2a/b/c, checked 2026-10-22), `aws ec2 describe-images` for the
 x86_64 Ubuntu build in each site's region, and `aws iam simulate-principal-policy` against nextjs-dev-role after the apply."""
+import datetime
 import json
 import os
 import re
@@ -712,7 +713,11 @@ import json, os, sys
 args = sys.argv[1:]
 a = " ".join(args)
 open(os.environ["FAKE_LOG"], "a").write(json.dumps(args) + "\n")
-if "get-parameter" in a:
+if "get-parameter" in a and "/infra/pbox-spot" in a:
+    if not os.environ.get("FAKE_SPOT"):
+        sys.exit(254)
+    print(os.environ["FAKE_SPOT"])
+elif "get-parameter" in a:
     if os.environ.get("FAKE_DISCOVERY_ERROR"):
         sys.exit(254)
     print(os.environ.get("FAKE_POINTER") or '{"region": "us-east-2", "x86_image": "ami-0x86home", "fallback": {"regions": {}}}')
@@ -819,7 +824,7 @@ class ScriptRuns(unittest.TestCase):
             with self.subTest(args=args):
                 rc, out, err = self.pbox(*args)
                 self.assertEqual(rc, 2, err)
-                self.assertEqual(self.calls(), [], "not one AWS call, so nothing is launched")
+                self.assertEqual(self.survey_reads_only(), True, "only the spot survey is read, so nothing is launched")
                 self.assertEqual(out, "")
                 self.assertIn("needs a FLAVOR", err)
                 for f in script_menu():
@@ -1048,7 +1053,7 @@ class ScriptRuns(unittest.TestCase):
     def test_a_member_picks_a_flavor_too_and_never_kvm(self):
         rc, _, err = self.pbox("up", user="colin")
         self.assertEqual(rc, 2, err)
-        self.assertEqual(self.calls(), [])
+        self.assertTrue(self.survey_reads_only(), "only the spot survey is read")
         self.assertNotIn("kvm-", err)
         for f in ("kvm-64", "kvm-96", "kvm-gpu-64"):
             rc, _, err = self.pbox("up", f, user="colin")
@@ -1058,10 +1063,39 @@ class ScriptRuns(unittest.TestCase):
         self.assertEqual(rc, 3, err)
         self.assertEqual(self.launched_types(), script_menu()["memory-32"][4])
 
-    def test_flavors_lists_the_menu_with_types_and_needs_no_aws(self):
+    def survey_reads_only(self):
+        return all(c[:2] == ["ssm", "get-parameter"] and "/infra/pbox-spot" in c for c in self.calls())
+
+    def test_flavors_shows_the_nightly_spot_survey_beside_each_flavor(self):
+        made = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=5)
+        survey = json.dumps({"generated_at": made.strftime("%Y-%m-%dT%H:%M:%SZ"), "flavors": {
+            "compute-32": {"home": [9, "us-east-2c", 0.4207, "c9g.8xlarge"], "best": [[9, "us-west-2d", 0.3903, "c8gd.8xlarge"]]},
+            "storage-32": {"home": [3, "us-east-2c", 0.67, "i4g.8xlarge"], "best": [[3, "us-east-2a", 0.5765, "i4g.8xlarge"]],
+                           "types": 2},
+            "general-32": {"error": "InvalidParameterValue"}}})
+        rc, _, err = self.pbox("flavors", FAKE_SPOT=survey)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.survey_reads_only())
+        self.assertIn("now: home 9 us-east-2c $0.42/hr (c9g.8xlarge)  |  best elsewhere (--fallback): 9 us-west-2d $0.39/hr (c8gd.8xlarge)", err)
+        self.assertIn("now: home 3 us-east-2c $0.67/hr (i4g.8xlarge)", err)
+        self.assertIn("[only 2 type(s): AWS scores that low whatever the capacity", err)
+        self.assertIn("now: survey: InvalidParameterValue", err)
+        self.assertIn("5 h old): score 1-10", err)
+        self.assertIn("prefer one whose home score is 7 or more", err)
+        # A member launches only at home: no other AZs.
+        _, _, err = self.pbox("flavors", user="skevh", FAKE_SPOT=survey)
+        self.assertIn("now: home 9 us-east-2c $0.42/hr (c9g.8xlarge)\n", err)
+        self.assertNotIn("best elsewhere", err)
+        # An old survey says so.
+        old = json.loads(survey); old["generated_at"] = "2026-11-01T10:00:00Z"
+        _, _, err = self.pbox("flavors", FAKE_SPOT=json.dumps(old))
+        self.assertIn("STALE", err)
+
+    def test_flavors_lists_the_menu_with_types_and_without_a_survey(self):
         rc, _, err = self.pbox("flavors")
         self.assertEqual(rc, 0)
-        self.assertEqual(self.calls(), [])
+        self.assertTrue(self.survey_reads_only())
+        self.assertNotIn("now:", err)
         self.assertIn("types, in order: c8g.48xlarge c9g.48xlarge", err)
         self.assertIn("kvm-192", err)
         _, _, err = self.pbox("flavors", user="skevh")

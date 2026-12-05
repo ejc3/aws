@@ -54,6 +54,7 @@ module "family_account" {
     hostname              = "family-sync-stage.dolphin-labs.dev"
     team_name             = "ejc3"
     access_issuer         = local.browser_manager_issuer
+    site_access_aud       = cloudflare_zero_trust_access_application.family_stage_check.aud
     idp_ids = concat(
       cloudflare_zero_trust_access_identity_provider.github[*].id,
       cloudflare_zero_trust_access_identity_provider.google[*].id,

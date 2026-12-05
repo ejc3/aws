@@ -7,10 +7,13 @@
 #   scripts/mac-vm-setup.sh skevh --lan mini-lan
 #   scripts/mac-vm-setup.sh ci    --lan mini-lan --runners    then: Xcode and the build tools in ci, and its runners
 #
-# --runners (ci only) provisions ci the way dolphin-labs' apps/native/scripts/ci-vm.sh `provision` does (Xcode copied
-# in from the mini's ~/Applications/Xcode.app, Homebrew tools, the builds' signing keychain), then registers a
-# pool of GitHub Actions runners named mini-<n> in dolphin-labs-hq's Default group. An eligible private
-# repository can select any runner in the shared iOS pool or require the mini using its host label.
+# --runners (ci or air-ci) provisions the VM the way dolphin-labs' apps/native/scripts/ci-vm.sh `provision` does (Xcode
+# copied in from the host's ~/Applications/Xcode.app, Homebrew tools), then registers its runners. ci's are a pool
+# named mini-<n> in dolphin-labs-hq's Default group: an eligible private repository can select any runner in the shared
+# iOS pool or require the mini using its host label. air-ci's one runner is the signing runner (dolphin-labs #1891),
+# and only its VM gets the builds' signing keychain.
+# Once the signing runner has taken the uploads, delete the keychain the pool's VM still holds:
+#   scripts/mac-vm-setup.sh ci --lan mini-lan --drop-keychain
 # To install only the test slots and the hourly disk cleaner (ci-disk-clean) on a running CI VM:
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --simulator-slots
 # To install only Rust (dolphin-labs' pinned channel with the Apple targets, for jobs that build a crate as an Apple
@@ -40,7 +43,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CI_ORG=dolphin-labs-hq
 # ios-queue is on every mini: dolphin-labs' merge queue batches ask for it (docs/MERGE_QUEUE.md, "Runners: batches
 # first"), so a batch runs on any free mini.
-CI_LABELS=gww-ios,mini,ios-pool,ios-queue
+# tart-vm: every runner this script registers runs in a Tart VM (a 1024x768 display, the macos-tahoe-base image), so
+# a job can ask for a VM (`ios-pool` and `tart-vm`) rather than whichever Mac in the pool is free: dolphin-labs #3618's
+# tests fail only on these VMs, and a diagnostic run has to land on one.
+VM_LABEL=tart-vm
+CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL
 # Two runners in this VM (owner, 2026-11-28), not four: four jobs at once on one VM made a 28-minute swift test run
 # past its 2-hour limit (dolphin-labs batch #2689). mini-3 takes queue batches alone; mini-4 is the shared runner and
 # the one simulator. mini-1 and mini-2 are retired: deregistered, their service and directory removed.
@@ -53,12 +60,21 @@ QUEUE_RUNNER=mini-3
 # And ios-simulator (owner, 2026-11-29: "We have other runners!"): Family's and Costume Party's Mac jobs ask for it alone,
 # so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never (#1150).
 # scripts/simulator-listeners.sh lists it, so its next run keeps the label.
-QUEUE_LABELS=ios-queue,ios-simulator
+QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL
 SIMULATOR_RUNNER=mini-4
 SIMULATOR_LABEL=mini-simulator
 # Shared with the MacBook's listener: jobs that may run on either Mac's simulator ask for it. Its holders are kept by
 # scripts/simulator-listeners.sh; a registration here gives it to mini-4 too, so a rebuilt guest keeps it.
 SHARED_SIMULATOR_LABEL=ios-simulator
+# The signing runner (dolphin-labs #1891): dolphin-labs' TestFlight uploads and nothing else. Every other runner here runs
+# pull requests' code, from any repository in the Default group, so only the signing runner's VM keeps the build
+# keychain and ~/.ci-keychain-password. It carries gww-signing and none of the pool's labels, no pool runner carries
+# gww-signing (the relabelling below removes it), and it registers in the dolphin-mac-signing runner group
+# (runner-app.tf), which admits only the TestFlight workflows on dolphin-labs' main: a branch's workflow that names
+# the label gets no runner. The group must exist (terraform apply) before this registers into it.
+SIGNING_LABEL=gww-signing
+SIGNING_GROUP=dolphin-mac-signing
+SIGNING_RUNNER=""
 # Rust in ci, as dolphin-labs' ci-vm.sh installs it on the MacBook's VM: rustup's own installer, pinned (its version and
 # the SHA-256 rust-lang publishes for its aarch64-apple-darwin build), and the channel dolphin-labs' rust-toolchain.toml
 # pins (keep in step; a build on another pin still has rustup fetch it). The targets are the device, the simulator and
@@ -71,28 +87,30 @@ RUST_TARGETS=aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-ap
 RUNNER_VERSION=2.338.0
 RUNNER_SHA256=df4cebda25c86a886ed204e49fee63f5c2e7cec5f447b5c98440a826bbdf9df2
 
-usage() { echo "usage: mac-vm-setup.sh ci|skevh|air-ci --lan SSH_DEST [--runners|--simulator-slots|--rust]" >&2; exit 2; }
+usage() { echo "usage: mac-vm-setup.sh ci|skevh|air-ci --lan SSH_DEST [--runners|--simulator-slots|--rust|--drop-keychain]" >&2; exit 2; }
 VM=${1:-}
 shift || true
 LAN=""
 RUNNERS=""
 SLOTS_ONLY=""
 RUST_ONLY=""
+DROP_KEYCHAIN=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --lan) [ $# -ge 2 ] || usage; LAN=$2; shift 2 ;;
     --runners) RUNNERS=1; shift ;;
     --simulator-slots) SLOTS_ONLY=1; shift ;;
     --rust) RUST_ONLY=1; shift ;;
+    --drop-keychain) DROP_KEYCHAIN=1; shift ;;
     *) usage ;;
   esac
 done
 [[ $LAN =~ ^[A-Za-z0-9][A-Za-z0-9.@_-]*$ ]] || usage
 # The CI VMs: ci on the Mac mini, air-ci on the MacBook Air.
 ci_vm() { [ "$VM" = ci ] || [ "$VM" = air-ci ]; }
-[ -z "$RUNNERS$SLOTS_ONLY$RUST_ONLY" ] || ci_vm || usage
-# At most one of the three modes.
-[ $(( ${#RUNNERS} + ${#SLOTS_ONLY} + ${#RUST_ONLY} )) -le 1 ] || usage
+[ -z "$RUNNERS$SLOTS_ONLY$RUST_ONLY$DROP_KEYCHAIN" ] || ci_vm || usage
+# At most one of the four modes.
+[ $(( ${#RUNNERS} + ${#SLOTS_ONLY} + ${#RUST_ONLY} + ${#DROP_KEYCHAIN} )) -le 1 ] || usage
 case "$VM" in
   # The two guests' RAM stays resident on the host (a guest fills it with its own cache), so together they must
   # leave macOS room beside its ~7 GB wired: at 36 + 16 of 64 GB the host ran out and hung (2026-11-22, #999).
@@ -100,14 +118,14 @@ case "$VM" in
   skevh) CPU=4 MEMORY_MB=16384 DISK_GB=100 DIRS='' ;;
   # The MacBook Air (M2: 4 performance and 4 efficiency cores, 24 GB, 228 GB with about 83 GB free; owner,
   # 2026-11-28: "not a personal machine"): one VM, one runner. 6 cores and 18 GB leave the host 2 cores and 6 GB.
-  # One runner, not two: a swift test wants every core it can get, and this VM is two thirds of the mini's ci.
+  # Its runner is the signing runner, air-sign-1 (dolphin-labs #1891), in a VM of its own on a Mac of its own: the
+  # mini fits only two macOS VMs (ci and skevh), and a second user in ci would share a VM with pull requests' code.
   air-ci) CPU=6 MEMORY_MB=18432 DISK_GB=120 DIRS='--dir=xcode:$HOME/Applications/Xcode.app:ro'
-    CI_RUNNERS="air-1"
-    # One of the three ios-simulator listeners (scripts/simulator-listeners.sh): its VM has the simulator runtimes.
-    EXTRA_LABELS=",$SHARED_SIMULATOR_LABEL"
+    CI_RUNNERS="air-sign-1"
+    SIGNING_RUNNER=air-sign-1
     # The VM was first set up by hand with dolphin-labs' apps/native/scripts/ci-vm.sh (2026-11-27), which registered
-    # air-ci-1 with ios-pool alone: retired for air-1.
-    RETIRED_RUNNERS="air-ci-1"
+    # air-ci-1 with ios-pool alone; air-1 then took the pool's jobs here until #1891. Both retired for air-sign-1.
+    RETIRED_RUNNERS="air-ci-1 air-1"
     QUEUE_RUNNER=""
     SIMULATOR_RUNNER=""
     ;;
@@ -156,6 +174,24 @@ if [ -n "$RUST_ONLY" ]; then
   exit 0
 fi
 
+# --drop-keychain: the build keychain and its password out of a VM whose runners run pull requests' code (#1891), once
+# the signing runner has taken the uploads. Refused for the signing runner's own VM.
+if [ -n "$DROP_KEYCHAIN" ]; then
+  [ -z "$SIGNING_RUNNER" ] || { echo "$VM is the signing runner's VM: its keychain stays" >&2; exit 2; }
+  on_host "\$HOME/.local/bin/tart exec $VM /bin/zsh -lc $(printf '%q' '
+    set -e
+    kc=$HOME/Library/Keychains/ci.keychain-db
+    if [ -f "$kc" ]; then
+      security default-keychain -d user -s login.keychain
+      security delete-keychain "$kc"
+    fi
+    rm -f "$HOME/.ci-keychain-password"
+    if [ -e "$kc" ] || [ -e "$HOME/.ci-keychain-password" ]; then echo "the keychain or its password is still there" >&2; exit 1; fi
+    echo "   no build keychain and no keychain password left"
+  ')"
+  exit 0
+fi
+
 # Steve's keys, read from Terraform's declaration so this stays in step with nextjs-dev's (one key per line).
 OWNER_KEYS=""
 if [ "$VM" = skevh ]; then
@@ -183,8 +219,20 @@ else
   tart clone "$BASE" "$VM"
   tart set "$VM" --cpu $CPU --memory $MEMORY_MB --disk-size $DISK_GB
   echo "$VM cloned: $CPU cores, $MEMORY_MB MB, $DISK_GB GB"
+  # On the host, outside the VM: this VM was cloned from the base image by this script, so no pull request has run in it.
+  if [ -n "$SIGNING_RUNNER" ]; then mkdir -p "\$HOME/.local/state/mac-vm-setup" && touch "\$HOME/.local/state/mac-vm-setup/$VM.signing-fresh"; fi
 fi
 REMOTE
+
+# The signing runner's VM must be one this script cloned for signing (Codex on ejc3/aws#1243): a VM that ran pull
+# requests' code (air-ci ran air-ci-1 for the pool) can hold anything a job left in the admin's home, a ~/.zprofile or a
+# LaunchAgent, which would read the keychain password once the signing identities are there. The marker lives on the
+# host, where no job runs. To move an existing VM over: retire its runners, `tart delete` it on the host, run this again.
+if [ -n "$SIGNING_RUNNER" ] && ! on_host "test -f \$HOME/.local/state/mac-vm-setup/$VM.signing-fresh"; then
+  echo "$VM was not cloned fresh for signing: it ran pull requests' code. Retire its runners, delete it on the host" \
+    "(tart delete $VM) and run this again; no keychain is made in a VM a job has used." >&2
+  exit 1
+fi
 
 echo "2/4 its LaunchAgent"
 on_host bash -s <<REMOTE
@@ -280,7 +328,7 @@ on_host "\$HOME/.local/bin/tart exec $VM cat /etc/ssh/ssh_host_ed25519_key.pub" 
 
 [ -n "$RUNNERS" ] || exit 0
 
-echo "runners 1/2 provision: Xcode, build tools and the signing keychain in $VM (the steps of dolphin-labs' ci-vm.sh)"
+echo "runners 1/2 provision: Xcode and build tools in $VM, and the signing keychain in the signing runner's (the steps of dolphin-labs' ci-vm.sh)"
 # dolphin-labs' apps/native/scripts/ci-vm.sh `provision` does this on the MacBook, but it needs python3 on the host,
 # and a fresh mini has only Apple's stub (Xcode's own python3 is refused until `sudo xcodebuild -license`). The same
 # steps, with nothing run as root on the host.
@@ -317,22 +365,25 @@ in_ci "
 install_rust
 # A keychain of the builds' own: the runners run without a login session's unlocked keychain, so signing would ask a
 # person ("User interaction is not allowed"). Its password is made here and kept only in the VM.
-in_ci "
-  set -e
-  kc=\$HOME/Library/Keychains/ci.keychain-db
-  if [ ! -f \$kc ]; then
-    umask 077
-    openssl rand -hex 24 > \$HOME/.ci-keychain-password
-    security create-keychain -p \"\$(cat \$HOME/.ci-keychain-password)\" ci.keychain
-  fi
-  # Unlocked first: changing a locked keychain's settings asks for its password in a dialog nobody answers, and
-  # tart exec waited on it until killed (2026-11-28, the keychain having locked after its 6 hours).
-  security unlock-keychain -p \"\$(cat \$HOME/.ci-keychain-password)\" \$kc
-  security set-keychain-settings -lut 21600 \$kc
-  security list-keychains -d user -s \$kc \$(security list-keychains -d user | tr -d '\"' | grep -v ci.keychain)
-  security default-keychain -d user -s \$kc
-  echo '   signing keychain ready'
-"
+# Only in the signing runner's VM: every other runner runs pull requests' code, which could read the password (#1891).
+if [ -n "$SIGNING_RUNNER" ]; then
+  in_ci "
+    set -e
+    kc=\$HOME/Library/Keychains/ci.keychain-db
+    if [ ! -f \$kc ]; then
+      umask 077
+      openssl rand -hex 24 > \$HOME/.ci-keychain-password
+      security create-keychain -p \"\$(cat \$HOME/.ci-keychain-password)\" ci.keychain
+    fi
+    # Unlocked first: changing a locked keychain's settings asks for its password in a dialog nobody answers, and
+    # tart exec waited on it until killed (2026-11-28, the keychain having locked after its 6 hours).
+    security unlock-keychain -p \"\$(cat \$HOME/.ci-keychain-password)\" \$kc
+    security set-keychain-settings -lut 21600 \$kc
+    security list-keychains -d user -s \$kc \$(security list-keychains -d user | tr -d '\"' | grep -v ci.keychain)
+    security default-keychain -d user -s \$kc
+    echo '   signing keychain ready'
+  "
+fi
 
 install_sim_slots
 
@@ -369,8 +420,10 @@ on_host "\$HOME/.local/bin/tart exec $VM /bin/zsh -lc $(printf '%q' "
 registered_ids=""
 for name in $CI_RUNNERS; do
   labels=$CI_LABELS
+  group=""
   [[ $name == "$QUEUE_RUNNER" ]] && labels=$QUEUE_LABELS
   labels+=${EXTRA_LABELS:-}
+  if [[ $name == "$SIGNING_RUNNER" ]]; then labels=$SIGNING_LABEL; group=" --runnergroup $SIGNING_GROUP"; fi
   if [[ $name == "$SIMULATOR_RUNNER" ]]; then
     labels+=",$SIMULATOR_LABEL,$SHARED_SIMULATOR_LABEL"
     # One listener must serve every simulator-testing job across repositories. Refuse a conflicting
@@ -422,7 +475,7 @@ for name in $CI_RUNNERS; do
       token=\$(cat)
       mkdir -p ~/runners/$name && cd ~/runners/$name
       [ -x ./config.sh ] || tar xzf ../actions-runner-osx-arm64-$RUNNER_VERSION.tar.gz
-      ./config.sh --unattended --url https://github.com/$CI_ORG --token \"\$token\" --name $name --labels $labels --work _work --replace >/dev/null
+      ./config.sh --unattended --url https://github.com/$CI_ORG --token \"\$token\" --name $name --labels $labels$group --work _work --replace >/dev/null
       ./svc.sh install >/dev/null
       ./svc.sh start >/dev/null
     ")"
@@ -430,10 +483,10 @@ for name in $CI_RUNNERS; do
   echo "   $name: registered at $CI_ORG ($labels)"
 done
 
-# Each runner registered before: the labels this script manages (CI_LABELS and QUEUE_LABELS) made what its line above
-# says, by the API. Only those it should not have are removed and only missing ones added; the simulator labels are
-# mini-4's own, kept above. Plain words, not an associative array: the Mac's /bin/bash is 3.2.
-managed=$CI_LABELS,$QUEUE_LABELS
+# Each runner registered before: the labels this script manages (CI_LABELS, QUEUE_LABELS and SIGNING_LABEL) made what
+# its line above says, by the API. Only those it should not have are removed and only missing ones added; the simulator
+# labels are mini-4's own, kept above. Plain words, not an associative array: the Mac's /bin/bash is 3.2.
+managed=$CI_LABELS,$QUEUE_LABELS,$SIGNING_LABEL
 for entry in $registered_ids; do
   name=${entry%%:*}; rest=${entry#*:}; id=${rest%%:*}; want=${rest#*:}
   current=$(gh api "orgs/$CI_ORG/actions/runners/$id" --jq '[.labels[].name] | join(",")')

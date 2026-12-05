@@ -49,5 +49,14 @@ jobs:
       - name: Verify the Browser Run worker credential boundary
         run: python3 -S -B scripts/test-browser-run-worker.py
 
+      - name: "Family key broker: who may use, administer, delete or disable the keys (rendered policies, offline)"
+        run: python3 -S -B scripts/test-family-key-broker.py
+
+      - name: "Family key broker: mocked plans of the production and staging shapes (no credentials)"
+        run: |
+          # The provider the root's lock file pinned, which the step above installed; nothing from the registry.
+          terraform -chdir=modules/family-key-broker init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-key-broker test -no-color
+
       - name: Saved plans reject intervening coordinator releases (synthetic SSM only)
         run: python3 -S -B scripts/test-fcvm-stale-plan.py

@@ -76,6 +76,24 @@ resource "cloudflare_zone_setting" "gww_always_use_https" {
   value      = "on"
 }
 
+# IMAGE TRANSFORMATIONS, for the share-preview Worker (dolphin-labs#3290). The preview renderer reads a podcast's artwork
+# through `fetch(url, { cf: { image: { width: 640, ... } } })` so a 3000 px cover arrives at the size a card draws
+# (web/lib/og/images.ts). With this off the request returns the original, which the renderer refuses over 4 MB: the
+# card is then the branded one (the Worker logs `og_picture` with outcome `too_big`, counted in Workers Logs).
+#
+# COST: Cloudflare Images transformations are billed per unique transformation a month: the first 5,000 are free and
+# each 1,000 after cost $0.50 (the same source image at the same size is one, however often it is read). The
+# renderer asks for one size of each distinct artwork once per card version, and caches the card, so a month's count
+# is the number of distinct shows and episodes shared: hundreds, inside the free allowance. Zero on a month with no
+# shares. Revert by setting `off`.
+#
+# CREDENTIAL: Zone Settings write on this zone, as for always_use_https above.
+resource "cloudflare_zone_setting" "gww_image_resizing" {
+  zone_id    = var.gww_zone_id
+  setting_id = "image_resizing"
+  value      = "on"
+}
+
 resource "cloudflare_ruleset" "gww_redirects" {
   zone_id     = var.gww_zone_id
   name        = "gamesworthwatching.com redirects"
