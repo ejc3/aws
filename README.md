@@ -230,6 +230,83 @@ To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes
 switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
 `terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
 
+### Family production sign-in email
+
+A1 owns the `family-prod` account. A4 provisions its SES sending identity in
+`us-west-1` and associates `family-prod-sign-in` as its default configuration
+set. The production `/infra/family-prod` pointer includes the identity, exact
+configuration-set ARN, and From address. The app's task role needs
+`ses:SendEmail` for those two ARNs with the existing From address restriction.
+The task leaves the configuration-set override unset. A6 owns
+`family-alerts` and its owner notifications. A4's account-level alerts use that
+topic above 2% bounces or 0.05% complaints. The separate SES feedback topic
+accepts bounce and complaint events from the production configuration set
+and denies subscriptions. SES suppresses addresses after qualifying hard
+bounces or complaints. The owner receives aggregate alarms.
+
+The staging account keeps the existing MX and SPF TXT at
+`bounce.family-mail.dolphin-labs.dev`. Both SES identities use that MAIL FROM
+domain in the same region. Keep that DNS in place while either sender uses it.
+Production owns its three DKIM CNAMEs and one DMARC TXT for the visible From
+domain. DMARC starts at `p=none` and sends aggregate reports to the existing
+Dolphin Labs DMARC mailbox.
+
+Keep `family_production_email_enabled` off until A1's production account
+and bootstrap role are in place and A6's topic exists. After the owner approves
+provisioning, enable it in a reviewed Terraform change. The jumpbox reviews
+the plan for unchanged staging identity and DNS. Disabling this switch after
+activation plans a teardown of production email resources.
+
+After apply, verify DKIM, MAIL FROM, the three production CNAMEs and the DMARC
+TXT. In SES, check the domain default set, disabled feedback forwarding,
+bounce and complaint publishing, and both suppression reasons. Confirm the
+From address has no separate SES identity that would override the domain
+default. Check both reputation alarms point to A6's topic and its owner
+notification path is confirmed. Keep public email sign-in gated until the
+delivery checks pass.
+
+After those infrastructure checks, the owner approves the W5 request and monitored contact, confirms
+that recipients request their messages and SES handles bounces and
+complaints, and handles any SES review questions. The jumpbox submits the
+production-access request for `family-prod` in `us-west-1`. Use the approved
+contact, `TRANSACTIONAL` mail type and the Family website.
+[Family website](https://family.dolphin-labs.dev/)
+
+Use this description in the request or its follow-up.
+
+> Family sends an eight-digit sign-in code when a person requests one in
+> the app. We use email for these transactional codes only. We do not send
+> newsletters or marketing or import mailing lists. We expect a few thousand
+> codes per month at first. Requests are rate-limited per email and network
+> address. Amazon SES suppresses addresses with qualifying hard bounces or
+> complaints. We monitor account-level bounce and complaint rates and pause
+> sending to investigate when they exceed our limits. Our privacy policy is
+> https://family.dolphin-labs.dev/privacy/.
+
+After O3 deploys the task role with both ARN grants and the From restriction,
+the owner or jumpbox runs the approved simulator sends through the deployed
+Family mailer. Keep public sign-in gated and leave the configuration-set
+override unset. Check SES accepts the sends. Run the bounce and complaint
+scenarios separately and check that each increments the private topic's SNS
+publish count. The topic stays unsubscribed. Simulator messages leave SES
+reputation and suppression unchanged. Test the CloudWatch alarms through A6
+separately. [SES mailbox simulator](https://docs.aws.amazon.com/ses/latest/dg/send-an-email-from-console.html)
+
+After SES approves production access, the owner and jumpbox test the normal
+sign-in path to approved Gmail, iCloud and Outlook inboxes. Include an
+address SES has never verified. Check `dkim=pass` with a production Easy DKIM
+selector and `dmarc=pass` for the Family From domain at each provider. Check
+that successful and failed sends keep recipient addresses and raw feedback
+out of application logs, and that the owner alert contains only aggregate
+alarm information. Record verdicts and aggregate counts and discard the
+test message headers from the evidence.
+
+Confirm that reports arrive in the owner-controlled mailbox. After two
+weeks of representative reports from both staging and production, propose
+a Terraform change to quarantine, then reject once the reports show only
+the expected senders. The owner approves each change. The DMARC policy is
+shared by both senders, so verify both after each change.
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)

@@ -115,12 +115,19 @@ variable "stage" {
 
 # The app's sending domain (optional, email.tf): an SES identity in the app's account for `domain` (a
 # subdomain of the zone, with no mail of its own), DKIM and MAIL FROM records in the zone, and the
-# address the app sends from, `from_local_part`@`domain`, in the pointer. DMARC is the zone's own.
+# address the app sends from, `from_local_part`@`domain`, in the pointer. An identity sharing existing MAIL FROM DNS
+# can leave those records with their current owner.
 variable "email_sender" {
   type = object({
-    zone_id         = string
-    domain          = string
-    from_local_part = string
+    zone_id              = string
+    domain               = string
+    from_local_part      = string
+    manage_mail_from_dns = optional(bool, true)
+    configuration_set = optional(object({
+      name = string
+      arn  = string
+    }))
+    email_forwarding_enabled = optional(bool)
   })
   default = null
   validation {

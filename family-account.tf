@@ -10,6 +10,14 @@
 # First apply, as for every account: the provider alias below needs the account id, so apply the
 # account first (-target=module.family_account.aws_organizations_account.this), then everything.
 
+locals {
+  family_email_sender = {
+    zone_id         = var.dolphin_zone_id
+    domain          = "family-mail.dolphin-labs.dev"
+    from_local_part = "sign-in"
+  }
+}
+
 provider "aws" {
   alias  = "family"
   region = var.aws_region
@@ -63,11 +71,7 @@ module "family_account" {
   }
   # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
   # the Family account from sign-in@ this subdomain; its task role may send from that address only.
-  email_sender = {
-    zone_id         = var.dolphin_zone_id
-    domain          = "family-mail.dolphin-labs.dev"
-    from_local_part = "sign-in"
-  }
+  email_sender = local.family_email_sender
 }
 
 output "family_terraform" {

@@ -37,6 +37,9 @@ jobs:
       - name: Validate Terraform configuration
         run: terraform validate
 
+      - name: Verify Family production email and unchanged staging sender plans (mocked providers)
+        run: bash scripts/test-family-production-email.sh
+
       - name: Verify CI privilege boundaries
         run: python3 scripts/test-ci-security.py
 
