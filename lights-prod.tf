@@ -73,7 +73,7 @@ locals {
 
   # The ORDER's switches, above.
   lights_prod_domain = true
-  lights_prod_bypass = false
+  lights_prod_bypass = true
   # The public launch: the owner's call.
   lights_prod_public = false
 
