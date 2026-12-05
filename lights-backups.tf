@@ -36,6 +36,21 @@ locals {
   lights_backups_deletion_bound = 30
   lights_backups_lifecycle_lag  = 1
   lights_backups_account_delete = 23 # Delete My Data removes an account's backups itself on this day of the request
+
+  # Staging's and production's (lights-prod.tf, lights-backups-prod) alike.
+  lights_backups_lifecycle_rules = [
+    {
+      id         = "backups-expire-after-31-days"
+      enabled    = true
+      conditions = { prefix = "" }
+      delete_objects_transition = {
+        condition = { type = "Age", max_age = local.lights_backups_expire_days * 24 * 3600 }
+      }
+      abort_multipart_uploads_transition = {
+        condition = { type = "Age", max_age = 7 * 24 * 3600 }
+      }
+    },
+  ]
 }
 
 resource "cloudflare_r2_bucket" "lights_backups" {
@@ -61,19 +76,7 @@ resource "cloudflare_r2_managed_domain" "lights_backups" {
 resource "cloudflare_r2_bucket_lifecycle" "lights_backups" {
   account_id  = var.cloudflare_account_id
   bucket_name = cloudflare_r2_bucket.lights_backups.name
-  rules = [
-    {
-      id         = "backups-expire-after-31-days"
-      enabled    = true
-      conditions = { prefix = "" }
-      delete_objects_transition = {
-        condition = { type = "Age", max_age = local.lights_backups_expire_days * 24 * 3600 }
-      }
-      abort_multipart_uploads_transition = {
-        condition = { type = "Age", max_age = 7 * 24 * 3600 }
-      }
-    },
-  ]
+  rules       = local.lights_backups_lifecycle_rules
 
   lifecycle {
     # The restore window is 30 days, so nothing goes earlier; the deletion promise is 30 days, so nothing stays

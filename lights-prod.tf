@@ -10,9 +10,12 @@
 # address (lights-receipts.tf) and Family's public pages (family-stage-public.tf). No registration, no new zone.
 #
 # This file is the envelope, as workers-stage.tf is staging's; Wrangler owns the code, the bindings and the versions:
-#   buckets    lights-gear-photos-prod and lights-receipts-prod: what people make, production's own, private, never
-#              destroyed by a plan. The hub's releases and the songs are published files, bound from the same buckets as
-#              staging (constellation-lights-hub-releases.tf, constellation-lights-songs.tf).
+#   buckets    lights-gear-photos-prod, lights-receipts-prod, lights-own-shows-prod (a house's own sequences) and
+#              lights-backups-prod (the nightly backup, deleted at 31 days as staging's, lights-backups.tf): what people
+#              make, production's own, private, never destroyed by a plan. The hub's releases and the songs are published
+#              files, bound from the same buckets as staging (constellation-lights-hub-releases.tf,
+#              constellation-lights-songs.tf). Every bucket production's wrangler.jsonc binds exists before
+#              LIGHTS_PROD_ENABLED is set, or its deploy would fail.
 #   secrets    workers-prod/lights/terraform: the session key (production's own, never staging's), the Access team and the
 #              host application's audience, the app's bundle id for Sign in with Apple, and the photo reader's Bedrock key
 #              (an IAM user of its own, lights-vision-worker-prod). scripts/workers-prod-secrets.sh lights loads it with
@@ -29,15 +32,18 @@
 #              with SMOKE_SITE=production), reading /privacy and /support with no token, as App Review does.
 #
 # Off in production until their own production keys exist (each its own pull request, as on staging): photos of your gear
-# (a Rekognition user and an archive bucket), receipts by email (a parser and an address) and parcel tracking. The Worker
-# says each is off on /api/health.
+# (a Rekognition user and an archive bucket), receipts by email (a parser and an address), parcel tracking, and a house's
+# own sequences (their S3 archive and LIGHTS_OWN_ARCHIVE, as lights-own-shows.tf; the bucket alone keeps them off). The
+# Worker says each is off on /api/health.
 #
 # ORDER. The custom domain needs the Worker, and nothing may skip Access before the Worker can verify Access's own token
 # (lights-signin.tf's ORDER, for the same reason):
 #   1. Merge with lights_prod_domain = false and lights_prod_bypass = false, and apply: the buckets, the Bedrock user, the
-#      token key, the smoke token, the secrets container. Nothing answers on the host: it has no record of its own, so
-#      the previews wildcard (GitHub login) still covers it. Then constellation's lights-production merges, and its
-#      deploy makes lights-prod with no address.
+#      token key, the smoke token, the secrets container, and last the variable LIGHTS_PROD_ENABLED = "true" in
+#      constellation's cloudflare-deploy environment (the environment deploy-lights-web's job runs in). Nothing answers
+#      on the host: it has no record of its own, so the previews wildcard (GitHub login) still covers it. Until the
+#      variable is set, constellation's deploy skips production with a warning; from the next deploy after it, the
+#      deploy makes lights-prod with no address. Step 2 waits for that deploy: the custom domain needs the Worker.
 #   2. lights_prod_domain = true, apply: the Worker's URL switches adopted off, the custom domain, then the host's Access
 #      application; ACCESS_AUD joins the container. Then scripts/workers-prod-secrets.sh lights, and check
 #      https://lights.dolphin-labs.dev/api/health (with the agents' token) says accessCheck: verified, phoneSignIn: on and
@@ -79,7 +85,7 @@ locals {
     "${local.lights_prod_hostname}/v/*",
   ]
 
-  lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod"]
+  lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod", "lights-own-shows-prod", "lights-backups-prod"]
 
   lights_prod_worker_env = merge(
     {
@@ -104,7 +110,7 @@ resource "cloudflare_r2_bucket" "lights_prod" {
   location      = "wnam"
   storage_class = "Standard"
 
-  # People's photos and emails; never destroyed by a plan.
+  # People's photos, emails, sequences and backups; never destroyed by a plan.
   lifecycle {
     prevent_destroy = true
   }
@@ -116,6 +122,14 @@ resource "cloudflare_r2_managed_domain" "lights_prod" {
   account_id  = var.cloudflare_account_id
   bucket_name = cloudflare_r2_bucket.lights_prod[each.key].name
   enabled     = false
+}
+
+# The nightly backup expires as staging's does (lights-backups.tf): kept 30 days, gone at 31, the bound for the privacy
+# policy's "deleted within 30 days, backups included". The same rules, and staging's lifecycle checks them.
+resource "cloudflare_r2_bucket_lifecycle" "lights_prod_backups" {
+  account_id  = var.cloudflare_account_id
+  bucket_name = cloudflare_r2_bucket.lights_prod["lights-backups-prod"].name
+  rules       = local.lights_backups_lifecycle_rules
 }
 
 # ------------------------------------------------------------------------------------------------ the photo reader's key
@@ -274,6 +288,19 @@ resource "github_actions_environment_secret" "lights_prod_smoke_secret" {
   environment     = github_repository_environment.workers_deploy_ejc3["constellation"].environment
   secret_name     = "PROD_ACCESS_CLIENT_SECRET"
   plaintext_value = cloudflare_zero_trust_access_service_token.lights_prod_smoke.client_secret
+}
+
+# Not a credential: production exists to deploy to (step 1's buckets, the backups' expiry and the container), so
+# constellation's deploy-lights-web makes lights-prod from its next run; before this, it skips production with a warning
+# rather than failing on a missing bucket. Its job runs in this environment, where `vars.` reads environment variables.
+resource "github_actions_environment_variable" "lights_prod_enabled" {
+  provider      = github.agents_md
+  repository    = "constellation"
+  environment   = github_repository_environment.workers_deploy_ejc3["constellation"].environment
+  variable_name = "LIGHTS_PROD_ENABLED"
+  value         = "true"
+
+  depends_on = [cloudflare_r2_bucket.lights_prod, cloudflare_r2_bucket_lifecycle.lights_prod_backups, aws_secretsmanager_secret_version.lights_prod]
 }
 
 # Not a credential: the site the smoke walks, once the paths are open (step 3). Before it, the deploy says production

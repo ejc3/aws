@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "lights-backups.tf").read_text()
 VISION = (ROOT / "lights-vision.tf").read_text()
+PROD = (ROOT / "lights-prod.tf").read_text()
 
 
 def code(text):
@@ -35,14 +36,22 @@ class BucketTests(unittest.TestCase):
         days = int(re.search(r"lights_backups_expire_days\s+= (\d+)", TF).group(1))
         self.assertTrue(30 <= days <= 31, days)
         life = block('resource "cloudflare_r2_bucket_lifecycle"', "lights_backups")
-        self.assertIn('conditions = { prefix = "" }', life)
-        self.assertIn('max_age = local.lights_backups_expire_days * 24 * 3600', life)
-        self.assertEqual(life.count("delete_objects_transition"), 1)
+        self.assertIn("rules       = local.lights_backups_lifecycle_rules", life)
+        rules = re.search(r"lights_backups_lifecycle_rules = \[\n(.*?)\n  \]", TF, re.S).group(1)
+        self.assertIn('conditions = { prefix = "" }', rules)
+        self.assertIn('max_age = local.lights_backups_expire_days * 24 * 3600', rules)
+        self.assertEqual(rules.count("delete_objects_transition"), 1)
         self.assertIn("precondition {", life)
         self.assertIn("local.lights_backups_expire_days >= local.lights_backups_restore_days", life)
         self.assertEqual(int(re.search(r"lights_backups_restore_days\s+= (\d+)", TF).group(1)), 30)
         self.assertEqual(int(re.search(r"lights_backups_deletion_bound\s+= (\d+)", TF).group(1)), 30)
         self.assertTrue(23 + int(re.search(r"lights_backups_lifecycle_lag\s+= (\d+)", TF).group(1)) <= 30)
+
+
+    def test_production_backups_expire_by_the_same_rules(self):
+        life = block('resource "cloudflare_r2_bucket_lifecycle"', "lights_prod_backups", PROD)
+        self.assertIn('bucket_name = cloudflare_r2_bucket.lights_prod["lights-backups-prod"].name', life)
+        self.assertIn("rules       = local.lights_backups_lifecycle_rules", life)
 
 
 class SecretTests(unittest.TestCase):
