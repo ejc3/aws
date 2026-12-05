@@ -276,6 +276,8 @@ jobs:
         run: python3 -S -B scripts/test-ci-disk-clean.py
       - name: Mac mini CI VM coreaudiod check (a hung coreaudiod restarted once no job runs or after 30 minutes, at most every 15; offline)
         run: python3 -S -B scripts/test-ci-coreaudio-check.py
+      - name: CI VM simulator microphone decision (GitHub's row written when missing, denied or undecided; left alone when allowed; offline)
+        run: python3 -S -B scripts/test-ci-simulator-microphone.py
 
       - name: CI VM clock and runner keepalive (clock from time.apple.com; a loaded, stopped runner kickstarted at most every 15 minutes; offline)
         run: python3 -S -B scripts/test-ci-runner-keepalive.py

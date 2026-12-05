@@ -2107,6 +2107,20 @@ any answer counts as alive, and a probe that fails is logged once and never caus
 running, since a job that touches audio is already stuck. It restarts at most once every 15 minutes, then asks again.
 It logs outcomes and minutes only, to `/Library/Logs/ci-coreaudio-check.log`.
 
+**The CI VM allows simulator apps the microphone before any job asks** (dolphin-labs #4265). When an app in an iOS
+simulator starts its audio, coreaudiod asks tccd whether it may use the input device, and tccd charges the request to
+`com.apple.CoreSimulator.SimulatorTrampoline`. With no `kTCCServiceMicrophone` decision for that client, tccd logs
+`AUTHREQ_PROMPTING` and waits on a consent prompt nobody can answer on a VM, and the simulator's audio never starts. On
+2026-12-05 the `ci` VM's user TCC database had no such row, and tccd logged that prompt, never answered, at the first
+simulator audio start after each coreaudiod start; dolphin-labs' UI tests failed with the simulator's audio dead.
+tuist/tuist#14183 found the same on its runner VMs. The same install puts `ci-simulator-microphone` beside the others
+and loads the root LaunchDaemon `com.ejcampbell.ci-simulator-microphone`, at load (so at every boot) and every 5 minutes.
+Each run reads the CI user's decision and, unless it is already allowed, writes the row GitHub's macOS runner images
+ship (actions/runner-images `configure-tccdb-macos.sh`: a bundle-ID client, `auth_value` 2). Writing that database needs
+root with SIP disabled. A decision recorded while a prompt is already pending does not free the coreaudiod waiting on
+it: that coreaudiod needs one restart. It logs only what it changed or could not change, to
+`/Library/Logs/ci-simulator-microphone.log`.
+
 **The CI VM keeps its clock right and its runners running** (#1148). On 2026-11-28 the Air's `air-ci` VM was 17
 minutes behind after the host slept. Every token its runner signed had already expired, GitHub answered with its generic
 "registration has been deleted", and the runner stopped for good (`no retry needed`), its LaunchAgent loaded but not
