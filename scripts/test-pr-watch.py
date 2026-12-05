@@ -25,7 +25,8 @@ CLAIM = ROOT / "scripts/pr-watch/claim.sh"
 
 class ClaimTests(unittest.TestCase):
     def claim(self, home, me, *args, **env):
-        e = dict(os.environ, HOME=str(home), CLAUDE_CODE_MESSAGING_SOCKET=me, **env)
+        e = dict(os.environ, HOME=str(home), CLAUDE_CODE_MESSAGING_SOCKET=me, PR_WATCH_METRIC="0")   # no real publish
+        e.update(env)
         return subprocess.run(["bash", str(CLAIM), *args], env=e, capture_output=True, text=True).stdout.strip()
 
     def test_first_claim_owns_and_another_session_is_turned_away_while_fresh(self):
@@ -53,6 +54,43 @@ class ClaimTests(unittest.TestCase):
             results = [p.communicate()[0].strip() for p in procs]
             self.assertEqual(results.count("owner"), 1, results)
             self.assertEqual(results.count("other"), 7, results)
+
+    def test_an_owning_claim_publishes_the_heartbeat_metric_and_another_does_not(self):
+        # #1260: pr-watch-silent (pr-watch-alarm.tf) fires when no claim has published for 90 minutes.
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as bin_dir:
+            log = pathlib.Path(home) / "aws.log"
+            fake = pathlib.Path(bin_dir) / "aws"
+            fake.write_text('#!/bin/sh\necho "$*" >> "%s"\n' % log)
+            fake.chmod(0o755)
+            path = bin_dir + ":" + os.environ["PATH"]
+            self.assertEqual(self.claim(home, "/s/a", "claim", PATH=path, PR_WATCH_METRIC="1"), "owner")
+            self.assertEqual(self.claim(home, "/s/b", "claim", PATH=path, PR_WATCH_METRIC="1"), "other")
+            for _ in range(50):   # the publish runs in the background
+                if log.exists():
+                    break
+                time.sleep(0.1)
+            time.sleep(0.3)
+            calls = log.read_text().splitlines()
+            self.assertEqual(calls, ["cloudwatch put-metric-data --region us-west-1 --namespace PRWatch "
+                                     "--metric-name Heartbeat --value 1 --unit Count"])
+            log.unlink()
+            self.assertEqual(self.claim(home, "/s/a", "claim", PATH=path, PR_WATCH_METRIC="0"), "owner")
+            time.sleep(0.5)
+            self.assertFalse(log.exists(), "PR_WATCH_METRIC=0 skips the publish")
+
+    def test_a_failing_publish_does_not_change_the_claim(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as bin_dir:
+            fake = pathlib.Path(bin_dir) / "aws"
+            fake.write_text("#!/bin/sh\nexit 254\n")
+            fake.chmod(0o755)
+            self.assertEqual(self.claim(home, "/s/a", "claim", PATH=bin_dir + ":" + os.environ["PATH"], PR_WATCH_METRIC="1"),
+                             "owner")
+
+    def test_the_silent_alarm_reads_the_heartbeat_and_treats_missing_as_breaching(self):
+        tf = (ROOT / "pr-watch-alarm.tf").read_text()
+        for line in ('namespace           = "PRWatch"', 'metric_name         = "Heartbeat"', 'period              = 1800',
+                     'evaluation_periods  = 3', 'treat_missing_data  = "breaching"'):
+            self.assertIn(line, tf)
 
     def test_a_garbled_heartbeat_counts_as_stale(self):
         with tempfile.TemporaryDirectory() as home:
