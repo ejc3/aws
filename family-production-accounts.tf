@@ -5,12 +5,14 @@
 locals {
   family_primary_region  = "us-west-1"
   family_recovery_region = "us-west-2"
-  # The jumpboxes share a role. Only credentials issued to the primary instance can assume these roles.
+  # The jumpboxes share a role. Only credentials issued to one of the two jumpbox instances can
+  # assume these roles: the primary for routine applies, jumpbox-2 for break-glass. No dev box.
   family_production_appliers = {
-    pinned_role_arn      = aws_iam_role.jumpbox_admin[0].arn
-    applier_instance_arn = aws_instance.jumpbox[0].arn
-    restrict_bootstrap   = true
-    bootstrap_role_name  = "FamilyAccountBootstrapRole"
+    pinned_role_arn           = aws_iam_role.jumpbox_admin[0].arn
+    applier_instance_arn      = aws_instance.jumpbox[0].arn
+    break_glass_instance_arns = var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : []
+    restrict_bootstrap        = true
+    bootstrap_role_name       = "FamilyAccountBootstrapRole"
   }
 
   # Regional ceilings. The workloads still need identity and resource policies. RDS storage keys,
@@ -130,7 +132,7 @@ locals {
 }
 
 # Organizations sets the initial role's trust to the management account. Before those roles exist,
-# prevent the shared administrator role's other instance from assuming this dedicated role name.
+# allow the shared administrator role to assume this dedicated role name only from the two jumpboxes.
 resource "aws_iam_role_policy" "family_bootstrap_pin" {
   name = "family-production-bootstrap-instance"
   role = aws_iam_role.jumpbox_admin[0].name
@@ -141,7 +143,7 @@ resource "aws_iam_role_policy" "family_bootstrap_pin" {
       Action   = "sts:AssumeRole"
       Resource = "arn:aws:iam::*:role/${local.family_production_appliers.bootstrap_role_name}"
       Condition = { ArnNotEqualsIfExists = {
-        "ec2:SourceInstanceARN" = local.family_production_appliers.applier_instance_arn
+        "ec2:SourceInstanceARN" = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)
       } }
     }]
   })

@@ -93,7 +93,8 @@ class ApplyRoleTests(unittest.TestCase):
         trust = block('apply_trust = jsonencode(', ACCOUNT)
         self.assertEqual(trust.count("sts:AssumeRole"), 2)
         self.assertIn("Principal = { AWS = var.appliers.pinned_role_arn }", trust)
-        self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = var.appliers.applier_instance_arn } }', trust)
+        self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.applier_instances } }', trust)
+        self.assertIn("jsonencode(var.appliers.applier_instance_arn)", ACCOUNT)
         self.assertIn("Principal = { AWS = var.appliers.nextjs_dev_role_arn }", trust)
         self.assertIn("assume_role_policy   = local.apply_trust", role)
         self.assertIn("max_session_duration = 3600", role)
@@ -155,10 +156,12 @@ class ProductionAccountTests(unittest.TestCase):
         pin = block('family_production_appliers =', PRODUCTION)
         self.assertIn("aws_iam_role.jumpbox_admin[0].arn", pin)
         self.assertIn("aws_instance.jumpbox[0].arn", pin)
-        self.assertIn("restrict_bootstrap   = true", pin)
-        self.assertIn('bootstrap_role_name  = "FamilyAccountBootstrapRole"', pin)
+        self.assertRegex(pin, r"restrict_bootstrap\s+= true")
+        self.assertRegex(pin, r'bootstrap_role_name\s+= "FamilyAccountBootstrapRole"')
         self.assertNotIn("nextjs_dev_role_arn", PRODUCTION)
-        self.assertNotIn("aws_instance.jumpbox_2", PRODUCTION)
+        # The owner, 2026-12-05: jumpbox-2 (the same role) is the break-glass applier; no other instance.
+        self.assertRegex(pin, r"break_glass_instance_arns\s+= var\.enable_jumpbox_2 \? \[aws_instance\.jumpbox_2\[0\]\.arn\] : \[\]")
+        self.assertEqual(PRODUCTION.count("aws_instance."), 2)
         imported = re.findall(r"to\s+= (module\.family_\w+_account\.aws_iam_role\.organization_access\[0\])", PRODUCTION)
         self.assertEqual(set(imported), {
             "module.family_prod_account.aws_iam_role.organization_access[0]",
@@ -174,7 +177,10 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn('Action   = "sts:AssumeRole"', policy)
         self.assertIn('Resource = "arn:aws:iam::*:role/${local.family_production_appliers.bootstrap_role_name}"', policy)
         self.assertIn('ArnNotEqualsIfExists', policy)
-        self.assertIn('"ec2:SourceInstanceARN" = local.family_production_appliers.applier_instance_arn', policy)
+        self.assertIn('"ec2:SourceInstanceARN" = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)', policy)
+        self.assertIn("break_glass_instance_arns = var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : []", PRODUCTION)
+        self.assertNotIn("firecracker_dev", PRODUCTION)
+        self.assertNotIn("nextjs_dev", PRODUCTION)
         for scope in ("prod", "backup"):
             module = block(f'module "family_{scope}_account"', PRODUCTION)
             self.assertRegex(module, r"depends_on\s+= \[terraform_data\.family_production_addresses, aws_iam_role_policy\.family_bootstrap_pin\]")
