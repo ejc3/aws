@@ -135,6 +135,101 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family key broker (A7)
+
+A7 is a step of the Family production plan (`docs/family/PRODUCTION.md` in dolphin-labs-hq/dolphin-labs; A1 there is
+the production accounts, A6 the alert topic, K1 the identity service's first deployment). `family-key-broker.tf`
+holds, per environment, in that environment's own account: the KMS key that encrypts ("wraps") the root keys of
+Family's identity instance, the federation provider and the one role allowed to use the key, and two service control
+policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
+(the administering role, which this repository applies with, is trusted fully).
+Production adds a replica in the recovery Region and an alarm in both Regions. Staging is wired and off; production is
+a second call of the same module, added after A1 (the file's header shows it).
+
+An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
+cannot be switched off by Terraform: the keys, the role and the guards refuse deletion. Before switching one on:
+
+1. The owner confirms the identity instance's hostname.
+2. K1 serves the issuer's OIDC discovery document and public signing keys where AWS can retrieve them: not behind a
+   Cloudflare Access sign-in, and not challenged by Cloudflare's browser or bot checks.
+3. For production:
+   - A1 is applied, and its recovery Region allows `local.family_key_broker_recovery_actions`;
+   - A6's topic exists (an encrypted one needs a key that lets CloudWatch and the module's publish role use it; never
+     `alias/aws/sns`), and its policy carries the module's `alarm_topic_statement`;
+   - the production call is added;
+   - the question of the database's recovery-point key on dolphin-labs#3585 is answered.
+
+Switch staging on first, and production in a later change. Run `terraform plan` from a fresh worktree and check that
+each key policy's allow statements name only the administering role and the broker role, and that both guards are
+attached to that environment's account only. No principal in the account can delete or disable these keys: the key
+policies and the guards both refuse it, and only the management account can lift a guard. Never rename or recreate an
+environment's administering role. AGENTS.md, "The Family key broker", has the checks after an apply and the
+break-glass steps.
+
+### Family web staging
+
+Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms
+the existing staging review account belongs to the designated synthetic household. Add
+the object with `review_email` and `household_id` (a string) to the protected `people/addresses`
+input alongside its existing keys, then apply from the jumpbox. Keep both values out of Git
+and logs.
+
+Terraform sets the `FAMILY_STAGE_REVIEW_EMAIL` secret and the `FAMILY_STAGE_SMOKE_HOUSEHOLD`
+and `FAMILY_STAGE_SYNC_URL` variables in the `dolphin-labs` repository's main-only
+`cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
+
+Before releasing the web build, copy the public `stage.site_access_aud` from `/infra/family`
+into the Family app stack's private staging settings and apply that stack. The API uses the
+audience of `cloudflare_zero_trust_access_application.family_stage_check` to verify the
+signed assertion from the exact `family-stage` Worker hostname. People sign in once through
+Cloudflare Access.
+
+The workflow stops before deploying if a required input is missing. The browser smoke opens
+the Worker with its existing hostname-scoped Access service token. It then signs in to Family
+with the synthetic review account, verifies household membership and cleans up the changes it makes.
+
+### Family staging MCP
+
+`family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
+two switches. Both are false, so merging and applying creates nothing. Flip them in this order:
+
+1. **`family_mcp_stage_enabled = true`**, apply. It creates the Access for SaaS (OIDC) application, which admits the
+   family allowlist (`cc_games_allowed`) only, the `family-mcp-stage-oauth` KV namespace with its id as
+   `FAMILY_MCP_STAGE_KV_ID` in dolphin-labs' main-only `cloudflare-deploy` environment, the service secret, and
+   `workers-stage/family-mcp` (administration only, every value Terraform's). Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false.
+   Then run `scripts/workers-stage-secrets.sh family-mcp`. It refuses the load unless all eight names are present.
+3. Give the API the same service secret. In dolphin-labs, add `FAMILY_SERVICE_SECRET` to the staging task's `secrets`
+   (`apps/family/infra/apps/family`). From a jumpbox, put the value into the Family account's
+   `constellation/nonprod/family-service` on stdin:
+
+   ```bash
+   FAMILY=$(terraform output -json family_terraform | jq -r .account_id)
+   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::$FAMILY:role/OrganizationAccountAccessRole" \
+     --role-session-name family-service --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+   aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/family-mcp \
+     --query SecretString --output text | jq -c '{FAMILY_SERVICE_SECRET}' |
+     AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST aws secretsmanager put-secret-value \
+       --region us-west-1 --secret-id constellation/nonprod/family-service --secret-string file:///dev/stdin
+   unset AK SK ST
+   ```
+
+   Then apply the Family app stack, which starts a task that reads it.
+4. The stage operator checks the OAuth gate before routing. The application's only policy is `cc_games_allowed`.
+   A browser signed in outside the allowlist is refused at the application's authorization URL.
+   `npx wrangler secret list --name family-mcp-stage` shows the eight names.
+5. **`family_mcp_stage_routed = true`**, apply. The hostname `family-mcp-stage.dolphin-labs.dev` goes to the Worker,
+   and then an exact-host Access bypass, so MCP clients reach `/mcp` without the `*.dolphin-labs.dev` GitHub login. The
+   plan refuses this switch without the first one.
+
+Acceptance uses a synthetic household. Check that a signed-out call to `/mcp` gets 401. Start one change from an
+authorized staging MCP client and open the returned `/requests/` link as its parent. The change must start only after
+that approval. Remove the scratch fixture afterwards.
+
+To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes first, then the hostname. The first
+switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
+`terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
@@ -460,6 +555,12 @@ simulator sessions and running non-persistent sandboxes left running: no inactiv
 cap (after 5 minutes), idle for 10 minutes (sandboxes only report activity, so for simulators it goes by age), or older
 than 60 minutes, whatever its timeouts. Anything tagged `keep=true`, persistent sandboxes and boxes are never deleted. The
 three numbers are the `run_cloud_reaper_*` variables; `{"dry_run": true}` shows the decisions without deleting.
+
+CI uses run.cloud through the `run-cloud-broker` Lambda (`run-cloud-broker.tf`), never with the key itself. Its URL is
+output `run_cloud_broker` and dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`. A job with `id-token: write`
+mints a GitHub OIDC token for audience `run-cloud-broker` and leases one simulator session for a few minutes; dolphin-labs'
+`.github/actions/run-cloud-lease` does it. The repositories it admits and the limits are the `run_cloud_broker_*`
+variables; AGENTS.md has the API. A rotated key reaches the broker within five minutes.
 
 The optional offline Suno utility uses games/suno-cookie (us-west-1), fetched at use time
 as SUNO_COOKIE through the same two dev roles. This is a full authenticated website
@@ -841,7 +942,7 @@ also lists the copy in `windows_host_amis`.
 | `jumpbox-2` | `us-west-1`, on-demand `t4g.micro` | Protected 20 GB encrypted root | Fully Terraform-bootstrapable backup admin host with the same IAM reach. |
 | `fcvm-metal-arm` | `us-west-1a`, persistent Spot `m8gd.metal-24xl` | 1,000 GiB backed-up EBS root, including `/home/ubuntu`; local NVMe is ephemeral | 96-vCPU ARM64 Firecracker/KVM and nested-virtualization work. Uses the 12-hour idle-stop policy. |
 | `fcvm-metal-x86` | `us-west-1`, persistent Spot `c5d.metal` | 300 GB EBS root; 3.6 TB local NVMe is ephemeral | x86 Firecracker/KVM work. Uses the 12-hour idle-stop policy. |
-| `nextjs-dev` | `us-west-1`, on-demand `m7g.2xlarge` (8 vCPU / 32 GiB) | 1,100 GiB encrypted EBS root (including Dolphin's `/home/ejc3`), protected by AWS Backup; 16 GiB host swap | Always-on shared development box. Deliberately not Spot and not idle-stopped. |
+| `nextjs-dev` | `us-west-1`, on-demand `m7g.4xlarge` (16 vCPU / 64 GiB) | 2,000 GiB encrypted EBS root (including Dolphin's `/home/ejc3`), protected by AWS Backup; 16 GiB host swap | Always-on shared development box. Deliberately not Spot and not idle-stopped. |
 | `io-box` | `us-west-2d`, persistent Spot `i8ge.large` | 20 GB EBS root; 1.25 TB shared NVMe is ephemeral | Private NFS bulk scratch at `/mnt/io`. Uses a 12-hour multi-metric idle policy and returns with an empty scratch disk after every stop. |
 | `parallel-box`, `parallel-box-2` .. `parallel-box-8` | `us-east-2c` (`/infra/parallel-box`), one-time Spot, 32 to 192 vCPU by the flavor `pbox up` must name (`pbox-flavors.tf`) | Protected EBS each (300 GB for `parallel-box`, 100 GB for `parallel-box-2` .. `parallel-box-8`) at `/mnt/work`; roots are disposable | Temporary fan-out compute, eight independent boxes so eight jobs can run at once; the us-east-2 spot quota (3,072 vCPU, `ohio-pbox.tf`) fits all eight at 192 vCPU beside the runners and members' boxes. Each terminates after 30 idle minutes; `pbox` recreates them. When the home AZ has no capacity, `pbox up N FLAVOR --fallback` (or `--regions r1,r2`) launches in another US AZ (`pbox-fallback.tf`: us-east-1, us-east-2, us-west-1, us-west-2) with a FRESH, empty `/mnt/work` deleted with the box and no `/srv/io`. |
 | `gpu-box`, `gpu-box-2` .. `gpu-box-4` | `us-west-2` (any AZ), on-demand `g4dn.xlarge` or the next small NVIDIA size | None; disposable 100 GB root | Browser-game performance tests on a real GPU (dev boxes render WebGL in software). Four independent slots, launched from `nextjs-dev` with `gbox up [1-4]`; each terminates after 30 idle minutes or 4 hours, whichever comes first. |
@@ -1516,6 +1617,8 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   `xcrun` send `swift build|test|run`, xcodebuild actions and their `xcrun` forms through it, so every agent's builds
   take a slot without asking; a third waits and says so once. `mac-build --status` shows who holds the slots. Four
   parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`.
+- **`mac-device`**: a reservation for the attached iPhones. `mac-device take <udid|name> --owner TEXT --minutes N`, `release`, and
+  `--status`; one file per phone in `~/agent-work/devices/`, written under a lock, expiring by itself; only the holder releases.
 - **`peekaboo`**: the Peekaboo CLI through the app's Bridge, with the lease check above. It runs
   `~/Library/Application Support/Peekaboo/cli-current/peekaboo`, the CLI matching the installed app.
 - **Peekaboo itself**, pinned by `scripts/mac/peekaboo-install.sh` (openclaw/Peekaboo 4.9.5): the app in
@@ -1576,7 +1679,7 @@ managed block holds the same two keys.
 | Clients' keys | `~/.ssh/authorized_keys`, block `# >>> mac clients ...` | fcvm-arm `ubuntu`'s and nextjs-dev `ejc3`'s `to-mac` public keys (connector setup) |
 | Host key | `/etc/ssh/ssh_host_ed25519_key.pub` | `host_key` of `mac` in `local.mac_ssh_macs` |
 | Automation (`sshd-keygen-wrapper`) | System Settings > Privacy & Security > Automation | System Events and Google Chrome on |
-| Agent tools | `~/.local/bin/{mac-gui,mac-lease,mac-build,mac-build-shim,peekaboo}`, shims `swift`, `xcodebuild`, `xcrun` | `scripts/mac-setup.sh` |
+| Agent tools | `~/.local/bin/{mac-gui,mac-lease,mac-build,mac-build-shim,mac-device,peekaboo}`, shims `swift`, `xcodebuild`, `xcrun` | `scripts/mac-setup.sh` |
 | Peekaboo app and CLI | `~/Applications/Peekaboo.app`, `~/Library/Application Support/Peekaboo/cli-<version>` and `cli-current`, LaunchAgent `com.ccgames.peekaboo` | pinned (mac-setup); Screen Recording and Accessibility granted once at the Mac |
 | `cloudflared` | `~/.local/bin/cloudflared` (2026.9.3; 2025.4.0 or later for `--token-file`) | pinned in `scripts/claw-master-mac-setup.sh`, `scripts/claw-master-windows-setup.sh` and `scripts/mac-ssh-connector-setup.sh` (connector setup) |
 | Connector token | `~/.cloudflared/macbook-ssh.token`, mode 600 (from `macbook-ssh-tunnel-token`) | connector setup |
@@ -2007,32 +2110,45 @@ with the `games-worth-watching/app-store-connect` key, and `POST /v1/devices` if
 signing (`-allowProvisioningUpdates`) adds a registered phone to the development profile on the next build. Keep
 UDIDs out of this repository.
 
-**The MacBook Air** (owner, 2026-11-28: "not a personal machine") is CI capacity too: its Tart VM `air-ci` (6
-cores, 18 GB, the Air's own copy of Xcode mounted read-only) runs one runner, `air-1`, with the shared pool's
-labels (`ios-pool`, `mini`, `gww-ios`) and `ios-queue`. Keep it with `scripts/mac-vm-setup.sh air-ci --lan air --runners`;
-it retires `air-ci-1`, which dolphin-labs' `ci-vm.sh` registered by hand, and keeps that script's LaunchAgent for the
-VM rather than adding a second. `--simulator-slots` installs the guest's disk cleaner there as on the mini.
+**The MacBook Air** (owner, 2026-11-28: "not a personal machine") is the signing runner's (dolphin-labs#1891): its
+Tart VM `air-ci` (6 cores, 18 GB, the Air's own copy of Xcode mounted read-only) runs one runner, `air-sign-1`, which
+carries `gww-signing` and none of the pool's labels. It is the only VM with the build keychain
+(`~/Library/Keychains/ci.keychain-db`) and `~/.ci-keychain-password`, and it registers in the `dolphin-mac-signing`
+runner group (`runner-app.tf`), which admits only dolphin-labs' `testflight.yml`, `testflight-costume.yml` and
+`testflight-family.yml` on `main`. Every other runner here runs pull requests' code from any repository in the Default
+group, which could read the password and export the signing keys, so no other VM keeps one. Keep it with
+`scripts/mac-vm-setup.sh air-ci --lan air --runners` after the group exists; it retires `air-1` (the pool's runner
+here until #1891) and `air-ci-1`, and keeps dolphin-labs' `ci-vm.sh` LaunchAgent for the VM rather than adding a
+second. `--simulator-slots` installs the guest's disk cleaner there as on the mini.
+
+Moving signing here, in order, so no upload is left without a runner: apply the group; run `--runners` on `air-ci`;
+merge dolphin-labs' change that asks for `[self-hosted, macOS, gww-signing]`; move the mini keychain's Apple Development
+and Mac Installer Distribution identities into the Air's (or let the first uploads there make their own, within Apple's
+certificate limits); then `scripts/mac-vm-setup.sh ci --lan mini-lan --drop-keychain` deletes the keychain and its
+password from the mini's pool VM.
 
 **The CI VM's runners** are `mini-3` and `mini-4` (owner, 2026-11-28: two, not four; `mini-1` and `mini-2` are
 retired, and the script deregisters them). To rebuild them, run
 `scripts/mac-vm-setup.sh ci --lan mini-lan --runners` from the LAN Mac described below. It provisions Xcode,
-the build tools and a signing keychain in the guest, then registers each missing runner with the
+the build tools in the guest (no signing keychain: its runners run pull requests' code), then registers each missing runner with the
 `dolphin-labs-hq` organization. GitHub supplies `self-hosted`, `macOS` and `ARM64`. The script adds
 `ios-pool`, `mini` and the legacy `gww-ios` label. Registration uses the operator's org-admin GitHub login.
 `mini-4` also carries `ios-queue`, which dolphin-labs' merge queue batches ask for, and `mini-3` carries only
 `ios-queue`: no dolphin-labs PR job (they ask for `ios-pool`) and no dolphin-maps job (they ask for `mini`) takes it,
 so a batch's swift test runs there or on `mini-4`. Already-registered runners are relabelled by the same script.
+Every pool runner it registers (`mini-3`, `mini-4`) also carries `tart-vm`: they run in Tart VMs (a 1024x768
+display, the `macos-tahoe-base` image), so a job that must run on one asks for `[self-hosted, macOS, ios-pool, tart-vm]`
+(dolphin-labs #3618: its reader-scroll tests fail only on these VMs). `macbook-kidsports-1`, in the MacBook's
+`kidsports-ci` VM, is not registered here and does not carry it.
 
 Only `mini-4` also has `mini-simulator`. Use `runs-on: [self-hosted, macOS, mini-simulator]` for each
 job that boots an iOS simulator. A single runner executes one job at a time across all eligible
-repositories. Three listeners also share `ios-simulator`: `mini-4`, `macbook-kidsports-1` in the MacBook's
+repositories. Listeners also share `ios-simulator`: `mini-4`, `mini-3`, `macbook-kidsports-1` in the MacBook's
 pool VM (`kidsports-ci`, 4 cores and 8 GB, Xcode 27.1 with the iOS 26.5, 27.0 and 27.1 runtimes, as its own `admin`;
-the owner, 2026-11-27: "MacBook Pro can be used for Mac testing"), and `air-1` in the MacBook Air's VM (`air-ci`,
-6 cores and 18 GB, Xcode 27.2, made by dolphin-labs' `apps/native/scripts/ci-vm.sh` with `GWW_CI_VM=air-ci`; the Air
-is used by nobody, owner 2026-11-27). A job that may run on any Mac's simulator asks
-for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so three such jobs run at once, one on
-each Mac; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
-`--dry-run` to look first) keeps the label on exactly those three runners and on no other, through the runner-labels
+the owner, 2026-11-27: "MacBook Pro can be used for Mac testing"), and the rented `macrun-unit-06`. The Air's
+`air-sign-1` is not one: it is the signing runner (dolphin-labs#1891). A job that may run on any Mac's simulator asks
+for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
+`--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
 API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
 labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
 runner is registered by kid-sports-highlights' `scripts/ci-vm.sh`. General builds and archives can still use all four mini runners. Setup adds a missing
@@ -2121,13 +2237,40 @@ match. An organization runner administrator can grant access with
 `gh api orgs/dolphin-labs-hq/actions/runner-groups/1/repositories --jq '.repositories[].full_name'`.
 
 **Family's TestFlight job (`dolphin-labs-hq/dolphin-labs`, `testflight-family.yml`).** It runs on the
-organization's pool (`[self-hosted, macOS, ios-pool]`), which already serves dolphin-labs, and signs with the CI
-VM's build keychain, as GWW's `testflight.yml` does. Its role, `dolphin-labs-family-testflight`
+signing runner (`[self-hosted, macOS, gww-signing]`) and signs with its VM's build keychain, as GWW's `testflight.yml`
+does. Its role, `dolphin-labs-family-testflight`
 (`dolphin-labs-family-testflight.tf`), admits only that workflow on `main` in the `testflight-family`
 environment. Terraform creates that environment, limited to `main`, with the variables
 `FAMILY_TESTFLIGHT_ROLE_ARN`, `FAMILY_BUNDLE_ID`, `FAMILY_API` and `FAMILY_ZERO_URL`. The role's variable is not
 named `AWS_TESTFLIGHT_ROLE_ARN`, because that name is GWW's repository variable. The environment holds no
 secrets. The beta review contact is set in App Store Connect itself.
+
+**Costume Party's internal TestFlight job (`testflight-costume.yml`).**
+`dolphin-labs-costume-testflight.tf` creates the `dolphin-labs-costume-testflight`
+role and `testflight-costume` environment in `dolphin-labs-hq/dolphin-labs`.
+The environment permits only `main`. The role's OIDC trust also pins that branch,
+this workflow, the environment, and the organization and repository IDs.
+
+`costume_testflight_bundle_id` and `costume_testflight_spotify_client_id` default
+to the shipped app's public identifiers: the bundle ID App Store Connect lists for
+Dolphin Labs Costume Party, and the Spotify PKCE client ID (no secret) its
+TestFlight archive of 2026-10-30 carries, the "Costume Party" app in the Spotify
+Developer Dashboard. They are defaults in the file, not `terraform.tfvars`, because
+applies run from a fresh worktree of `origin/main`, which never sees that ignored
+file. Terraform checks for a dotted bundle ID and a 32-character alphanumeric client
+ID; set one to `null` to leave its GitHub variable unset, and the workflow then
+fails before building.
+
+Terraform supplies `COSTUME_API` from Costume staging and
+`COSTUME_TESTFLIGHT_ROLE_ARN` from the dedicated role. Verify all four variables
+with `terraform output dolphin_labs_costume_testflight`. These identifiers are
+plain GitHub environment variables and appear in Terraform plans and outputs;
+keep their values and raw output out of git and public issues. The role reads
+`games-worth-watching/app-store-connect` from AWS Secrets Manager; GitHub holds
+no signing secret. Before dispatching the merged workflow from `main`, complete
+the data cutover in dolphin-labs-hq/dolphin-labs#2503, confirm that the existing
+App Store Connect key and CI signing setup cover the app's team, and check the
+next build number against App Store Connect.
 
 #### Agent builds on the physical mini
 
@@ -2352,6 +2495,10 @@ sudo systemctl enable --now "codex-rc@$USER.service"
 systemctl status "codex-rc@$USER.service" --no-pager
 codex remote-control start --json
 ```
+
+When the launcher opens a repository in Codex, it runs the automated welcome message
+read-only and restores the account and project's configured permissions for your first turn.
+Continuing the same thread preserves its history.
 
 Open Remote in ChatGPT while signed in to that same account and workspace. If it asks for
 a manual pairing code, generate one with:
@@ -3052,7 +3199,8 @@ TestFlight uploads from nextjs-dev stay unavailable until it holds a key. Once, 
    upload succeeds; on a failure, fix the cause and run the pipeline again.
 
 Only administration, nextjs-dev's role, fcvm-metal-arm's instance (dev-server-role pinned by `ec2:SourceInstanceARN`,
-so fcvm-metal-x86 cannot), and the two TestFlight upload roles can read it. `dolphin-labs-testflight` and
+so fcvm-metal-x86 cannot), and the dedicated TestFlight upload roles can read it. Family and Costume use the
+workflow-specific roles described above. `dolphin-labs-testflight` and
 `kid-sports-highlights-testflight` each accept GitHub OIDC only from their own repository's
 `.github/workflows/testflight.yml` on `main`. The output `kid_sports_highlights_testflight` supplies that
 repository's three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has
@@ -4486,7 +4634,7 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 | Imagine (`ejc3/imagine`: a collaborative editor's backend on ECS, zero tasks while unused, behind a host rule on the games load balancer at `imagine.play.cc-games.app`) | `imagine.tf` (bring-up order in its header), `imagine/scale.py` (the function that wakes, sleeps and rolls the service) |
 | dolphin-films (`dolphin-labs-hq/dolphin-films`: a Next.js site on Vercel with Google sign-in and a Turso store; its credentials per environment, and its CI runners) | `dolphin-films.tf` (secret containers and readers; bring-up order in its header), `runner-repos.tf` and `runner-app.tf` (served under the `dolphin` label) |
 | Lights staging photo reader and scheduled inventory check. After the Lights Worker deploys or a key rotates, load its managed Bedrock settings and the API key and project ID from this account's `browserbase/credentials`. | `scripts/workers-stage-secrets.sh lights` |
-| Dolphin Sports production scorebooks on `gamesworthwatching.com`. After a production deploy or key rotation, load the two fetch keys from the Dolphin news Lambdas’ existing `scrapingdog/api-key` and `browserbase/credentials` secrets in the Dolphin account. | `scripts/workers-prod-secrets.sh dolphin-labs` |
+| Dolphin Sports production scorebooks on `gamesworthwatching.com`. After a production deploy or key rotation, load the two fetch keys from the Dolphin news Lambdas’ existing `scrapingdog/api-key` and `browserbase/credentials` secrets in the Dolphin account, and TheRundown’s key (its betting lines, dolphin-labs #2205) from `therundown/api-key` there. | `scripts/workers-prod-secrets.sh dolphin-labs` |
 | Dolphin Maps production (`maps.dolphin-labs.dev`, public, served by the Worker `dolphin-maps-prod`; its secrets are `workers-prod/dolphin-maps` in the Dolphin account) | `dolphin-labs-zone.tf`, `scripts/workers-prod-secrets.sh dolphin-maps` |
 | Host access audit (reports opens of registered paths on hosts and any use of registered principals; the registry is private; rollout in "Host access audit" above) | `access-audit.tf`, `scripts/access-audit.py` |
 | Staging and packages | `dev-staging-account.tf`, `dev-staging-bootstrap.tf`, `codeartifact.tf` |

@@ -19,6 +19,10 @@ correct:
     launches for queued jobs that have no runner (a lost delivery, a spot refusal), and
     terminates hosts that never registered (BOOT_GRACE), sat idle (IDLE_LIMIT) or outlived
     any job (MAX_LIFETIME). Offline runner records left by dead hosts are deleted.
+  * A tick every minute (EventBridge, `{"tick": true}`) launches for queued jobs without any webhook: the jobs of the
+    repos' queued runs, and the jobs the last reconcile found waiting (deferred at its time share, at a cap, refused).
+    It takes each through deliver(), the webhook's own path, so a job the webhook already launched for is not launched
+    for again, and every cap and the budget bucket apply. See tick().
   * A job that failed because AWS reclaimed its spot host mid-job is rerun once, when its run has finished: see
     "spot reruns". A real failure is never rerun.
 
@@ -35,6 +39,7 @@ instance role can read and delete only the parameter tagged with its own ARN. Th
 appears in user data.
 """
 import base64
+import collections
 import contextlib
 import hashlib
 import json
@@ -60,8 +65,14 @@ PROD_WORKFLOW = '.github/workflows/cloudflare-stage.yml'
 PROD_WORKFLOW_REF = f'{PROD_REPO}/{PROD_WORKFLOW}@refs/heads/main'
 PROD_JOB = 'build and deploy dolphin-labs-prod'
 PROD_SIZE = 'prod-l'
-DOLPHIN_GROUP_MAX_HOSTS = 24
-DOLPHIN_GROUP_MAX_VCPUS = 768
+# The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
+PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
+# The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
+# and 768 vCPUs on 2026-12-04 (#1248): #1229 doubled the dolphin group's burst_max_vcpus to 1024 (owner: "our runners
+# are clogged, double limits"), but this backstop still stopped the pool at 23 hosts with CI and the merge queue queued.
+# 1024 vCPUs is the group's burst ceiling and fits us-west-1's 1,148-vCPU spot quota, shared with the other app runners.
+DOLPHIN_GROUP_MAX_HOSTS = 32
+DOLPHIN_GROUP_MAX_VCPUS = 1024
 ORG_GROUP_TAG = 'RunnerGroup'
 ORG_RUNNERS_PATH = f'/orgs/{DOLPHIN_ORG}/actions/runners'
 CANONICAL_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
@@ -78,6 +89,8 @@ VOLUME_GB = int(os.environ.get('VOLUME_GB', '80'))
 # per repo, 120 calls is at most 3,600/hour, inside the token's 5,000.
 SCAN_CALL_BUDGET = 120
 MAX_RUN_PAGES = 10   # GitHub lists at most 1,000 runs for a status-filtered query
+# GitHub requests this invocation made, whatever made them (github() counts): the tick publishes its own per repo.
+GITHUB_CALLS = [0]
 
 # Bounded clients: botocore's defaults (60 s reads, several retries) let one stalled call eat a
 # repo's time share and the publishing reserve. Every call here fails in well under that.
@@ -123,6 +136,36 @@ AMBIGUOUS_CODES = {'InternalError', 'InternalFailure', 'ServiceUnavailable', 'Un
                    'RequestLimitExceeded', 'Throttling', 'ThrottlingException', 'RequestTimeout',
                    'RequestTimeoutException'}
 
+# Launches a limit refused, counted through one invocation and published once at its end (flush_refusals) as
+# GitHubAppRunner/LaunchRefusals, by Reason (issue #1250: the pool queued twice, first at the Dolphin backstop, then at
+# AWS's us-west-1 spot quota, and neither showed as a metric):
+#   spot-quota  RunInstances answered MaxSpotInstanceCountExceeded: the region's spot vCPU quota, which every app pool
+#               and the fcvm fallback share (runner-app.tf, app_runner_spot_quota)
+#   pool-hosts  the Dolphin pool's host backstop, DOLPHIN_GROUP_MAX_HOSTS
+#   pool-vcpus  the Dolphin pool's vCPU backstop, DOLPHIN_GROUP_MAX_VCPUS (in burst; a throttled cap is the budget's)
+# A job that waits is counted once per round it waits. Only reasons that occurred are published, so a missing point is 0.
+QUOTA_CODE = 'MaxSpotInstanceCountExceeded'
+REFUSALS = {}
+
+
+def count_refusal(reason):
+    REFUSALS[reason] = REFUSALS.get(reason, 0) + 1
+
+
+def flush_refusals():
+    counts = dict(REFUSALS)
+    REFUSALS.clear()
+    if not counts:
+        return
+    try:
+        cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=[
+            {'MetricName': 'LaunchRefusals', 'Dimensions': [{'Name': 'Reason', 'Value': reason}],
+             'Value': n, 'Unit': 'Count'} for reason, n in sorted(counts.items())])
+    except Exception as error:
+        # A lost count must not fail the invocation (and page as a controller error); the log line keeps the count.
+        print(f'launch refusals {counts} not published: {type(error).__name__}')
+
+
 # A pool (instance type, AZ) that refused capacity goes to the back of the order for REFUSED_POOL_SECONDS, for every repo
 # and round, so the next launch starts with a pool that has not just said no. Issue #991: c7a in us-west-1c refused about
 # 108 launches in four hours, and every one of them tried it first before the c7i that then launched. One item in
@@ -133,6 +176,7 @@ REFUSED_POOLS_KEY = 'pools/refused'
 
 class LaunchRefused(Exception):
     pass
+
 
 def now():
     return datetime.now(timezone.utc)
@@ -170,6 +214,7 @@ def config():
 def github(method, path, pat, body=None):
     if not HANDOFF[0] and out_of_time():
         raise OutOfTime(f'GitHub {method} {path}')
+    GITHUB_CALLS[0] += 1
     req = urllib.request.Request(
         'https://api.github.com' + path, method=method,
         data=None if body is None else json.dumps(body).encode(),
@@ -784,7 +829,7 @@ def pages(repo, path, key, pat, budget, complete=None):
                 complete[0] = True
             return
         page += 1
-    print(f'{repo}: queue scan stopped at its budget of {SCAN_CALL_BUDGET} GitHub calls')
+    print(f'{repo}: queue scan stopped at its GitHub call budget or its time share')
 
 
 def run_key(run):
@@ -826,8 +871,10 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
 
 
 # Sizes whose queued jobs are launched for first, ahead of older jobs of other sizes: `lq`, a
-# merge queue's batch jobs. A batch tests what lands on main, so landing should not wait behind
-# PR runs. A runner registers with its own size's label, so an `lq` host takes only `lq` jobs.
+# merge queue's batch jobs and main's own CI runs (dolphin-labs #3755). They test what lands and
+# releases, so they should not wait behind PR runs. A runner registers with its own size's label,
+# so an `lq` host takes only `lq` jobs. A separate label is the only way to hold a host for a job class: a host
+# launched for one job goes to whichever queued job with its labels GitHub picks (dolphin-labs #3749).
 PRIORITY_SIZES = frozenset({'lq', 'lp'})
 # Their order among themselves: `lp` (dolphin-labs' data refresh validations and production releases, which go
 # ahead of even a batch: a stale feed and an unshipped fix are felt by fans now) before `lq`; the rest after.
@@ -922,6 +969,8 @@ def queued_jobs(repo, cfg, pat, running_on=None):
                     continue
                 seen.add(job.get('id'))
                 size = job_size(cfg, job.get('labels'))
+                if not size:
+                    note_mac_job(job)
                 if size:
                     batch.append((run_key(run), str(job['id']), size))
                     ages[str(job['id'])] = queued_age(job)
@@ -936,6 +985,10 @@ def queued_jobs(repo, cfg, pat, running_on=None):
     # A priority size's jobs first, oldest first among them; then the rest, oldest first. The group's reserved
     # waiter stays ahead of normal CI. Production has independent capacity and goes ahead of both.
     ordered = found[:reserved] + sorted(found[reserved:], key=lambda job: PRIORITY_ORDER.get(job[1], len(PRIORITY_ORDER)))
+    if repo.startswith(DOLPHIN_ORG + '/'):
+        # Only a scan that got this far: one that raised (a GitHub outage) must not make an unread Mac queue read 0
+        # (Codex, #1276). The Mac jobs are the dolphin repos'; another repo's scan says nothing about them.
+        MAC['scanned'] = True
     return [(str(job['id']), PROD_SIZE) for job in priority] + sorted(ordered, key=lambda job: job[1] != PROD_SIZE)
 
 
@@ -960,6 +1013,54 @@ def next_cursor(scanned, waiting):
 # Where each repo's last queue scan stopped, one item per repo in BUDGET_TABLE: {"queued": [created_at, run id], ...}.
 SCAN_CURSOR_PREFIX = 'scan/'
 SCANNED = {}  # repo -> what queued_jobs() saw this round; reconcile_repo() takes it
+
+# The Mac pool's queue and runners (#1270). The Macs are self-hosted runners of the organization this controller does not
+# launch, so nothing measured them: on 2026-12-05 21 Mac jobs queued for 40 minutes with every runner busy, and a dev box
+# could not tell "all busy" from "one offline" (listing the organization's runners needs org admin). The queue scan
+# already reads every queued job of the dolphin repos it reaches; the Mac ones are counted here by label set (the oldest
+# queued age), and the reconcile of the pooled repo lists the organization's runners once with the token it already holds
+# (mac_runner_state). publish_counts publishes both: MacQueuedSeconds {LabelSet}, MacRunnerOnline and MacRunnerBusy
+# {Runner}, MacRunners {State}. Reset at the start of every reconcile.
+MAC = {'queued': {}, 'scanned': False, 'runners': None}
+MAC_LABEL_SETS = ('ios-pool', 'ios-pool+ios-simulator', 'bare-metal+ios-pool')   # published as 0 when none waits
+MAC_MAX_LABEL_SETS = 10        # a series per label set: a job with unusual labels must not mint metrics without bound
+MAC_IGNORED_LABELS = {'self-hosted', 'macos', 'arm64', 'x64'}
+
+
+def mac_label_set(labels):
+    """The label set a Mac job asks for, without the labels every Mac carries: 'ios-pool+ios-simulator'."""
+    return '+'.join(sorted({str(l).lower() for l in labels or []} - MAC_IGNORED_LABELS))[:200]
+
+
+def note_mac_job(job):
+    """Count a queued job that asks for a Mac (its labels include macOS) toward MacQueuedSeconds."""
+    labels = job.get('labels') or []
+    if not any(str(l).lower() == 'macos' for l in labels):
+        return
+    key = mac_label_set(labels)
+    queued = MAC['queued']
+    if key not in queued and len(queued) >= MAC_MAX_LABEL_SETS:
+        key = 'other'
+    queued[key] = max(queued.get(key, 0), int(queued_age(job)))
+
+
+def mac_runner_state(token):
+    """The organization's Mac runners as [(name, online, busy)], read once a round; None when the listing failed."""
+    if MAC['runners'] is not None:
+        return MAC['runners']
+    try:
+        runners, complete = list_runners(DOLPHIN_ORG, token, path=ORG_RUNNERS_PATH)
+    except OutOfTime:
+        raise
+    except Exception as error:
+        print(f'mac runners: listing failed ({type(error).__name__}); no MacRunner metrics this round')
+        return None
+    if not complete:
+        return None
+    MAC['runners'] = sorted((name, r.get('status') == 'online', bool(r.get('busy')))
+                            for name, r in runners.items()
+                            if any(str((l or {}).get('name', '')).lower() == 'macos' for l in r.get('labels') or []))
+    return MAC['runners']
 
 
 def scan_cursor(repo):
@@ -991,6 +1092,77 @@ def save_scan_cursor(repo, cursor):
                                                         'after': {'S': json.dumps({k: list(v) for k, v in cursor.items()})}})
     except Exception as error:
         print(f'{repo}: could not store where the queue scan stopped ({type(error).__name__})')
+
+
+# What the last reconcile found queued and did not launch for, one item per repo in BUDGET_TABLE: {"at": epoch, "jobs":
+# {job id: [size, created epoch]}}. The tick (below) launches these through deliver() between reconciles: on 2026-12-04
+# the reconcile's turn for dolphin-labs ended at its time share on most rounds ("deferring queued launches for the next
+# turn"), with 0 to 4 launches a round, while most of the invocation's time went unused. Outcomes that leave a job
+# waiting: not reached (None), deferred, at a cap, or every pool refused ('failed'). Not one whose launch raised
+# ('error'): it raises again, first in the tick's oldest-first order every minute; the reconcile keeps retrying it.
+WAITING_PREFIX = 'queue/'
+WAITING_OUTCOMES = (None, 'deferred', 'cap', 'failed')
+WAITING_MAX_AGE = 5 * 60   # two and a half reconciles: an older list is stale and the next reconcile writes a new one
+WAITING_MAX_JOBS = 100     # bounds the item (DynamoDB's 400 KB) and the tick's work; the oldest are kept
+
+
+def save_waiting(repo, waiting):
+    """Store the jobs this round left waiting for the tick. Written after the repo's turn, as a handoff, while the
+    invocation's work time lasts: the turn that runs out is the one whose jobs most need it. Best effort: without it the
+    tick still finds the jobs of queued runs, and the next reconcile finds the rest."""
+    if not BUDGET_TABLE:
+        return
+    end = RECONCILE_END[0] if RECONCILE_END[0] is not None else DEADLINE[0]
+    if time.monotonic() + 11 >= end:   # one bounded call (connect 3 s, read 8 s) must not eat the invocation's reserve
+        print(f'{repo}: no time left to store the {len(waiting)} jobs this round left waiting')
+        return
+    t = now().timestamp()
+    oldest = sorted(waiting.items(), key=lambda kv: -kv[1][1])[:WAITING_MAX_JOBS]
+    jobs = {job: [size, int(t - age)] for job, (size, age) in oldest}
+    try:
+        with handoff():
+            dynamodb.put_item(TableName=BUDGET_TABLE, Item={'group': {'S': WAITING_PREFIX + repo},
+                                                            'at': {'N': str(int(t))}, 'jobs': {'S': json.dumps(jobs)}})
+    except Exception as error:
+        print(f'{repo}: could not store the jobs this round left waiting ({type(error).__name__})')
+
+
+def read_waiting(repo):
+    """{job id: (size, created epoch)} the last reconcile left waiting, {} when none, stale or unreadable."""
+    if not BUDGET_TABLE or out_of_time():
+        return {}
+    try:
+        item = dynamodb.get_item(TableName=BUDGET_TABLE, Key={'group': {'S': WAITING_PREFIX + repo}},
+                                 ConsistentRead=True).get('Item') or {}
+    except OutOfTime:
+        raise
+    except Exception as error:
+        print(f'{repo}: could not read the jobs the last reconcile left waiting ({type(error).__name__})')
+        return {}
+    try:
+        if now().timestamp() - int(item['at']['N']) > WAITING_MAX_AGE:
+            return {}
+        return {str(job): (str(v[0]), int(v[1])) for job, v in json.loads(item['jobs']['S']).items()}
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return {}
+
+
+def prune_waiting(repo, handled):
+    """Drop the jobs the tick handled (launched, or found running or gone) from the repo's waiting list, keeping its
+    time, so the next tick does not take them through deliver() again ahead of newer work. The function runs one
+    invocation at a time, so nothing writes the item between the read and this write. Best effort."""
+    if not BUDGET_TABLE or not handled or time.monotonic() + 11 >= DEADLINE[0]:
+        return
+    key = {'group': {'S': WAITING_PREFIX + repo}}
+    try:
+        with handoff():
+            item = dynamodb.get_item(TableName=BUDGET_TABLE, Key=key, ConsistentRead=True).get('Item') or {}
+            jobs = json.loads(item['jobs']['S']) if item else {}
+            kept = {job: v for job, v in jobs.items() if str(job) not in handled}
+            if item and len(kept) < len(jobs):
+                dynamodb.put_item(TableName=BUDGET_TABLE, Item={**key, 'at': item['at'], 'jobs': {'S': json.dumps(kept)}})
+    except Exception as error:
+        print(f'{repo}: could not drop the jobs the tick handled from its waiting list ({type(error).__name__})')
 
 
 def queued_age(job):
@@ -1264,6 +1436,8 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
             # and retrying other pools or later rounds will not help. Make it loud.
             # str(error) carries AWS's encoded authorization message for a denial; an
             # administrator decodes it with `aws sts decode-authorization-message`.
+            if code == QUOTA_CODE:
+                count_refusal('spot-quota')
             raise LaunchRefused(f'{repo}: RunInstances refused job {job_id}: {code}: {error}') from error
         instance_id = response['Instances'][0]['InstanceId']
         with handoff():
@@ -1354,7 +1528,9 @@ def production_job(repo, cfg, job, pat):
         return False
     run = github('GET', f"/repos/{repo}/actions/runs/{job['run_id']}", pat)
     # workflow_run: dolphin-labs' releases run after main's CI and ship its newest green commit (dolphin-labs #3077).
-    return (run.get('event') in ('push', 'workflow_dispatch', 'workflow_run') and run.get('head_branch') == 'main'
+    # repository_dispatch: its release kick (`main-ci-gates`, sent by ci.yml once main's Linux gates pass) starts the same
+    # release before the whole CI run ends, and is often the run that reaches the deploy. Both run the workflow from main.
+    return (run.get('event') in PROD_EVENTS and run.get('head_branch') == 'main'
             and run.get('path') == PROD_WORKFLOW and (run.get('head_repository') or {}).get('full_name') == repo)
 
 
@@ -1602,6 +1778,7 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
     cap = min(cap, hard_vcpus)
     if cfg.get('org_group') and len(hosts) + len(unseen) + others >= hard_hosts:
         print(f"{repo}: at its shared pool cap of {hard_hosts} hosts; job {job_id} waits{mode}")
+        count_refusal('pool-hosts')
         return 'cap'
     empty = not hosts and not unseen and not others
     if size == PROD_SIZE:
@@ -1619,6 +1796,8 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
         limit = 'throttled cap' if throttled else 'shared pool cap'
         print(f"{repo}: at its group's {limit} of {cap} vCPUs ({used} in use across budget {group}, an {size} "
               f"runner needs {need}); job {job_id} waits{mode}")
+        if not throttled:
+            count_refusal('pool-vcpus')
         return 'cap'
     return None
 
@@ -1701,7 +1880,9 @@ def reconcile(repo, cfg, subnets):
         return result
     except Exception as error:
         # The round still publishes what its scan saw (OldestQueuedSeconds); nothing else of a failed repo is counted.
-        error.queued = {k: result[k] for k in ('label', 'oldest_queued_s') if k in result}
+        # The label always goes with it: a repo that failed before its scan makes its label's queue age unknown this
+        # round (publish_counts), rather than leaving its siblings' ages to stand for it (#1257).
+        error.queued = {'label': cfg['label'], **{k: result[k] for k in ('oldest_queued_s',) if k in result}}
         raise
 
 
@@ -1741,6 +1922,7 @@ def reconcile_repo(repo, cfg, subnets, result):
                               pooled_dead=pooled_dead)
             if group_cfg is cfg:  # only shared runners can be busy in a sibling repository
                 pool = group_live
+                mac_runner_state(org_token)
             for name in pooled_runners:
                 repo_runners.pop(name, None)
             runners.update(pooled_runners)
@@ -1828,6 +2010,8 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'deferred')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
+    save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
+                        if outcome_of.get(job) in WAITING_OUTCOMES})
     # The oldest queued job no live host covers (ensure_runner's 'exists' rule). A job GitHub still lists as queued while
     # its own host runs it (issue #531) is covered, so it does not count: no in-progress job names that host, so it is not
     # in `busy`, which holds only hosts running another job. Nor does one the listing still calls queued after its host
@@ -1883,12 +2067,30 @@ def publish_counts(results, buckets=()):
     if all('live' in r for r in results):
         data.append({'MetricName': 'LiveRunners', 'Dimensions': [{'Name': 'Repo', 'Value': 'ALL'}],
                      'Value': sum(r['live'] for r in results), 'Unit': 'Count'})
+    # A label with a repo whose reconcile failed before its queue scan publishes no OldestQueuedSeconds this round: its
+    # siblings' ages (0 on 2026-12-04 from 00:28 to 01:26, while dolphin-labs' scan timed out every round) would say
+    # nothing waits. github-app-runner-queue-unread-<label> fires when the label goes 15 minutes without one (#1257).
+    unread = {r['label'] for r in results if 'error' in r and 'label' in r and 'oldest_queued_s' not in r}
     oldest = {}
     for r in results:
-        if 'oldest_queued_s' in r:
+        if 'oldest_queued_s' in r and r['label'] not in unread:
             oldest[r['label']] = max(oldest.get(r['label'], 0), r['oldest_queued_s'])
     data += [{'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}],
               'Value': seconds, 'Unit': 'Seconds'} for label, seconds in sorted(oldest.items())]
+    if MAC['scanned']:
+        ages = dict.fromkeys(MAC_LABEL_SETS, 0)
+        ages.update(MAC['queued'])
+        data += [{'MetricName': 'MacQueuedSeconds', 'Dimensions': [{'Name': 'LabelSet', 'Value': key}],
+                  'Value': age, 'Unit': 'Seconds'} for key, age in sorted(ages.items())]
+    if MAC['runners'] is not None:
+        for name, online, busy in MAC['runners']:
+            dims = [{'Name': 'Runner', 'Value': name}]
+            data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online), 'Unit': 'Count'},
+                     {'MetricName': 'MacRunnerBusy', 'Dimensions': dims, 'Value': int(busy), 'Unit': 'Count'}]
+        counts = {'online': sum(o for _, o, _ in MAC['runners']), 'busy': sum(b for _, _, b in MAC['runners']),
+                  'offline': sum(not o for _, o, _ in MAC['runners'])}
+        data += [{'MetricName': 'MacRunners', 'Dimensions': [{'Name': 'State', 'Value': k}], 'Value': v, 'Unit': 'Count'}
+                 for k, v in sorted(counts.items())]
     for state in buckets:
         dims = [{'Name': 'Group', 'Value': state['group']}]
         data += [{'MetricName': 'BucketLevelUsd', 'Dimensions': dims, 'Value': round(state['level_usd'], 4), 'Unit': 'None'},
@@ -2219,14 +2421,28 @@ def rotated(order, round_no):
 
 
 def handler(event, context):
+    try:
+        return handle(event, context)
+    finally:
+        flush_refusals()
+
+
+def handle(event, context):
     started = time.monotonic()
     RECONCILE_END[0] = None
     DEADLINE[0] = float('inf')
     repos, subnets = config()
+    if event.get('tick'):
+        try:
+            return tick(repos, subnets, context)
+        finally:
+            RECONCILE_END[0] = None
+            DEADLINE[0] = float('inf')
     if event.get('reconcile') or event.get('source') == 'aws.events':
         # Each repo on its own: one repo's revoked token or GitHub timeout must not stop the
         # other's launches and reaping. The invocation still fails afterwards, for the alarm.
         results = []
+        MAC.update(queued={}, scanned=False, runners=None)
         # The Lambda clock already accounts for time spent. Take one work deadline before
         # the bucket reads; apportion only the time actually left when each repo starts.
         seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
@@ -2307,3 +2523,164 @@ def deliver(repo, cfg, subnets, job, size):
         return {'ignored': 'no longer queued'}
     outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size, app_instances(repo))
     return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome}
+
+
+# ---------------------------------------------------------------- the tick: launches without a webhook
+# The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook". That night (ejc3/aws
+# #1250) the front received GitHub's deliveries, but this function runs one execution at a time: its asynchronous queue
+# throttled them (up to 716 throttles in ten minutes), they waited up to 299 s, and up to 46 in ten minutes passed the
+# 300-second event age and were dropped. The reconcile, the only other launcher, then launched 0 to 4 dolphin-labs hosts
+# a round: its turn is a share of the invocation and ended at that share on most rounds.
+#
+# So every minute this lists each served repo's queued runs (one paged list) and the jobs of those runs, adds the jobs
+# the last reconcile found waiting (save_waiting: those cover queued jobs of runs already in progress, which the tick does
+# not list), and takes them through deliver(), the webhook's own launch path, oldest first with the priority sizes ahead,
+# across every repo, until its work time ends. A job with a host already (the webhook's or an earlier tick's) comes back
+# 'exists' or 'claimed' and launches nothing; every cap and the budget bucket apply as they do to a delivery.
+# Of each minute, the tick takes at most TICK_FIND_SECONDS to find jobs, then starts launches for TICK_LAUNCH_SECONDS,
+# the last of which may run its full LAUNCH_ATTEMPT_SECONDS: 29 s at worst, about 20 s when launches take their usual 2
+# to 4 s. With the reconcile's up to 75 s every two minutes that stays under the minute this one-at-a-time function has,
+# leaving the deliveries the rest. The launch window is its own, so a slow find can never leave too little time for a
+# launch attempt (out_of_time(LAUNCH_ATTEMPT_SECONDS) would then refuse every one).
+TICK_FIND_SECONDS = 8
+TICK_LAUNCH_SECONDS = 8
+TICK_CALL_BUDGET = 20       # GitHub calls per repo per tick to find jobs: the queued-run list's pages and their job lists
+TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy')
+# Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
+# PollerQueuedUnlaunched (a burst at its cap is the cap working); LaunchRefusals and Throttled say when these bind.
+TICK_AT_LIMIT = ('cap', 'deferred')
+
+
+def tick_jobs(repo, cfg, pat, complete):
+    """{job id: (size, created epoch)}: queued jobs with our labels in this repo's queued runs, and the jobs its last
+    reconcile left waiting. Queued runs are read oldest first (runs_oldest_first), so a backlog's oldest runs are the
+    ones reached within the call budget; each run's jobs cost one call. What was found before the time ran out is kept.
+    `complete[0]` is set True only when every queued run was read."""
+    found, budget = dict(read_waiting(repo)), [TICK_CALL_BUDGET]
+    listed = [False]
+    try:
+        for run in runs_oldest_first(repo, 'queued', pat, budget, complete=listed):
+            if budget[0] <= 0 or out_of_time():
+                print(f'{repo}: tick stopped listing queued runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
+                return found
+            jobs_read = [False]
+            for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget,
+                             complete=jobs_read):
+                size = job_size(cfg, job.get('labels')) if job.get('status') == 'queued' else None
+                if size and job.get('id') is not None:
+                    created = parse_time(job.get('created_at'))
+                    found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
+            if not jobs_read[0]:   # this run's job list stopped part way: the queue was not read to the end
+                return found
+    except OutOfTime as stop:
+        print(f'{repo}: tick stopped finding jobs at its time, before {stop}; keeping the {len(found)} found')
+        return found
+    complete[0] = listed[0] and not out_of_time()
+    return found
+
+
+def tick_order(item):
+    """Production first, then `lp` and `lq`, then the rest; oldest first within each."""
+    _, job_id, size, created = item
+    return (size != PROD_SIZE, PRIORITY_ORDER.get(size, len(PRIORITY_ORDER)), created, job_id)
+
+
+def tick(repos, subnets, context):
+    started = time.monotonic()
+    seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
+    hard_end = started + max(0.0, seconds - RESERVE_SECONDS)
+    find_end = min(hard_end, started + TICK_FIND_SECONDS)
+    RECONCILE_END[0] = DEADLINE[0] = find_end
+    pending, failed, calls = [], [], {}
+    found = collections.Counter()
+    labels = {cfg['label'] for cfg in repos.values()}
+    unscanned = set()   # labels with a repo whose queue this tick did not read to the end
+    order = rotated(list(repos.items()), int(time.time() // 60))
+    # Find first, each repo in its share of TICK_FIND_SECONDS (as the reconcile shares its time), so a slow repo
+    # cannot leave the later ones nothing; then launch across all of them in one order, so the time goes to the oldest
+    # waiting jobs wherever they are rather than to an equal share of each repo.
+    for index, (repo, cfg) in enumerate(order):
+        t = time.monotonic()
+        DEADLINE[0] = t + max(0.0, find_end - t) / (len(order) - index)
+        before = GITHUB_CALLS[0]
+        complete = [False]
+        try:
+            pat = repo_pat(cfg)
+            if pat:
+                pending += [(repo, job_id, size, created)
+                            for job_id, (size, created) in tick_jobs(repo, cfg, pat, complete).items()]
+            else:
+                complete[0] = True   # not served: nothing of its to find
+        except OutOfTime as stop:
+            print(f'{repo}: tick stopped finding jobs at its time, before {stop}')
+        except Exception as error:
+            failed.append(repo)
+            print(f'{repo}: tick failed to find jobs: {type(error).__name__}: {error}')
+        if not complete[0]:
+            unscanned.add(cfg['label'])
+        calls[repo] = GITHUB_CALLS[0] - before
+    work_end = min(hard_end, time.monotonic() + TICK_LAUNCH_SECONDS + LAUNCH_ATTEMPT_SECONDS)
+    RECONCILE_END[0] = DEADLINE[0] = work_end
+    launched, unlaunched, outcomes, stopped = collections.Counter(), collections.Counter(), {}, {}
+    handled = collections.defaultdict(set)
+    for repo, job_id, size, _ in sorted(pending, key=tick_order):
+        cfg = repos[repo]
+        # A job behind its repo's cap waits at that cap too; behind an EC2 refusal or the time, it is not reached.
+        outcome = stopped.get(repo) if stopped.get(repo) in TICK_AT_LIMIT else None
+        if repo not in stopped and not out_of_time(LAUNCH_ATTEMPT_SECONDS):
+            before = GITHUB_CALLS[0]
+            try:
+                result = deliver(repo, cfg, subnets, {'id': job_id}, size)
+                outcome = result.get('outcome') or ('not queued' if result.get('ignored') else result.get('skipped'))
+            except OutOfTime:
+                outcome = None
+            except LaunchRefused as error:
+                # EC2 refused the launch itself (the region's spot quota, an authorization): every later launch of the
+                # repo would be refused the same way.
+                failed.append(repo)
+                outcome = 'error'
+                stopped[repo] = outcome
+                print(f'{repo}: tick launch for job {job_id} failed: {type(error).__name__}: {error}')
+            except Exception as error:
+                # This job's own failure (its record, its claim): the repo's other jobs still go.
+                failed.append(repo)
+                outcome = 'error'
+                print(f'{repo}: tick launch for job {job_id} failed: {type(error).__name__}: {error}')
+            calls[repo] = calls.get(repo, 0) + GITHUB_CALLS[0] - before
+        if outcome in TICK_AT_LIMIT and repo not in stopped:
+            stopped[repo] = outcome   # as the reconcile: once at a cap, every later job of the repo waits too
+        if outcome in TICK_HANDLED:
+            handled[repo].add(str(job_id))
+        outcomes.setdefault(repo, collections.Counter())[outcome or 'not reached'] += 1
+        if outcome == 'launched':
+            launched[cfg['label']] += 1
+        elif outcome not in TICK_HANDLED + TICK_AT_LIMIT:
+            unlaunched[cfg['label']] += 1
+        found[cfg['label']] += 1
+    for repo, counts in outcomes.items():
+        print(f'{repo}: tick {dict(counts)}; {calls.get(repo, 0)} GitHub calls')
+    DEADLINE[0] = started + max(0.0, seconds - RESERVE_SECONDS)   # the pruning may use the reserve-free remainder
+    for repo, jobs in handled.items():
+        prune_waiting(repo, jobs)
+    RECONCILE_END[0] = None
+    DEADLINE[0] = float('inf')
+    # Every label every tick, 0 when nothing waits: the alarm on PollerQueuedUnlaunched treats a missing tick as failing.
+    # A label whose queue this tick did not read to the end gets no PollerQueuedUnlaunched unless it already counts a job
+    # left waiting: a 0 would claim a queue nobody checked is empty, and one 0 in five minutes holds the alarm off.
+    data = []
+    for label in sorted(labels):
+        dims = [{'Name': 'Label', 'Value': label}]
+        data.append({'MetricName': 'PollerLaunched', 'Dimensions': dims, 'Value': launched[label], 'Unit': 'Count'})
+        if label not in unscanned or unlaunched[label]:
+            data.append({'MetricName': 'PollerQueuedUnlaunched', 'Dimensions': dims, 'Value': unlaunched[label], 'Unit': 'Count'})
+    if unscanned:
+        print(f"tick did not finish reading the queues of {', '.join(sorted(unscanned))}")
+    data += [{'MetricName': 'PollerGitHubCalls', 'Dimensions': [{'Name': 'Repo', 'Value': repo}], 'Value': n, 'Unit': 'Count'}
+             for repo, n in sorted(calls.items())]
+    # The heartbeat: one per tick that got this far, whatever it found or read. Its alarm (github-app-runner-tick-silent)
+    # sees a tick that stopped running; PollerQueuedUnlaunched's treats a missing point as unknown, not failing.
+    data.append({'MetricName': 'PollerTicks', 'Value': 1, 'Unit': 'Count'})
+    cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=data)
+    if failed:
+        raise RuntimeError(f'tick failed for {", ".join(sorted(set(failed)))}')
+    return {'found': dict(found), 'launched': dict(launched), 'unlaunched': dict(unlaunched), 'calls': calls}

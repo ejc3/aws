@@ -343,6 +343,10 @@ resource "aws_s3_bucket_policy" "state" {
 
 # ------------------------------------------------------------------------------------------ apply roles
 locals {
+  # One instance renders as a string, exactly as before; break-glass instances make it a list.
+  applier_instances = jsondecode(length(var.appliers.break_glass_instance_arns) == 0
+    ? jsonencode(var.appliers.applier_instance_arn)
+  : jsonencode(concat([var.appliers.applier_instance_arn], var.appliers.break_glass_instance_arns)))
   apply_trust = jsonencode({
     Version = "2012-10-17"
     Statement = concat([{
@@ -350,7 +354,7 @@ locals {
       Effect    = "Allow"
       Principal = { AWS = var.appliers.pinned_role_arn }
       Action    = "sts:AssumeRole"
-      Condition = { StringEquals = { "ec2:SourceInstanceARN" = var.appliers.applier_instance_arn } }
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.applier_instances } }
       }], var.appliers.nextjs_dev_role_arn == null ? [] : [{
       Sid       = "OwnersNextjsContainer"
       Effect    = "Allow"

@@ -93,7 +93,8 @@ class ApplyRoleTests(unittest.TestCase):
         trust = block('apply_trust = jsonencode(', ACCOUNT)
         self.assertEqual(trust.count("sts:AssumeRole"), 2)
         self.assertIn("Principal = { AWS = var.appliers.pinned_role_arn }", trust)
-        self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = var.appliers.applier_instance_arn } }', trust)
+        self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.applier_instances } }', trust)
+        self.assertIn("jsonencode(var.appliers.applier_instance_arn)", ACCOUNT)
         self.assertIn("Principal = { AWS = var.appliers.nextjs_dev_role_arn }", trust)
         self.assertIn("assume_role_policy   = local.apply_trust", role)
         self.assertIn("max_session_duration = 3600", role)
@@ -134,7 +135,9 @@ class StateAndPointerTests(unittest.TestCase):
         keys = set(re.findall(r"^\s+(\w+)\s+=", pointer, re.M))
         self.assertEqual(keys, {"account_id", "region", "state_bucket", "terraform_role", "stage", "email"})
         stage = block("stage_pointer = local.stage_on ? {", STAGE)
-        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "tunnel_secret_name"})
+        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "site_access_aud", "tunnel_secret_name"})
+        self.assertIn("site_access_aud    = var.stage.site_access_aud", stage)
+        self.assertRegex(VARS, r"site_access_aud\s*= optional\(string\)")
         email = block("email_pointer = local.email_on ? {", EMAIL)
         self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from"})
 
@@ -154,11 +157,16 @@ class ProductionAccountTests(unittest.TestCase):
     def test_both_bootstrap_roles_are_adopted_with_the_pinned_apply_policy(self):
         pin = block('family_production_appliers =', PRODUCTION)
         self.assertIn("aws_iam_role.jumpbox_admin[0].arn", pin)
-        self.assertIn("aws_instance.jumpbox[0].arn", pin)
-        self.assertIn("restrict_bootstrap   = true", pin)
-        self.assertIn('bootstrap_role_name  = "FamilyAccountBootstrapRole"', pin)
+        self.assertIn("applier_instance_arn      = local.family_admin_instances[0]", pin)
+        self.assertRegex(pin, r"restrict_bootstrap\s+= true")
+        self.assertRegex(pin, r'bootstrap_role_name\s+= "FamilyAccountBootstrapRole"')
         self.assertNotIn("nextjs_dev_role_arn", PRODUCTION)
-        self.assertNotIn("aws_instance.jumpbox_2", PRODUCTION)
+        # The owner, 2026-12-05: jumpbox-2 (the same role) is the break-glass applier; no other instance.
+        self.assertIn("break_glass_instance_arns = slice(local.family_admin_instances, 1, length(local.family_admin_instances))", pin)
+        admins = PRODUCTION.split("family_admin_instances = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertIn("var.enable_jumpbox ? [aws_instance.jumpbox[0].arn] : []", admins)
+        self.assertIn("var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : []", admins)
+        self.assertEqual(PRODUCTION.count("aws_instance."), 2)
         imported = re.findall(r"to\s+= (module\.family_\w+_account\.aws_iam_role\.organization_access\[0\])", PRODUCTION)
         self.assertEqual(set(imported), {
             "module.family_prod_account.aws_iam_role.organization_access[0]",
@@ -174,7 +182,9 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn('Action   = "sts:AssumeRole"', policy)
         self.assertIn('Resource = "arn:aws:iam::*:role/${local.family_production_appliers.bootstrap_role_name}"', policy)
         self.assertIn('ArnNotEqualsIfExists', policy)
-        self.assertIn('"ec2:SourceInstanceARN" = local.family_production_appliers.applier_instance_arn', policy)
+        self.assertIn('"ec2:SourceInstanceARN" = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)', policy)
+        self.assertNotIn("firecracker_dev", PRODUCTION)
+        self.assertNotIn("nextjs_dev", PRODUCTION)
         for scope in ("prod", "backup"):
             module = block(f'module "family_{scope}_account"', PRODUCTION)
             self.assertRegex(module, r"depends_on\s+= \[terraform_data\.family_production_addresses, aws_iam_role_policy\.family_bootstrap_pin\]")
@@ -294,7 +304,7 @@ class StageTests(unittest.TestCase):
         for path in ("/family/v1/native/token", "/healthz", "/", "/x/family/native/login"):
             self.assertFalse(login.search(path), path)
         # The API's routes the app calls (dolphin-labs apps/family/server/src/family/http.ts, FamilySession.swift).
-        for path in ("/family/v1/native/token", "/family/v1/refresh", "/family/v1/sign-out", "/family/native/login", "/healthz",
+        for path in ("/family/v1/native/token", "/family/v1/site/token", "/family/v1/refresh", "/family/v1/sign-out", "/family/native/login", "/healthz",
                      # Family's own sign-in (Sign in with Apple, email codes, adding a way, Apple's notifications).
                      "/family/v1/native/apple", "/family/v1/native/email/start", "/family/v1/native/email/verify",
                      "/family/v1/native/methods", "/family/v1/native/methods/email/verify",

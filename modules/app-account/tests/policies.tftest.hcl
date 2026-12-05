@@ -248,6 +248,49 @@ run "the_dump_account_can_create_the_destination_bucket_without_a_budget" {
   }
 }
 
+run "a_break_glass_instance_joins_the_pinned_trust" {
+  command = plan
+
+  variables {
+    appliers = merge(var.appliers, {
+      restrict_bootstrap        = true
+      break_glass_instance_arns = ["arn:aws:ec2:us-west-1:111122223333:instance/i-0fedcba9876543210"]
+    })
+  }
+
+  assert {
+    condition = aws_iam_role.terraform.assume_role_policy == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Sid       = "DesignatedAdministrationInstance"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::111122223333:role/example-admin" }
+        Action    = "sts:AssumeRole"
+        Condition = { StringEquals = { "ec2:SourceInstanceARN" = [
+          "arn:aws:ec2:us-west-1:111122223333:instance/i-0123456789abcdef0",
+          "arn:aws:ec2:us-west-1:111122223333:instance/i-0fedcba9876543210",
+        ] } }
+      }]
+    })
+    error_message = "The break-glass instance is admitted with the same role and no other principal."
+  }
+
+  assert {
+    condition     = aws_iam_role.organization_access[0].assume_role_policy == aws_iam_role.terraform.assume_role_policy
+    error_message = "Bootstrap and workload apply must enforce the same trust."
+  }
+}
+
+run "a_break_glass_applier_must_be_an_exact_instance" {
+  command = plan
+
+  variables {
+    appliers = merge(var.appliers, { restrict_bootstrap = true, break_glass_instance_arns = ["arn:aws:ec2:us-west-1:111122223333:instance/*"] })
+  }
+
+  expect_failures = [var.appliers]
+}
+
 run "one_named_backup_ledger_replica_can_be_created" {
   command = plan
 
