@@ -431,6 +431,102 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(app.job_size(REPOS[IMAGINE], ["self-hosted", "Linux", "X64", "imagine", "xl"]), "xl")
 
 
+class MacPoolTests(unittest.TestCase):
+    """#1270: the Mac pool's queue age by label set and its runners' state, from the scan and listing the controller
+    already makes."""
+
+    def test_the_scan_counts_queued_mac_jobs_by_label_set(self):
+        app, *_ = load_app()
+        app.github.runs[(DOLPHIN, "queued")] = [5]
+        app.github.jobs[5] = [
+            {"id": 51, "status": "queued", "labels": ["self-hosted", "macOS", "ios-pool", "ios-simulator"],
+             "created_at": (NOW - timedelta(minutes=40)).isoformat()},
+            {"id": 52, "status": "queued", "labels": ["self-hosted", "macOS", "ios-pool"],
+             "created_at": (NOW - timedelta(minutes=5)).isoformat()},
+            {"id": 53, "status": "queued", "labels": ["ubuntu-latest"], "created_at": NOW.isoformat()},
+        ]
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.queued_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT")
+        self.assertTrue(app.MAC["scanned"])
+        self.assertEqual(set(app.MAC["queued"]), {"ios-pool+ios-simulator", "ios-pool"})
+        self.assertGreaterEqual(app.MAC["queued"]["ios-pool+ios-simulator"], 39 * 60)
+        self.assertLess(app.MAC["queued"]["ios-pool"], 6 * 60)
+        app.publish_counts([])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        ages = {d["Dimensions"][0]["Value"]: d["Value"] for d in data if d["MetricName"] == "MacQueuedSeconds"}
+        self.assertEqual(set(ages), {"ios-pool", "ios-pool+ios-simulator", "bare-metal+ios-pool"})
+        self.assertEqual(ages["bare-metal+ios-pool"], 0, "a standard set with nothing waiting reads 0")
+
+    def test_a_scan_that_fails_publishes_no_mac_age(self):
+        # Codex on #1276: a failed listing must not make an unread Mac queue read 0.
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        fake = app.github
+        def failing(method, path, pat, body=None):
+            if "/actions/runs?status=" in path:
+                raise TimeoutError("GitHub")
+            return fake(method, path, pat, body)
+        app.github = failing
+        with self.assertRaises(TimeoutError), contextlib.redirect_stdout(io.StringIO()):
+            app.queued_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT")
+        self.assertFalse(app.MAC["scanned"])
+        app.publish_counts([])
+        names = {d["MetricName"] for _, data in app.fake_cloudwatch.metrics for d in data}
+        self.assertNotIn("MacQueuedSeconds", names)
+
+    def test_another_owners_scan_publishes_no_mac_age(self):
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.queued_jobs(COLTON, app.config()[0][COLTON], "PAT")
+        self.assertFalse(app.MAC["scanned"])
+        app.publish_counts([])
+        names = {d["MetricName"] for _, data in app.fake_cloudwatch.metrics for d in data}
+        self.assertNotIn("MacQueuedSeconds", names)
+
+    def test_label_sets_are_bounded(self):
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=True, runners=None)
+        for n in range(app.MAC_MAX_LABEL_SETS + 5):
+            app.note_mac_job({"labels": ["macOS", f"odd-{n}"], "created_at": NOW.isoformat()})
+        self.assertEqual(len(app.MAC["queued"]), app.MAC_MAX_LABEL_SETS + 1)
+        self.assertIn("other", app.MAC["queued"])
+
+    def test_the_mac_runners_are_listed_once_and_published(self):
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        runners = {
+            "air-ci-1": {"status": "offline", "busy": False, "labels": [{"name": "macOS"}, {"name": "ios-pool"}]},
+            "mini-4": {"status": "online", "busy": True, "labels": [{"name": "macOS"}, {"name": "ios-pool"}]},
+            "i-0abc": {"status": "online", "busy": True, "labels": [{"name": "dolphin"}, {"name": "l"}]},
+        }
+        with mock.patch.object(app, "list_runners", return_value=(runners, True)) as listing:
+            self.assertEqual(app.mac_runner_state("TOKEN"), [("air-ci-1", False, False), ("mini-4", True, True)])
+            app.mac_runner_state("TOKEN")
+        self.assertEqual(listing.call_count, 1, "once a round")
+        self.assertEqual(listing.call_args.kwargs["path"], app.ORG_RUNNERS_PATH)
+        app.publish_counts([])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        got = {(d["MetricName"], d["Dimensions"][0]["Value"]): d["Value"] for d in data if d["MetricName"].startswith("MacRunner")}
+        self.assertEqual(got, {("MacRunnerOnline", "air-ci-1"): 0, ("MacRunnerBusy", "air-ci-1"): 0,
+                               ("MacRunnerOnline", "mini-4"): 1, ("MacRunnerBusy", "mini-4"): 1,
+                               ("MacRunners", "busy"): 1, ("MacRunners", "offline"): 1, ("MacRunners", "online"): 1})
+
+    def test_a_failed_or_partial_listing_publishes_no_runner_state(self):
+        for side_effect in (RuntimeError("down"), None):
+            app, *_ = load_app()
+            app.MAC.update(queued={}, scanned=False, runners=None)
+            kw = {"side_effect": side_effect} if side_effect else {"return_value": ({}, False)}
+            with mock.patch.object(app, "list_runners", **kw), contextlib.redirect_stdout(io.StringIO()):
+                self.assertIsNone(app.mac_runner_state("TOKEN"))
+
+    def test_dev_boxes_may_read_metrics(self):
+        status = (ROOT / "applied-status.tf").read_text()
+        self.assertIn('Action   = ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"]',
+                      status)
+
+
 class LaunchTests(unittest.TestCase):
     def deliver(self, app, repo=COLTON, labels=("self-hosted", "cc-games", "xl"), job=7, action="queued"):
         return app.handler({"repo": repo, "action": action, "workflow_job": {"id": job, "labels": list(labels)}}, None)
@@ -3030,6 +3126,23 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
             self.assertEqual(result["live"], 1)
             self.assertEqual(result["vcpus"], 32)
             self.assertFalse(ec2.terminated)
+
+    def test_the_pooled_reconcile_lists_the_organizations_mac_runners_with_its_token(self):
+        # #1270: the Mac pool's runner state comes from the organization listing, read with the pool's own token.
+        app, ec2 = self.load()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        api = app.github
+        def github(method, path, token, body=None):
+            if path.startswith(app.ORG_RUNNERS_PATH + "?"):
+                return {"runners": [{"name": "mini-4", "status": "online", "busy": True,
+                                     "labels": [{"name": "self-hosted"}, {"name": "macOS"}, {"name": "ios-pool"}]}]}
+            if "/runner-groups/" in path:
+                return {"runners": []}
+            return api(method, path, token, body)
+        with mock.patch.object(app, "github", side_effect=github), mock.patch.object(app, "org_pool_token", return_value="ORG"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            app.reconcile(DOLPHIN, app.config()[0][DOLPHIN], SUBNETS)
+        self.assertEqual(app.MAC["runners"], [("mini-4", True, True)])
 
     def test_no_org_grant_keeps_ec2_unchanged_and_releases_launch_claim(self):
         app, ec2 = self.load()

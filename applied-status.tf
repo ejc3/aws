@@ -52,6 +52,14 @@ locals {
       Resource = [aws_ssm_parameter.parallel_box_region.arn, aws_ssm_parameter.pbox_spot.arn]
     },
     {
+      # Metric values (GitHubAppRunner's OldestQueuedSeconds and the Mac pool's MacQueuedSeconds and MacRunner*, #1270),
+      # so a dev box can tell a queue's age and whether a runner is offline. Read-only numbers; no resource scope exists.
+      Sid      = "ReadMetrics"
+      Effect   = "Allow"
+      Action   = ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"]
+      Resource = ["*"]
+    },
+    {
       # Alarm definitions and states, e.g. fleet-backup-copies-missing. No resource scope.
       Sid      = "ReadAlarmStates"
       Effect   = "Allow"
