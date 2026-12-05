@@ -525,6 +525,12 @@ class MacPoolTests(unittest.TestCase):
         status = (ROOT / "applied-status.tf").read_text()
         self.assertIn('Action   = ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"]',
                       status)
+        # Not in the shared statements: dev-server-role's inline policy is at IAM's size limit.
+        shared = status.split("dev_box_deploy_status_statements = concat(")[1].split("\n  ])")[0]
+        self.assertNotIn("ReadMetrics", shared)
+        self.assertIn("local.dev_box_deploy_status_statements, [local.dev_box_read_metrics_statement])",
+                      (ROOT / "nextjs-dev.tf").read_text())
+        self.assertIn("}, local.dev_box_read_metrics_statement]", (ROOT / "constellation-account.tf").read_text())
 
 
 class LaunchTests(unittest.TestCase):

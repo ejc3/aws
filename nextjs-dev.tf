@@ -191,7 +191,7 @@ resource "aws_iam_role_policy" "nextjs_dev" {
         Action   = "ec2:DescribeInstances"
         Resource = "*"
       }
-    ], local.dev_box_deploy_status_statements)
+    ], local.dev_box_deploy_status_statements, [local.dev_box_read_metrics_statement])
   })
 }
 

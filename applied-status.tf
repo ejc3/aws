@@ -31,6 +31,17 @@ resource "aws_ssm_parameter" "applied_status" {
 }
 
 locals {
+  # Metric values (GitHubAppRunner's OldestQueuedSeconds and the Mac pool's MacQueuedSeconds and MacRunner*, #1270), so a
+  # dev box can tell a queue's age and whether a runner is offline. Read-only numbers; no resource scope exists. Not in
+  # dev_box_deploy_status_statements: dev-server-role's inline policy is at IAM's 10,240-byte limit (the apply of #1276
+  # was refused), so it is in assume-constellation-terraform there (constellation-account.tf) and in nextjs-dev's own.
+  dev_box_read_metrics_statement = {
+    Sid      = "ReadMetrics"
+    Effect   = "Allow"
+    Action   = ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"]
+    Resource = ["*"]
+  }
+
   # Read-only views that let a dev box confirm a deploy without state or secret access.
   # Each returns metadata only. Deliberately excluded because their responses can carry
   # credentials: Terraform state and its lock table, Lambda configuration (environment
@@ -50,14 +61,6 @@ locals {
       Effect   = "Allow"
       Action   = ["ssm:GetParameter"]
       Resource = [aws_ssm_parameter.parallel_box_region.arn, aws_ssm_parameter.pbox_spot.arn]
-    },
-    {
-      # Metric values (GitHubAppRunner's OldestQueuedSeconds and the Mac pool's MacQueuedSeconds and MacRunner*, #1270),
-      # so a dev box can tell a queue's age and whether a runner is offline. Read-only numbers; no resource scope exists.
-      Sid      = "ReadMetrics"
-      Effect   = "Allow"
-      Action   = ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"]
-      Resource = ["*"]
     },
     {
       # Alarm definitions and states, e.g. fleet-backup-copies-missing. No resource scope.
