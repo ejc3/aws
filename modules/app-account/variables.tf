@@ -30,18 +30,57 @@ variable "global_actions" {
   description = "Actions exempt from the region guardrail (the global services; dolphin-region-scp.tf's list)."
 }
 variable "appliers" {
+  description = "The role of the designated apply instance. Only development accounts also admit the owner's container role."
   type = object({
-    dev_server_role_arn  = string # fcvm-arm's role, pinned by instance below
-    applier_instance_arn = string # fcvm-arm's instance
-    nextjs_dev_role_arn  = string # the owner's container (member sessions deny sts:AssumeRole)
+    pinned_role_arn      = string
+    applier_instance_arn = string
+    # Further instances of the same role, for break-glass (a production account admits the recovery jumpbox).
+    break_glass_instance_arns = optional(list(string), [])
+    nextjs_dev_role_arn       = optional(string)
+    restrict_bootstrap        = optional(bool, false)
+    bootstrap_role_name       = optional(string, "OrganizationAccountAccessRole")
   })
+  validation {
+    condition     = !var.appliers.restrict_bootstrap || var.appliers.nextjs_dev_role_arn == null
+    error_message = "A restricted bootstrap role admits only the pinned role, never a development container."
+  }
+  validation {
+    condition     = alltrue([for arn in var.appliers.break_glass_instance_arns : can(regex("^arn:aws:ec2:[a-z0-9-]+:[0-9]{12}:instance/i-[0-9a-f]+$", arn))])
+    error_message = "Break-glass appliers must be exact EC2 instance ARNs."
+  }
+}
+variable "bootstrap_audit_key_arn" {
+  type        = string
+  default     = null
+  description = "Reference the external organization audit key whose policy covers this account before importing a restricted bootstrap role."
+}
+
+variable "recovery" {
+  type = object({
+    region        = string
+    actions       = list(string)
+    peer_vpc_arn  = string
+    allow_buckets = optional(bool, false)
+  })
+  default     = null
+  description = "Additional region with the listed recovery actions, a single authorized VPC peer and optional bucket creation."
+  validation {
+    condition     = var.recovery == null ? true : var.recovery.region != var.region && length(var.recovery.actions) > 0
+    error_message = "Recovery must name a different region and at least one action."
+  }
 }
 variable "monthly_budget_usd" {
-  type = number
+  type    = number
+  default = null
 }
 variable "budget_email" {
   type      = string
   sensitive = true
+  default   = null
+  validation {
+    condition     = var.monthly_budget_usd == null || var.budget_email != null
+    error_message = "A configured monthly budget needs an alert recipient."
+  }
 }
 
 # The app's staging host (optional): a remote-managed tunnel to its task, one hostname, and Access.

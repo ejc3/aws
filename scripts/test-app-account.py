@@ -18,6 +18,8 @@ EMAIL = (MOD / "email.tf").read_text()
 VARS = (MOD / "variables.tf").read_text()
 OUT = (MOD / "outputs.tf").read_text()
 FAMILY = (ROOT / "family-account.tf").read_text()
+PRODUCTION = (ROOT / "family-production-accounts.tf").read_text()
+AUDIT = (ROOT / "security-monitoring.tf").read_text()
 CONST = (ROOT / "constellation-account.tf").read_text()
 PARITY = (ROOT / "nextjs-dev-fcvm-parity.tf").read_text()
 CT = (ROOT / "nextjs-ct-user-data.tf").read_text()
@@ -76,7 +78,9 @@ class GuardrailTests(unittest.TestCase):
         for sid in ("DenyOutsideTheAppsRegion", "DenyLeavingTheOrganization", "DenyIamUsersAndKeys", "DenyBucketsOutsideTheAppsRegion"):
             self.assertIn(f'Sid       = "{sid}"' if sid == "DenyOutsideTheAppsRegion" else f'Sid      = "{sid}"', policy)
         self.assertIn("NotAction = var.global_actions", policy)
-        self.assertIn('Condition = { StringNotEquals = { "aws:RequestedRegion" = [var.region] } }', policy)
+        self.assertIn('Condition = { StringNotEquals = { "aws:RequestedRegion" = local.allowed_regions } }', policy)
+        self.assertRegex(ACCOUNT, r"allowed_regions\s+= var\.recovery == null \? \[var\.region\]")
+        self.assertNotRegex(FAMILY, r"\brecovery\s*=")
         self.assertIn('Action   = ["iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]', policy)
         attach = block('resource "aws_organizations_policy_attachment" "guardrails"', ACCOUNT)
         self.assertIn("target_id = aws_organizations_organizational_unit.this.id", attach)
@@ -86,13 +90,16 @@ class GuardrailTests(unittest.TestCase):
 class ApplyRoleTests(unittest.TestCase):
     def test_the_apply_role_trusts_only_fcvm_arm_pinned_and_the_owners_container(self):
         role = block('resource "aws_iam_role" "terraform"', ACCOUNT)
-        self.assertEqual(role.count("sts:AssumeRole"), 2)
-        self.assertIn("Principal = { AWS = var.appliers.dev_server_role_arn }", role)
-        self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = var.appliers.applier_instance_arn } }', role)
-        self.assertIn("Principal = { AWS = var.appliers.nextjs_dev_role_arn }", role)
+        trust = block('apply_trust = jsonencode(', ACCOUNT)
+        self.assertEqual(trust.count("sts:AssumeRole"), 2)
+        self.assertIn("Principal = { AWS = var.appliers.pinned_role_arn }", trust)
+        self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.applier_instances } }', trust)
+        self.assertIn("jsonencode(var.appliers.applier_instance_arn)", ACCOUNT)
+        self.assertIn("Principal = { AWS = var.appliers.nextjs_dev_role_arn }", trust)
+        self.assertIn("assume_role_policy   = local.apply_trust", role)
         self.assertIn("max_session_duration = 3600", role)
         self.assertIn("provider             = aws.app", role)
-        self.assertIn("dev_server_role_arn  = aws_iam_role.dev_server.arn", FAMILY)
+        self.assertIn("pinned_role_arn      = aws_iam_role.dev_server.arn", FAMILY)
         self.assertIn("applier_instance_arn = local.constellation_applier_instance_arn", FAMILY)
         self.assertIn("nextjs_dev_role_arn  = aws_iam_role.nextjs_dev.arn", FAMILY)
 
@@ -124,7 +131,7 @@ class StateAndPointerTests(unittest.TestCase):
         self.assertIn("prevent_destroy = true", block('resource "aws_s3_bucket" "state"', ACCOUNT))
 
     def test_the_pointer_holds_no_credential(self):
-        pointer = block("pointer = {", ACCOUNT)
+        pointer = block("account_pointer = {", ACCOUNT)
         keys = set(re.findall(r"^\s+(\w+)\s+=", pointer, re.M))
         self.assertEqual(keys, {"account_id", "region", "state_bucket", "terraform_role", "stage", "email"})
         stage = block("stage_pointer = local.stage_on ? {", STAGE)
@@ -133,6 +140,110 @@ class StateAndPointerTests(unittest.TestCase):
         self.assertRegex(VARS, r"site_access_aud\s*= optional\(string\)")
         email = block("email_pointer = local.email_on ? {", EMAIL)
         self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from"})
+
+
+class ProductionAccountTests(unittest.TestCase):
+    def test_two_new_accounts_use_distinct_private_addresses_and_no_staging_access(self):
+        for name in ("prod", "backup"):
+            module = block(f'module "family_{name}_account"', PRODUCTION)
+            self.assertRegex(module, rf'app\s+= "family-{name}"')
+            self.assertRegex(module, rf"email\s+= try\(local\.people\.family_{name}_account, null\)")
+            self.assertRegex(module, rf"aws\.app = aws\.family_{name}")
+            self.assertRegex(module, r"appliers\s+= local\.family_production_appliers")
+            self.assertNotRegex(module, r"\b(stage|email_sender)\s*=")
+        self.assertIn('distinct([', block('resource "terraform_data" "family_production_addresses"', PRODUCTION))
+        self.assertNotRegex(PRODUCTION, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}")
+
+    def test_both_bootstrap_roles_are_adopted_with_the_pinned_apply_policy(self):
+        pin = block('family_production_appliers =', PRODUCTION)
+        self.assertIn("aws_iam_role.jumpbox_admin[0].arn", pin)
+        self.assertIn("applier_instance_arn      = local.family_admin_instances[0]", pin)
+        self.assertRegex(pin, r"restrict_bootstrap\s+= true")
+        self.assertRegex(pin, r'bootstrap_role_name\s+= "FamilyAccountBootstrapRole"')
+        self.assertNotIn("nextjs_dev_role_arn", PRODUCTION)
+        # The owner, 2026-12-05: jumpbox-2 (the same role) is the break-glass applier; no other instance.
+        self.assertIn("break_glass_instance_arns = slice(local.family_admin_instances, 1, length(local.family_admin_instances))", pin)
+        admins = PRODUCTION.split("family_admin_instances = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertIn("var.enable_jumpbox ? [aws_instance.jumpbox[0].arn] : []", admins)
+        self.assertIn("var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : []", admins)
+        self.assertEqual(PRODUCTION.count("aws_instance."), 2)
+        imported = re.findall(r"to\s+= (module\.family_\w+_account\.aws_iam_role\.organization_access\[0\])", PRODUCTION)
+        self.assertEqual(set(imported), {
+            "module.family_prod_account.aws_iam_role.organization_access[0]",
+            "module.family_backup_account.aws_iam_role.organization_access[0]",
+        })
+        bootstrap = block('resource "aws_iam_role" "organization_access"', ACCOUNT)
+        self.assertIn("assume_role_policy = local.apply_trust", bootstrap)
+        self.assertIn("prevent_destroy = true", bootstrap)
+
+    def test_shared_jumpbox_role_cannot_bypass_the_pin_while_new_accounts_bootstrap(self):
+        policy = block('resource "aws_iam_role_policy" "family_bootstrap_pin"', PRODUCTION)
+        self.assertIn('Effect   = "Deny"', policy)
+        self.assertIn('Action   = "sts:AssumeRole"', policy)
+        self.assertIn('Resource = "arn:aws:iam::*:role/${local.family_production_appliers.bootstrap_role_name}"', policy)
+        self.assertIn('ArnNotEqualsIfExists', policy)
+        self.assertIn('"ec2:SourceInstanceARN" = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)', policy)
+        self.assertNotIn("firecracker_dev", PRODUCTION)
+        self.assertNotIn("nextjs_dev", PRODUCTION)
+        for scope in ("prod", "backup"):
+            module = block(f'module "family_{scope}_account"', PRODUCTION)
+            self.assertRegex(module, r"depends_on\s+= \[terraform_data\.family_production_addresses, aws_iam_role_policy\.family_bootstrap_pin\]")
+            self.assertIn('id = local.family_production_appliers.bootstrap_role_name', PRODUCTION)
+
+    def test_recovery_scopes_keep_rds_and_dump_access_in_their_respective_accounts(self):
+        self.assertIn('family_primary_region  = "us-west-1"', PRODUCTION)
+        self.assertIn('family_recovery_region = "us-west-2"', PRODUCTION)
+        prod = block('module "family_prod_account"', PRODUCTION)
+        backup = block('module "family_backup_account"', PRODUCTION)
+        self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
+        self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])', backup)
+        self.assertNotIn('"rds:CreateDBInstance"', prod)
+        self.assertIn("allow_buckets = true", backup)
+        self.assertNotIn("allow_buckets", prod)
+        self.assertNotRegex(PRODUCTION, r'"(?:rds|s3|kms|ec2):\*"')
+        self.assertIn('"rds:StartDBInstanceAutomatedBackupsReplication"', PRODUCTION)
+        self.assertIn('"rds:RestoreDBInstanceToPointInTime"', PRODUCTION)
+        self.assertIn('"ec2:CreateVpc"', PRODUCTION)
+        self.assertIn('"ec2:CreateSubnet"', PRODUCTION)
+        self.assertIn('"ec2:AcceptVpcPeeringConnection"', PRODUCTION)
+        self.assertIn('"ec2:CreateRoute"', PRODUCTION)
+        for module in (prod, backup):
+            self.assertRegex(module, r"peer_vpc_arn\s+= data\.aws_vpc\.selected\.arn")
+        for action in ("CreateInternetGateway", "CreateVpcPeeringConnection", "RunInstances"):
+            self.assertNotIn(action, PRODUCTION)
+        self.assertIn('"s3:ReplicateObject"', PRODUCTION)
+        self.assertNotIn('"s3:ReplicateDelete"', PRODUCTION)
+
+    def test_account_bootstrap_follows_guards_and_audit(self):
+        account = block('resource "aws_organizations_account" "this"', ACCOUNT)
+        self.assertIn("depends_on = [aws_organizations_policy_attachment.guardrails, aws_organizations_policy_attachment.recovery]", account)
+        for scope in ("prod", "backup"):
+            module = block(f'module "family_{scope}_account"', PRODUCTION)
+            self.assertRegex(module, r"bootstrap_audit_key_arn\s+= aws_kms_key\.security_cloudtrail\.arn")
+        bootstrap = block('resource "aws_iam_role" "organization_access"', ACCOUNT)
+        self.assertIn("condition     = var.bootstrap_audit_key_arn != null", bootstrap)
+        apply_role = block('resource "aws_iam_role" "terraform"', ACCOUNT)
+        public_access = block('resource "aws_s3_account_public_access_block" "this"', ACCOUNT)
+        for resource in (apply_role, public_access):
+            self.assertRegex(resource, r"depends_on\s+= \[aws_iam_role\.organization_access\]")
+
+    def test_budget_alert_is_production_only(self):
+        self.assertRegex(block('module "family_prod_account"', PRODUCTION), r'monthly_budget_usd\s+= 150')
+        self.assertNotIn('monthly_budget_usd', block('module "family_backup_account"', PRODUCTION))
+        self.assertIn('to   = aws_budgets_budget.monthly[0]', ACCOUNT)
+
+    def test_audit_encryption_accepts_exact_accounts_without_config_access(self):
+        key = block('resource "aws_kms_key" "security_cloudtrail"', AUDIT)
+        trail = block('resource "aws_cloudtrail" "security"', AUDIT)
+        for scope in ("prod", "backup"):
+            account = f"module.family_{scope}_account.account_id"
+            self.assertIn(account, key)
+            self.assertEqual(AUDIT.count(account), 1)
+        self.assertIn('Principal = { Service = "cloudtrail.amazonaws.com" }', key)
+        self.assertIn('"aws:SourceArn" = local.security_trail_arn', key)
+        self.assertIn('is_organization_trail         = true', trail)
+        self.assertIn('kms_key_id                    = aws_kms_key.security_cloudtrail.arn', trail)
+        self.assertIn('s3_bucket_name                = aws_s3_bucket.security_audit.id', trail)
 
 
 class StageTests(unittest.TestCase):
