@@ -175,8 +175,14 @@ class DolphinSecurityTests(unittest.TestCase):
         text = (ROOT / "dolphin-security.tf").read_text()
         # The resource policies are in the Dolphin account, for its own services: the Config bucket's, and dolphin-alerts'
         # (its same-account default, the exact Config recorder and Batch failure rules, and its own budgets); the one role is this
-        # account's own, trusted only by this account's EventBridge rule.
-        self.assertEqual(text.count("Principal = "), 8)
+        # account's own, trusted only by this account's EventBridge rule. The ninth is dolphin-alerts' statement for this
+        # account's runner stall alarms (#1261), a publish INTO the Dolphin account by CloudWatch, pinned to this account
+        # and those alarm ARNs: it gives the Dolphin account nothing here.
+        self.assertEqual(text.count("Principal = "), 9)
+        runner = text.split("dolphin_alerts_runner_statement = ")[1].split("\n}\n")[0]
+        self.assertIn('Principal = { Service = "cloudwatch.amazonaws.com" }', runner)
+        self.assertIn('"aws:SourceAccount" = data.aws_caller_identity.current.account_id', runner)
+        self.assertIn('"aws:SourceArn" = local.runner_stall_alarm_arns', runner)
         self.assertEqual(text.count('resource "aws_iam_role" '), 1)
         role = block(text, 'resource "aws_iam_role" "dolphin_security_inspector"')
         self.assertNotIn("provider", role)

@@ -725,6 +725,27 @@ resource "aws_lambda_permission" "runner_app_tick" {
 }
 
 # ============================================ alarms
+# The alarms that mean a pool's jobs are waiting or its launcher has stopped also go to the Dolphin account's
+# dolphin-alerts topic (#1261): dolphin-aws's router (alerts-github.tf) opens one GitHub issue per alarm in
+# dolphin-labs-hq/dolphin-labs, comments on a new episode and closes it on OK. Until now they reached only cost-alerts
+# email, and on 2026-12-04 queued-too-long-dolphin, reconcile-silent and spot-quota went red with no issue. The router
+# asks the Dolphin account for the alarm's state and finds none for an alarm of this account, which it treats as a
+# notification to trust (current_state() None), so it needs no change. The pool's own repository is dolphin-labs, so the
+# per-label alarms route only for the dolphin label; the stall alarms with no label (reconcile-silent, tick-silent, the
+# spot quota and the Dolphin backstop) route as they are. github-app-runner-errors stays on email (567 transitions from
+# 11-15 to 12-04). Trust runs this account into the Dolphin account only: dolphin-security.tf lets exactly these alarms
+# publish (RunnerStallAlarms), and nothing there reaches back.
+locals {
+  runner_stall_actions = [aws_sns_topic.cost_alerts.arn, data.aws_sns_topic.dolphin_alerts.arn]
+  runner_stall_alarm_arns = var.enable_github_runner ? concat(
+    [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
+      aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
+    aws_cloudwatch_metric_alarm.app_runner_tick_silent] : a[0].arn],
+    [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
+    aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
+  ) : []
+}
+
 # Separate from too-many-runners (which counts Role=github-runner, fcvm's metal only).
 # One claim per job (app_runner.py claim()). Items expire by their own `expires_at`; TTL only
 # garbage-collects them a day later.
@@ -843,8 +864,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_reconcile_silent" {
   datapoints_to_alarm = 3
   threshold           = 0
   alarm_description   = "github-app-runner published no runner count for 15 minutes: its reconcile (reaping, lifetimes) is not running"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
   metric_name         = "LiveRunners"
   dimensions          = { Repo = "ALL" }
@@ -891,8 +912,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   datapoints_to_alarm = 2
   threshold           = 1
   alarm_description   = "us-west-1's spot vCPU quota (L-34B43A08) refused app runner launches for 10+ minutes: jobs queue behind it (issue #1250)"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
   metric_name         = "LaunchRefusals"
   dimensions          = { Reason = "spot-quota" }
@@ -914,8 +935,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_usage" {
   datapoints_to_alarm = 2
   threshold           = 80
   alarm_description   = "us-west-1 spot vCPUs in use above 80% of the quota (L-34B43A08) for 10+ minutes: the next burst is refused (issue #1259)"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
   treat_missing_data  = "notBreaching"
 
   metric_query {
@@ -993,8 +1014,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   datapoints_to_alarm = 1
   threshold           = 30 * 60
   alarm_description   = "A queued [self-hosted, ${each.key}, ...] job has waited more than 30 minutes with no app runner host. Read the github-app-runner log for that job: a cap, the budget bucket, capacity refusals or a scan stopping short."
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestQueuedSeconds"
   dimensions          = { Label = each.key }
@@ -1015,8 +1036,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" {
   datapoints_to_alarm = 3
   threshold           = 1
   alarm_description   = "No reconcile read the [self-hosted, ${each.key}, ...] queue for 15 minutes: a repo's scan is failing (read the github-app-runner log for 'reconcile failed'), so queued-too-long cannot see its jobs"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestQueuedSeconds"
   dimensions          = { Label = each.key }
@@ -1036,8 +1057,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_backstop_waiting" {
   datapoints_to_alarm = 2
   threshold           = 1
   alarm_description   = "The Dolphin pool's backstop (pool-hosts or pool-vcpus) refused launches while a dolphin job waited more than 15 minutes (issue #1257)"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
   treat_missing_data  = "notBreaching"
 
   metric_query {
@@ -1099,8 +1120,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
   datapoints_to_alarm = 3
   threshold           = 0
   alarm_description   = "Every one-minute tick for 15 minutes found queued [self-hosted, ${each.key}, ...] jobs it could not launch for, or the tick stopped running. Read the github-app-runner log ('tick'), LaunchRefusals and Throttled."
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "PollerQueuedUnlaunched"
   dimensions          = { Label = each.key }
@@ -1119,8 +1140,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_tick_silent" {
   datapoints_to_alarm = 3
   threshold           = 1
   alarm_description   = "github-app-runner's one-minute tick published no heartbeat for 15 minutes: nothing launches for queued jobs between webhooks and reconciles"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
   metric_name         = "PollerTicks"
   statistic           = "SampleCount"
