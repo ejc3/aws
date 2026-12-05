@@ -215,10 +215,47 @@ flavor_note() {
   fi
 }
 
+# The nightly spot survey (pbox-spot-survey.tf, /infra/pbox-spot): one line per flavor, "flavor<TAB>what it measured",
+# then a "#<TAB>header" line. Nothing (and no error) when the parameter cannot be read: the menu works without it.
+# A member launches only at home, so a member's lines leave out the other AZs.
+SPOT_SURVEY=""
+spot_survey() {
+  local raw
+  raw="$(aws ssm get-parameter --region us-west-1 --name /infra/pbox-spot --query Parameter.Value --output text 2>/dev/null)" || return 0
+  SPOT_SURVEY="$(MEMBER="$MEMBER" python3 -c 'import datetime, json, os, sys
+try:
+    s = json.load(sys.stdin)
+    made = datetime.datetime.strptime(s["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+except (KeyError, TypeError, ValueError):
+    sys.exit(0)
+hours = (datetime.datetime.now(datetime.timezone.utc) - made).total_seconds() / 3600
+stale = ", STALE: the nightly survey has not run for two days" if hours > 48 else ""
+print("#	Spot now (nightly survey %s, %.0f h old%s): score 1-10 = how likely a spot request is filled (7+ good; 3 or less: "
+      "expect no capacity, use --fallback or another flavor); $ = the cheapest type of the flavor in that AZ."
+      % (s["generated_at"], hours, stale))
+def cell(e):
+    score, az, price, t = e
+    return "%s %s%s" % ("?" if score is None else score, az, "" if price is None else " $%.2f/hr (%s)" % (price, t))
+for flavor, f in s.get("flavors", {}).items():
+    if "error" in f:
+        print("%s	survey: %s" % (flavor, f["error"]))
+        continue
+    line = "home " + cell(f["home"])
+    if not os.environ.get("MEMBER") and f.get("best"):
+        line += "  |  best elsewhere (--fallback): " + cell(f["best"][0])
+    if f.get("types", 3) < 3:
+        line += "  [only %d type(s): AWS scores that low whatever the capacity, so a low score here is not scarcity]" % f["types"]
+    print("%s	%s" % (flavor, line))' <<< "$raw" 2>/dev/null)" || SPOT_SURVEY=""
+}
+survey_line() { printf '%s\n' "$SPOT_SURVEY" | awk -F'\t' -v f="$1" '$1 == f { print $2; exit }'; }
+
 # The menu, to stderr. "all" also lists each flavor's instance types.
 print_menu() {
-  local shape last="" f v m d p rest
+  local shape last="" f v m d p rest now
+  spot_survey
   say "Flavors: pick the SMALLEST that fits the work's shape and size (bigger costs more and finds spot capacity less often)."
+  say "  Among the flavors that fit, prefer one whose home score is 7 or more, then the lower \$ per vCPU. A score of 3 or less"
+  say "  at home means \`up\` will likely find no capacity: take another flavor that fits, or add --fallback."
   if [ -n "$MEMBER" ]; then
     say "  usage: $SELF up FLAVOR        e.g.  $SELF up compute-48"
   else
@@ -233,9 +270,13 @@ print_menu() {
     fi
     if [ "$d" = "-" ]; then d=""; else d="local NVMe ${d} TB+"; fi
     say "$(printf '    %-12s %3s vCPU  %5s GiB  %-19s ~$%s/hr spot' "$f" "$v" "$m" "$d" "$p")"
+    now="$(survey_line "$f")"
+    [ -n "$now" ] && say "                 now: $now"
     [ "${1:-}" = "all" ] && say "                 types, in order: $rest"
   done < <(flavor_lines)
   say ""
+  now="$(survey_line "#")"
+  [ -n "$now" ] && say "  $now"
   say "  Prices are approximate (us-east-2c, Oct–Nov 2026, except where noted); home attempts print the live price."
   say "  macOS builds: $SELF mac status for the shared EC2 Mac, $SELF mac quote for the 24-hour minimum cost."
 }

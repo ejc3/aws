@@ -1002,7 +1002,8 @@ class ScriptRuns(unittest.TestCase):
     def test_pbox_member_must_pick_a_flavor_and_sees_no_kvm(self):
         r, calls = self.run_script("parallel-box.sh", "up", user="connor")
         self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertEqual(calls, [], "no flavor: not one AWS call, so nothing is launched")
+        self.assertTrue(all("get-parameter" in c and "/infra/pbox-spot" in c for c in calls),
+                        "no flavor: only the spot survey is read, so nothing is launched")
         self.assertIn("needs a FLAVOR", r.stderr)
         self.assertIn("compute-32", r.stderr)
         self.assertNotIn("kvm-", r.stderr)
