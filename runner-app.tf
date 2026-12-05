@@ -24,8 +24,8 @@ locals {
   runner_app_sizes = {
     xl = ["c7a.16xlarge", "c7i.16xlarge", "c8i.16xlarge", "c6a.16xlarge", "c6i.16xlarge"]
     l  = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
-    # `l` for a merge queue's batch jobs alone (dolphin-labs' pooled queue): a runner of this
-    # size carries the label `lq`, not `l`, so it takes only those jobs, and the controller
+    # `l` for what lands and releases (dolphin-labs' merge queue batches and main's own CI, GITHUB-RUNNERS.md): a runner
+    # of this size carries the label `lq`, not `l`, so it takes only `lq` jobs, and the controller
     # launches for them ahead of every other queued job (PRIORITY_SIZES in app_runner.py).
     lq = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
     # `l` for the jobs that go ahead of even the merge queue's: dolphin-labs' data refresh
@@ -69,7 +69,7 @@ locals {
   # still stops a repo outright. For these repos `max` is the burst host ceiling, 64.
   runner_app_repos = merge({
     "CoderColton/colton-games"      = { label = "cc-games", max = 8, image = "colton-games-runner" }
-    "dolphin-labs-hq/dolphin-labs"  = { label = "dolphin", max = 64, throttled_max = 8, image = "dolphin-labs-runner" }
+    "dolphin-labs-hq/dolphin-labs"  = { label = "dolphin", max = 128, throttled_max = 8, image = "dolphin-labs-runner" }
     "dolphin-labs-hq/dolphin-films" = { label = "dolphin", max = 64, throttled_max = 2, image = "dolphin-films-runner", alarm = "dolphin-films" }
     "dolphin-labs-hq/dolphin-maps"  = { label = "dolphin", max = 64, throttled_max = 2, image = "dolphin-maps-runner", alarm = "dolphin-maps" }
     "ejc3/imagine"                  = { label = "imagine", max = 64, throttled_max = 8, image = "imagine-runner" }
@@ -116,12 +116,17 @@ locals {
   runner_budget_groups = {
     imagine = { daily_usd = 50, repos = ["ejc3/imagine"] }
     dolphin = {
+      # Doubled on 2026-12-02 (owner: "our runners are clogged, double limits"): twice the burst ceiling of the
+      # defaults (128 hosts, 1,024 vCPUs per repo; dolphin-labs' `max` backstop 128) and twice the budget, so the
+      # bigger burst does not throttle at once. us-west-1's spot quota (app_runner_spot_quota, below) is the limit above it.
+      burst_max       = 128
+      burst_max_vcpus = 1024
       # After launch week the controller automatically returns to this standing budget.
-      daily_usd = 120
+      daily_usd = 240
       launch_week = {
         start     = "2026-11-28T17:04:30Z"
         end       = "2026-12-05T17:04:30Z"
-        daily_usd = 192
+        daily_usd = 384
       }
       repos = concat(local.dolphin_runner_pool_repos, ["dolphin-labs-hq/dolphin-family"])
     }
@@ -131,8 +136,8 @@ locals {
   }
   # throttled_vcpus: the vCPUs the group's repos may hold together while throttled. The refill rate (daily_usd / 24 an
   # hour), less the overhead of every host the throttled caps allow (the sum of the group's throttled_max, each at
-  # host_hour_usd), at vcpu_hour_usd, rounded down: imagine 72 vCPUs (8 hosts, $50 a day), dolphin 176 (14 hosts,
-  # $120 a day; 288 at $192 during launch week) and constellation 74 (4 hosts, $50 a day).
+  # host_hour_usd), at vcpu_hour_usd, rounded down: imagine 72 vCPUs (8 hosts, $50 a day), dolphin 362 (14 hosts,
+  # $240 a day; 584 at $384 during launch week) and constellation 74 (4 hosts, $50 a day).
   # Held there, the group spends no more than it refills. A group holding nothing may still launch one host of any size
   # (app_runner.py ensure_runner), so a job larger than this cap never waits forever; one `xl` host alone ($1.74/h) is
   # still under the refill ($2.08/h).
@@ -535,8 +540,8 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
       },
       {
         # The budget buckets (app_runner.py update_bucket): a consistent read, then a write conditional on the version.
-        # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>) and the pools that
-        # recently refused capacity (pools/refused).
+        # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>), the pools that
+        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>).
         Sid      = "BudgetBuckets"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
@@ -660,7 +665,7 @@ resource "aws_lambda_function" "runner_app" {
 }
 
 # Deliveries arrive asynchronously from the front. No retry after an error: a retry after a
-# launch could double it, and the two-minute reconcile covers anything dropped.
+# launch could double it, and the one-minute tick and two-minute reconcile cover anything dropped.
 resource "aws_lambda_function_event_invoke_config" "runner_app" {
   count                        = var.enable_github_runner ? 1 : 0
   function_name                = aws_lambda_function.runner_app[0].function_name
@@ -691,7 +696,56 @@ resource "aws_lambda_permission" "runner_app_reconcile" {
   source_arn    = aws_cloudwatch_event_rule.runner_app_reconcile[0].arn
 }
 
+# The tick (app_runner.py tick()): every minute, launch for queued jobs without any webhook. It runs in the same function
+# as the deliveries and the reconcile, so the one-at-a-time rule that keeps a job from getting two hosts holds for it
+# too. On 2026-12-04 (#1250) deliveries waited up to 299 s in this function's queue and up to 46 in ten minutes were
+# dropped at the 300-second event age; the reconcile then launched 0 to 4 dolphin-labs hosts a round. A tick that is
+# itself throttled waits in the same queue, and the next one comes a minute later.
+resource "aws_cloudwatch_event_rule" "runner_app_tick" {
+  count               = var.enable_github_runner ? 1 : 0
+  name                = "github-app-runner-tick"
+  description         = "Launch for queued app-runner jobs without waiting for a workflow_job webhook"
+  schedule_expression = "rate(1 minute)"
+}
+
+resource "aws_cloudwatch_event_target" "runner_app_tick" {
+  count = var.enable_github_runner ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.runner_app_tick[0].name
+  arn   = aws_lambda_function.runner_app[0].arn
+  input = jsonencode({ tick = true })
+}
+
+resource "aws_lambda_permission" "runner_app_tick" {
+  count         = var.enable_github_runner ? 1 : 0
+  statement_id  = "AllowEventBridgeTick"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.runner_app[0].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn
+}
+
 # ============================================ alarms
+# The alarms that mean a pool's jobs are waiting or its launcher has stopped also go to the Dolphin account's
+# dolphin-alerts topic (#1261): dolphin-aws's router (alerts-github.tf) opens one GitHub issue per alarm in
+# dolphin-labs-hq/dolphin-labs, comments on a new episode and closes it on OK. Until now they reached only cost-alerts
+# email, and on 2026-12-04 queued-too-long-dolphin, reconcile-silent and spot-quota went red with no issue. The router
+# asks the Dolphin account for the alarm's state and finds none for an alarm of this account, which it treats as a
+# notification to trust (current_state() None), so it needs no change. The pool's own repository is dolphin-labs, so the
+# per-label alarms route only for the dolphin label; the stall alarms with no label (reconcile-silent, tick-silent, the
+# spot quota and the Dolphin backstop) route as they are. github-app-runner-errors stays on email (567 transitions from
+# 11-15 to 12-04). Trust runs this account into the Dolphin account only: dolphin-security.tf lets exactly these alarms
+# publish (RunnerStallAlarms), and nothing there reaches back.
+locals {
+  runner_stall_actions = [aws_sns_topic.cost_alerts.arn, data.aws_sns_topic.dolphin_alerts.arn]
+  runner_stall_alarm_arns = var.enable_github_runner ? concat(
+    [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
+      aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
+    aws_cloudwatch_metric_alarm.app_runner_tick_silent] : a[0].arn],
+    [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
+    aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
+  ) : []
+}
+
 # Separate from too-many-runners (which counts Role=github-runner, fcvm's metal only).
 # One claim per job (app_runner.py claim()). Items expire by their own `expires_at`; TTL only
 # garbage-collects them a day later.
@@ -810,14 +864,99 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_reconcile_silent" {
   datapoints_to_alarm = 3
   threshold           = 0
   alarm_description   = "github-app-runner published no runner count for 15 minutes: its reconcile (reaping, lifetimes) is not running"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
   metric_name         = "LiveRunners"
   dimensions          = { Repo = "ALL" }
   statistic           = "SampleCount"
   period              = 300
   treat_missing_data  = "breaching"
+}
+
+# us-west-1's Standard spot vCPU quota (L-34B43A08, "All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests"),
+# which every app pool shares with the metal dev boxes and the fcvm runners' fallback (runner-autoscale.tf). At 1,148 it
+# stopped the Dolphin pool on 2026-12-04 (issue #1250): once #1249 raised the pool's own backstop to 1,024 vCPUs,
+# RunInstances answered MaxSpotInstanceCountExceeded with the pool near 20 hosts and colton-games' runners beside it.
+# The app pools at their peaks: the Dolphin pool 1,024 (DOLPHIN_GROUP_MAX_VCPUS, its production host inside it),
+# imagine and constellation 512 each (burst_max_vcpus), colton-games 512 (8 hosts, up to `xl`), 2,560 in all; the two
+# metal boxes add 192, so 3,072 leaves about 300 for the rest. A full fcvm fallback (up to 1,408) still meets it: Ohio is
+# that pool's primary. The current value is read at plan time and only ever raised (pbox-flavors.tf's pattern); the
+# apply files a RequestServiceQuotaIncrease, which AWS may grant in part or after review. AWS granted 1,600 of the 3,072
+# on 2026-12-04 (support case 179635742000083, open for an appeal; issue #1259), so the pools' ceilings together can
+# still ask for more than the quota: app_runner_spot_usage, below, says when that is near.
+locals {
+  app_runner_spot_quota_vcpus = 3072
+}
+
+data "aws_servicequotas_service_quota" "app_runner_spot" {
+  service_code = "ec2"
+  quota_code   = "L-34B43A08"
+}
+
+resource "aws_servicequotas_service_quota" "app_runner_spot" {
+  service_code = "ec2"
+  quota_code   = "L-34B43A08"
+  value        = max(local.app_runner_spot_quota_vcpus, data.aws_servicequotas_service_quota.app_runner_spot.value)
+}
+
+# A launch the spot quota refused (GitHubAppRunner/LaunchRefusals, Reason=spot-quota: app_runner.py count_refusal) in
+# two five-minute periods running: jobs are queueing behind the region's quota, not the controller's caps. The backstop
+# refusals (Reason=pool-hosts, pool-vcpus) are published beside it for the dashboard and are not alarmed: a burst at the
+# pool's ceiling is the ceiling working.
+resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-spot-quota"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 1
+  alarm_description   = "us-west-1's spot vCPU quota (L-34B43A08) refused app runner launches for 10+ minutes: jobs queue behind it (issue #1250)"
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LaunchRefusals"
+  dimensions          = { Reason = "spot-quota" }
+  statistic           = "Sum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# How much of that quota is in use (AWS/Usage ResourceCount, Standard/Spot vCPUs, as a share of SERVICE_QUOTA(): the
+# quota as it is, whatever was asked for), over 80% in two five-minute periods running. It fires before launches are
+# refused, while one pool's burst is filling the room another pool needs (issue #1259: 1,120 of 1,148 at 03:15 on
+# 2026-12-04, when dolphin-labs and colton-games were both refused). The fcvm runners' fallback and the metal boxes
+# count too: they share the quota.
+resource "aws_cloudwatch_metric_alarm" "app_runner_spot_usage" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-spot-quota-usage"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 80
+  alarm_description   = "us-west-1 spot vCPUs in use above 80% of the quota (L-34B43A08) for 10+ minutes: the next burst is refused (issue #1259)"
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  treat_missing_data  = "notBreaching"
+
+  metric_query {
+    id          = "usage"
+    return_data = false
+    metric {
+      namespace   = "AWS/Usage"
+      metric_name = "ResourceCount"
+      dimensions  = { Service = "EC2", Resource = "vCPU", Type = "Resource", Class = "Standard/Spot" }
+      stat        = "Maximum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "pct"
+    expression  = "usage / SERVICE_QUOTA(usage) * 100"
+    label       = "Spot vCPUs in use, % of quota"
+    return_data = true
+  }
 }
 
 # Per repo: the combined alarm above fires only when EVERY repo is saturated together, so one
@@ -875,14 +1014,139 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   datapoints_to_alarm = 1
   threshold           = 30 * 60
   alarm_description   = "A queued [self-hosted, ${each.key}, ...] job has waited more than 30 minutes with no app runner host. Read the github-app-runner log for that job: a cap, the budget bucket, capacity refusals or a scan stopping short."
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestQueuedSeconds"
   dimensions          = { Label = each.key }
   statistic           = "Maximum"
   period              = 300
   treat_missing_data  = "notBreaching"
+}
+
+# A label whose queue no reconcile read for 15 minutes: no OldestQueuedSeconds at all. publish_counts leaves a label out
+# when one of its repos failed before its queue scan (#1257: from 00:28 to 01:26 on 2026-12-04 dolphin-labs' scan timed
+# out every round while its siblings' 0 stood for the label, so queued-too-long could not see the stall). Missing data is
+# the signal; a reconcile that stopped altogether fires reconcile-silent as well.
+resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" {
+  for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])
+  alarm_name          = "github-app-runner-queue-unread-${each.key}"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 1
+  alarm_description   = "No reconcile read the [self-hosted, ${each.key}, ...] queue for 15 minutes: a repo's scan is failing (read the github-app-runner log for 'reconcile failed'), so queued-too-long cannot see its jobs"
+  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "OldestQueuedSeconds"
+  dimensions          = { Label = each.key }
+  statistic           = "SampleCount"
+  period              = 300
+  treat_missing_data  = "breaching"
+}
+
+# The Dolphin pool's own backstop (DOLPHIN_GROUP_MAX_HOSTS and _VCPUS) refusing launches while a dolphin job has waited
+# more than 15 minutes, in two five-minute periods of three. A refusal alone is the cap working in a burst (#1257: four
+# on 2026-12-04, with the oldest job at most 266 s); refusals that go on while jobs wait are a pool that is too small.
+resource "aws_cloudwatch_metric_alarm" "app_runner_backstop_waiting" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-backstop-waiting"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  threshold           = 1
+  alarm_description   = "The Dolphin pool's backstop (pool-hosts or pool-vcpus) refused launches while a dolphin job waited more than 15 minutes (issue #1257)"
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  treat_missing_data  = "notBreaching"
+
+  metric_query {
+    id          = "hosts"
+    return_data = false
+    metric {
+      namespace   = "GitHubAppRunner"
+      metric_name = "LaunchRefusals"
+      dimensions  = { Reason = "pool-hosts" }
+      stat        = "Sum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "vcpus"
+    return_data = false
+    metric {
+      namespace   = "GitHubAppRunner"
+      metric_name = "LaunchRefusals"
+      dimensions  = { Reason = "pool-vcpus" }
+      stat        = "Sum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "waited"
+    return_data = false
+    metric {
+      namespace   = "GitHubAppRunner"
+      metric_name = "OldestQueuedSeconds"
+      dimensions  = { Label = "dolphin" }
+      stat        = "Maximum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "refusedwhilewaiting"
+    expression  = "IF(FILL(hosts, 0) + FILL(vcpus, 0) > 0 AND FILL(waited, 0) > 900, 1, 0)"
+    label       = "Backstop refusals while a dolphin job waited over 15 minutes"
+    return_data = true
+  }
+}
+
+# The tick publishes PollerQueuedUnlaunched for every label on every run, 0 when nothing waits: the queued jobs it found
+# and could not launch for (refused pools, a launch that raised, out of time), not those waiting at a cap or the budget's
+# group wait, which is the cap working. Every tick of 15 minutes finding one is a pool that is not keeping up, half the
+# time queued-too-long waits for. Missing data is not breaching: a tick that did not read a label's queues to the end
+# publishes no 0 for it (an unread queue is unknown, not empty), and a busy dolphin-labs queue (18 queued runs on
+# 2026-12-04) is more than its share of the tick's find reads, so missing as breaching paged on every busy hour. Jobs
+# that really wait are queued-too-long's (the reconcile's own OldestQueuedSeconds); a tick that stopped is tick-silent's.
+resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
+  for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])
+  alarm_name          = "github-app-runner-poller-unlaunched-${each.key}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 0
+  alarm_description   = "Every one-minute tick for 15 minutes found queued [self-hosted, ${each.key}, ...] jobs it could not launch for, or the tick stopped running. Read the github-app-runner log ('tick'), LaunchRefusals and Throttled."
+  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "PollerQueuedUnlaunched"
+  dimensions          = { Label = each.key }
+  statistic           = "Minimum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# The tick's heartbeat (PollerTicks, one a tick): none in 15 minutes is a tick that stopped running (its rule, its
+# permission, or every invocation failing before it publishes). Missing data is the signal here.
+resource "aws_cloudwatch_metric_alarm" "app_runner_tick_silent" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-tick-silent"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 1
+  alarm_description   = "github-app-runner's one-minute tick published no heartbeat for 15 minutes: nothing launches for queued jobs between webhooks and reconciles"
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "PollerTicks"
+  statistic           = "SampleCount"
+  period              = 300
+  treat_missing_data  = "breaching"
 }
 
 # ejc3/imagine's spend, measured apart from the bucket: LiveVcpus is the controller's own host count, not the bucket's
@@ -1229,6 +1493,31 @@ resource "github_actions_runner_group" "dolphin_production" {
     precondition {
       condition     = data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].visibility == "private" && !data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].archived
       error_message = "The production group requires the active private Dolphin Labs repository."
+    }
+  }
+}
+
+# The Mac signing runner (scripts/mac-vm-setup.sh air-ci, air-sign-1; dolphin-labs#1891): the one runner whose VM keeps
+# the build keychain. Only dolphin-labs' TestFlight uploads on main reach it, so a pull request's job, or a branch's copy
+# of a workflow that names its label, gets no runner. A new signing workflow is added here and to dolphin-labs'
+# web/__tests__/ciSigningRunners.test.ts in step.
+resource "github_actions_runner_group" "dolphin_mac_signing" {
+  count                      = local.dolphin_runner_group ? 1 : 0
+  provider                   = github.dolphin_labs
+  name                       = "dolphin-mac-signing"
+  visibility                 = "selected"
+  allows_public_repositories = false
+  selected_repository_ids    = [data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].repo_id]
+  restricted_to_workflows    = true
+  selected_workflows = [
+    for workflow in ["testflight.yml", "testflight-costume.yml", "testflight-family.yml"] :
+    "dolphin-labs-hq/dolphin-labs/.github/workflows/${workflow}@refs/heads/main"
+  ]
+
+  lifecycle {
+    precondition {
+      condition     = data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].visibility == "private" && !data.github_repository.dolphin_runner_pool["dolphin-labs-hq/dolphin-labs"].archived
+      error_message = "The Mac signing group requires the active private Dolphin Labs repository."
     }
   }
 }

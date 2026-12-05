@@ -34,13 +34,19 @@ variable "appliers" {
   type = object({
     pinned_role_arn      = string
     applier_instance_arn = string
-    nextjs_dev_role_arn  = optional(string)
-    restrict_bootstrap   = optional(bool, false)
-    bootstrap_role_name  = optional(string, "OrganizationAccountAccessRole")
+    # Further instances of the same role, for break-glass (a production account admits the recovery jumpbox).
+    break_glass_instance_arns = optional(list(string), [])
+    nextjs_dev_role_arn       = optional(string)
+    restrict_bootstrap        = optional(bool, false)
+    bootstrap_role_name       = optional(string, "OrganizationAccountAccessRole")
   })
   validation {
     condition     = !var.appliers.restrict_bootstrap || var.appliers.nextjs_dev_role_arn == null
-    error_message = "A restricted bootstrap role requires exactly one pinned applier."
+    error_message = "A restricted bootstrap role admits only the pinned role, never a development container."
+  }
+  validation {
+    condition     = alltrue([for arn in var.appliers.break_glass_instance_arns : can(regex("^arn:aws:ec2:[a-z0-9-]+:[0-9]{12}:instance/i-[0-9a-f]+$", arn))])
+    error_message = "Break-glass appliers must be exact EC2 instance ARNs."
   }
 }
 variable "bootstrap_audit_key_arn" {
@@ -95,6 +101,8 @@ variable "stage" {
     api_path_regex        = string
     # Who may sign in at login_path: existing Access policies (e.g. the family allowlist).
     login_policy_ids = list(string)
+    # Audience of a separate staging site, for the app to verify at its own token exchange.
+    site_access_aud = optional(string)
   })
   default = null
   validation {

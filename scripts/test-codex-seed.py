@@ -54,6 +54,18 @@ def send(msg):
     wr.write(head + data); wr.flush()
 
 threads = json.load(open(state_path)) if os.path.exists(state_path) else {}
+settings_path = state_path + ".settings"
+settings = json.load(open(settings_path)) if os.path.exists(settings_path) else {}
+origin = os.environ.get("FAKE_THREAD_ORIGIN", "fcvm_codex_seed")
+
+def summary(cwd, tid):
+    return {"id": tid, "cwd": cwd, "originator": origin, "source": "vscode", "preview": "",
+            "status": {"type": "idle"}, "turns": settings.get(tid, {}).get("turns", [])}
+
+def save_settings():
+    with open(settings_path, "w") as f:
+        json.dump(settings, f)
+
 while True:
     m = recv()
     if m is None:
@@ -64,18 +76,55 @@ while True:
         continue
     p = m.get("params") or {}
     if method == "initialize":
+        experimental = p.get("capabilities", {}).get("experimentalApi", False)
         send({"id": m["id"], "result": {"userAgent": "fake"}})
     elif method == "thread/list":
-        send({"id": m["id"], "result": {"data": [{"id": t} for t in threads.get(p["cwd"], [])]}})
+        items = [summary(p["cwd"], t) for t in threads.get(p["cwd"], [])
+                 if t in p.get("includedThreadIds", threads[p["cwd"]])]
+        send({"id": m["id"], "result": {"data": items}})
     elif method == "thread/start":
         tid = "t%d" % (sum(len(v) for v in threads.values()) + 1)
         threads.setdefault(p["cwd"], []).append(tid)
         json.dump(threads, open(state_path, "w"))
-        send({"id": m["id"], "result": {"thread": {"id": tid}}})
+        settings[tid] = {"sandbox": {"type": "dangerFullAccess"}, "approvalPolicy": "on-request",
+                         "activePermissionProfile": json.loads(os.environ.get("FAKE_PROFILE", "null"))}
+        save_settings()
+        send({"id": m["id"], "result": {"thread": summary(p["cwd"], tid), **settings[tid]}})
+    elif method == "thread/resume":
+        tid = p["threadId"]
+        cwd = next(c for c, ids in threads.items() if tid in ids)
+        send({"id": m["id"], "result": {"thread": summary(cwd, tid), **settings[tid]}})
+    elif method == "thread/turns/list":
+        send({"id": m["id"], "result": {"data": settings[p["threadId"]].get("turns", []), "nextCursor": None}})
+    elif method == "thread/settings/update":
+        assert experimental
+        if os.environ.get("FAKE_FAIL_RESTORE"):
+            send({"id": m["id"], "error": {"message": "simulated failed settings update"}})
+            continue
+        cfg = settings[p["threadId"]]
+        cfg["approvalPolicy"] = p["approvalPolicy"]
+        if "permissions" in p:
+            assert "sandboxPolicy" not in p
+            cfg["activePermissionProfile"] = {"id": p["permissions"]}
+        else:
+            cfg["sandbox"] = p["sandboxPolicy"]
+        save_settings()
+        send({"id": m["id"], "result": {}})
     elif method == "turn/start":
+        assert p.get("sandboxPolicy", {}).get("type") == "readOnly"
+        assert p.get("approvalPolicy") == "never"
+        status = os.environ.get("FAKE_STATUS", "completed")
+        items = [{"type": "userMessage", "id": "message-1", "clientId": p["clientUserMessageId"],
+                  "content": p["input"]}]
+        settings[p["threadId"]].update(sandbox=p["sandboxPolicy"], approvalPolicy=p["approvalPolicy"],
+                                       activePermissionProfile=None,
+                                       turns=[{"id": "u1", "status": status, "items": items}])
+        if os.environ.get("FAKE_OPERATOR_CHANGE"):
+            settings[p["threadId"]].update(approvalPolicy="on-request", activePermissionProfile={"id": "my-restrictions"})
+        save_settings()
         send({"id": m["id"], "result": {"turn": {"id": "u1", "status": "inProgress"}}})
         send({"method": "turn/started", "params": {"threadId": p["threadId"]}})
-        send({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"status": "completed"}}})
+        send({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": "u1", "status": os.environ.get("FAKE_STATUS", "completed")}}})
     else:
         send({"id": m["id"], "result": {}})
 '''
@@ -94,8 +143,9 @@ class SeederTests(unittest.TestCase):
         self.a.mkdir()
         self.b.mkdir()
 
-    def run_seeder(self, *args, down=False):
-        env = dict(os.environ, CODEX_BIN=str(self.codex), FAKE_STATE=str(self.state), FAKE_LOG=str(self.log))
+    def run_seeder(self, *args, down=False, **overrides):
+        env = dict(os.environ, CODEX_BIN=str(self.codex), FAKE_STATE=str(self.state), FAKE_LOG=str(self.log),
+                   XDG_STATE_HOME=str(self.tmp / "state"), **overrides)
         if down:
             env["FAKE_DOWN"] = "1"
         return subprocess.run(["python3", str(SEEDER), *args], capture_output=True, text=True, env=env, timeout=60)
@@ -110,9 +160,97 @@ class SeederTests(unittest.TestCase):
         log = self.log.read_text()
         self.assertEqual(log.count("turn/start "), 2)
         starts = [json.loads(l.split(" ", 1)[1]) for l in log.splitlines() if l.startswith("thread/start ")]
-        for p in starts:
-            self.assertEqual(p["sandbox"], "read-only", "the seed turn must not be able to change anything")
-            self.assertEqual(p["approvalPolicy"], "never")
+        self.assertEqual(starts, [{"cwd": str(self.a)}, {"cwd": str(self.b)}])
+        actual = json.loads(Path(str(self.state) + ".settings").read_text())
+        for settings in actual.values():
+            self.assertEqual(settings["sandbox"], {"type": "dangerFullAccess"})
+            self.assertEqual(settings["approvalPolicy"], "on-request")
+
+    def test_restore_named_permissions_without_flattening_project_rules(self):
+        proc = self.run_seeder(str(self.a), FAKE_PROFILE='{"id": "project-tools", "extends": ":workspace"}')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        updates = [json.loads(l.split(" ", 1)[1]) for l in self.log.read_text().splitlines()
+                   if l.startswith("thread/settings/update ")]
+        self.assertEqual(updates, [{"threadId": "t1", "permissions": "project-tools", "approvalPolicy": "on-request"}])
+
+    def test_failed_restore_retries_same_thread_without_another_welcome_turn(self):
+        failed = self.run_seeder(str(self.a), FAKE_FAIL_RESTORE="true")
+        self.assertNotEqual(failed.returncode, 0)
+        proc = self.run_seeder(str(self.a))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.threads(), {str(self.a): ["t1"]})
+        self.assertEqual(self.log.read_text().count("turn/start "), 1)
+        actual = json.loads(Path(str(self.state) + ".settings").read_text())["t1"]
+        self.assertEqual(actual["sandbox"], {"type": "dangerFullAccess"})
+        self.assertEqual(actual["approvalPolicy"], "on-request")
+
+    def test_retry_waits_for_the_same_welcome_to_finish(self):
+        self.assertNotEqual(self.run_seeder(str(self.a), FAKE_FAIL_RESTORE="true").returncode, 0)
+        path = Path(str(self.state) + ".settings")
+        actual = json.loads(path.read_text())
+        actual["t1"]["turns"][0]["status"] = "inProgress"
+        path.write_text(json.dumps(actual))
+        self.log.write_text("")
+        waiting = self.run_seeder(str(self.a))
+        self.assertNotEqual(waiting.returncode, 0)
+        self.assertNotIn("thread/settings/update ", self.log.read_text())
+        actual["t1"]["turns"][0]["status"] = "completed"
+        path.write_text(json.dumps(actual))
+        done = self.run_seeder(str(self.a))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(path.read_text())["t1"]["sandbox"], {"type": "dangerFullAccess"})
+        self.assertNotIn("turn/start ", self.log.read_text())
+
+    def test_retry_leaves_a_replacement_user_turn_alone(self):
+        self.assertNotEqual(self.run_seeder(str(self.a), FAKE_FAIL_RESTORE="true").returncode, 0)
+        path = Path(str(self.state) + ".settings")
+        actual = json.loads(path.read_text())
+        actual["t1"]["turns"][0]["items"][0]["clientId"] = "user-turn"
+        path.write_text(json.dumps(actual))
+        self.log.write_text("")
+        self.assertEqual(self.run_seeder(str(self.a)).returncode, 0)
+        self.assertEqual(json.loads(path.read_text()), actual)
+        self.assertNotIn("thread/settings/update ", self.log.read_text())
+
+    def test_failed_welcome_still_restores_configured_permissions(self):
+        failed = self.run_seeder(str(self.a), FAKE_STATUS="failed")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("failed", failed.stderr)
+        actual = json.loads(Path(str(self.state) + ".settings").read_text())["t1"]
+        self.assertEqual(actual["sandbox"], {"type": "dangerFullAccess"})
+        self.assertEqual(actual["approvalPolicy"], "on-request")
+
+    def test_preserves_permissions_changed_while_the_welcome_is_running(self):
+        proc = self.run_seeder(str(self.a), FAKE_OPERATOR_CHANGE="true")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        actual = json.loads(Path(str(self.state) + ".settings").read_text())["t1"]
+        self.assertEqual(actual["activePermissionProfile"], {"id": "my-restrictions"})
+        self.assertEqual(actual["approvalPolicy"], "on-request")
+        self.assertNotIn("thread/settings/update ", self.log.read_text())
+
+    def test_shared_daemon_client_name_can_differ_on_creation_and_recovery(self):
+        # Remote control can persist another connected client's name on our own thread.
+        failed = self.run_seeder(str(self.a), FAKE_FAIL_RESTORE="true", FAKE_THREAD_ORIGIN="phone")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("simulated failed settings update", failed.stderr)
+        proc = self.run_seeder(str(self.a), FAKE_THREAD_ORIGIN="desktop")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.log.read_text().count("turn/start "), 1)
+        actual = json.loads(Path(str(self.state) + ".settings").read_text())["t1"]
+        self.assertEqual(actual["sandbox"], {"type": "dangerFullAccess"})
+        self.assertEqual(actual["approvalPolicy"], "on-request")
+
+    def test_retry_preserves_a_permission_changed_by_the_user(self):
+        failed = self.run_seeder(str(self.a), FAKE_FAIL_RESTORE="true")
+        self.assertNotEqual(failed.returncode, 0)
+        path = Path(str(self.state) + ".settings")
+        actual = json.loads(path.read_text())
+        actual["t1"]["approvalPolicy"] = "on-request"
+        path.write_text(json.dumps(actual))
+        self.log.write_text("")
+        self.assertEqual(self.run_seeder(str(self.a)).returncode, 0)
+        self.assertEqual(json.loads(path.read_text()), actual)
+        self.assertNotIn("thread/settings/update ", self.log.read_text())
 
     def test_a_folder_that_already_has_a_thread_is_left_alone(self):
         self.state.write_text(json.dumps({str(self.a): ["existing"]}))

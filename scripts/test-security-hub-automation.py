@@ -40,6 +40,8 @@ EXPECTED_RULES = {
     "config-custom-recorder-role-by-design": (["Config.1"], "", []),
     "public-ip-assignment-by-design": (["EC2.25", "ECS.2"], "", []),
     "nextjs-ct-session-policies-by-design": (["IAM.1"], "PREFIX", [IAM_PREFIX]),
+    # The one public Lambda function: run-cloud-broker's URL, which authenticates every call itself.
+    "run-cloud-broker-public-url-by-design": (["Lambda.1"], "EQUALS", ["aws_lambda_function.run_cloud_broker.arn"]),
 }
 # The one tag-scoped rule: Dolphin's podcast speech-to-text workers, whose instance ids change every Batch run.
 WHISPER_RULE = "dolphin-podcast-whisper-public-ip-by-design"
@@ -281,6 +283,7 @@ class SecurityHubAutomation(unittest.TestCase):
             "dolphin-inspector-ecr-lambda-code-off-by-design": (["Inspector.2", "Inspector.3"], "", [], [], 8),
             "dolphin-redis-public-ip-by-design": (["ECS.2"], "EQUALS",
                                                   ['"arn:aws:ecs:us-west-1:${%s}:service/dolphin/redis"' % DOLPHIN,
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/redis-stage"' % DOLPHIN,
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/rundown-collector"' % DOLPHIN,
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-costume-stage"' % DOLPHIN], [], 9),
             "dolphin-config-custom-recorder-role-by-design": (["Config.1"], "", [], [], 10),
