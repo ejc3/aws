@@ -341,5 +341,22 @@ class EmailTests(unittest.TestCase):
         self.assertRegex(sender, r'from_local_part = "[a-z0-9.+-]+"')
 
 
+
+class ProductionIngressTests(unittest.TestCase):
+    def test_family_production_connector_defaults_off_and_uses_the_reviewed_route(self):
+        ingress = (ROOT / "family-production-ingress.tf").read_text()
+        self.assertRegex(ingress, r"family_production_tunnel_enabled\s+= false")
+        self.assertRegex(ingress, r'family_production_api_host\s+= "family-api\.dolphin-labs\.dev"')
+        module = block('module "family_prod_account"', PRODUCTION)
+        self.assertRegex(module, r"aws\.app\s+= aws\.family_prod")
+        tunnel = block("production_tunnel = local.family_production_tunnel_enabled ? {", module)
+        self.assertIn("hostname              = local.family_production_api_host", tunnel)
+        self.assertRegex(tunnel, r"api_port\s+= 8081")
+        self.assertRegex(tunnel, r"sync_port\s+= 4848")
+        self.assertRegex(tunnel, r'api_path_regex\s+= "\^/\(family/v1/\|healthz\$\)"')
+        self.assertRegex(tunnel, r'denied_path_regex\s+= "\^/family/\(native\|zero\)/"')
+        self.assertNotIn("production_tunnel", block('module "family_backup_account"', PRODUCTION))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)
