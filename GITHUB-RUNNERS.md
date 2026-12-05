@@ -133,8 +133,8 @@ Hosts in both regions are counted toward the caps, reused and reaped, and the la
 allow exactly the listed regions' subnets, security groups and runner AMIs. Ohio is first for
 price: on 2026-10-03 its `c7gd.metal` spot was $0.38/h against $1.16 in us-west-1, so a
 fallback runner costs about three times as much. The fallback's ceiling is us-west-1's
-Standard spot quota (3,072 vCPU, `app_runner_spot_quota` in `runner-app.tf`; 1,148 until
-2026-12-04), which the app runners share: the fcvm pools at their caps plus headroom would take
+Standard spot quota (`app_runner_spot_quota` in `runner-app.tf` asks for 3,072 vCPU; AWS granted 1,600 on
+2026-12-04, up from 1,148), which the app runners share: the fcvm pools at their caps plus headroom would take
 1,216 to 1,408 vCPU there, and the app pools at their peaks 2,560. A region taken off the list is no longer
 reaped, so drop one only once no runner is left in it.
 
@@ -1106,7 +1106,7 @@ a week, so a quiet stretch banks room for a busy day.
   - **It bounds dollars a day, not vCPUs at an instant.** At once, Imagine may hold 512 vCPUs, the dolphin repos about
     1,900 together (each under its own 512, Dolphin Labs 544 with its production host), and colton-games 512 (8 `xl`): about 2,900 vCPUs in all, against 1,472
     (1,600 with dolphin-family) under the old caps; constellation adds its own 512, about 3,400 in all. The account's spot vCPU quota (`L-34B43A08`, us-west-1,
-    3,072 since 2026-12-04, `app_runner_spot_quota`) bounds it below that. Past the quota EC2 answers
+    1,600 since 2026-12-04 of the 3,072 `app_runner_spot_quota` asks for) bounds it below that. Past the quota EC2 answers
     `MaxSpotInstanceCountExceeded`, which is not a capacity refusal: no other pool is tried, the repo's round ends
     there and the invocation fails (`github-app-runner-errors`), and `LaunchRefusals` counts it under `spot-quota`.
 - **Alarms.**
@@ -1199,7 +1199,8 @@ burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget
 1024 vCPUs** on 2026-12-04 (#1248), the dolphin group's doubled burst ceiling: at 24 the pool stopped at 23 hosts with
 CI and the merge queue waiting. Above that ceiling sits us-west-1's Standard spot quota, which every app pool
 shares: at 1,148 vCPUs it refused the pool's launches (`MaxSpotInstanceCountExceeded`) the same day (#1250), and
-`app_runner_spot_quota` in `runner-app.tf` now holds it at 3,072, every app pool at its peak plus the metal boxes.
+`app_runner_spot_quota` in `runner-app.tf` asks for 3,072, every app pool at its peak plus the metal boxes; AWS granted
+1,600 (#1259). `github-app-runner-spot-quota-usage` fires when spot vCPUs in use pass 80% of the quota as granted.
 Each refused launch is counted in `GitHubAppRunner/LaunchRefusals` by `Reason`: `spot-quota` (the region's quota;
 alarm `github-app-runner-spot-quota` after ten minutes of it), `pool-hosts` and `pool-vcpus` (this backstop).
 Compare queue age and cap refusals with actual concurrency after migration before resizing. GitHub

@@ -2801,6 +2801,18 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
         self.assertIn('metric_name         = "LaunchRefusals"', alarm)
         self.assertEqual(app.QUOTA_CODE, "MaxSpotInstanceCountExceeded")
 
+    def test_spot_quota_use_is_alarmed_against_the_quota_as_granted(self):
+        # #1259: AWS granted 1,600 of 3,072, and nothing said how full the quota was before launches were refused.
+        tf = (ROOT / "runner-app.tf").read_text()
+        alarm = tf.split('resource "aws_cloudwatch_metric_alarm" "app_runner_spot_usage"')[1].split("\n}\n")[0]
+        self.assertIn('namespace   = "AWS/Usage"', alarm)
+        self.assertIn('dimensions  = { Service = "EC2", Resource = "vCPU", Type = "Resource", Class = "Standard/Spot" }', alarm)
+        self.assertIn('expression  = "usage / SERVICE_QUOTA(usage) * 100"', alarm)
+        self.assertIn("threshold           = 80", alarm)
+        # 03:15 on 2026-12-04: 1,120 in use of 1,148 is over the threshold; the same use of today's 1,600 is not.
+        self.assertGreater(1120 / 1148 * 100, 80)
+        self.assertLess(1120 / 1600 * 100, 80)
+
     def test_shared_burst_limits_include_cross_repo_hosts_and_unseen_claims(self):
         # At the pool's backstop by hosts (all s), and by vCPUs (all xl): DOLPHIN_GROUP_MAX_HOSTS and _MAX_VCPUS.
         hosts, vcpus = self.load()[0].DOLPHIN_GROUP_MAX_HOSTS, self.load()[0].DOLPHIN_GROUP_MAX_VCPUS

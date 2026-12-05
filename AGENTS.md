@@ -352,7 +352,7 @@ webhook's invocation has time for it. A capacity or quota refusal is remembered 
 the registration table), so the next launches skip to pools that have not just refused instead of spending the invocation
 on Ohio again; a walk that runs out of time is retried by the next poll. Every listed region is read on every launch
 decision, and a failed read in either fails the launch. A runner in us-west-1 costs about three times Ohio's, and a full
-fallback there meets its 3,072 vCPU spot quota (`app_runner_spot_quota`), shared with the app runners. Every listed region is counted, reused and reaped, and the launch IAM allows exactly the
+fallback there meets its spot quota (1,600 vCPU granted of the 3,072 `app_runner_spot_quota` asks for), shared with the app runners. Every listed region is counted, reused and reaped, and the launch IAM allows exactly the
 listed regions' subnets, security groups and runner AMIs. A region left out of the list is no longer reaped: drop one only
 once no runner is left there. The control plane (SSM, DynamoDB, the Lambdas) stays in
 us-west-1; an instance uses `CONTROL_REGION` for those and its own region for EC2. The app runners (runner-app.tf) have not
