@@ -102,7 +102,7 @@ class SecretsTests(unittest.TestCase):
         self.assertNotIn("random_bytes.lights_token_key", code(TF))
         self.assertIn('name = "lights-vision-worker-prod"', block("aws_iam_user", "lights_vision_worker_prod"))
         self.assertIn("Statement = local.bedrock_haiku_statements", block("aws_iam_user_policy", "lights_vision_worker_prod"))
-        self.assertIn('lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod", "lights-own-shows-prod"]', TF)
+        self.assertIn('lights_prod_buckets = ["lights-gear-photos-prod", "lights-receipts-prod", "lights-own-shows-prod", "lights-backups-prod"]', TF)
         bucket = block("cloudflare_r2_bucket", "lights_prod")
         self.assertIn("prevent_destroy = true", bucket)
         self.assertIn("enabled     = false", block("cloudflare_r2_managed_domain", "lights_prod"))
@@ -129,7 +129,15 @@ class SecretsTests(unittest.TestCase):
         self.assertIn('variable_name = "LIGHTS_PROD_ENABLED"', b)
         self.assertIn('value         = "true"', b)
         self.assertNotIn("count", b)
-        self.assertIn("depends_on = [cloudflare_r2_bucket.lights_prod, aws_secretsmanager_secret_version.lights_prod]", b)
+        self.assertIn('environment   = github_repository_environment.workers_deploy_ejc3["constellation"].environment', b)
+        self.assertIn("depends_on = [cloudflare_r2_bucket.lights_prod, cloudflare_r2_bucket_lifecycle.lights_prod_backups, aws_secretsmanager_secret_version.lights_prod]", b)
+
+    def test_every_bucket_productions_wrangler_binds_is_made_here(self):
+        # constellation apps/lights-web/wrangler.jsonc env.production binds these; a missing one fails its deploy once
+        # LIGHTS_PROD_ENABLED is set. The hub's releases and the songs are staging's own buckets, shared.
+        buckets = re.search(r"lights_prod_buckets = \[(.*?)\]", TF).group(1)
+        for name in ("lights-gear-photos-prod", "lights-receipts-prod", "lights-own-shows-prod", "lights-backups-prod"):
+            self.assertIn('"%s"' % name, buckets)
 
     def test_the_smoke_token_goes_to_constellations_main_only_environment(self):
         for name, secret in (("lights_prod_smoke_id", "PROD_ACCESS_CLIENT_ID"), ("lights_prod_smoke_secret", "PROD_ACCESS_CLIENT_SECRET")):
