@@ -414,6 +414,9 @@ jobs:
       - name: Alerts reach Telegram as one readable line, flapping alarms muted, inert until configured, the token never logged (alert-telegram Lambda)
         run: python3 -S -B scripts/test-alert-telegram.py
 
+      - name: Family alarm delivery and independent sanitized email (offline)
+        run: python3 -S -B modules/family-alerts/tests/test_delivery.py
+
       - name: "yourfantasymovie.com DNS (Fantasy Films): proxied records and routes to dolphin-films-prod, no switch, one zone"
         run: python3 -S -B scripts/test-yourfantasymovie.py
 
