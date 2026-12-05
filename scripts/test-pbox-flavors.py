@@ -1070,13 +1070,15 @@ class ScriptRuns(unittest.TestCase):
         made = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=5)
         survey = json.dumps({"generated_at": made.strftime("%Y-%m-%dT%H:%M:%SZ"), "flavors": {
             "compute-32": {"home": [9, "us-east-2c", 0.4207, "c9g.8xlarge"], "best": [[9, "us-west-2d", 0.3903, "c8gd.8xlarge"]]},
-            "storage-32": {"home": [3, "us-east-2c", 0.67, "i4g.8xlarge"], "best": [[3, "us-east-2a", 0.5765, "i4g.8xlarge"]]},
+            "storage-32": {"home": [3, "us-east-2c", 0.67, "i4g.8xlarge"], "best": [[3, "us-east-2a", 0.5765, "i4g.8xlarge"]],
+                           "types": 2},
             "general-32": {"error": "InvalidParameterValue"}}})
         rc, _, err = self.pbox("flavors", FAKE_SPOT=survey)
         self.assertEqual(rc, 0, err)
         self.assertTrue(self.survey_reads_only())
         self.assertIn("now: home 9 us-east-2c $0.42/hr (c9g.8xlarge)  |  best elsewhere (--fallback): 9 us-west-2d $0.39/hr (c8gd.8xlarge)", err)
         self.assertIn("now: home 3 us-east-2c $0.67/hr (i4g.8xlarge)", err)
+        self.assertIn("[only 2 type(s): AWS scores that low whatever the capacity", err)
         self.assertIn("now: survey: InvalidParameterValue", err)
         self.assertIn("5 h old): score 1-10", err)
         self.assertIn("prefer one whose home score is 7 or more", err)

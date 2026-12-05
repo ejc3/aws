@@ -72,15 +72,22 @@ def spot_prices(region, types):
 
 
 def placement_scores(types, regions, names):
-    """{az name: score} for single-AZ placement of one instance of any of `types` in `regions`."""
-    answer = ec2(HOME_REGION).get_spot_placement_scores(
-        InstanceTypes=sorted(types), TargetCapacity=1, SingleAvailabilityZone=True, RegionNames=regions)
-    scores = {}
-    for s in answer.get("SpotPlacementScores", []):
-        az = names.get(s.get("Region"), {}).get(s.get("AvailabilityZoneId"))
-        if az:
-            scores[az] = int(s["Score"])
-    return scores
+    """{az name: score} for single-AZ placement of one instance of any of `types` in `regions`. Every page is read,
+    though in practice the API answers its top ten AZs in one page."""
+    scores, token = {}, None
+    while True:
+        args = dict(InstanceTypes=sorted(types), TargetCapacity=1, SingleAvailabilityZone=True, RegionNames=regions,
+                    MaxResults=100)
+        if token:
+            args["NextToken"] = token
+        answer = ec2(HOME_REGION).get_spot_placement_scores(**args)
+        for s in answer.get("SpotPlacementScores", []):
+            az = names.get(s.get("Region"), {}).get(s.get("AvailabilityZoneId"))
+            if az:
+                scores[az] = int(s["Score"])
+        token = answer.get("NextToken")
+        if not token:
+            return scores
 
 
 def summarize(flavor, types, offers, names, prices):
@@ -90,6 +97,11 @@ def summarize(flavor, types, offers, names, prices):
         return {"error": "offered in none of " + ",".join(REGIONS)}
     asked = sorted(set(types) & set().union(*(offers[r] for r in regions)))
     scores = placement_scores(asked, regions, names)
+    # The API answers only its top ten AZs (no further page, whatever MaxResults says), so with many AZs tied the home AZ
+    # can be left out. Ask the home region alone then: `pbox up` launches there first.
+    home_types = sorted(set(types) & offers.get(HOME_REGION, set()))
+    if HOME_AZ not in scores and home_types and len(regions) > 1:
+        scores.update(placement_scores(home_types, [HOME_REGION], names))
 
     def cheapest(az):
         here = [(prices[(t, az)], t) for t in types if (t, az) in prices]
@@ -101,7 +113,12 @@ def summarize(flavor, types, offers, names, prices):
 
     others = sorted((az for az in scores if az != HOME_AZ),
                     key=lambda az: (-scores[az], cheapest(az)[0] if cheapest(az)[0] is not None else 1e9, az))
-    return {"home": entry(HOME_AZ), "best": [entry(az) for az in others[:BEST]]}
+    out = {"home": entry(HOME_AZ), "best": [entry(az) for az in others[:BEST]]}
+    # AWS scores a request naming fewer than three types low whatever the capacity (the storage flavors have two), so
+    # such a score says little about scarcity: the menu says so rather than steering agents away from the flavor.
+    if len(asked) < 3:
+        out["types"] = len(asked)
+    return out
 
 
 def survey():

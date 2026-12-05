@@ -243,6 +243,8 @@ for flavor, f in s.get("flavors", {}).items():
     line = "home " + cell(f["home"])
     if not os.environ.get("MEMBER") and f.get("best"):
         line += "  |  best elsewhere (--fallback): " + cell(f["best"][0])
+    if f.get("types", 3) < 3:
+        line += "  [only %d type(s): AWS scores that low whatever the capacity, so a low score here is not scarcity]" % f["types"]
     print("%s	%s" % (flavor, line))' <<< "$raw" 2>/dev/null)" || SPOT_SURVEY=""
 }
 survey_line() { printf '%s\n' "$SPOT_SURVEY" | awk -F'\t' -v f="$1" '$1 == f { print $2; exit }'; }
