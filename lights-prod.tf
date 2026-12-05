@@ -72,7 +72,7 @@ locals {
   lights_bundle_id = "dev.dolphinlabs.lights"
 
   # The ORDER's switches, above.
-  lights_prod_domain = false
+  lights_prod_domain = true
   lights_prod_bypass = false
   # The public launch: the owner's call.
   lights_prod_public = false

@@ -37,9 +37,10 @@ class SwitchTests(unittest.TestCase):
         self.assertIn('lights_prod_worker   = "lights-prod"', TF)
         self.assertIn('lights_bundle_id = "dev.dolphinlabs.lights"', TF)
 
-    def test_it_merges_at_step_one_and_the_launch_is_off(self):
+    def test_it_is_at_step_two_and_the_launch_is_off(self):
         # Steps 2 and 3 are their own one-line changes, each after the apply before it; the launch is the owner's.
-        for switch in ("lights_prod_domain", "lights_prod_bypass", "lights_prod_public"):
+        self.assertRegex(TF, r"(?m)^  lights_prod_domain = true$")
+        for switch in ("lights_prod_bypass", "lights_prod_public"):
             self.assertRegex(TF, r"(?m)^  %s = false$" % switch)
 
     def test_the_domain_and_the_host_application_wait_for_step_two(self):
