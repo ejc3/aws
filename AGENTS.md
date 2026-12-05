@@ -2462,6 +2462,19 @@ apply. The bucket needs **Workers R2 Storage Write** (permission group `bf7481a1
 token `cloudflare-tunnel-token`. Add it with one PUT of the token's definition, the same way Workers KV Storage Write was
 added.
 
+### dolphin-labs merge queue batch branches (dolphin-labs-merge-queue-ruleset.tf)
+
+dolphin-labs' pooled merge queue pushes each batch as a `merge-queue/batch-*` branch and lands it as one pull request.
+The ruleset `merge-queue-batches` there restricts creating, updating and deleting those branches, and its only bypass
+actor is the queue's own GitHub App, `dolphin-labs-merge-queue` (owner, 2026-11-28, dolphin-labs#2515). Never add
+another bypass actor: the queue's gates trust a batch because the App pushed it.
+
+- It is the one ruleset Terraform manages. `main-pr-required` on the same repository is not in Terraform.
+- It goes through the administration agent's GitHub App (`github.dolphin_labs_ci`), which needs the repository's
+  Administration write for it, as it does for the environments it manages.
+- A batch branch the queue left behind can be deleted only with the App's token; the queue deletes a closed batch's
+  itself.
+
 ### Dolphin site probe token and budgets (dolphin-site-probe.tf, dolphin-budgets.tf)
 
 The site probe in the Dolphin account (dolphin-aws `monitoring.tf`) alarms on the production Worker as Cloudflare saw it:
