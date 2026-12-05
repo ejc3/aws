@@ -6,6 +6,8 @@ import importlib.util
 import json
 import os
 import re
+import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -84,11 +86,13 @@ class FakeSSM:
 def load(flavors):
     env = {"REGIONS": "us-east-2,us-west-2", "HOME_REGION": "us-east-2", "HOME_AZ": "us-east-2c",
            "FLAVORS": json.dumps(flavors), "PARAMETER": "/infra/pbox-spot", "PARAMETER_REGION": "us-west-1"}
-    with mock.patch.dict(os.environ, env):
+    # CI has no boto3: the module imports a fake one, whose client() hands out the fakes above.
+    fake_boto3 = types.ModuleType("boto3")
+    fake_boto3.client = lambda svc, region_name: FakeEC2(region_name) if svc == "ec2" else FakeSSM()
+    with mock.patch.dict(os.environ, env), mock.patch.dict(sys.modules, {"boto3": fake_boto3}):
         spec = importlib.util.spec_from_file_location("survey", SCRIPT)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-    mod.boto3 = mock.Mock(client=lambda svc, region_name: FakeEC2(region_name) if svc == "ec2" else FakeSSM())
     FakeEC2.asked, FakeSSM.puts, FakeEC2.top_two_only = [], [], False
     return mod
 
