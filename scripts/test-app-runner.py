@@ -1530,6 +1530,41 @@ class Issue991Tests(unittest.TestCase):
         self.assertEqual(oldest, {"dolphin": (2400, "Seconds"), "cc-games": (0, "Seconds")})
         self.assertTrue(all(len(d["Dimensions"]) == 1 for d in data if d["MetricName"] == "OldestQueuedSeconds"))
 
+    def test_a_label_whose_repo_failed_before_its_scan_publishes_no_queue_age(self):
+        # #1257: from 00:28 to 01:26 on 2026-12-04 dolphin-labs' scan timed out every round, and its siblings' 0 stood for
+        # the dolphin label, so queued-too-long could not see the stall.
+        app, *_ = load_app()
+        app.publish_counts([{"repo": DOLPHIN, "error": "TimeoutError", "label": "dolphin"},
+                            {"repo": "dolphin-labs-hq/dolphin-maps", "live": 0, "label": "dolphin", "oldest_queued_s": 0},
+                            {"repo": COLTON, "live": 0, "label": "cc-games", "oldest_queued_s": 0}])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        oldest = {d["Dimensions"][0]["Value"] for d in data if d["MetricName"] == "OldestQueuedSeconds"}
+        self.assertEqual(oldest, {"cc-games"})
+        # A repo that failed after its scan still publishes what the scan saw.
+        app.publish_counts([{"repo": DOLPHIN, "error": "TimeoutError", "label": "dolphin", "oldest_queued_s": 900},
+                            {"repo": "dolphin-labs-hq/dolphin-maps", "live": 0, "label": "dolphin", "oldest_queued_s": 0}])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        self.assertEqual([d["Value"] for d in data if d["MetricName"] == "OldestQueuedSeconds"], [900])
+
+    def test_a_reconcile_that_raises_before_its_scan_names_its_label(self):
+        app, *_ = load_app()
+        cfg = app.config()[0][DOLPHIN]
+        with mock.patch.object(app, "reconcile_repo", side_effect=TimeoutError("read")):
+            with self.assertRaises(TimeoutError) as raised:
+                app.reconcile(DOLPHIN, cfg, SUBNETS)
+        self.assertEqual(raised.exception.queued, {"label": cfg["label"]})
+
+    def test_the_queue_unread_and_backstop_alarms(self):
+        unread = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "OldestQueuedSeconds"', unread)
+        self.assertIn('statistic           = "SampleCount"', unread)
+        self.assertIn('treat_missing_data  = "breaching"', unread, "an unread queue publishes nothing")
+        backstop = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "app_runner_backstop_waiting"')[1].split("\n}\n")[0]
+        for reason in ("pool-hosts", "pool-vcpus"):
+            self.assertIn(f'dimensions  = {{ Reason = "{reason}" }}', backstop)
+        self.assertIn('expression  = "IF(FILL(hosts, 0) + FILL(vcpus, 0) > 0 AND FILL(waited, 0) > 900, 1, 0)"', backstop)
+        self.assertIn('metric_name = "OldestQueuedSeconds"', backstop)
+
     def test_an_unreadable_cursor_or_pool_list_falls_back_to_the_old_order(self):
         app, ec2, *_ = load_app()
         read = self.queue(app)

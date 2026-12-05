@@ -1203,6 +1203,10 @@ shares: at 1,148 vCPUs it refused the pool's launches (`MaxSpotInstanceCountExce
 1,600 (#1259). `github-app-runner-spot-quota-usage` fires when spot vCPUs in use pass 80% of the quota as granted.
 Each refused launch is counted in `GitHubAppRunner/LaunchRefusals` by `Reason`: `spot-quota` (the region's quota;
 alarm `github-app-runner-spot-quota` after ten minutes of it), `pool-hosts` and `pool-vcpus` (this backstop).
+`github-app-runner-backstop-waiting` fires when this backstop refuses launches while a dolphin job has waited more than
+15 minutes, in two five-minute periods of three: a refusal alone is the cap working in a burst (#1257).
+`github-app-runner-queue-unread-<label>` fires when no reconcile read a label's queue for 15 minutes: a repo whose scan
+fails leaves its label's `OldestQueuedSeconds` unpublished rather than letting its siblings' ages stand for it.
 Compare queue age and cap refusals with actual concurrency after migration before resizing. GitHub
 can refuse even self-hosted jobs when its organization billing limit trips, as it did in
 [the November outage](https://github.com/dolphin-labs-hq/dolphin-labs/issues/1511); the pool does not

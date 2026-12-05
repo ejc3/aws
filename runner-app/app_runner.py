@@ -1826,7 +1826,9 @@ def reconcile(repo, cfg, subnets):
         return result
     except Exception as error:
         # The round still publishes what its scan saw (OldestQueuedSeconds); nothing else of a failed repo is counted.
-        error.queued = {k: result[k] for k in ('label', 'oldest_queued_s') if k in result}
+        # The label always goes with it: a repo that failed before its scan makes its label's queue age unknown this
+        # round (publish_counts), rather than leaving its siblings' ages to stand for it (#1257).
+        error.queued = {'label': cfg['label'], **{k: result[k] for k in ('oldest_queued_s',) if k in result}}
         raise
 
 
@@ -2010,9 +2012,13 @@ def publish_counts(results, buckets=()):
     if all('live' in r for r in results):
         data.append({'MetricName': 'LiveRunners', 'Dimensions': [{'Name': 'Repo', 'Value': 'ALL'}],
                      'Value': sum(r['live'] for r in results), 'Unit': 'Count'})
+    # A label with a repo whose reconcile failed before its queue scan publishes no OldestQueuedSeconds this round: its
+    # siblings' ages (0 on 2026-12-04 from 00:28 to 01:26, while dolphin-labs' scan timed out every round) would say
+    # nothing waits. github-app-runner-queue-unread-<label> fires when the label goes 15 minutes without one (#1257).
+    unread = {r['label'] for r in results if 'error' in r and 'label' in r and 'oldest_queued_s' not in r}
     oldest = {}
     for r in results:
-        if 'oldest_queued_s' in r:
+        if 'oldest_queued_s' in r and r['label'] not in unread:
             oldest[r['label']] = max(oldest.get(r['label'], 0), r['oldest_queued_s'])
     data += [{'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}],
               'Value': seconds, 'Unit': 'Seconds'} for label, seconds in sorted(oldest.items())]
