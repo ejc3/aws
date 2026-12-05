@@ -31,7 +31,7 @@ variable "enable_nextjs_dev" {
 }
 
 variable "nextjs_instance_type" {
-  description = "Next.js shared dev host size. The m7g.2xlarge default provides 8 vCPU and 32 GiB of memory, not burstable."
+  description = "Next.js shared dev host size. The m7g.4xlarge default provides 16 vCPU and 64 GiB of memory, not burstable."
   type        = string
   # 8GB, raised from t4g.medium (4GB) on 2026-08-16. At 4GB the kernel paged to /swapfile,
   # swap-in reads pinned the root volume at its 125MB/s ceiling, and with the disk saturated
@@ -44,7 +44,10 @@ variable "nextjs_instance_type" {
   # 2026-11-06, ran 45-96% of 8 vCPUs around the clock and was billed 4,000-5,500 vCPU-minutes of surplus
   # credits a day. The same size fixed-performance (about $278 a month in us-west-1) costs less than the t4g plus
   # its surplus (about $335-360) and is never throttled.
-  default = "m7g.2xlarge"
+  # m7g.4xlarge (16 vCPU, 64 GiB) from 2026-12-05 at the owner's request: at 8 vCPU the load average ran 17-31,
+  # memory peaked at 92% most days and 11 of the 15 GiB of host swap was in use. About $556 a month in us-west-1
+  # ($0.7616/h), twice the m7g.2xlarge.
+  default = "m7g.4xlarge"
 }
 
 variable "nextjs_dolphin_gdocs_access_enabled" {
