@@ -458,6 +458,23 @@ class MacPoolTests(unittest.TestCase):
         self.assertEqual(set(ages), {"ios-pool", "ios-pool+ios-simulator", "bare-metal+ios-pool"})
         self.assertEqual(ages["bare-metal+ios-pool"], 0, "a standard set with nothing waiting reads 0")
 
+    def test_a_scan_that_fails_publishes_no_mac_age(self):
+        # Codex on #1276: a failed listing must not make an unread Mac queue read 0.
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        fake = app.github
+        def failing(method, path, pat, body=None):
+            if "/actions/runs?status=" in path:
+                raise TimeoutError("GitHub")
+            return fake(method, path, pat, body)
+        app.github = failing
+        with self.assertRaises(TimeoutError), contextlib.redirect_stdout(io.StringIO()):
+            app.queued_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT")
+        self.assertFalse(app.MAC["scanned"])
+        app.publish_counts([])
+        names = {d["MetricName"] for _, data in app.fake_cloudwatch.metrics for d in data}
+        self.assertNotIn("MacQueuedSeconds", names)
+
     def test_another_owners_scan_publishes_no_mac_age(self):
         app, *_ = load_app()
         app.MAC.update(queued={}, scanned=False, runners=None)

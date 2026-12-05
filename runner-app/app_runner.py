@@ -923,8 +923,6 @@ def queued_jobs(repo, cfg, pat, running_on=None):
     that still waits, so a job the round found but could not launch is read again first, before newer runs.
     """
     found, seen, runs_seen, budget = [], set(), set(), [SCAN_CALL_BUDGET]
-    if repo.startswith(DOLPHIN_ORG + '/'):
-        MAC['scanned'] = True   # the Mac jobs are the dolphin repos'; another repo's scan says nothing about them
     cursor, ages, runs, done, ended = scan_cursor(repo), {}, {}, {}, {}
     priority = queued_production(repo, cfg, pat, budget)
     for job in priority:
@@ -987,6 +985,10 @@ def queued_jobs(repo, cfg, pat, running_on=None):
     # A priority size's jobs first, oldest first among them; then the rest, oldest first. The group's reserved
     # waiter stays ahead of normal CI. Production has independent capacity and goes ahead of both.
     ordered = found[:reserved] + sorted(found[reserved:], key=lambda job: PRIORITY_ORDER.get(job[1], len(PRIORITY_ORDER)))
+    if repo.startswith(DOLPHIN_ORG + '/'):
+        # Only a scan that got this far: one that raised (a GitHub outage) must not make an unread Mac queue read 0
+        # (Codex, #1276). The Mac jobs are the dolphin repos'; another repo's scan says nothing about them.
+        MAC['scanned'] = True
     return [(str(job['id']), PROD_SIZE) for job in priority] + sorted(ordered, key=lambda job: job[1] != PROD_SIZE)
 
 
