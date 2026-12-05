@@ -34,7 +34,7 @@ if Path(sys.argv[0]).name == "ssh":
         with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as files:
             assert {item.name for item in files} == {"bin/mac-build", "ci/sim-slot-shim", "ci/ci-disk-clean",
                                                          "ci/ci-coreaudio-check", "ci/ci-runner-keepalive", "ci/swift-test-shim",
-                                                         "install-ci-sim-slots.sh"}
+                                                         "ci/ci-simulator-microphone", "install-ci-sim-slots.sh"}
         print("test: installed CI test slots")
     elif ".signing-fresh" in cmd and cmd.startswith("test -f"):
         sys.exit(1 if config.get("signing_vm_reused") else 0)
@@ -394,9 +394,21 @@ class SimulatorSlots(unittest.TestCase):
         self.assertEqual((keeper["StartInterval"], keeper["RunAtLoad"]), (300, True))
         self.assertEqual(keeper["EnvironmentVariables"], {"CI_KEEPALIVE_USER": pwd.getpwuid(uid).pw_name})
         self.assertNotIn("UserName", keeper)  # root: setting the clock needs it
+        mic = self.daemons / "com.ejcampbell.ci-simulator-microphone.plist"
+        with mic.open("rb") as f:
+            microphone = plistlib.load(f)
+        decide = self.mac_build.with_name("ci-simulator-microphone")
+        self.assertTrue(os.access(decide, os.X_OK))
+        self.assertEqual(microphone["ProgramArguments"], [str(decide)])
+        # At load, so at every boot before a job's simulator starts its audio, then every 5 minutes.
+        self.assertEqual((microphone["RunAtLoad"], microphone["StartInterval"]), (True, 300))
+        self.assertEqual(microphone["EnvironmentVariables"], {"CI_TCC_USER": pwd.getpwuid(uid).pw_name})
+        self.assertNotIn("UserName", microphone)  # root: the user's TCC database is writable only by root
+        self.assertEqual(microphone["StandardOutPath"], "/Library/Logs/ci-simulator-microphone.log")
         self.assertEqual([c for c in self.launchctl() if not c.startswith("print")],
                          ["bootout system/com.ejcampbell.ci-coreaudio-check", f"bootstrap system {audio}",
                           "bootout system/com.ejcampbell.ci-runner-keepalive", f"bootstrap system {keep}",
+                          "bootout system/com.ejcampbell.ci-simulator-microphone", f"bootstrap system {mic}",
                           f"bootout gui/{uid}/com.ejcampbell.ci-disk-clean", f"bootstrap gui/{uid} {plist}"])
         # Unchanged and loaded: nothing is reloaded.
         result = self.install()
@@ -404,13 +416,14 @@ class SimulatorSlots(unittest.TestCase):
         self.assertIn("Disk cleaner unchanged and loaded", result.stdout)
         self.assertIn("coreaudiod check unchanged and loaded", result.stdout)
         self.assertIn("Runner keepalive unchanged and loaded", result.stdout)
-        self.assertEqual(sum(c.startswith("bootstrap") for c in self.launchctl()), 3)
+        self.assertIn("Simulator microphone decision unchanged and loaded", result.stdout)
+        self.assertEqual(sum(c.startswith("bootstrap") for c in self.launchctl()), 4)
         # A changed plist is replaced and reloaded once more, after the old instance has finished exiting.
         plist.write_text(plist.read_text().replace("3600", "60"))
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sum(c.startswith("bootstrap gui") for c in self.launchctl()), 2)
-        self.assertEqual(sum(c.startswith("bootstrap system") for c in self.launchctl()), 2)
+        self.assertEqual(sum(c.startswith("bootstrap system") for c in self.launchctl()), 3)
         # A changed daemon plist is replaced and reloaded too, after its old instance has gone.
         audio.write_text(audio.read_text().replace("300", "60"))
         before = len(self.launchctl())

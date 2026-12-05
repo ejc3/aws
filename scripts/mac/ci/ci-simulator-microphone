@@ -1,0 +1,114 @@
+#!/usr/bin/python3
+"""Record the CI user's microphone decision for simulator apps before a job's simulator asks (dolphin-labs #4265).
+
+Runs as root at load (so at every boot) and every 5 minutes from the LaunchDaemon com.ejcampbell.ci-simulator-microphone,
+which scripts/mac/install-ci-sim-slots.sh installs. When an app in an iOS simulator starts its audio, coreaudiod asks
+tccd whether the app may use the input device, and tccd charges the request to com.apple.CoreSimulator.SimulatorTrampoline.
+With no kTCCServiceMicrophone decision for that client in the CI user's TCC database, tccd logs AUTHREQ_PROMPTING and
+waits on a consent prompt nobody answers on a VM, and the app's audio never starts. On 2026-12-05 the ci VM's database
+had no such row; its tccd logged that prompt, never answered, at the first simulator audio start after each coreaudiod
+start, and the next request after it went no further than the system tccd. dolphin-labs' UI tests failed with the
+simulator's audio dead. tuist/tuist#14183 found the same on its runner VMs.
+
+Each run reads the decision and, unless it is already "allowed", writes the row GitHub's macOS runner images ship
+(actions/runner-images, images/macos/scripts/build/configure-tccdb-macos.sh): a bundle-ID client (client_type 0),
+auth_value 2. A row written while a prompt is already pending does not free the coreaudiod waiting on it (Tuist's
+finding): that one has to be restarted once. Writing the database needs root with SIP disabled; a VM with SIP on refuses
+the write, and the log says so.
+
+The log carries outcomes only, and nothing when the decision is already there. Python 3.9 (Xcode's /usr/bin/python3).
+"""
+
+import datetime
+import os
+from pathlib import Path
+import pwd
+import sqlite3
+import sys
+
+USER = os.environ.get("CI_TCC_USER", "admin")
+SERVICE = "kTCCServiceMicrophone"
+CLIENT = "com.apple.CoreSimulator.SimulatorTrampoline"
+ALLOWED = 2
+# The row as actions/runner-images writes it into the runner user's database, column by column.
+ROW = (
+    ("service", SERVICE),
+    ("client", CLIENT),
+    ("client_type", 0),
+    ("auth_value", ALLOWED),
+    ("auth_reason", 0),
+    ("auth_version", 1),
+    ("csreq", None),
+    ("policy_id", None),
+    ("indirect_object_identifier_type", None),
+    ("indirect_object_identifier", "UNUSED"),
+    ("indirect_object_code_identity", None),
+    ("flags", None),
+    ("last_modified", 1576347152),
+    ("pid", None),
+    ("pid_version", None),
+    ("boot_uuid", "UNUSED"),
+    ("last_reminded", 1576347152),
+)
+INSERT = (f"INSERT OR REPLACE INTO access ({', '.join(name for name, _ in ROW)}) "
+          f"VALUES ({', '.join('?' for _ in ROW)})")
+DECISION = ("SELECT auth_value FROM access WHERE service = ? AND client = ? AND client_type = 0 "
+            "AND indirect_object_identifier = 'UNUSED'")
+
+
+def log(message):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(f"{stamp} ci-simulator-microphone: {message}", flush=True)
+
+
+def database():
+    """The CI user's TCC database; CI_TCC_DB stands in for it in the tests."""
+    override = os.environ.get("CI_TCC_DB")
+    if override:
+        return Path(override)
+    return Path(pwd.getpwnam(USER).pw_dir) / "Library/Application Support/com.apple.TCC/TCC.db"
+
+
+def decision(connection):
+    row = connection.execute(DECISION, (SERVICE, CLIENT)).fetchone()
+    return None if row is None else row[0]
+
+
+def main():
+    try:
+        path = database()
+    except KeyError:
+        log(f"no user {USER}")
+        return 1
+    # tccd makes the database at the user's first login; never create one in its place.
+    if not path.is_file():
+        log(f"no TCC database for {USER} yet; the next run tries again")
+        return 0
+    try:
+        connection = sqlite3.connect(str(path), timeout=10)
+    except sqlite3.Error as error:
+        log(f"cannot open {USER}'s TCC database: {error}")
+        return 1
+    try:
+        before = decision(connection)
+        if before == ALLOWED:
+            return 0
+        with connection:
+            connection.execute(INSERT, tuple(value for _, value in ROW))
+        after = decision(connection)
+    except sqlite3.Error as error:
+        log(f"cannot record the simulator's microphone decision for {USER}: {error}")
+        return 1
+    finally:
+        connection.close()
+    was = "none" if before is None else f"auth_value {before}"
+    if after != ALLOWED:
+        log(f"wrote the simulator's microphone decision for {USER} (was {was}), but it reads back as {after}")
+        return 1
+    log(f"recorded the simulator's microphone decision for {USER} (was {was}); a coreaudiod already waiting on a "
+        "prompt stays stuck until it is restarted")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
