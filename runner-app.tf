@@ -1003,6 +1003,87 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   treat_missing_data  = "notBreaching"
 }
 
+# A label whose queue no reconcile read for 15 minutes: no OldestQueuedSeconds at all. publish_counts leaves a label out
+# when one of its repos failed before its queue scan (#1257: from 00:28 to 01:26 on 2026-12-04 dolphin-labs' scan timed
+# out every round while its siblings' 0 stood for the label, so queued-too-long could not see the stall). Missing data is
+# the signal; a reconcile that stopped altogether fires reconcile-silent as well.
+resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" {
+  for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])
+  alarm_name          = "github-app-runner-queue-unread-${each.key}"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 1
+  alarm_description   = "No reconcile read the [self-hosted, ${each.key}, ...] queue for 15 minutes: a repo's scan is failing (read the github-app-runner log for 'reconcile failed'), so queued-too-long cannot see its jobs"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "OldestQueuedSeconds"
+  dimensions          = { Label = each.key }
+  statistic           = "SampleCount"
+  period              = 300
+  treat_missing_data  = "breaching"
+}
+
+# The Dolphin pool's own backstop (DOLPHIN_GROUP_MAX_HOSTS and _VCPUS) refusing launches while a dolphin job has waited
+# more than 15 minutes, in two five-minute periods of three. A refusal alone is the cap working in a burst (#1257: four
+# on 2026-12-04, with the oldest job at most 266 s); refusals that go on while jobs wait are a pool that is too small.
+resource "aws_cloudwatch_metric_alarm" "app_runner_backstop_waiting" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-backstop-waiting"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  threshold           = 1
+  alarm_description   = "The Dolphin pool's backstop (pool-hosts or pool-vcpus) refused launches while a dolphin job waited more than 15 minutes (issue #1257)"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  treat_missing_data  = "notBreaching"
+
+  metric_query {
+    id          = "hosts"
+    return_data = false
+    metric {
+      namespace   = "GitHubAppRunner"
+      metric_name = "LaunchRefusals"
+      dimensions  = { Reason = "pool-hosts" }
+      stat        = "Sum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "vcpus"
+    return_data = false
+    metric {
+      namespace   = "GitHubAppRunner"
+      metric_name = "LaunchRefusals"
+      dimensions  = { Reason = "pool-vcpus" }
+      stat        = "Sum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "waited"
+    return_data = false
+    metric {
+      namespace   = "GitHubAppRunner"
+      metric_name = "OldestQueuedSeconds"
+      dimensions  = { Label = "dolphin" }
+      stat        = "Maximum"
+      period      = 300
+    }
+  }
+
+  metric_query {
+    id          = "refusedwhilewaiting"
+    expression  = "IF(FILL(hosts, 0) + FILL(vcpus, 0) > 0 AND FILL(waited, 0) > 900, 1, 0)"
+    label       = "Backstop refusals while a dolphin job waited over 15 minutes"
+    return_data = true
+  }
+}
+
 # The tick publishes PollerQueuedUnlaunched for every label on every run, 0 when nothing waits: the queued jobs it found
 # and could not launch for (refused pools, a launch that raised, out of time), not those waiting at a cap or the budget's
 # group wait, which is the cap working. Every tick of 15 minutes finding one is a pool that is not keeping up, half the
