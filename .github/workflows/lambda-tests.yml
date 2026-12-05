@@ -107,6 +107,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-labs-costume-testflight.py
       - name: dolphin-labs' post-deploy log token reads logs only, from a main-only environment
         run: python3 -S -B scripts/test-dolphin-labs-ci-logs.py
+      - name: dolphin-labs' merge queue batch branches are the queue App's alone
+        run: python3 -S -B scripts/test-dolphin-labs-merge-queue-ruleset.py
       - name: Dolphin Labs staging check token is scoped to the canonical hostname and main-only deploy environment
         run: python3 -S -B scripts/test-dolphin-labs-stage-check.py
       - name: constellation's lights-stage smoke token is scoped to its hostname and main-only deploy environment
