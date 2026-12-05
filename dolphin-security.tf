@@ -419,13 +419,31 @@ resource "aws_cloudwatch_event_target" "dolphin_config_recorder" {
 
 # This repository alone owns the complete topic policy; dolphin-aws owns the topic and Batch rule.
 # Keep the default same-account statement and both exact EventBridge publishers here.
+locals {
+  # The runner alarms of this (the management) account that mean the Dolphin pool's jobs wait or its launcher stopped
+  # (runner-app.tf, local.runner_stall_alarm_arns; #1261): CloudWatch publishes them to dolphin-alerts for the GitHub
+  # router. Exactly those alarm ARNs, from this account; none when the runners are off (an empty ArnEquals is invalid).
+  # Nothing in the Dolphin account gains a way back.
+  dolphin_alerts_runner_statement = [for s in [{
+    Sid       = "RunnerStallAlarms"
+    Effect    = "Allow"
+    Principal = { Service = "cloudwatch.amazonaws.com" }
+    Action    = "sns:Publish"
+    Resource  = data.aws_sns_topic.dolphin_alerts.arn
+    Condition = {
+      StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+      ArnEquals    = { "aws:SourceArn" = local.runner_stall_alarm_arns }
+    }
+  }] : s if length(local.runner_stall_alarm_arns) > 0]
+}
+
 resource "aws_sns_topic_policy" "dolphin_alerts" {
   provider = aws.dolphin
   arn      = data.aws_sns_topic.dolphin_alerts.arn
   policy = jsonencode({
     Version = "2008-10-17"
     Id      = "__default_policy_ID"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "__default_statement_ID"
         Effect    = "Allow"
@@ -462,7 +480,7 @@ resource "aws_sns_topic_policy" "dolphin_alerts" {
           ArnEquals    = { "aws:SourceArn" = local.dolphin_budget_arns }
         }
       },
-    ]
+    ], local.dolphin_alerts_runner_statement)
   })
 }
 

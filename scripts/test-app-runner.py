@@ -1554,6 +1554,28 @@ class Issue991Tests(unittest.TestCase):
                 app.reconcile(DOLPHIN, cfg, SUBNETS)
         self.assertEqual(raised.exception.queued, {"label": cfg["label"]})
 
+    def test_the_stall_alarms_also_reach_the_dolphin_github_router(self):
+        # #1261: they reached only cost-alerts email; dolphin-aws's router opens one issue per alarm from dolphin-alerts.
+        for name in ("app_runner_reconcile_silent", "app_runner_spot_quota", "app_runner_spot_usage",
+                     "app_runner_backstop_waiting", "app_runner_tick_silent"):
+            block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
+            self.assertIn("alarm_actions       = local.runner_stall_actions", block, name)
+            self.assertIn("ok_actions          = local.runner_stall_actions", block, name)
+        for name in ("app_runner_queued_too_long", "app_runner_queue_unread", "app_runner_poller_unlaunched"):
+            block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
+            self.assertIn('alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]', block, name)
+        errors = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "runner_app_errors"')[1].split("\n}\n")[0]
+        self.assertNotIn("runner_stall_actions", errors, "the errors alarm stays on email")
+        self.assertIn("runner_stall_actions = [aws_sns_topic.cost_alerts.arn, data.aws_sns_topic.dolphin_alerts.arn]", APP_TF)
+        sec = (ROOT / "dolphin-security.tf").read_text()
+        stmt = sec.split("dolphin_alerts_runner_statement = ")[1].split("\n}\n")[0]
+        for line in ('Principal = { Service = "cloudwatch.amazonaws.com" }', 'Action    = "sns:Publish"',
+                     'StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }',
+                     'ArnEquals    = { "aws:SourceArn" = local.runner_stall_alarm_arns }',
+                     "if length(local.runner_stall_alarm_arns) > 0"):
+            self.assertIn(line, stmt)
+        self.assertIn("], local.dolphin_alerts_runner_statement)", sec)
+
     def test_the_queue_unread_and_backstop_alarms(self):
         unread = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn('metric_name         = "OldestQueuedSeconds"', unread)
@@ -1617,8 +1639,9 @@ class Issue991Tests(unittest.TestCase):
         too_many = re.search(r'resource "aws_cloudwatch_metric_alarm" "too_many_app_runners" \{.*?\n\}', APP_TF, re.S).group()
         topic = re.search(r"alarm_actions\s+= (\[.*\])", too_many).group(1)
         self.assertEqual(topic, "[aws_sns_topic.cost_alerts.arn]")
-        self.assertIn(f"alarm_actions       = {topic}", alarm)
-        self.assertIn(f"ok_actions          = {topic}", alarm)
+        # The dolphin label's also reaches the GitHub router (#1261); the others stay on the runner alarm topic alone.
+        self.assertIn(f'alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : {topic}', alarm)
+        self.assertIn(f'ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : {topic}', alarm)
         source = APP.read_text()
         self.assertIn("'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}]", source)
         # Its state lives in the budget table, which the controller may already read and write, and nowhere new.
