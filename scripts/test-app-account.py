@@ -155,12 +155,15 @@ class ProductionAccountTests(unittest.TestCase):
     def test_both_bootstrap_roles_are_adopted_with_the_pinned_apply_policy(self):
         pin = block('family_production_appliers =', PRODUCTION)
         self.assertIn("aws_iam_role.jumpbox_admin[0].arn", pin)
-        self.assertIn("aws_instance.jumpbox[0].arn", pin)
+        self.assertIn("applier_instance_arn      = local.family_admin_instances[0]", pin)
         self.assertRegex(pin, r"restrict_bootstrap\s+= true")
         self.assertRegex(pin, r'bootstrap_role_name\s+= "FamilyAccountBootstrapRole"')
         self.assertNotIn("nextjs_dev_role_arn", PRODUCTION)
         # The owner, 2026-12-05: jumpbox-2 (the same role) is the break-glass applier; no other instance.
-        self.assertRegex(pin, r"break_glass_instance_arns\s+= var\.enable_jumpbox_2 \? \[aws_instance\.jumpbox_2\[0\]\.arn\] : \[\]")
+        self.assertIn("break_glass_instance_arns = slice(local.family_admin_instances, 1, length(local.family_admin_instances))", pin)
+        admins = PRODUCTION.split("family_admin_instances = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertIn("var.enable_jumpbox ? [aws_instance.jumpbox[0].arn] : []", admins)
+        self.assertIn("var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : []", admins)
         self.assertEqual(PRODUCTION.count("aws_instance."), 2)
         imported = re.findall(r"to\s+= (module\.family_\w+_account\.aws_iam_role\.organization_access\[0\])", PRODUCTION)
         self.assertEqual(set(imported), {
@@ -178,7 +181,6 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn('Resource = "arn:aws:iam::*:role/${local.family_production_appliers.bootstrap_role_name}"', policy)
         self.assertIn('ArnNotEqualsIfExists', policy)
         self.assertIn('"ec2:SourceInstanceARN" = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)', policy)
-        self.assertIn("break_glass_instance_arns = var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : []", PRODUCTION)
         self.assertNotIn("firecracker_dev", PRODUCTION)
         self.assertNotIn("nextjs_dev", PRODUCTION)
         for scope in ("prod", "backup"):

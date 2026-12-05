@@ -5,12 +5,17 @@
 locals {
   family_primary_region  = "us-west-1"
   family_recovery_region = "us-west-2"
-  # The jumpboxes share a role. Only credentials issued to one of the two jumpbox instances can
-  # assume these roles: the primary for routine applies, jumpbox-2 for break-glass. No dev box.
+  # The jumpboxes share a role. Only credentials issued to an enabled jumpbox instance can assume
+  # these roles: the primary for routine applies, jumpbox-2 for break-glass. No dev box. Either
+  # jumpbox may be disabled (jumpbox.tf keeps the role while one is enabled), so plans still work.
+  family_admin_instances = concat(
+    var.enable_jumpbox ? [aws_instance.jumpbox[0].arn] : [],
+    var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : [],
+  )
   family_production_appliers = {
     pinned_role_arn           = aws_iam_role.jumpbox_admin[0].arn
-    applier_instance_arn      = aws_instance.jumpbox[0].arn
-    break_glass_instance_arns = var.enable_jumpbox_2 ? [aws_instance.jumpbox_2[0].arn] : []
+    applier_instance_arn      = local.family_admin_instances[0]
+    break_glass_instance_arns = slice(local.family_admin_instances, 1, length(local.family_admin_instances))
     restrict_bootstrap        = true
     bootstrap_role_name       = "FamilyAccountBootstrapRole"
   }
