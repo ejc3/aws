@@ -1249,6 +1249,26 @@ switching any job that might rely on a prebuilt tool.
    alone so active jobs can finish; check and remove any abandoned group registrations or instances
    after verifying they are idle.
 
+### Mac pool metrics (#1270)
+
+The Macs are the organization's self-hosted runners; this controller does not launch them, but its reconcile measures
+them in `GitHubAppRunner` (us-west-1):
+
+- `MacQueuedSeconds` {`LabelSet`}: the oldest queued Mac job the dolphin repos' queue scan found, by the labels it asks
+  for less `self-hosted`, `macOS`, `ARM64` and `X64` (`ios-pool`, `ios-pool+ios-simulator`, `bare-metal+ios-pool`, which
+  read 0 when nothing waits; at most ten sets a round, the rest as `other`). The scan reads part of a long queue each round,
+  as for `OldestQueuedSeconds`.
+- `MacRunnerOnline` and `MacRunnerBusy` {`Runner`}: 1 or 0 for each Mac runner, from the organization's runner list,
+  read once a round with the pool's own token. `MacRunners` {`State`: `online`, `busy`, `offline`} counts them.
+
+The dev boxes may read metrics (`applied-status.tf`, `ReadMetrics`), so "all busy" and "one offline" can be told apart:
+
+```sh
+aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRunner --metric-name MacRunners \
+  --dimensions Name=State,Value=offline --start-time "$(date -u -d '1 hour ago' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" \
+  --period 300 --statistics Maximum --query 'sort_by(Datapoints,&Timestamp)[].[Timestamp,Maximum]' --output text
+```
+
 ### Mac CI runner labels for WebKit
 
 WebKit's GPU process hangs at start in the Mac CI VMs (VideoToolbox's paravirtualization set-up), so a job that needs a

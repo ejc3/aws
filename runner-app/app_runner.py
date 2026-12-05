@@ -923,6 +923,8 @@ def queued_jobs(repo, cfg, pat, running_on=None):
     that still waits, so a job the round found but could not launch is read again first, before newer runs.
     """
     found, seen, runs_seen, budget = [], set(), set(), [SCAN_CALL_BUDGET]
+    if repo.startswith(DOLPHIN_ORG + '/'):
+        MAC['scanned'] = True   # the Mac jobs are the dolphin repos'; another repo's scan says nothing about them
     cursor, ages, runs, done, ended = scan_cursor(repo), {}, {}, {}, {}
     priority = queued_production(repo, cfg, pat, budget)
     for job in priority:
@@ -969,6 +971,8 @@ def queued_jobs(repo, cfg, pat, running_on=None):
                     continue
                 seen.add(job.get('id'))
                 size = job_size(cfg, job.get('labels'))
+                if not size:
+                    note_mac_job(job)
                 if size:
                     batch.append((run_key(run), str(job['id']), size))
                     ages[str(job['id'])] = queued_age(job)
@@ -1007,6 +1011,54 @@ def next_cursor(scanned, waiting):
 # Where each repo's last queue scan stopped, one item per repo in BUDGET_TABLE: {"queued": [created_at, run id], ...}.
 SCAN_CURSOR_PREFIX = 'scan/'
 SCANNED = {}  # repo -> what queued_jobs() saw this round; reconcile_repo() takes it
+
+# The Mac pool's queue and runners (#1270). The Macs are self-hosted runners of the organization this controller does not
+# launch, so nothing measured them: on 2026-12-05 21 Mac jobs queued for 40 minutes with every runner busy, and a dev box
+# could not tell "all busy" from "one offline" (listing the organization's runners needs org admin). The queue scan
+# already reads every queued job of the dolphin repos it reaches; the Mac ones are counted here by label set (the oldest
+# queued age), and the reconcile of the pooled repo lists the organization's runners once with the token it already holds
+# (mac_runner_state). publish_counts publishes both: MacQueuedSeconds {LabelSet}, MacRunnerOnline and MacRunnerBusy
+# {Runner}, MacRunners {State}. Reset at the start of every reconcile.
+MAC = {'queued': {}, 'scanned': False, 'runners': None}
+MAC_LABEL_SETS = ('ios-pool', 'ios-pool+ios-simulator', 'bare-metal+ios-pool')   # published as 0 when none waits
+MAC_MAX_LABEL_SETS = 10        # a series per label set: a job with unusual labels must not mint metrics without bound
+MAC_IGNORED_LABELS = {'self-hosted', 'macos', 'arm64', 'x64'}
+
+
+def mac_label_set(labels):
+    """The label set a Mac job asks for, without the labels every Mac carries: 'ios-pool+ios-simulator'."""
+    return '+'.join(sorted({str(l).lower() for l in labels or []} - MAC_IGNORED_LABELS))[:200]
+
+
+def note_mac_job(job):
+    """Count a queued job that asks for a Mac (its labels include macOS) toward MacQueuedSeconds."""
+    labels = job.get('labels') or []
+    if not any(str(l).lower() == 'macos' for l in labels):
+        return
+    key = mac_label_set(labels)
+    queued = MAC['queued']
+    if key not in queued and len(queued) >= MAC_MAX_LABEL_SETS:
+        key = 'other'
+    queued[key] = max(queued.get(key, 0), int(queued_age(job)))
+
+
+def mac_runner_state(token):
+    """The organization's Mac runners as [(name, online, busy)], read once a round; None when the listing failed."""
+    if MAC['runners'] is not None:
+        return MAC['runners']
+    try:
+        runners, complete = list_runners(DOLPHIN_ORG, token, path=ORG_RUNNERS_PATH)
+    except OutOfTime:
+        raise
+    except Exception as error:
+        print(f'mac runners: listing failed ({type(error).__name__}); no MacRunner metrics this round')
+        return None
+    if not complete:
+        return None
+    MAC['runners'] = sorted((name, r.get('status') == 'online', bool(r.get('busy')))
+                            for name, r in runners.items()
+                            if any(str((l or {}).get('name', '')).lower() == 'macos' for l in r.get('labels') or []))
+    return MAC['runners']
 
 
 def scan_cursor(repo):
@@ -1868,6 +1920,7 @@ def reconcile_repo(repo, cfg, subnets, result):
                               pooled_dead=pooled_dead)
             if group_cfg is cfg:  # only shared runners can be busy in a sibling repository
                 pool = group_live
+                mac_runner_state(org_token)
             for name in pooled_runners:
                 repo_runners.pop(name, None)
             runners.update(pooled_runners)
@@ -2022,6 +2075,20 @@ def publish_counts(results, buckets=()):
             oldest[r['label']] = max(oldest.get(r['label'], 0), r['oldest_queued_s'])
     data += [{'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}],
               'Value': seconds, 'Unit': 'Seconds'} for label, seconds in sorted(oldest.items())]
+    if MAC['scanned']:
+        ages = dict.fromkeys(MAC_LABEL_SETS, 0)
+        ages.update(MAC['queued'])
+        data += [{'MetricName': 'MacQueuedSeconds', 'Dimensions': [{'Name': 'LabelSet', 'Value': key}],
+                  'Value': age, 'Unit': 'Seconds'} for key, age in sorted(ages.items())]
+    if MAC['runners'] is not None:
+        for name, online, busy in MAC['runners']:
+            dims = [{'Name': 'Runner', 'Value': name}]
+            data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online), 'Unit': 'Count'},
+                     {'MetricName': 'MacRunnerBusy', 'Dimensions': dims, 'Value': int(busy), 'Unit': 'Count'}]
+        counts = {'online': sum(o for _, o, _ in MAC['runners']), 'busy': sum(b for _, _, b in MAC['runners']),
+                  'offline': sum(not o for _, o, _ in MAC['runners'])}
+        data += [{'MetricName': 'MacRunners', 'Dimensions': [{'Name': 'State', 'Value': k}], 'Value': v, 'Unit': 'Count'}
+                 for k, v in sorted(counts.items())]
     for state in buckets:
         dims = [{'Name': 'Group', 'Value': state['group']}]
         data += [{'MetricName': 'BucketLevelUsd', 'Dimensions': dims, 'Value': round(state['level_usd'], 4), 'Unit': 'None'},
@@ -2373,6 +2440,7 @@ def handle(event, context):
         # Each repo on its own: one repo's revoked token or GitHub timeout must not stop the
         # other's launches and reaping. The invocation still fails afterwards, for the alarm.
         results = []
+        MAC.update(queued={}, scanned=False, runners=None)
         # The Lambda clock already accounts for time spent. Take one work deadline before
         # the bucket reads; apportion only the time actually left when each repo starts.
         seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
