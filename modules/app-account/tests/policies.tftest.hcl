@@ -91,6 +91,8 @@ run "the_existing_single_region_policy_is_exact" {
       length(aws_iam_role.organization_access) == 0 &&
       length(aws_organizations_policy.recovery) == 0 &&
       length(aws_organizations_policy_attachment.recovery) == 0 &&
+      length(aws_organizations_policy.recovery_ledger) == 0 &&
+      length(aws_organizations_policy_attachment.recovery_ledger) == 0 &&
       aws_organizations_account.this.role_name == "OrganizationAccountAccessRole" &&
       aws_budgets_budget.monthly[0].limit_amount == "60"
     )
@@ -287,4 +289,45 @@ run "a_break_glass_applier_must_be_an_exact_instance" {
   }
 
   expect_failures = [var.appliers]
+}
+
+run "one_named_backup_ledger_replica_can_be_created" {
+  command = plan
+
+  variables {
+    appliers = merge(var.appliers, { restrict_bootstrap = true, bootstrap_role_name = "ExampleBootstrap" })
+    recovery = {
+      peer_vpc_arn           = "arn:aws:ec2:us-west-1:111122223333:vpc/vpc-0123456789abcdef0"
+      region                 = "us-west-2"
+      actions                = ["kms:CreateKey"]
+      allow_buckets          = true
+      dynamodb_replica_table = "family-backup-erasure"
+    }
+  }
+
+  assert {
+    condition = contains(one([
+      for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+      statement.NotAction if statement.Sid == "DenyNonRecoveryActionsInRecoveryRegion"
+    ]), "dynamodb:*")
+    error_message = "The regional ceiling must admit the declared replica operation."
+  }
+
+  assert {
+    condition = (
+      !contains(one([
+        for statement in jsondecode(aws_organizations_policy.recovery[0].content).Statement :
+        statement.Action if statement.Sid == "DenyUnreviewedCrossRegionCopies"
+      ]), "dynamodb:*") &&
+      one([
+        for statement in jsondecode(aws_organizations_policy.recovery_ledger[0].content).Statement :
+        statement.NotResource if statement.Sid == "DenyOtherGlobalTableReplicas"
+      ]) == "arn:aws:dynamodb:us-west-2:*:table/family-backup-erasure" &&
+      one([
+        for statement in jsondecode(aws_organizations_policy.recovery_ledger[0].content).Statement :
+        statement.Condition.ArnNotLike["aws:PrincipalArn"] if statement.Sid == "DenyReplicaCreationByOtherRoles"
+      ]) == "arn:aws:iam::*:role/ExampleBootstrap"
+    )
+    error_message = "The backup OU feature relaxes the denial only for its named recovery table and the bootstrap role."
+  }
 }

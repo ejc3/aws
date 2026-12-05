@@ -57,16 +57,21 @@ variable "bootstrap_audit_key_arn" {
 
 variable "recovery" {
   type = object({
-    region        = string
-    actions       = list(string)
-    peer_vpc_arn  = string
-    allow_buckets = optional(bool, false)
+    region                 = string
+    actions                = list(string)
+    peer_vpc_arn           = string
+    allow_buckets          = optional(bool, false)
+    dynamodb_replica_table = optional(string)
   })
   default     = null
   description = "Additional region with the listed recovery actions, a single authorized VPC peer and optional bucket creation."
   validation {
     condition     = var.recovery == null ? true : var.recovery.region != var.region && length(var.recovery.actions) > 0
     error_message = "Recovery must name a different region and at least one action."
+  }
+  validation {
+    condition     = try(var.recovery.dynamodb_replica_table, null) == null || can(regex("^[a-z][a-z0-9-]{2,62}$", var.recovery.dynamodb_replica_table))
+    error_message = "A recovery DynamoDB replica must name one table, without wildcards."
   }
 }
 variable "monthly_budget_usd" {
