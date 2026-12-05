@@ -370,7 +370,9 @@ pinned by exact ARN in both launch grants), whose first boot adds `intel_iommu=o
 us-west-2 and us-east-1; a quota refusal names its limit and value, and pbox cancels that region's spot requests still open or active
 after their instance is gone (`ec2:CancelSpotInstanceRequests` in `pbox-flavor-types`, never the persistent boxes') and retries once; the script's FLAVORS and the IAM deny `pbox-flavor-types` follow that one menu, and a
 test keeps them equal); with none it exits 2 and prints the menu. An agent picks the smallest flavor that fits the work's
-shape and size. For a single nested VM or a unit-test lane, `kvm-64` offers three diskless Graviton3 pools with EBS
+shape and size. `pbox flavors` (and the menu `up` prints without a flavor) shows, beside each flavor, last night's spot
+placement score and cheapest spot price at home and at the best other AZ (`pbox-spot-survey.tf`, `/infra/pbox-spot`):
+prefer a home score of 7 or more, and take another flavor or `--fallback` at 3 or less. For a single nested VM or a unit-test lane, `kvm-64` offers three diskless Graviton3 pools with EBS
 scratch. Use `pbox capacity N kvm-64` to score that pool without launching. When the home AZ has no capacity, `pbox up N FLAVOR` exits 3 and names `--fallback`; `pbox up N FLAVOR
 --fallback` (or `--regions us-east-1,us-west-2`) then launches at a fallback site (`pbox-fallback.tf`: one per US region,
 every AZ but the home one, best spot placement score first) **with a fresh, empty work volume** that is deleted with the

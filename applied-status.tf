@@ -44,11 +44,12 @@ locals {
       Resource = [aws_ssm_parameter.applied_status.arn]
     },
     {
-      # Which region `pbox` launches in (ohio-pbox.tf): a region name, no secret.
+      # Which region `pbox` launches in (ohio-pbox.tf), and the nightly spot survey its menu shows (pbox-spot-survey.tf):
+      # region names, placement scores and spot prices, no secret.
       Sid      = "ReadParallelBoxRegion"
       Effect   = "Allow"
       Action   = ["ssm:GetParameter"]
-      Resource = [aws_ssm_parameter.parallel_box_region.arn]
+      Resource = [aws_ssm_parameter.parallel_box_region.arn, aws_ssm_parameter.pbox_spot.arn]
     },
     {
       # Alarm definitions and states, e.g. fleet-backup-copies-missing. No resource scope.
