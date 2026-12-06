@@ -87,7 +87,7 @@ class HostScriptTests(unittest.TestCase):
     def test_session_policies_narrow_members_and_the_host_only_set(self):
         member = TF.split("nextjs_ct_deny_member = [", 1)[1].split("\n  ]\n", 1)[0]
         host = TF.split("nextjs_ct_deny_host_only = [", 1)[1].split("\n  ]\n", 1)[0]
-        self.assertIn('Action   = "sts:AssumeRole"', member)
+        self.assertIn('Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]', member)
         self.assertIn("aws_secretsmanager_secret.dev_hop.arn", member)
         self.assertIn("data.aws_secretsmanager_secret.nextjs_gdocs", member)
         for action in ("ec2:GetPasswordData", "ssm:SendCommand", "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:CancelSpotInstanceRequests"):
@@ -194,7 +194,7 @@ class HostScriptTests(unittest.TestCase):
         lt = "arn:aws:ec2:{}:111111111111:launch-template/lt-0123456789abcdef0"
         launched = ["arn:aws:ec2:*:*:instance/*", "arn:aws:ec2:*:*:volume/*", "arn:aws:ec2:*:*:network-interface/*"]
         managed = allow + [
-            {"Sid": "OwnerOnlyRoles", "Effect": "Deny", "Action": "sts:AssumeRole", "Resource": "*"},
+            {"Sid": "OwnerOnlyRoles", "Effect": "Deny", "Action": ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"], "Resource": "*"},
             {"Sid": "OwnerOnlySecrets", "Effect": "Deny", "Action": "secretsmanager:GetSecretValue",
              "Resource": [arn.format("dev-hop-ssh-key"), arn.format("wbox/administrator-password"),
                           arn.format("google-docs-oauth-desktop"), arn.format("google-docs-oauth-token"),

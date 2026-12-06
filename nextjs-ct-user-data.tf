@@ -79,9 +79,11 @@ locals {
   # member's own box needs.
   nextjs_ct_deny_member = [
     {
+      # Also the account's cost and budgets (applied-status.tf's ReadCost): here rather than a statement of its own,
+      # since connor's member policy is near IAM's 6,144 characters.
       Sid      = "OwnerOnlyRoles"
       Effect   = "Deny"
-      Action   = "sts:AssumeRole"
+      Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]
       Resource = "*"
     },
     {

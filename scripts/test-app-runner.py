@@ -530,7 +530,7 @@ class MacPoolTests(unittest.TestCase):
         self.assertNotIn("ReadMetrics", shared)
         self.assertIn("local.dev_box_deploy_status_statements, [local.dev_box_read_metrics_statement])",
                       (ROOT / "nextjs-dev.tf").read_text())
-        self.assertIn("}, local.dev_box_read_metrics_statement]", (ROOT / "constellation-account.tf").read_text())
+        self.assertIn("}, local.dev_box_read_metrics_statement,", (ROOT / "constellation-account.tf").read_text())
 
 
 class LaunchTests(unittest.TestCase):
