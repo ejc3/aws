@@ -42,6 +42,17 @@ class AccessTests(unittest.TestCase):
         self.assertIn('"lights-stage"', STAGE)
 
 
+    def test_anyone_signed_in_with_google_and_only_with_google_is_the_public_beta(self):
+        policy = block(TF, "cloudflare_zero_trust_access_policy", "lights_stage_google")
+        self.assertIn("count            = var.enable_google_login ? 1 : 0", policy)
+        self.assertIn('decision         = "allow"', policy)
+        self.assertIn("include          = [{ everyone = {} }]", policy)
+        # Everyone, but only through Google: without the requirement an email code would admit anyone too.
+        self.assertIn("require          = [{ login_method = { id = cloudflare_zero_trust_access_identity_provider.google[0].id } }]", policy)
+        app = block(TF, "cloudflare_zero_trust_access_application", "lights_stage_smoke")
+        self.assertIn("[for p in cloudflare_zero_trust_access_policy.lights_stage_google : { id = p.id, precedence = 5 }]", app)
+        self.assertEqual(EVERYTHING.count("cloudflare_zero_trust_access_policy.lights_stage_google"), 1)
+
 class GitHubTests(unittest.TestCase):
     def test_both_halves_are_secrets_of_the_main_only_deploy_environment(self):
         for name, secret, value in (("lights_stage_smoke_id", "STAGE_ACCESS_CLIENT_ID", "client_id"),

@@ -2014,6 +2014,9 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
   Workers" Access application; its URLs are on (`urls = true`) now that it covers it. The photo reader's key is
   `lights-vision.tf`'s.
+  For the public beta (TestFlight's Public group), its own Access application ("Lights staging",
+  `constellation-stage-smoke.tf`) also admits anyone who signs in with Google (`lights_stage_google`); one-time
+  email codes stay for the allowed people.
 - **State:** `constellation-terraform-state-<id>` in that account, versioned, private, objects for the apply role only.
 - **No CI credential**, as with Dolphin: GitHub holds no AWS role for this account (state and configuration reads can carry
   secret values, and any same-repository pull request could read them). Its CI validates without credentials; plans run on
