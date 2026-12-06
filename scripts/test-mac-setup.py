@@ -1113,7 +1113,7 @@ class RunnerHostAwakeTests(unittest.TestCase):
 
     def test_the_agent_keeps_caffeinate_running(self):
         body = self.INSTALL.split("runner_host_awake() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("<string>/usr/bin/caffeinate</string><string>-is</string>", body)
+        self.assertIn("<string>/usr/bin/caffeinate</string><string>-s</string>", body)
         self.assertIn("<key>KeepAlive</key><true/>", body)
         self.assertIn("<key>RunAtLoad</key><true/>", body)
         self.assertIn("sudo pmset -c sleep 0 standby 0 powernap 0 disksleep 0", body)

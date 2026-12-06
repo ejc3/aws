@@ -41,8 +41,8 @@ PLIST
 
 # A Mac that hosts a CI runner's VM never sleeps while it is on AC (#1284): on 2026-12-06 the Air took a job, entered
 # 'Maintenance Sleep' on AC 3 minutes later for 16 minutes, and GitHub cancelled the job ("lost communication"). The
-# power settings need root (sudo pmset), which setup does not have, so a LaunchAgent holds a caffeinate -is assertion
-# (no idle or system sleep while on AC) for as long as the user is logged in, restarted if it ever exits. The pmset
+# power settings need root (sudo pmset), which setup does not have, so a LaunchAgent holds a caffeinate -s assertion
+# (no system sleep while on AC; -s does nothing on battery, so an unplugged Air still sleeps) for as long as the user is logged in, restarted if it ever exits. The pmset
 # settings are still checked, and the fix printed, because the assertion lasts only while the session does.
 runner_host_awake() {
   local label=com.ejc3.runner-host-awake agent=$HOME/Library/LaunchAgents/com.ejc3.runner-host-awake.plist
@@ -52,7 +52,7 @@ runner_host_awake() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>/usr/bin/caffeinate</string><string>-is</string></array>
+  <key>ProgramArguments</key><array><string>/usr/bin/caffeinate</string><string>-s</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
 </dict></plist>
