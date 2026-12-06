@@ -39,6 +39,47 @@ PLIST
   "$bin/mac-agents-md"
 }
 
+# A Mac that hosts a CI runner's VM never sleeps while it is on AC (#1284): on 2026-12-06 the Air took a job, entered
+# 'Maintenance Sleep' on AC 3 minutes later for 16 minutes, and GitHub cancelled the job ("lost communication"). The
+# power settings need root (sudo pmset), which setup does not have, so a LaunchAgent holds a caffeinate -s assertion
+# (no system sleep while on AC; -s does nothing on battery, so an unplugged Air still sleeps) for as long as the user is logged in, restarted if it ever exits. The pmset
+# settings are still checked, and the fix printed, because the assertion lasts only while the session does.
+runner_host_awake() {
+  local label=com.ejc3.runner-host-awake agent=$HOME/Library/LaunchAgents/com.ejc3.runner-host-awake.plist
+  mkdir -p "${agent:h}"
+  cat > "$agent.new" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/caffeinate</string><string>-s</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+PLIST
+  # launchd keeps the definition it loaded: a changed plist is reloaded (this restarts only caffeinate).
+  if ! cmp -s "$agent.new" "$agent"; then
+    mv -f "$agent.new" "$agent"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    # bootout returns before launchd has removed the job (it stops caffeinate first); wait so the bootstrap below runs.
+    local tries=0
+    while launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; do
+      (( ++tries <= 60 )) || { echo "mac-setup: the old keep-awake LaunchAgent did not unload within 30 seconds" >&2; return 1; }
+      sleep 0.5
+    done
+  else
+    rm -f "$agent.new"
+  fi
+  launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
+    || launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+    || echo "mac-setup: the keep-awake LaunchAgent is not loaded (no GUI session); it loads at the next login" >&2
+  local ac
+  ac=$(pmset -g custom 2>/dev/null | sed -n '/^AC Power:/,/^[^ ]/p' | awk '$1 == "sleep" || $1 == "standby" || $1 == "powernap" {print $1 "=" $2}' | tr '\n' ' ')
+  if [[ " $ac" != *" sleep=0 "* || " $ac" == *" standby=1 "* || " $ac" == *" powernap=1 "* ]]; then
+    echo "mac-setup: WARNING: this Mac hosts a CI runner and may sleep on AC ($ac); run: sudo pmset -c sleep 0 standby 0 powernap 0 disksleep 0" >&2
+  fi
+}
+
 tools=(mac-build mac-build-shim mac-device)
 if [[ $mode = --build-only ]]; then
   mkdir -p -m 700 "$HOME/agent-work"
@@ -89,6 +130,7 @@ if [[ $mode = --build-only ]]; then
     ln -sfn "$HOME/agent-tools/tmux/bin/tmux" "$bin/tmux"
   fi
   agents_md mini "$src/mini-AGENTS.md"
+  runner_host_awake
   echo "mac-setup: ~/AGENTS.md written (and hourly); the iOS toolchain is in ~/agent-tools (source ~/agent-tools/env.zsh)"
   echo "mac-setup: build tools ready in $bin; create each workspace with mktemp -d ~/agent-work/task.XXXXXXXX"
   "$bin/mac-build" --status
@@ -139,6 +181,8 @@ if [ -f "$src/member-mac-AGENTS.md" ]; then
   agents_md member "$src/member-mac-AGENTS.md"
 elif [ -f "$src/air-AGENTS.md" ]; then
   agents_md mac "$src/air-AGENTS.md"
+  # The Air hosts the air-ci VM (its signing runner).
+  runner_host_awake
 else
   agents_md mac "$src/mac-AGENTS.md"
 fi
