@@ -16,6 +16,9 @@
 #                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
 #                        cannot start connections into it). Registered by hand on the machine itself (its own user
 #                        `runner`, the service actions.runner.dolphin-labs-hq.macrun-unit-06) with ios-pool and this label.
+#                        It also carries ios-audio (#1288, its simulator plays sound) and ios-fast (#1290, fast enough
+#                        for a merge-queue batch's UI part), both added by hand through the runner-labels API; a
+#                        re-registration there must pass them again. mac-vm-setup.sh gives mini-4 the same two.
 # The MacBook's pool VM runner, macbook-kidsports-1, is not a listener any more (#1285): on 2026-12-06 it took
 # dolphin-labs Mac jobs twice and never started a step, holding a merge queue batch for its 120-minute cap. Its
 # ios-pool and ios-simulator labels were removed by hand; it keeps `macbook` for its own project's jobs.
