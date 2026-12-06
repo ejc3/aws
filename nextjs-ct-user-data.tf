@@ -79,9 +79,11 @@ locals {
   # member's own box needs.
   nextjs_ct_deny_member = [
     {
+      # Also the account's cost and budgets (applied-status.tf's ReadCost): here rather than a statement of its own,
+      # since connor's member policy is near IAM's 6,144 characters.
       Sid      = "OwnerOnlyRoles"
       Effect   = "Deny"
-      Action   = "sts:AssumeRole"
+      Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]
       Resource = "*"
     },
     {
@@ -129,13 +131,6 @@ locals {
       Action = "ssm:GetParameter"
       Resource = [for name in [aws_ssm_parameter.constellation.name, aws_ssm_parameter.astryx.name, module.family_account.pointer_name] :
       "arn:aws:ssm:*:*:parameter${name}"]
-    },
-    {
-      # The account's cost and budgets (applied-status.tf's ReadCost) are the owner's.
-      Sid      = "OwnerOnlyCost"
-      Effect   = "Deny"
-      Action   = ["ce:*", "budgets:ViewBudget"]
-      Resource = "*"
     },
     {
       # Members keep Haiku 5.5 and opencode's DeepSeek, as before; every other model is the owner's.

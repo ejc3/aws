@@ -43,8 +43,8 @@ locals {
   }
 
   # The daily CI cost pass (#1291, #1293): the account's billed cost and its budgets, read only. Cost Explorer has no
-  # resource-level permissions. For fcvm-arm and the owner's container; every member container is denied it again
-  # (OwnerOnlyCost, nextjs-ct-user-data.tf).
+  # resource-level permissions. For fcvm-arm (pinned to its instance) and the owner's container; every member container
+  # is denied it again (OwnerOnlyRoles, nextjs-ct-user-data.tf).
   dev_box_read_cost_statement = {
     Sid      = "ReadCost"
     Effect   = "Allow"
