@@ -61,6 +61,12 @@ PLIST
   if ! cmp -s "$agent.new" "$agent"; then
     mv -f "$agent.new" "$agent"
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    # bootout returns before launchd has removed the job (it stops caffeinate first); wait so the bootstrap below runs.
+    local tries=0
+    while launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; do
+      (( ++tries <= 60 )) || { echo "mac-setup: the old keep-awake LaunchAgent did not unload within 30 seconds" >&2; return 1; }
+      sleep 0.5
+    done
   else
     rm -f "$agent.new"
   fi

@@ -1121,6 +1121,7 @@ class RunnerHostAwakeTests(unittest.TestCase):
         # A changed plist is reloaded: launchd keeps the definition it loaded.
         self.assertIn('if ! cmp -s "$agent.new" "$agent"; then', body)
         self.assertIn('launchctl bootout "gui/$(id -u)/$label"', body)
+        self.assertIn('while launchctl print "gui/$(id -u)/$label"', body)
 
     def test_only_the_runner_hosts_call_it(self):
         mini = self.INSTALL.split("if [[ $mode = --build-only ]]; then\n  # The iOS app toolchain", 1)[1].split("exit 0", 1)[0]
