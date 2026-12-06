@@ -1107,5 +1107,27 @@ class IosToolchain(unittest.TestCase):
         for needle in ("environment **Local**", "/login", "--foreground", "peekaboo see --no-elements"):
             self.assertIn(needle, member)
 
+class RunnerHostAwakeTests(unittest.TestCase):
+    """#1284: the Macs that host a CI runner's VM (the mini, the Air) hold a no-sleep assertion; the others do not."""
+    INSTALL = (Path(__file__).parent / "mac" / "install.zsh").read_text()
+
+    def test_the_agent_keeps_caffeinate_running(self):
+        body = self.INSTALL.split("runner_host_awake() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("<string>/usr/bin/caffeinate</string><string>-is</string>", body)
+        self.assertIn("<key>KeepAlive</key><true/>", body)
+        self.assertIn("<key>RunAtLoad</key><true/>", body)
+        self.assertIn("sudo pmset -c sleep 0 standby 0 powernap 0 disksleep 0", body)
+        self.assertNotIn("sudo -n", body)
+
+    def test_only_the_runner_hosts_call_it(self):
+        mini = self.INSTALL.split("if [[ $mode = --build-only ]]; then\n  # The iOS app toolchain", 1)[1].split("exit 0", 1)[0]
+        self.assertIn("runner_host_awake", mini)
+        air = self.INSTALL.split('elif [ -f "$src/air-AGENTS.md" ]; then', 1)[1].split("else", 1)[0]
+        self.assertIn("runner_host_awake", air)
+        member = self.INSTALL.split('if [ -f "$src/member-mac-AGENTS.md" ]; then', 1)[1].split("elif", 1)[0]
+        self.assertNotIn("runner_host_awake", member)
+        self.assertEqual(self.INSTALL.count("\n  runner_host_awake\n"), 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)
