@@ -131,6 +131,13 @@ locals {
       "arn:aws:ssm:*:*:parameter${name}"]
     },
     {
+      # The account's cost and budgets (applied-status.tf's ReadCost) are the owner's.
+      Sid      = "OwnerOnlyCost"
+      Effect   = "Deny"
+      Action   = ["ce:*", "budgets:ViewBudget"]
+      Resource = "*"
+    },
+    {
       # Members keep Haiku 5.5 and opencode's DeepSeek, as before; every other model is the owner's.
       Sid         = "MemberModelsOnly"
       Effect      = "Deny"

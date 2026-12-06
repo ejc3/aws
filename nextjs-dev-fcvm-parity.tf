@@ -204,6 +204,7 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         Resource  = "*"
         Condition = { StringEquals = { "sts:AWSServiceName" = "codeartifact.amazonaws.com" } }
       },
+      local.dev_box_read_cost_statement,
     ]
   })
   tags = { Name = "nextjs-dev-fcvm-parity", Managed = "terraform" }

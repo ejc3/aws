@@ -52,6 +52,22 @@ class ParityTests(unittest.TestCase):
             self.assertIn(res, member, res)
         self.assertIn('Action   = "sts:AssumeRole"', member)  # constellation's apply role, as Dolphin's
 
+    def test_cost_read_is_read_only_for_the_owner_and_fcvm_and_denied_to_members(self):
+        # #1291, #1293: the daily CI cost pass reads the billed cost and the budgets, and nothing else.
+        stmt = read("applied-status.tf").split("dev_box_read_cost_statement = {", 1)[1].split("\n  }\n", 1)[0]
+        actions = re.search(r"Action\s+= \[([^]]*)\]", stmt).group(1)
+        self.assertEqual(sorted(a.strip().strip('"') for a in actions.split(",")),
+                         ["budgets:ViewBudget", "ce:GetCostAndUsage", "ce:GetDimensionValues", "ce:GetTags"])
+        self.assertIn('Effect   = "Allow"', stmt)
+        parity = TF.split('resource "aws_iam_policy" "nextjs_dev_fcvm_parity"', 1)[1]
+        self.assertIn("local.dev_box_read_cost_statement", parity)
+        self.assertIn("local.dev_box_read_metrics_statement, local.dev_box_read_cost_statement]", read("constellation-account.tf"))
+        member = CT.split("nextjs_ct_deny_member = [", 1)[1].split("\n  ]\n", 1)[0]
+        cost = member.split('Sid      = "OwnerOnlyCost"', 1)[1].split("},", 1)[0]
+        self.assertIn('Effect   = "Deny"', cost)
+        self.assertIn('Action   = ["ce:*", "budgets:ViewBudget"]', cost)
+        self.assertIn('Resource = "*"', cost)
+
     def test_members_keep_exactly_haiku_and_deepseek(self):
         keep = TF.split("nextjs_ct_member_bedrock = [", 1)[1].split("\n  ]\n", 1)[0]
         self.assertIn("${local.bedrock_haiku_model}", keep)

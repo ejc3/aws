@@ -42,6 +42,16 @@ locals {
     Resource = ["*"]
   }
 
+  # The daily CI cost pass (#1291, #1293): the account's billed cost and its budgets, read only. Cost Explorer has no
+  # resource-level permissions. For fcvm-arm and the owner's container; every member container is denied it again
+  # (OwnerOnlyCost, nextjs-ct-user-data.tf).
+  dev_box_read_cost_statement = {
+    Sid      = "ReadCost"
+    Effect   = "Allow"
+    Action   = ["ce:GetCostAndUsage", "ce:GetDimensionValues", "ce:GetTags", "budgets:ViewBudget"]
+    Resource = ["*"]
+  }
+
   # Read-only views that let a dev box confirm a deploy without state or secret access.
   # Each returns metadata only. Deliberately excluded because their responses can carry
   # credentials: Terraform state and its lock table, Lambda configuration (environment

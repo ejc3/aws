@@ -316,7 +316,7 @@ resource "aws_iam_policy" "dev_server_constellation_terraform" {
       Action    = "secretsmanager:GetSecretValue"
       Resource  = [for name, app in local.claw_master_api_apps : aws_secretsmanager_secret.claw_master_api_access[name].arn if app.agent_checks]
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
-    }, local.dev_box_read_metrics_statement]
+    }, local.dev_box_read_metrics_statement, local.dev_box_read_cost_statement]
   })
   tags = { Name = "assume-constellation-terraform", Managed = "terraform" }
 }
