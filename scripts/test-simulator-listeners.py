@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""simulator-listeners.sh with a fake gh: the shared ios-simulator label on exactly the four listeners."""
+"""simulator-listeners.sh with a fake gh: the shared ios-simulator label on exactly the three listeners."""
 
 import json
 import os
@@ -55,7 +55,6 @@ class SimulatorListeners(unittest.TestCase):
         self.assertEqual(calls, [
             "-X POST orgs/dolphin-labs-hq/actions/runners/717/labels -f labels[]=ios-simulator --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/703/labels -f labels[]=ios-simulator --silent",
-            "-X POST orgs/dolphin-labs-hq/actions/runners/318/labels -f labels[]=ios-simulator --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/940/labels -f labels[]=ios-simulator --silent",
         ])
 
@@ -69,15 +68,16 @@ class SimulatorListeners(unittest.TestCase):
             runner(702, "mini-2", "ios-simulator"),
         ])
         self.assertEqual(result.returncode, 0, result.stderr)
-        # The signing runner (dolphin-labs #1891) takes no simulator job.
-        self.assertEqual(calls, ["-X DELETE orgs/dolphin-labs-hq/actions/runners/331/labels/ios-simulator --silent",
+        # The signing runner (dolphin-labs #1891) takes no simulator job, and the MacBook's runner no longer does (#1285).
+        self.assertEqual(calls, ["-X DELETE orgs/dolphin-labs-hq/actions/runners/318/labels/ios-simulator --silent",
+                                 "-X DELETE orgs/dolphin-labs-hq/actions/runners/331/labels/ios-simulator --silent",
                                  "-X DELETE orgs/dolphin-labs-hq/actions/runners/702/labels/ios-simulator --silent"])
 
     def test_already_right_changes_nothing(self):
         result, calls = self.run_script([
             runner(717, "mini-4", "ios-simulator"),
             runner(703, "mini-3", "ios-simulator"),
-            runner(318, "macbook-kidsports-1", "ios-simulator"),
+            runner(318, "macbook-kidsports-1", "macbook"),
             runner(940, "macrun-unit-06", "ios-simulator"),
         ])
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -86,13 +86,12 @@ class SimulatorListeners(unittest.TestCase):
 
     def test_a_missing_or_doubled_listener_changes_nothing(self):
         for runners in (
-            [runner(717, "mini-4"), runner(703, "mini-3"), runner(940, "macrun-unit-06")],
-            [runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"), runner(319, "macbook-kidsports-1"),
-             runner(940, "macrun-unit-06")],
+            [runner(717, "mini-4"), runner(940, "macrun-unit-06")],
+            [runner(717, "mini-4"), runner(703, "mini-3"), runner(704, "mini-3"), runner(940, "macrun-unit-06")],
         ):
             result, calls = self.run_script(runners)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("macbook-kidsports-1 is registered", result.stderr)
+            self.assertIn("mini-3 is registered", result.stderr)
             self.assertEqual(calls, [])
         # The rented Mac missing changes nothing either.
         result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1")])
@@ -107,7 +106,7 @@ class SimulatorListeners(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn("mini-4: add ios-simulator", result.stdout)
         self.assertIn("mini-3: add ios-simulator", result.stdout)
-        self.assertIn("macbook-kidsports-1: add ios-simulator", result.stdout)
+        self.assertNotIn("macbook-kidsports-1", result.stdout)
 
     def test_anything_else_is_refused(self):
         result, _ = self.run_script([], "--now")

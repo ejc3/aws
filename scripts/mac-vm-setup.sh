@@ -38,7 +38,7 @@ set -euo pipefail
 BASE=ghcr.io/cirruslabs/macos-tahoe-base@sha256:1b093499716409d29e8b5336844528e1cae375db97d2ad8e5aeff78cf0da201e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the MacBook.
+# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun-unit-06 (not the MacBook since #1285).
 # mini selects this host and gww-ios supports workflows that still use the older label.
 CI_ORG=dolphin-labs-hq
 # ios-queue is on every mini: dolphin-labs' merge queue batches ask for it (docs/MERGE_QUEUE.md, "Runners: batches
