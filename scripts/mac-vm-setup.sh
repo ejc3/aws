@@ -47,7 +47,14 @@ CI_ORG=dolphin-labs-hq
 # a job can ask for a VM (`ios-pool` and `tart-vm`) rather than whichever Mac in the pool is free: dolphin-labs #3618's
 # tests fail only on these VMs, and a diagnostic run has to land on one.
 VM_LABEL=tart-vm
-CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL
+# ios-fast (#1290): a Mac fast enough for one part of a merge-queue batch's iPhone UI suite (the mini's VM about 29
+# minutes a part, the rented macrun-unit-06 16 to 18, the Air's VM 41 to 61). Every runner in the mini's VM carries it;
+# macrun-unit-06 carries it by hand; the Air's never. dolphin-labs asks for it on a batch's UI parts only.
+FAST_LABEL=ios-fast
+# ios-audio (#1288): the simulator plays sound, which the audio-playing UI tests need. The simulator runner (mini-4)
+# carries it, as does macrun-unit-06 by hand; never the Air's VM until its sound test ends (#1289).
+AUDIO_LABEL=ios-audio
+CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL,$FAST_LABEL
 # Two runners in this VM (owner, 2026-11-28), not four: four jobs at once on one VM made a 28-minute swift test run
 # past its 2-hour limit (dolphin-labs batch #2689). mini-3 takes queue batches alone; mini-4 is the shared runner and
 # the one simulator. mini-1 and mini-2 are retired: deregistered, their service and directory removed.
@@ -60,7 +67,7 @@ QUEUE_RUNNER=mini-3
 # And ios-simulator (owner, 2026-11-29: "We have other runners!"): Family's and Costume Party's Mac jobs ask for it alone,
 # so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never (#1150).
 # scripts/simulator-listeners.sh lists it, so its next run keeps the label.
-QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL
+QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL,$FAST_LABEL
 SIMULATOR_RUNNER=mini-4
 SIMULATOR_LABEL=mini-simulator
 # Shared with the MacBook's listener: jobs that may run on either Mac's simulator ask for it. Its holders are kept by
@@ -426,7 +433,7 @@ for name in $CI_RUNNERS; do
   labels+=${EXTRA_LABELS:-}
   if [[ $name == "$SIGNING_RUNNER" ]]; then labels=$SIGNING_LABEL; group=" --runnergroup $SIGNING_GROUP"; fi
   if [[ $name == "$SIMULATOR_RUNNER" ]]; then
-    labels+=",$SIMULATOR_LABEL,$SHARED_SIMULATOR_LABEL"
+    labels+=",$AUDIO_LABEL,$SIMULATOR_LABEL,$SHARED_SIMULATOR_LABEL"
     # One listener must serve every simulator-testing job across repositories. Refuse a conflicting
     # assignment rather than modifying another operator's runner.
     slot=$(gh api --paginate "orgs/$CI_ORG/actions/runners?per_page=100" --jq "
@@ -484,10 +491,10 @@ for name in $CI_RUNNERS; do
   echo "   $name: registered at $CI_ORG ($labels)"
 done
 
-# Each runner registered before: the labels this script manages (CI_LABELS, QUEUE_LABELS and SIGNING_LABEL) made what
+# Each runner registered before: the labels this script manages (CI_LABELS, QUEUE_LABELS, SIGNING_LABEL and AUDIO_LABEL) made what
 # its line above says, by the API. Only those it should not have are removed and only missing ones added; the simulator
 # labels are mini-4's own, kept above. Plain words, not an associative array: the Mac's /bin/bash is 3.2.
-managed=$CI_LABELS,$QUEUE_LABELS,$SIGNING_LABEL
+managed=$CI_LABELS,$QUEUE_LABELS,$SIGNING_LABEL,$AUDIO_LABEL
 for entry in $registered_ids; do
   name=${entry%%:*}; rest=${entry#*:}; id=${rest%%:*}; want=${rest#*:}
   current=$(gh api "orgs/$CI_ORG/actions/runners/$id" --jq '[.labels[].name] | join(",")')

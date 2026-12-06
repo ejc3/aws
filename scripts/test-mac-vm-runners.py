@@ -160,7 +160,8 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("test: installed CI test slots", result.stdout)
         self.assertEqual(calls, [
-            "mini-3 ios-queue,ios-simulator,tart-vm", "mini-4 gww-ios,mini,ios-pool,ios-queue,tart-vm,mini-simulator,ios-simulator",
+            "mini-3 ios-queue,ios-simulator,tart-vm,ios-fast",
+            "mini-4 gww-ios,mini,ios-pool,ios-queue,tart-vm,ios-fast,ios-audio,mini-simulator,ios-simulator",
         ])
 
     def test_the_signing_runner_refuses_a_vm_that_pull_requests_ran_in(self):
@@ -201,7 +202,8 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(calls, [])
 
     # Every runner already relabelled: what each carries once this script has run.
-    DONE = {"703": "ios-queue,ios-simulator,tart-vm", "717": "gww-ios,mini,ios-pool,ios-queue,tart-vm,mini-simulator,ios-simulator"}
+    DONE = {"703": "ios-queue,ios-simulator,tart-vm,ios-fast",
+            "717": "gww-ios,mini,ios-pool,ios-queue,tart-vm,ios-fast,ios-audio,mini-simulator,ios-simulator"}
     RETIRE = ["retire mini-1", "retire mini-2"]
 
     def test_existing_label_is_added_to_the_registered_id_without_replacing_it(self):
@@ -225,22 +227,32 @@ class MiniRunnerRouting(unittest.TestCase):
             "remove orgs/dolphin-labs-hq/actions/runners/703/labels/ios-pool",
             r.format(703), "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=ios-simulator",
             "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=tart-vm",
-            r.format(717), "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=tart-vm", *self.RETIRE,
+            "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=ios-fast",
+            r.format(717), "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=tart-vm",
+            "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-fast",
+            "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-audio", *self.RETIRE,
         ])
-        self.assertIn("mini-3: labels ios-queue,ios-simulator,tart-vm", result.stdout)
+        self.assertIn("mini-3: labels ios-queue,ios-simulator,tart-vm,ios-fast", result.stdout)
         # mini-3 as #1109 left it (mini and ios-queue): only mini removed; the others already right.
-        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "mini,ios-queue,ios-simulator,tart-vm"})
+        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "mini,ios-queue,ios-simulator,tart-vm,ios-fast"})
         self.assertEqual(calls, ["remove orgs/dolphin-labs-hq/actions/runners/703/labels/mini", *self.RETIRE])
+        # ios-audio stays off mini-3 (no ios-pool, no simulator of ours) and is taken off if it is there.
+        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "ios-queue,ios-simulator,tart-vm,ios-fast,ios-audio"})
+        self.assertEqual(calls, ["remove orgs/dolphin-labs-hq/actions/runners/703/labels/ios-audio", *self.RETIRE])
 
     def test_runners_as_they_stand_gain_tart_vm_and_nothing_else(self):
-        # mini-3 and mini-4 with the labels they carry before tart-vm: one label added to each, none removed, so a job
-        # can ask for a VM (dolphin-labs #3618) and every job that ran there before still does.
+        # mini-3 and mini-4 with the labels they carry before tart-vm: labels added to each, none removed, so a job
+        # can ask for a VM (dolphin-labs #3618) and every job that ran there before still does. Both gain ios-fast
+        # (#1290) and the simulator runner ios-audio (#1288) the same way.
         before = {"703": "ios-queue,ios-simulator", "717": "gww-ios,mini,ios-pool,ios-queue,mini-simulator,ios-simulator"}
         result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels=before)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=tart-vm",
-            "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=tart-vm", *self.RETIRE,
+            "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=ios-fast",
+            "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=tart-vm",
+            "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-fast",
+            "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-audio", *self.RETIRE,
         ])
 
     def test_the_air_is_the_signing_runner_alone_and_the_only_vm_with_the_keychain(self):
