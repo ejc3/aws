@@ -57,7 +57,13 @@ runner_host_awake() {
   <key>KeepAlive</key><true/>
 </dict></plist>
 PLIST
-  mv -f "$agent.new" "$agent"
+  # launchd keeps the definition it loaded: a changed plist is reloaded (this restarts only caffeinate).
+  if ! cmp -s "$agent.new" "$agent"; then
+    mv -f "$agent.new" "$agent"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  else
+    rm -f "$agent.new"
+  fi
   launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
     || launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
     || echo "mac-setup: the keep-awake LaunchAgent is not loaded (no GUI session); it loads at the next login" >&2
