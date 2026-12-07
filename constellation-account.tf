@@ -269,11 +269,11 @@ resource "aws_iam_policy" "dev_server_constellation_terraform" {
       Resource  = module.family_account.pointer_arn
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
       }, {
-      # opencode's abliteration.ai key (dev-ai-services.tf), on both metal boxes: no instance pin.
+      # opencode's abliteration.ai key and the InstaBox key (dev-ai-services.tf), on both metal boxes: no instance pin.
       Sid      = "ReadTheAbliterationApiKey"
       Effect   = "Allow"
       Action   = "secretsmanager:GetSecretValue"
-      Resource = aws_secretsmanager_secret.abliteration_api_key.arn
+      Resource = [aws_secretsmanager_secret.abliteration_api_key.arn, aws_secretsmanager_secret.instabox_api_key.arn]
       }, {
       # Both metal boxes test DNS propagation under the delegated dnstest zone with their instance credentials.
       Sid      = "ChangeFcvmProbeRecords"

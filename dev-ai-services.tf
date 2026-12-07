@@ -629,6 +629,39 @@ resource "aws_secretsmanager_secret_policy" "abliteration_api_key" {
   })
 }
 
+# InstaBox (instabox.sh: Linux and macOS machines for agents, and hosted CI runners; owner, 2026-12-07, to compare its
+# Macs with Namespace's and our own). JSON {"INSTABOX_API_KEY": "ibk_..."}, set out of band (put-secret-value from
+# stdin), never in git or state. API: https://api.instabox.sh, header X-API-Key; GET /v1/usage is the month's cost.
+# Readers: administration, dev-server-role (both metal boxes; granted in assume-constellation-terraform,
+# constellation-account.tf, since dev-server-role holds 20 of 20 managed policies) and nextjs-dev-role for the owner's
+# nextjs-ct container (nextjs-dev-fcvm-parity.tf; every member container is denied it: the key starts billed machines,
+# and a macOS lease bills 24 hours at least).
+resource "aws_secretsmanager_secret" "instabox_api_key" {
+  name                    = "instabox/api-key"
+  description             = "InstaBox API key (JSON INSTABOX_API_KEY). Value set out of band; see dev-ai-services.tf."
+  recovery_window_in_days = 7
+  tags                    = { Name = "instabox/api-key", Project = "dev" }
+}
+
+locals {
+  instabox_api_key_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]
+}
+
+resource "aws_secretsmanager_secret_policy" "instabox_api_key" {
+  secret_arn = aws_secretsmanager_secret.instabox_api_key.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheOwnersBoxesCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.instabox_api_key.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.instabox_api_key_readers) } }
+    }]
+  })
+}
+
 # DeepSeek on Amazon Bedrock for nextjs-dev-role (every nextjs-ct container), the same two models dev-server-role has
 # (BedrockRuntimeInvoke in dev-instance-common.tf), for opencode (dev-user-data.tf's opencode_user_setup, run in every
 # container). Owner, 2026-10-21: "get deepseek working on the nextjs box ... fcvm has it". The account is already

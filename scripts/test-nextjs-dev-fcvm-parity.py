@@ -31,9 +31,12 @@ class ParityTests(unittest.TestCase):
         self.assertIn("[aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn, aws_iam_role.dolphin_maps_loop.arn]",
                       read("dolphin-maps-loop.tf"))
         self.assertIn("[aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]", read("claw-master-dashboard-site.tf"))
+        self.assertIn("instabox_api_key_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]", read("dev-ai-services.tf"))
+        self.assertIn("Resource = [aws_secretsmanager_secret.abliteration_api_key.arn, aws_secretsmanager_secret.instabox_api_key.arn]",
+                      read("constellation-account.tf"))  # the metal boxes' grant
         secrets = TF.split("nextjs_dev_parity_secrets = concat(", 1)[1].split("\n  )\n", 1)[0]
         for name in ("turso_api_token", "claw_master_backup_key", "dolphin_relay_signup", "dolphin_maps_pems",
-                     "claw_master_dashboard_agent_access", "dolphin_films"):
+                     "claw_master_dashboard_agent_access", "abliteration_api_key", "instabox_api_key", "dolphin_films"):
             self.assertIn(f"aws_secretsmanager_secret.{name}", secrets, name)
         self.assertIn('if startswith(k, "nonprod/")', secrets)  # never production's
 

@@ -1620,6 +1620,13 @@ Available if a task needs them; neither needs a key on disk.
   (with `RUN_CLOUD_API_URL=https://api.run.cloud`) for the `runcloud` CLI or `@run-cloud/sdk`.
   Billed per active simulator minute: give each session an inactivity and a hard timeout,
   and delete it when done. Terraform owns only the container and grants.
+- **InstaBox** (instabox.sh: Linux and macOS machines for agents and hosted CI runners, `runs-on: instabox-macos`;
+  owner, 2026-12-07, to compare its Macs with Namespace's and ours), metal boxes and the owner's nextjs-ct container.
+  `instabox/api-key` in us-west-1, JSON `{"INSTABOX_API_KEY": ...}`, `turso/api-token`'s boundary: administration, both
+  metal boxes and the owner's container; every member container is denied it (`dev-ai-services.tf`). API
+  `https://api.instabox.sh`, header `X-API-Key` sent on curl's stdin (`-H @-`), never on a command line; `GET /v1/usage`
+  is the month's cost and credit. It starts billed machines: a macOS lease bills 24 hours at least, so delete what you
+  start and ask the owner before a Mac lease.
 - **The run.cloud reaper** (`run-cloud-reaper.tf`, `scripts/run-cloud-reaper.py`): the Lambda `run-cloud-reaper` runs every 5
   minutes, reads that key, lists the account's active iOS and Android sessions, sandboxes and boxes, and deletes an active
   session or a running, non-persistent sandbox that has no inactivity and no hard timeout or one over its cap (once it is 5 minutes
