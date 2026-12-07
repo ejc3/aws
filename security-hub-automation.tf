@@ -214,6 +214,19 @@ locals {
         { key = "Name", value = "dolphin-labs-podcast-whisper-on-demand" },
       ]
     },
+    {
+      # dolphin-labs' GitHub webhook receiver (dolphin-aws webhook.tf, dolphin-labs#4903): GitHub signs a delivery, it
+      # does not sign in, so the function URL is public (auth NONE). The receiver refuses with a 401, before reading
+      # anything, a delivery whose X-Hub-Signature-256 is not the HMAC-SHA256 of the body under the webhook secret.
+      name                = "dolphin-labs-webhook-public-url-by-design"
+      order               = 13
+      description         = "Lambda.1 on the Dolphin function dolphin-labs-webhook only: its function URL is public because GitHub signs deliveries rather than signing in, and the receiver refuses a delivery whose X-Hub-Signature-256 does not match the webhook secret (dolphin-aws webhook.tf). Any other function still alerts."
+      note                = "Dolphin dolphin-labs-webhook: public function URL by design, GitHub deliveries verified by HMAC signature (dolphin-aws webhook.tf). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-labs-webhook"]
+      resource_tags       = []
+    },
   ]
 
   security_hub_rules_by_region = {

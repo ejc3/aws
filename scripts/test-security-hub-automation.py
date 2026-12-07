@@ -287,6 +287,9 @@ class SecurityHubAutomation(unittest.TestCase):
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/rundown-collector"' % DOLPHIN,
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-costume-stage"' % DOLPHIN], [], 9),
             "dolphin-config-custom-recorder-role-by-design": (["Config.1"], "", [], [], 10),
+            "dolphin-labs-webhook-public-url-by-design": (["Lambda.1"], "EQUALS",
+                                                          ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-labs-webhook"' % DOLPHIN],
+                                                          [], 13),
             WHISPER_RULE: (["EC2.9"], "", [], WHISPER_TAGS, 11),
         })
         # they share us-west-1 with the main rules: orders and names must not collide
