@@ -2001,7 +2001,7 @@ class TickTests(unittest.TestCase):
         app.queued_job = lambda *a, **k: {"id": 91, "run_id": 77, "name": app.PROD_JOB, "labels": ["self-hosted", "dolphin", app.PROD_SIZE]}
         app.production_job = lambda *a, **k: True
         app.org_pool_token = lambda *a, **k: "org-tok"
-        app.org_jit_config = lambda *a, **k: ("jit", "2026-12-07T07:00:00Z")
+        app.org_jit_config = lambda *a, **k: ("jit", app.now() + app.BOOT_GRACE)
         # An active PROD_LANE_CLAIM held by the other Lambda blocks a second production launch
         # without counting as a phantom host in active_claims().
         self.assertIsNotNone(app.claim(DOLPHIN, app.PROD_LANE_CLAIM, None, production=True))
@@ -2014,7 +2014,7 @@ class TickTests(unittest.TestCase):
         outcome, _ = app.ensure_runner(DOLPHIN, cfg, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}], "pat", "91", app.PROD_SIZE, [])
         self.assertEqual(outcome, "launched")
         self.assertEqual(len(ec2.launched), 1)
-        self.assertNotIn((DOLPHIN, app.PROD_LANE_CLAIM), dynamo.claims)
+        self.assertNotIn((DOLPHIN, app.PROD_LANE_CLAIM), app.dynamodb.items)
         self.assertIn("91", app.active_claims(DOLPHIN))
         unlaunched = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn('metric_name         = "PollerQueuedUnlaunched"', unlaunched)
