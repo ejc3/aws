@@ -865,8 +865,17 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   throttled. `colton-games` is in no bucket and keeps its cap of 8.
   A repo may also set `max_vcpus`, a vCPU cap in every mode (no repo sets it now; a bucket's caps work the same way). A launch then waits when the
   vCPUs of the repo's hosts in use, plus those of its launches not listed yet, plus the vCPUs of the size the job asks for,
-  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `l` 32, `xl` 64), next to
-  `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's. A host is
+  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64), next to
+  `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's.
+
+  | Size | Instance types (tried in order) | vCPUs | Lifecycle & typical boot | Measured `us-west-1` spot (2026-12-07) |
+  | --- | --- | ---: | --- | --- |
+  | `s` | `c7a/c7i/c8i/c6a/c6i.2xlarge` | 8 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $0.206–$0.215/h (~$0.0035/min) |
+  | `m` | `c7a/c7i/c8i/c6a/c6i.4xlarge` | 16 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $0.362–$0.389/h (~$0.0063/min) |
+  | `l` / `lq` / `lp` | `c7a/c7i/c8i/c6a/c6i.8xlarge` | 32 | 1 job/VM (`lq` merge queue/main, `lp` priority deploys), ~35–55 s boot, powers off on exit | $0.832–$0.895/h (~$0.0144/min) |
+  | `xl` | `c7a/c7i/c8i/c6a/c6i.16xlarge` | 64 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $1.188–$1.276/h (~$0.0205/min) |
+
+  Note on short (seconds-long) jobs (#1292): `s` launches one ephemeral 8-vCPU VM per job (1-minute EC2 billing minimum, ~$0.0035/job, ~40 s cold boot), so high-volume seconds-long checks stay cheaper on GitHub/Namespace until a warm multi-job small-runner pool exists. A host is
   counted by its `Vcpus` tag, set at launch (a host launched before that tag existed, by its `Size` tag through the map).
   A claim records the vCPUs of the host it launches; a claim from before claims recorded them counts as the largest size,
   the safe side. The reconcile takes jobs oldest first and stops at the first that waits, so a smaller job behind it does
