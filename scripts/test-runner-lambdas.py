@@ -945,14 +945,18 @@ def case_every_launch_tag_key_is_one_the_launch_policy_allows():
                   if re.search(r'Sid\s*=\s*"TagOnlyDuringRunnerLaunch"', s))
     allowed = set(re.findall(r'"([^"]+)"', re.search(r'"aws:TagKeys"\s*=\s*\[(.*?)\]', launch).group(1)))
     for arch in ("arm64", "x86_64"):
-        ec2 = FakeEC2()
-        webhook(ec2)["launch_runner"](arch)
-        for call in ec2.ops("run_instances"):
-            keys = {tag["Key"] for spec in call["TagSpecifications"] for tag in spec["Tags"]}
-            assert "RunnerRegistrationProtocol" in keys, (arch, keys)
-            assert keys <= allowed, (arch, sorted(keys - allowed), sorted(allowed))
-            for key in keys:
-                assert re.fullmatch(r"[A-Za-z0-9+\-=.,_:@]+", key), (arch, key)
+        for job_id in (None, 987654321):
+            ec2 = FakeEC2()
+            webhook(ec2)["launch_runner"](arch, job_id=job_id)
+            for call in ec2.ops("run_instances"):
+                keys = {tag["Key"] for spec in call["TagSpecifications"] for tag in spec["Tags"]}
+                inst_tags = {tag["Key"]: tag["Value"] for tag in call["TagSpecifications"][0]["Tags"]}
+                assert "RunnerRegistrationProtocol" in keys, (arch, keys)
+                assert inst_tags.get("Repo") == "ejc3/fcvm", (arch, inst_tags)
+                assert inst_tags.get("JobId") == (str(job_id) if job_id is not None else None), (arch, job_id, inst_tags)
+                assert keys <= allowed, (arch, sorted(keys - allowed), sorted(allowed))
+                for key in keys:
+                    assert re.fullmatch(r"[A-Za-z0-9+\-=.,_:@]+", key), (arch, key)
 
 
 def case_controller_first_accepts_older_pat_script_without_unused_credential():

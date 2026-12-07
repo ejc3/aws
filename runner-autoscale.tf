@@ -1080,7 +1080,7 @@ data "archive_file" "runner_webhook" {
           """'on-demand' for a job that asks for the on-demand label, else 'spot'."""
           return 'on-demand' if ON_DEMAND_LABEL in [str(l).lower() for l in labels] else 'spot'
 
-      def launch_runner(arch='arm64', failed_here=None, rate_refused=None, market='spot', deadline=None):
+      def launch_runner(arch='arm64', failed_here=None, rate_refused=None, market='spot', deadline=None, job_id=None):
           """Launch a new runner instance, trying each region, subnet and instance type.
 
           `market` 'spot' launches spot capacity, the default; 'on-demand' buys the
@@ -1231,6 +1231,7 @@ data "archive_file" "runner_webhook" {
                           'Tags': [
                               {'Key': 'Name', 'Value': f'github-runner-{arch}'},
                               {'Key': 'Role', 'Value': 'github-runner'},
+                              {'Key': 'Repo', 'Value': REPO},
                               {'Key': 'Architecture', 'Value': arch},
                               {'Key': 'Market', 'Value': market},
                               {'Key': 'LeaseExpires', 'Value': lease_expiry},
@@ -1241,7 +1242,8 @@ data "archive_file" "runner_webhook" {
                               # user data runs. It says nothing about whether
                               # registration succeeded; the cleanup Lambda reads
                               # that from the DynamoDB row this tag points at.
-                          ] + ([{'Key': 'RunnerRegistrationProtocol',
+                          ] + ([{'Key': 'JobId', 'Value': str(job_id)}] if job_id is not None else [])
+                            + ([{'Key': 'RunnerRegistrationProtocol',
                                  'Value': STREAM_PROTOCOL if stream else 'ddb-v1'}]
                                if claims_registration else [])
                       }, {
@@ -1828,8 +1830,11 @@ data "archive_file" "runner_webhook" {
                           continue
                       if len(launched_here) >= launch_room:
                           break
+                      launch_job_id = workflow_job.get('id') if requested == 1 else None
+                      if not (isinstance(launch_job_id, int) and not isinstance(launch_job_id, bool) and launch_job_id > 0):
+                          launch_job_id = None
                       try:
-                          instance_id, instance_type = launch_runner(arch, failed_here, rate_refused, launch_market, deadline)
+                          instance_id, instance_type = launch_runner(arch, failed_here, rate_refused, launch_market, deadline, job_id=launch_job_id)
                       except OnDemandCapacityUnavailable as e:
                           on_demand_failure = str(e)
                           break  # Ordinary jobs may still use Spot without consuming an extra slot.
@@ -2036,7 +2041,7 @@ resource "aws_iam_role_policy" "runner_lambda" {
         Resource = flatten([for r in local.runner_regions : [for kind in ["instance", "volume", "network-interface"] : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:${kind}/*"]])
         Condition = {
           StringEquals                = { "ec2:CreateAction" = "RunInstances", "aws:RequestTag/Role" = "github-runner" }
-          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Name", "Role", "Architecture", "Market", "LeaseExpires", "InspectorEc2Exclusion", "RunnerRegistrationProtocol"] }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Name", "Role", "Repo", "JobId", "Architecture", "Market", "LeaseExpires", "InspectorEc2Exclusion", "RunnerRegistrationProtocol"] }
         }
       },
       {
