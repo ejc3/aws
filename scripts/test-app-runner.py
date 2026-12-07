@@ -1987,6 +1987,11 @@ class TickTests(unittest.TestCase):
         self.assertIn('metric_name         = "AsyncEventsDropped"', drops)
         self.assertIn("evaluation_periods  = 3", drops)
         self.assertIn("datapoints_to_alarm = 3", drops)
+        policy = re.search(r'resource "aws_iam_role_policy" "runner_app_lambda" \{.*?\n\}', APP_TF, re.S).group()
+        own_logs = re.search(r'Sid\s*=\s*"OwnLogs".*?\n      \}', policy, re.S).group()
+        for suffix in ("", ":*"):
+            self.assertIn(f"log-group:/aws/lambda/github-app-runner{suffix}\"", own_logs)
+            self.assertIn(f"log-group:/aws/lambda/github-app-runner-reconcile{suffix}\"", own_logs)
 
     def test_production_lane_claim_serializes_concurrent_delivery_and_reconcile(self):
         app, ec2, dynamo, *_ = load_app()
