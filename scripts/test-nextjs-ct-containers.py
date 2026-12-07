@@ -207,7 +207,7 @@ class HostScriptTests(unittest.TestCase):
             {"Sid": "OwnerOnlyFcvmSecrets", "Effect": "Deny",
              "Action": ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"],
              "Resource": [arn.format(n) for n in ("turso/api-token", "claude-master/backup-api-key", "dolphin-browser/signup-token",
-                                                  "dolphin-maps/pems", "claude-master-dashboard/agent-access", "abliteration/api-key",
+                                                  "dolphin-maps/pems", "claude-master-dashboard/agent-access", "abliteration/api-key", "instabox/api-key",
                                                   "dolphin-films/nonprod/auth", "dolphin-films/nonprod/turso")]},
             {"Sid": "OwnerOnlyApplyPointers", "Effect": "Deny", "Action": "ssm:GetParameter",
              "Resource": [f"arn:aws:ssm:*:*:parameter/infra/{a}" for a in ("constellation", "astryx", "family")]},
