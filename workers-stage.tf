@@ -80,9 +80,10 @@ locals {
 }
 
 resource "cloudflare_zero_trust_access_service_token" "workers_stage_agents" {
-  account_id = var.cloudflare_account_id
-  name       = "workers-stage-agents"
-  duration   = "8760h"
+  account_id            = var.cloudflare_account_id
+  name                  = "workers-stage-agents"
+  duration              = "8760h"
+  client_secret_version = 2
 }
 
 resource "cloudflare_zero_trust_access_policy" "workers_stage_agents" {
