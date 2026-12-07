@@ -65,6 +65,10 @@ PROD_WORKFLOW = '.github/workflows/cloudflare-stage.yml'
 PROD_WORKFLOW_REF = f'{PROD_REPO}/{PROD_WORKFLOW}@refs/heads/main'
 PROD_JOB = 'build and deploy dolphin-labs-prod'
 PROD_SIZE = 'prod-l'
+# Cross-Lambda mutex key in CLAIMS_TABLE for the single production lane: prevents a delivery
+# (github-app-runner) and a reconcile/tick (github-app-runner-reconcile) from launching two
+# production hosts concurrently for two different queued production jobs (#1258).
+PROD_LANE_CLAIM = '__production__'
 # The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
 PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
 # The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
@@ -1508,7 +1512,8 @@ def active_claims(repo):
             KeyConditionExpression='repo = :repo', ExpressionAttributeValues={':repo': {'S': repo}}, **page)
         found.update({item['job']['S']: (item.get('nonce', {}).get('S', ''),
                                          int(item['vcpus']['N']) if 'vcpus' in item else None)
-                      for item in response.get('Items', []) if int(item['expires_at']['N']) >= t})
+                      for item in response.get('Items', [])
+                      if item['job']['S'] != PROD_LANE_CLAIM and int(item['expires_at']['N']) >= t})
         if 'LastEvaluatedKey' not in response:
             return found
         page = {'ExclusiveStartKey': response['LastEvaluatedKey']}
@@ -1637,7 +1642,18 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
                                        unseen, claimed, size, job_id, mode, state['throttled'], pat, queued)
         if outcome:
             return outcome, token
-    nonce = claim(repo, job_id, need, production=production)
+    if production:
+        if not claim(repo, PROD_LANE_CLAIM, None, production=True):
+            return 'production lane busy', token
+        try:
+            fresh_claims = active_claims(repo)
+            if any(v[0].startswith('prod-') for v in fresh_claims.values()):
+                return 'production lane busy', token
+            nonce = claim(repo, job_id, need, production=True)
+        finally:
+            release(repo, PROD_LANE_CLAIM)
+    else:
+        nonce = claim(repo, job_id, need, production=False)
     if not nonce:
         return 'claimed', token
     try:

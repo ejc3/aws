@@ -569,6 +569,44 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
   })
 }
 
+locals {
+  runner_app_env = var.enable_github_runner ? {
+    # Lambda's environment is 4 KB in all. peak_max and peak_max_vcpus are for the alarms only, and the size lists are
+    # the same for every repo: they go once, in REPO_SHARED, which the controller folds into each repo's config.
+    REPOS             = jsonencode({ for repo, c in local.runner_app_config : repo => { for k, v in c : k => v if !contains(["peak_max", "peak_max_vcpus", "sizes", "vcpus"], k) } })
+    REPO_SHARED       = jsonencode({ sizes = local.runner_app_sizes, vcpus = local.runner_app_size_vcpus })
+    RUNNER_APP_SECRET = aws_secretsmanager_secret.github_app_runners[0].name
+    CLAIMS_TABLE      = aws_dynamodb_table.runner_app_claims[0].name
+    RERUNS_TABLE      = aws_dynamodb_table.runner_app_reruns[0].name
+    LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
+    SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
+    INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app[0].name
+    RUNNER_ACCOUNT_ID = data.aws_caller_identity.current.account_id
+    # A VM is registered in about two minutes; metal needed fifteen.
+    BOOT_GRACE_MINUTES   = "10"
+    IDLE_MINUTES         = "10"
+    MAX_LIFETIME_MINUTES = "180"
+    VOLUME_GB            = "80"
+
+    # Every repo the runners app is meant to cover, token gates or not: what an installation may select.
+    APP_INSTALLATION_REPOS = jsonencode(local.runner_app_github_app_repos)
+    # Group creation does not change registration. Activate only once the runtime app has the org permission.
+    DOLPHIN_POOL_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_linux[0].id : "0"
+    DOLPHIN_POOL_REPOS    = jsonencode(local.dolphin_runner_pool_repos)
+    DOLPHIN_PROD_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_production[0].id : "0"
+
+    # The budget buckets (locals above): one item per group in BUDGET_TABLE.
+    BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name
+    BUDGET_GROUPS = jsonencode({ for name, g in local.runner_budget : name => merge({
+      daily_usd       = g.daily_usd, capacity_days = g.capacity_days, burst_max = g.burst_max, burst_max_vcpus = g.burst_max_vcpus,
+      lookahead_hours = g.lookahead_hours, reserve_fraction = g.reserve_fraction, resume_fraction = g.resume_fraction,
+      throttled_vcpus = g.throttled_vcpus
+    }, g.launch_week == null ? {} : { launch_week = g.launch_week }) })
+    VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)
+    HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)
+  } : {}
+}
+
 resource "aws_lambda_function" "runner_app" {
   count            = var.enable_github_runner ? 1 : 0
   filename         = data.archive_file.runner_app.output_path
@@ -582,45 +620,12 @@ resource "aws_lambda_function" "runner_app" {
   # listing would run out. 256 MB also doubles the CPU share, which shortens every round.
   memory_size = 256
 
-  # One decision at a time, so two deliveries for the same job cannot both launch.
+  # Dedicated delivery slot (#1258): one webhook delivery at a time, never blocked by the
+  # 2-minute reconcile (25-70s) or 1-minute tick (15-29s), which run in runner_app_reconcile.
   reserved_concurrent_executions = 1
 
   environment {
-    variables = {
-      # Lambda's environment is 4 KB in all. peak_max and peak_max_vcpus are for the alarms only, and the size lists are
-      # the same for every repo: they go once, in REPO_SHARED, which the controller folds into each repo's config.
-      REPOS             = jsonencode({ for repo, c in local.runner_app_config : repo => { for k, v in c : k => v if !contains(["peak_max", "peak_max_vcpus", "sizes", "vcpus"], k) } })
-      REPO_SHARED       = jsonencode({ sizes = local.runner_app_sizes, vcpus = local.runner_app_size_vcpus })
-      RUNNER_APP_SECRET = aws_secretsmanager_secret.github_app_runners[0].name
-      CLAIMS_TABLE      = aws_dynamodb_table.runner_app_claims[0].name
-      RERUNS_TABLE      = aws_dynamodb_table.runner_app_reruns[0].name
-      LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
-      SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
-      INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app[0].name
-      RUNNER_ACCOUNT_ID = data.aws_caller_identity.current.account_id
-      # A VM is registered in about two minutes; metal needed fifteen.
-      BOOT_GRACE_MINUTES   = "10"
-      IDLE_MINUTES         = "10"
-      MAX_LIFETIME_MINUTES = "180"
-      VOLUME_GB            = "80"
-
-      # Every repo the runners app is meant to cover, token gates or not: what an installation may select.
-      APP_INSTALLATION_REPOS = jsonencode(local.runner_app_github_app_repos)
-      # Group creation does not change registration. Activate only once the runtime app has the org permission.
-      DOLPHIN_POOL_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_linux[0].id : "0"
-      DOLPHIN_POOL_REPOS    = jsonencode(local.dolphin_runner_pool_repos)
-      DOLPHIN_PROD_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_production[0].id : "0"
-
-      # The budget buckets (locals above): one item per group in BUDGET_TABLE.
-      BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name
-      BUDGET_GROUPS = jsonencode({ for name, g in local.runner_budget : name => merge({
-        daily_usd       = g.daily_usd, capacity_days = g.capacity_days, burst_max = g.burst_max, burst_max_vcpus = g.burst_max_vcpus,
-        lookahead_hours = g.lookahead_hours, reserve_fraction = g.reserve_fraction, resume_fraction = g.resume_fraction,
-        throttled_vcpus = g.throttled_vcpus
-      }, g.launch_week == null ? {} : { launch_week = g.launch_week }) })
-      VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)
-      HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)
-    }
+    variables = local.runner_app_env
   }
 
   tags = { Name = "github-app-runner" }
@@ -664,11 +669,45 @@ resource "aws_lambda_function" "runner_app" {
   depends_on = [aws_iam_role_policy.runner_app_lambda]
 }
 
+# Scheduled reconcile and tick off the webhook delivery slot (#1258): runs the exact same code
+# and IAM role with its own reserved_concurrent_executions = 1, so 25-70s reconciles and 15-29s
+# ticks no longer throttle GitHub webhook deliveries into the 300s AsyncEventsDropped cliff.
+# Per-job conditional claims in CLAIMS_TABLE (and PROD_LANE_CLAIM for the single production lane)
+# prevent duplicate launches across the two functions.
+resource "aws_lambda_function" "runner_app_reconcile" {
+  count            = var.enable_github_runner ? 1 : 0
+  filename         = data.archive_file.runner_app.output_path
+  source_code_hash = data.archive_file.runner_app.output_base64sha256
+  function_name    = "github-app-runner-reconcile"
+  role             = aws_iam_role.runner_app_lambda[0].arn
+  handler          = "app_runner.handler"
+  runtime          = "python3.12"
+  timeout          = 120
+  memory_size      = 256
+
+  reserved_concurrent_executions = 1
+
+  environment {
+    variables = local.runner_app_env
+  }
+
+  tags = { Name = "github-app-runner-reconcile" }
+
+  depends_on = [aws_iam_role_policy.runner_app_lambda]
+}
+
 # Deliveries arrive asynchronously from the front. No retry after an error: a retry after a
 # launch could double it, and the one-minute tick and two-minute reconcile cover anything dropped.
 resource "aws_lambda_function_event_invoke_config" "runner_app" {
   count                        = var.enable_github_runner ? 1 : 0
   function_name                = aws_lambda_function.runner_app[0].function_name
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 300
+}
+
+resource "aws_lambda_function_event_invoke_config" "runner_app_reconcile" {
+  count                        = var.enable_github_runner ? 1 : 0
+  function_name                = aws_lambda_function.runner_app_reconcile[0].function_name
   maximum_retry_attempts       = 0
   maximum_event_age_in_seconds = 300
 }
@@ -683,7 +722,7 @@ resource "aws_cloudwatch_event_rule" "runner_app_reconcile" {
 resource "aws_cloudwatch_event_target" "runner_app_reconcile" {
   count = var.enable_github_runner ? 1 : 0
   rule  = aws_cloudwatch_event_rule.runner_app_reconcile[0].name
-  arn   = aws_lambda_function.runner_app[0].arn
+  arn   = aws_lambda_function.runner_app_reconcile[0].arn
   input = jsonencode({ reconcile = true })
 }
 
@@ -691,16 +730,14 @@ resource "aws_lambda_permission" "runner_app_reconcile" {
   count         = var.enable_github_runner ? 1 : 0
   statement_id  = "AllowEventBridgeReconcile"
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.runner_app[0].function_name
+  function_name = aws_lambda_function.runner_app_reconcile[0].function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.runner_app_reconcile[0].arn
 }
 
-# The tick (app_runner.py tick()): every minute, launch for queued jobs without any webhook. It runs in the same function
-# as the deliveries and the reconcile, so the one-at-a-time rule that keeps a job from getting two hosts holds for it
-# too. On 2026-12-04 (#1250) deliveries waited up to 299 s in this function's queue and up to 46 in ten minutes were
-# dropped at the 300-second event age; the reconcile then launched 0 to 4 dolphin-labs hosts a round. A tick that is
-# itself throttled waits in the same queue, and the next one comes a minute later.
+# The tick (app_runner.py tick()): every minute, launch for queued jobs without any webhook.
+# Shares runner_app_reconcile's serialized slot so reconcile and tick never overlap each other,
+# while leaving runner_app free for webhook deliveries (#1258).
 resource "aws_cloudwatch_event_rule" "runner_app_tick" {
   count               = var.enable_github_runner ? 1 : 0
   name                = "github-app-runner-tick"
@@ -711,7 +748,7 @@ resource "aws_cloudwatch_event_rule" "runner_app_tick" {
 resource "aws_cloudwatch_event_target" "runner_app_tick" {
   count = var.enable_github_runner ? 1 : 0
   rule  = aws_cloudwatch_event_rule.runner_app_tick[0].name
-  arn   = aws_lambda_function.runner_app[0].arn
+  arn   = aws_lambda_function.runner_app_reconcile[0].arn
   input = jsonencode({ tick = true })
 }
 
@@ -719,7 +756,7 @@ resource "aws_lambda_permission" "runner_app_tick" {
   count         = var.enable_github_runner ? 1 : 0
   statement_id  = "AllowEventBridgeTick"
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.runner_app[0].function_name
+  function_name = aws_lambda_function.runner_app_reconcile[0].function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn
 }
@@ -1279,6 +1316,25 @@ resource "aws_cloudwatch_metric_alarm" "runner_app_installation_refused" {
   depends_on          = [aws_cloudwatch_log_metric_filter.runner_app_installation_refused]
 }
 
+resource "aws_cloudwatch_log_group" "runner_app_reconcile" {
+  count             = var.enable_github_runner ? 1 : 0
+  name              = "/aws/lambda/github-app-runner-reconcile"
+  retention_in_days = 30
+}
+
+resource "aws_cloudwatch_log_metric_filter" "runner_app_reconcile_installation_refused" {
+  count          = var.enable_github_runner ? 1 : 0
+  name           = "github-app-runner-reconcile-installation-refused"
+  log_group_name = aws_cloudwatch_log_group.runner_app_reconcile[0].name
+  pattern        = "\"refusing it\""
+  metric_transformation {
+    name          = "InstallationRefused"
+    namespace     = "GitHubAppRunner"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
 resource "aws_cloudwatch_metric_alarm" "runner_app_errors" {
   count               = var.enable_github_runner ? 1 : 0
   alarm_name          = "github-app-runner-errors"
@@ -1290,6 +1346,44 @@ resource "aws_cloudwatch_metric_alarm" "runner_app_errors" {
   period              = 300
   evaluation_periods  = 2
   datapoints_to_alarm = 2
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "runner_app_reconcile_errors" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-reconcile-errors"
+  alarm_description   = "github-app-runner-reconcile raised or timed out; scheduled app-runner reconcile or tick failed"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.runner_app_reconcile[0].function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+}
+
+# Webhook deliveries dropped past the 300s event age (#1258): with reconcile and tick off this
+# function's slot, an ordinary day drops 0, so above 0 for 15 minutes means a real delivery stall.
+resource "aws_cloudwatch_metric_alarm" "runner_app_delivery_drops" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-delivery-drops"
+  alarm_description   = "github-app-runner dropped async GitHub webhook deliveries for 15+ minutes (issue #1258)"
+  namespace           = "AWS/Lambda"
+  metric_name         = "AsyncEventsDropped"
+  dimensions          = { FunctionName = aws_lambda_function.runner_app[0].function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
   treat_missing_data  = "notBreaching"
