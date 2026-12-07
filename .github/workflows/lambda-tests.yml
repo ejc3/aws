@@ -72,6 +72,7 @@ jobs:
         run: |
           python3 -S -B scripts/test-runner-loss.py
           python3 -S -B scripts/test-runner-loss-infra.py
+          python3 -S -B scripts/test-runner-fcvm-rerun.py
 
       - name: Backup copy and restore safety
         run: python3 -S -B scripts/test-backup-recovery.py
