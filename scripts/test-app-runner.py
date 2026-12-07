@@ -2001,7 +2001,7 @@ class TickTests(unittest.TestCase):
         app.queued_job = lambda *a, **k: {"id": 91, "run_id": 77, "name": app.PROD_JOB, "labels": ["self-hosted", "dolphin", app.PROD_SIZE]}
         app.production_job = lambda *a, **k: True
         app.org_pool_token = lambda *a, **k: "org-tok"
-        app.org_jit_config = lambda *a, **k: "jit"
+        app.org_jit_config = lambda *a, **k: ("jit", "2026-12-07T07:00:00Z")
         # An active PROD_LANE_CLAIM held by the other Lambda blocks a second production launch
         # without counting as a phantom host in active_claims().
         self.assertIsNotNone(app.claim(DOLPHIN, app.PROD_LANE_CLAIM, None, production=True))
