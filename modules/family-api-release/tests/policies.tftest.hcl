@@ -1,0 +1,141 @@
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111122223333:role/example-release" }
+  }
+  mock_resource "aws_iam_openid_connect_provider" {
+    defaults = { arn = "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-west-1:111122223333:function:family-prod-api-release" }
+  }
+  mock_resource "aws_dynamodb_table" {
+    defaults = { arn = "arn:aws:dynamodb:us-west-1:111122223333:table/example-table" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "stage"
+}
+mock_provider "github" {}
+mock_provider "archive" {}
+
+variables {
+  region             = "us-west-1"
+  account_id         = "111122223333"
+  staging_account_id = "333322221111"
+  staging_oidc_arn   = "arn:aws:iam::333322221111:oidc-provider/token.actions.githubusercontent.com"
+  owner_reviewer_id  = 123456
+}
+
+run "production_assumption_requires_four_exact_claims_and_the_owner_environment" {
+  command = apply
+
+  assert {
+    condition = one(jsondecode(aws_iam_role.deploy.assume_role_policy).Statement).Condition.StringEquals == jsondecode(jsonencode({
+      "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
+      "token.actions.githubusercontent.com:sub"              = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-prod"
+      "token.actions.githubusercontent.com:ref"              = "refs/heads/main"
+      "token.actions.githubusercontent.com:job_workflow_ref" = "dolphin-labs-hq/dolphin-labs/.github/workflows/family-deploy-api-prod.yml@refs/heads/main"
+    }))
+    error_message = "Production trust widened or no longer matches the immutable main workflow identity."
+  }
+
+  assert {
+    condition = alltrue([
+      for bad_claim in [
+        { key = "token.actions.githubusercontent.com:aud", value = "example.com" },
+        { key = "token.actions.githubusercontent.com:sub", value = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-stage" },
+        { key = "token.actions.githubusercontent.com:sub", value = "repo:dolphin-labs-hq@316189183/other@111:environment:family-prod" },
+        { key = "token.actions.githubusercontent.com:ref", value = "refs/heads/preview" },
+        { key = "token.actions.githubusercontent.com:job_workflow_ref", value = "dolphin-labs-hq/dolphin-labs/.github/workflows/other.yml@refs/heads/main" },
+      ] :
+      one(jsondecode(aws_iam_role.deploy.assume_role_policy).Statement).Condition.StringEquals[bad_claim.key] != bad_claim.value
+    ])
+    error_message = "A wrong audience, repository, environment, branch or workflow can assume the role."
+  }
+
+  assert {
+    condition = (
+      github_repository_environment.production.can_admins_bypass == false &&
+      one(one(github_repository_environment.production.reviewers).users) == var.owner_reviewer_id &&
+      github_repository_environment_deployment_policy.production_main.branch_pattern == "main"
+    )
+    error_message = "The environment must require the designated owner on main with admin bypass disabled."
+  }
+}
+
+run "the_production_workflow_and_stage_smoke_cannot_do_each_others_work" {
+  command = apply
+
+  assert {
+    condition = one(jsondecode(aws_iam_role.stage_attest.assume_role_policy).Statement).Condition.StringEquals == jsondecode(jsonencode({
+      "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
+      "token.actions.githubusercontent.com:sub"              = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-stage-proof"
+      "token.actions.githubusercontent.com:ref"              = "refs/heads/main"
+      "token.actions.githubusercontent.com:job_workflow_ref" = "dolphin-labs-hq/dolphin-labs/.github/workflows/family-deploy-api.yml@refs/heads/main"
+    }))
+    error_message = "Only the main staging deploy workflow may attest the staging smoke."
+  }
+
+  assert {
+    condition = (
+      one(jsondecode(aws_iam_role_policy.stage_attest.policy).Statement).Action == "dynamodb:PutItem" &&
+      one(jsondecode(aws_iam_role_policy.stage_attest.policy).Statement).Resource == aws_dynamodb_table.stage_tested.arn &&
+      github_repository_environment_deployment_policy.stage_proof_main.branch_pattern == "main" &&
+      !can(regex("dynamodb:PutItem|ecs:|iam:|secretsmanager:|kms:", aws_iam_role_policy.deploy.policy))
+    )
+    error_message = "The staging workflow must only attest, and the production workflow must not attest or update ECS directly."
+  }
+
+  assert {
+    condition = (
+      one(jsondecode(aws_iam_role.stage_pull.assume_role_policy).Statement).Principal.Federated == var.staging_oidc_arn &&
+      one(jsondecode(aws_iam_role.stage_pull.assume_role_policy).Statement).Condition.StringEquals == one(jsondecode(aws_iam_role.deploy.assume_role_policy).Statement).Condition.StringEquals &&
+      !can(regex("ecr:PutImage|ecr:Delete|ecs:|iam:", aws_iam_role_policy.stage_pull.policy)) &&
+      strcontains(aws_iam_role_policy.stage_pull.policy, "arn:aws:ecr:us-west-1:333322221111:repository/family/api")
+    )
+    error_message = "The production workflow's staging credentials must read only the staging API repository."
+  }
+}
+
+run "the_broker_can_only_roll_family_production_and_cannot_read_secrets" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s
+      if try(s.Action == "ecs:UpdateService", false)
+      ]) == jsondecode(jsonencode({
+        Effect   = "Allow"
+        Action   = "ecs:UpdateService"
+        Resource = "arn:aws:ecs:us-west-1:111122223333:service/family-prod/family-prod"
+        Condition = {
+          ArnLike              = { "ecs:task-definition" = "arn:aws:ecs:us-west-1:111122223333:task-definition/family-prod:*" }
+          StringEqualsIfExists = { "ecs:enable-execute-command" = "false" }
+        }
+    }))
+    error_message = "The broker's update permission must pin one service and task family."
+  }
+
+  assert {
+    condition = (
+      !can(regex("secretsmanager:|kms:|ecr:PutImage|iam:Create|ecs:RunTask", aws_iam_role_policy.release.policy)) &&
+      aws_lambda_function.release.reserved_concurrent_executions == 1
+    )
+    error_message = "The release broker changes task revisions only and serializes invocations."
+  }
+
+  assert {
+    condition = alltrue([
+      for action in ["ecs:RegisterTaskDefinition", "ecs:TagResource"] :
+      toset(one([
+        for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s
+        if try(s.Action == action, false)
+      ]).Condition["ForAllValues:StringEquals"]["aws:TagKeys"]) == toset(["FamilyCommit", "ReleaseBroker"])
+      ]) && one([
+      for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s
+      if try(s.Action == "ecs:TagResource", false)
+    ]).Condition.StringEquals["ecs:CreateAction"] == "RegisterTaskDefinition"
+    error_message = "The broker cannot mint the owner approval tag or retag a registered revision."
+  }
+}
