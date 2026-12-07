@@ -94,3 +94,30 @@ resource "aws_secretsmanager_secret_policy" "vercel_admin_token" {
     }]
   })
 }
+
+# The owner's Macs' administrator password (owner, 2026-12-07: "put that into aws secret that only this box and other
+# can read"): the account `ejcampbell` on the mini and the MacBook Air, which the administration agent needs for
+# `sudo` there (pmset, restarting coreaudiod). Raw string; readers: the jumpboxes' role only, as above. Terraform owns
+# only the container; the value is put from stdin, never printed. The Macs are reached through fcvm-arm, so the
+# password is sent there on stdin for one `sudo -S` and never stored on the dev box.
+resource "aws_secretsmanager_secret" "mac_admin_sudo" {
+  name                    = "mac-admin/sudo-password"
+  description             = "The owner's Macs' administrator password (mini and MacBook Air, for sudo). Jumpbox role only. See github-admin-tokens.tf."
+  recovery_window_in_days = 7
+  tags                    = { Name = "mac-admin/sudo-password", Project = "dev" }
+}
+
+resource "aws_secretsmanager_secret_policy" "mac_admin_sudo" {
+  secret_arn = aws_secretsmanager_secret.mac_admin_sudo.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyTheJumpboxRoleCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.mac_admin_sudo.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = local.github_admin_token_readers } }
+    }]
+  })
+}

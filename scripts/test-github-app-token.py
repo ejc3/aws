@@ -145,6 +145,14 @@ class ContainerTests(unittest.TestCase):
         self.assertNotIn("games_mp_admin_principals", block)
         self.assertEqual(gat.SECRET_ID, "github-app/aws-admin")
 
+    def test_only_the_jumpbox_role_reads_the_mac_sudo_password(self):
+        block = TF.split('resource "aws_secretsmanager_secret_policy" "mac_admin_sudo"', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('Effect    = "Deny"', block)
+        self.assertIn('Principal = "*"', block)
+        self.assertIn('"aws:PrincipalArn" = local.github_admin_token_readers', block)
+        self.assertNotIn("games_mp_admin_principals", block)
+        self.assertIn('name                    = "mac-admin/sudo-password"', TF)
+
 
 if __name__ == "__main__":
     unittest.main(buffer=True)
