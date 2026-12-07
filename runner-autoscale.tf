@@ -2604,6 +2604,20 @@ if [ "$MODE" = after ]; then
     exec systemctl --no-block start fcvm-runner-next.service
   fi
   echo "runner service ended with result $${SERVICE_RESULT:-unknown}; not taking another job"
+  [ -r /etc/fcvm-runner.env ] && . /etc/fcvm-runner.env || true
+  if [ -n "$${INSTANCE_ID:-}" ] && command -v aws >/dev/null 2>&1; then
+    S=$(tr -d '\r\n' < /opt/actions-runner/.service 2>/dev/null || true)
+    G=/aws/ec2/github-runner-exit
+    R=$${CONTROL_REGION:-us-west-1}
+    M=$(jq -cn --arg i "$INSTANCE_ID" --arg r "$${REGION:-}" --arg s "$${SERVICE_RESULT:-unknown}" \
+      --arg c "$${EXIT_CODE:-}/$${EXIT_STATUS:-}" --arg l "$(cat /proc/loadavg 2>/dev/null || true)" \
+      --arg j "$([ -n "$S" ] && journalctl -u "$S" --no-pager -n 40 2>/dev/null | tail -c 16000 || true)" \
+      '[{timestamp:(now*1000|floor),message:({event:"runner_abnormal_exit",instance_id:$i,region:$r,result:$s,exit:$c,loadavg:$l,journal:$j}|tojson)}]' 2>/dev/null || true)
+    if [ -n "$M" ]; then
+      AWS_MAX_ATTEMPTS=1 timeout -k 2 6 aws logs create-log-stream --region "$R" --log-group-name "$G" --log-stream-name "$INSTANCE_ID" >/dev/null 2>&1 || true
+      AWS_MAX_ATTEMPTS=1 timeout -k 2 6 aws logs put-log-events --region "$R" --log-group-name "$G" --log-stream-name "$INSTANCE_ID" --log-events "$M" >/dev/null 2>&1 || true
+    fi
+  fi
   exec systemctl --no-block poweroff
 fi
 cd /opt/actions-runner

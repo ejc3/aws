@@ -243,6 +243,16 @@ resource "aws_iam_role_policy" "runner" {
           StringEquals = { "aws:ResourceTag/Role" = "github-runner" }
           ArnEquals    = { "ec2:Subnet" = local.runner_fcvm_subnet_arns }
         }
+      },
+      {
+        # Write-only exit evidence (#1277): when fcvm-runner-job `after` powers off a host after
+        # an abnormal runner service exit, it ships the last runner journal lines and /proc/loadavg
+        # here before poweroff. No read/describe permissions.
+        Sid       = "ReportRunnerExit"
+        Effect    = "Allow"
+        Action    = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource  = "${aws_cloudwatch_log_group.runner_exit[0].arn}:log-stream:*"
+        Condition = { Null = { "ec2:SourceInstanceARN" = "false" } }
       }
     ]
   })
