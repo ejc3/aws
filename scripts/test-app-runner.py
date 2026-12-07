@@ -1990,7 +1990,13 @@ class TickTests(unittest.TestCase):
 
     def test_production_lane_claim_serializes_concurrent_delivery_and_reconcile(self):
         app, ec2, dynamo, *_ = load_app()
-        cfg = {**REPOS[DOLPHIN], "org_group": 1, "prod_group": 2}
+        cfg = {
+            **REPOS[DOLPHIN],
+            "org_group": 1,
+            "prod_group": 2,
+            "sizes": {**REPOS[DOLPHIN]["sizes"], app.PROD_SIZE: ["c7a.8xlarge"]},
+            "vcpus": {**REPOS[DOLPHIN]["vcpus"], app.PROD_SIZE: 32},
+        }
         app.config = lambda: ({DOLPHIN: cfg}, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}])
         app.queued_job = lambda *a, **k: {"id": 91, "run_id": 77, "name": app.PROD_JOB, "labels": ["self-hosted", "dolphin", app.PROD_SIZE]}
         app.production_job = lambda *a, **k: True
