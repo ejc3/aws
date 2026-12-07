@@ -1975,9 +1975,47 @@ class TickTests(unittest.TestCase):
         self.assertIn('schedule_expression = "rate(1 minute)"', rule)
         target = re.search(r'resource "aws_cloudwatch_event_target" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn("input = jsonencode({ tick = true })", target)
-        self.assertIn("arn   = aws_lambda_function.runner_app[0].arn", target, "the same serialized function as deliveries")
+        self.assertIn("arn   = aws_lambda_function.runner_app_reconcile[0].arn", target, "runs off deliveries' slot (#1258)")
         permission = re.search(r'resource "aws_lambda_permission" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn("source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn", permission)
+        self.assertIn("function_name = aws_lambda_function.runner_app_reconcile[0].function_name", permission)
+        reconcile_fn = re.search(r'resource "aws_lambda_function" "runner_app_reconcile" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("reserved_concurrent_executions = 1", reconcile_fn)
+        reconcile_target = re.search(r'resource "aws_cloudwatch_event_target" "runner_app_reconcile" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("arn   = aws_lambda_function.runner_app_reconcile[0].arn", reconcile_target)
+        drops = re.search(r'resource "aws_cloudwatch_metric_alarm" "runner_app_delivery_drops" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "AsyncEventsDropped"', drops)
+        self.assertIn("evaluation_periods  = 3", drops)
+        self.assertIn("datapoints_to_alarm = 3", drops)
+
+    def test_production_lane_claim_serializes_concurrent_delivery_and_reconcile(self):
+        app, ec2, dynamo, *_ = load_app()
+        cfg = {
+            **REPOS[DOLPHIN],
+            "org_group": 1,
+            "prod_group": 2,
+            "sizes": {**REPOS[DOLPHIN]["sizes"], app.PROD_SIZE: ["c7a.8xlarge"]},
+            "vcpus": {**REPOS[DOLPHIN]["vcpus"], app.PROD_SIZE: 32},
+        }
+        app.config = lambda: ({DOLPHIN: cfg}, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}])
+        app.queued_job = lambda *a, **k: {"id": 91, "run_id": 77, "name": app.PROD_JOB, "labels": ["self-hosted", "dolphin", app.PROD_SIZE]}
+        app.production_job = lambda *a, **k: True
+        app.org_pool_token = lambda *a, **k: "org-tok"
+        app.org_jit_config = lambda *a, **k: ("jit", app.now() + app.BOOT_GRACE)
+        # An active PROD_LANE_CLAIM held by the other Lambda blocks a second production launch
+        # without counting as a phantom host in active_claims().
+        self.assertIsNotNone(app.claim(DOLPHIN, app.PROD_LANE_CLAIM, None, production=True))
+        self.assertEqual(app.active_claims(DOLPHIN), {})
+        outcome, _ = app.ensure_runner(DOLPHIN, cfg, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}], "pat", "91", app.PROD_SIZE, [])
+        self.assertEqual(outcome, "production lane busy")
+        self.assertEqual(ec2.launched, [])
+        # Once released, the launch succeeds and releases PROD_LANE_CLAIM while keeping job 91's prod- claim.
+        app.release(DOLPHIN, app.PROD_LANE_CLAIM)
+        outcome, _ = app.ensure_runner(DOLPHIN, cfg, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}], "pat", "91", app.PROD_SIZE, [])
+        self.assertEqual(outcome, "launched")
+        self.assertEqual(len(ec2.launched), 1)
+        self.assertNotIn((DOLPHIN, app.PROD_LANE_CLAIM), app.dynamodb.items)
+        self.assertIn("91", app.active_claims(DOLPHIN))
         unlaunched = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn('metric_name         = "PollerQueuedUnlaunched"', unlaunched)
         # An unread queue publishes no 0, and a busy dolphin-labs queue is never read to the end in the tick's share, so a
@@ -3747,10 +3785,13 @@ class BudgetTerraformTests(unittest.TestCase):
         self.assertIn("host_hour_usd = 0.016", cost)
         for source in ("describe-spot-price-history", "$0.005/h", "$0.096/GB-month"):
             self.assertIn(source, cost)
-        fn = re.search(r'resource "aws_lambda_function" "runner_app" \{.*?\n\}', APP_TF, re.S).group()
-        self.assertIn("VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)", fn)
-        self.assertIn("HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)", fn)
-        self.assertIn("BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name", fn)
+        env = re.search(r"runner_app_env = var\.enable_github_runner \? \{(.*?)\n  \} : \{\}", APP_TF, re.S).group(1)
+        self.assertIn("VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)", env)
+        self.assertIn("HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)", env)
+        self.assertIn("BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name", env)
+        for name in ("runner_app", "runner_app_reconcile"):
+            fn = re.search(rf'resource "aws_lambda_function" "{name}" \{{.*?\n\}}', APP_TF, re.S).group()
+            self.assertIn("variables = local.runner_app_env", fn, name)
         self.assertRegex(APP_TF, r'budget_group\s+= lookup\(local.runner_app_budget_group, repo, ""\)')
 
     def test_the_throttled_vcpu_cap_is_the_refill_rate_less_the_throttled_hosts_overhead(self):
@@ -3760,9 +3801,9 @@ class BudgetTerraformTests(unittest.TestCase):
         for dollars in ("g.daily_usd", "g.launch_week.daily_usd"):
             self.assertIn(f"throttled_vcpus = max(0, floor(({dollars} / 24 - local.runner_budget_host_cost[name]) "
                           "/ local.runner_cost.vcpu_hour_usd))", budget)
-        fn = re.search(r'resource "aws_lambda_function" "runner_app" \{.*?\n\}', APP_TF, re.S).group()
-        self.assertIn("throttled_vcpus = g.throttled_vcpus", fn)
-        self.assertIn("g.launch_week == null ? {} : { launch_week = g.launch_week }", fn)
+        env = re.search(r"runner_app_env = var\.enable_github_runner \? \{(.*?)\n  \} : \{\}", APP_TF, re.S).group(1)
+        self.assertIn("throttled_vcpus = g.throttled_vcpus", env)
+        self.assertIn("g.launch_week == null ? {} : { launch_week = g.launch_week }", env)
         self.assertNotIn("throttled_max_vcpus", APP_TF, "the throttled vCPU cap is the group's, not a repo's")
 
     def test_the_bucket_table_and_the_controllers_access_to_it(self):
