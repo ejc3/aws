@@ -4195,7 +4195,7 @@ class RunnersAppTerraformTests(unittest.TestCase):
     def test_the_controller_reads_the_app_secret_and_only_it_and_the_jumpboxes_can(self):
         self.assertIn("RUNNER_APP_SECRET = aws_secretsmanager_secret.github_app_runners[0].name", self.TF)
         self.assertIn("[aws_secretsmanager_secret.github_app_runners[0].arn])", self.TF)
-        self.assertIn('"aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn], local.github_admin_token_readers)', self.TF)
+        self.assertIn('"aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn, aws_iam_role.runner_warm_tiny[0].arn], local.github_admin_token_readers)', self.TF)
         self.assertIn('count                   = var.enable_github_runner ? 1 : 0\n  name                    = "github-app/runners"', self.TF)
 
 
