@@ -65,7 +65,7 @@ class GrantTests(unittest.TestCase):
         not_here = {"dev_server", "jumpbox_admin", "runner", "runner_app_instance", "ami_builder", "runner_app_image_builder",
                     "mac_instance", "dolphin_redis", "fcvm_fleet_host", "fcvm_fleet_tile",
                     "fcvm_fleet_prod_host", "fcvm_fleet_prod_tile", "fcvm_fleet_gpubox", "fcvm_ami_builder",
-                    "boot_race_ecs_host", "benchmark_worker"}
+                    "boot_race_ecs_host", "benchmark_worker", "sandbox_bench_instance"}
         profile_roles = set()
         for tf in ROOT.glob("*.tf"):
             for m in re.finditer(r'^resource "aws_iam_instance_profile" "\w+" \{\n.*?^\}', tf.read_text(), re.S | re.M):
