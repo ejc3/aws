@@ -439,7 +439,7 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
         Action   = ["ssm:SendCommand"]
         Resource = [for r in local.sandbox_bench_regions : "arn:aws:ec2:${r}:${local.sandbox_bench_account}:instance/*"]
         Condition = {
-          StringEquals = { "ec2:ResourceTag/Project" = "sandbox-bench" }
+          StringEquals = { "ssm:resourceTag/Project" = "sandbox-bench" }
         }
       },
     ]
