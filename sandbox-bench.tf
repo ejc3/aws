@@ -7,7 +7,7 @@
 #   - One GitHub OIDC IAM role (`sandbox-bench-runner`) scoped strictly to
 #     `repo:ejc3@1694850/sandbox-bench@1488163181:ref:refs/heads/main`.
 #   - One AWS Lambda MicroVM probe (`sandbox-bench-probe` in us-east-2, 3008 MB) with
-#     zero AWS API permissions beyond its own log group.
+#     zero AWS API permissions beyond writing its own log group.
 #   - Scoped EC2 Spot launch/SSM/terminate permissions for Project=sandbox-bench
 #     c7i/c6a/c6i/c7a.large instances across us-east-2 and us-west-1, reusing the
 #     existing zero-inbound app-runner security groups and runner subnets (zero idle cost).
@@ -18,6 +18,8 @@ locals {
   sandbox_bench_enabled = var.enable_github_runner
   sandbox_bench_account = data.aws_caller_identity.current.account_id
   sandbox_bench_regions = ["us-east-2", "us-west-1"]
+  # The only tag keys a benchmark launch may set (ejc3/sandbox-bench src/providers/aws_ec2_spot.py).
+  sandbox_bench_tag_keys = ["Name", "Project", "Purpose"]
 }
 
 resource "aws_secretsmanager_secret" "sandbox_bench_providers" {
@@ -36,12 +38,9 @@ resource "aws_secretsmanager_secret_policy" "sandbox_bench_providers" {
       Sid       = "OnlyAdminsAndSandboxBenchRunner"
       Effect    = "Deny"
       Principal = "*"
-      Action = [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:DescribeSecret",
-        "secretsmanager:ListSecretVersionIds",
-        "secretsmanager:GetResourcePolicy",
-      ]
+      # The value only, as every other secret here: denying GetResourcePolicy and DescribeSecret to everyone also
+      # blinds IAM Access Analyzer, which then reports the secret as an ACCESS_DENIED finding.
+      Action   = "secretsmanager:GetSecretValue"
       Resource = aws_secretsmanager_secret.sandbox_bench_providers[0].arn
       Condition = {
         ArnNotLike = {
@@ -102,10 +101,21 @@ resource "aws_iam_role" "sandbox_bench_probe" {
   tags = { Name = "sandbox-bench-probe", Project = "sandbox-bench" }
 }
 
-resource "aws_iam_role_policy_attachment" "sandbox_bench_probe_logs" {
-  count      = local.sandbox_bench_enabled ? 1 : 0
-  role       = aws_iam_role.sandbox_bench_probe[0].name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+# The probe runs whatever command the workflow sends it, so its role writes its own log group and nothing else
+# (AWSLambdaBasicExecutionRole would let it write to every log group, alarmed ones included).
+resource "aws_iam_role_policy" "sandbox_bench_probe_logs" {
+  count = local.sandbox_bench_enabled ? 1 : 0
+  name  = "sandbox-bench-probe-own-logs"
+  role  = aws_iam_role.sandbox_bench_probe[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "OwnLogGroupOnly"
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = "${aws_cloudwatch_log_group.sandbox_bench_probe[0].arn}:log-stream:*"
+    }]
+  })
 }
 
 resource "aws_cloudwatch_log_group" "sandbox_bench_probe" {
@@ -139,7 +149,7 @@ resource "aws_lambda_function" "sandbox_bench_probe" {
     ignore_changes = [environment]
   }
 
-  depends_on = [aws_cloudwatch_log_group.sandbox_bench_probe]
+  depends_on = [aws_cloudwatch_log_group.sandbox_bench_probe, aws_iam_role_policy.sandbox_bench_probe_logs]
   tags       = { Name = "sandbox-bench-probe", Project = "sandbox-bench" }
 }
 
@@ -165,10 +175,19 @@ resource "aws_iam_role" "sandbox_bench_reaper" {
   tags = { Name = "sandbox-bench-reaper", Project = "sandbox-bench" }
 }
 
-resource "aws_iam_role_policy_attachment" "sandbox_bench_reaper_logs" {
-  count      = local.sandbox_bench_enabled ? 1 : 0
-  role       = aws_iam_role.sandbox_bench_reaper[0].name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+resource "aws_iam_role_policy" "sandbox_bench_reaper_logs" {
+  count = local.sandbox_bench_enabled ? 1 : 0
+  name  = "sandbox-bench-reaper-own-logs"
+  role  = aws_iam_role.sandbox_bench_reaper[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "OwnLogGroupOnly"
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = "${aws_cloudwatch_log_group.sandbox_bench_reaper[0].arn}:log-stream:*"
+    }]
+  })
 }
 
 resource "aws_iam_role_policy" "sandbox_bench_reaper" {
@@ -222,7 +241,7 @@ resource "aws_lambda_function" "sandbox_bench_reaper" {
     }
   }
 
-  depends_on = [aws_cloudwatch_log_group.sandbox_bench_reaper]
+  depends_on = [aws_cloudwatch_log_group.sandbox_bench_reaper, aws_iam_role_policy.sandbox_bench_reaper_logs]
   tags       = { Name = "sandbox-bench-reaper", Project = "sandbox-bench" }
 }
 
@@ -306,6 +325,8 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
         Resource = "*"
       },
       {
+        # The instance carries exactly the tags ejc3/sandbox-bench sets (Name, Project, Purpose): no other key, so a
+        # benchmark box can never pose as a box other systems find by tag (Name=nextjs-dev, Role=github-runner).
         Sid    = "RunTaggedSmallSpotInstances"
         Effect = "Allow"
         Action = ["ec2:RunInstances"]
@@ -317,18 +338,42 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
           StringEquals = {
             "aws:RequestTag/Project" = "sandbox-bench"
             "ec2:InstanceType"       = ["c7i.large", "c6a.large", "c6i.large", "c7a.large"]
+            "ec2:InstanceMarketType" = "spot"
+            "ec2:MetadataHttpTokens" = "required"
           }
+          StringLike                  = { "aws:RequestTag/Name" = "sandbox-bench-*" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = local.sandbox_bench_tag_keys }
         }
       },
       {
-        Sid    = "RunInstancesNetworkAndImages"
+        # The launch's root volume. The benchmark does not tag it, and a required request tag here would refuse every
+        # launch; any tag it is given is held to the same keys as the instance.
+        Sid    = "RunInstancesRootVolume"
         Effect = "Allow"
         Action = ["ec2:RunInstances"]
         Resource = [
-          "arn:aws:ec2:us-east-2::image/*",
-          "arn:aws:ec2:us-west-1::image/*",
           "arn:aws:ec2:us-east-2:${local.sandbox_bench_account}:volume/*",
           "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:volume/*",
+        ]
+        Condition = {
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = local.sandbox_bench_tag_keys }
+        }
+      },
+      {
+        # Amazon's own images only (the public AL2023 parameter resolves to one), never a community or private AMI.
+        Sid      = "RunInstancesAmazonImagesOnly"
+        Effect   = "Allow"
+        Action   = ["ec2:RunInstances"]
+        Resource = ["arn:aws:ec2:us-east-2::image/*", "arn:aws:ec2:us-west-1::image/*"]
+        Condition = {
+          StringEquals = { "ec2:Owner" = "amazon" }
+        }
+      },
+      {
+        Sid    = "RunInstancesNetwork"
+        Effect = "Allow"
+        Action = ["ec2:RunInstances"]
+        Resource = [
           "arn:aws:ec2:us-east-2:${local.sandbox_bench_account}:network-interface/*",
           "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:network-interface/*",
           aws_subnet.ohio_runner[0].arn,
@@ -348,7 +393,10 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
           "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:volume/*",
         ]
         Condition = {
-          StringEquals = { "ec2:CreateAction" = "RunInstances" }
+          StringEquals                = { "ec2:CreateAction" = "RunInstances" }
+          StringEqualsIfExists        = { "aws:RequestTag/Project" = "sandbox-bench" }
+          StringLikeIfExists          = { "aws:RequestTag/Name" = "sandbox-bench-*" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = local.sandbox_bench_tag_keys }
         }
       },
       {
