@@ -44,13 +44,40 @@ class SandboxBenchTests(unittest.TestCase):
         tf = (ROOT / "sandbox-bench.tf").read_text()
         # OIDC locked strictly to ejc3/sandbox-bench main branch
         self.assertIn('"repo:ejc3@1694850/sandbox-bench@1488163181:ref:refs/heads/main"', tf)
-        self.assertNotIn("StringLike", tf)
+        trust = tf[tf.index('resource "aws_iam_role" "sandbox_bench_runner"'):tf.index('resource "aws_iam_role_policy" "sandbox_bench_runner"')]
+        self.assertNotIn("StringLike", trust)
+        self.assertNotIn("*", trust.split("Condition")[1])
         # Deny-by-default secret policy
         self.assertIn("OnlyAdminsAndSandboxBenchRunner", tf)
+        # The deny covers reading the value only, as every other secret here: denying GetResourcePolicy and
+        # DescribeSecret to everyone also blinds IAM Access Analyzer (an ACCESS_DENIED finding on the secret).
+        secret_policy = tf[tf.index('resource "aws_secretsmanager_secret_policy" "sandbox_bench_providers"'):tf.index('resource "aws_iam_role" "sandbox_bench_instance"')]
+        self.assertRegex(secret_policy, r'Action\s+= "secretsmanager:GetSecretValue"')
+        for action in ("GetResourcePolicy", "DescribeSecret", "ListSecretVersionIds"):
+            self.assertNotIn(f'"secretsmanager:{action}"', secret_policy)
         # Explicit PassRole deny for any other role
         self.assertIn("NeverPassAnyOtherRole", tf)
         # Tag-scoped terminate and SSM SendCommand
         self.assertIn('"ec2:ResourceTag/Project" = "sandbox-bench"', tf)
+        # Launch tags held to the benchmark's own keys and Name prefix, at RunInstances and CreateTags, so a
+        # benchmark box can never carry a tag other systems trust (Name=nextjs-dev, Role=github-runner).
+        self.assertIn('sandbox_bench_tag_keys = ["Name", "Project", "Purpose"]', tf)
+        self.assertEqual(tf.count('"ForAllValues:StringEquals" = { "aws:TagKeys" = local.sandbox_bench_tag_keys }'), 3)
+        self.assertIn('StringLike                  = { "aws:RequestTag/Name" = "sandbox-bench-*" }', tf)
+        self.assertIn('StringLikeIfExists          = { "aws:RequestTag/Name" = "sandbox-bench-*" }', tf)
+        # Spot, IMDSv2 and Amazon-owned images only
+        run = tf[tf.index('Sid    = "RunTaggedSmallSpotInstances"'):tf.index('Sid    = "RunInstancesRootVolume"')]
+        self.assertIn('"ec2:InstanceMarketType" = "spot"', run)
+        self.assertIn('"ec2:MetadataHttpTokens" = "required"', run)
+        self.assertIn('"aws:RequestTag/Project" = "sandbox-bench"', run)
+        self.assertIn('"aws:RequestTag/Purpose" = "sandbox-bench"', run)
+        self.assertIn('"aws:RequestTag/Name" = "sandbox-bench-*"', run)
+        self.assertIn('StringEquals = { "ec2:Owner" = "amazon" }', tf)
+        # The root volume is not required to carry a request tag (the benchmark tags only the instance)
+        vol = tf[tf.index('Sid    = "RunInstancesRootVolume"'):tf.index('Sid      = "RunInstancesAmazonImagesOnly"')]
+        self.assertNotIn("aws:RequestTag", vol)
+        # Lambda roles write only their own log groups
+        self.assertNotIn("service-role/AWSLambdaBasicExecutionRole", tf)
         # Reproducible zip mode
         self.assertIn('output_file_mode = "0664"', tf)
 
