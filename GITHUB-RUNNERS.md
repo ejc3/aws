@@ -875,7 +875,13 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   | `l` / `lq` / `lp` | `c7a/c7i/c8i/c6a/c6i.8xlarge` | 32 | 1 job/VM (`lq` merge queue/main, `lp` priority deploys), ~35–55 s boot, powers off on exit | $0.832–$0.895/h (~$0.0144/min) |
   | `xl` | `c7a/c7i/c8i/c6a/c6i.16xlarge` | 64 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $1.188–$1.276/h (~$0.0205/min) |
 
-  Note on short (seconds-long) jobs (#1292): `s` launches one ephemeral 8-vCPU VM per job (1-minute EC2 billing minimum, ~$0.0035/job, ~40 s cold boot), so high-volume seconds-long checks stay cheaper on GitHub/Namespace until a warm multi-job small-runner pool exists. A host is
+  Note on short (seconds-long) jobs (#1292): `s` launches one ephemeral 8-vCPU VM per job (1-minute EC2 billing minimum, ~$0.0035/job, ~40 s cold boot). For `dolphin-labs-hq/dolphin-labs`'s high-volume seconds-long jobs (`head review`, `review decision`, `changes`, tip checks), use the dedicated **warm tiny pool** (`runner-warm-tiny.tf`, label `[self-hosted, Linux, X64, dolphin, tiny]`):
+
+  | Label | Hosts & types | Slots | Lifecycle & pickup | Measured `us-west-1` spot (2026-12-08) |
+  | --- | --- | ---: | --- | --- |
+  | `[self-hosted, dolphin, tiny]` | 2 warm `c6a/c6i/c7i/c7a.xlarge` (4 vCPU, 8 GB) across `us-west-1a` + `us-west-1c` | 4 (2/host) | Persistent listeners (`dolphin-labs` repo only), ~1–2 s pickup, temp cleanup hook between jobs, zero-gap rolling replacement every 12 h (hard cap 13 h) | ~$0.067–$0.108/h each (**~$3.80–$4.80/day total**) |
+
+  Set `warm_tiny_hosts = 0` to drain and shut down the warm pool cleanly. A host is
   counted by its `Vcpus` tag, set at launch (a host launched before that tag existed, by its `Size` tag through the map).
   A claim records the vCPUs of the host it launches; a claim from before claims recorded them counts as the largest size,
   the safe side. The reconcile takes jobs oldest first and stops at the first that waits, so a smaller job behind it does
