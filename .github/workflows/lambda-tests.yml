@@ -588,3 +588,6 @@ jobs:
 
       - name: CI settings audit parses every trigger and reports failed reads (offline)
         run: python3 -S -B scripts/test-audit-ci-settings.py
+
+      - name: Weekly sandbox benchmark OIDC role, probe Lambda, and Spot reaper (sandbox-bench.tf, offline)
+        run: python3 -S -B scripts/test-sandbox-bench.py
