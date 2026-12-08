@@ -312,8 +312,6 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
         Resource = [
           "arn:aws:ec2:us-east-2:${local.sandbox_bench_account}:instance/*",
           "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:instance/*",
-          "arn:aws:ec2:us-east-2:${local.sandbox_bench_account}:volume/*",
-          "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:volume/*",
         ]
         Condition = {
           StringEquals = {
@@ -329,6 +327,8 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
         Resource = [
           "arn:aws:ec2:us-east-2::image/*",
           "arn:aws:ec2:us-west-1::image/*",
+          "arn:aws:ec2:us-east-2:${local.sandbox_bench_account}:volume/*",
+          "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:volume/*",
           "arn:aws:ec2:us-east-2:${local.sandbox_bench_account}:network-interface/*",
           "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:network-interface/*",
           aws_subnet.ohio_runner[0].arn,
