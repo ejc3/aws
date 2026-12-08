@@ -5,7 +5,7 @@
 #     benchmark-scoped sandbox API keys (InstaBox, Vercel, plus optional E2B, Daytona,
 #     Modal, Fly, Blaxel, Koyeb, etc.) readable only by admins and sandbox-bench-runner.
 #   - One GitHub OIDC IAM role (`sandbox-bench-runner`) scoped strictly to
-#     `repo:ejc3/sandbox-bench:ref:refs/heads/main`.
+#     `repo:ejc3@1694850/sandbox-bench@1488163181:ref:refs/heads/main`.
 #   - One AWS Lambda MicroVM probe (`sandbox-bench-probe` in us-east-2, 3008 MB) with
 #     zero AWS API permissions beyond its own log group.
 #   - Scoped EC2 Spot launch/SSM/terminate permissions for Project=sandbox-bench
@@ -262,7 +262,7 @@ resource "aws_iam_role" "sandbox_bench_runner" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:ejc3/sandbox-bench:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub" = "repo:ejc3@1694850/sandbox-bench@1488163181:ref:refs/heads/main"
         }
       }
     }]
