@@ -1785,7 +1785,7 @@ resource "aws_secretsmanager_secret_policy" "github_app_runners" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.github_app_runners[0].arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn], local.github_admin_token_readers) } }
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn, aws_iam_role.runner_warm_tiny[0].arn], local.github_admin_token_readers) } }
     }]
   })
 }
