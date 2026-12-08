@@ -53,7 +53,8 @@ class SandboxBenchTests(unittest.TestCase):
         # DescribeSecret to everyone also blinds IAM Access Analyzer (an ACCESS_DENIED finding on the secret).
         secret_policy = tf[tf.index('resource "aws_secretsmanager_secret_policy" "sandbox_bench_providers"'):tf.index('resource "aws_iam_role" "sandbox_bench_instance"')]
         self.assertRegex(secret_policy, r'Action\s+= "secretsmanager:GetSecretValue"')
-        self.assertNotIn('"secretsmanager:GetResourcePolicy"', secret_policy)
+        for action in ("GetResourcePolicy", "DescribeSecret", "ListSecretVersionIds"):
+            self.assertNotIn(f'"secretsmanager:{action}"', secret_policy)
         # Explicit PassRole deny for any other role
         self.assertIn("NeverPassAnyOtherRole", tf)
         # Tag-scoped terminate and SSM SendCommand
@@ -65,8 +66,12 @@ class SandboxBenchTests(unittest.TestCase):
         self.assertIn('StringLike                  = { "aws:RequestTag/Name" = "sandbox-bench-*" }', tf)
         self.assertIn('StringLikeIfExists          = { "aws:RequestTag/Name" = "sandbox-bench-*" }', tf)
         # Spot, IMDSv2 and Amazon-owned images only
-        self.assertIn('"ec2:InstanceMarketType" = "spot"', tf)
-        self.assertIn('"ec2:MetadataHttpTokens" = "required"', tf)
+        run = tf[tf.index('Sid    = "RunTaggedSmallSpotInstances"'):tf.index('Sid    = "RunInstancesRootVolume"')]
+        self.assertIn('"ec2:InstanceMarketType" = "spot"', run)
+        self.assertIn('"ec2:MetadataHttpTokens" = "required"', run)
+        self.assertIn('"aws:RequestTag/Project" = "sandbox-bench"', run)
+        self.assertIn('"aws:RequestTag/Purpose" = "sandbox-bench"', run)
+        self.assertIn('"aws:RequestTag/Name" = "sandbox-bench-*"', run)
         self.assertIn('StringEquals = { "ec2:Owner" = "amazon" }', tf)
         # The root volume is not required to carry a request tag (the benchmark tags only the instance)
         vol = tf[tf.index('Sid    = "RunInstancesRootVolume"'):tf.index('Sid      = "RunInstancesAmazonImagesOnly"')]

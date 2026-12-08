@@ -341,6 +341,7 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
             "ec2:InstanceMarketType" = "spot"
             "ec2:MetadataHttpTokens" = "required"
           }
+          StringEqualsIfExists        = { "aws:RequestTag/Purpose" = "sandbox-bench" }
           StringLike                  = { "aws:RequestTag/Name" = "sandbox-bench-*" }
           "ForAllValues:StringEquals" = { "aws:TagKeys" = local.sandbox_bench_tag_keys }
         }
@@ -393,8 +394,11 @@ resource "aws_iam_role_policy" "sandbox_bench_runner" {
           "arn:aws:ec2:us-west-1:${local.sandbox_bench_account}:volume/*",
         ]
         Condition = {
-          StringEquals                = { "ec2:CreateAction" = "RunInstances" }
-          StringEqualsIfExists        = { "aws:RequestTag/Project" = "sandbox-bench" }
+          StringEquals = { "ec2:CreateAction" = "RunInstances" }
+          StringEqualsIfExists = {
+            "aws:RequestTag/Project" = "sandbox-bench"
+            "aws:RequestTag/Purpose" = "sandbox-bench"
+          }
           StringLikeIfExists          = { "aws:RequestTag/Name" = "sandbox-bench-*" }
           "ForAllValues:StringEquals" = { "aws:TagKeys" = local.sandbox_bench_tag_keys }
         }
