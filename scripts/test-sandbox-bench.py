@@ -43,7 +43,7 @@ class SandboxBenchTests(unittest.TestCase):
     def test_terraform_least_privilege_boundaries(self):
         tf = (ROOT / "sandbox-bench.tf").read_text()
         # OIDC locked strictly to ejc3/sandbox-bench main branch
-        self.assertIn('"repo:ejc3/sandbox-bench:ref:refs/heads/main"', tf)
+        self.assertIn('"repo:ejc3@1694850/sandbox-bench@1488163181:ref:refs/heads/main"', tf)
         self.assertNotIn("StringLike", tf)
         # Deny-by-default secret policy
         self.assertIn("OnlyAdminsAndSandboxBenchRunner", tf)
