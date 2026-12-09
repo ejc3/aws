@@ -508,6 +508,42 @@ resource "aws_s3_object" "fcvm_fleet_ops_initial_state" {
   }
 }
 
+# A shell on a staging GPU host through Session Manager, for a host that is running but whose agent has not
+# reached the coordinator (ejc3/fcvm#2418). Staging hosts only: production hosts stay out of reach. The hosts
+# already carry AmazonSSMManagedInstanceCore (fcvm-fleet.tf fcvm_fleet_ssm); sessions are logged by CloudTrail.
+resource "aws_iam_role_policy" "fcvm_fleet_terraform_stage_host_sessions" {
+  provider = aws.fcvm_fleet
+  name     = "sessions-on-staging-gpu-hosts"
+  role     = aws_iam_role.fcvm_fleet_terraform.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "StartSessionsOnStagingHosts"
+        Effect   = "Allow"
+        Action   = "ssm:StartSession"
+        Resource = "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*"
+        Condition = { StringEquals = {
+          "ssm:resourceTag/Purpose" = "fcvm-fleet-host"
+          "ssm:resourceTag/Fleet"   = local.fcvm_fleet_stage.fleet
+        } }
+      },
+      {
+        Sid      = "TheShellDocument"
+        Effect   = "Allow"
+        Action   = "ssm:StartSession"
+        Resource = "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell"
+      },
+      {
+        Sid      = "OwnSessionsOnly"
+        Effect   = "Allow"
+        Action   = ["ssm:TerminateSession", "ssm:ResumeSession"]
+        Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
+      },
+    ]
+  })
+}
+
 resource "aws_iam_role_policy" "fcvm_fleet_terraform_ops" {
   provider = aws.fcvm_fleet
   role     = aws_iam_role.fcvm_fleet_terraform.name
