@@ -1789,6 +1789,17 @@ class StageSubzoneCertificateTests(unittest.TestCase):
         # The broadcast secret names the channel whose stream the metric asks about.
         self.assertIn("channel_arn      = aws_ivs_channel.fcvm_fleet_broadcast[0].arn", (ROOT / "fcvm-fleet-broadcast.tf").read_text())
 
+    def test_host_console_read_is_attached_without_using_the_roles_inline_policy_quota(self):
+        policy = block('resource "aws_iam_policy" "fcvm_fleet_coordinator_host_console"')
+        self.assertIn('Action    = "ec2:GetConsoleOutput"', policy)
+        self.assertIn('Resource  = "arn:aws:ec2:*:*:instance/*"', policy)
+        self.assertIn('"ec2:ResourceTag/Purpose" = "fcvm-fleet-host"', policy)
+        self.assertIn('"aws:RequestedRegion" = local.fcvm_fleet_regions', policy)
+        attach = block('resource "aws_iam_role_policy_attachment" "fcvm_fleet_coordinator_host_console"')
+        self.assertIn("role       = aws_iam_role.fcvm_fleet_coordinator_task.name", attach)
+        self.assertIn("policy_arn = aws_iam_policy.fcvm_fleet_coordinator_host_console.arn", attach)
+        self.assertNotIn("ec2:GetConsoleOutput", block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"'))
+
 
 def tf_code(text):
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#")) + "\n"
@@ -1916,7 +1927,7 @@ class ProdStackTests(unittest.TestCase):
         staging = block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"')
         sids = lambda text: set(re.findall(r'Sid\s+= "(\w+)"', text))
         prod_only = {"StateObjectEarlierVersions", "StateObjectVersionList", "PassTheProdHostAndTileRolesOnly",
-                     "AskWhetherTheProdBroadcastIsLive"}
+                     "AskWhetherTheProdBroadcastIsLive", "ReadFleetHostConsoles"}
         self.assertEqual(sids(launch) | sids(task) - prod_only,
                          sids(staging) - {"PassTheHostAndTileRolesOnly"})
         # The prod scope policy (Fleet=prod) is attached to the prod task role.
