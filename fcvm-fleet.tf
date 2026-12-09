@@ -467,7 +467,16 @@ resource "aws_iam_role" "fcvm_fleet_host" {
   tags = { Name = "fcvm-fleet-host", Fleet = local.fcvm_fleet_stage.fleet }
 }
 
-# The certificate, the agents' Access service token and the release artifacts; nothing else (no EC2, no other S3).
+# The certificate, the agents' Access service token, the release artifacts and its own log streams; nothing else
+# (no EC2, no other S3).
+# A GPU host's boot and agent logs (cloud-init and the agent's journal), shipped by the host itself: the only
+# record of why a host's agent never reached the coordinator (ejc3/fcvm#2418).
+resource "aws_cloudwatch_log_group" "fcvm_fleet_host" {
+  provider          = aws.fcvm_fleet
+  name              = "/fcvm/fleet-hosts/${local.fcvm_fleet_stage.fleet}"
+  retention_in_days = 30
+}
+
 resource "aws_iam_role_policy" "fcvm_fleet_host" {
   provider = aws.fcvm_fleet
   name     = "fleet-host"
@@ -475,6 +484,12 @@ resource "aws_iam_role_policy" "fcvm_fleet_host" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      {
+        Sid      = "ShipTheHostLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
+        Resource = "${aws_cloudwatch_log_group.fcvm_fleet_host.arn}:*"
+      },
       {
         Sid      = "ReadTheCertificateAndTheAgentToken"
         Effect   = "Allow"

@@ -468,6 +468,21 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe" {
         Resource = [for c in local.fcvm_fleet_observed_clusters :
         "arn:aws:logs:${local.fcvm_fleet_home_region}:${local.fcvm_fleet_account_id}:log-group:/ecs/${c}-coordinator:*"]
       },
+      {
+        # The GPU hosts' own boot and agent logs (fcvm-fleet.tf fcvm_fleet_host, fcvm-fleet-prod.tf).
+        Sid      = "TheHostLogs"
+        Effect   = "Allow"
+        Action   = ["logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams"]
+        Resource = "arn:aws:logs:${local.fcvm_fleet_home_region}:${local.fcvm_fleet_account_id}:log-group:/fcvm/fleet-hosts/*:*"
+      },
+      {
+        # A live GPU host's serial console, for a host whose agent has not reached the coordinator.
+        Sid       = "TheHostConsoles"
+        Effect    = "Allow"
+        Action    = "ec2:GetConsoleOutput"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host" } }
+      },
       ], [for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill : {
         Sid      = "InvokeTheProdSpotDrill"
         Effect   = "Allow"
