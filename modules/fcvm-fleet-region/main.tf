@@ -112,6 +112,18 @@ variable "alert_email" {
   type        = string
 }
 
+variable "host_log_group" {
+  description = "The CloudWatch log group a host ships its boot journal and cloud-init output to (fcvm fleet/ami/host/log-ship.py, FLEET_LOG_GROUP in /etc/fcvm-fleet/log.env); empty ships nothing"
+  type        = string
+  default     = ""
+}
+
+variable "host_log_region" {
+  description = "The region of host_log_group (FLEET_LOG_REGION)"
+  type        = string
+  default     = ""
+}
+
 variable "host_agent_args" {
   description = "The host agent's arguments (fcvm fleet agent, FLEET_AGENT_ARGS in /etc/fcvm-fleet/agent.env); empty leaves the agent off"
   type        = string
@@ -288,6 +300,13 @@ locals {
     set -eu
     ${var.ip_options_bootstrap}
     echo "fcvm-fleet host booted $(date -u +%FT%TZ)" > /var/log/fcvm-fleet-boot.log
+    %{if var.host_log_group != ""~}
+    # First, so a boot that fails later still ships its journal and this script's output (ejc3/fcvm
+    # fleet/ami/host/fcvm-fleet-log-ship.service). An image from before that unit has none to start.
+    install -d -m 0755 /etc/fcvm-fleet
+    printf 'FLEET_LOG_GROUP=%s\nFLEET_LOG_REGION=%s\n' '${var.host_log_group}' '${var.host_log_region}' > /etc/fcvm-fleet/log.env
+    if [ -e /etc/systemd/system/fcvm-fleet-log-ship.service ]; then systemctl start --no-block fcvm-fleet-log-ship.service; fi
+    %{endif~}
     %{if var.host_agent_args != ""~}
     install -d -m 0755 /etc/fcvm-fleet
     %{if var.minecraft_java_access != null~}

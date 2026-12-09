@@ -477,6 +477,11 @@ resource "aws_iam_role" "fcvm_fleet_host" {
 # (no EC2, no other S3).
 # A GPU host's boot and agent logs (cloud-init and the agent's journal), shipped by the host itself: the only
 # record of why a host's agent never reached the coordinator (ejc3/fcvm#2418).
+# Both stacks' host log groups are made by the fleet provider, and every region's hosts write to them there.
+locals {
+  fcvm_fleet_host_log_region = split(":", aws_cloudwatch_log_group.fcvm_fleet_host.arn)[3]
+}
+
 resource "aws_cloudwatch_log_group" "fcvm_fleet_host" {
   provider          = aws.fcvm_fleet
   name              = "/fcvm/fleet-hosts/${local.fcvm_fleet_stage.fleet}"
@@ -584,6 +589,8 @@ module "fcvm_fleet_east2" {
   alert_topic               = false
   alert_email               = local.browser_manager_owner
   host_agent_args           = local.fcvm_fleet_host_agent_args
+  host_log_group            = aws_cloudwatch_log_group.fcvm_fleet_host.name
+  host_log_region           = local.fcvm_fleet_host_log_region
   tile_tls_secret           = data.aws_secretsmanager_secret_versions.fcvm_fleet_stage_tls.secret_name
   slot_tls_ports            = local.fcvm_fleet_ipv4_viewer_ports["us-east-2"]
   windows_count             = local.fcvm_fleet_host_windows
@@ -614,6 +621,8 @@ module "fcvm_fleet_west2" {
   alert_topic               = false
   alert_email               = local.browser_manager_owner
   host_agent_args           = local.fcvm_fleet_host_agent_args
+  host_log_group            = aws_cloudwatch_log_group.fcvm_fleet_host.name
+  host_log_region           = local.fcvm_fleet_host_log_region
   tile_tls_secret           = data.aws_secretsmanager_secret_versions.fcvm_fleet_stage_tls.secret_name
   slot_tls_ports            = local.fcvm_fleet_ipv4_viewer_ports["us-west-2"]
   windows_count             = local.fcvm_fleet_host_windows
@@ -639,6 +648,8 @@ module "fcvm_fleet_east1" {
   hosts_enabled                 = local.fcvm_fleet_hosts_enabled && contains(local.fcvm_fleet_coordinator_host_regions.stage, "us-east-1")
   alert_email                   = local.browser_manager_owner
   host_agent_args               = local.fcvm_fleet_host_agent_args
+  host_log_group                = aws_cloudwatch_log_group.fcvm_fleet_host.name
+  host_log_region               = local.fcvm_fleet_host_log_region
   tile_tls_secret               = data.aws_secretsmanager_secret_versions.fcvm_fleet_stage_tls.secret_name
   # Keep potato mode for the current host, the retained rollback images and the publisher's us-east-1 copy of each
   # reviewed build-region host (fcvm-fleet-ami-release.tf), once it exists.
