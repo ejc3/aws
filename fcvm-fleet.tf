@@ -1141,15 +1141,6 @@ resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task" {
         Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"], "aws:RequestedRegion" = local.fcvm_fleet_regions } }
       },
       {
-        # Read a GPU host's console before terminating it because its agent never said hello
-        # (ejc3/fcvm#2418): GPU hosts ship no logs, so the console is the only record of why.
-        Sid       = "ReadFleetHostConsoles"
-        Effect    = "Allow"
-        Action    = "ec2:GetConsoleOutput"
-        Resource  = "arn:aws:ec2:*:*:instance/*"
-        Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host", "aws:RequestedRegion" = local.fcvm_fleet_regions } }
-      },
-      {
         # The tile pool (ejc3/fcvm#1273): stop a tile into the pool when the fleet sleeps and start it at the next wake.
         Sid       = "StartAndStopTilesOnly"
         Effect    = "Allow"
@@ -1226,6 +1217,31 @@ resource "aws_iam_role_policy_attachment" "fcvm_fleet_state_recovery" {
   provider   = aws.fcvm_fleet
   role       = aws_iam_role.fcvm_fleet_coordinator_task.name
   policy_arn = aws_iam_policy.fcvm_fleet_state_recovery.arn
+}
+
+# Read a GPU host's console before terminating it because its agent never said hello
+# (ejc3/fcvm#2418). A managed policy, because the task role's inline policy is at IAM's
+# 10,240-byte aggregate size limit.
+resource "aws_iam_policy" "fcvm_fleet_coordinator_host_console" {
+  provider    = aws.fcvm_fleet
+  name        = "fcvm-fleet-coordinator-host-console"
+  description = "Read console output of staging fleet GPU hosts."
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "ReadFleetHostConsoles"
+      Effect    = "Allow"
+      Action    = "ec2:GetConsoleOutput"
+      Resource  = "arn:aws:ec2:*:*:instance/*"
+      Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host", "aws:RequestedRegion" = local.fcvm_fleet_regions } }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "fcvm_fleet_coordinator_host_console" {
+  provider   = aws.fcvm_fleet
+  role       = aws_iam_role.fcvm_fleet_coordinator_task.name
+  policy_arn = aws_iam_policy.fcvm_fleet_coordinator_host_console.arn
 }
 
 # The existing coordinator role is near its aggregate inline policy limit.
