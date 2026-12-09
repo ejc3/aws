@@ -1341,33 +1341,48 @@ class SlotV4Tests(unittest.TestCase):
         base = decl["gpu_host_ipv4"]["base"]
         self.assertIn('fcvm_fleet_published_ports    = jsondecode(file("${path.module}/fcvm-fleet-published-ports.json"))', TF)
         self.assertIn("fcvm_fleet_slot_tls_port_base = local.fcvm_fleet_published_ports.gpu_host_ipv4.base", TF)
-        for local, mode in (("fcvm_fleet_host_gpu_slots", "slot"), ("fcvm_fleet_host_windows", "windows"),
-                            ("fcvm_fleet_host_minecraft", "minecraft")):
+        for local, mode in (("fcvm_fleet_host_gpu_slots", "slot"), ("fcvm_fleet_host_windows", "windows")):
             self.assertRegex(TF, rf"{local}\s+= local\.fcvm_fleet_tls_port_ranges\.{mode}\.count\b")
+        self.assertFalse(ranges["minecraft"]["published"])
+        stage_mc = int(re.search(r"(?m)^  fcvm_fleet_host_minecraft\s+= (\d+)$", TF)[1])
+        self.assertTrue(0 < stage_mc <= ranges["minecraft"]["count"], stage_mc)
         self.assertNotRegex(TF, r"fcvm_fleet_slot_tls_port_base\s+=\s+\d", "the base is a literal again")
         # Every region's range is one expression over the declaration; regions differ only in which modes they admit.
         ports = re.search(r"  fcvm_fleet_ipv4_viewer_ports = \{(.*?)\n  \} \}", TF, re.S)[1]
-        self.assertIn("from = local.fcvm_fleet_slot_tls_port_base + min([for m in modes : "
-                      "local.fcvm_fleet_tls_port_ranges[m].offset]...)", ports)
-        self.assertIn("to   = local.fcvm_fleet_slot_tls_port_base + max([for m in modes : "
-                      "local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count]...) - 1", ports)
+        self.assertIn("from = local.fcvm_fleet_slot_tls_port_base + min(concat([for m in modes : "
+                      "local.fcvm_fleet_tls_port_ranges[m].offset], [for r in local.fcvm_fleet_ipv4_retired_ports[region] : "
+                      "r.offset])...)", ports)
+        self.assertIn("to   = local.fcvm_fleet_slot_tls_port_base + max(concat([for m in modes : "
+                      "local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count], "
+                      "[for r in local.fcvm_fleet_ipv4_retired_ports[region] : r.offset + r.count])...) - 1", ports)
+        retired_blk = re.search(r"  fcvm_fleet_ipv4_retired_ports = \{(.*?)\n  \}", TF, re.S)[1]
+        self.assertIn(f'"us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? '
+                      "local.fcvm_fleet_published_ports.gpu_host_ipv4.retired : []", retired_blk)
+        self.assertRegex(retired_blk, r'(?m)^    "us-east-2" = \[\]$')
+        self.assertRegex(retired_blk, r'(?m)^    "us-west-2" = \[\]$')
         self.assertNotRegex(ports, r"\b20\d\d\d\b", "a port number is written into the expression")
         # Only us-east-1 may add the extra ports; closing its gate reuses the ordinary GPU slot range.
         gate = "fcvm_fleet_extra_ipv4_viewer_ports_enabled"
         self.assertRegex(block(f'variable "{gate}"'), r"(?m)^  default\s*= true$")
         modes = re.search(r"  fcvm_fleet_ipv4_viewer_modes = \{(.*?)\n  \}", TF, re.S)[1]
         self.assertIn(f'"us-east-1" = var.{gate} ? [', modes)
-        self.assertIn('for m in keys(local.fcvm_fleet_tls_port_ranges) : m if m != "aggregate" || local.fcvm_fleet_aggregated', modes)
+        self.assertIn('for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated)', modes)
         self.assertIn('] : ["slot"]', modes)
         self.assertRegex(modes, r'(?m)^    "us-east-2" = \["slot"\]$')
         self.assertRegex(modes, r'(?m)^    "us-west-2" = \["slot"\]$')
         self.assertIn("fcvm_fleet_aggregate_tls_port = local.fcvm_fleet_slot_tls_port_base + "
                       "local.fcvm_fleet_tls_port_ranges.aggregate.offset", TF)
-        # What that evaluates to today: the range admits every place, and the aggregator's port is the one after.
-        end = max(r["offset"] + r["count"] for m, r in ranges.items() if m != "aggregate")
+        # Published + retired ranges admit 20200..20215; host-local Minecraft range (21200+) stays outside the SG.
+        retired = decl["gpu_host_ipv4"]["retired"]
+        end = max([r["offset"] + r["count"] for m, r in ranges.items() if r["published"] and m != "aggregate"] +
+                  [r["offset"] + r["count"] for r in retired])
         self.assertEqual((base, base + end - 1, base + ranges["aggregate"]["offset"]), (20200, 20215, 20216))
-        self.assertEqual({m: (base + r["offset"], r["count"]) for m, r in ranges.items()},
-                         {"slot": (20200, 8), "windows": (20208, 4), "minecraft": (20212, 4), "aggregate": (20216, 1)})
+        self.assertEqual({m: (base + r["offset"], r["count"], r["published"]) for m, r in ranges.items()},
+                         {"slot": (20200, 8, True), "windows": (20208, 4, True), "aggregate": (20216, 1, True),
+                          "minecraft": (21200, 1024, False)})
+        self.assertEqual([(r["mode"], base + r["offset"], r["count"]) for r in retired], [("minecraft", 20212, 4)])
+        self.assertGreater(base + ranges["minecraft"]["offset"],
+                           base + max(r["offset"] + r["count"] for r in ranges.values() if r["published"]))
         # The counts the agent is started with are the ones the range was sized for, in every region.
         self.assertIn('agent_args="$agent_args --windows ${var.windows_count}"', MOD)
         self.assertIn('agent_args="$agent_args --minecraft ${var.minecraft_count}"', MOD)
