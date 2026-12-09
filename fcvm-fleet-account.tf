@@ -351,11 +351,38 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_gpubox" {
         NotResource = local.fcvm_fleet_ops_parameters
       },
       {
+        # Keep StartSession denied everywhere except staging GPU hosts and the interactive shell document
+        # (fcvm_fleet_terraform_stage_host_sessions below). Split across three Deny statements because
+        # StartSession authorizes both the target instance and the document, and IAM ANDs keys inside one
+        # StringNotEquals block.
+        Sid    = "NeverStartSessionsOnOtherResources"
+        Effect = "Deny"
+        Action = "ssm:StartSession"
+        NotResource = [
+          "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*",
+          "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell",
+        ]
+      },
+      {
+        Sid       = "NeverStartSessionsOffFleetHosts"
+        Effect    = "Deny"
+        Action    = "ssm:StartSession"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringNotEquals = { "ssm:resourceTag/Purpose" = "fcvm-fleet-host" } }
+      },
+      {
+        Sid       = "NeverStartSessionsOffStagingFleet"
+        Effect    = "Deny"
+        Action    = "ssm:StartSession"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringNotEquals = { "ssm:resourceTag/Fleet" = local.fcvm_fleet_stage.fleet } }
+      },
+      {
         # Already outside the allow list above; denied by name so a later broad grant cannot reopen them.
         Sid    = "NeverSecretsIamOrWhatWorkloadsRun"
         Effect = "Deny"
         Action = ["secretsmanager:*", "kms:Decrypt", "iam:Create*", "iam:Put*", "iam:Attach*", "iam:Update*", "iam:Delete*", "iam:Detach*",
-        "iam:AddRoleToInstanceProfile", "ssm:StartSession", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"]
+        "iam:AddRoleToInstanceProfile", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"]
         Resource = "*"
       },
     ]

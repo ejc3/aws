@@ -146,6 +146,7 @@ class GpuboxRoleTests(unittest.TestCase):
         self.assertEqual(attached, {
             "fcvm_fleet_terraform_gpubox", "fcvm_fleet_terraform_g_admission", "fcvm_fleet_terraform_observe",
             "fcvm_fleet_operate_budget_drill", "fcvm_fleet_terraform_ops", "fcvm_fleet_terraform_lambda",
+            "fcvm_fleet_terraform_stage_host_sessions",
         })
 
     def test_every_allowed_action_is_a_gpubox_call(self):
@@ -203,16 +204,30 @@ class GpuboxRoleTests(unittest.TestCase):
                 self.assertEqual(sid, "PassOnlyTheGpuboxRole")
 
     def test_secrets_iam_and_what_workloads_run_are_denied_by_name(self):
-        deny = self.statements()["NeverSecretsIamOrWhatWorkloadsRun"]
+        stmts = self.statements()
+        deny = stmts["NeverSecretsIamOrWhatWorkloadsRun"]
         self.assertRegex(deny, r'Effect\s+= "Deny"')
-        for action in ("secretsmanager:*", "iam:Put*", "iam:Attach*", "iam:Update*", "ssm:StartSession",
+        for action in ("secretsmanager:*", "iam:Put*", "iam:Attach*", "iam:Update*",
                        "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"):
             self.assertIn(f'"{action}"', deny)
         self.assertNotIn('"ssm:PutParameter"', deny)
-        scoped_deny = self.statements()["NeverWriteOtherParameters"]
+        self.assertNotIn('"ssm:StartSession"', deny)
+        scoped_deny = stmts["NeverWriteOtherParameters"]
         self.assertRegex(scoped_deny, r'Effect\s+= "Deny"')
         self.assertEqual(self.actions(scoped_deny), {"ssm:PutParameter"})
         self.assertRegex(scoped_deny, r'NotResource\s+= local\.fcvm_fleet_ops_parameters')
+        # StartSession stays explicitly denied outside staging GPU hosts and SSM-SessionManagerRunShell
+        for sid in ("NeverStartSessionsOnOtherResources", "NeverStartSessionsOffFleetHosts", "NeverStartSessionsOffStagingFleet"):
+            self.assertRegex(stmts[sid], r'Effect\s+= "Deny"')
+            self.assertEqual(self.actions(stmts[sid]), {"ssm:StartSession"})
+        self.assertIn("document/SSM-SessionManagerRunShell", stmts["NeverStartSessionsOnOtherResources"])
+        self.assertIn('"ssm:resourceTag/Purpose" = "fcvm-fleet-host"', stmts["NeverStartSessionsOffFleetHosts"])
+        self.assertIn('"ssm:resourceTag/Fleet" = local.fcvm_fleet_stage.fleet', stmts["NeverStartSessionsOffStagingFleet"])
+        sess = block('resource "aws_iam_role_policy" "fcvm_fleet_terraform_stage_host_sessions"')
+        self.assertIn('"ssm:resourceTag/Purpose" = "fcvm-fleet-host"', sess)
+        self.assertIn('"ssm:resourceTag/Fleet"   = local.fcvm_fleet_stage.fleet', sess)
+        self.assertIn("document/SSM-SessionManagerRunShell", sess)
+        self.assertIn("session/$${aws:userid}-*", sess)
 
     def test_a_gpubox_reads_no_secret(self):
         pol = block('resource "aws_iam_role_policy" "fcvm_fleet_gpubox"')
