@@ -480,7 +480,7 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe" {
         Sid       = "TheHostConsoles"
         Effect    = "Allow"
         Action    = "ec2:GetConsoleOutput"
-        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Resource  = "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*"
         Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host" } }
       },
       ], [for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill : {
