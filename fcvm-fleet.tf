@@ -180,7 +180,8 @@ locals {
   fcvm_fleet_slot_tls_port_base = local.fcvm_fleet_published_ports.gpu_host_ipv4.base
   fcvm_fleet_host_gpu_slots     = local.fcvm_fleet_tls_port_ranges.slot.count # a g4dn.metal's T4s
   fcvm_fleet_host_windows       = local.fcvm_fleet_tls_port_ranges.windows.count
-  fcvm_fleet_host_minecraft     = local.fcvm_fleet_tls_port_ranges.minecraft.count
+  # Minecraft's range is host-local (ejc3/fcvm#2119); keep the standing 4-server count here until #1163 raises staging.
+  fcvm_fleet_host_minecraft = 4
 
   # Aggregated streaming (ejc3/fcvm#1232): each GPU host's aggregator, and the EC2 half's beside the coordinator, serve
   # browsers with TLS under per-launch names (agg-<host>-<token>, agg-ec2-<token>). Off: the page runs direct (one stream
@@ -202,14 +203,19 @@ locals {
   # fcvm changes reaches every region's group together.
   fcvm_fleet_ipv4_viewer_modes = {
     "us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? [
-      for m in keys(local.fcvm_fleet_tls_port_ranges) : m if m != "aggregate" || local.fcvm_fleet_aggregated
+      for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated)
     ] : ["slot"]
     "us-east-2" = ["slot"]
     "us-west-2" = ["slot"]
   }
+  fcvm_fleet_ipv4_retired_ports = {
+    "us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? local.fcvm_fleet_published_ports.gpu_host_ipv4.retired : []
+    "us-east-2" = []
+    "us-west-2" = []
+  }
   fcvm_fleet_ipv4_viewer_ports = { for region, modes in local.fcvm_fleet_ipv4_viewer_modes : region => {
-    from = local.fcvm_fleet_slot_tls_port_base + min([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset]...)
-    to   = local.fcvm_fleet_slot_tls_port_base + max([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count]...) - 1
+    from = local.fcvm_fleet_slot_tls_port_base + min(concat([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset], [for r in local.fcvm_fleet_ipv4_retired_ports[region] : r.offset])...)
+    to   = local.fcvm_fleet_slot_tls_port_base + max(concat([for m in modes : local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count], [for r in local.fcvm_fleet_ipv4_retired_ports[region] : r.offset + r.count])...) - 1
   } }
   fcvm_fleet_host_agent_args = join(" ", concat([
     "--dial wss://${local.fcvm_dev_agent_path}",
