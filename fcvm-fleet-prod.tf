@@ -614,6 +614,15 @@ resource "aws_iam_role_policy" "fcvm_fleet_prod_coordinator_task" {
         Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"], "aws:RequestedRegion" = [local.fcvm_fleet_prod_region] } }
       },
       {
+        # Read a GPU host's console before terminating it because its agent never said hello
+        # (ejc3/fcvm#2418): GPU hosts ship no logs, so the console is the only record of why.
+        Sid       = "ReadFleetHostConsoles"
+        Effect    = "Allow"
+        Action    = "ec2:GetConsoleOutput"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host", "aws:RequestedRegion" = [local.fcvm_fleet_prod_region] } }
+      },
+      {
         Sid       = "StartAndStopTilesOnly"
         Effect    = "Allow"
         Action    = ["ec2:StartInstances", "ec2:StopInstances"]
