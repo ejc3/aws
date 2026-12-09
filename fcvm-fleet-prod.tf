@@ -211,6 +211,15 @@ resource "aws_iam_role" "fcvm_fleet_prod_host" {
 }
 
 # Prod's certificate and prod's agent token, and the release artifacts (the asset bucket is shared, read only).
+# A GPU host's boot and agent logs, shipped by the host itself (as fcvm_fleet_host in fcvm-fleet.tf).
+resource "aws_cloudwatch_log_group" "fcvm_fleet_prod_host" {
+  count             = local.fcvm_fleet_prod
+  provider          = aws.fcvm_fleet
+  name              = "/fcvm/fleet-hosts/${local.fcvm_fleet_prod_stack.prefix}"
+  retention_in_days = 30
+  tags              = local.fcvm_fleet_prod_tags
+}
+
 resource "aws_iam_role_policy" "fcvm_fleet_prod_host" {
   count    = local.fcvm_fleet_prod
   provider = aws.fcvm_fleet
@@ -219,6 +228,12 @@ resource "aws_iam_role_policy" "fcvm_fleet_prod_host" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      {
+        Sid      = "ShipTheHostLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
+        Resource = "${aws_cloudwatch_log_group.fcvm_fleet_prod_host[0].arn}:*"
+      },
       {
         Sid      = "ReadTheCertificateAndTheAgentToken"
         Effect   = "Allow"
@@ -612,6 +627,15 @@ resource "aws_iam_role_policy" "fcvm_fleet_prod_coordinator_task" {
         Action    = "ec2:TerminateInstances"
         Resource  = "arn:aws:ec2:*:*:instance/*"
         Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"], "aws:RequestedRegion" = [local.fcvm_fleet_prod_region] } }
+      },
+      {
+        # Read a GPU host's console before terminating it because its agent never said hello
+        # (ejc3/fcvm#2418): GPU hosts ship no logs, so the console is the only record of why.
+        Sid       = "ReadFleetHostConsoles"
+        Effect    = "Allow"
+        Action    = "ec2:GetConsoleOutput"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host", "aws:RequestedRegion" = [local.fcvm_fleet_prod_region] } }
       },
       {
         Sid       = "StartAndStopTilesOnly"

@@ -279,7 +279,9 @@ class ObserveTests(unittest.TestCase):
         actions = {name for field in action_fields for name in re.findall(r'"([^"]+)"', field)}
         self.assertEqual(actions, {"ecs:DescribeClusters", "ecs:DescribeServices", "ecs:ListServices", "ecs:ListTasks",
                                    "ecs:DescribeTasks", "logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams",
-                                   "lambda:InvokeFunction"})
+                                   "ec2:GetConsoleOutput", "lambda:InvokeFunction"})
+        self.assertIn("log-group:/fcvm/fleet-hosts/*:*", pol)
+        self.assertIn('"ec2:ResourceTag/Purpose" = "fcvm-fleet-host"', pol)
         self.assertIn("for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill", pol)
         self.assertIn("Resource = broker.arn", pol)
 
