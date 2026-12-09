@@ -351,11 +351,38 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_gpubox" {
         NotResource = local.fcvm_fleet_ops_parameters
       },
       {
+        # Keep StartSession denied everywhere except staging GPU hosts and the interactive shell document
+        # (fcvm_fleet_terraform_stage_host_sessions below). Split across three Deny statements because
+        # StartSession authorizes both the target instance and the document, and IAM ANDs keys inside one
+        # StringNotEquals block.
+        Sid    = "NeverStartSessionsOnOtherResources"
+        Effect = "Deny"
+        Action = "ssm:StartSession"
+        NotResource = [
+          "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*",
+          "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell",
+        ]
+      },
+      {
+        Sid       = "NeverStartSessionsOffFleetHosts"
+        Effect    = "Deny"
+        Action    = "ssm:StartSession"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringNotEquals = { "ssm:resourceTag/Purpose" = "fcvm-fleet-host" } }
+      },
+      {
+        Sid       = "NeverStartSessionsOffStagingFleet"
+        Effect    = "Deny"
+        Action    = "ssm:StartSession"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringNotEquals = { "ssm:resourceTag/Fleet" = local.fcvm_fleet_stage.fleet } }
+      },
+      {
         # Already outside the allow list above; denied by name so a later broad grant cannot reopen them.
         Sid    = "NeverSecretsIamOrWhatWorkloadsRun"
         Effect = "Deny"
         Action = ["secretsmanager:*", "kms:Decrypt", "iam:Create*", "iam:Put*", "iam:Attach*", "iam:Update*", "iam:Delete*", "iam:Detach*",
-        "iam:AddRoleToInstanceProfile", "ssm:StartSession", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"]
+        "iam:AddRoleToInstanceProfile", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"]
         Resource = "*"
       },
     ]
@@ -521,6 +548,42 @@ resource "aws_s3_object" "fcvm_fleet_ops_initial_state" {
     # The project backend owns the object and its metadata after bootstrap.
     ignore_changes = all
   }
+}
+
+# A shell on a staging GPU host through Session Manager, for a host that is running but whose agent has not
+# reached the coordinator (ejc3/fcvm#2418). Staging hosts only: production hosts stay out of reach. The hosts
+# already carry AmazonSSMManagedInstanceCore (fcvm-fleet.tf fcvm_fleet_ssm); sessions are logged by CloudTrail.
+resource "aws_iam_role_policy" "fcvm_fleet_terraform_stage_host_sessions" {
+  provider = aws.fcvm_fleet
+  name     = "sessions-on-staging-gpu-hosts"
+  role     = aws_iam_role.fcvm_fleet_terraform.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "StartSessionsOnStagingHosts"
+        Effect   = "Allow"
+        Action   = "ssm:StartSession"
+        Resource = "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*"
+        Condition = { StringEquals = {
+          "ssm:resourceTag/Purpose" = "fcvm-fleet-host"
+          "ssm:resourceTag/Fleet"   = local.fcvm_fleet_stage.fleet
+        } }
+      },
+      {
+        Sid      = "TheShellDocument"
+        Effect   = "Allow"
+        Action   = "ssm:StartSession"
+        Resource = "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell"
+      },
+      {
+        Sid      = "OwnSessionsOnly"
+        Effect   = "Allow"
+        Action   = ["ssm:TerminateSession", "ssm:ResumeSession"]
+        Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
+      },
+    ]
+  })
 }
 
 resource "aws_iam_role_policy" "fcvm_fleet_terraform_ops" {
