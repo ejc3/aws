@@ -145,6 +145,18 @@ for _ in $(seq 1 10); do
 done
   SEC
 
+  # IPv6 forwarding on a box that runs VMs (the kvm flavors, found by /dev/kvm): fcvm's routed network mode needs the host
+  # to forward between a VM's veth and the uplink, and its preflight refuses the VM otherwise (ejc3/aws#1316). Live now,
+  # and in sysctl.d for a later reboot. The uplink keeps its router-advertised default route: systemd-networkd handles the
+  # advertisements itself on this image (the kernel's accept_ra is 0), and goes on doing so with forwarding on, with DHCPv6
+  # configured or not (an --open box), across a restart of networkd (checked on home pboxes, 2026-12-11).
+  pbox_kvm_ipv6_forwarding = <<-FWD
+if [ -e /dev/kvm ]; then
+  echo net.ipv6.conf.all.forwarding=1 > /etc/sysctl.d/90-pbox-ipv6-forwarding.conf
+  sysctl -p /etc/sysctl.d/90-pbox-ipv6-forwarding.conf
+fi
+  FWD
+
   # GPU passthrough host (the kvm-gpu flavors): every NVIDIA PCI function (vendor 0x10de) goes to vfio-pci, so fcvm can hand
   # it to a microVM. A box without one skips all of it. The host never gets an NVIDIA driver: driverctl's override binds
   # vfio-pci now and again at every boot (its udev rule sets driver_override before a driver can probe), and vfio-pci is

@@ -2761,8 +2761,8 @@ the next run would remove.
 `up` needs a flavor (`pbox-flavors.tf`), and with none it prints the menu and launches nothing. A flavor is a shape and
 a size: `compute` (2 GiB per vCPU, CPU-bound work), `general` (4 GiB), `memory` (8 GiB, memory-bound work), `storage`
 (8 GiB plus local NVMe at `/mnt/nvme`, gone with the box: local-disk-bound work), each in 32, 48, 96 and 192 vCPU, and
-`kvm-64`, `kvm-96` and `kvm-192` (bare metal with `/dev/kvm`, slow to boot, the owner's slots only). Pick the smallest that fits the
-work: a smaller box costs less and finds Spot capacity more often.
+`kvm-64`, `kvm-96` and `kvm-192` (bare metal with `/dev/kvm` and IPv6 forwarding on, slow to boot, the owner's slots
+only). Pick the smallest that fits the work: a smaller box costs less and finds Spot capacity more often.
 
 For a single VM or a test lane, `kvm-64` tries `c7g.metal` (128 GiB), `m7g.metal` (256 GiB), then
 `r7g.metal` (512 GiB). All three use Graviton3 and EBS scratch. The fifth candidate for `kvm-96`, `r8g.metal-24xl`, also uses EBS

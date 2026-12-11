@@ -690,6 +690,36 @@ class SecurityUpdatesAtBoot(unittest.TestCase):
                 self.assertLess(at, text.index("${local.pbox_local_nvme_setup}"))
 
 
+class KvmIpv6Forwarding(unittest.TestCase):
+    # ejc3/aws#1316: fcvm's routed VMs need IPv6 forwarding on the host, which the stock image leaves off.
+    SNIPPET = FLAVORS_TF.split("pbox_kvm_ipv6_forwarding = <<-FWD\n", 1)[1].split("\n  FWD\n", 1)[0]
+
+    def run_snippet(self, kvm):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "sysctl.d").mkdir()
+            if kvm:
+                (Path(d) / "kvm").touch()
+            script = self.SNIPPET.replace("/dev/kvm", f"{d}/kvm").replace("/etc/sysctl.d", f"{d}/sysctl.d")
+            self.assertNotIn("/etc/", script)
+            run = subprocess.run(["bash", "-uc", 'sysctl() { echo "sysctl $1 $(cat "$2")"; }\n' + script],
+                                 capture_output=True, text=True, check=True)
+            return run.stdout.strip(), [f.read_text().strip() for f in (Path(d) / "sysctl.d").iterdir()]
+
+    def test_a_kvm_box_forwards_ipv6_now_and_after_a_reboot(self):
+        self.assertEqual(self.run_snippet(kvm=True), ("sysctl -p net.ipv6.conf.all.forwarding=1", ["net.ipv6.conf.all.forwarding=1"]))
+
+    def test_a_box_that_cannot_run_vms_is_left_alone(self):
+        self.assertEqual(self.run_snippet(kvm=False), ("", []))
+
+    def test_both_boots_that_offer_kvm_flavors_run_it_between_the_gpu_reboot_and_the_work_volume(self):
+        for name, text in (("home", LAUNCH), ("fallback", FALLBACK)):
+            with self.subTest(boot=name):
+                self.assertEqual(text.count("${local.pbox_kvm_ipv6_forwarding}"), 1)
+                at = text.index("${local.pbox_kvm_ipv6_forwarding}")
+                self.assertLess(text.index("${local.pbox_gpu_iommu_reboot}"), at)
+                self.assertLess(at, text.index("refusing to format anything"))
+
+
 class LocalNvme(unittest.TestCase):
     def test_every_pbox_boot_mounts_local_nvme_found_by_model_and_never_formats_a_used_disk(self):
         nvme = re.search(r"pbox_local_nvme_setup = <<-NVME\n(.*?)\n  NVME\n", FLAVORS_TF, re.S).group(1)

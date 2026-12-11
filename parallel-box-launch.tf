@@ -123,6 +123,9 @@ locals {
         # An x86 GPU box (kvm-gpu-96, pbox-flavors.tf) reboots here once, for intel_iommu=on, and this script runs again.
         ${local.pbox_gpu_iommu_reboot}
 
+        # A box that runs VMs (the kvm flavors, pbox-flavors.tf) forwards IPv6, for fcvm's routed VMs.
+        ${local.pbox_kvm_ipv6_forwarding}
+
         # Mount the persistent work volume.
         #
         # The volume is attached by the CALLER after RunInstances returns (a launch template
