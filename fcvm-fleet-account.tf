@@ -439,8 +439,9 @@ resource "aws_iam_instance_profile" "fcvm_fleet_gpubox" {
 }
 
 # What fcvm-arm reads to verify the fleet (owner, 2026-11-21: "If you can't read something ask for perms"): the
-# coordinators' ECS services and tasks and their logs, and the guarded Spot reclaim drill (fcvm-fleet-prod-drills.tf), which it
-# may invoke locally in the fleet account. No task definition (it names the secrets), no secret, no write besides the drill.
+# coordinators' ECS services and tasks and their logs, the image factory's failure codes, and the guarded Spot reclaim
+# drill (fcvm-fleet-prod-drills.tf), which it may invoke locally in the fleet account. No task definition (it names the
+# secrets), no secret, no write besides the drill.
 locals {
   fcvm_fleet_observed_clusters     = [local.fcvm_fleet_stacks.stage.prefix, local.fcvm_fleet_stacks.prod.prefix]
   fcvm_fleet_observed_ecs          = "arn:aws:ecs:${local.fcvm_fleet_home_region}:${local.fcvm_fleet_account_id}"
@@ -509,6 +510,13 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe" {
         Action    = "ec2:GetConsoleOutput"
         Resource  = "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*"
         Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host" } }
+      },
+      {
+        # Why the latest image factory request failed: fixed codes and build metadata only (fcvm-fleet-ami-pipeline.tf).
+        Sid      = "TheImageFactoryFailure"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = aws_ssm_parameter.fcvm_ami_failure.arn
       },
       ], [for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill : {
         Sid      = "InvokeTheProdSpotDrill"

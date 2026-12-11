@@ -294,7 +294,7 @@ class ObserveTests(unittest.TestCase):
         actions = {name for field in action_fields for name in re.findall(r'"([^"]+)"', field)}
         self.assertEqual(actions, {"ecs:DescribeClusters", "ecs:DescribeServices", "ecs:ListServices", "ecs:ListTasks",
                                    "ecs:DescribeTasks", "logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams",
-                                   "ec2:GetConsoleOutput", "lambda:InvokeFunction"})
+                                   "ec2:GetConsoleOutput", "lambda:InvokeFunction", "ssm:GetParameter"})
         self.assertIn("log-group:/fcvm/fleet-hosts/*:*", pol)
         self.assertIn('"ec2:ResourceTag/Purpose" = "fcvm-fleet-host"', pol)
         self.assertIn("for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill", pol)
@@ -364,6 +364,14 @@ class ObserveTests(unittest.TestCase):
                     self.assertIn('ArnEquals = { "ecs:cluster" = ' + cluster_arns + ' }', stmt)
         self.assertIn(f'[for c in {clusters} :\n        "arn:aws:logs:${{local.fcvm_fleet_home_region}}:'
                       '${local.fcvm_fleet_account_id}:log-group:/ecs/${c}-coordinator:*"]', pol)
+
+    def test_the_observer_reads_one_parameter_the_image_factory_failure(self):
+        # ejc3/aws#1315: sanitized codes the dispatcher writes for the fleet's agents; nothing else in Parameter Store.
+        pol = block('resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe"')
+        self.assertEqual(re.findall(r'"(ssm:[A-Za-z*]+)"', pol), ["ssm:GetParameter"])
+        stmt = pol.split('"TheImageFactoryFailure"', 1)[1].split("},", 1)[0]
+        self.assertRegex(stmt, r'Action\s+= "ssm:GetParameter"')
+        self.assertRegex(stmt, r'(?m)^ *Resource\s+= aws_ssm_parameter\.fcvm_ami_failure\.arn$')
 
     def test_the_dev_box_reads_only_the_two_prod_release_log_groups_in_the_management_region(self):
         grant = block('resource "aws_iam_policy" "dev_server_constellation_terraform"', CONST)
