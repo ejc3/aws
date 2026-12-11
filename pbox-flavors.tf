@@ -147,8 +147,9 @@ done
 
   # IPv6 forwarding on a box that runs VMs (the kvm flavors, found by /dev/kvm): fcvm's routed network mode needs the host
   # to forward between a VM's veth and the uplink, and its preflight refuses the VM otherwise (ejc3/aws#1316). Live now,
-  # and in sysctl.d for a later reboot. The uplink keeps its router-advertised default route either way: on this image
-  # systemd-networkd handles the advertisements itself (the kernel's accept_ra is 0 there).
+  # and in sysctl.d for a later reboot. The uplink keeps its router-advertised default route: systemd-networkd handles the
+  # advertisements itself on this image (the kernel's accept_ra is 0), and goes on doing so with forwarding on, with DHCPv6
+  # configured or not (an --open box), across a restart of networkd (checked on home pboxes, 2026-12-11).
   pbox_kvm_ipv6_forwarding = <<-FWD
 if [ -e /dev/kvm ]; then
   echo net.ipv6.conf.all.forwarding=1 > /etc/sysctl.d/90-pbox-ipv6-forwarding.conf

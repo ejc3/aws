@@ -711,7 +711,7 @@ class KvmIpv6Forwarding(unittest.TestCase):
     def test_a_box_that_cannot_run_vms_is_left_alone(self):
         self.assertEqual(self.run_snippet(kvm=False), ("", []))
 
-    def test_both_boots_that_offer_kvm_flavors_run_it_before_anything_that_can_stop_the_script(self):
+    def test_both_boots_that_offer_kvm_flavors_run_it_between_the_gpu_reboot_and_the_work_volume(self):
         for name, text in (("home", LAUNCH), ("fallback", FALLBACK)):
             with self.subTest(boot=name):
                 self.assertEqual(text.count("${local.pbox_kvm_ipv6_forwarding}"), 1)
