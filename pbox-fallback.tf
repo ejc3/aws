@@ -59,6 +59,9 @@ locals {
     # An x86 GPU box (kvm-gpu-96, pbox-flavors.tf) reboots here once, for intel_iommu=on, and this script runs again.
     ${local.pbox_gpu_iommu_reboot}
 
+    # A box that runs VMs (the kvm flavors, pbox-flavors.tf) forwards IPv6, for fcvm's routed VMs.
+    ${local.pbox_kvm_ipv6_forwarding}
+
     # The fresh work volume: the EBS disk that is not the root disk. Instance-store NVMe (the *gd types) has another
     # model name and is left alone.
     ROOT_DISK=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
