@@ -20,7 +20,8 @@
 #   read by no Terraform: an administrator loads its lists into the Worker dolphin-films-prod as FILMS_SEED_EMAILS and
 #   FILMS_ADMIN_EMAILS. claude_master_dashboard is optional: the people besides the
 #   owner whom the claw-master dashboard admits, both its Access policy and the Worker's KV allowlist, claw-master-dashboard-site.tf. dolphin_privacy_forward is optional: where
-#   Dolphin Maps's privacy alias forwards, dolphin-labs-email.tf.)
+#   Dolphin Maps's privacy alias forwards, dolphin-labs-email.tf. vex_watch is optional: the people besides the owner whom the
+#   VEX Watch site admits, its Access policy and the Worker's KV allowlist, vex-watch-site.tf.)
 #
 # Terraform reads it into locals (local.people, and the names the configuration already used) wherever an address is needed.
 # Every machine that plans (both jumpboxes, the Stop hook) has the administration role and can read it; a dev box cannot plan
