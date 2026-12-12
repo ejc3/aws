@@ -427,7 +427,8 @@ class EternalTerminalTests(unittest.TestCase):
     build and a host port of its own, forwarded to its container alone."""
 
     def test_the_build_is_pinned_and_checked_and_each_listed_account_gets_its_own_port(self):
-        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = "[0-9a-f]{64}", ports = local\.nextjs_ct_et_ports \}')
+        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = local\.et_release\.sha256\.aarch64, ports = local\.nextjs_ct_et_ports \}')
+        self.assertRegex((ROOT / "jumpbox2-user-data.tf").read_text(), r'aarch64 = "[0-9a-f]{64}"\n\s+x86_64  = "[0-9a-f]{64}"')
         self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }", CT_USER_DATA)
         provision = (SCRIPTS / "ct" / "provision").read_text()
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)

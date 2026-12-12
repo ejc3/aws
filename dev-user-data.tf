@@ -190,10 +190,10 @@ apt-get remove -y et || true
 add-apt-repository -r -y ppa:jgmath2000/et || true
 systemctl disable --now et.service || true
 rm -f /etc/systemd/system/et.service /usr/lib/systemd/system/et.service
-if /usr/bin/etserver --version 2>/dev/null | grep -q "7.0.0"; then
-  echo "Eternal Terminal already at 7.0.0, skipping rebuild"
+if /usr/bin/etserver --version 2>/dev/null | grep -q "${local.et_release.version}"; then
+  echo "Eternal Terminal already at ${local.et_release.version}, skipping rebuild"
 else
-git clone --recurse-submodules --depth 1 --branch et-v7.0.0 https://github.com/MisterTea/EternalTerminal.git /tmp/et
+git clone --recurse-submodules --depth 1 --branch et-v${local.et_release.version} https://github.com/MisterTea/EternalTerminal.git /tmp/et
 cd /tmp/et && mkdir build && cd build && cmake .. && make -j$(nproc)
 cp et etserver etterminal /usr/bin/
 rm -rf /tmp/et
