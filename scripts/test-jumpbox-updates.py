@@ -22,7 +22,8 @@ def reboot_script(parity):
 
 
 class RebootTests(unittest.TestCase):
-    def run_script(self, parity=0, day=20434, required=True, lock_free=True, tf_running=False, other="running\tok\tok"):
+    def run_script(self, parity=0, day=20434, required=True, lock_free=True, tf_running=False, other="running\tok\tok",
+                   healthy_from_attempt=1):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             bin_ = d / "bin"
@@ -34,7 +35,10 @@ class RebootTests(unittest.TestCase):
             fake("date", f'echo {day * 86400 + 3600}\n')
             fake("pgrep", "exit 0\n" if tf_running else "exit 1\n")
             fake("flock", "exit 0\n" if lock_free else "exit 1\n")
-            fake("aws", f'printf "%s\\n" "{other}"\n')
+            # The other box reports `other` from attempt healthy_from_attempt on, and is down before it.
+            fake("aws", f'n=$(( $(cat {d}/aws.n 2>/dev/null || echo 0) + 1 )); echo $n > {d}/aws.n\n'
+                        f'if [ $n -ge {healthy_from_attempt} ]; then printf "%s\\n" "{other}"; else echo stopped; fi\n')
+            fake("sleep", f'echo "$*" >> {d}/sleeps\n')
             fake("systemd-run", f'echo "REBOOT $*" >> {d}/calls\n')
             run = d / "run"
             run.mkdir()
@@ -45,6 +49,7 @@ class RebootTests(unittest.TestCase):
             r = subprocess.run(["bash", "-c", script], env={"PATH": f"{bin_}:/usr/bin:/bin"}, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             rebooted = (d / "calls").exists()
+            self.sleeps = (d / "sleeps").read_text().split() if (d / "sleeps").exists() else []
             if rebooted:
                 call = (d / "calls").read_text()
                 # The reboot runs under the run lock, held until the box goes down.
@@ -74,6 +79,20 @@ class RebootTests(unittest.TestCase):
             out, rebooted = self.run_script(other=other)
             self.assertFalse(rebooted, other)
             self.assertIn("other admin box is not up", out)
+            # 13 attempts 15 minutes apart (10:00 to 13:00 UTC), then it gives up for the day.
+            self.assertEqual(self.sleeps, ["900"] * 12)
+            self.assertIn("not rebooting today", out)
+
+    def test_a_failed_check_is_retried_and_reboots_once_the_other_box_is_back(self):
+        out, rebooted = self.run_script(healthy_from_attempt=3)
+        self.assertTrue(rebooted, out)
+        self.assertEqual(self.sleeps, ["900", "900"])
+        self.assertIn("attempt 2: the other admin box is not up", out)
+
+    def test_it_stops_retrying_once_no_reboot_is_required(self):
+        out, rebooted = self.run_script(required=False)
+        self.assertFalse(rebooted)
+        self.assertEqual(self.sleeps, [])
 
 
 class TerraformTests(unittest.TestCase):
@@ -81,7 +100,10 @@ class TerraformTests(unittest.TestCase):
         parity = re.search(r"jumpbox_reboot_parity = \{ jumpbox = (\d), \"jumpbox-2\" = (\d) \}", TF)
         self.assertIsNotNone(parity)
         self.assertNotEqual(parity.group(1), parity.group(2))
-        self.assertIn('schedule_expression = "cron(0 10-13 * * ? *)"', TF)
+        # State Manager refuses an hour range (cron(0 10-13 ...)): one daily start, the retries are in the command.
+        self.assertIn('schedule_expression = "cron(0 10 * * ? *)"', TF)
+        self.assertNotRegex(TF, r'schedule_expression\s*=\s*"cron\(\S+ \d+-\d+')
+        self.assertIn('executionTimeout = "11400"', TF)
         reboot = TF.split('resource "aws_ssm_association" "jumpbox_reboot"', 1)[1]
         self.assertRegex(reboot, r"apply_only_at_cron_interval\s+= true")
 
