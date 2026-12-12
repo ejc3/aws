@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""codex-update.tf: the weekly Codex refresh on the ubuntu boxes. Offline.
+"""codex-update.tf: the nightly Codex refresh on the ubuntu boxes. Offline.
 
 Pins what makes it safe: it runs the installer as ubuntu (never as root), it never restarts a
 daemon, it targets exactly the four ubuntu boxes (not nextjs-dev, which refreshes itself), and the
@@ -70,11 +70,11 @@ exit "$MOCK_DOWNLOAD_STATUS" """)
         ])
         self.assertNotIn("nextjs", CODE)
 
-    def test_each_host_has_an_independent_weekly_delivery(self):
+    def test_each_host_has_an_independent_nightly_delivery(self):
         assoc = TF.split('resource "aws_ssm_association" "codex_update"', 1)[1]
         self.assertIn("for_each = local.codex_update_instances", assoc)
         self.assertIn('name                = "AWS-RunShellScript"', assoc)
-        self.assertIn('schedule_expression = "cron(0 9 ? * MON *)"', assoc)
+        self.assertIn('schedule_expression = "cron(0 9 * * ? *)"', assoc)
         self.assertIn('key    = "InstanceIds"', assoc)
         self.assertIn("values = [each.value]", assoc)
         self.assertIn('association_name    = each.key == "jumpbox" ? "codex-update" : "codex-update-${each.key}"', assoc)
