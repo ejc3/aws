@@ -907,6 +907,35 @@ class LaunchTests(unittest.TestCase):
         self.assertIsNone(app.job_size(REPOS[DOLPHIN], ["self-hosted", "dolphin", "l", "lq"]),
                           "a job asking for two sizes is no one's")
 
+    def test_the_small_landing_lane_is_s_hosts_launched_in_lqs_turn(self):
+        # `sq` (dolphin-labs #5569): the landing lane's light jobs on `s` hosts. Every repo with `s` gets it from
+        # config(), with `s`'s types and vCPUs, in a map of its own (REPO_SHARED's is one object for every repo).
+        app, *_ = load_app()
+        shared = {"sizes": {**SIZES, "s": ["c7a.2xlarge", "c7i.2xlarge"]}, "vcpus": VCPUS}
+        bare = {repo: {k: v for k, v in cfg.items() if k not in ("sizes", "vcpus")} for repo, cfg in REPOS.items()}
+        with mock.patch.dict(os.environ, {"REPOS": json.dumps(bare), "REPO_SHARED": json.dumps(shared)}):
+            repos, _ = app.config()
+        for repo in REPOS:
+            self.assertEqual(repos[repo]["sizes"]["sq"], ["c7a.2xlarge", "c7i.2xlarge"], repo)
+            self.assertEqual(repos[repo]["vcpus"]["sq"], 8, repo)
+            self.assertEqual(app.job_size(repos[repo], ["self-hosted", repos[repo]["label"], "sq"]), "sq")
+        self.assertIsNot(repos[COLTON]["sizes"], repos[DOLPHIN]["sizes"], "each repo gets its own map")
+        # Launched for in `lq`'s turn: after `lp`, oldest first with `lq`, ahead of `l` and `s`.
+        cfg = repos[DOLPHIN]
+        sizes = {1: "s", 2: "sq", 3: "lp", 4: "lq", 5: "sq", 6: "l"}
+        def github(method, path, pat, body=None):
+            if "/jobs" in path:
+                run = int(path.split("/runs/")[1].split("/")[0])
+                return {"jobs": [{"id": run, "status": "queued", "labels": ["self-hosted", "dolphin", sizes[run]]}]}
+            if "status=queued" not in path:
+                return {"total_count": 0, "workflow_runs": []}
+            return {"total_count": 6, "workflow_runs": [
+                {"id": run, "created_at": f"2026-12-12T1{run}:00:00Z"} for run in sizes]}
+        app.github = github
+        self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"),
+                         [("3", "lp"), ("2", "sq"), ("4", "lq"), ("5", "sq"), ("1", "s"), ("6", "l")])
+        self.assertEqual(app.size_vcpus(cfg, "sq"), 8, "counted against the caps as an `s` host")
+
     def test_a_single_job_whose_host_died_is_relaunched_without_waiting_out_its_claim(self):
         app, ec2, *_ = load_app()
         self.assertEqual(self.deliver(app)["outcome"], "launched")
@@ -2541,8 +2570,9 @@ class WiringTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"REPOS": json.dumps(slim), "REPO_SHARED": json.dumps(shared)}):
             repos, _ = app.config()
         for repo in REPOS:
-            self.assertEqual(repos[repo]["sizes"], shared["sizes"], repo)
-            self.assertEqual(repos[repo]["vcpus"], shared["vcpus"], repo)
+            # Plus `sq`, which config() derives from `s` (test_the_small_landing_lane_is_s_hosts_launched_in_lqs_turn).
+            self.assertEqual(repos[repo]["sizes"], {**shared["sizes"], "sq": shared["sizes"]["s"]}, repo)
+            self.assertEqual(repos[repo]["vcpus"], {**shared["vcpus"], "sq": shared["vcpus"]["s"]}, repo)
 
     def test_repos_that_share_a_label_still_get_their_own_alarm(self):
         # CloudWatch alarm names are unique per region: two repos named after one label would be
