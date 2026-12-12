@@ -90,7 +90,7 @@ resource "cloudflare_zero_trust_access_policy" "vex_watch_agents" {
 
 resource "aws_secretsmanager_secret" "vex_watch_agent_access" {
   name        = "vex-watch/agent-access"
-  description = "Cloudflare Access service token for metal-box agents to check the VEX Watch site (client_id, client_secret)"
+  description = "Cloudflare Access service token for fcvm-metal-arm's agents to check the VEX Watch site (client_id, client_secret)"
   tags        = { Name = "vex-watch/agent-access", Managed = "terraform" }
 }
 
@@ -102,20 +102,23 @@ resource "aws_secretsmanager_secret_version" "vex_watch_agent_access" {
   })
 }
 
-# The metal boxes' read is granted HERE, in the secret's own policy, not on dev-server-role: that role's inline policies
-# are at IAM's 10,240-character limit (10,228 on 2026-12-12), and a same-account resource policy that names the role
-# is enough on its own.
+# The read is granted HERE, in the secret's own policy, not on dev-server-role: that role's inline policies are at IAM's
+# 10,240-character limit (10,228 on 2026-12-12), and a same-account resource policy that names the role is enough on its
+# own. It is pinned to fcvm-metal-arm's instance (ec2:SourceInstanceARN, as the constellation grant is): the token
+# passes the site's sign-in, and fcvm-metal-x86 shares the role. With no identity policy behind it, a request from
+# any other instance of the role has no allow and is refused.
 resource "aws_secretsmanager_secret_policy" "vex_watch_agent_access" {
   secret_arn = aws_secretsmanager_secret.vex_watch_agent_access.arn
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "MetalBoxAgentsRead"
+        Sid       = "FcvmArmAgentsRead"
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.dev_server.arn }
         Action    = "secretsmanager:GetSecretValue"
         Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
+        Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
       },
       {
         Sid       = "OnlyAdministrationAndDevBox"

@@ -43,6 +43,9 @@ class VexWatchTests(unittest.TestCase):
         self.assertNotRegex(TF, r'resource "aws_iam_role_policy" "[^"]*"\s*\{[^}]*aws_iam_role\.dev_server')
         policy = block("aws_secretsmanager_secret_policy", "vex_watch_agent_access")
         self.assertIn("Principal = { AWS = aws_iam_role.dev_server.arn }", policy)
+        # Only fcvm-metal-arm's instance: fcvm-metal-x86 shares the role, and the token passes the site's sign-in.
+        self.assertIn('Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }',
+                      policy)
         self.assertIn('Effect    = "Deny"', policy)
         self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn])", policy)
 
