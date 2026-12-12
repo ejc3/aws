@@ -831,15 +831,40 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
   `[self-hosted, imagine, s]` and `[self-hosted, imagine, l]`;
   `ejc3/constellation` for `[self-hosted, constellation, xl]` (its Rust suite) and `l` or `s`.
-- **Pools.** Each size tries c7a, c7i, c8i, c6a and c6i spot across the runner subnets (us-west-1c, then us-west-1a). It falls
+- **Regions: Ohio first, then us-west-1** (owner, 2026-12-12). `local.runner_app_regions` in `runner-app.tf` is
+  `["us-east-2", "us-west-1"]`, in launch order, and reaches the controller as `LAUNCH_NETWORKS`: each region's
+  `github-app-runner-sg` (no inbound) and subnets, as `[subnet id, AZ]` pairs (Ohio's three, `ohio.tf`, shared with the
+  fcvm runners; then us-west-1c and us-west-1a). On 2026-12-12 Ohio spot for these pools was about 45% under us-west-1's
+  (`c7i.8xlarge` $0.40/h against $0.77, `c7i.2xlarge` $0.13 against $0.21; placement score 9 in both), and the pool costs
+  $40-140 a day. A launch tries every pool of Ohio before any of us-west-1. A refusal that holds for a whole region (its
+  spot quota, an authorization, a bad image) is not raised there: the walk leaves the region after that one call and goes
+  on to the next, and it is counted in `LaunchRefusals` as `fallback-spot-quota` (the dashboard's) or `fallback-refused`
+  (alarm `github-app-runner-region-refused`, two five-minute periods). Only in the last region is such a refusal raised as
+  before (`spot-quota`, `github-app-runner-errors`). Every region is read whenever hosts are counted, reconciled, reaped
+  or matched to a spot rerun, and a read that fails in any region fails that read (closed): a host the controller cannot
+  see would be neither counted against a cap nor reaped. A write about a host (terminate) goes to the region that owns
+  it. The control plane does not move: the bootstrap credential is written in us-west-1, tagged with the host's own ARN
+  (which names its region), and `bootstrap.sh` reads it there by name; the tables, the tokens and the metrics stay in
+  us-west-1. IAM allows exactly the listed regions' subnets, security groups, images and instances; a plan refuses a
+  region with no network, one whose expired credentials fcvm's cleanup would not sweep (its runner regions and
+  us-west-1), and an environment over Lambda's 4 KB. Rollback is one line: put `"us-west-1"` first (Ohio's hosts are
+  still counted and reaped), or drop `"us-east-2"` once no app runner is left there.
+- **Images per region.** A repo with `image` launches the newest build of it **in the region it launches in**: the image
+  pipeline builds in us-west-1 and copies every build to the other listed regions (see "Prebuilt images"). A region with
+  no copy yet is skipped while another region has one, so a new build is used in us-west-1 first and in Ohio once its copy
+  is available (about 15-30 minutes). Only when no region has a build does a host boot Canonical's image, from that
+  region's own public parameter. A repo without `image` boots Canonical's image of the region.
+- **Pools.** Each size tries c7a, c7i, c8i, c6a and c6i spot across each region's runner subnets (Ohio's us-east-2a, b
+  and c; then us-west-1c and us-west-1a). It falls
   to the next pool only on capacity refusals (`InsufficientInstanceCapacity`, `Unsupported`, ...).
   A pool (type and zone) that refused goes to the back of the order for ten minutes, for every repo and round
   (`pools/refused` in the budget table), so the next launch starts with one that has not just said no; refused pools are
   still tried, last. On 2026-11-22 (issue #991) c7a in us-west-1c refused about 108 launches in four hours, and each of
   them tried it first before the c7i that then launched.
   A response-less error, throttling or a 5xx may have created an instance, so it stops the round and
-  keeps the claim. No pool is tried after the repo's reconcile deadline. Any other error (`UnauthorizedOperation`, a bad image, a quota) is definite: the
-  claim is released and the error raised, so `github-app-runner-errors` fires.
+  keeps the claim. No pool is tried after the repo's reconcile deadline. Any other error (`UnauthorizedOperation`, a bad image, a quota) is definite: in a
+  region with another after it the walk moves on (above); in the last region the claim is released and the error raised,
+  so `github-app-runner-errors` fires.
   Every attempt carries its own `ClientToken` (the claim's nonce plus an attempt number), so the
   SDK's own retries cannot duplicate one.
 - **Reconcile time.** Each repository gets a turn in rotating order. A Spot launch may start during its turn
@@ -867,6 +892,10 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   vCPUs of the repo's hosts in use, plus those of its launches not listed yet, plus the vCPUs of the size the job asks for,
   would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64), next to
   `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's.
+
+  The prices below are us-west-1's, now the fallback; Ohio's were about 45% lower on 2026-12-12 (`c7i.2xlarge` $0.13/h,
+  `c7i.8xlarge` $0.40/h). `runner_cost` in `runner-app.tf` keeps us-west-1's on purpose: the budget bucket should throttle
+  early rather than late, and a fallback hour costs that much.
 
   | Size | Instance types (tried in order) | vCPUs | Lifecycle & typical boot | Measured `us-west-1` spot (2026-12-07) |
   | --- | --- | ---: | --- | --- |
@@ -1212,12 +1241,16 @@ vCPUs**, and 66% of samples had no hosts. These are live host counts in `GitHubA
 booting hosts and excluding jobs still queued or using GitHub-hosted runners. Start with a shared
 burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget and throttling. Raised to **32 hosts and
 1024 vCPUs** on 2026-12-04 (#1248), the dolphin group's doubled burst ceiling: at 24 the pool stopped at 23 hosts with
-CI and the merge queue waiting. Above that ceiling sits us-west-1's Standard spot quota, which every app pool
-shares: at 1,148 vCPUs it refused the pool's launches (`MaxSpotInstanceCountExceeded`) the same day (#1250), and
+CI and the merge queue waiting. Above that ceiling sits each region's Standard spot quota, which every app pool
+shares: at 1,148 vCPUs us-west-1's refused the pool's launches (`MaxSpotInstanceCountExceeded`) the same day (#1250), and
 `app_runner_spot_quota` in `runner-app.tf` asks for 3,072, every app pool at its peak plus the metal boxes; AWS granted
-1,600 (#1259). `github-app-runner-spot-quota-usage` fires when spot vCPUs in use pass 80% of the quota as granted.
-Each refused launch is counted in `GitHubAppRunner/LaunchRefusals` by `Reason`: `spot-quota` (the region's quota;
-alarm `github-app-runner-spot-quota` after ten minutes of it), `pool-hosts` and `pool-vcpus` (this backstop).
+1,600 (#1259). `github-app-runner-spot-quota-usage` fires when us-west-1's spot vCPUs in use pass 80% of the quota as
+granted. Since the pools launch in Ohio first (2026-12-12), Ohio's quota (`ohio_spot_standard` in `ohio-pbox.tf`, shared
+with the fcvm runners and the parallel boxes) asks for 2,560 more for them (`app_runner_pool_peak_vcpus`), 5,632 in all;
+until AWS grants it, a launch Ohio's quota refuses falls back to us-west-1.
+Each refused launch is counted in `GitHubAppRunner/LaunchRefusals` by `Reason`: `spot-quota` (the last region's quota,
+so the job waits; alarm `github-app-runner-spot-quota` after ten minutes of it), `fallback-spot-quota` and
+`fallback-refused` (a region the launch moved on from), `pool-hosts` and `pool-vcpus` (this backstop).
 `github-app-runner-backstop-waiting` fires when this backstop refuses launches while a dolphin job has waited more than
 15 minutes, in two five-minute periods of three: a refusal alone is the cap working in a burst (#1257).
 `github-app-runner-queue-unread-<label>` fires when no reconcile read a label's queue for 15 minutes: a repo whose scan
@@ -1383,8 +1416,16 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   `Purpose=github-runner` images, which fcvm's launcher and the Ohio replicator pick by that tag, and no image of any
   other account. The controller asks for the newest available x86 image tagged with the repo's `image` name and its own
   `Repo`, and checks owner and tags itself as well; a plan refuses an `image` built for another repo.
+- **Copied to every app runner region.** Images are built in us-west-1 only. On every 5-minute step the pipeline copies
+  the newest available build of each name to each other region of `runner_app_regions` that has no copy of it, pending
+  or available (`COPY_REGIONS`; `CopyImage` with the source's `Purpose`, `Image` and `Repo` tags on the image and its
+  snapshots, plus `SourceImageId`), and keeps each region's newest three as it does here. A copy that ends failed fails
+  the run (`github-app-runner-image-errors`) and is made again; meanwhile that region is skipped for the repo. Its
+  grants: `CopyImage` and tag-on-create only into the copy regions and only with `Purpose=github-app-runner-image` in
+  the request; the source side only for this account's own images; deregister and delete only by that tag. fcvm's
+  images stay `ami-replicator`'s (`ohio.tf`), which only copies.
 - **Never wrong, only slower.** A repo without `image` launches Canonical's image, unchanged. An opted-in repo with no
-  such image, or whose images cannot be listed, launches Canonical's too, with a log line saying so. On a prebuilt image
+  such image in any region, or whose images cannot be listed, launches Canonical's too, with a log line saying so. On a prebuilt image
   the bootstrap skips what is there (the packages, the runner of its exact pinned version) and installs anything else as
   on a stock host; the jobs' own setup steps still install any toolchain that is missing or of another version.
 - **What is in `imagine-runner`.** Everything bootstrap installs, by bootstrap itself (`GITHUB_APP_RUNNER_PREPARE_ONLY=1`,
@@ -1690,7 +1731,9 @@ Ohio, has a VPC of the same shape (`ohio.tf`, `10.11.0.0/16`, one subnet in each
 group; `local.runner_fcvm_launch_networks` lists them in `local.runner_regions` order and
 reaches the webhook as `LAUNCH_NETWORKS`, and the fcvm launch and IPv6 IAM grants are pinned
 to exactly the listed regions' subnets and groups. `local.runner_launch_subnets`, the two
-us-west-1 subnets, is the app runners' list (`LAUNCH_SUBNETS` in `runner-app.tf`).
+us-west-1 subnets, is the app runners' us-west-1 list and the image builder's; the app runners' regions and networks are
+`local.runner_app_regions` and `local.runner_app_networks` in `runner-app.tf` (Ohio's subnets with Ohio's
+`github-app-runner-sg`, `aws_security_group.ohio_runner_app`), reaching the controller as `LAUNCH_NETWORKS`.
 
 Within a region the launcher tries every instance type in one subnet before any in the next,
 and the regions in list order (see "Regions" under Pattern B). In us-west-1, us-west-1c comes

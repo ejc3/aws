@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import types
 import unittest
+import unittest.mock
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -114,6 +115,14 @@ class FakeEC2:
     def delete_snapshot(self, SnapshotId):
         self.deleted_snapshots.append(SnapshotId)
 
+    def copy_image(self, **kw):
+        self.copies = getattr(self, "copies", []) + [kw]
+        image_id = "ami-copy%d" % len(self.copies)
+        tagged = next(t["Tags"] for t in kw["TagSpecifications"] if t["ResourceType"] == "image")
+        self.images.append({"ImageId": image_id, "OwnerId": ACCOUNT, "CreationDate": "2026-10-19T09:00:00Z",
+                            "State": "pending", "BlockDeviceMappings": [], "Tags": tagged})
+        return {"ImageId": image_id}
+
 
 class FakeSSM:
     def get_parameter(self, Name):
@@ -143,7 +152,7 @@ def builder(iid, state, status, age_min=20, name="imagine-runner"):
 
 
 def image(image_id, created, state="available", owner=ACCOUNT, purpose=PURPOSE, name="imagine-runner", built_from=None):
-    return {"ImageId": image_id, "OwnerId": owner, "CreationDate": created, "State": state,
+    return {"ImageId": image_id, "Name": f"{name}-{image_id}", "OwnerId": owner, "CreationDate": created, "State": state,
             "BlockDeviceMappings": [{"DeviceName": "/dev/sda1", "Ebs": {"SnapshotId": "snap-" + image_id[4:]}}],
             "Tags": tags(Purpose=purpose, Image=name, Repo="ejc3/imagine", BuiltFrom=built_from)}
 
@@ -680,11 +689,13 @@ class TerraformTests(unittest.TestCase):
         self.assertIn('alarm_name          = "github-app-runner-image-errors"', self.block("aws_cloudwatch_metric_alarm", "runner_app_image_errors"))
         self.assertIn('--payload \'{"build": ["imagine-runner"]}\'', IMAGE_TF, "the on-demand call is written down")
 
-    def test_the_functions_describe_calls_stay_in_us_west_1(self):
+    def test_the_functions_describe_calls_stay_in_us_west_1_and_the_copy_regions(self):
         # Describe calls take no resource ARN, so without the region condition the role could list every region.
         policy = self.block("aws_iam_role_policy", "runner_app_image_lambda")
         describe = self.statement(policy, "Describe")
-        self.assertIn('"aws:RequestedRegion" = "us-west-1"', describe)
+        self.assertIn('"aws:RequestedRegion" = concat(["us-west-1"], local.runner_app_image_copy_regions)', describe)
+        app_tf = (ROOT / "runner-app.tf").read_text()
+        self.assertIn("runner_app_image_copy_regions = [for r in local.runner_app_regions : r if r != local.runner_control_region]", app_tf)
 
     def test_the_builder_host_can_only_report_complete(self):
         policy = self.block("aws_iam_role_policy", "runner_app_image_builder")
@@ -710,7 +721,7 @@ class TerraformTests(unittest.TestCase):
         self.assertIn('"aws:ResourceTag/Purpose" = local.runner_app_image_purpose', retire)
         self.assertIn('"aws:ResourceTag/Name" = local.runner_app_image_builder', self.statement(policy, "ImageTerminateAndReadBuildersOnly"))
         self.assertIn("NotResource = aws_iam_role.runner_app_image_builder[0].arn", policy)
-        self.assertIn('"ec2:CreateAction" = ["RunInstances", "CreateImage"]', self.statement(policy, "DenyTagChangesOutsideCreation"))
+        self.assertIn('"ec2:CreateAction" = ["RunInstances", "CreateImage", "CopyImage"]', self.statement(policy, "DenyTagChangesOutsideCreation"))
         for broad in ('"ec2:*"', '"iam:*"', "secretsmanager", "AdministratorAccess"):
             self.assertNotIn(broad, policy)
 
@@ -724,6 +735,114 @@ class TerraformTests(unittest.TestCase):
         self.assertIn("BUILDER = 'github-app-runner-image-builder'", builder_src)
         # fcvm's builder reaps stray ami-builder-temp hosts and its launcher and the Ohio replicator take Purpose=github-runner.
         self.assertNotIn("ami-builder-temp", IMAGE_TF + builder_src)
+
+
+def load_copying_builder(copy_regions=("us-east-2",)):
+    """The builder with one fake EC2 per region: us-west-1 (where images are built) and each copy region."""
+    clients = {"us-west-1": FakeEC2(), **{r: FakeEC2() for r in copy_regions}}
+    ssm = FakeSSM()
+    with unittest.mock.patch.dict(os.environ, {"COPY_REGIONS": json.dumps(list(copy_regions))}):
+        mod, _ = load_builder()
+    # load_builder's boto3 returns one fake for every region: swap in the per-region ones the module made clients for.
+    mod.ec2, mod.ssm = clients["us-west-1"], ssm
+    mod.copy_ec2 = {r: clients[r] for r in copy_regions}
+    return mod, clients
+
+
+def copy_of(image_id, source, created, state="available", name="imagine-runner"):
+    return {"ImageId": image_id, "OwnerId": ACCOUNT, "CreationDate": created, "State": state,
+            "BlockDeviceMappings": [{"DeviceName": "/dev/sda1", "Ebs": {"SnapshotId": "snap-" + image_id[4:]}}],
+            "Tags": tags(Purpose=PURPOSE, Image=name, Repo="ejc3/imagine", SourceImageId=source, SourceRegion="us-west-1")}
+
+
+class CopyTests(unittest.TestCase):
+    """Every build is copied to the app runners' other regions, and each region keeps its own newest KEEP_IMAGES."""
+
+    def test_the_newest_build_is_copied_to_each_copy_region_tagged_as_the_controller_launches_and_prune_deletes(self):
+        mod, ec2 = load_copying_builder(("us-east-2", "us-east-1"))
+        ec2["us-west-1"].images = [image("ami-old", "2026-10-12T09:00:00Z"), image("ami-new", "2026-10-19T09:00:00Z")]
+        result, log, error = call(mod, {})
+        self.assertIsNone(error, log)
+        for region in ("us-east-2", "us-east-1"):
+            (kw,) = ec2[region].copies
+            self.assertEqual((kw["SourceImageId"], kw["SourceRegion"]), ("ami-new", "us-west-1"), "the newest only")
+            specs = {t["ResourceType"]: {x["Key"]: x["Value"] for x in t["Tags"]} for t in kw["TagSpecifications"]}
+            self.assertEqual(set(specs), {"image", "snapshot"})
+            for kind in ("image", "snapshot"):
+                self.assertEqual({k: specs[kind][k] for k in ("Purpose", "Image", "Repo")},
+                                 {"Purpose": PURPOSE, "Image": "imagine-runner", "Repo": "ejc3/imagine"}, kind)
+            self.assertEqual(specs["image"]["SourceImageId"], "ami-new")
+            self.assertNotIn("CopyImageTags", kw, "the tags are named, so the IAM request-tag condition sees them")
+        self.assertEqual(getattr(ec2["us-west-1"], "copies", []), [], "nothing is copied into the build region")
+
+    def test_a_copy_on_its_way_or_done_is_not_made_again(self):
+        for state in ("pending", "available"):
+            mod, ec2 = load_copying_builder()
+            ec2["us-west-1"].images = [image("ami-new", "2026-10-19T09:00:00Z")]
+            ec2["us-east-2"].images = [copy_of("ami-cp", "ami-new", "2026-10-19T10:00:00Z", state)]
+            _, log, error = call(mod, {})
+            self.assertIsNone(error, log)
+            self.assertEqual(getattr(ec2["us-east-2"], "copies", []), [], state)
+
+    def test_an_unavailable_build_is_not_copied(self):
+        mod, ec2 = load_copying_builder()
+        ec2["us-west-1"].images = [image("ami-new", "2026-10-19T09:00:00Z", state="pending")]
+        _, log, error = call(mod, {})
+        self.assertIsNone(error, log)
+        self.assertEqual(getattr(ec2["us-east-2"], "copies", []), [])
+
+    def test_a_failed_copy_is_reported_copied_again_and_deregistered(self):
+        mod, ec2 = load_copying_builder()
+        ec2["us-west-1"].images = [image("ami-new", "2026-10-19T09:00:00Z")]
+        ec2["us-east-2"].images = [copy_of("ami-bad", "ami-new", "2026-10-19T10:00:00Z", "failed")]
+        _, log, error = call(mod, {})
+        self.assertIsInstance(error, mod.BuildFailed, "a failed copy fails the run, so the error alarm sees it")
+        self.assertIn("ami-bad", str(error))
+        self.assertEqual(len(ec2["us-east-2"].copies), 1, "and it is copied again")
+        self.assertIn("ami-bad", ec2["us-east-2"].deregistered)
+
+    def test_each_copy_region_keeps_its_own_newest_three(self):
+        mod, ec2 = load_copying_builder()
+        ec2["us-west-1"].images = [image("ami-w%d" % d, "2026-10-%02dT09:00:00Z" % d) for d in (5, 12, 19)]
+        ec2["us-east-2"].images = [copy_of("ami-e%d" % d, "ami-w%d" % d, "2026-10-%02dT10:00:00Z" % d) for d in (1, 5, 12, 19)]
+        _, log, error = call(mod, {})
+        self.assertIsNone(error, log)
+        self.assertEqual(ec2["us-east-2"].deregistered, ["ami-e1"])
+        self.assertEqual(ec2["us-east-2"].deleted_snapshots, ["snap-e1"])
+        self.assertEqual(ec2["us-west-1"].deregistered, [])
+
+    def test_without_copy_regions_nothing_is_read_or_copied_anywhere_else(self):
+        mod, _ = load_builder()
+        self.assertEqual(mod.copy_ec2, {})
+        with unittest.mock.patch.dict(os.environ, {"COPY_REGIONS": json.dumps(["us-west-1"])}):
+            mod, _ = load_builder()
+        self.assertEqual(mod.copy_ec2, {}, "the build region is never its own copy region")
+
+    def test_terraform_gives_the_copy_regions_and_grants_the_copy_there_alone(self):
+        image_tf = IMAGE_TF
+        self.assertIn("COPY_REGIONS      = jsonencode(local.runner_app_image_copy_regions)", image_tf)
+        policy = re.search(r'^resource "aws_iam_role_policy" "runner_app_image_lambda" \{\n.*?^\}', image_tf, re.M | re.S).group()
+        def statement(sid):
+            return re.search(r'Sid\s+= "' + sid + r'"(.*?)\n      \}', policy, re.S).group(1)
+        copy = statement("CopyTaggedImageIntoCopyRegions")
+        self.assertIn('Action   = ["ec2:CopyImage", "ec2:CreateTags"]', copy)
+        self.assertIn('flatten([for r in local.runner_app_image_copy_regions : ["arn:aws:ec2:${r}::image/*", "arn:aws:ec2:${r}::snapshot/*"]])', copy)
+        self.assertIn('"aws:RequestTag/Purpose" = local.runner_app_image_purpose', copy)
+        self.assertIn('"aws:RequestedRegion" = local.runner_app_image_copy_regions', copy)
+        source = statement("NameTheSourceImageTheCopyReads")
+        self.assertIn('Action   = "ec2:CopyImage"', source)
+        self.assertIn('Resource = "arn:aws:ec2:us-west-1::image/*"', source)
+        self.assertIn('"ec2:Owner" = data.aws_caller_identity.current.account_id', source)
+        self.assertIn('"aws:RequestedRegion" = local.runner_app_image_copy_regions', source)
+        snap = statement("NameTheSourceSnapshotsTheCopyReads")
+        self.assertIn('Resource  = "arn:aws:ec2:us-west-1::snapshot/*"', snap)
+        self.assertNotIn("CreateTags", source + snap, "the source side grants only the read of the copy")
+        retire = statement("RetireOwnImagesOnly")
+        self.assertIn('concat(["us-west-1"], local.runner_app_image_copy_regions)', retire)
+        self.assertIn('"aws:ResourceTag/Purpose" = local.runner_app_image_purpose', retire)
+        # Every EC2 ARN is us-west-1's (the build region) or a copy region's: none for any other region.
+        regions = set(re.findall(r'arn:aws:ec2:([^:"]*):', policy))
+        self.assertEqual(regions, {"us-west-1", "${r}"})
 
 
 if __name__ == "__main__":
