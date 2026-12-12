@@ -21,7 +21,9 @@ def block(kind, name):
 
 class VexWatchTests(unittest.TestCase):
     def test_nothing_is_reachable_until_access_covers_the_worker(self):
-        self.assertIn('{ name = "vex-watch", id = "", urls = false }', TF)
+        # Step 2 of the ORDER: the Worker's id (32 hex) with its URLs still off. Turning urls on is step 3,
+        # its own change once this has applied.
+        self.assertRegex(TF, r'\{ name = "vex-watch", id = "(|[0-9a-f]{32})", urls = false \}')
         self.assertIn('w.name => w if w.id != ""', TF)
         app = block("cloudflare_zero_trust_access_application", "vex_watch")
         self.assertIn('type      = "worker"', app)
