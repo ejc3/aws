@@ -12,12 +12,13 @@
 # HOW. Two SSM State Manager associations (Run Command on a schedule: no service on the box, the admin -> box direction):
 #   jumpbox-apt-updates   daily, both boxes: a config file adding noble-updates to unattended-upgrades' origins and
 #                         keeping its own reboot off. The distro's daily apt timers then install everything.
-#   jumpbox-reboot-<box>  daily, hourly 10:00-13:00 UTC (early morning in the US), acting only on the box's own days:
+#   jumpbox-reboot-<box>  daily at 10:00 UTC (early morning in the US), retrying every 15 minutes until 13:00, acting
+#                         only on the box's own days:
 #                         jumpbox on even days since 1970-01-01 (UTC), jumpbox-2 on odd ones, so the two never share a
 #                         day. On its day it reboots only if
 #                         /var/run/reboot-required exists, no Terraform run holds the run lock or is running, and the
-#                         OTHER admin box is running with both EC2 status checks ok. A skipped hour is retried the next
-#                         hour; after a reboot the file is gone and later hours do nothing.
+#                         OTHER admin box is running with both EC2 status checks ok. A failed check is retried 15
+#                         minutes later; after a reboot the file is gone.
 # The other box's state is read with the box's own instance role (both jumpboxes hold administration), by instance id.
 locals {
   # The parity of the UTC day number (days since 1970-01-01) on which each box may restart. Never the same: one admin box
@@ -57,11 +58,13 @@ resource "aws_ssm_association" "jumpbox_apt_updates" {
 resource "aws_ssm_association" "jumpbox_reboot" {
   for_each = local.jumpbox_update_ids
 
-  name                = "AWS-RunShellScript"
-  association_name    = "jumpbox-reboot-${each.key}"
-  schedule_expression = "cron(0 10-13 * * ? *)"
+  name             = "AWS-RunShellScript"
+  association_name = "jumpbox-reboot-${each.key}"
+  # Once a day at 10:00 UTC; the command itself retries every 15 minutes until 13:00 (State Manager accepts no hour
+  # range such as 10-13, which the first apply found).
+  schedule_expression = "cron(0 10 * * ? *)"
   # State Manager otherwise runs an association once when it is created or updated, at whatever hour that is: an apply
-  # on a box's day would reboot it outside the window, perhaps mid-session. Only the scheduled hours may reboot.
+  # on a box's day would reboot it outside the window, perhaps mid-session. Only the scheduled run may reboot.
   apply_only_at_cron_interval = true
   max_concurrency             = "1"
   max_errors                  = "1"
@@ -72,30 +75,36 @@ resource "aws_ssm_association" "jumpbox_reboot" {
   }
 
   parameters = {
-    executionTimeout = "120"
+    executionTimeout = "11400"
     commands         = <<-CMD
       set -u
       if [ $(( $(date -u +%s) / 86400 % 2 )) -ne ${local.jumpbox_reboot_parity[each.key]} ]; then
         echo "not this box's day (the other admin box may restart today)"; exit 0
       fi
-      if [ ! -f /var/run/reboot-required ]; then echo "no reboot required"; exit 0; fi
-      if pgrep -f 'terraform-run-lock/terraform (plan|apply)' >/dev/null; then
-        echo "a Terraform run is in progress: not rebooting this hour"; exit 0
-      fi
       other=${join(" ", [for name, id in local.jumpbox_update_ids : id if name != each.key])}
       if [ -z "$other" ]; then echo "no other admin box configured: not rebooting"; exit 0; fi
-      state=$(aws ec2 describe-instance-status --region ${var.aws_region} --instance-ids $other \
-        --query 'InstanceStatuses[0].[InstanceState.Name,InstanceStatus.Status,SystemStatus.Status]' --output text 2>/dev/null)
-      if [ "$state" != "running	ok	ok" ]; then
-        echo "the other admin box is not up and healthy ($${state:-unknown}): not rebooting this hour"; exit 0
-      fi
-      # Take the Terraform run lock and hold it through the reboot: a run that starts after the checks above waits
-      # for the lock and dies with the box, instead of being cut off mid-apply. If a run holds it, no reboot this hour.
-      if ! flock -n -E 75 /var/lib/terraform-run-lock/lock true; then
-        echo "a Terraform run holds the run lock: not rebooting this hour"; exit 0
-      fi
-      echo "rebooting for: $(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null)"
-      systemd-run --unit=jumpbox-reboot --collect flock -n /var/lib/terraform-run-lock/lock sh -c 'sleep 30; systemctl reboot'
+      # 13 attempts, 15 minutes apart: 10:00 to 13:00 UTC.
+      for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+        if [ "$attempt" -gt 1 ]; then sleep 900; fi
+        if [ ! -f /var/run/reboot-required ]; then echo "no reboot required"; exit 0; fi
+        if pgrep -f 'terraform-run-lock/terraform (plan|apply)' >/dev/null; then
+          echo "attempt $attempt: a Terraform run is in progress"; continue
+        fi
+        state=$(aws ec2 describe-instance-status --region ${var.aws_region} --instance-ids $other \
+          --query 'InstanceStatuses[0].[InstanceState.Name,InstanceStatus.Status,SystemStatus.Status]' --output text 2>/dev/null)
+        if [ "$state" != "running	ok	ok" ]; then
+          echo "attempt $attempt: the other admin box is not up and healthy ($${state:-unknown})"; continue
+        fi
+        # Take the Terraform run lock and hold it through the reboot: a run that starts after the checks above waits
+        # for the lock and dies with the box, instead of being cut off mid-apply. If a run holds it, try again later.
+        if ! flock -n -E 75 /var/lib/terraform-run-lock/lock true; then
+          echo "attempt $attempt: a Terraform run holds the run lock"; continue
+        fi
+        echo "rebooting for: $(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null)"
+        systemd-run --unit=jumpbox-reboot --collect flock -n /var/lib/terraform-run-lock/lock sh -c 'sleep 30; systemctl reboot'
+        exit 0
+      done
+      echo "no safe moment between 10:00 and 13:00 UTC: not rebooting today (this box's next day tries again)"
     CMD
   }
 }
