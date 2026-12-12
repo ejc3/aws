@@ -38,17 +38,21 @@ class VexWatchTests(unittest.TestCase):
         self.assertIn("enabled     = false", block("cloudflare_r2_managed_domain", "vex_watch_media"))
         self.assertNotIn("cloudflare_r2_custom_domain", TF)
 
-    def test_agent_token_read_is_granted_by_the_secret_not_the_full_dev_server_role(self):
+    def test_agent_token_read_is_pinned_to_fcvm_arm_and_never_on_the_full_role(self):
         # dev-server-role's inline policies are at IAM's 10,240-character limit: another one fails the apply.
         self.assertNotRegex(TF, r'resource "aws_iam_role_policy" "[^"]*"\s*\{[^}]*aws_iam_role\.dev_server')
         policy = block("aws_secretsmanager_secret_policy", "vex_watch_agent_access")
-        self.assertIn("Principal = { AWS = aws_iam_role.dev_server.arn }", policy)
-        # Only fcvm-metal-arm's instance: fcvm-metal-x86 shares the role, and the token passes the site's sign-in.
-        self.assertIn('Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }',
-                      policy)
+        # A secret's policy refuses non-aws:/secretsmanager: condition keys (MalformedPolicyDocumentException).
+        self.assertNotIn("ec2:", policy)
+        self.assertNotIn('"Allow"', policy)
         self.assertIn('Effect    = "Deny"', policy)
         self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn])", policy)
-
+        # The allow is in the managed policy, pinned to fcvm-metal-arm's instance (fcvm-metal-x86 shares the role).
+        grant = (ROOT / "constellation-account.tf").read_text()
+        stmt = grant.split('Sid    = "ReadTheMiniSshTokens"', 1)[1].split("}, {", 1)[0]
+        self.assertIn("aws_secretsmanager_secret.vex_watch_agent_access.arn", stmt)
+        self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }',
+                      stmt)
 
 if __name__ == "__main__":
     unittest.main(buffer=True)

@@ -102,33 +102,23 @@ resource "aws_secretsmanager_secret_version" "vex_watch_agent_access" {
   })
 }
 
-# The read is granted HERE, in the secret's own policy, not on dev-server-role: that role's inline policies are at IAM's
-# 10,240-character limit (10,228 on 2026-12-12), and a same-account resource policy that names the role is enough on its
-# own. It is pinned to fcvm-metal-arm's instance (ec2:SourceInstanceARN, as the constellation grant is): the token
-# passes the site's sign-in, and fcvm-metal-x86 shares the role. With no identity policy behind it, a request from
-# any other instance of the role has no allow and is refused.
+# fcvm-metal-arm's read is granted in assume-constellation-terraform (constellation-account.tf, ReadTheMiniSshTokens),
+# pinned to its instance with ec2:SourceInstanceARN: the token passes the site's sign-in, and fcvm-metal-x86 shares
+# dev-server-role. Not on the role itself (its inline policies are at IAM's 10,240-character limit), and not as an allow
+# here (a secret's policy accepts only aws: and secretsmanager: condition keys, so it cannot pin an instance; the first
+# apply found that). This policy only refuses everyone else.
 resource "aws_secretsmanager_secret_policy" "vex_watch_agent_access" {
   secret_arn = aws_secretsmanager_secret.vex_watch_agent_access.arn
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "FcvmArmAgentsRead"
-        Effect    = "Allow"
-        Principal = { AWS = aws_iam_role.dev_server.arn }
-        Action    = "secretsmanager:GetSecretValue"
-        Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
-        Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
-      },
-      {
-        Sid       = "OnlyAdministrationAndDevBox"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "secretsmanager:GetSecretValue"
-        Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
-        Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } }
-      },
-    ]
+    Statement = [{
+      Sid       = "OnlyAdministrationAndDevBox"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } }
+    }]
   })
 }
 
