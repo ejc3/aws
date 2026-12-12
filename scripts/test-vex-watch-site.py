@@ -20,10 +20,10 @@ def block(kind, name):
 
 
 class VexWatchTests(unittest.TestCase):
-    def test_nothing_is_reachable_until_access_covers_the_worker(self):
-        # Step 2 of the ORDER: the Worker's id (32 hex) with its URLs still off. Turning urls on is step 3,
-        # its own change once this has applied.
-        self.assertRegex(TF, r'\{ name = "vex-watch", id = "(|[0-9a-f]{32})", urls = false \}')
+    def test_urls_open_only_behind_access(self):
+        # Step 3 of the ORDER, after step 2 applied: the URL is on, and only for a Worker Access covers (the
+        # subdomain resource exists only for a Worker with an id, and depends on the Access application).
+        self.assertRegex(TF, r'\{ name = "vex-watch", id = "[0-9a-f]{32}", urls = true \}')
         self.assertIn('w.name => w if w.id != ""', TF)
         app = block("cloudflare_zero_trust_access_application", "vex_watch")
         self.assertIn('type      = "worker"', app)
@@ -55,6 +55,18 @@ class VexWatchTests(unittest.TestCase):
         self.assertIn("aws_secretsmanager_secret.vex_watch_agent_access.arn", stmt)
         self.assertIn('Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }',
                       stmt)
+
+    def test_bindings_are_published_for_the_deploying_box_and_hold_no_secret(self):
+        version = block("aws_secretsmanager_secret_version", "vex_watch_bindings")
+        for key in ("kv_namespace_id", "access_aud", "access_issuer", "media_bucket"):
+            self.assertIn(key, version)
+        # Not the people list, and not the agents' service token.
+        self.assertNotIn("vex_watch_people", version)
+        self.assertNotIn("client_secret", version)
+        grant = (ROOT / "constellation-account.tf").read_text()
+        stmt = grant.split('Sid    = "ReadTheMiniSshTokens"', 1)[1].split("}, {", 1)[0]
+        self.assertIn("aws_secretsmanager_secret.vex_watch_bindings.arn", stmt)
+
 
 if __name__ == "__main__":
     unittest.main(buffer=True)
