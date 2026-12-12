@@ -35,8 +35,8 @@ locals {
     # One more size is not listed here: `sq`, `s` in the `lq` lane, for that lane's jobs that use a core or two. The
     # controller derives it from `s` (app_runner.py SMALL_PRIORITY_SIZE), as it derives `prod-l` from `l`, so the
     # Lambda environment does not carry another type list (GITHUB-RUNNERS.md, Pattern C).
-    m  =["c7a.4xlarge", "c7i.4xlarge", "c8i.4xlarge", "c6a.4xlarge", "c6i.4xlarge"]
-    s  = ["c7a.2xlarge", "c7i.2xlarge", "c8i.2xlarge", "c6a.2xlarge", "c6i.2xlarge"]
+    m = ["c7a.4xlarge", "c7i.4xlarge", "c8i.4xlarge", "c6a.4xlarge", "c6i.4xlarge"]
+    s = ["c7a.2xlarge", "c7i.2xlarge", "c8i.2xlarge", "c6a.2xlarge", "c6i.2xlarge"]
   }
 
   # vCPUs of one host of each size. Every type listed under a size has this many: these are all
