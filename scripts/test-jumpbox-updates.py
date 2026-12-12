@@ -35,7 +35,7 @@ class RebootTests(unittest.TestCase):
             fake("pgrep", "exit 0\n" if tf_running else "exit 1\n")
             fake("flock", "exit 0\n" if lock_free else "exit 1\n")
             fake("aws", f'printf "%s\\n" "{other}"\n')
-            fake("systemd-run", f'echo REBOOT >> {d}/calls\n')
+            fake("systemd-run", f'echo "REBOOT $*" >> {d}/calls\n')
             run = d / "run"
             run.mkdir()
             if required:
@@ -45,6 +45,10 @@ class RebootTests(unittest.TestCase):
             r = subprocess.run(["bash", "-c", script], env={"PATH": f"{bin_}:/usr/bin:/bin"}, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             rebooted = (d / "calls").exists()
+            if rebooted:
+                call = (d / "calls").read_text()
+                # The reboot runs under the run lock, held until the box goes down.
+                self.assertIn("flock -n /var/lib/terraform-run-lock/lock sh -c sleep 30; systemctl reboot", call)
             return r.stdout, rebooted
 
     def test_reboots_on_its_day_when_required_and_the_other_is_healthy(self):

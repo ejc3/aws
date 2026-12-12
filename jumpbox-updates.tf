@@ -76,7 +76,7 @@ resource "aws_ssm_association" "jumpbox_reboot" {
         echo "not this box's day (the other admin box may restart today)"; exit 0
       fi
       if [ ! -f /var/run/reboot-required ]; then echo "no reboot required"; exit 0; fi
-      if pgrep -f 'terraform-run-lock/terraform (plan|apply)' >/dev/null || ! flock -n /var/lib/terraform-run-lock/lock true; then
+      if pgrep -f 'terraform-run-lock/terraform (plan|apply)' >/dev/null; then
         echo "a Terraform run is in progress: not rebooting this hour"; exit 0
       fi
       other=${join(" ", [for name, id in local.jumpbox_update_ids : id if name != each.key])}
@@ -86,8 +86,13 @@ resource "aws_ssm_association" "jumpbox_reboot" {
       if [ "$state" != "running	ok	ok" ]; then
         echo "the other admin box is not up and healthy ($${state:-unknown}): not rebooting this hour"; exit 0
       fi
+      # Take the Terraform run lock and hold it through the reboot: a run that starts after the checks above waits
+      # for the lock and dies with the box, instead of being cut off mid-apply. If a run holds it, no reboot this hour.
+      if ! flock -n -E 75 /var/lib/terraform-run-lock/lock true; then
+        echo "a Terraform run holds the run lock: not rebooting this hour"; exit 0
+      fi
       echo "rebooting for: $(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null)"
-      systemd-run --on-active=30 systemctl reboot
+      systemd-run --unit=jumpbox-reboot --collect flock -n /var/lib/terraform-run-lock/lock sh -c 'sleep 30; systemctl reboot'
     CMD
   }
 }
