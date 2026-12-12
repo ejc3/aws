@@ -26,9 +26,13 @@ correct:
   * A job that failed because AWS reclaimed its spot host mid-job is rerun once, when its run has finished: see
     "spot reruns". A real failure is never rerun.
 
+Hosts run in the regions of LAUNCH_NETWORKS (runner-app.tf, local.runner_app_regions), Ohio first and us-west-1 after
+it: a launch walks every pool of one region before the next (launch()), every read of the fleet covers every region and
+fails closed (RegionalEC2), and the control plane (SSM, DynamoDB, Secrets Manager, CloudWatch) stays in CONTROL_REGION.
+
 A host boots Canonical's Ubuntu 24.04, or, for a repo whose config names an `image`, the newest
-build of that prebuilt image (runner-app-image.tf), falling back to Canonical's when there is none:
-see runner_image().
+build of that prebuilt image (runner-app-image.tf) in its region, falling back to Canonical's when no region has one:
+see runner_images().
 
 The function runs one execution at a time (reserved concurrency 1), so two deliveries can
 never both decide a job is uncovered and launch twice.
@@ -56,7 +60,10 @@ from datetime import datetime, timedelta, timezone
 import boto3
 from botocore.config import Config
 
-REGION = 'us-west-1'
+# Where the control plane lives, whatever region a host runs in: the bootstrap credentials (SSM), the claim, rerun and
+# budget tables (DynamoDB), the controller tokens (Secrets Manager) and the metrics (CloudWatch). A host in any region
+# reads its own bootstrap credential here (bootstrap.sh names this region explicitly).
+CONTROL_REGION = 'us-west-1'
 ROLE = 'github-app-runner'
 DOLPHIN_ORG = 'dolphin-labs-hq'
 DOLPHIN_GROUP_NAME = 'dolphin-linux'
@@ -74,7 +81,9 @@ PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch
 # The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
 # and 768 vCPUs on 2026-12-04 (#1248): #1229 doubled the dolphin group's burst_max_vcpus to 1024 (owner: "our runners
 # are clogged, double limits"), but this backstop still stopped the pool at 23 hosts with CI and the merge queue queued.
-# 1024 vCPUs is the group's burst ceiling and fits us-west-1's 1,148-vCPU spot quota, shared with the other app runners.
+# 1024 vCPUs is the group's burst ceiling. The spot vCPU quota of each runner region (runner-app.tf, Ohio's in
+# ohio-pbox.tf) is shared with the other app runners and fcvm's runners, so it can refuse first: the walk then goes on
+# to the next region (launch()).
 DOLPHIN_GROUP_MAX_HOSTS = 32
 DOLPHIN_GROUP_MAX_VCPUS = 1024
 ORG_GROUP_TAG = 'RunnerGroup'
@@ -99,20 +108,125 @@ GITHUB_CALLS = [0]
 # Bounded clients: botocore's defaults (60 s reads, several retries) let one stalled call eat a
 # repo's time share and the publishing reserve. Every call here fails in well under that.
 BOUNDED = Config(connect_timeout=3, read_timeout=8, retries={'total_max_attempts': 1})
-ec2 = boto3.client('ec2', region_name=REGION, config=BOUNDED)
+
+
+def runner_regions():
+    """Where the hosts may run, in launch order, PRIMARY FIRST: the regions of LAUNCH_NETWORKS (runner-app.tf,
+    local.runner_app_regions), or the control region alone for an environment from before region fallback. Every one
+    of them is read whenever hosts are counted, reconciled or reaped, and a failed read in any of them fails that read:
+    a host the controller cannot see would be neither counted against a cap nor reaped."""
+    raw = os.environ.get('LAUNCH_NETWORKS')
+    if not raw:
+        return [CONTROL_REGION]
+    try:
+        regions = [entry['region'] for entry in json.loads(raw)]
+    except (ValueError, TypeError, KeyError):
+        raise RuntimeError('LAUNCH_NETWORKS is not a list of region networks; refusing to run') from None
+    if not regions or len(set(regions)) != len(regions) or not all(isinstance(r, str) and r for r in regions):
+        raise RuntimeError('LAUNCH_NETWORKS names no usable region; refusing to run')
+    return regions
+
+
+RUNNER_REGIONS = runner_regions()
+
+
+class RegionalEC2:
+    """The EC2 calls this file makes, across every runner region (the shape of runner-autoscale.tf's RegionalEC2).
+
+    Reads fan out to every region, and an error in any region raises: counting, reconciling and reaping fail closed
+    rather than act on a partial fleet. A call about one instance goes to the region that owns it, learned from a
+    listing or a launch; an instance never seen is looked for in every region before it is written. Image calls name
+    their region (client()). With one region every call is that region's client, unchanged."""
+    NOT_FOUND = ('InvalidInstanceID.NotFound', 'InvalidInstanceID.Malformed')
+
+    def __init__(self, regions, config):
+        self.regions = list(regions)
+        self.clients = {region: boto3.client('ec2', region_name=region, config=config) for region in self.regions}
+        self.owner = {}
+
+    def client(self, region):
+        return self.clients[region]
+
+    def note(self, instance_id, region):
+        self.owner[instance_id] = region
+
+    def _learn(self, region, response):
+        for reservation in response.get('Reservations') or []:
+            for instance in reservation.get('Instances') or []:
+                if isinstance(instance, dict) and instance.get('InstanceId'):
+                    self.owner[instance['InstanceId']] = region
+
+    @staticmethod
+    def _code(error):
+        response = getattr(error, 'response', None)
+        return response.get('Error', {}).get('Code') if isinstance(response, dict) else None
+
+    def get_paginator(self, name):
+        if name != 'describe_instances':
+            raise ValueError(f'RegionalEC2 pages describe_instances only, not {name}')
+        facade = self
+
+        class Pages:
+            def paginate(self, **kwargs):
+                # Every region, in order; an error in any region propagates (fail closed).
+                for region in facade.regions:
+                    for page in facade.clients[region].get_paginator('describe_instances').paginate(**kwargs):
+                        facade._learn(region, page)
+                        yield page
+        return Pages()
+
+    def describe_instances(self, **kwargs):
+        if len(self.regions) == 1:
+            response = self.clients[self.regions[0]].describe_instances(**kwargs)
+            self._learn(self.regions[0], response)
+            return response
+        reservations, missing = [], None
+        for region in self.regions:
+            try:
+                response = self.clients[region].describe_instances(**kwargs)
+            except Exception as error:
+                # An id that lives in another region is not an error, unless NO region has it.
+                if kwargs.get('InstanceIds') and self._code(error) in self.NOT_FOUND:
+                    missing = error
+                    continue
+                raise
+            self._learn(region, response)
+            reservations.extend(response.get('Reservations') or [])
+        if not reservations and missing is not None:
+            raise missing
+        return {'Reservations': reservations}
+
+    def terminate_instances(self, InstanceIds, **kwargs):
+        unknown = [i for i in InstanceIds if i not in self.owner]
+        if unknown and len(self.regions) > 1:
+            self.describe_instances(InstanceIds=unknown)
+        response = None
+        groups = {}
+        for instance_id in InstanceIds:
+            groups.setdefault(self.owner.get(instance_id, self.regions[0]), []).append(instance_id)
+        for region, ids in groups.items():
+            response = self.clients[region].terminate_instances(InstanceIds=ids, **kwargs)
+        return response
+
+
+ec2 = RegionalEC2(RUNNER_REGIONS, BOUNDED)
 # RunInstances only, with botocore's own retries off, as in the metal controller
 # (runner-autoscale.tf): a pool with no spot capacity answers InsufficientInstanceCapacity, and
 # the default client retried that same pool with backoff for 7-15 seconds before launch() could
-# move on. launch() walks the pools itself, and each attempt has its own ClientToken.
-launch_ec2 = boto3.client('ec2', region_name=REGION, config=Config(
-    connect_timeout=3, read_timeout=10, retries={'total_max_attempts': 1}))
+# move on. launch() walks the pools itself, and each attempt has its own ClientToken. One per runner region.
+launch_ec2 = {region: boto3.client('ec2', region_name=region, config=Config(
+    connect_timeout=3, read_timeout=10, retries={'total_max_attempts': 1})) for region in RUNNER_REGIONS}
 # RunInstances at its worst (connect + read above). An attempt starts only if this much of the
 # invocation's work budget is left and it is still the repo's turn to start a call.
 LAUNCH_ATTEMPT_SECONDS = 3 + 10
-ssm = boto3.client('ssm', region_name=REGION, config=BOUNDED)
-secrets = boto3.client('secretsmanager', region_name=REGION, config=BOUNDED)
-dynamodb = boto3.client('dynamodb', region_name=REGION, config=BOUNDED)
-cloudwatch = boto3.client('cloudwatch', region_name=REGION, config=BOUNDED)
+ssm = boto3.client('ssm', region_name=CONTROL_REGION, config=BOUNDED)
+secrets = boto3.client('secretsmanager', region_name=CONTROL_REGION, config=BOUNDED)
+dynamodb = boto3.client('dynamodb', region_name=CONTROL_REGION, config=BOUNDED)
+cloudwatch = boto3.client('cloudwatch', region_name=CONTROL_REGION, config=BOUNDED)
+# Canonical's public image parameter, which names a different AMI in each region: the one SSM read made outside the
+# control region. The control region's is the control client above.
+image_ssm = {region: ssm if region == CONTROL_REGION else boto3.client('ssm', region_name=region, config=BOUNDED)
+             for region in RUNNER_REGIONS}
 
 # A launch claim per job (table CLAIMS_TABLE) makes "one host per job" hold across
 # invocations. DescribeInstances is eventually consistent: a redelivery seconds after a launch
@@ -143,8 +257,12 @@ AMBIGUOUS_CODES = {'InternalError', 'InternalFailure', 'ServiceUnavailable', 'Un
 # Launches a limit refused, counted through one invocation and published once at its end (flush_refusals) as
 # GitHubAppRunner/LaunchRefusals, by Reason (issue #1250: the pool queued twice, first at the Dolphin backstop, then at
 # AWS's us-west-1 spot quota, and neither showed as a metric):
-#   spot-quota  RunInstances answered MaxSpotInstanceCountExceeded: the region's spot vCPU quota, which every app pool
-#               and the fcvm fallback share (runner-app.tf, app_runner_spot_quota)
+#   spot-quota  RunInstances answered MaxSpotInstanceCountExceeded in the last region a launch could try: the spot vCPU
+#               quota, which every app pool and the fcvm runners share (runner-app.tf, app_runner_spot_quota; Ohio's
+#               in ohio-pbox.tf), so the job waits
+#   fallback-spot-quota  the same refusal in a region with another after it: the launch went on to the next region
+#   fallback-refused     any other refusal of a whole region (an authorization, an image) the launch moved on from:
+#               alarmed (github-app-runner-region-refused), since no later round will fix it
 #   pool-hosts  the Dolphin pool's host backstop, DOLPHIN_GROUP_MAX_HOSTS
 #   pool-vcpus  the Dolphin pool's vCPU backstop, DOLPHIN_GROUP_MAX_VCPUS (in burst; a throttled cap is the budget's)
 # A job that waits is counted once per round it waits. Only reasons that occurred are published, so a missing point is 0.
@@ -186,8 +304,45 @@ def now():
     return datetime.now(timezone.utc)
 
 
+def launch_networks():
+    """Where a launch may go, in the order to try: [{region, security_group_id, subnets}], each subnet
+    {subnet_id, availability_zone}, most preferred first.
+
+    LAUNCH_NETWORKS is the JSON Terraform renders from local.runner_app_regions (runner-app.tf), one entry per region in
+    launch order, each subnet a [subnet_id, availability_zone] pair (Lambda's environment is 4 KB in all). Without it,
+    the environment of a controller from before region fallback, a launch goes to the control region alone through
+    LAUNCH_SUBNETS and SECURITY_GROUP_ID. A malformed list, a subnet named twice or a region that is not a runner
+    region raises before anything is minted or launched."""
+    raw = os.environ.get('LAUNCH_NETWORKS')
+    if not raw:
+        return [{'region': CONTROL_REGION, 'security_group_id': os.environ['SECURITY_GROUP_ID'],
+                 'subnets': json.loads(os.environ['LAUNCH_SUBNETS'])}]
+    try:
+        networks = [{'region': entry['region'], 'security_group_id': entry['security_group_id'],
+                     'subnets': [{'subnet_id': subnet_id, 'availability_zone': az} for subnet_id, az in entry['subnets']]}
+                    for entry in json.loads(raw)]
+    except (ValueError, TypeError, KeyError):
+        raise RuntimeError('LAUNCH_NETWORKS is not a list of region networks; refusing to launch') from None
+    subnet_ids = [s['subnet_id'] for n in networks for s in n['subnets']]
+    usable = networks and all(
+        n['region'] in RUNNER_REGIONS and isinstance(n['security_group_id'], str) and n['security_group_id'] and n['subnets']
+        and all(isinstance(v, str) and v for s in n['subnets'] for v in s.values())
+        for n in networks)
+    if not usable or [n['region'] for n in networks] != RUNNER_REGIONS or len(set(subnet_ids)) != len(subnet_ids):
+        raise RuntimeError('LAUNCH_NETWORKS names no usable network; refusing to launch')
+    return networks
+
+
+def as_networks(subnets):
+    """launch()'s `subnets` as networks: config()'s networks pass through; a bare list of subnets (an older caller) is
+    the control region's, with SECURITY_GROUP_ID."""
+    if subnets and all(isinstance(n, dict) and 'region' in n for n in subnets):
+        return subnets
+    return [{'region': CONTROL_REGION, 'security_group_id': os.environ['SECURITY_GROUP_ID'], 'subnets': list(subnets)}]
+
+
 def config():
-    """(repo => config, subnets). Settings every repo shares (the size lists) arrive once, in REPO_SHARED, and are
+    """(repo => config, launch networks). Settings every repo shares (the size lists) arrive once, in REPO_SHARED, and are
     folded into each repo's config, so Lambda's 4 KB environment does not carry a copy per repo."""
     repos = json.loads(os.environ['REPOS'])
     shared = json.loads(os.environ.get('REPO_SHARED') or '{}')
@@ -211,7 +366,7 @@ def config():
         cfg['prod_group'] = prod_group
         cfg['sizes'] = {**cfg['sizes'], PROD_SIZE: cfg['sizes']['l']}
         cfg['vcpus'] = {**cfg['vcpus'], PROD_SIZE: cfg['vcpus']['l']}
-    return repos, json.loads(os.environ['LAUNCH_SUBNETS'])
+    return repos, launch_networks()
 
 
 # ---------------------------------------------------------------- GitHub
@@ -814,7 +969,8 @@ def refuse_after_deadline(event_name=None, **_):
         raise OutOfTime(event_name or 'an AWS call')
 
 
-for _client in (ec2, launch_ec2, ssm, secrets, dynamodb):
+for _client in {id(c): c for c in (*ec2.clients.values(), *launch_ec2.values(), *image_ssm.values(),
+                                   ssm, secrets, dynamodb)}.values():
     _client.meta.events.register('before-call', refuse_after_deadline)
 
 
@@ -1274,7 +1430,9 @@ def user_data(repo, labels, jit=False):
             .replace('@@REGISTRATION@@', 'jit' if jit else 'repository'))
 
 
-def broker(instance_id, token, expires):
+def broker(instance_id, token, expires, region=CONTROL_REGION):
+    """Write the host's credential in the CONTROL region, whatever region the host runs in, tagged with the host's own
+    ARN (which names the host's region): the only parameter its instance role may read (runner-app.tf)."""
     account = os.environ['RUNNER_ACCOUNT_ID']
     ssm.put_parameter(
         Name=f'/github-runner/bootstrap/{instance_id}',
@@ -1286,15 +1444,16 @@ def broker(instance_id, token, expires):
             {'Key': 'Role', 'Value': 'github-runner'},
             # Fleet: the only parameters this controller may delete (runner-app.tf), never fcvm's.
             {'Key': 'Fleet', 'Value': 'github-app-runner'},
-            {'Key': 'InstanceArn', 'Value': f'arn:aws:ec2:{REGION}:{account}:instance/{instance_id}'},
+            {'Key': 'InstanceArn', 'Value': f'arn:aws:ec2:{region}:{account}:instance/{instance_id}'},
             {'Key': 'CredentialExpiresAt', 'Value': expires.astimezone(timezone.utc).isoformat()},
         ])
 
 
-def newest_image(repo, name):
-    """The newest available x86 image of `name` that this account's image pipeline built for `repo`, or None."""
+def newest_image(repo, name, region=CONTROL_REGION):
+    """The newest available x86 image of `name` that this account's image pipeline built for `repo` in `region` (built
+    in the control region, copied to the others by the same pipeline), or None."""
     account = os.environ['RUNNER_ACCOUNT_ID']
-    listed = ec2.describe_images(Owners=[account], Filters=[
+    listed = ec2.client(region).describe_images(Owners=[account], Filters=[
         {'Name': 'tag:Purpose', 'Values': [IMAGE_PURPOSE]},
         {'Name': 'tag:Image', 'Values': [name]},
         {'Name': 'tag:Repo', 'Values': [repo]},
@@ -1308,24 +1467,65 @@ def newest_image(repo, name):
     return max(ours, key=lambda i: i['CreationDate'], default=None)
 
 
-def runner_image(repo, cfg):
-    """(AMI id, root device) for `repo`'s next host. A repo whose config names an `image` gets that prebuilt image's
-    newest build; every other repo, and an opted-in repo with no such image (or none that can be listed), gets
-    Canonical's Ubuntu 24.04. A host from Canonical's image installs what it lacks, so falling back is only slower."""
+def canonical_image(region):
+    """Canonical's Ubuntu 24.04 in `region`, from that region's public parameter."""
+    return image_ssm[region].get_parameter(Name=CANONICAL_AMI_PARAM)['Parameter']['Value'], '/dev/sda1'
+
+
+def runner_images(repo, cfg, regions):
+    """region -> (AMI id, root device) for `repo`'s next host, looked up when the launch walk first reaches the region
+    (lookup(region)); None means the walk skips that region.
+
+    A repo whose config names an `image` gets that prebuilt image's newest build IN THAT REGION. A region with no build
+    of it (the copy is still on its way, or failed) is skipped while another listed region has one: a prebuilt image is
+    what makes a host quick, so the walk goes on to where it is rather than boot Canonical's image here. Only when no
+    listed region has a build (none was ever made, or none can be listed) does every region boot Canonical's Ubuntu
+    24.04, as a repo without `image` always does. A host from Canonical's image installs what it lacks, so falling back
+    is only slower. A region whose Canonical lookup fails is skipped too, as the fcvm launcher skips a region with no
+    AMI."""
     name = cfg.get('image') or ''
-    if name:
-        try:
-            image = newest_image(repo, name)
-        except OutOfTime:
-            raise
-        except Exception as error:
-            image = None
-            print(f'{repo}: listing its {name} images failed ({type(error).__name__}: {error})')
+    listed, chosen = {}, {}
+
+    def built(region):
+        if region not in listed:
+            try:
+                listed[region] = newest_image(repo, name, region)
+            except OutOfTime:
+                raise
+            except Exception as error:
+                listed[region] = None
+                print(f'{repo}: listing its {name} images failed ({type(error).__name__}: {error}) in {region}')
+        return listed[region]
+
+    def lookup(region):
+        if region in chosen:
+            return chosen[region]
+        image = built(region) if name else None
         if image:
-            print(f"{repo}: launching from {name} image {image['ImageId']} built {image['CreationDate']}")
-            return image['ImageId'], image.get('RootDeviceName') or '/dev/sda1'
-        print(f"{repo}: no available {name} image built by this account; launching Canonical's Ubuntu 24.04 instead")
-    return ssm.get_parameter(Name=CANONICAL_AMI_PARAM)['Parameter']['Value'], '/dev/sda1'
+            print(f"{repo}: launching from {name} image {image['ImageId']} in {region} built {image['CreationDate']}")
+            chosen[region] = image['ImageId'], image.get('RootDeviceName') or '/dev/sda1'
+        elif name and any(built(other) for other in regions if other != region):
+            print(f'{repo}: no available {name} image in {region} yet; skipping {region} for a region that has one')
+            chosen[region] = None
+        else:
+            if name:
+                print(f"{repo}: no available {name} image built by this account; launching Canonical's Ubuntu 24.04 instead")
+            try:
+                chosen[region] = canonical_image(region)
+            except OutOfTime:
+                raise
+            except Exception as error:
+                if len(regions) == 1:
+                    raise
+                print(f"{repo}: Canonical's image in {region} could not be read ({type(error).__name__}); skipping {region}")
+                chosen[region] = None
+        return chosen[region]
+    return lookup
+
+
+def runner_image(repo, cfg, region=CONTROL_REGION):
+    """(AMI id, root device) for `repo`'s next host in `region` alone (see runner_images)."""
+    return runner_images(repo, cfg, [region])(region)
 
 
 def refused_pools():
@@ -1363,22 +1563,39 @@ def remember_refused(refused, instance_type, az):
 
 
 def launch(repo, cfg, subnets, size, job_id, token, nonce):
-    """One spot VM for `size`, trying each subnet and instance type in order, the pools that refused capacity in the
-    last REFUSED_POOL_SECONDS last."""
-    ami, root_device = runner_image(repo, cfg)
+    """One spot VM for `size`, trying each region, subnet and instance type in order, the pools that refused capacity
+    in the last REFUSED_POOL_SECONDS last.
+
+    Regions in the order of `subnets` (config()'s networks, local.runner_app_regions): every pool of the primary region
+    before any of the next region's, each region with its own image (runner_images: a region without a usable one is
+    skipped), subnets and security group. The walk leaves a pool on a capacity refusal, as it always did, and leaves a
+    whole REGION on a refusal that would refuse every pool there (its spot quota, an authorization, an image), going on
+    to the next region; only in the last region the walk reaches is such a refusal raised (LaunchRefused), as it was
+    with one region. A region left that way is counted (LaunchRefusals, Reason=fallback-spot-quota or
+    fallback-refused), so a region that keeps refusing is seen even while the fallback launches."""
+    networks = as_networks(subnets)
+    regions = [n['region'] for n in networks]
     labels = f"{cfg['label']},{size}"
     org_group = cfg.get('org_group')
     data = user_data(repo, labels, jit=bool(org_group))
     vcpus = known_vcpus(cfg, size)
     last_error, attempt = None, 0
     refused = refused_pools()
-    pools = [(subnet, t) for subnet in subnets for t in cfg['sizes'][size]]
-    # Stable: the refused pools keep their order among themselves, and so do the others.
-    pools.sort(key=lambda p: f"{p[1]}@{p[0]['availability_zone']}" in refused)
+    image_in = runner_images(repo, cfg, regions)
+    pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for subnet in n['subnets']
+             for t in cfg['sizes'][size]]
+    # Stable: the refused pools keep their order among themselves, and so do the others; a refused pool goes behind
+    # every other region's pools too, so a region whose pools just refused sends the next launch to the next region.
+    pools.sort(key=lambda p: f"{p[3]}@{p[2]['availability_zone']}" in refused)
+    left = set()      # regions this walk left: no usable image, or a refusal that holds for the whole region
+    deferred = None   # (error, code, attempt) of a region-wide refusal the walk moved on from
+    walking = None
     # Only these mean EC2 created nothing, so another pool is safe to try. Anything else -- a
     # timeout, a throttle, a 5xx -- may have launched an instance after all, so stop: the next
     # reconcile sees any host that did start (its JobId tag) and launches only if none did.
-    for subnet, instance_type in pools:
+    for index, (region, group, subnet, instance_type) in enumerate(pools):
+        if region in left:
+            continue
         # Reserve one full bounded attempt before the invocation's cleanup time. It may
         # finish past this repo's turn, but the next pool may not start then.
         if out_of_time(LAUNCH_ATTEMPT_SECONDS):
@@ -1386,9 +1603,18 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
                       f"less than {LAUNCH_ATTEMPT_SECONDS}s of invocation work time remains")
             print(f'{repo}: {reason}; deferring job {job_id} after {attempt} EC2 launch attempts')
             return None, True
+        image = image_in(region)   # looked up when the walk first reaches the region
+        if image is None:
+            left.add(region)
+            continue
+        ami, root_device = image
+        if region != walking:
+            if walking is not None:
+                print(f'{repo}: no {size} pool in {walking} launched job {job_id}; trying {region}')
+            walking = region
         attempt += 1
         try:
-            response = launch_ec2.run_instances(
+            response = launch_ec2[region].run_instances(
                 # botocore's own retries resend these exact arguments, so one token per
                 # attempt makes a retried request return the instance it already created.
                 # The claim's nonce prefixes it, which is how the claim finds its own host.
@@ -1396,7 +1622,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
                 MinCount=1, MaxCount=1, ImageId=ami, InstanceType=instance_type,
                 NetworkInterfaces=[{
                     'DeviceIndex': 0, 'SubnetId': subnet['subnet_id'],
-                    'Groups': [os.environ['SECURITY_GROUP_ID']],
+                    'Groups': [group],
                     'AssociatePublicIpAddress': True, 'Ipv6AddressCount': 1,
                 }],
                 IamInstanceProfile={'Name': os.environ['INSTANCE_PROFILE']},
@@ -1429,7 +1655,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
             last_error = error
             code = (getattr(error, 'response', None) or {}).get('Error', {}).get('Code')
             if code in CAPACITY_CODES:
-                print(f"{repo}: {instance_type} in {subnet['availability_zone']} refused: {code}")
+                print(f"{repo}: {instance_type} in {subnet['availability_zone']} ({region}) refused: {code}")
                 remember_refused(refused, instance_type, subnet['availability_zone'])
                 continue
             if code is None or code in AMBIGUOUS_CODES:
@@ -1440,20 +1666,37 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
             # and retrying other pools or later rounds will not help. Make it loud.
             # str(error) carries AWS's encoded authorization message for a denial; an
             # administrator decodes it with `aws sts decode-authorization-message`.
+            # A region that refuses this way refuses every pool in it: the walk goes on to the next region, and only
+            # the last region's refusal is raised.
+            if any(r not in left and r != region for r, _, _, _ in pools[index + 1:]):
+                left.add(region)
+                deferred = error, code, attempt
+                count_refusal('fallback-spot-quota' if code == QUOTA_CODE else 'fallback-refused')
+                print(f'{repo}: {region} refused job {job_id} ({code}: {error}); leaving {region} for the next region')
+                continue
             if code == QUOTA_CODE:
                 count_refusal('spot-quota')
-            raise LaunchRefused(f'{repo}: RunInstances refused job {job_id}: {code}: {error}') from error
+            raise LaunchRefused(f'{repo}: RunInstances refused job {job_id} in {region}: {code}: {error}') from error
         instance_id = response['Instances'][0]['InstanceId']
+        ec2.note(instance_id, region)
         with handoff():
-            return settle(repo, instance_id, instance_type, subnet, job_id, labels, token)
+            return settle(repo, instance_id, instance_type, subnet, job_id, labels, token, region)
+    if deferred and deferred[2] == attempt:
+        # Every region after the refusing one was left without a launch attempt (no usable image): the refusal stands.
+        error, code, _ = deferred
+        if code == QUOTA_CODE:
+            count_refusal('spot-quota')
+        raise LaunchRefused(f'{repo}: RunInstances refused job {job_id}: {code}: {error}') from error
+    if attempt == 0 and left == set(regions):
+        raise LaunchRefused(f'{repo}: no region has an image to launch job {job_id} from')
     print(f'{repo}: every pool refused a {size} runner for job {job_id}: {last_error}')
     return None, True
 
 
-def settle(repo, instance_id, instance_type, subnet, job_id, labels, token):
-    """After EC2 accepted a launch: hand the host its credential, or terminate it."""
+def settle(repo, instance_id, instance_type, subnet, job_id, labels, token, region=CONTROL_REGION):
+    """After EC2 accepted a launch in `region`: hand the host its credential, or terminate it."""
     try:
-        broker(instance_id, *(token(instance_id) if callable(token) else token))
+        broker(instance_id, *(token(instance_id) if callable(token) else token), region)
     except Exception as error:
         # EC2 accepted it; without its credential it can only idle. Never launch another
         # type for the same job: the reconcile retries once this one is gone.
@@ -1474,7 +1717,7 @@ def settle(repo, instance_id, instance_type, subnet, job_id, labels, token):
         if callable(token):
             raise RuntimeError(f'{repo}: could not provision a JIT runner for {instance_id}') from None
         return None, True
-    print(f"{repo}: launched {instance_id} ({instance_type}, {subnet['availability_zone']}) for job {job_id} [{labels}]")
+    print(f"{repo}: launched {instance_id} ({instance_type}, {subnet['availability_zone']}, {region}) for job {job_id} [{labels}]")
     return instance_id, False
 
 

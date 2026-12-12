@@ -2042,7 +2042,7 @@ class BootstrapTests(unittest.TestCase):
         # Before the controller writes the parameter there is no tag for the role's condition to
         # match, so SSM answers AccessDenied. That must mean "not yet", not "give up".
         text = BOOTSTRAP.read_text()
-        poll = text.split("BOOTSTRAP_CREDENTIAL=$(python3 - \"$INSTANCE_ID\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        poll = text.split("BOOTSTRAP_CREDENTIAL=$(python3 - \"$INSTANCE_ID\" \"$CONTROL_REGION\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         tmp = Path(tempfile.mkdtemp(prefix="poll."))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
         (tmp / "botocore").mkdir()
@@ -2062,8 +2062,10 @@ class BootstrapTests(unittest.TestCase):
             "        if _SSM.calls == 1: raise e.ClientError('AccessDeniedException')\n"
             "        return {'Parameter': {'Value': 'TOKEN'}}\n"
             "    def delete_parameter(self, Name): pass\n"
-            "def client(name): return _SSM()\n")
-        out = subprocess.run(["python3", "-c", poll, "i-0123"], capture_output=True, text=True,
+            "def client(name, region_name=None):\n"
+            "    assert region_name == 'us-west-1', region_name\n"
+            "    return _SSM()\n")
+        out = subprocess.run(["python3", "-c", poll, "i-0123", "us-west-1"], capture_output=True, text=True,
                              env={"PYTHONPATH": str(tmp), "PATH": "/usr/bin:/bin"}, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), "TOKEN")
@@ -2469,7 +2471,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn('name         = "github-app-runner-reruns"', table)
         self.assertRegex(table, r'ttl \{\s*attribute_name = "ttl"\s*enabled\s*= true')
         # Rerun detection reads instances by id, which the controller could already do.
-        self.assertIn('Action   = ["ec2:DescribeInstances", "ec2:DescribeImages"]', APP_TF)
+        self.assertIn('Action    = ["ec2:DescribeInstances", "ec2:DescribeImages"]', APP_TF)
 
     def test_the_image_statement_matches_how_iam_sees_canonical_images(self):
         # Live: ami-0150109d3dd43737d is OwnerId 099720109477 with ImageOwnerAlias "amazon",
@@ -4296,12 +4298,13 @@ class PrebuiltImageTerraformTests(unittest.TestCase):
     def test_the_launch_policy_admits_only_this_accounts_images_with_the_pipelines_tag(self):
         stmt = self.statement("LaunchPrebuiltRunnerImages")
         self.assertIn('Action   = "ec2:RunInstances"', stmt)
-        self.assertIn('Resource = "arn:aws:ec2:us-west-1::image/*"', stmt)
+        self.assertIn('Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}::image/*"]', stmt)
         self.assertIn('"ec2:Owner"               = data.aws_caller_identity.current.account_id', stmt)
         self.assertIn('"aws:ResourceTag/Purpose" = local.runner_app_image_purpose', stmt)
         self.assertNotIn("github-runner\"", stmt, "never fcvm's Purpose=github-runner images")
         # Every image statement is one of the two: Canonical's, or this account's tagged ones.
-        image_statements = re.findall(r'Sid\s+= "([^"]+)"[^}]*?Resource\s+= "arn:aws:ec2:us-west-1::image/\*"', self.POLICY, re.S)
+        image_statements = re.findall(r'Sid\s+= "([^"]+)"[^}]*?Resource\s+= \[for r in local\.runner_app_regions : "arn:aws:ec2:\$\{r\}::image/\*"\]', self.POLICY, re.S)
+        self.assertNotIn("::image/", self.POLICY.replace('"arn:aws:ec2:${r}::image/*"', ""), "no image ARN outside the region list")
         self.assertEqual(image_statements, ["LaunchCanonicalImagesOnly", "LaunchPrebuiltRunnerImages"])
         image_tf = (ROOT / "runner-app-image.tf").read_text()
         self.assertIn('runner_app_image_purpose           = "github-app-runner-image"', image_tf)

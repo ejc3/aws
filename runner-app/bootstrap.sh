@@ -30,7 +30,10 @@ LABELS='@@LABELS@@'
 REGISTRATION='@@REGISTRATION@@'
 RUNNER_VERSION='2.337.0'
 RUNNER_SHA256='70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613'
-export AWS_DEFAULT_REGION=us-west-1 DEBIAN_FRONTEND=noninteractive
+# The control region (app_runner.py CONTROL_REGION), whatever region this host runs in: the bootstrap credential is
+# always written there. Its read below names the region as well, so nothing on the host can move it.
+CONTROL_REGION=us-west-1
+export AWS_DEFAULT_REGION=$CONTROL_REGION DEBIAN_FRONTEND=noninteractive
 
 IMDS=http://169.254.169.254/latest
 IMDS_TOKEN=$(curl -fsS -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
@@ -101,14 +104,14 @@ esac
 # The controller writes the repo registration token or the organization's runner-specific
 # JIT configuration only after EC2 accepted the launch. The parameter is readable by this
 # instance alone, and must be deleted successfully before a job can start.
-BOOTSTRAP_CREDENTIAL=$(python3 - "$INSTANCE_ID" <<'PY'
+BOOTSTRAP_CREDENTIAL=$(python3 - "$INSTANCE_ID" "$CONTROL_REGION" <<'PY'
 import sys
 import time
 
 import boto3
 import botocore.exceptions
 
-ssm = boto3.client('ssm')
+ssm = boto3.client('ssm', region_name=sys.argv[2])
 name = f'/github-runner/bootstrap/{sys.argv[1]}'
 for _ in range(60):
     try:

@@ -155,7 +155,8 @@ locals {
   runner_app_budget_group = merge([for name, g in local.runner_budget_groups : { for repo in g.repos : repo => name }]...)
 
   # COST. Constants, never the pricing APIs at run time, each set slightly high on purpose: the bucket should throttle a
-  # little early rather than late.
+  # little early rather than late. Still us-west-1's while the pools also launch in Ohio (runner_app_regions): Ohio's
+  # spot was about 45% lower on 2026-12-12, so the bucket now overstates most hours, and a fallback hour costs this.
   runner_cost = {
     # Spot, us-west-1, every type in runner_app_sizes on 2026-10-17 (describe-spot-price-history, both AZs):
     # s (2xlarge) $0.175-0.205/h = $0.0218-0.0257 per vCPU-hour; l (8xlarge) $0.605-0.664/h = $0.0189-0.0208;
@@ -229,6 +230,44 @@ locals {
   # Canonical's own account. Its images, and this account's own prebuilt images tagged by runner-app-image.tf's
   # pipeline, are the only ones this controller may launch.
   runner_app_ami_owner = "099720109477"
+}
+
+# ============================================ regions
+# Where the app runners may run, in launch order, PRIMARY FIRST (owner, 2026-12-12), the fcvm runners' pattern
+# (runner-vpc.tf, local.runner_regions). Ohio's spot for these pools was about 45% under us-west-1's on 2026-12-12
+# (c7i.8xlarge $0.40/h against $0.77/h, c7i.2xlarge $0.13 against $0.21; placement score 9 in both), and this pool
+# costs $40-140 a day. A launch walks every subnet and instance type of the primary, then the next region's
+# (app_runner.py launch()); a refusal that holds for a whole region (its spot quota, an authorization, no image there)
+# moves it on to the next region, and only the last region's refusal is raised. Each region launches its own copy of a
+# repo's prebuilt image (runner-app-image.tf copies every build to the other regions) and is skipped while it has none
+# and another region has one. Every listed region is read whenever hosts are counted, reconciled or reaped, and a read
+# that fails in any of them fails closed. IAM allows exactly the listed regions' subnets, security groups, images and
+# instances. The control plane (the bootstrap credentials in SSM, the tables, the tokens, the metrics) stays in
+# us-west-1, and a host in any region reads its credential there (runner-app/bootstrap.sh).
+#
+# Rollback: put "us-west-1" first (launches go there again; Ohio's hosts are still counted and reaped), or drop
+# "us-east-2" once no app runner is left in Ohio (a region left out is no longer reaped).
+locals {
+  # us-west-1 stays first until AWS grants Ohio's raised spot quota (ohio_spot_standard, ohio-pbox.tf): Ohio's 3,072
+  # already peaked at 2,000-2,544 vCPUs a day from 2026-12-05 to 12-11 with the fcvm runners and the parallel boxes,
+  # so the app pools' bursts there would push the fcvm metal runners to us-west-1 at about three times Ohio's price.
+  # Ohio is listed, so its images are copied and its hosts counted and reaped; putting it first is a one-line change.
+  runner_app_regions = ["us-west-1", "us-east-2"]
+  runner_app_networks = var.enable_github_runner ? {
+    "us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }
+    "us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }
+  } : {}
+  # The controller's LAUNCH_NETWORKS: each subnet a [subnet_id, availability_zone] pair (Lambda's environment is 4 KB).
+  runner_app_launch_networks = var.enable_github_runner ? [for r in local.runner_app_regions : {
+    region            = r
+    security_group_id = local.runner_app_networks[r].security_group.id
+    subnets           = [for subnet in local.runner_app_networks[r].subnets : [subnet.id, subnet.availability_zone]]
+  }] : []
+  # For IAM: built from the same entries, so a pool the controller tries is always one it may launch into.
+  runner_app_subnet_arns = var.enable_github_runner ? flatten([for r in local.runner_app_regions : local.runner_app_networks[r].subnets[*].arn]) : []
+  runner_app_sg_arns     = var.enable_github_runner ? [for r in local.runner_app_regions : local.runner_app_networks[r].security_group.arn] : []
+  # The regions the prebuilt images are copied to: every listed region but the one they are built in.
+  runner_app_image_copy_regions = [for r in local.runner_app_regions : r if r != local.runner_control_region]
 }
 
 # ============================================ network
@@ -387,22 +426,25 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Resource = concat([for repo in local.runner_extra_repos : aws_secretsmanager_secret.github_runner_repo_pat[repo].arn], [aws_secretsmanager_secret.github_app_runners[0].arn])
       },
       {
-        Sid      = "ResolveUbuntuImage"
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:us-west-1::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+        Sid    = "ResolveUbuntuImage"
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        # Canonical's public parameter names a different AMI in each region: each runner region's own.
+        Resource = [for r in local.runner_app_regions : "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"]
       },
       {
-        Sid      = "DescribeInstances"
-        Effect   = "Allow"
-        Action   = ["ec2:DescribeInstances", "ec2:DescribeImages"]
-        Resource = "*"
+        # Describe calls take no resource ARN, so the region is the bound: the runner regions, and no other.
+        Sid       = "DescribeInstances"
+        Effect    = "Allow"
+        Action    = ["ec2:DescribeInstances", "ec2:DescribeImages"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.runner_app_regions } }
       },
       {
         Sid      = "LaunchCanonicalImagesOnly"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1::image/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}::image/*"]
         # Canonical's public images report ImageOwnerAlias "amazon", and IAM evaluates
         # ec2:Owner as that alias, not Canonical's account id; with the id alone every launch
         # was refused on the image. The controller resolves the AMI from Canonical's SSM
@@ -418,7 +460,7 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid      = "LaunchPrebuiltRunnerImages"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1::image/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}::image/*"]
         Condition = {
           StringEquals = {
             "ec2:Owner"               = data.aws_caller_identity.current.account_id
@@ -430,13 +472,13 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid      = "LaunchIntoRunnerSubnetsWithAppGroup"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = concat(local.runner_launch_subnet_arns, [aws_security_group.runner_app[0].arn])
+        Resource = concat(local.runner_app_subnet_arns, local.runner_app_sg_arns)
       },
       {
         Sid      = "LaunchTaggedAppInstance"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:instance/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:instance/*"]
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-app-runner", "ec2:MetadataHttpTokens" = "required" }
           ArnEquals    = { "ec2:InstanceProfile" = aws_iam_instance_profile.runner_app[0].arn }
@@ -446,10 +488,10 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid      = "LaunchTaggedAppENI"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:network-interface/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:network-interface/*"]
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-app-runner" }
-          ArnEquals    = { "ec2:Subnet" = local.runner_launch_subnet_arns }
+          ArnEquals    = { "ec2:Subnet" = local.runner_app_subnet_arns }
         }
       },
       {
@@ -459,13 +501,13 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid      = "LaunchAppSpotRequest"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:spot-instances-request/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:spot-instances-request/*"]
       },
       {
         Sid      = "LaunchEncryptedAppVolume"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:volume/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:volume/*"]
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-app-runner" }
           Bool         = { "ec2:Encrypted" = "true" }
@@ -475,7 +517,7 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid      = "TagOnlyDuringAppLaunch"
         Effect   = "Allow"
         Action   = "ec2:CreateTags"
-        Resource = [for kind in ["instance", "volume", "network-interface"] : "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:${kind}/*"]
+        Resource = flatten([for r in local.runner_app_regions : [for kind in ["instance", "volume", "network-interface"] : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:${kind}/*"]])
         Condition = {
           StringEquals                = { "ec2:CreateAction" = "RunInstances", "aws:RequestTag/Role" = "github-app-runner" }
           "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Name", "Role", "Repo", "Size", "Vcpus", "JobId", "InspectorEc2Exclusion", "RunnerGroup"] }
@@ -494,7 +536,7 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid      = "TerminateAppRunnersOnly"
         Effect   = "Allow"
         Action   = "ec2:TerminateInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:instance/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:instance/*"]
         Condition = {
           StringEquals = { "aws:ResourceTag/Role" = "github-app-runner" }
         }
@@ -516,14 +558,15 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
       },
       {
         # The same instance-bound handoff fcvm uses (runner-bootstrap.tf): created only after
-        # launch, tagged with that instance's ARN, which is the only one its role may read.
+        # launch, tagged with that instance's ARN, which is the only one its role may read. The parameter is always
+        # in us-west-1; the ARN names the region the host was launched in, any listed one.
         Sid      = "BrokerInstanceBoundBootstrapCredential"
         Effect   = "Allow"
         Action   = ["ssm:PutParameter", "ssm:AddTagsToResource"]
         Resource = "arn:aws:ssm:us-west-1:${data.aws_caller_identity.current.account_id}:parameter/github-runner/bootstrap/*"
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-runner", "aws:RequestTag/Fleet" = "github-app-runner" }
-          StringLike   = { "aws:RequestTag/InstanceArn" = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:instance/i-*" }
+          StringLike   = { "aws:RequestTag/InstanceArn" = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:instance/i-*"] }
         }
       },
       {
@@ -581,6 +624,11 @@ locals {
     RUNNER_APP_SECRET = aws_secretsmanager_secret.github_app_runners[0].name
     CLAIMS_TABLE      = aws_dynamodb_table.runner_app_claims[0].name
     RERUNS_TABLE      = aws_dynamodb_table.runner_app_reruns[0].name
+    # Every runner region's network, in launch order (local.runner_app_regions): what the controller launches into,
+    # and the regions it reads, counts and reaps.
+    LAUNCH_NETWORKS = jsonencode(local.runner_app_launch_networks)
+    # us-west-1's alone, for the controller code from before region fallback while an apply updates the function's
+    # environment and its code one after the other. The current code reads LAUNCH_NETWORKS.
     LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
     SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
     INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app[0].name
@@ -634,6 +682,20 @@ resource "aws_lambda_function" "runner_app" {
   tags = { Name = "github-app-runner" }
 
   lifecycle {
+    precondition {
+      # Lambda refuses an environment over 4 KB (keys and values together), and LAUNCH_NETWORKS grows with the regions.
+      condition     = sum([for k, v in local.runner_app_env : length(k) + length(v)]) <= 4096
+      error_message = "github-app-runner's environment is over Lambda's 4 KB: shorten REPOS, BUDGET_GROUPS or LAUNCH_NETWORKS."
+    }
+    precondition {
+      # Each listed region has a network, and is one whose expired bootstrap credentials fcvm's cleanup sweeps: it judges
+      # a credential's InstanceArn tag against its own runner regions and us-west-1 (runner-autoscale.tf,
+      # bootstrap_instance_arns), so an app runner in any other region would leave its expired credential behind.
+      condition = length(local.runner_app_regions) > 0 && length(distinct(local.runner_app_regions)) == length(local.runner_app_regions) && alltrue([
+        for r in local.runner_app_regions : contains(keys(local.runner_app_networks), r) && contains(concat(local.runner_regions, ["us-west-1"]), r)
+      ])
+      error_message = "Every region in runner_app_regions needs an entry in runner_app_networks and must be a fcvm runner region or us-west-1 (fcvm's cleanup sweeps those regions' bootstrap credentials)."
+    }
     precondition {
       condition = !local.dolphin_runner_pool_active || alltrue([
         for repo in local.dolphin_runner_pool_repos : try(local.runner_app_config[repo].label == "dolphin" && local.runner_app_config[repo].app_repo == repo, false)
@@ -915,7 +977,10 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_reconcile_silent" {
 }
 
 # us-west-1's Standard spot vCPU quota (L-34B43A08, "All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests"),
-# which every app pool shares with the metal dev boxes and the fcvm runners' fallback (runner-autoscale.tf). At 1,148 it
+# which every app pool shares with the metal dev boxes and the fcvm runners' fallback (runner-autoscale.tf). Since the
+# app runners moved to Ohio first (runner_app_regions) us-west-1 is their fallback too; Ohio's quota, which they share
+# with the fcvm runners and the parallel boxes, is ohio_spot_standard in ohio-pbox.tf and counts app_runner_pool_peak_vcpus
+# on top of what it held before. This one is kept, not lowered: it is what the fallback launches against. At 1,148 it
 # stopped the Dolphin pool on 2026-12-04 (issue #1250): once #1249 raised the pool's own backstop to 1,024 vCPUs,
 # RunInstances answered MaxSpotInstanceCountExceeded with the pool near 20 hosts and colton-games' runners beside it.
 # The app pools at their peaks: the Dolphin pool 1,024 (DOLPHIN_GROUP_MAX_VCPUS, its production host inside it),
@@ -926,6 +991,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_reconcile_silent" {
 # on 2026-12-04 (support case 179635742000083, open for an appeal; issue #1259), so the pools' ceilings together can
 # still ask for more than the quota: app_runner_spot_usage, below, says when that is near.
 locals {
+  # The app pools at their peaks together, as above: Dolphin 1,024, imagine 512, constellation 512, colton-games 512.
+  app_runner_pool_peak_vcpus  = 1024 + 512 + 512 + 512
   app_runner_spot_quota_vcpus = 3072
 }
 
@@ -941,7 +1008,9 @@ resource "aws_servicequotas_service_quota" "app_runner_spot" {
 }
 
 # A launch the spot quota refused (GitHubAppRunner/LaunchRefusals, Reason=spot-quota: app_runner.py count_refusal) in
-# two five-minute periods running: jobs are queueing behind the region's quota, not the controller's caps. The backstop
+# two five-minute periods running: jobs are queueing behind the quota, not the controller's caps. Counted only when the
+# LAST region a launch could try refused: a quota refusal in Ohio that the launch fell back from is
+# Reason=fallback-spot-quota, published for the dashboard and not alarmed (the fallback worked). The backstop
 # refusals (Reason=pool-hosts, pool-vcpus) are published beside it for the dashboard and are not alarmed: a burst at the
 # pool's ceiling is the ceiling working.
 resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
@@ -951,7 +1020,7 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   evaluation_periods  = 2
   datapoints_to_alarm = 2
   threshold           = 1
-  alarm_description   = "us-west-1's spot vCPU quota (L-34B43A08) refused app runner launches for 10+ minutes: jobs queue behind it (issue #1250)"
+  alarm_description   = "The spot vCPU quota (L-34B43A08) of the last app runner region a launch could try refused launches for 10+ minutes: jobs queue behind it (issue #1250)"
   alarm_actions       = local.runner_stall_actions
   ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
@@ -962,7 +1031,30 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   treat_missing_data  = "notBreaching"
 }
 
-# How much of that quota is in use (AWS/Usage ResourceCount, Standard/Spot vCPUs, as a share of SERVICE_QUOTA(): the
+# A runner region that refused a launch outright (an authorization, an image: Reason=fallback-refused), which the launch
+# fell back from, in two five-minute periods running. Jobs still run in the next region, so nothing queues and the
+# stall alarms stay quiet; but no later round fixes it, and every launch pays the refused call first. Read the
+# github-app-runner log for "refused job ... leaving <region>" (an UnauthorizedOperation carries the encoded message
+# for `aws sts decode-authorization-message`). Missing data is no refusal.
+resource "aws_cloudwatch_metric_alarm" "app_runner_region_refused" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-region-refused"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 1
+  alarm_description   = "An app runner region refused launches outright (not capacity, not quota) for 10+ minutes and the launches fell back to the next region: read the github-app-runner log for 'leaving <region>'"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LaunchRefusals"
+  dimensions          = { Reason = "fallback-refused" }
+  statistic           = "Sum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# How much of us-west-1's quota is in use (AWS/Usage ResourceCount, Standard/Spot vCPUs, as a share of SERVICE_QUOTA(): the
 # quota as it is, whatever was asked for), over 80% in two five-minute periods running. It fires before launches are
 # refused, while one pool's burst is filling the room another pool needs (issue #1259: 1,120 of 1,148 at 03:15 on
 # 2026-12-04, when dolphin-labs and colton-games were both refused). The fcvm runners' fallback and the metal boxes
@@ -974,7 +1066,7 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_usage" {
   evaluation_periods  = 2
   datapoints_to_alarm = 2
   threshold           = 80
-  alarm_description   = "us-west-1 spot vCPUs in use above 80% of the quota (L-34B43A08) for 10+ minutes: the next burst is refused (issue #1259)"
+  alarm_description   = "us-west-1 spot vCPUs in use above 80% of the quota (L-34B43A08) for 10+ minutes: the next burst there is refused (issue #1259)"
   alarm_actions       = local.runner_stall_actions
   ok_actions          = local.runner_stall_actions
   treat_missing_data  = "notBreaching"

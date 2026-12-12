@@ -49,7 +49,10 @@ locals {
 # was exactly full with 8 metal runners on 2026-10-04, and the launcher (no fallback to another region) logged 18
 # MaxSpotInstanceCountExceeded errors an hour, so it went to 1,536 then. With eight slots, 8 x 192 = 1,536 is that
 # whole quota on its own, so it is the 1,536 the runners and members' boxes already had plus every slot at full size
-# (3,072 for eight slots).
+# (3,072 for eight slots). Since 2026-12-12 the app runners (runner-app.tf) launch here too (first once this is granted), so it also holds their
+# pools at their peaks together (app_runner_pool_peak_vcpus, 2,560): 5,632 in all. Until AWS grants it, a launch the quota
+# refuses falls back to us-west-1 (app_runner_spot, runner-app.tf: 1,600 granted of the 3,072 asked, below the pools'
+# 2,560 peak). The app runners put Ohio first only once this is granted (runner_app_regions).
 #
 # How the provider handles it: a change is a RequestServiceQuotaIncrease at apply. While AWS (or a support case) has the
 # request open, a refresh reports the requested value, so the plan stays empty; once approved it reads the applied value,
@@ -59,7 +62,7 @@ resource "aws_servicequotas_service_quota" "ohio_spot_standard" {
   provider     = aws.ohio
   service_code = "ec2"
   quota_code   = "L-34B43A08"
-  value        = 1536 + length(local.parallel_boxes) * local.parallel_box_max_vcpus
+  value        = 1536 + length(local.parallel_boxes) * local.parallel_box_max_vcpus + local.app_runner_pool_peak_vcpus
 }
 
 variable "parallel_box_ami_ohio" {

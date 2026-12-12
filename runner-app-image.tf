@@ -25,7 +25,14 @@
 # (fcvm's launcher and the Ohio replicator pick images by that tag). The newest three of each name are kept; older ones
 # are deregistered and their snapshots deleted.
 #
-# Cost: about 15 GB of snapshot per image, three kept (about $2.25 a month at $0.05/GB-month), and a weekly build of
+# Images are built in us-west-1 only. The app runners launch in other regions too (runner-app.tf, runner_app_regions),
+# so on every 5-minute step the newest build of each name is copied to each of those regions that has no copy of it yet
+# (CopyImage, tagged as the source, image and snapshots), and each region keeps its own newest three the same way. A
+# region whose copy is not there yet is skipped by the controller for a region that has one. This pipeline owns its
+# copies; ami-replicator (ohio.tf) copies only fcvm's images and never deletes.
+#
+# Cost: about 15 GB of snapshot per image, three kept in each region (about $2.25 a month per region at $0.05/GB-month;
+# a cross-region copy is also $0.02/GB of transfer, about $1.50 a month for five weekly builds), and a weekly build of
 # about 20-30 minutes on one on-demand c7a.2xlarge (under $1 a month): about $2-3 a month. Fast Snapshot Restore is not
 # enabled (about $540 a month per AZ), so a host's first read of each block comes from S3: see GITHUB-RUNNERS.md,
 # "Prebuilt images", for the trial that measures what that costs.
@@ -257,12 +264,13 @@ resource "aws_iam_role_policy" "runner_app_image_lambda" {
         Resource = "arn:aws:ssm:us-west-1::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
       },
       {
-        # Describe calls take no resource ARN, so the region is the bound: the function's clients are pinned to us-west-1.
+        # Describe calls take no resource ARN, so the region is the bound: us-west-1, where the function builds, and
+        # the regions it copies the images to.
         Sid       = "Describe"
         Effect    = "Allow"
         Action    = ["ec2:DescribeInstances", "ec2:DescribeImages", "ec2:DescribeSnapshots"]
         Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-1" } }
+        Condition = { StringEquals = { "aws:RequestedRegion" = concat(["us-west-1"], local.runner_app_image_copy_regions) } }
       },
       {
         # As runner-app.tf's LaunchCanonicalImagesOnly: Canonical's images report ImageOwnerAlias "amazon".
@@ -348,8 +356,44 @@ resource "aws_iam_role_policy" "runner_app_image_lambda" {
         Sid       = "RetireOwnImagesOnly"
         Effect    = "Allow"
         Action    = ["ec2:DeregisterImage", "ec2:DeleteSnapshot"]
-        Resource  = ["arn:aws:ec2:us-west-1::image/*", "arn:aws:ec2:us-west-1::snapshot/*"]
+        Resource  = flatten([for r in concat(["us-west-1"], local.runner_app_image_copy_regions) : ["arn:aws:ec2:${r}::image/*", "arn:aws:ec2:${r}::snapshot/*"]])
         Condition = { StringEquals = { "aws:ResourceTag/Purpose" = local.runner_app_image_purpose } }
+      },
+      {
+        # The copy in each copy region: made only there, only with this pipeline's Purpose tag on it (the service
+        # authorization reference lists aws:RequestTag for CopyImage's image and snapshot), and tagged only as it is made.
+        Sid      = "CopyTaggedImageIntoCopyRegions"
+        Effect   = "Allow"
+        Action   = ["ec2:CopyImage", "ec2:CreateTags"]
+        Resource = flatten([for r in local.runner_app_image_copy_regions : ["arn:aws:ec2:${r}::image/*", "arn:aws:ec2:${r}::snapshot/*"]])
+        Condition = {
+          StringEquals = { "aws:RequestedRegion" = local.runner_app_image_copy_regions, "aws:RequestTag/Purpose" = local.runner_app_image_purpose }
+        }
+      },
+      {
+        # CopyImage is also authorized against the SOURCE image and its snapshots (AWS: copy-ami-permissions; ohio.tf's
+        # ami-replicator needs the same): read side only, only this account's own images, and only for a copy made in a
+        # copy region, and only a source this pipeline made (its Purpose tag, which CreateImage puts on the image and its
+        # snapshots): any other image or snapshot of the account (a backup's, fcvm's) could otherwise be copied and tagged as
+        # a runner image, which LaunchPrebuiltRunnerImages trusts.
+        Sid      = "NameTheSourceImageTheCopyReads"
+        Effect   = "Allow"
+        Action   = "ec2:CopyImage"
+        Resource = "arn:aws:ec2:us-west-1::image/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"     = local.runner_app_image_copy_regions
+            "ec2:Owner"               = data.aws_caller_identity.current.account_id
+            "aws:ResourceTag/Purpose" = local.runner_app_image_purpose
+          }
+        }
+      },
+      {
+        Sid       = "NameTheSourceSnapshotsTheCopyReads"
+        Effect    = "Allow"
+        Action    = "ec2:CopyImage"
+        Resource  = "arn:aws:ec2:us-west-1::snapshot/*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.runner_app_image_copy_regions, "aws:ResourceTag/Purpose" = local.runner_app_image_purpose } }
       },
       {
         Sid      = "DenyTagChangesOutsideCreation"
@@ -357,7 +401,7 @@ resource "aws_iam_role_policy" "runner_app_image_lambda" {
         Action   = ["ec2:CreateTags", "ec2:DeleteTags"]
         Resource = "*"
         Condition = {
-          StringNotEqualsIfExists = { "ec2:CreateAction" = ["RunInstances", "CreateImage"] }
+          StringNotEqualsIfExists = { "ec2:CreateAction" = ["RunInstances", "CreateImage", "CopyImage"] }
         }
       },
       {
@@ -407,6 +451,7 @@ resource "aws_lambda_function" "runner_app_image" {
       INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app_image_builder[0].name
       ACCOUNT_ID        = data.aws_caller_identity.current.account_id
       KEEP_IMAGES       = "3"
+      COPY_REGIONS      = jsonencode(local.runner_app_image_copy_regions)
       BUILDER_VOLUME_GB = tostring(local.runner_app_image_builder_volume_gb)
     }
   }
