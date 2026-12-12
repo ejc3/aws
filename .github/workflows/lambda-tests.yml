@@ -392,7 +392,7 @@ jobs:
         run: python3 -S -B scripts/test-member-boxes.py
       - name: codex-restart (running vs installed, refuses over running commands, restarts only stale daemons)
         run: python3 -S -B scripts/test-codex-restart.py
-      - name: Codex refresh on the ubuntu boxes (weekly SSM association)
+      - name: Codex refresh on the ubuntu boxes (nightly SSM association)
         run: python3 -S -B scripts/test-codex-update.py
       - name: Antigravity CLI account selection and verified per-user installation
         run: python3 -S -B scripts/test-antigravity-install.py
