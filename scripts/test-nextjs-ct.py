@@ -434,6 +434,47 @@ class EternalTerminalTests(unittest.TestCase):
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)
         self.assertIn(".eternal_terminal.ports[$u]", provision)
 
+    def run_provision_et(self, installed_sha=None):
+        """Run provision's Eternal Terminal block with fake cfg, curl and systemctl in a temp root."""
+        import subprocess, tempfile, hashlib
+        provision = (SCRIPTS / "ct" / "provision").read_text()
+        block = "ET_PORT=" + provision.split("ET_PORT=", 1)[1].split("\n\n# Network", 1)[0]
+        tmp = Path(tempfile.mkdtemp())
+        root, stubs, dist = tmp / "root", tmp / "stubs", tmp / "dist"
+        for d in (root / "usr/bin", root / "usr/local/lib", root / "etc/systemd/system", stubs, dist):
+            d.mkdir(parents=True)
+        for name in ("et", "etserver", "etterminal"):
+            (dist / name).write_text("#!/bin/sh\n")
+        subprocess.run(["tar", "czf", str(tmp / "et.tgz"), "-C", str(dist), "et", "etserver", "etterminal"], check=True)
+        sha = hashlib.sha256((tmp / "et.tgz").read_bytes()).hexdigest()
+        if installed_sha:
+            (root / "usr/local/lib/et-installed").write_text(installed_sha.replace("SAME", sha) + "\n")
+        for name, body in (("curl", f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp {tmp}/et.tgz "$2"; shift; done\n'),
+                           ("apt-get", "exit 0\n"), ("systemctl", f'echo "$*" >> {tmp}/systemctl.log\n')):
+            (stubs / name).write_text("#!/bin/bash\n" + body)
+            (stubs / name).chmod(0o755)
+        for path in ("/usr/bin/", "/usr/local/lib/", "/etc/systemd/system/"):
+            block = block.replace(path, f"{root}{path}")
+        prelude = (f'U=connor\nwarn() {{ echo "WARN $*"; }}\n'
+                   f'cfg() {{ case "$*" in *ports*) echo 2023;; *.url*) echo https://example.org/et.tgz;; '
+                   f'*sha256*) echo {sha};; esac; }}\n')
+        r = subprocess.run(["bash", "-c", prelude + block], env={"PATH": f"{stubs}:/usr/bin:/bin"},
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = tmp / "systemctl.log"
+        return root, log.read_text() if log.exists() else "", r.stdout
+
+    def test_a_new_build_is_installed_and_the_running_etserver_restarted(self):
+        root, systemctl, out = self.run_provision_et(installed_sha="0" * 64)
+        self.assertTrue((root / "usr/bin/etserver").exists())
+        self.assertIn("enable --now etserver.service", systemctl)
+        self.assertEqual(systemctl.count("restart etserver.service"), 1, out)
+
+    def test_the_installed_build_is_not_restarted(self):
+        root, systemctl, _ = self.run_provision_et(installed_sha="SAME")
+        self.assertFalse((root / "usr/bin/etserver").exists())
+        self.assertNotIn("restart", systemctl)
+
     def test_the_ports_cannot_take_ssh_or_the_credential_server(self):
         self.assertIn("length(distinct(values(local.nextjs_ct_et_ports))) == length(local.nextjs_ct_et_ports)", CT_USER_DATA)
         self.assertIn("p >= 1024 && p <= 65535 && !contains([8169], p)", CT_USER_DATA)
