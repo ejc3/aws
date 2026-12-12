@@ -276,6 +276,11 @@ locals {
     ["--dns-subzone", local.fcvm_fleet_names_zone, "--dns-subzone-ns", join(",", local.fcvm_fleet_names_ns), "--dns-listen", "0.0.0.0:${local.fcvm_fleet_dns_port}"],
     # The EC2 half's aggregator beside the coordinator: its layout on loopback, browsers on 443 of the task's own addresses.
     local.fcvm_fleet_aggregated ? ["--ec2-aggregate-listen", "127.0.0.1:${local.fcvm_fleet_aggregate_port}", "--ec2-aggregate-tls", "--ec2-aggregate-tls-dir", "/run/fcvm-fleet/tls"] : [],
+    # The staging Lambda lane (fcvm-fleet-lambda.tf, local.fcvm_fleet_lambda_lane): its tiles, execution role and capacity
+    # provider. The lane image is FLEET_LAMBDA_IMAGE in the task's environment, which the release function moves.
+    local.fcvm_fleet_lambda_lane ? ["--lambda", "aws", "--lambda-tiles", tostring(local.fcvm_lambda_max_tiles),
+      "--lambda-role", aws_iam_role.fcvm_lambda_tile["stage"].arn,
+    "--lambda-capacity-provider", aws_cloudformation_stack.fcvm_lambda["stage"].outputs["CapacityProviderArn"]] : [],
     # The broadcast (fcvm-fleet-broadcast.tf): its aggregator's private listener, the secret it pushes with and signs
     # playback tokens from, and the seats for direct streams.
     local.fcvm_fleet_broadcast ? ["--broadcast-listen", "127.0.0.1:${local.fcvm_fleet_broadcast_port}", "--broadcast-secret", aws_secretsmanager_secret.fcvm_fleet_broadcast[0].name, "--direct-capacity", tostring(local.fcvm_fleet_direct_capacity)] : [],
