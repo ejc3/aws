@@ -2232,8 +2232,8 @@ class LambdaLaneEnableTests(unittest.TestCase):
     the lane image staging selected in its own repository, and ejc3/fcvm's FLEET_LAMBDA_LANE is on."""
     lane = (ROOT / "fcvm-fleet-lambda.tf").read_text()
 
-    def test_the_switches_are_off(self):
-        self.assertRegex(self.lane, r"\n  fcvm_fleet_lambda_lane_release = false\n")
+    def test_only_the_release_switch_is_on(self):
+        self.assertRegex(self.lane, r"\n  fcvm_fleet_lambda_lane_release = true\n")
         self.assertRegex(self.lane, r"\n  fcvm_fleet_lambda_lane\s+= false\n")
 
     def test_the_coordinator_takes_the_lane_flags_only_with_the_switch_on(self):
