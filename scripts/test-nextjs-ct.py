@@ -427,11 +427,53 @@ class EternalTerminalTests(unittest.TestCase):
     build and a host port of its own, forwarded to its container alone."""
 
     def test_the_build_is_pinned_and_checked_and_each_listed_account_gets_its_own_port(self):
-        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = "[0-9a-f]{64}", ports = local\.nextjs_ct_et_ports \}')
+        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = local\.et_release\.sha256\.aarch64, ports = local\.nextjs_ct_et_ports \}')
+        self.assertRegex((ROOT / "jumpbox2-user-data.tf").read_text(), r'aarch64 = "[0-9a-f]{64}"\n\s+x86_64  = "[0-9a-f]{64}"')
         self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }", CT_USER_DATA)
         provision = (SCRIPTS / "ct" / "provision").read_text()
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)
         self.assertIn(".eternal_terminal.ports[$u]", provision)
+
+    def run_provision_et(self, installed_sha=None):
+        """Run provision's Eternal Terminal block with fake cfg, curl and systemctl in a temp root."""
+        import subprocess, tempfile, hashlib
+        provision = (SCRIPTS / "ct" / "provision").read_text()
+        block = "ET_PORT=" + provision.split("ET_PORT=", 1)[1].split("\n\n# Network", 1)[0]
+        tmp = Path(tempfile.mkdtemp())
+        root, stubs, dist = tmp / "root", tmp / "stubs", tmp / "dist"
+        for d in (root / "usr/bin", root / "usr/local/lib", root / "etc/systemd/system", stubs, dist):
+            d.mkdir(parents=True)
+        for name in ("et", "etserver", "etterminal"):
+            (dist / name).write_text("#!/bin/sh\n")
+        subprocess.run(["tar", "czf", str(tmp / "et.tgz"), "-C", str(dist), "et", "etserver", "etterminal"], check=True)
+        sha = hashlib.sha256((tmp / "et.tgz").read_bytes()).hexdigest()
+        if installed_sha:
+            (root / "usr/local/lib/et-installed").write_text(installed_sha.replace("SAME", sha) + "\n")
+        for name, body in (("curl", f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp {tmp}/et.tgz "$2"; shift; done\n'),
+                           ("apt-get", "exit 0\n"), ("systemctl", f'echo "$*" >> {tmp}/systemctl.log\n')):
+            (stubs / name).write_text("#!/bin/bash\n" + body)
+            (stubs / name).chmod(0o755)
+        for path in ("/usr/bin/", "/usr/local/lib/", "/etc/systemd/system/"):
+            block = block.replace(path, f"{root}{path}")
+        prelude = (f'U=connor\nwarn() {{ echo "WARN $*"; }}\n'
+                   f'cfg() {{ case "$*" in *ports*) echo 2023;; *.url*) echo https://example.org/et.tgz;; '
+                   f'*sha256*) echo {sha};; esac; }}\n')
+        r = subprocess.run(["bash", "-c", prelude + block], env={"PATH": f"{stubs}:/usr/bin:/bin"},
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = tmp / "systemctl.log"
+        return root, log.read_text() if log.exists() else "", r.stdout
+
+    def test_a_new_build_is_installed_and_the_running_etserver_restarted(self):
+        root, systemctl, out = self.run_provision_et(installed_sha="0" * 64)
+        self.assertTrue((root / "usr/bin/etserver").exists())
+        self.assertIn("enable --now etserver.service", systemctl)
+        self.assertEqual(systemctl.count("restart etserver.service"), 1, out)
+
+    def test_the_installed_build_is_not_restarted(self):
+        root, systemctl, _ = self.run_provision_et(installed_sha="SAME")
+        self.assertFalse((root / "usr/bin/etserver").exists())
+        self.assertNotIn("restart", systemctl)
 
     def test_the_ports_cannot_take_ssh_or_the_credential_server(self):
         self.assertIn("length(distinct(values(local.nextjs_ct_et_ports))) == length(local.nextjs_ct_et_ports)", CT_USER_DATA)

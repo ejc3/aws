@@ -305,7 +305,7 @@ locals {
     # Eternal Terminal for the phone (Prompt connects with it): the vendored 7.x build nextjs-dev ran, pinned. Each account
     # in local.nextjs_ct_et_ports gets its own host port (open in the security group, nextjs-dev.tf), forwarded to that
     # account's container alone, where its own etserver listens.
-    eternal_terminal = { url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-aarch64.tar.gz", sha256 = "adb5e91ff25c0fea435971f8f06fd5f771cb33adff07e0bbf05c3fbc3a541d60", ports = local.nextjs_ct_et_ports }
+    eternal_terminal = { url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-aarch64.tar.gz", sha256 = local.et_release.sha256.aarch64, ports = local.nextjs_ct_et_ports }
     users = { for u in local.nextjs_users : u => {
       uid        = lookup(local.nextjs_ct_uid_pins, u, null)
       zone       = lookup(local.nextjs_user_zone, u, null)

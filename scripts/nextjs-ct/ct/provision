@@ -209,13 +209,14 @@ OWNER=$(cfg --arg u "$U" '.users[$u].owner')
 # registers with this container's etserver, then connects to the account's own port.
 ET_PORT=$(cfg --arg u "$U" '.eternal_terminal.ports[$u] // (if .eternal_terminal.user == $u then .eternal_terminal.port else empty end) // empty')
 if [ -n "$ET_PORT" ]; then
-  ET_URL=$(cfg '.eternal_terminal.url'); ET_SHA=$(cfg '.eternal_terminal.sha256')
+  ET_URL=$(cfg '.eternal_terminal.url'); ET_SHA=$(cfg '.eternal_terminal.sha256'); ET_NEW=0
   apt-get install -y -q libprotobuf32t64 libsodium23 >/dev/null 2>&1 || warn "Eternal Terminal runtime libraries failed"
   if ! [ -f /usr/local/lib/et-installed ] || [ "$(cat /usr/local/lib/et-installed)" != "$ET_SHA" ]; then
     ET_TMP=$(mktemp -d)
     if curl -fsSL --retry 3 "$ET_URL" -o "$ET_TMP/et.tgz" && echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c - >/dev/null 2>&1 \
        && tar xzf "$ET_TMP/et.tgz" -C "$ET_TMP" et etserver etterminal; then
-      install -m 755 "$ET_TMP/et" "$ET_TMP/etserver" "$ET_TMP/etterminal" /usr/bin/ && echo "$ET_SHA" > /usr/local/lib/et-installed
+      install -m 755 "$ET_TMP/et" "$ET_TMP/etserver" "$ET_TMP/etterminal" /usr/bin/ && echo "$ET_SHA" > /usr/local/lib/et-installed \
+        && ET_NEW=1
     else
       warn "Eternal Terminal download or checksum failed"
     fi
@@ -236,6 +237,9 @@ WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
   systemctl enable --now etserver.service >/dev/null 2>&1 || warn "etserver not started"
+  # A running etserver keeps the binary it started with: a newly installed build takes effect only on restart, which
+  # drops this account's live ET connections once (tmux sessions survive).
+  if [ "$ET_NEW" = 1 ]; then systemctl restart etserver.service >/dev/null 2>&1 || warn "etserver not restarted"; fi
 elif [ -f /etc/systemd/system/etserver.service ]; then
   systemctl disable --now etserver.service >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/etserver.service
