@@ -112,8 +112,9 @@ locals {
       Effect = "Deny"
       # CancelSpotInstanceRequests: pbox-flavor-types allows it account-wide for stale requests; a member could cancel
       # another member's or the owner's pending launch with it (a member's pbox only reports a stale request it cannot clear).
-      # AssignIpv6Addresses: the owner's `pbox up --open` boxes only (pbox-flavor-types).
-      Action   = ["ec2:GetPasswordData", "ssm:SendCommand", "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:CancelSpotInstanceRequests", "ec2:AssignIpv6Addresses"]
+      # AssignIpv6Addresses: the owner's `pbox up --open` boxes only (pbox-flavor-types). GetConsole*: the owner's pboxes'
+      # consoles (pbox-fallback.tf), which members cannot otherwise reach.
+      Action   = ["ec2:GetPasswordData", "ssm:SendCommand", "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:CancelSpotInstanceRequests", "ec2:AssignIpv6Addresses", "ec2:GetConsole*"]
       Resource = "*"
     },
     # What nextjs-dev-fcvm-parity.tf gives the owner's container (fcvm's abilities), denied to every member again.
@@ -133,10 +134,12 @@ locals {
       "arn:aws:ssm:*:*:parameter${name}"]
     },
     {
-      # Members keep Haiku 5.5 and opencode's DeepSeek, as before; every other model is the owner's.
+      # Members keep Haiku 5.5 and opencode's DeepSeek, as before; every other model is the owner's. The wildcards are
+      # InvokeModel, InvokeModelWithResponseStream (and any newer InvokeModel* call), Converse and ConverseStream: shorter
+      # than the four names, which this policy needs (the largest member's is within about 100 characters of IAM's 6,144).
       Sid         = "MemberModelsOnly"
       Effect      = "Deny"
-      Action      = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"]
+      Action      = ["bedrock:InvokeModel*", "bedrock:Converse*"]
       NotResource = local.nextjs_ct_member_bedrock
     },
     {

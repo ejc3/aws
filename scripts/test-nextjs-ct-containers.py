@@ -90,7 +90,9 @@ class HostScriptTests(unittest.TestCase):
         self.assertIn('Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]', member)
         self.assertIn("aws_secretsmanager_secret.dev_hop.arn", member)
         self.assertIn("data.aws_secretsmanager_secret.nextjs_gdocs", member)
-        for action in ("ec2:GetPasswordData", "ssm:SendCommand", "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:CancelSpotInstanceRequests"):
+        # ec2:GetConsole*: the owner's pboxes' consoles (pbox-fallback.tf) stay the owner's.
+        for action in ("ec2:GetPasswordData", "ssm:SendCommand", "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:CancelSpotInstanceRequests",
+                       "ec2:GetConsole*"):
             self.assertIn(f'"{action}"', member, action)
         self.assertIn("data.aws_secretsmanager_secret.nextjs_connector", host)
         self.assertIn("ssmmessages:*", host)
@@ -212,7 +214,7 @@ class HostScriptTests(unittest.TestCase):
             {"Sid": "OwnerOnlyApplyPointers", "Effect": "Deny", "Action": "ssm:GetParameter",
              "Resource": [f"arn:aws:ssm:*:*:parameter/infra/{a}" for a in ("constellation", "astryx", "family")]},
             {"Sid": "MemberModelsOnly", "Effect": "Deny",
-             "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"],
+             "Action": ["bedrock:InvokeModel*", "bedrock:Converse*"],
              "NotResource": ["arn:aws:bedrock:*:111111111111:inference-profile/us.anthropic.claude-haiku-5-5",
                              "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5", "arn:aws:bedrock:*::foundation-model/deepseek.v3.2",
                              "arn:aws:bedrock:*::foundation-model/deepseek.r1-v1:0", "arn:aws:bedrock:*:111111111111:inference-profile/us.deepseek.*"]},

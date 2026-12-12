@@ -177,15 +177,6 @@ class Iam(unittest.TestCase):
         self.assertIn('actions   = ["ec2:AssignIpv6Addresses"]', s)
         self.assertIn("resources = local.parallel_box_eni_arns", s)
         self.assertIn('variable = "ec2:ResourceTag/Name"', s)
-        # The console of the owner's parallel boxes only (by their Name tag, every site), to diagnose a box that does not
-        # come back: in the tagged-instance statement, which already carries that condition (a statement of its own took the
-        # policy past IAM's 6,144 characters).
-        s = statement("AttachWorkVolumeToTaggedInstance", doc)
-        for action in ("ec2:AttachVolume", "ec2:DetachVolume", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"):
-            self.assertIn('"%s"' % action, s)
-        self.assertIn("resources = local.parallel_box_instance_arns", s)
-        self.assertRegex(s, r'variable = "ec2:ResourceTag/Name"\n\s+values   = \[for b in local\.parallel_boxes : b\.name\]\n')
-        self.assertNotIn("ReadParallelBoxConsole", doc)
         # Stale spot requests: pbox may cancel any of the account's, never a persistent dev box's (their own ids).
         s = statement("CancelStaleSpotRequests", doc)
         self.assertIn('actions   = ["ec2:CancelSpotInstanceRequests"]', s)

@@ -375,19 +375,12 @@ data "aws_iam_policy_document" "pbox_flavor_types" {
     resources = local.parallel_box_volume_arns
   }
 
-  # Also the serial console and a screenshot of those boxes, every site's (parallel_box_instance_arns): a box that does
-  # not come back after a kernel install (fcvm's `make install-host-kernel` reboots onto a kernel it built) answers no
-  # SSH, and its status checks only say it is unreachable; the console says whether it panicked, lost its NIC or NVMe
-  # driver, or stopped in GRUB. Both only read. In this statement, not one of their own, because a separate one took the
-  # policy past IAM's 6,144 characters (6,269 measured, 2026-12-12); this one already carries the same Name condition.
   statement {
     sid    = "AttachWorkVolumeToTaggedInstance"
     effect = "Allow"
     actions = [
       "ec2:AttachVolume",
       "ec2:DetachVolume",
-      "ec2:GetConsoleOutput",
-      "ec2:GetConsoleScreenshot",
     ]
     resources = local.parallel_box_instance_arns
 

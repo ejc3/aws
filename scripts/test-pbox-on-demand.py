@@ -435,7 +435,8 @@ class PolicySizes(unittest.TestCase):
             {"Sid": "TagFallbackAtLaunchOnly", "Effect": "Allow", "Action": "ec2:CreateTags", "Resource": created,
              "Condition": {"StringEquals": {"ec2:CreateAction": "RunInstances"}}},
             {"Sid": "ManageTaggedFallbackBoxOnly", "Effect": "Allow",
-             "Action": ["ec2:TerminateInstances", "ec2:StopInstances", "ec2:StartInstances"],
+             "Action": ["ec2:TerminateInstances", "ec2:StopInstances", "ec2:StartInstances",
+                        "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"],
              "Resource": "arn:aws:ec2:us-*:%s:instance/*" % ACCOUNT, "Condition": {"StringEquals": {"ec2:ResourceTag/Name": NAMES}}},
         ]
         doc = block(FALLBACK, 'data "aws_iam_policy_document" "parallel_box_fallback"')
@@ -463,8 +464,7 @@ class PolicySizes(unittest.TestCase):
              "Condition": {"StringEquals": {"aws:RequestTag/Name": members}, "StringNotEquals": {"ec2:InstanceType": member}}},
             {"Sid": "AttachWorkVolume", "Effect": "Allow", "Action": ["ec2:AttachVolume", "ec2:DetachVolume"],
              "Resource": [arn("us-east-2", "volume", n) for n in range(len(NAMES))]},
-            {"Sid": "AttachWorkVolumeToTaggedInstance", "Effect": "Allow",
-             "Action": ["ec2:AttachVolume", "ec2:DetachVolume", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"],
+            {"Sid": "AttachWorkVolumeToTaggedInstance", "Effect": "Allow", "Action": ["ec2:AttachVolume", "ec2:DetachVolume"],
              "Resource": "arn:aws:ec2:us-east-2:%s:instance/*" % ACCOUNT,
              "Condition": {"StringEquals": {"ec2:ResourceTag/Name": NAMES}}},
             {"Sid": "DescribeForPbox", "Effect": "Allow", "Resource": "*",
