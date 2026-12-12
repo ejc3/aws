@@ -626,11 +626,9 @@ locals {
     RERUNS_TABLE      = aws_dynamodb_table.runner_app_reruns[0].name
     # Every runner region's network, in launch order (local.runner_app_regions): what the controller launches into,
     # and the regions it reads, counts and reaps.
-    LAUNCH_NETWORKS = jsonencode(local.runner_app_launch_networks)
-    # us-west-1's alone, for the controller code from before region fallback while an apply updates the function's
-    # environment and its code one after the other. The current code reads LAUNCH_NETWORKS.
-    LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
-    SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
+    # (The older LAUNCH_SUBNETS and SECURITY_GROUP_ID are gone: with them beside it the environment measured 4,176 bytes
+    # and Lambda refused it, 2026-12-12. The controller reads them only when LAUNCH_NETWORKS is unset.)
+    LAUNCH_NETWORKS   = jsonencode(local.runner_app_launch_networks)
     INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app[0].name
     RUNNER_ACCOUNT_ID = data.aws_caller_identity.current.account_id
     # A VM is registered in about two minutes; metal needed fifteen.
@@ -683,8 +681,10 @@ resource "aws_lambda_function" "runner_app" {
 
   lifecycle {
     precondition {
-      # Lambda refuses an environment over 4 KB (keys and values together), and LAUNCH_NETWORKS grows with the regions.
-      condition     = sum([for k, v in local.runner_app_env : length(k) + length(v)]) <= 4096
+      # Lambda refuses an environment over 4 KB, measured as the JSON of the variables, quotes and escapes included (the
+      # sum of keys and values read 3,670 where Lambda measured 4,176 and refused it, 2026-12-12). jsonencode escapes a
+      # little more than Lambda counts, so this errs on the safe side. LAUNCH_NETWORKS grows with the regions.
+      condition     = length(jsonencode(local.runner_app_env)) <= 4096
       error_message = "github-app-runner's environment is over Lambda's 4 KB: shorten REPOS, BUDGET_GROUPS or LAUNCH_NETWORKS."
     }
     precondition {
