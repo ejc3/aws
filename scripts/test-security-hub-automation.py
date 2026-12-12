@@ -58,7 +58,8 @@ SSH_GROUPS = {
     "us-west-2": ["[module.pbox_fallback_us_west_2.security_group_arn]"],
     "us-east-1": ["[module.pbox_fallback_us_east_1.security_group_arn]"],
 }
-# The groups the open-SSH rule names, by file: their internet-facing ingress must stay tcp 22 and 2022 only, because
+# The groups the open-SSH rule names, by file: their internet-facing ingress must stay tcp 22 and 2022 only (and, on the
+# Next.js box's group, 2023: Connor's container's Eternal Terminal), because
 # the suppression is per group and would also hide a new public port on one of them.
 SSH_GROUP_SOURCES = {
     "nextjs-dev.tf": "nextjs_dev",
@@ -398,7 +399,10 @@ class SecurityHubAutomation(unittest.TestCase):
             for _, ingress in blocks(found[0][1], r"(?m)^\s*(?:dynamic \")?ingress\"?"):
                 if "0.0.0.0/0" in ingress or "::/0" in ingress:
                     ports = (attr(ingress, "from_port"), attr(ingress, "to_port"), attr(ingress, "protocol"))
-                    self.assertIn(ports, {("22", "22", '"tcp"'), ("2022", "2022", '"tcp"')}, (path, ingress))
+                    allowed = {("22", "22", '"tcp"'), ("2022", "2022", '"tcp"')}
+                    if path == "nextjs-dev.tf":  # Connor's container's Eternal Terminal (local.nextjs_ct_et_ports)
+                        allowed.add(("2023", "2023", '"tcp"'))
+                    self.assertIn(ports, allowed, (path, ingress))
             # A rule added from outside the resource would escape the check above: there must be none. Root groups are
             # referenced from root files, the module's group from the module's own files.
             scope = [f for f in tf_files() if ("modules" in f.relative_to(ROOT).parts) == path.startswith("modules/")]

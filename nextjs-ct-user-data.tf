@@ -22,6 +22,13 @@
 # Terraform templates and the tests run the exact bytes the box runs. What only Terraform knows (accounts,
 # zones, pins, session policies) goes into ONE file, /etc/nextjs-ct/config.json.
 
+# Eternal Terminal: account => the host port Prompt connects to, forwarded to that account's container (nextjs-ct-firewall)
+# and opened in the security group (nextjs-dev.tf, one ingress per port). ejc3 kept nextjs-dev's 2022; Connor's account was
+# added on the owner's request (2026-12-12), when Prompt's ET login there failed because his container had no etterminal.
+locals {
+  nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }
+}
+
 locals {
   # The accounts that existed on nextjs-dev keep their uid, so their homes copy over unchanged. An account
   # added to local.nextjs_users later gets the next free uid; its container address follows from it.
@@ -295,9 +302,10 @@ locals {
     claw_master         = { tag = local.claw_master_tag, sha256 = local.claw_master_sha256_aarch64, server = "${local.claw_master_server_ip}:${local.claw_master_server_port}" }
     tmux_scroll         = { tag = local.tmux_scroll_tag, sha256 = local.tmux_scroll_sha256_aarch64 }
     terraform           = local.nextjs_ct_terraform
-    # Eternal Terminal for the phone (Prompt connects with it): the vendored 7.x build nextjs-dev ran, pinned. The host's
-    # 2022 (open in the security group, as on nextjs-dev) is forwarded to one container only, the owner's.
-    eternal_terminal = { url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-aarch64.tar.gz", sha256 = "adb5e91ff25c0fea435971f8f06fd5f771cb33adff07e0bbf05c3fbc3a541d60", user = "ejc3", port = 2022 }
+    # Eternal Terminal for the phone (Prompt connects with it): the vendored 7.x build nextjs-dev ran, pinned. Each account
+    # in local.nextjs_ct_et_ports gets its own host port (open in the security group, nextjs-dev.tf), forwarded to that
+    # account's container alone, where its own etserver listens.
+    eternal_terminal = { url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-aarch64.tar.gz", sha256 = "adb5e91ff25c0fea435971f8f06fd5f771cb33adff07e0bbf05c3fbc3a541d60", ports = local.nextjs_ct_et_ports }
     users = { for u in local.nextjs_users : u => {
       uid        = lookup(local.nextjs_ct_uid_pins, u, null)
       zone       = lookup(local.nextjs_user_zone, u, null)
