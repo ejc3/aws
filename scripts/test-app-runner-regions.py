@@ -342,7 +342,7 @@ class TerraformTests(unittest.TestCase):
         self.assertEqual(regions, [WEST, OHIO])
         self.assertIn('"us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }', APP_TF)
         self.assertIn('"us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }', APP_TF)
-        self.assertIn("LAUNCH_NETWORKS = jsonencode(local.runner_app_launch_networks)", APP_TF)
+        self.assertRegex(APP_TF, r"LAUNCH_NETWORKS\s+= jsonencode\(local\.runner_app_launch_networks\)")  # terraform fmt aligns it
         self.assertIn("runner_app_launch_networks = var.enable_github_runner ? [for r in local.runner_app_regions : {", APP_TF)
 
     def test_the_environment_and_regions_are_checked_at_plan(self):
