@@ -435,7 +435,8 @@ class PolicySizes(unittest.TestCase):
             {"Sid": "TagFallbackAtLaunchOnly", "Effect": "Allow", "Action": "ec2:CreateTags", "Resource": created,
              "Condition": {"StringEquals": {"ec2:CreateAction": "RunInstances"}}},
             {"Sid": "ManageTaggedFallbackBoxOnly", "Effect": "Allow",
-             "Action": ["ec2:TerminateInstances", "ec2:StopInstances", "ec2:StartInstances"],
+             "Action": ["ec2:TerminateInstances", "ec2:StopInstances", "ec2:StartInstances",
+                        "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"],
              "Resource": "arn:aws:ec2:us-*:%s:instance/*" % ACCOUNT, "Condition": {"StringEquals": {"ec2:ResourceTag/Name": NAMES}}},
         ]
         doc = block(FALLBACK, 'data "aws_iam_policy_document" "parallel_box_fallback"')

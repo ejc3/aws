@@ -434,6 +434,13 @@ class FallbackTerraform(unittest.TestCase):
         self.assertNotIn("iam:PassRole", doc)
         self.assertNotIn("AttachVolume", doc)
         self.assertNotIn('"*"', doc)
+        # The owner's pboxes' serial console and screenshot, home and fallback (us-*), by the same Name tag as stop and
+        # terminate; member containers are denied both (nextjs-ct-user-data.tf, NoMemberNeedsThese).
+        manage = re.search(r'sid    = "ManageTaggedFallbackBoxOnly".*?\n  \}', doc, re.S).group(0)
+        for action in ("ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"):
+            self.assertIn('"%s"' % action, manage)
+        self.assertIn("resources = local.pbox_fallback_instance_arns", manage)
+        self.assertIn("values   = local.parallel_box_names", manage)
         self.assertIn('resource "aws_iam_policy" "parallel_box_fallback"', FALLBACK)
         for role in ("aws_iam_role.dev_server.name", "aws_iam_role.nextjs_dev.name"):
             self.assertIn(role, FALLBACK)
