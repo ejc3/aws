@@ -162,6 +162,9 @@ jobs:
       - name: Jumpbox native Claude installation boundaries
         run: python3 -S -B scripts/test-jumpbox-native-claude.py
 
+      - name: VEX Watch site stays private
+        run: python3 -S -B scripts/test-vex-watch-site.py
+
       - name: Jumpbox updates and alternate-day reboots
         run: python3 -S -B scripts/test-jumpbox-updates.py
 

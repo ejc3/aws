@@ -102,31 +102,30 @@ resource "aws_secretsmanager_secret_version" "vex_watch_agent_access" {
   })
 }
 
+# The metal boxes' read is granted HERE, in the secret's own policy, not on dev-server-role: that role's inline policies
+# are at IAM's 10,240-character limit (10,228 on 2026-12-12), and a same-account resource policy that names the role
+# is enough on its own.
 resource "aws_secretsmanager_secret_policy" "vex_watch_agent_access" {
   secret_arn = aws_secretsmanager_secret.vex_watch_agent_access.arn
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "OnlyAdministrationAndDevBox"
-      Effect    = "Deny"
-      Principal = "*"
-      Action    = "secretsmanager:GetSecretValue"
-      Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } }
-    }]
-  })
-}
-
-resource "aws_iam_role_policy" "dev_server_vex_watch_access" {
-  name = "vex-watch-agent-access"
-  role = aws_iam_role.dev_server.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = "secretsmanager:GetSecretValue"
-      Resource = aws_secretsmanager_secret.vex_watch_agent_access.arn
-    }]
+    Statement = [
+      {
+        Sid       = "MetalBoxAgentsRead"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.dev_server.arn }
+        Action    = "secretsmanager:GetSecretValue"
+        Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
+      },
+      {
+        Sid       = "OnlyAdministrationAndDevBox"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "secretsmanager:GetSecretValue"
+        Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } }
+      },
+    ]
   })
 }
 
