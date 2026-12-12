@@ -22,13 +22,17 @@
 #   1. dolphin-labs deploys with workers_dev and preview_urls false (already so in apps/vex-watch/wrangler.jsonc):
 #      the Worker exists with no URL. Nothing per-Worker below is created while the id is empty.
 #   2. Set id with urls = false and apply: Access adopts the Worker; nothing becomes reachable.
-#   3. Set urls = true here and workers_dev true in the Worker's wrangler.jsonc; apply.
+#   3. Set urls = true here and workers_dev true in the Worker's wrangler.jsonc; apply. Done 2026-12-12: step 2
+#      applied clean (/infra/applied-status at #1343's merge), so the URL opens only behind Access.
 # Never reverse 2 and 3.
+#
+# The Worker's own bindings (the KV namespace id, the Access audience tag) are known only to this state, which dev
+# boxes cannot read, so Terraform publishes them in vex-watch/bindings (below) for the box that deploys the Worker.
 # ---------------------------------------------------------------------------------
 
 locals {
   vex_watch_worker_list = [
-    { name = "vex-watch", id = "b9af0dc45df4409eaf255c0434ff52b3", urls = false },
+    { name = "vex-watch", id = "b9af0dc45df4409eaf255c0434ff52b3", urls = true },
   ]
   vex_watch_workers = { for w in local.vex_watch_worker_list : w.name => w if w.id != "" }
 
@@ -119,6 +123,26 @@ resource "aws_secretsmanager_secret_policy" "vex_watch_agent_access" {
       Resource  = aws_secretsmanager_secret.vex_watch_agent_access.arn
       Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } }
     }]
+  })
+}
+
+# What dolphin-labs' apps/vex-watch/wrangler.jsonc needs to bind and check, none of it secret: a namespace id names
+# a namespace, the audience tag is in every Access token the Worker receives, the issuer and bucket name are public.
+# A secret rather than an SSM parameter only because fcvm-metal-arm already reads secrets through
+# ReadTheMiniSshTokens (constellation-account.tf), and dev-server-role has no room for another statement.
+resource "aws_secretsmanager_secret" "vex_watch_bindings" {
+  name        = "vex-watch/bindings"
+  description = "VEX Watch Worker bindings for dolphin-labs apps/vex-watch (KV namespace id, Access aud, issuer, R2 bucket); not secret"
+  tags        = { Name = "vex-watch/bindings", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_version" "vex_watch_bindings" {
+  secret_id = aws_secretsmanager_secret.vex_watch_bindings.id
+  secret_string = jsonencode({
+    kv_namespace_id = cloudflare_workers_kv_namespace.vex_watch_config.id
+    access_aud      = { for name, app in cloudflare_zero_trust_access_application.vex_watch : name => app.aud }
+    access_issuer   = "https://ejc3.cloudflareaccess.com"
+    media_bucket    = local.vex_watch_media_bucket
   })
 }
 
