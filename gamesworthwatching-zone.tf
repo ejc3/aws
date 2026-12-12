@@ -149,3 +149,31 @@ resource "cloudflare_ruleset" "gww_rate_limit" {
     },
   ]
 }
+
+# A managed challenge for one kind of automated client on the game pages (issue #1327, dolphin-labs-hq/dolphin-labs#5532).
+# Since 2026-12-10 a client has fetched /game/<season>/<league>-<id> pages through exits outside the US, about 110
+# requests a half hour, most taking over 4 s, so the Worker's server render times out (the dolphin-worker-error-logs
+# alarm, 2026-12-12). It speaks HTTP/1.1 with no cookie and a browser's User-Agent from a different consumer ISP and
+# country each time, so a per-address rate limit never sees it (and the zone's one Free-plan rate-limiting rule is
+# gww_rate_limit's). GraphQL analytics for /game/* over the 23 hours to 2026-12-12 11:30 UTC: 37,309 requests, 6,421 of
+# them HTTP/1.1, 5,693 of those from no known bot, mostly Brazil, Argentina, Singapore, Pakistan and other countries
+# outside the US, claiming Chrome or Firefox; browsers people use speak HTTP/2 or 3 (30,888 of the rest). Search engines,
+# AI crawlers and link previews are known bots (cf.client.bot) and pass. A managed challenge, not a block: a person
+# behind an HTTP/1.1 proxy is asked to pass a check once and gets the cookie that skips the rule.
+resource "cloudflare_ruleset" "gww_waf" {
+  zone_id     = var.gww_zone_id
+  name        = "gamesworthwatching.com custom rules"
+  description = "Automated clients on the game pages (gamesworthwatching-zone.tf)"
+  kind        = "zone"
+  phase       = "http_request_firewall_custom"
+
+  rules = [
+    {
+      ref         = "game_pages_http1_no_cookie"
+      description = "/game/*: HTTP/1.x with no cookie from no known bot gets a managed challenge (#1327)"
+      expression  = "(starts_with(http.request.uri.path, \"/game/\") and http.request.version in {\"HTTP/1.0\" \"HTTP/1.1\"} and http.cookie eq \"\" and not cf.client.bot)"
+      action      = "managed_challenge"
+      enabled     = true
+    },
+  ]
+}
