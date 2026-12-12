@@ -342,12 +342,17 @@ class TerraformTests(unittest.TestCase):
         self.assertEqual(regions, [WEST, OHIO])
         self.assertIn('"us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }', APP_TF)
         self.assertIn('"us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }', APP_TF)
-        self.assertIn("LAUNCH_NETWORKS = jsonencode(local.runner_app_launch_networks)", APP_TF)
+        self.assertRegex(APP_TF, r"LAUNCH_NETWORKS\s+= jsonencode\(local\.runner_app_launch_networks\)")  # terraform fmt aligns it
         self.assertIn("runner_app_launch_networks = var.enable_github_runner ? [for r in local.runner_app_regions : {", APP_TF)
 
     def test_the_environment_and_regions_are_checked_at_plan(self):
         fn = block(APP_TF, 'resource "aws_lambda_function" "runner_app"')
-        self.assertIn("sum([for k, v in local.runner_app_env : length(k) + length(v)]) <= 4096", fn)
+        self.assertIn("length(jsonencode(local.runner_app_env)) <= 4096", fn,
+                      "Lambda counts the variables' JSON, escapes included, not the bare keys and values")
+        env = re.search(r"runner_app_env = var.enable_github_runner \? \{(.*?)\n  \} : \{\}", APP_TF, re.S)
+        self.assertIsNotNone(env)
+        for gone in ("LAUNCH_SUBNETS", "SECURITY_GROUP_ID"):
+            self.assertNotRegex(env.group(1), r"(?m)^\s+" + gone + r"\s+=", "%s would push the environment over 4 KB again" % gone)
         self.assertIn('contains(concat(local.runner_regions, ["us-west-1"]), r)', fn,
                       "fcvm's cleanup sweeps only those regions' expired bootstrap credentials")
 
