@@ -162,6 +162,9 @@ jobs:
       - name: Jumpbox native Claude installation boundaries
         run: python3 -S -B scripts/test-jumpbox-native-claude.py
 
+      - name: Jumpbox updates and alternate-day reboots
+        run: python3 -S -B scripts/test-jumpbox-updates.py
+
       - name: Dolphin SSH tunnel routing
         run: python3 -S -B scripts/test-dolphin-ssh.py
 
