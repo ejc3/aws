@@ -826,6 +826,12 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   first (`PRIORITY_ORDER`). The production job's own lane (`prod-l`) also takes a release started after main's CI
   (`workflow_run`), the way dolphin-labs now releases main's newest green commit (dolphin-labs #3077), and one its CI
   kicks once main's Linux gates pass (`repository_dispatch`, `main-ci-gates`).
+  And `sq`, `s` in `lq`'s lane: the same 8-vCPU `c7a/c7i/c8i/c6a/c6i.2xlarge` pools as `s`, launched for in `lq`'s
+  turn (after `lp`, oldest first together with `lq`). It is for the landing lane's jobs that use a core or two
+  (dolphin-labs #5569: on 2026-12-11 about 900 of that day's ~1,450 jobs on 32-vCPU hosts, among them every merge
+  queue tick, used at most 4 vCPUs on average, about 32 of the day's 84 8xlarge instance-hours). A runner of this
+  size carries `sq` alone, like `lq`. The controller derives it from `s` (`SMALL_PRIORITY_SIZE` in `app_runner.py`),
+  as it derives `prod-l` from `l`, so it is not in `runner_app_sizes` and adds nothing to the Lambda environment.
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
@@ -892,7 +898,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   throttled. `colton-games` is in no bucket and keeps its cap of 8.
   A repo may also set `max_vcpus`, a vCPU cap in every mode (no repo sets it now; a bucket's caps work the same way). A launch then waits when the
   vCPUs of the repo's hosts in use, plus those of its launches not listed yet, plus the vCPUs of the size the job asks for,
-  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64), next to
+  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64; `sq` takes `s`'s, `prod-l` `l`'s), next to
   `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's.
 
   The prices below are us-west-1's, the fallback once Ohio goes first; Ohio's were about 45% lower on 2026-12-12 (`c7i.2xlarge` $0.13/h,
@@ -901,7 +907,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 
   | Size | Instance types (tried in order) | vCPUs | Lifecycle & typical boot | Measured `us-west-1` spot (2026-12-07) |
   | --- | --- | ---: | --- | --- |
-  | `s` | `c7a/c7i/c8i/c6a/c6i.2xlarge` | 8 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $0.206–$0.215/h (~$0.0035/min) |
+  | `s` / `sq` | `c7a/c7i/c8i/c6a/c6i.2xlarge` | 8 | 1 job/VM (`sq` the `lq` lane's light jobs), ~35–55 s boot (prebuilt image), powers off on exit | $0.206–$0.215/h (~$0.0035/min) |
   | `m` | `c7a/c7i/c8i/c6a/c6i.4xlarge` | 16 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $0.362–$0.389/h (~$0.0063/min) |
   | `l` / `lq` / `lp` | `c7a/c7i/c8i/c6a/c6i.8xlarge` | 32 | 1 job/VM (`lq` merge queue/main, `lp` priority deploys), ~35–55 s boot, powers off on exit | $0.832–$0.895/h (~$0.0144/min) |
   | `xl` | `c7a/c7i/c8i/c6a/c6i.16xlarge` | 64 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $1.188–$1.276/h (~$0.0205/min) |

@@ -72,6 +72,11 @@ PROD_WORKFLOW = '.github/workflows/cloudflare-stage.yml'
 PROD_WORKFLOW_REF = f'{PROD_REPO}/{PROD_WORKFLOW}@refs/heads/main'
 PROD_JOB = 'build and deploy dolphin-labs-prod'
 PROD_SIZE = 'prod-l'
+# `s` (2xlarge, 8 vCPUs) in the landing lane: the jobs of a merge queue batch, main's CI and a release that use a core
+# or two (a queue tick, a deploy step, a payload check) and were launched on 32-vCPU `lq` hosts only for `lq`'s
+# priority (dolphin-labs #5569). Launched for in `lq`'s turn (PRIORITY_ORDER). Derived from `s` here, as PROD_SIZE is
+# from `l`, so the Lambda environment (4 KB, nearly full) does not carry another copy of the size's type list.
+SMALL_PRIORITY_SIZE = 'sq'
 # Cross-Lambda mutex key in CLAIMS_TABLE for the single production lane: prevents a delivery
 # (github-app-runner) and a reconcile/tick (github-app-runner-reconcile) from launching two
 # production hosts concurrently for two different queued production jobs (#1258).
@@ -355,6 +360,10 @@ def config():
     for repo, cfg in repos.items():
         for key, value in shared.items():
             cfg.setdefault(key, value)
+        if 's' in cfg.get('sizes', {}) and SMALL_PRIORITY_SIZE not in cfg['sizes']:
+            # New dicts: REPO_SHARED's maps are one object shared by every repo.
+            cfg['sizes'] = {**cfg['sizes'], SMALL_PRIORITY_SIZE: cfg['sizes']['s']}
+            cfg['vcpus'] = {**cfg['vcpus'], SMALL_PRIORITY_SIZE: cfg['vcpus']['s']}
         if group_id and repo in members:
             cfg['org_group'] = group_id
             cfg['org_members'] = members
@@ -1035,10 +1044,11 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
 # releases, so they should not wait behind PR runs. A runner registers with its own size's label,
 # so an `lq` host takes only `lq` jobs. A separate label is the only way to hold a host for a job class: a host
 # launched for one job goes to whichever queued job with its labels GitHub picks (dolphin-labs #3749).
-PRIORITY_SIZES = frozenset({'lq', 'lp'})
+PRIORITY_SIZES = frozenset({'lq', 'lp', SMALL_PRIORITY_SIZE})
 # Their order among themselves: `lp` (dolphin-labs' data refresh validations and production releases, which go
 # ahead of even a batch: a stale feed and an unshipped fix are felt by fans now) before `lq`; the rest after.
-PRIORITY_ORDER = {'lp': 0, 'lq': 1}
+# `sq` is the same lane as `lq` on a smaller host, so it shares `lq`'s place (oldest first between them).
+PRIORITY_ORDER = {'lp': 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1}
 
 
 def queued_production(repo, cfg, pat, budget):
