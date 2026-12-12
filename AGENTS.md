@@ -357,9 +357,8 @@ listed regions' subnets, security groups and runner AMIs. A region left out of t
 once no runner is left there. The control plane (SSM, DynamoDB, the Lambdas) stays in
 us-west-1; an instance uses `CONTROL_REGION` for those and its own region for EC2. **The app runners** (runner-app.tf) run in
 both regions (owner, 2026-12-12; their spot in Ohio was about 45% under us-west-1's): `local.runner_app_regions`,
-`["us-west-1", "us-east-2"]` until AWS grants Ohio's raised spot quota, then Ohio first (one line: Ohio already peaks at
-2,000-2,544 of its 3,072 vCPUs with the fcvm runners and parallel boxes, so the app pools there before the grant would push
-the fcvm metal runners to us-west-1 at about three times the price), reaches `github-app-runner` as `LAUNCH_NETWORKS`. A
+`["us-east-2", "us-west-1"]`, Ohio first since AWS granted its raised spot quota (5,632, 2026-12-12; before it, Ohio's
+3,072 already peaked at 2,000-2,544 vCPUs with the fcvm runners and parallel boxes), reaches `github-app-runner` as `LAUNCH_NETWORKS`. A
 launch walks every pool of the first region first; a refusal that holds for a whole region (quota,
 authorization, image) moves it to the next region (`LaunchRefusals` `fallback-spot-quota` / `fallback-refused`, the
 latter alarmed as `github-app-runner-region-refused`), and only the last region's is raised. Counting, reconcile, reaping

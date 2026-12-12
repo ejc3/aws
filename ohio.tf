@@ -120,7 +120,7 @@ resource "aws_security_group" "ohio_runner" {
 }
 
 # The app runners run other repos' code: no inbound at all, as in runner-app.tf. Their Ohio group: runner-app.tf launches
-# them here (local.runner_app_networks) since 2026-12-12, first once Ohio's raised spot quota is granted.
+# them here (local.runner_app_networks) first since 2026-12-12.
 resource "aws_security_group" "ohio_runner_app" {
   provider    = aws.ohio
   count       = var.enable_github_runner ? 1 : 0
