@@ -148,6 +148,12 @@ class ServiceTests(unittest.TestCase):
         body = re.search(r"claw_master_profile_reserve = \{(.*?)\n  \}", TF, re.S).group(1)
         self.assertIn('"claude-colton-renewed-20261112" = { reserve = 30, last_resort = true }', body)
         self.assertIn('" last-resort"', TF)
+        # Colin's and Connor's main subscriptions are theirs alone for the first 5 days of each week, and their own
+        # requests reach them first (owner, 2026-12-12); the server needs ejc3/CLIProxyAPI#54 to read these words.
+        self.assertIn('"claude-colin-renewed-20261112"  = { reserve = 100, first_days = 5, owner = "colin" }', body)
+        self.assertIn('"claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }', body)
+        self.assertIn('" first-days ${local.claw_master_profile_reserve[p].first_days}"', TF)
+        self.assertIn('" owner ${local.claw_master_profile_reserve[p].owner}"', TF)
         # The file is replaced by one rename (never read half-written) and readable by the server's group only.
         boot = TF[TF.index("# Held-back subscriptions (local.claw_master_profile_reserve)"):]
         self.assertIn("mktemp /etc/claude-master/.profile-reserve.", boot)
@@ -162,6 +168,8 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('"$${reserve[@]}"', serve)
         # An invalid reserve fails the plan instead of reaching the server.
         self.assertIn("r.reserve >= 0 && r.reserve <= 100", TF)
+        self.assertIn("contains([0, 1, 2, 3, 4, 5, 6], try(r.first_days, 0))", TF)
+        self.assertIn('can(regex("^[A-Za-z0-9._-]{1,48}$", try(r.owner, "")))', TF)
 
     def test_the_backups_reach_the_server_only_when_its_binary_has_them(self):
         serve = TF[TF.index("cat > /usr/local/bin/claw-master-serve"):TF.index("chmod 0755 /usr/local/bin/claw-master-serve")]

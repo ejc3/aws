@@ -52,8 +52,8 @@ variable "enable_claw_master_server" {
 }
 
 locals {
-  claw_master_tag            = "claw-master-fe4ce2a"
-  claw_master_sha256_aarch64 = "087cd9c35f692a13167c64ed5ff0727bf326de04d87dd53298061c88abd1d140"
+  claw_master_tag            = "claw-master-9f49732"
+  claw_master_sha256_aarch64 = "bb92724c95fda80ece1a9fbbe621b369b87a2f6b061dfcfb93c7764a56d24f5c"
 
   # CloudWatch agent: receives the proxy's OTLP metrics on loopback and ships them (and the log file) to
   # CloudWatch. Pinned by version and sha256 like cloudflared; the versioned S3 path is the same file as
@@ -93,13 +93,23 @@ locals {
   # after every other subscription past that point, used only when all the others are out, still before the paid
   # API-key backup. Below the point the normal draining rules apply. An apply rewrites /etc/claude-master/profile-reserve
   # and the running server picks it up within about two minutes, with no restart.
+  # first_days = D holds the reserve only for the first D days after each weekly reset; in the rest of the week the
+  # pool may use what is left (ejc3/CLIProxyAPI#54). owner = NAME lets requests from the Claude account labelled NAME
+  # (the account-label file) use the subscription first, through its reserve. Colin's and Connor's main subscriptions
+  # are theirs alone for the first 5 days of each week (owner, 2026-12-12). Keys are exact profile names: a renewal
+  # under a new name needs its entry moved.
   claw_master_profile_reserve = {
+    "claude-colin-renewed-20261112"  = { reserve = 100, first_days = 5, owner = "colin" }
     "claude-colton-renewed-20261112" = { reserve = 30, last_resort = true }
+    "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
   }
   claw_master_profile_reserve_file = join("", concat(
-    ["# PROFILE=N[ last-resort], written by Terraform from local.claw_master_profile_reserve (claw-master-server.tf)\n"],
-    [for p in sort(keys(local.claw_master_profile_reserve)) :
-    "${p}=${local.claw_master_profile_reserve[p].reserve}${local.claw_master_profile_reserve[p].last_resort ? " last-resort" : ""}\n"],
+    ["# PROFILE=N[ last-resort][ first-days D][ owner NAME], written by Terraform from local.claw_master_profile_reserve (claw-master-server.tf)\n"],
+    [for p in sort(keys(local.claw_master_profile_reserve)) : format("%s=%d%s%s%s\n", p,
+      local.claw_master_profile_reserve[p].reserve,
+      try(local.claw_master_profile_reserve[p].last_resort, false) ? " last-resort" : "",
+      try(local.claw_master_profile_reserve[p].first_days, 0) > 0 ? " first-days ${local.claw_master_profile_reserve[p].first_days}" : "",
+    try(local.claw_master_profile_reserve[p].owner, "") != "" ? " owner ${local.claw_master_profile_reserve[p].owner}" : "")],
   ))
 
   claw_master_admin_cidrs = concat(
@@ -1186,8 +1196,10 @@ resource "terraform_data" "claw_master_server_converge" {
   lifecycle {
     precondition {
       condition = alltrue([for p, r in local.claw_master_profile_reserve :
-      can(regex("^[a-z0-9][a-z0-9-]*$", p)) && floor(r.reserve) == r.reserve && r.reserve >= 0 && r.reserve <= 100])
-      error_message = "local.claw_master_profile_reserve: each key is a profile name ([a-z0-9-]) and each reserve a whole number 0..100; claw-master would refuse the file and keep the old reserves."
+        can(regex("^[a-z0-9][a-z0-9-]*$", p)) && floor(r.reserve) == r.reserve && r.reserve >= 0 && r.reserve <= 100 &&
+        contains([0, 1, 2, 3, 4, 5, 6], try(r.first_days, 0)) &&
+      (try(r.owner, "") == "" || can(regex("^[A-Za-z0-9._-]{1,48}$", try(r.owner, ""))))])
+      error_message = "local.claw_master_profile_reserve: each key is a profile name ([a-z0-9-]), each reserve a whole number 0..100, first_days (optional) 1..6 and owner (optional) [A-Za-z0-9._-], at most 48; claw-master would refuse the file and keep the old reserves."
     }
   }
 
