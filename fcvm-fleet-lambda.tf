@@ -102,7 +102,7 @@ locals {
 #    coordinator refuses --lambda aws without one. Aggregated streaming must be on (local.fcvm_fleet_aggregated), because
 #    --lambda aws serves its tiles on the task's port 443 through --ec2-aggregate-tls.
 locals {
-  fcvm_fleet_lambda_lane_release = false
+  fcvm_fleet_lambda_lane_release = true
   fcvm_fleet_lambda_lane         = false
 }
 
