@@ -739,4 +739,16 @@ resource "aws_s3_object" "nextjs_ct_user_data" {
   content_type = "text/x-shellscript"
   tags         = { Name = "nextjs-ct-user-data" }
   depends_on   = [cloudflare_zero_trust_access_application.opencode_web]
+
+  lifecycle {
+    precondition {
+      # The firewall DNATs each port in prerouting before anything on the host sees it: a typo onto 22 would send
+      # outside SSH into a container and lock out admin SSH, and 8169 is the credential server's port. Distinct, too,
+      # or two containers would claim one port.
+      condition = length(distinct(values(local.nextjs_ct_et_ports))) == length(local.nextjs_ct_et_ports) && alltrue([
+        for u, p in local.nextjs_ct_et_ports : contains(local.nextjs_users, u) && p >= 1024 && p <= 65535 && !contains([8169], p)
+      ])
+      error_message = "local.nextjs_ct_et_ports: each port distinct, 1024..65535 and not 8169 (the credential server), each key a Next.js account."
+    }
+  }
 }

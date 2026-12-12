@@ -433,6 +433,10 @@ class EternalTerminalTests(unittest.TestCase):
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)
         self.assertIn(".eternal_terminal.ports[$u]", provision)
 
+    def test_the_ports_cannot_take_ssh_or_the_credential_server(self):
+        self.assertIn("length(distinct(values(local.nextjs_ct_et_ports))) == length(local.nextjs_ct_et_ports)", CT_USER_DATA)
+        self.assertIn("p >= 1024 && p <= 65535 && !contains([8169], p)", CT_USER_DATA)
+
     def test_each_port_is_open_in_the_security_group(self):
         sg = (ROOT / "nextjs-dev.tf").read_text()
         for port in (2022, 2023):
