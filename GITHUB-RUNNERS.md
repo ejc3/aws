@@ -831,12 +831,15 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
   `[self-hosted, imagine, s]` and `[self-hosted, imagine, l]`;
   `ejc3/constellation` for `[self-hosted, constellation, xl]` (its Rust suite) and `l` or `s`.
-- **Regions: Ohio first, then us-west-1** (owner, 2026-12-12). `local.runner_app_regions` in `runner-app.tf` is
-  `["us-east-2", "us-west-1"]`, in launch order, and reaches the controller as `LAUNCH_NETWORKS`: each region's
-  `github-app-runner-sg` (no inbound) and subnets, as `[subnet id, AZ]` pairs (Ohio's three, `ohio.tf`, shared with the
-  fcvm runners; then us-west-1c and us-west-1a). On 2026-12-12 Ohio spot for these pools was about 45% under us-west-1's
+- **Regions: us-west-1 and Ohio, Ohio first once its quota is granted** (owner, 2026-12-12). `local.runner_app_regions`
+  in `runner-app.tf` is `["us-west-1", "us-east-2"]`, in launch order, until AWS grants Ohio's raised spot quota
+  (`ohio_spot_standard`): Ohio already peaked at 2,000-2,544 of its 3,072 vCPUs a day with the fcvm runners and the
+  parallel boxes, so the app pools there first would push the fcvm metal runners to us-west-1 at about three times the
+  price. Then it becomes `["us-east-2", "us-west-1"]`, one line. The list and reaches the controller as `LAUNCH_NETWORKS`: each region's
+  `github-app-runner-sg` (no inbound) and subnets, as `[subnet id, AZ]` pairs (us-west-1c and us-west-1a; Ohio's three,
+  `ohio.tf`, shared with the fcvm runners). On 2026-12-12 Ohio spot for these pools was about 45% under us-west-1's
   (`c7i.8xlarge` $0.40/h against $0.77, `c7i.2xlarge` $0.13 against $0.21; placement score 9 in both), and the pool costs
-  $40-140 a day. A launch tries every pool of Ohio before any of us-west-1. A refusal that holds for a whole region (its
+  $40-140 a day. A launch tries every pool of the first region before any of the next. A refusal that holds for a whole region (its
   spot quota, an authorization, a bad image) is not raised there: the walk leaves the region after that one call and goes
   on to the next, and it is counted in `LaunchRefusals` as `fallback-spot-quota` (the dashboard's) or `fallback-refused`
   (alarm `github-app-runner-region-refused`, two five-minute periods). Only in the last region is such a refusal raised as
@@ -847,15 +850,15 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   (which names its region), and `bootstrap.sh` reads it there by name; the tables, the tokens and the metrics stay in
   us-west-1. IAM allows exactly the listed regions' subnets, security groups, images and instances; a plan refuses a
   region with no network, one whose expired credentials fcvm's cleanup would not sweep (its runner regions and
-  us-west-1), and an environment over Lambda's 4 KB. Rollback is one line: put `"us-west-1"` first (Ohio's hosts are
+  us-west-1), and an environment over Lambda's 4 KB. Rollback after the flip is one line: put `"us-west-1"` first again (Ohio's hosts are
   still counted and reaped), or drop `"us-east-2"` once no app runner is left there.
 - **Images per region.** A repo with `image` launches the newest build of it **in the region it launches in**: the image
   pipeline builds in us-west-1 and copies every build to the other listed regions (see "Prebuilt images"). A region with
   no copy yet is skipped while another region has one, so a new build is used in us-west-1 first and in Ohio once its copy
   is available (about 15-30 minutes). Only when no region has a build does a host boot Canonical's image, from that
   region's own public parameter. A repo without `image` boots Canonical's image of the region.
-- **Pools.** Each size tries c7a, c7i, c8i, c6a and c6i spot across each region's runner subnets (Ohio's us-east-2a, b
-  and c; then us-west-1c and us-west-1a). It falls
+- **Pools.** Each size tries c7a, c7i, c8i, c6a and c6i spot across each region's runner subnets (us-west-1c and us-west-1a;
+  then Ohio's us-east-2a, b and c, first once Ohio's quota is granted). It falls
   to the next pool only on capacity refusals (`InsufficientInstanceCapacity`, `Unsupported`, ...).
   A pool (type and zone) that refused goes to the back of the order for ten minutes, for every repo and round
   (`pools/refused` in the budget table), so the next launch starts with one that has not just said no; refused pools are
@@ -893,7 +896,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64), next to
   `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's.
 
-  The prices below are us-west-1's, now the fallback; Ohio's were about 45% lower on 2026-12-12 (`c7i.2xlarge` $0.13/h,
+  The prices below are us-west-1's, the fallback once Ohio goes first; Ohio's were about 45% lower on 2026-12-12 (`c7i.2xlarge` $0.13/h,
   `c7i.8xlarge` $0.40/h). `runner_cost` in `runner-app.tf` keeps us-west-1's on purpose: the budget bucket should throttle
   early rather than late, and a fallback hour costs that much.
 
@@ -1245,7 +1248,7 @@ CI and the merge queue waiting. Above that ceiling sits each region's Standard s
 shares: at 1,148 vCPUs us-west-1's refused the pool's launches (`MaxSpotInstanceCountExceeded`) the same day (#1250), and
 `app_runner_spot_quota` in `runner-app.tf` asks for 3,072, every app pool at its peak plus the metal boxes; AWS granted
 1,600 (#1259). `github-app-runner-spot-quota-usage` fires when us-west-1's spot vCPUs in use pass 80% of the quota as
-granted. Since the pools launch in Ohio first (2026-12-12), Ohio's quota (`ohio_spot_standard` in `ohio-pbox.tf`, shared
+granted. For the pools in Ohio (listed since 2026-12-12, first once this is granted), Ohio's quota (`ohio_spot_standard` in `ohio-pbox.tf`, shared
 with the fcvm runners and the parallel boxes) asks for 2,560 more for them (`app_runner_pool_peak_vcpus`), 5,632 in all;
 until AWS grants it, a launch Ohio's quota refuses falls back to us-west-1.
 Each refused launch is counted in `GitHubAppRunner/LaunchRefusals` by `Reason`: `spot-quota` (the last region's quota,
@@ -1422,7 +1425,7 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   snapshots, plus `SourceImageId`), and keeps each region's newest three as it does here. A copy that ends failed fails
   the run (`github-app-runner-image-errors`) and is made again; meanwhile that region is skipped for the repo. Its
   grants: `CopyImage` and tag-on-create only into the copy regions and only with `Purpose=github-app-runner-image` in
-  the request; the source side only for this account's own images; deregister and delete only by that tag. fcvm's
+  the request; the source side only for this account's own images and snapshots that carry that tag; deregister and delete only by that tag. fcvm's
   images stay `ami-replicator`'s (`ohio.tf`), which only copies.
 - **Never wrong, only slower.** A repo without `image` launches Canonical's image, unchanged. An opted-in repo with no
   such image in any region, or whose images cannot be listed, launches Canonical's too, with a log line saying so. On a prebuilt image

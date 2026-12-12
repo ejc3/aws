@@ -338,7 +338,8 @@ class TerraformTests(unittest.TestCase):
 
     def test_ohio_first_then_us_west_1_each_with_its_app_runner_network(self):
         regions = json.loads(re.search(r"\n  runner_app_regions = (\[[^\]]*\])\n", APP_TF).group(1))
-        self.assertEqual(regions, [OHIO, WEST])
+        # us-west-1 first until Ohio's raised spot quota is granted (runner-app.tf, runner_app_regions); Ohio listed.
+        self.assertEqual(regions, [WEST, OHIO])
         self.assertIn('"us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }', APP_TF)
         self.assertIn('"us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }', APP_TF)
         self.assertIn("LAUNCH_NETWORKS = jsonencode(local.runner_app_launch_networks)", APP_TF)

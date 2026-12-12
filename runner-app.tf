@@ -155,7 +155,7 @@ locals {
   runner_app_budget_group = merge([for name, g in local.runner_budget_groups : { for repo in g.repos : repo => name }]...)
 
   # COST. Constants, never the pricing APIs at run time, each set slightly high on purpose: the bucket should throttle a
-  # little early rather than late. Still us-west-1's since the pools launch in Ohio first (runner_app_regions): Ohio's
+  # little early rather than late. Still us-west-1's while the pools also launch in Ohio (runner_app_regions): Ohio's
   # spot was about 45% lower on 2026-12-12, so the bucket now overstates most hours, and a fallback hour costs this.
   runner_cost = {
     # Spot, us-west-1, every type in runner_app_sizes on 2026-10-17 (describe-spot-price-history, both AZs):
@@ -248,7 +248,11 @@ locals {
 # Rollback: put "us-west-1" first (launches go there again; Ohio's hosts are still counted and reaped), or drop
 # "us-east-2" once no app runner is left in Ohio (a region left out is no longer reaped).
 locals {
-  runner_app_regions = ["us-east-2", "us-west-1"]
+  # us-west-1 stays first until AWS grants Ohio's raised spot quota (ohio_spot_standard, ohio-pbox.tf): Ohio's 3,072
+  # already peaked at 2,000-2,544 vCPUs a day from 2026-12-05 to 12-11 with the fcvm runners and the parallel boxes,
+  # so the app pools' bursts there would push the fcvm metal runners to us-west-1 at about three times Ohio's price.
+  # Ohio is listed, so its images are copied and its hosts counted and reaped; putting it first is a one-line change.
+  runner_app_regions = ["us-west-1", "us-east-2"]
   runner_app_networks = var.enable_github_runner ? {
     "us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }
     "us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }

@@ -355,17 +355,19 @@ decision, and a failed read in either fails the launch. A runner in us-west-1 co
 fallback there meets its spot quota (1,600 vCPU granted of the 3,072 `app_runner_spot_quota` asks for), shared with the app runners. Every listed region is counted, reused and reaped, and the launch IAM allows exactly the
 listed regions' subnets, security groups and runner AMIs. A region left out of the list is no longer reaped: drop one only
 once no runner is left there. The control plane (SSM, DynamoDB, the Lambdas) stays in
-us-west-1; an instance uses `CONTROL_REGION` for those and its own region for EC2. **The app runners** (runner-app.tf) launch
-in Ohio first too (owner, 2026-12-12; their spot there was about 45% under us-west-1's): `local.runner_app_regions`,
-`["us-east-2", "us-west-1"]`, reaches `github-app-runner` as `LAUNCH_NETWORKS` (Ohio's runner subnets with
-`ohio_runner_app`, then us-west-1's). A launch walks every Ohio pool first; a refusal that holds for a whole region (quota,
+us-west-1; an instance uses `CONTROL_REGION` for those and its own region for EC2. **The app runners** (runner-app.tf) run in
+both regions (owner, 2026-12-12; their spot in Ohio was about 45% under us-west-1's): `local.runner_app_regions`,
+`["us-west-1", "us-east-2"]` until AWS grants Ohio's raised spot quota, then Ohio first (one line: Ohio already peaks at
+2,000-2,544 of its 3,072 vCPUs with the fcvm runners and parallel boxes, so the app pools there before the grant would push
+the fcvm metal runners to us-west-1 at about three times the price), reaches `github-app-runner` as `LAUNCH_NETWORKS`. A
+launch walks every pool of the first region first; a refusal that holds for a whole region (quota,
 authorization, image) moves it to the next region (`LaunchRefusals` `fallback-spot-quota` / `fallback-refused`, the
 latter alarmed as `github-app-runner-region-refused`), and only the last region's is raised. Counting, reconcile, reaping
 and spot-rerun reads cover every listed region and fail closed; IAM names exactly the listed regions' subnets, groups,
 images and instances. The image pipeline (runner-app-image.tf) builds in us-west-1 and copies each build to the other
 listed regions, keeping three per region; a region without a copy yet is skipped. Their credentials, tables, tokens and
 metrics stay in us-west-1. Ohio's spot quota (`ohio_spot_standard`) adds their 2,560-vCPU peak (`app_runner_pool_peak_vcpus`);
-us-west-1's (`app_runner_spot_quota`) is kept for the fallback. Rollback: put `"us-west-1"` first. **The parallel boxes** live in Ohio (`ohio-pbox.tf`): their own VPC, security group, key pair, launch templates and
+us-west-1's (`app_runner_spot_quota`) is kept for the fallback. Rollback after the flip: put `"us-west-1"` first again. **The parallel boxes** live in Ohio (`ohio-pbox.tf`): their own VPC, security group, key pair, launch templates and
 idle watchdog, and a peering route to the I/O box's one subnet for the NFS scratch. They moved from us-west-2 on 2026-10-05
 from a snapshot copy of each work volume (no fresh snapshot, as the owner accepted), and the us-west-2 site was retired:
 the old volumes, the move snapshots, the launch templates and the security group are deleted, so the Ohio volumes are the

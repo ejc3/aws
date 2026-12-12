@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 REGION = 'us-west-1'
 CANONICAL_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
@@ -313,6 +314,9 @@ def handler(event, context):
                 prune(name, client)
         except BuildFailed as error:
             problems.append(str(error))
+        except ClientError as error:
+            # One image's AWS error (a copy region's refusal, say) must not skip every later image's steps.
+            problems.append(f'{name}: {error}')
     if problems:
         raise BuildFailed('; '.join(problems))
     return result

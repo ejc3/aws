@@ -373,13 +373,19 @@ resource "aws_iam_role_policy" "runner_app_image_lambda" {
       {
         # CopyImage is also authorized against the SOURCE image and its snapshots (AWS: copy-ami-permissions; ohio.tf's
         # ami-replicator needs the same): read side only, only this account's own images, and only for a copy made in a
-        # copy region. No tag condition on the source: the copy's request tags are not the source's.
+        # copy region, and only a source this pipeline made (its Purpose tag, which CreateImage puts on the image and its
+        # snapshots): any other image or snapshot of the account (a backup's, fcvm's) could otherwise be copied and tagged as
+        # a runner image, which LaunchPrebuiltRunnerImages trusts.
         Sid      = "NameTheSourceImageTheCopyReads"
         Effect   = "Allow"
         Action   = "ec2:CopyImage"
         Resource = "arn:aws:ec2:us-west-1::image/*"
         Condition = {
-          StringEquals = { "aws:RequestedRegion" = local.runner_app_image_copy_regions, "ec2:Owner" = data.aws_caller_identity.current.account_id }
+          StringEquals = {
+            "aws:RequestedRegion"     = local.runner_app_image_copy_regions
+            "ec2:Owner"               = data.aws_caller_identity.current.account_id
+            "aws:ResourceTag/Purpose" = local.runner_app_image_purpose
+          }
         }
       },
       {
@@ -387,7 +393,7 @@ resource "aws_iam_role_policy" "runner_app_image_lambda" {
         Effect    = "Allow"
         Action    = "ec2:CopyImage"
         Resource  = "arn:aws:ec2:us-west-1::snapshot/*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = local.runner_app_image_copy_regions } }
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.runner_app_image_copy_regions, "aws:ResourceTag/Purpose" = local.runner_app_image_purpose } }
       },
       {
         Sid      = "DenyTagChangesOutsideCreation"

@@ -130,6 +130,10 @@ class FakeSSM:
         return {"Parameter": {"Value": "ami-canonical"}}
 
 
+class FakeClientError(Exception):
+    pass
+
+
 def load_builder():
     ec2, ssm = FakeEC2(), FakeSSM()
     fake_boto3 = types.ModuleType("boto3")
@@ -137,7 +141,11 @@ def load_builder():
     fake_botocore, fake_config = types.ModuleType("botocore"), types.ModuleType("botocore.config")
     fake_config.Config = lambda **kw: types.SimpleNamespace(**kw)
     fake_botocore.config = fake_config
+    fake_exceptions = types.ModuleType("botocore.exceptions")
+    fake_exceptions.ClientError = FakeClientError
+    fake_botocore.exceptions = fake_exceptions
     sys.modules["boto3"], sys.modules["botocore"], sys.modules["botocore.config"] = fake_boto3, fake_botocore, fake_config
+    sys.modules["botocore.exceptions"] = fake_exceptions
     os.environ.update(ENV)
     spec = importlib.util.spec_from_file_location("image_builder_under_test", BUILDER_PY)
     mod = importlib.util.module_from_spec(spec)
@@ -164,6 +172,29 @@ def call(mod, event):
             return mod.handler(event, None), out.getvalue(), None
         except Exception as error:  # noqa: BLE001 - the test inspects it
             return None, out.getvalue(), error
+
+
+class CopyErrorTests(unittest.TestCase):
+    def test_one_images_aws_error_does_not_skip_the_later_images(self):
+        mod, ec2 = load_builder()
+        second = dict(IMAGES["imagine-runner"], repo="ejc3/zzz", script="imagine-runner.sh")
+        os.environ["IMAGES"] = json.dumps({"imagine-runner": IMAGES["imagine-runner"], "zzz-runner": second})
+        try:
+            seen = []
+
+            def replicate(name, cfg):
+                seen.append(name)
+                if name == "imagine-runner":
+                    raise mod.ClientError("AccessDenied on CopyImage")
+                return []
+            mod.replicate = replicate
+            result, log, error = call(mod, {"build": ["zzz-runner"]})
+        finally:
+            os.environ["IMAGES"] = ENV["IMAGES"]
+        self.assertEqual(seen, ["imagine-runner", "zzz-runner"], "the second image's steps still ran")
+        self.assertIsInstance(error, mod.BuildFailed, "and the run still fails loudly")
+        self.assertIn("imagine-runner", str(error))
+        self.assertEqual([kw["TagSpecifications"][0]["Tags"] for kw in ec2.launched][0][1], {"Key": "Image", "Value": "zzz-runner"})
 
 
 class BuildTests(unittest.TestCase):
@@ -832,10 +863,15 @@ class CopyTests(unittest.TestCase):
         source = statement("NameTheSourceImageTheCopyReads")
         self.assertIn('Action   = "ec2:CopyImage"', source)
         self.assertIn('Resource = "arn:aws:ec2:us-west-1::image/*"', source)
-        self.assertIn('"ec2:Owner" = data.aws_caller_identity.current.account_id', source)
-        self.assertIn('"aws:RequestedRegion" = local.runner_app_image_copy_regions', source)
+        flat = lambda s: re.sub(r"\s+", " ", s)
+        self.assertIn('"ec2:Owner" = data.aws_caller_identity.current.account_id', flat(source))
+        self.assertIn('"aws:RequestedRegion" = local.runner_app_image_copy_regions', flat(source))
         snap = statement("NameTheSourceSnapshotsTheCopyReads")
         self.assertIn('Resource  = "arn:aws:ec2:us-west-1::snapshot/*"', snap)
+        # Only this pipeline's own images and snapshots may be copied: any other (a backup's, fcvm's) would come out
+        # tagged as a runner image, which LaunchPrebuiltRunnerImages trusts.
+        for side in (source, snap):
+            self.assertIn('"aws:ResourceTag/Purpose" = local.runner_app_image_purpose', flat(side))
         self.assertNotIn("CreateTags", source + snap, "the source side grants only the read of the copy")
         retire = statement("RetireOwnImagesOnly")
         self.assertIn('concat(["us-west-1"], local.runner_app_image_copy_regions)', retire)
