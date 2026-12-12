@@ -691,6 +691,27 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             return (d / "out").read_text()
 
+    def test_firewall_forwards_each_et_port_to_its_own_container(self):
+        saved = CONFIG.get("eternal_terminal")
+        try:
+            CONFIG["eternal_terminal"] = {"url": "u", "sha256": "0" * 64, "ports": {"boss": 2022, "alice": 2023}}
+            nft = self.generate("nextjs-ct-firewall", "out")
+            CONFIG["eternal_terminal"] = {"url": "u", "sha256": "0" * 64, "user": "boss", "port": 2022}  # an older config
+            legacy = self.generate("nextjs-ct-firewall", "out")
+        finally:
+            if saved is None:
+                CONFIG.pop("eternal_terminal", None)
+            else:
+                CONFIG["eternal_terminal"] = saved
+        self.assertIn('iifname != "ve-*" fib daddr type local tcp dport 2022 dnat to 10.88.3.2:2022', nft)
+        self.assertIn('iifname != "ve-*" fib daddr type local tcp dport 2023 dnat to 10.88.1.2:2023', nft)
+        self.assertIn('iifname != "ve-*" oifname "ve-boss" ip daddr 10.88.3.2 tcp dport 2022 ct status dnat accept', nft)
+        self.assertIn('iifname != "ve-*" oifname "ve-alice" ip daddr 10.88.1.2 tcp dport 2023 ct status dnat accept', nft)
+        self.assertNotIn("10.88.2.2:", nft.split("chain postrouting", 1)[0])  # carol has no port
+        self.assertEqual(nft.count("fib daddr type local"), 2)
+        self.assertIn('tcp dport 2022 dnat to 10.88.3.2:2022', legacy)
+        self.assertEqual(legacy.count("fib daddr type local"), 1)
+
     def test_firewall(self):
         nft = self.generate("nextjs-ct-firewall", "out")
         self.assertIn('iifname "ve-alice" ip saddr 10.88.1.2 ip daddr 169.254.169.254 tcp dport 80 dnat to 10.88.1.1:8169', nft)

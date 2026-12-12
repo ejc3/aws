@@ -423,17 +423,28 @@ class BoxAgentNotesTests(unittest.TestCase):
 
 class EternalTerminalTests(unittest.TestCase):
     """The phone connects with Eternal Terminal: nextjs-dev ran etserver on 2022, the containers did not, and the phone's
-    `etterminal` over ssh exited 127. One container, the owner's, gets the pinned build and the host's port."""
+    `etterminal` over ssh exited 127. Each listed account (the owner's, and Connor's since 2026-12-12) gets the pinned
+    build and a host port of its own, forwarded to its container alone."""
 
-    def test_the_build_is_pinned_and_checked_and_only_the_owner_gets_the_port(self):
-        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = "[0-9a-f]{64}", user = "ejc3", port = 2022 \}')
+    def test_the_build_is_pinned_and_checked_and_each_listed_account_gets_its_own_port(self):
+        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = "[0-9a-f]{64}", ports = local\.nextjs_ct_et_ports \}')
+        self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }", CT_USER_DATA)
         provision = (SCRIPTS / "ct" / "provision").read_text()
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)
-        self.assertIn('[ "$ET_USER" = "$U" ]', provision)
+        self.assertIn(".eternal_terminal.ports[$u]", provision)
+
+    def test_the_ports_cannot_take_ssh_or_the_credential_server(self):
+        self.assertIn("length(distinct(values(local.nextjs_ct_et_ports))) == length(local.nextjs_ct_et_ports)", CT_USER_DATA)
+        self.assertIn("p >= 1024 && p <= 65535 && !contains([8169], p)", CT_USER_DATA)
+
+    def test_each_port_is_open_in_the_security_group(self):
+        sg = (ROOT / "nextjs-dev.tf").read_text()
+        for port in (2022, 2023):
+            self.assertRegex(sg, r"from_port\s+= %d\n\s+to_port\s+= %d\n\s+protocol\s+= \"tcp\"" % (port, port))
 
     def test_the_firewall_forwards_the_port_from_outside_to_that_container_only(self):
         fw = (SCRIPTS / "host" / "nextjs-ct-firewall").read_text()
-        self.assertIn('[ "$U" = "$ET_USER" ]', fw)
+        self.assertIn(".eternal_terminal.ports[$u]", fw)
         self.assertIn('iifname != \\"ve-*\\" fib daddr type local tcp dport $ET_PORT dnat to 10.88.$N.2:$ET_PORT', fw)
         self.assertIn('iifname != \\"ve-*\\" oifname \\"$IF\\" ip daddr 10.88.$N.2 tcp dport $ET_PORT ct status dnat accept', fw)
 

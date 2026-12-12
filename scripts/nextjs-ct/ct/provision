@@ -204,11 +204,12 @@ echo "$U" > /etc/nextjs-ct/user
 if [ "$(cfg --arg u "$U" '.users[$u].codex_seed')" = true ]; then touch /etc/nextjs-ct/codex-seed; else rm -f /etc/nextjs-ct/codex-seed; fi
 OWNER=$(cfg --arg u "$U" '.users[$u].owner')
 
-# Eternal Terminal, for the one account the host forwards its ET port to (config.json eternal_terminal.user): the phone's
-# client runs `etterminal` over ssh, which registers with this container's etserver, then connects to the port.
-ET_USER=$(cfg '.eternal_terminal.user // empty')
-if [ -n "$ET_USER" ] && [ "$ET_USER" = "$U" ]; then
-  ET_URL=$(cfg '.eternal_terminal.url'); ET_SHA=$(cfg '.eternal_terminal.sha256'); ET_PORT=$(cfg '.eternal_terminal.port')
+# Eternal Terminal, for each account the host forwards an ET port to (config.json eternal_terminal.ports, account => port;
+# an older config's single eternal_terminal.user/.port still works): the phone's client runs `etterminal` over ssh, which
+# registers with this container's etserver, then connects to the account's own port.
+ET_PORT=$(cfg --arg u "$U" '.eternal_terminal.ports[$u] // (if .eternal_terminal.user == $u then .eternal_terminal.port else empty end) // empty')
+if [ -n "$ET_PORT" ]; then
+  ET_URL=$(cfg '.eternal_terminal.url'); ET_SHA=$(cfg '.eternal_terminal.sha256')
   apt-get install -y -q libprotobuf32t64 libsodium23 >/dev/null 2>&1 || warn "Eternal Terminal runtime libraries failed"
   if ! [ -f /usr/local/lib/et-installed ] || [ "$(cat /usr/local/lib/et-installed)" != "$ET_SHA" ]; then
     ET_TMP=$(mktemp -d)
