@@ -52,6 +52,21 @@ class RateLimitTests(unittest.TestCase):
     def test_no_other_rate_limit_ruleset_on_this_zone(self):
         self.assertEqual(TF.count('phase       = "http_ratelimit"'), 1)
 
+    def test_the_game_pages_challenge_only_http1_without_a_cookie_from_no_known_bot(self):
+        rules = block("cloudflare_ruleset", "gww_waf")
+        self.assertIn("zone_id     = var.gww_zone_id", rules)
+        self.assertIn('phase       = "http_request_firewall_custom"', rules)
+        self.assertEqual(rules.count("ref "), 1)
+        # Every condition narrows it: the game pages, HTTP/1.x, no cookie, and no known bot (search engines, AI
+        # crawlers and link previews pass). A challenge a person can pass, never a block.
+        self.assertIn('starts_with(http.request.uri.path, \\"/game/\\")', rules)
+        self.assertIn('http.request.version in {\\"HTTP/1.0\\" \\"HTTP/1.1\\"}', rules)
+        self.assertIn('http.cookie eq \\"\\"', rules)
+        self.assertIn("not cf.client.bot", rules)
+        self.assertIn('action      = "managed_challenge"', rules)
+        self.assertNotIn('"block"', rules)
+        self.assertEqual(TF.count('phase       = "http_request_firewall_custom"'), 1)
+
 
 class ServingTests(unittest.TestCase):
     """The Worker dolphin-labs-prod is the only shape: proxied records with no origin, routes, and no switch back to
