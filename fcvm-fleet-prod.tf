@@ -408,6 +408,8 @@ module "fcvm_fleet_prod_east1" {
   alert_topic     = false
   alert_email     = local.browser_manager_owner
   host_agent_args = local.fcvm_fleet_prod_host_agent_args
+  host_log_group  = aws_cloudwatch_log_group.fcvm_fleet_prod_host[0].name
+  host_log_region = local.fcvm_fleet_host_log_region
   tile_tls_secret = aws_secretsmanager_secret.fcvm_fleet_prod_tls[0].name
   # All modes public (owner, 2026-11-19): the same reviewed mode images as staging's us-east-1 (module.fcvm_fleet_east1);
   # scripts/test-fcvm-fleet.py holds these four equal to staging's.

@@ -131,6 +131,25 @@ class NetworkTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
+    def test_a_host_names_its_log_group_before_anything_else_can_fail(self):
+        user_data = MOD.split("user_data = base64encode(<<-EOT", 1)[1].split("\n  EOT", 1)[0]
+        ship = user_data.split('%{if var.host_log_group != ""~}', 1)[1].split("%{endif~}", 1)[0]
+        # Before the agent's setup, so a boot that fails there still ships what it printed.
+        self.assertLess(user_data.index("var.host_log_group"), user_data.index("var.host_agent_args"))
+        self.assertIn("FLEET_LOG_GROUP=%s\\nFLEET_LOG_REGION=%s", ship)
+        self.assertIn("> /etc/fcvm-fleet/log.env", ship)
+        # `set -eu`: an image without the unit must not end the script.
+        self.assertIn("if [ -e /etc/systemd/system/fcvm-fleet-log-ship.service ]; then "
+                      "systemctl start --no-block fcvm-fleet-log-ship.service; fi", ship)
+        prod = (ROOT / "fcvm-fleet-prod.tf").read_text()
+        for name, text, group in (("east2", TF, "fcvm_fleet_host"), ("west2", TF, "fcvm_fleet_host"),
+                                  ("east1", TF, "fcvm_fleet_host"), ("prod", prod, "fcvm_fleet_prod_host")):
+            with self.subTest(module=name):
+                module = block('module "fcvm_fleet_%s"' % name, text) if name != "prod" else \
+                    text.split('source                  = "./modules/fcvm-fleet-region"', 1)[1].split("\n}\n", 1)[0]
+                self.assertRegex(module, r"host_log_group += aws_cloudwatch_log_group\.%s(\[0\])?\.name" % group)
+                self.assertRegex(module, r"host_log_region += local\.fcvm_fleet_host_log_region")
+
     def test_java_guard_runs_before_agent_on_every_start_and_uses_the_booted_image(self):
         user_data = MOD.split("user_data = base64encode(<<-EOT", 1)[1].split("\n  EOT", 1)[0]
         before_env, after_env = user_data.split("printf 'FLEET_AGENT_ARGS", 1)
