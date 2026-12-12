@@ -28,7 +28,7 @@
 
 locals {
   vex_watch_worker_list = [
-    { name = "vex-watch", id = "", urls = false },
+    { name = "vex-watch", id = "b9af0dc45df4409eaf255c0434ff52b3", urls = false },
   ]
   vex_watch_workers = { for w in local.vex_watch_worker_list : w.name => w if w.id != "" }
 
