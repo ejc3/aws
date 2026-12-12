@@ -309,6 +309,24 @@ data "aws_iam_policy_document" "pbox_flavor_types" {
     }
   }
 
+  # The serial console and a screenshot of the owner's parallel boxes, in any region a box launches in (the fallback
+  # sites included). A box that does not come back after a kernel install (fcvm's `make install-host-kernel` reboots
+  # onto a kernel it built) answers no SSH, and its status checks only say it is unreachable; the console says whether
+  # it panicked, lost its NIC or NVMe driver, or stopped in GRUB. Both actions only read, and only the owner's slots
+  # by the Name tag every box launches with, not a member's box or any other instance.
+  statement {
+    sid       = "ReadParallelBoxConsole"
+    effect    = "Allow"
+    actions   = ["ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"]
+    resources = ["arn:aws:ec2:*:${local.parallel_box_account}:instance/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:ResourceTag/Name"
+      values   = local.parallel_box_names
+    }
+  }
+
   # Except the persistent dev boxes' requests: a persistent request cancelled while its box runs leaves a box that cannot
   # start again after its next stop. Unconditional (a placeholder keeps the list non-empty with every box off), so a box
   # being replaced, whose new request id is unknown at plan time, cannot make the statement's existence unknown.

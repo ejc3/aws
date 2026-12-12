@@ -167,7 +167,7 @@ class Iam(unittest.TestCase):
                 self.assertIn(':instance/*"]', s)
                 self.assertRegex(s, r'test     = "StringEquals"\n\s+variable = "aws:RequestTag/Name"\n\s+values   = %s\n' % re.escape(names))
                 self.assertRegex(s, r'test     = "StringNotEquals"\n\s+variable = "ec2:InstanceType"\n\s+values   = %s\n' % re.escape(types))
-        self.assertEqual(len(re.findall(r"^  statement \{", doc, re.M)), 8)
+        self.assertEqual(len(re.findall(r"^  statement \{", doc, re.M)), 9)
         # Moved unchanged from parallel-box-control, which has no room once it pins every box's on-demand template too.
         for sid in ("AttachWorkVolume", "AttachWorkVolumeToTaggedInstance", "DescribeForPbox"):
             self.assertIn('sid    = "%s"' % sid, doc)
@@ -177,6 +177,11 @@ class Iam(unittest.TestCase):
         self.assertIn('actions   = ["ec2:AssignIpv6Addresses"]', s)
         self.assertIn("resources = local.parallel_box_eni_arns", s)
         self.assertIn('variable = "ec2:ResourceTag/Name"', s)
+        # The console of the owner's parallel boxes only (by their Name tag), to diagnose a box that does not come back.
+        s = statement("ReadParallelBoxConsole", doc)
+        self.assertIn('effect    = "Allow"', s)
+        self.assertIn('actions   = ["ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"]', s)
+        self.assertRegex(s, r'test     = "StringEquals"\n\s+variable = "ec2:ResourceTag/Name"\n\s+values   = local\.parallel_box_names\n')
         # Stale spot requests: pbox may cancel any of the account's, never a persistent dev box's (their own ids).
         s = statement("CancelStaleSpotRequests", doc)
         self.assertIn('actions   = ["ec2:CancelSpotInstanceRequests"]', s)
@@ -230,6 +235,9 @@ class Iam(unittest.TestCase):
             {"Sid": "MemberPboxFlavorTypesOnly", "Effect": "Deny", "Action": "ec2:RunInstances", "Resource": arn,
              "Condition": {"StringEquals": {"aws:RequestTag/Name": ["pbox-colton", "pbox-connor", "pbox-colin", "pbox-skevh"]},
                            "StringNotEquals": {"ec2:InstanceType": member}}},
+            {"Sid": "ReadParallelBoxConsole", "Effect": "Allow",
+             "Action": ["ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"], "Resource": arn,
+             "Condition": {"StringEquals": {"ec2:ResourceTag/Name": ["parallel-box"] + ["parallel-box-%d" % n for n in range(2, 9)]}}},
             {"Sid": "CancelStaleSpotRequests", "Effect": "Allow", "Action": "ec2:CancelSpotInstanceRequests",
              "Resource": "arn:aws:ec2:*:123456789012:spot-instances-request/*"},
             {"Sid": "NeverThePersistentBoxesRequests", "Effect": "Deny", "Action": "ec2:CancelSpotInstanceRequests",
