@@ -248,11 +248,10 @@ locals {
 # Rollback: put "us-west-1" first (launches go there again; Ohio's hosts are still counted and reaped), or drop
 # "us-east-2" once no app runner is left in Ohio (a region left out is no longer reaped).
 locals {
-  # us-west-1 stays first until AWS grants Ohio's raised spot quota (ohio_spot_standard, ohio-pbox.tf): Ohio's 3,072
-  # already peaked at 2,000-2,544 vCPUs a day from 2026-12-05 to 12-11 with the fcvm runners and the parallel boxes,
-  # so the app pools' bursts there would push the fcvm metal runners to us-west-1 at about three times Ohio's price.
-  # Ohio is listed, so its images are copied and its hosts counted and reaped; putting it first is a one-line change.
-  runner_app_regions = ["us-west-1", "us-east-2"]
+  # Ohio first since AWS granted its raised spot quota (ohio_spot_standard, ohio-pbox.tf: 5,632, case 179705082000731,
+  # 2026-12-12). Before that, Ohio's 3,072 already peaked at 2,000-2,544 vCPUs a day with the fcvm runners and the
+  # parallel boxes, so the app pools there first would have pushed the fcvm metal runners to us-west-1.
+  runner_app_regions = ["us-east-2", "us-west-1"]
   runner_app_networks = var.enable_github_runner ? {
     "us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }
     "us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }
