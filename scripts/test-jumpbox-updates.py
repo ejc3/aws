@@ -82,6 +82,8 @@ class TerraformTests(unittest.TestCase):
         self.assertIsNotNone(parity)
         self.assertNotEqual(parity.group(1), parity.group(2))
         self.assertIn('schedule_expression = "cron(0 10-13 * * ? *)"', TF)
+        reboot = TF.split('resource "aws_ssm_association" "jumpbox_reboot"', 1)[1]
+        self.assertRegex(reboot, r"apply_only_at_cron_interval\s+= true")
 
     def test_all_updates_are_taken_and_unattended_upgrades_never_reboots(self):
         self.assertIn('Unattended-Upgrade::Allowed-Origins { "$${distro_id}:$${distro_codename}-updates"; };', TF)

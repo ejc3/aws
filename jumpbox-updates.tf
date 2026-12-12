@@ -60,8 +60,11 @@ resource "aws_ssm_association" "jumpbox_reboot" {
   name                = "AWS-RunShellScript"
   association_name    = "jumpbox-reboot-${each.key}"
   schedule_expression = "cron(0 10-13 * * ? *)"
-  max_concurrency     = "1"
-  max_errors          = "1"
+  # State Manager otherwise runs an association once when it is created or updated, at whatever hour that is: an apply
+  # on a box's day would reboot it outside the window, perhaps mid-session. Only the scheduled hours may reboot.
+  apply_only_at_cron_interval = true
+  max_concurrency             = "1"
+  max_errors                  = "1"
 
   targets {
     key    = "InstanceIds"
