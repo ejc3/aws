@@ -312,7 +312,8 @@ data "aws_iam_policy_document" "parallel_box_fallback" {
   # come back after a kernel install (fcvm's `make install-host-kernel` reboots onto a kernel it built) answers no SSH,
   # and its status checks only say it is unreachable; the console says whether it panicked, lost its NIC or NVMe driver,
   # or stopped in GRUB. Both only read. Here because this statement already reaches every site's box by its Name tag
-  # (pbox-flavor-types is near IAM's 6,144 characters). Member containers are denied both (nextjs_ct_deny_member).
+  # (pbox-flavor-types is near IAM's 6,144 characters). The other accounts' nextjs-ct containers deny both
+  # (nextjs-ct-user-data.tf, NoMemberNeedsThese).
   statement {
     sid    = "ManageTaggedFallbackBoxOnly"
     effect = "Allow"
