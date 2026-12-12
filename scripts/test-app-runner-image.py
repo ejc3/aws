@@ -116,10 +116,13 @@ class FakeEC2:
         self.deleted_snapshots.append(SnapshotId)
 
     def copy_image(self, **kw):
+        held = {i.get("Name") for i in self.images if i["ImageId"] not in self.deregistered}
+        if kw["Name"] in held:
+            raise FakeClientError("InvalidAMIName.Duplicate: AMI name %s is already in use" % kw["Name"])
         self.copies = getattr(self, "copies", []) + [kw]
         image_id = "ami-copy%d" % len(self.copies)
         tagged = next(t["Tags"] for t in kw["TagSpecifications"] if t["ResourceType"] == "image")
-        self.images.append({"ImageId": image_id, "OwnerId": ACCOUNT, "CreationDate": "2026-10-19T09:00:00Z",
+        self.images.append({"ImageId": image_id, "Name": kw["Name"], "OwnerId": ACCOUNT, "CreationDate": "2026-10-19T09:00:00Z",
                             "State": "pending", "BlockDeviceMappings": [], "Tags": tagged})
         return {"ImageId": image_id}
 
@@ -781,7 +784,8 @@ def load_copying_builder(copy_regions=("us-east-2",)):
 
 
 def copy_of(image_id, source, created, state="available", name="imagine-runner"):
-    return {"ImageId": image_id, "OwnerId": ACCOUNT, "CreationDate": created, "State": state,
+    # A copy carries its source's AMI name (image(): "<name>-<source id>"), as CopyImage is called with it.
+    return {"ImageId": image_id, "Name": f"{name}-{source}", "OwnerId": ACCOUNT, "CreationDate": created, "State": state,
             "BlockDeviceMappings": [{"DeviceName": "/dev/sda1", "Ebs": {"SnapshotId": "snap-" + image_id[4:]}}],
             "Tags": tags(Purpose=PURPOSE, Image=name, Repo="ejc3/imagine", SourceImageId=source, SourceRegion="us-west-1")}
 
@@ -829,8 +833,9 @@ class CopyTests(unittest.TestCase):
         _, log, error = call(mod, {})
         self.assertIsInstance(error, mod.BuildFailed, "a failed copy fails the run, so the error alarm sees it")
         self.assertIn("ami-bad", str(error))
-        self.assertEqual(len(ec2["us-east-2"].copies), 1, "and it is copied again")
+        self.assertEqual(len(ec2["us-east-2"].copies), 1, "and it is copied again, under the name the failed copy held")
         self.assertIn("ami-bad", ec2["us-east-2"].deregistered)
+        self.assertIn("snap-bad", ec2["us-east-2"].deleted_snapshots)
 
     def test_each_copy_region_keeps_its_own_newest_three(self):
         mod, ec2 = load_copying_builder()

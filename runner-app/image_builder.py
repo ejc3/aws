@@ -253,6 +253,11 @@ def replicate(name, cfg):
             continue
         for failed in (i for i in copies if i['State'] in FAILED_IMAGE_STATES):
             problems.append(f"{name}: the copy {failed['ImageId']} of {source['ImageId']} in {region} {failed['State']}; copying it again")
+            # A failed AMI still holds its name, and CopyImage refuses a name another AMI of the region has
+            # (InvalidAMIName.Duplicate): it goes first, with its snapshots, or the copy could never be made again.
+            client.deregister_image(ImageId=failed['ImageId'])
+            for snapshot in snapshots_of(failed):
+                client.delete_snapshot(SnapshotId=snapshot)
         copy = client.copy_image(
             Name=source['Name'], SourceImageId=source['ImageId'], SourceRegion=REGION,
             Description=f"copy of {source['ImageId']} from {REGION} ({name} for {cfg['repo']})"[:255],
