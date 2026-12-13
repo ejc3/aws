@@ -286,6 +286,22 @@ broad `terraform init -upgrade`, which can advance unrelated `~>` providers.
 - There is no application database. DynamoDB is limited to Terraform locking and runner
   registration claims. Older notes about Aurora Serverless auto-pause no longer apply
 
+### Sandbox and host cost survey (sandbox-bench.tf, ejc3/sandbox-bench)
+
+Before choosing where short-lived compute runs (agent sandboxes, small CI jobs, burst hosts), read the survey rather
+than starting a new one: `ejc3/sandbox-bench` (public) runs every Monday at 10:00 UTC and measures each provider's cold
+boot, warm exec, a fixed workload and the end-to-end task, with $/hour and $ per 1,000 short and 3-minute jobs.
+
+- **Results:** `LEADERBOARD.md` in that repository and https://ejc3.github.io/sandbox-bench/ (latest), `history/<date>.json`
+  (every run). The catalog baseline is a public Nov 2026 ranking of sandbox providers; fcvm is listed as a self-hosted
+  reference.
+- **What it measures:** 2 vCPU / 4 GB sandboxes and short tasks. It does not yet answer where the 32-vCPU CI build hosts
+  or the Macs are cheapest; that needs its own measurement with that job mix.
+- **Adding a provider:** most watchlisted ones need only an API key in `sandbox-bench/providers` (us-west-1, JSON,
+  administration and the `sandbox-bench-runner` role only); a provider that needs a card or a sign-up is the owner's.
+- **This repository holds its AWS side only** (`sandbox-bench.tf`): the OIDC role, the secrets container, the Lambda
+  probe, the scoped EC2 spot grant and a reaper that ends any of its instances after 45 minutes.
+
 ### Spend crawl (spend-crawl.tf)
 
 Every 15 minutes the Lambda `spend-crawl` (`scripts/spend-crawl.py`) records what we spend on things billed by the
