@@ -2935,6 +2935,22 @@ def case_held_leases_are_emitted_as_a_metric():
     block = tf.split('resource "aws_cloudwatch_metric_alarm" "runner_leases_held"', 1)[1].split("\n}\n", 1)[0]
     assert 'metric_name         = "HeldLeaseMaxUnobservedMinutes"' in block and "threshold           = 60" in block, block
 
+def case_too_many_runners_alarms_only_above_the_launchers_ceiling():
+    # A busy pool of one-job runners holds cap plus LAUNCH_HEADROOM instances while replacements
+    # boot, so an alarm at the caps' sum fired for hours under ordinary load (2026-12-13: 13 to 16
+    # LiveRunners, every instance registered and busy). The alarm and the launcher must share one
+    # headroom value, and the alarm must sit at the launcher's ceiling.
+    root = Path(__file__).resolve().parent.parent
+    autoscale = (root / "runner-autoscale.tf").read_text()
+    assert re.search(r"^  runner_launch_headroom = \d+$", autoscale, re.M), "no local.runner_launch_headroom"
+    assert "LAUNCH_HEADROOM = int(os.environ.get('LAUNCH_HEADROOM'" in WEBHOOK_SRC, "the webhook Lambda does not read LAUNCH_HEADROOM from its environment"
+    assert re.search(r"LAUNCH_HEADROOM\s+= tostring\(local\.runner_launch_headroom\)", autoscale), "the webhook Lambda is not given local.runner_launch_headroom"
+    tf = (root / "cost-alerts.tf").read_text()
+    block = tf.split('resource "aws_cloudwatch_metric_alarm" "too_many_runners"', 1)[1].split("\n}\n", 1)[0]
+    threshold = re.search(r"^\s*threshold\s*=\s*(.+)$", block, re.M).group(1)
+    assert threshold.strip() == "sum(values(local.runner_max_by_arch)) + length(local.runner_max_by_arch) * local.runner_launch_headroom", threshold
+
+
 def case_every_sweep_client_is_bounded():
     # Issue #47: a stalled call must cost a known few seconds, not the SDK's minute-long defaults.
     module = cleanup(FakeEC2(), FakeGitHub())
