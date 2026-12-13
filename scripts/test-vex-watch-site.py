@@ -36,6 +36,13 @@ class VexWatchTests(unittest.TestCase):
         self.assertNotRegex(TF, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}")
         self.assertIn("value = sensitive(join(\",\", local.vex_watch_people))", TF)
 
+    def test_owner_email_is_its_own_key_read_from_people_addresses(self):
+        # The Worker lets this address delete anyone's upload (dolphin-labs#5672); it must be the owner alone.
+        kv = block("cloudflare_workers_kv", "vex_watch_owner_email")
+        self.assertIn('key_name     = "owner-email"', kv)
+        self.assertIn("value        = sensitive(local.people.owner)", kv)
+        self.assertIn("cloudflare_workers_kv_namespace.vex_watch_config.id", kv)
+
     def test_media_bucket_has_no_public_address(self):
         self.assertIn("enabled     = false", block("cloudflare_r2_managed_domain", "vex_watch_media"))
         self.assertNotIn("cloudflare_r2_custom_domain", TF)
