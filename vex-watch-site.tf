@@ -17,6 +17,9 @@
 #   4. The R2 bucket for the group's photos and videos: private, no r2.dev address, no custom domain. The
 #      Worker binds it as MEDIA and serves it only after the same check.
 #   5. The Worker's URL switches, which turn on only after Access covers it.
+#   6. A service token for the outside reconciliation check (dolphin-labs#5742), which runs in the Dolphin account and
+#      reads the site's results. Its client id goes on the Worker's readers list (KV key service-readers), which lets
+#      it GET the event list, an event and Status, nothing else; its value goes to that account (below).
 #
 # ORDER, as for the dashboard, because Access's destination is the Worker's id, which exists only after the
 # first deploy:
@@ -103,6 +106,74 @@ resource "cloudflare_zero_trust_access_policy" "vex_watch_agents" {
   }]
 }
 
+# The outside reconciliation check (dolphin-labs web/lib/reconcile/vexResults.ts, #5742): every 5 minutes on an event
+# day, the dolphin-reconcile function in the Dolphin account compares the site's results with VEX's own API. Access
+# admits this token; the Worker lets it read only because its client id is in service-readers, and only the event list,
+# one event and Status (dolphin-labs apps/vex-watch src/http.ts READER_PATHS). The agents' token above is not on that
+# list. ROTATE with `terraform apply -replace=cloudflare_zero_trust_access_service_token.vex_watch_reconcile`: the same
+# apply rewrites the KV key and the Dolphin account's secret. If it expires, the check goes blind and alarms.
+resource "cloudflare_zero_trust_access_service_token" "vex_watch_reconcile" {
+  account_id = var.cloudflare_account_id
+  name       = "vex-watch-reconcile"
+  duration   = "8760h"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "cloudflare_zero_trust_access_policy" "vex_watch_reconcile" {
+  account_id       = var.cloudflare_account_id
+  name             = "VEX Watch: the reconciliation check"
+  decision         = "non_identity"
+  session_duration = "24h"
+
+  include = [{
+    service_token = {
+      token_id = cloudflare_zero_trust_access_service_token.vex_watch_reconcile.id
+    }
+  }]
+}
+
+# The Worker's readers list: client ids, comma-separated. Missing or empty, no service token may read (it fails closed).
+resource "cloudflare_workers_kv" "vex_watch_service_readers" {
+  account_id   = var.cloudflare_account_id
+  namespace_id = cloudflare_workers_kv_namespace.vex_watch_config.id
+  key_name     = "service-readers"
+  value        = cloudflare_zero_trust_access_service_token.vex_watch_reconcile.client_id
+}
+
+# The token's value, for the check: vex-watch/reconcile-access in the Dolphin account (JSON {client_id, client_secret}).
+# The container and who may read it (the dolphin-reconcile function alone) are dolphin-aws's; this writes only its value,
+# through aws.dolphin, as dolphin-labs-live-logs.tf does. Until dolphin-aws creates the container nothing is written, and
+# the next apply after it writes the value.
+locals {
+  vex_watch_reconcile_secret = "vex-watch/reconcile-access"
+}
+
+data "aws_secretsmanager_secrets" "vex_watch_reconcile" {
+  provider = aws.dolphin
+  filter {
+    name   = "name"
+    values = [local.vex_watch_reconcile_secret]
+  }
+}
+
+locals {
+  # ListSecrets matches the name as a prefix; only the exact name turns this on.
+  vex_watch_reconcile_secret_ready = contains(data.aws_secretsmanager_secrets.vex_watch_reconcile.names, local.vex_watch_reconcile_secret)
+}
+
+resource "aws_secretsmanager_secret_version" "vex_watch_reconcile" {
+  provider  = aws.dolphin
+  count     = local.vex_watch_reconcile_secret_ready ? 1 : 0
+  secret_id = local.vex_watch_reconcile_secret
+  secret_string = jsonencode({
+    client_id     = cloudflare_zero_trust_access_service_token.vex_watch_reconcile.client_id
+    client_secret = cloudflare_zero_trust_access_service_token.vex_watch_reconcile.client_secret
+  })
+}
+
 resource "aws_secretsmanager_secret" "vex_watch_agent_access" {
   name        = "vex-watch/agent-access"
   description = "Cloudflare Access service token for fcvm-metal-arm's agents to check the VEX Watch site (client_id, client_secret)"
@@ -182,6 +253,7 @@ resource "cloudflare_zero_trust_access_application" "vex_watch" {
   policies = [
     { id = cloudflare_zero_trust_access_policy.vex_watch_people.id, precedence = 1 },
     { id = cloudflare_zero_trust_access_policy.vex_watch_agents.id, precedence = 2 },
+    { id = cloudflare_zero_trust_access_policy.vex_watch_reconcile.id, precedence = 3 },
   ]
 }
 
@@ -235,5 +307,8 @@ output "vex_watch" {
     allowlist_kv_namespace_id = cloudflare_workers_kv_namespace.vex_watch_config.id
     media_bucket              = cloudflare_r2_bucket.vex_watch_media.name
     agent_access_secret       = aws_secretsmanager_secret.vex_watch_agent_access.name
+    # Whether the reconciliation check's token is written to the Dolphin account (false until dolphin-aws makes it).
+    reconcile_access_secret         = local.vex_watch_reconcile_secret
+    reconcile_access_secret_written = local.vex_watch_reconcile_secret_ready
   }
 }
