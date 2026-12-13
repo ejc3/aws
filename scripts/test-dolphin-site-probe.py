@@ -56,14 +56,14 @@ BUDGETS = (ROOT / "dolphin-budgets.tf").read_text()
 
 
 class BudgetTests(unittest.TestCase):
-    def test_the_dolphin_accounts_budgets_tell_dolphin_alerts_after_its_policy_lets_them(self):
+    def test_the_dolphin_accounts_budgets_tell_dolphin_notices_after_its_policy_lets_them(self):
         budgets = re.findall(r'^resource "aws_budgets_budget" "(\w+)" \{\n(.*?)^\}', BUDGETS, re.M | re.S)
         self.assertEqual(sorted(name for name, _ in budgets), ["dolphin_daily", "dolphin_monthly"])
         for name, body in budgets:
             self.assertIn("provider     = aws.dolphin", body, name)
             self.assertIn("name         = local." + name + "_budget_name", body, name)
-            self.assertIn("subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_alerts.arn]", body, name)
-            self.assertIn("depends_on = [aws_sns_topic_policy.dolphin_alerts]", body, name)
+            self.assertIn("subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_notices.arn]", body, name)
+            self.assertIn("depends_on = [aws_sns_topic_policy.dolphin_notices]", body, name)
         self.assertRegex(BUDGETS, r'dolphin_daily_budget_name\s*= "dolphin-daily"')
         self.assertRegex(BUDGETS, r'dolphin_monthly_budget_name\s*= "dolphin-monthly"')
         self.assertIn("for name in [local.dolphin_daily_budget_name, local.dolphin_monthly_budget_name]", BUDGETS)
