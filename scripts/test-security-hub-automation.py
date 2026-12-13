@@ -291,6 +291,9 @@ class SecurityHubAutomation(unittest.TestCase):
             "dolphin-labs-webhook-public-url-by-design": (["Lambda.1"], "EQUALS",
                                                           ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-labs-webhook"' % DOLPHIN],
                                                           [], 13),
+            "dolphin-ci-ingest-public-url-by-design": (["Lambda.1"], "EQUALS",
+                                                       ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-ci-ingest"' % DOLPHIN],
+                                                       [], 14),
             WHISPER_RULE: (["EC2.9"], "", [], WHISPER_TAGS, 11),
         })
         # they share us-west-1 with the main rules: orders and names must not collide

@@ -228,6 +228,20 @@ locals {
       resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-labs-webhook"]
       resource_tags       = []
     },
+    {
+      # The dolphin-ci GitHub App's webhook ingest (dolphin-aws, created 2026-12-13): the same shape as dolphin-labs-webhook
+      # above. GitHub signs each delivery rather than signing in, so its function URL is public (auth NONE); the function
+      # verifies the signature with the webhook secret (WEBHOOK_SECRET_ID) and stores each delivery once. When the finding
+      # first fired it still ran dolphin-aws's placeholder code with reserved concurrency 0, so every request got a 429.
+      name                = "dolphin-ci-ingest-public-url-by-design"
+      order               = 14
+      description         = "Lambda.1 on the Dolphin function dolphin-ci-ingest only: its function URL is public because GitHub signs webhook deliveries rather than signing in, and the function verifies each delivery's signature with the webhook secret (dolphin-aws). Any other function still alerts."
+      note                = "Dolphin dolphin-ci-ingest: public function URL by design, GitHub deliveries verified by signature (dolphin-aws). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-ingest"]
+      resource_tags       = []
+    },
   ]
 
   security_hub_rules_by_region = {
