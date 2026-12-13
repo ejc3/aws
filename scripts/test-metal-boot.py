@@ -106,13 +106,14 @@ class NvmeSetupTests(unittest.TestCase):
         rc, calls, out = run_script({})
         self.assertEqual(rc, 0, out)
         self.assertIn("mkfs.btrfs -f -d raid0 -m raid0 /dev/nvme0n1 /dev/nvme1n1", calls)
+        self.assertIn("mount -o user_subvol_rm_allowed /dev/nvme0n1 ", calls)
         self.assertIn("Setting up btrfs RAID0", out)
 
     def test_a_reboot_reuses_the_filesystem_both_disks_already_carry_and_formats_nothing(self):
         rc, calls, out = run_script(dict(btrfs_disks(), fs_show=fs_show(2)))
         self.assertEqual(rc, 0, out)
         self.assertNotIn("mkfs.btrfs", calls)
-        self.assertIn("mount /dev/nvme0n1", calls)
+        self.assertIn("mount -o user_subvol_rm_allowed /dev/nvme0n1 ", calls)
         self.assertIn("Reusing the existing btrfs filesystem", out)
         self.assertIn("data kept", out)
 
@@ -138,11 +139,28 @@ class NvmeSetupTests(unittest.TestCase):
         rc, calls, out = run_script(dict(btrfs_disks(), fs_show=fs_show(2), mount_fails="1"))
         self.assertEqual(calls.count("mkfs.btrfs"), 1, out)
 
-    def test_an_already_mounted_store_is_left_alone(self):
+    def test_an_already_mounted_store_is_not_reformatted_and_gains_the_subvolume_delete_option(self):
         rc, calls, out = run_script(btrfs_disks(), mounted=True)
         self.assertEqual(rc, 0)
-        self.assertEqual(calls, "")
+        self.assertEqual(len(calls.splitlines()), 1, calls)
+        self.assertTrue(calls.startswith("mount -o remount,user_subvol_rm_allowed "), calls)
+        self.assertNotIn("mkfs", calls)
         self.assertIn("already mounted", out)
+
+    def test_every_store_mount_lets_its_owner_delete_subvolumes(self):
+        """fcvm deletes a torn-down clone's disk subvolume whole with BTRFS_IOC_SNAP_DESTROY. Rootless, that needs
+        user_subvol_rm_allowed on the store's mount; without it fcvm unlinks every disk file, about 900 deletions a
+        second against 7,700 or more. Every mount of /mnt/fcvm-btrfs here and on the runners carries the option."""
+        runner = (ROOT / "runner-autoscale.tf").read_text()
+        for name, text in (("dev-user-data.tf", TF), ("runner-autoscale.tf", runner)):
+            mounts = [line.strip() for line in text.splitlines()
+                      if re.search(r"\bmount\b(?!point)", line) and "/mnt/fcvm-btrfs" in line and "umount" not in line
+                      and not line.strip().startswith(("#", "echo"))]
+            self.assertTrue(mounts, name)
+            for line in mounts:
+                self.assertIn("user_subvol_rm_allowed", line, f"{name}: {line}")
+        block = runner[runner.index("RAID0 already mounted"):]
+        self.assertIn("mount -o remount,user_subvol_rm_allowed /mnt/fcvm-btrfs", block[:400])
 
     def test_an_unknown_root_disk_formats_nothing(self):
         rc, calls, out = run_script({}, root_dev="")

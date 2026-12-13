@@ -74,8 +74,11 @@ fi
 # Already set up (this script also runs at boot, and self-update re-runs it later):
 # mkfs on a mounted device fails, and reformatting would throw away the cache for no
 # reason. The instance store is ephemeral, so a mount that already exists is correct.
+# user_subvol_rm_allowed lets fcvm delete a clone's disk subvolume whole (BTRFS_IOC_SNAP_DESTROY) without root; without it
+# fcvm unlinks every file of the disk instead. A store mounted before the option was added gains it by remount, which keeps data.
 if mountpoint -q /mnt/fcvm-btrfs; then
     echo "/mnt/fcvm-btrfs already mounted; leaving it alone"
+    mount -o remount,user_subvol_rm_allowed /mnt/fcvm-btrfs || echo "WARNING: could not add user_subvol_rm_allowed to /mnt/fcvm-btrfs"
     exit 0
 fi
 
@@ -94,7 +97,7 @@ reuse_existing_btrfs() {
     [ "$(btrfs filesystem show "$uuid_list" 2>/dev/null | grep -c 'devid')" -eq "$NVME_COUNT" ] || return 1
     if btrfs filesystem show "$uuid_list" 2>/dev/null | grep -qi 'missing'; then return 1; fi
     mkdir -p /mnt/fcvm-btrfs
-    mount "/dev/$(echo "$NVME_DEVS" | head -1)" /mnt/fcvm-btrfs || return 1
+    mount -o user_subvol_rm_allowed "/dev/$(echo "$NVME_DEVS" | head -1)" /mnt/fcvm-btrfs || return 1
     echo "Reusing the existing btrfs filesystem $uuid_list across $NVME_COUNT NVMe drives (data kept)"
 }
 
@@ -106,13 +109,13 @@ elif [ "$NVME_COUNT" -ge 2 ]; then
     echo "Setting up btrfs RAID0 across $NVME_COUNT NVMe drives: $NVME_PATHS"
     mkfs.btrfs -f -d raid0 -m raid0 $NVME_PATHS
     mkdir -p /mnt/fcvm-btrfs
-    mount $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
+    mount -o user_subvol_rm_allowed $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
 else
     NVME_DEV=$(echo "$NVME_DEVS" | head -1)
     echo "Setting up NVMe as btrfs: /dev/$NVME_DEV"
     mkfs.btrfs -f /dev/$NVME_DEV
     mkdir -p /mnt/fcvm-btrfs
-    mount /dev/$NVME_DEV /mnt/fcvm-btrfs
+    mount -o user_subvol_rm_allowed /dev/$NVME_DEV /mnt/fcvm-btrfs
 fi
 chmod 1777 /mnt/fcvm-btrfs
 
