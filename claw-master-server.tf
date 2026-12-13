@@ -99,8 +99,8 @@ locals {
   # are theirs alone for the first 5 days of each week (owner, 2026-12-12). Keys are exact profile names: a renewal
   # under a new name needs its entry moved.
   claw_master_profile_reserve = {
-    "claude-colin-renewed-20261112"  = { reserve = 100, first_days = 5, owner = "colin" }
-    "claude-colton-renewed-20261112" = { reserve = 30, last_resort = true }
+    "claude-colin-renewed-20261213"  = { reserve = 100, first_days = 5, owner = "colin" }
+    "claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }
     "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
   }
   claw_master_profile_reserve_file = join("", concat(

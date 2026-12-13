@@ -146,11 +146,11 @@ class ServiceTests(unittest.TestCase):
     def test_held_back_subscriptions_reach_the_server_safely(self):
         # The reserve map renders PROFILE=N[ last-resort] lines; the owner's first one drains normally to 70% and keeps its last 30% for when every other one is out (owner, 2026-11-23).
         body = re.search(r"claw_master_profile_reserve = \{(.*?)\n  \}", TF, re.S).group(1)
-        self.assertIn('"claude-colton-renewed-20261112" = { reserve = 30, last_resort = true }', body)
+        self.assertIn('"claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }', body)
         self.assertIn('" last-resort"', TF)
         # Colin's and Connor's main subscriptions are theirs alone for the first 5 days of each week, and their own
         # requests reach them first (owner, 2026-12-12); the server needs ejc3/CLIProxyAPI#54 to read these words.
-        self.assertIn('"claude-colin-renewed-20261112"  = { reserve = 100, first_days = 5, owner = "colin" }', body)
+        self.assertIn('"claude-colin-renewed-20261213"  = { reserve = 100, first_days = 5, owner = "colin" }', body)
         self.assertIn('"claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }', body)
         self.assertIn('" first-days ${local.claw_master_profile_reserve[p].first_days}"', TF)
         self.assertIn('" owner ${local.claw_master_profile_reserve[p].owner}"', TF)
