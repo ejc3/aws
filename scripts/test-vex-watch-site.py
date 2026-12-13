@@ -74,6 +74,27 @@ class VexWatchTests(unittest.TestCase):
         stmt = grant.split('Sid    = "ReadTheMiniSshTokens"', 1)[1].split("}, {", 1)[0]
         self.assertIn("aws_secretsmanager_secret.vex_watch_bindings.arn", stmt)
 
+    def test_the_reconciliation_token_reads_through_the_readers_list_and_its_value_goes_to_dolphin_only(self):
+        # Access admits it, beside the people and the agents.
+        app = block("cloudflare_zero_trust_access_application", "vex_watch")
+        self.assertIn("cloudflare_zero_trust_access_policy.vex_watch_reconcile.id", app)
+        policy = block("cloudflare_zero_trust_access_policy", "vex_watch_reconcile")
+        self.assertIn('decision         = "non_identity"', policy)
+        self.assertIn("cloudflare_zero_trust_access_service_token.vex_watch_reconcile.id", policy)
+        # The Worker lets a service token read only with its client id in service-readers: this token's, and never the
+        # agents' (which reaches /health alone).
+        kv = block("cloudflare_workers_kv", "vex_watch_service_readers")
+        self.assertIn('key_name     = "service-readers"', kv)
+        self.assertIn("value        = cloudflare_zero_trust_access_service_token.vex_watch_reconcile.client_id", kv)
+        self.assertNotIn("vex_watch_agents", kv)
+        # Its value is written to the Dolphin account's container alone, never to this account or the bindings.
+        version = block("aws_secretsmanager_secret_version", "vex_watch_reconcile")
+        self.assertIn("provider  = aws.dolphin", version)
+        self.assertIn("count     = local.vex_watch_reconcile_secret_ready ? 1 : 0", version)
+        self.assertIn('vex_watch_reconcile_secret = "vex-watch/reconcile-access"', TF)
+        self.assertNotIn("vex_watch_reconcile", block("aws_secretsmanager_secret_version", "vex_watch_bindings"))
+        self.assertNotRegex(TF, r'resource "aws_secretsmanager_secret" "vex_watch_reconcile"')
+
 
 if __name__ == "__main__":
     unittest.main(buffer=True)
