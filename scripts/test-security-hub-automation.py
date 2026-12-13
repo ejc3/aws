@@ -337,14 +337,14 @@ class SecurityHubAutomation(unittest.TestCase):
         (_, target), = blocks(dolphin, r'resource "aws_cloudwatch_event_target" "dolphin_config_recorder"')
         self.assertEqual(attr(target, "provider"), "aws.dolphin")
         self.assertEqual(attr(target, "rule"), "aws_cloudwatch_event_rule.dolphin_config_recorder.name")
-        self.assertEqual(attr(target, "arn"), "data.aws_sns_topic.dolphin_alerts.arn")
+        self.assertEqual(attr(target, "arn"), "data.aws_sns_topic.dolphin_notices.arn")
         # the topic lets EventBridge publish for exactly this rule, and keeps the default same-account statement
-        (_, policy), = blocks(dolphin, r'resource "aws_sns_topic_policy" "dolphin_alerts"')
+        (_, policy), = blocks(dolphin, r'resource "aws_sns_topic_policy" "dolphin_notices"')
         self.assertEqual(attr(policy, "provider"), "aws.dolphin")
         self.assertIn('Principal = { Service = "events.amazonaws.com" }', policy)
         self.assertIn('ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.dolphin_config_recorder.arn }', policy)
         self.assertIn('"AWS:SourceOwner" = data.aws_caller_identity.dolphin.account_id', policy)
-        self.assertIn("aws_sns_topic_policy.dolphin_alerts", attr(target, "depends_on"))
+        self.assertIn("aws_sns_topic_policy.dolphin_notices", attr(target, "depends_on"))
         # a failed delivery alarms
         (_, alarm), = blocks(dolphin, r'resource "aws_cloudwatch_metric_alarm" "dolphin_config_recorder_delivery"')
         self.assertEqual(attr(alarm, "provider"), "aws.dolphin")
