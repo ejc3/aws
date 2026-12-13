@@ -160,7 +160,7 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("test: installed CI test slots", result.stdout)
         self.assertEqual(calls, [
-            "mini-3 ios-queue,ios-simulator,tart-vm,ios-fast",
+            "mini-3 ios-queue,ios-simulator,tart-vm,ios-fast,gww-ios",
             "mini-4 gww-ios,mini,ios-pool,ios-queue,tart-vm,ios-fast,ios-audio,mini-simulator,ios-simulator",
         ])
 
@@ -202,7 +202,7 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(calls, [])
 
     # Every runner already relabelled: what each carries once this script has run.
-    DONE = {"703": "ios-queue,ios-simulator,tart-vm,ios-fast",
+    DONE = {"703": "ios-queue,ios-simulator,tart-vm,ios-fast,gww-ios",
             "717": "gww-ios,mini,ios-pool,ios-queue,tart-vm,ios-fast,ios-audio,mini-simulator,ios-simulator"}
     RETIRE = ["retire mini-1", "retire mini-2"]
 
@@ -215,14 +215,13 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(calls, self.RETIRE)
 
     def test_registered_runners_are_relabelled_after_every_check(self):
-        # Every runner with the pool's old labels: each mini gains ios-queue, and mini-3 keeps it with ios-simulator alone
-        # (gww-ios, mini and ios-pool removed: no dolphin-labs swift test or UI test and no dolphin-maps job can take it;
-        # Family's and Costume Party's Mac jobs, which ask for ios-simulator alone, can).
+        # Every runner with the pool's old labels: each mini gains ios-queue, and mini-3 keeps it with ios-simulator and
+        # gww-ios (mini and ios-pool removed: no dolphin-labs swift test or UI test and no dolphin-maps job can take it;
+        # Family's and Costume Party's Mac jobs, which ask for ios-simulator alone, can, and so can a TestFlight upload).
         result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue")
         self.assertEqual(result.returncode, 0, result.stderr)
         r = "add orgs/dolphin-labs-hq/actions/runners/{}/labels labels[]=ios-queue"
         self.assertEqual(calls, [
-            "remove orgs/dolphin-labs-hq/actions/runners/703/labels/gww-ios",
             "remove orgs/dolphin-labs-hq/actions/runners/703/labels/mini",
             "remove orgs/dolphin-labs-hq/actions/runners/703/labels/ios-pool",
             r.format(703), "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=ios-simulator",
@@ -232,24 +231,25 @@ class MiniRunnerRouting(unittest.TestCase):
             "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-fast",
             "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-audio", *self.RETIRE,
         ])
-        self.assertIn("mini-3: labels ios-queue,ios-simulator,tart-vm,ios-fast", result.stdout)
+        self.assertIn("mini-3: labels ios-queue,ios-simulator,tart-vm,ios-fast,gww-ios", result.stdout)
         # mini-3 as #1109 left it (mini and ios-queue): only mini removed; the others already right.
-        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "mini,ios-queue,ios-simulator,tart-vm,ios-fast"})
+        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "mini,ios-queue,ios-simulator,tart-vm,ios-fast,gww-ios"})
         self.assertEqual(calls, ["remove orgs/dolphin-labs-hq/actions/runners/703/labels/mini", *self.RETIRE])
         # ios-audio stays off mini-3 (no ios-pool, no simulator of ours) and is taken off if it is there.
-        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "ios-queue,ios-simulator,tart-vm,ios-fast,ios-audio"})
+        result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels={**self.DONE, "703": "ios-queue,ios-simulator,tart-vm,ios-fast,gww-ios,ios-audio"})
         self.assertEqual(calls, ["remove orgs/dolphin-labs-hq/actions/runners/703/labels/ios-audio", *self.RETIRE])
 
     def test_runners_as_they_stand_gain_tart_vm_and_nothing_else(self):
         # mini-3 and mini-4 with the labels they carry before tart-vm: labels added to each, none removed, so a job
         # can ask for a VM (dolphin-labs #3618) and every job that ran there before still does. Both gain ios-fast
-        # (#1290) and the simulator runner ios-audio (#1288) the same way.
+        # (#1290) and the simulator runner ios-audio (#1288) the same way; mini-3 gains gww-ios for uploads (dolphin-labs #5732).
         before = {"703": "ios-queue,ios-simulator", "717": "gww-ios,mini,ios-pool,ios-queue,mini-simulator,ios-simulator"}
         result, calls = self.run_setup(slot="717\tmini-4\tonline\ttrue\ttrue", labels=before)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=tart-vm",
             "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=ios-fast",
+            "add orgs/dolphin-labs-hq/actions/runners/703/labels labels[]=gww-ios",
             "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=tart-vm",
             "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-fast",
             "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-audio", *self.RETIRE,

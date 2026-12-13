@@ -2242,9 +2242,10 @@ retired, and the script deregisters them). To rebuild them, run
 the build tools in the guest (no signing keychain: its runners run pull requests' code), then registers each missing runner with the
 `dolphin-labs-hq` organization. GitHub supplies `self-hosted`, `macOS` and `ARM64`. The script adds
 `ios-pool`, `mini` and the legacy `gww-ios` label. Registration uses the operator's org-admin GitHub login.
-`mini-4` also carries `ios-queue`, which dolphin-labs' merge queue batches ask for, and `mini-3` carries only
-`ios-queue`: no dolphin-labs PR job (they ask for `ios-pool`) and no dolphin-maps job (they ask for `mini`) takes it,
-so a batch's swift test runs there or on `mini-4`. Already-registered runners are relabelled by the same script.
+`mini-4` also carries `ios-queue`, which dolphin-labs' merge queue batches ask for, and `mini-3` carries
+`ios-queue` and `gww-ios` but not `ios-pool` or `mini`: no dolphin-labs PR job (they ask for `ios-pool`) and no
+dolphin-maps job (they ask for `mini`) takes it, so a batch's swift test runs there or on `mini-4`. A TestFlight
+upload (`gww-ios`) can take either, so one long job on `mini-4` does not hold every upload (dolphin-labs #5732). Already-registered runners are relabelled by the same script.
 Every pool runner it registers (`mini-3`, `mini-4`) also carries `tart-vm`: they run in Tart VMs (a 1024x768
 display, the `macos-tahoe-base` image), so a job that must run on one asks for `[self-hosted, macOS, ios-pool, tart-vm]`
 (dolphin-labs #3618: its reader-scroll tests fail only on these VMs). `macbook-kidsports-1`, in the MacBook's
