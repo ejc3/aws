@@ -61,13 +61,16 @@ CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL,$FAST_LABEL
 CI_RUNNERS="mini-3 mini-4"
 RETIRED_RUNNERS="mini-1 mini-2"
 # One runner kept for those batches alone: it carries ios-queue and nothing else of ours. Not ios-pool, so no
-# dolphin-labs PR job takes it; not mini, so no dolphin-maps job (they ask for mini) takes it; not gww-ios. A batch never
+# dolphin-labs PR job takes it; not mini, so no dolphin-maps job (they ask for mini) takes it. A batch never
 # waits behind other jobs for every Mac.
+# gww-ios too (owner, 2026-12-13: "Add the extra label of course"): TestFlight uploads ask for it, and with mini-4 the
+# only runner carrying it, a long dolphin-maps job held every upload for hours (dolphin-labs #5732). An upload signs
+# in the same guest user's keychain as mini-4's, so either runner can take it.
 QUEUE_RUNNER=mini-3
 # And ios-simulator (owner, 2026-11-29: "We have other runners!"): Family's and Costume Party's Mac jobs ask for it alone,
 # so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never (#1150).
 # scripts/simulator-listeners.sh lists it, so its next run keeps the label.
-QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL,$FAST_LABEL
+QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL,$FAST_LABEL,gww-ios
 SIMULATOR_RUNNER=mini-4
 SIMULATOR_LABEL=mini-simulator
 # Shared with the MacBook's listener: jobs that may run on either Mac's simulator ask for it. Its holders are kept by
