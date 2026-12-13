@@ -10,7 +10,8 @@
 #      named for it: the optional `vex_watch` list in people/addresses (the team's families). Never in git.
 #   2. The app's own allowlist: the Worker checks the Access assertion again against the KV namespace below
 #      (binding ACCESS_CONFIG, key allowed-emails), written by Terraform from the same list, so
-#      people/addresses is the one place to add or remove a person.
+#      people/addresses is the one place to add or remove a person. Key owner-email names the owner alone, who
+#      may delete anyone's upload.
 #   3. A service token for this box's agents (the site's smoke check after a deploy), stored in
 #      vex-watch/agent-access like the dashboard's.
 #   4. The R2 bucket for the group's photos and videos: private, no r2.dev address, no custom domain. The
@@ -67,6 +68,16 @@ resource "cloudflare_workers_kv" "vex_watch_allowed_emails" {
   key_name     = "allowed-emails"
   # Comma-separated. Sensitive: a plan shows that the list changed, never the addresses.
   value = sensitive(join(",", local.vex_watch_people))
+}
+
+# The owner's address, alone: the Worker lets the owner delete anyone's upload (dolphin-labs#5672, DESIGN.md
+# "Privacy": "Anyone can delete their own; the owner can delete anything"). Without this key the Worker allows
+# only own deletes: it fails closed.
+resource "cloudflare_workers_kv" "vex_watch_owner_email" {
+  account_id   = var.cloudflare_account_id
+  namespace_id = cloudflare_workers_kv_namespace.vex_watch_config.id
+  key_name     = "owner-email"
+  value        = sensitive(local.people.owner)
 }
 
 resource "cloudflare_zero_trust_access_service_token" "vex_watch_agents" {
