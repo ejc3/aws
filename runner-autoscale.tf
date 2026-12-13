@@ -2370,6 +2370,8 @@ if [ "$NVME_COUNT" -gt 0 ]; then
   BTRFS_DEVS=$(btrfs filesystem show /mnt/fcvm-btrfs 2>/dev/null | grep -c 'devid' || echo 0)
   if [[ "$CURRENT_MOUNT" == /dev/nvme* ]] && [ "$BTRFS_DEVS" -ge "$NVME_COUNT" ]; then
     echo "RAID0 already mounted ($BTRFS_DEVS devices), skipping"
+    # user_subvol_rm_allowed: fcvm deletes a clone's disk subvolume whole without root (see the mounts below).
+    mount -o remount,user_subvol_rm_allowed /mnt/fcvm-btrfs || echo "WARNING: could not add user_subvol_rm_allowed to /mnt/fcvm-btrfs"
   else
     # Unmount existing (loop from AMI or single-NVMe from old service)
     mountpoint -q /mnt/fcvm-btrfs && umount /mnt/fcvm-btrfs || true
@@ -2379,12 +2381,12 @@ if [ "$NVME_COUNT" -gt 0 ]; then
       NVME_PATHS=$(echo "$NVME_DEVS" | sed 's|^|/dev/|' | tr '\n' ' ')
       echo "RAID0 across $NVME_COUNT NVMe: $NVME_PATHS"
       mkfs.btrfs -f -d raid0 -m raid0 $NVME_PATHS
-      mount $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
+      mount -o user_subvol_rm_allowed $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
     else
       NVME_DEV=$(echo "$NVME_DEVS" | head -1)
       echo "Setting up NVMe as btrfs: /dev/$NVME_DEV"
       mkfs.btrfs -f /dev/$NVME_DEV
-      mount /dev/$NVME_DEV /mnt/fcvm-btrfs
+      mount -o user_subvol_rm_allowed /dev/$NVME_DEV /mnt/fcvm-btrfs
     fi
     chmod 1777 /mnt/fcvm-btrfs
   fi
