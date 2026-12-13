@@ -282,10 +282,13 @@ resource "aws_cloudwatch_metric_alarm" "too_many_runners" {
   alarm_name          = "too-many-runners"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 6 # 30 minutes (6 x 5min periods)
-  # LiveRunners counts both architecture pools (arm64 and x86_64), each capped by its entry
-  # in local.runner_max_by_arch, so the fleet's cap is their sum.
-  threshold          = sum(values(local.runner_max_by_arch))
-  alarm_description  = "More runners than both architecture pools' caps (${sum(values(local.runner_max_by_arch))}) for 30+ minutes - check for stuck jobs or a runaway controller"
+  # LiveRunners counts every running runner instance in both architecture pools. Each pool
+  # holds up to its cap (local.runner_max_by_arch) plus local.runner_launch_headroom while
+  # replacements boot and finished hosts are reaped, so a busy fleet of one-job runners sits
+  # above the caps' sum for as long as jobs queue. Only more than the launcher's ceiling
+  # means a stuck job or a runaway controller.
+  threshold          = sum(values(local.runner_max_by_arch)) + length(local.runner_max_by_arch) * local.runner_launch_headroom
+  alarm_description  = "More runners than the launcher's ceiling (${sum(values(local.runner_max_by_arch)) + length(local.runner_max_by_arch) * local.runner_launch_headroom}: each pool's cap plus ${local.runner_launch_headroom}) for 30+ minutes - check for stuck jobs or a runaway controller"
   alarm_actions      = [aws_sns_topic.cost_alerts.arn]
   ok_actions         = [aws_sns_topic.cost_alerts.arn]
   treat_missing_data = "notBreaching"

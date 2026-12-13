@@ -28,6 +28,11 @@ locals {
     x86_64 = 4
   }
 
+  # Instances each pool may hold above its cap while replacements boot and finished hosts are
+  # reaped. The webhook Lambda reads it as LAUNCH_HEADROOM, and too-many-runners (cost-alerts.tf)
+  # alarms only above cap plus headroom, the most the launcher will ever hold.
+  runner_launch_headroom = 2
+
   # MiB/s at which EBS fills a new runner's root volume from its AMI snapshot (provisioned
   # rate for volume initialization, 100 to 300), or 0 to leave it lazily loaded. The webhook
   # Lambda passes it in the launch's block device mapping as VolumeInitializationRate.
@@ -260,7 +265,7 @@ data "archive_file" "runner_webhook" {
       # launch metal spot instances without limit. Two spare slots absorb a poll's
       # worth of reaping lag and cap the blast radius of a bad signal at two extra
       # instances per architecture.
-      LAUNCH_HEADROOM = 2
+      LAUNCH_HEADROOM = int(os.environ.get('LAUNCH_HEADROOM', '2'))
 
       # A host whose runner exits cleanly after a job waits for its next
       # registration credential for the same 180 seconds user data gives a first
@@ -1917,6 +1922,7 @@ resource "aws_lambda_function" "runner_webhook" {
       # Per architecture, from local.runner_max_by_arch.
       MAX_RUNNERS_ARM64  = tostring(local.runner_max_by_arch.arm64)
       MAX_RUNNERS_X86_64 = tostring(local.runner_max_by_arch.x86_64)
+      LAUNCH_HEADROOM    = tostring(local.runner_launch_headroom)
       WEBHOOK_SECRET     = random_password.github_webhook[0].result
       # Per architecture, from local.runner_root_volume_initialization_rate.
       ROOT_VOLUME_INIT_RATE_ARM64  = tostring(local.runner_root_volume_initialization_rate.arm64)
