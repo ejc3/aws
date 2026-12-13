@@ -74,5 +74,30 @@ class SecretTests(unittest.TestCase):
         )
 
 
+
+class ProviderCallsWriterTests(unittest.TestCase):
+    """The provider-call log's writers (ejc3/aws#1352): write only, this bucket only, value only to the Dolphin account."""
+
+    def test_token_only_writes_objects_in_this_bucket_and_cannot_read(self):
+        tok = block("cloudflare_account_token", "dolphin_labs_provider_calls_write")
+        self.assertIn("provider   = cloudflare.token_minter", tok)
+        self.assertEqual(re.findall(r"\{ id = local\.([a-z0-9_]+) \}", tok), ["r2_bucket_item_write"])
+        self.assertIn('r2_bucket_item_write = "2efd5506f9c8494dacb1fa10a3e7d5b6"', PODCASTS)
+        self.assertEqual(
+            re.findall(r'"(com\.cloudflare\.[^"]+)" = "\*"', tok),
+            ["com.cloudflare.edge.r2.bucket.${var.cloudflare_account_id}_default_${cloudflare_r2_bucket.dolphin_labs_live_logs.name}"],
+        )
+
+    def test_value_goes_only_to_its_dolphin_container_once_it_exists(self):
+        ver = block("aws_secretsmanager_secret_version", "dolphin_labs_provider_calls")
+        self.assertIn("provider  = aws.dolphin", ver)
+        self.assertIn("count     = local.dolphin_labs_provider_calls_secret_ready ? 1 : 0", ver)
+        self.assertIn('dolphin_labs_provider_calls_secret = "dolphin-labs/provider-calls-r2"', TF)
+        self.assertEqual(re.findall(r"^\s+(R2_[A-Z_]+)\s+=", ver, re.M),
+                         ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "R2_ENDPOINT"])
+        self.assertIn("R2_SECRET_ACCESS_KEY = sha256(cloudflare_account_token.dolphin_labs_provider_calls_write.value)", ver)
+        self.assertNotIn("dolphin_labs_live_logs_read", ver)
+
+
 if __name__ == "__main__":
     unittest.main(buffer=True)
