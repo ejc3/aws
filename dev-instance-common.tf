@@ -70,6 +70,17 @@ resource "aws_iam_policy" "dev_server_service_quotas_read" {
         Action   = ["logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams"]
         Resource = "${aws_cloudwatch_log_group.runner_loss.arn}:*"
       },
+      # Why a coordinator release failed (fcvm-fleet-ci.tf, fcvm-fleet-prod-ci.tf): the deploy job prints only
+      # the function's error type, and the cause is in its log (ejc3/fcvm#2540).
+      {
+        Sid    = "ReadCoordinatorReleaseLogs"
+        Effect = "Allow"
+        Action = ["logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams"]
+        Resource = concat(
+          ["${aws_cloudwatch_log_group.fcvm_coordinator_release.arn}:*"],
+          [for g in aws_cloudwatch_log_group.fcvm_coordinator_release_prod : "${g.arn}:*"],
+        )
+      },
       # The runner image builder (github-ami-builder.tf) reports a failure only through its
       # serial console; its user data carries no credential. Its own instances only.
       {
