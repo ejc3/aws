@@ -1963,7 +1963,7 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   that rule's topology and failure metrics like its own (`security_delivery_extra_rules`). A Config aggregator `dolphin` reads its
   configuration. Not covered: the Dolphin account's CloudTrail control-plane alerts (`security-forward-audit`); the org
   CloudTrail (its key's encryption context lists the Dolphin account) still records every call. One exception stays inside
-  the Dolphin account: a rule there (`dolphin-config-recorder-changes`) mails `dolphin-alerts` when its Config recorder or
+  the Dolphin account: a rule there (`dolphin-config-recorder-changes`) mails `dolphin-notices` when its Config recorder or
   delivery channel is stopped, deleted or changed, which is what lets Security Hub suppress its by-design Config.1 (the
   recorder's own role) as it does here; a failed delivery alarms. The AI-services opt-out
   at the root covers it. Do not add it to `security_account_ids`: that list admits an account's principals to this
@@ -2524,8 +2524,11 @@ on the gamesworthwatching.com zone. Terraform writes it, with the account and zo
 Rotate with `terraform apply -replace=cloudflare_account_token.dolphin_site_probe`.
 
 `dolphin-budgets.tf` keeps the Dolphin account's cost budgets (`dolphin-daily`, $100; `dolphin-monthly`, $1,500
-forecast and actual) on `dolphin-alerts`, after the topic's policy (`dolphin-security.tf`, `DolphinBudgets`) lets
+forecast and actual) on `dolphin-notices`, after the topic's policy (`dolphin-security.tf`, `DolphinBudgets`) lets
 those two budgets publish, in the same apply.
+`dolphin-notices` (the topic is dolphin-aws's, `alerts-github.tf`) takes the plain-text notices, Budgets and the Config recorder rule, and
+the owner's email on it is unfiltered. The owner's email on `dolphin-alerts` filters on the alarm message's JSON body to drop an
+alarm's first INSUFFICIENT_DATA to OK (dolphin-labs#6009), which would drop any message that is not JSON.
 
 ### dolphin-labs live logs R2 (dolphin-labs-live-logs.tf)
 

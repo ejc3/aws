@@ -403,8 +403,8 @@ resource "aws_cloudwatch_event_rule" "dolphin_config_recorder" {
 resource "aws_cloudwatch_event_target" "dolphin_config_recorder" {
   provider  = aws.dolphin
   rule      = aws_cloudwatch_event_rule.dolphin_config_recorder.name
-  target_id = "dolphin-alerts"
-  arn       = data.aws_sns_topic.dolphin_alerts.arn
+  target_id = "dolphin-notices"
+  arn       = data.aws_sns_topic.dolphin_notices.arn
   input_transformer {
     input_paths = {
       event  = "$.detail.eventName"
@@ -414,11 +414,12 @@ resource "aws_cloudwatch_event_target" "dolphin_config_recorder" {
     }
     input_template = "\"Dolphin account Config recorder: <event> by <who> in <region> at <at> (a denied attempt alerts too: see its CloudTrail record). Config.1 is suppressed on the strength of this alert (security-hub-automation.tf); check the recorder with aws configservice describe-configuration-recorder-status.\""
   }
-  depends_on = [aws_sns_topic_policy.dolphin_alerts]
+  depends_on = [aws_sns_topic_policy.dolphin_notices]
 }
 
 # This repository alone owns the complete topic policy; dolphin-aws owns the topic and Batch rule.
-# Keep the default same-account statement and both exact EventBridge publishers here.
+# Keep the default same-account statement and the exact Batch EventBridge publisher here (the Config recorder rule and
+# the budgets publish to dolphin-notices, below).
 locals {
   # The runner alarms of this (the management) account that mean the Dolphin pool's jobs wait or its launcher stopped
   # (runner-app.tf, local.runner_stall_alarm_arns; #1261): CloudWatch publishes them to dolphin-alerts for the GitHub
@@ -453,14 +454,6 @@ resource "aws_sns_topic_policy" "dolphin_alerts" {
         Condition = { StringEquals = { "AWS:SourceOwner" = data.aws_caller_identity.dolphin.account_id } }
       },
       {
-        Sid       = "ConfigRecorderAlarm"
-        Effect    = "Allow"
-        Principal = { Service = "events.amazonaws.com" }
-        Action    = "sns:Publish"
-        Resource  = data.aws_sns_topic.dolphin_alerts.arn
-        Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.dolphin_config_recorder.arn } }
-      },
-      {
         Sid       = "BatchJobFailures"
         Effect    = "Allow"
         Principal = { Service = "events.amazonaws.com" }
@@ -468,19 +461,50 @@ resource "aws_sns_topic_policy" "dolphin_alerts" {
         Resource  = data.aws_sns_topic.dolphin_alerts.arn
         Condition = { ArnEquals = { "aws:SourceArn" = "arn:aws:events:us-west-1:${data.aws_caller_identity.dolphin.account_id}:rule/dolphin-labs-podcast-whisper-failed" } }
       },
+    ], local.dolphin_alerts_runner_statement)
+  })
+}
+
+# dolphin-notices (dolphin-aws alerts-github.tf owns the topic): the plain-text notices, which the owner's email takes
+# whole, while dolphin-alerts' email is filtered on the alarm's JSON body and would drop them (dolphin-labs#6009). This
+# repository alone owns the complete policy: the default same-account statement, the Config recorder rule and the two
+# budgets.
+resource "aws_sns_topic_policy" "dolphin_notices" {
+  provider = aws.dolphin
+  arn      = data.aws_sns_topic.dolphin_notices.arn
+  policy = jsonencode({
+    Version = "2008-10-17"
+    Id      = "__default_policy_ID"
+    Statement = [
+      {
+        Sid       = "__default_statement_ID"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = ["SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission", "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe", "SNS:ListSubscriptionsByTopic", "SNS:Publish"]
+        Resource  = data.aws_sns_topic.dolphin_notices.arn
+        Condition = { StringEquals = { "AWS:SourceOwner" = data.aws_caller_identity.dolphin.account_id } }
+      },
+      {
+        Sid       = "ConfigRecorderAlarm"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = data.aws_sns_topic.dolphin_notices.arn
+        Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.dolphin_config_recorder.arn } }
+      },
       # Only the two cost budgets defined in dolphin-budgets.tf.
       {
         Sid       = "DolphinBudgets"
         Effect    = "Allow"
         Principal = { Service = "budgets.amazonaws.com" }
         Action    = "sns:Publish"
-        Resource  = data.aws_sns_topic.dolphin_alerts.arn
+        Resource  = data.aws_sns_topic.dolphin_notices.arn
         Condition = {
           StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.dolphin.account_id }
           ArnEquals    = { "aws:SourceArn" = local.dolphin_budget_arns }
         }
       },
-    ], local.dolphin_alerts_runner_statement)
+    ]
   })
 }
 
