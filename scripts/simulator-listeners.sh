@@ -12,6 +12,13 @@
 #                        no `ios-pool`, so GWWKit's swift test and iPhone UI tests, which ask for `ios-pool` and whose
 #                        WebKit tests hung there (#1150), never reach it; Family's and Costume Party's Mac jobs, which
 #                        ask for this label alone, do (owner, 2026-11-29: "We have other runners!").
+#   macbook-kidsports-1  the MacBook's pool VM `kidsports-ci` (kid-sports-highlights scripts/ci-vm.sh, under
+#                        TART_HOME=/Volumes/Scratch/.tart-kidsports), its own user `admin`, never the owner's session. It
+#                        also carries ios-pool, put back by hand through the runner-labels API (this script manages only
+#                        this label): a re-registration there must pass it again. Out of the pool from 2026-12-06 to
+#                        2026-12-14 (#1285: its data volume filled and it took jobs without starting a step); back once
+#                        its VM was restarted and cleaned (dolphin-labs #6312), with mac-vm-setup.sh kidsports-ci
+#                        --simulator-slots installing the hourly disk cleaner that VM never had.
 #   macrun-unit-06       a rented MacRun M6 (owner, 2026-11-29; 12 cores, 16 GB, Xcode 27.2, iOS 26.5 and 27.2
 #                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
 #                        cannot start connections into it). Registered by hand on the machine itself (its own user
@@ -19,12 +26,9 @@
 #                        It also carries ios-audio (#1288, its simulator plays sound) and ios-fast (#1290, fast enough
 #                        for a merge-queue batch's UI part), both added by hand through the runner-labels API; a
 #                        re-registration there must pass them again. mac-vm-setup.sh gives mini-4 the same two.
-# The MacBook's pool VM runner, macbook-kidsports-1, is not a listener any more (#1285): on 2026-12-06 it took
-# dolphin-labs Mac jobs twice and never started a step, holding a merge queue batch for its 120-minute cap. Its
-# ios-pool and ios-simulator labels were removed by hand; it keeps `macbook` for its own project's jobs.
 # The MacBook Air's VM `air-ci` is not a listener: its one runner, air-sign-1, is the signing runner and takes nothing
 # but dolphin-labs' TestFlight uploads (dolphin-labs #1891; it replaced air-1, a listener until then).
-# Each runner runs one job at a time, so three listeners take three simulator jobs at once, two of them in the mini's VM.
+# Each runner runs one job at a time, so four listeners take four simulator jobs at once, two of them in the mini's VM.
 #
 # It only labels: it never registers, replaces or removes a runner, and needs no registration token. A listener that
 # is not registered stops it with an error (register it where its VM is made). Re-registering a runner with
@@ -34,7 +38,7 @@ set -euo pipefail
 
 CI_ORG=dolphin-labs-hq
 LABEL=ios-simulator
-LISTENERS=(mini-4 mini-3 macrun-unit-06)
+LISTENERS=(mini-4 mini-3 macbook-kidsports-1 macrun-unit-06)
 
 DRY=""
 case "${1:-}" in

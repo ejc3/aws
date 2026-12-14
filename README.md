@@ -2253,14 +2253,17 @@ display, the `macos-tahoe-base` image), so a job that must run on one asks for `
 
 Only `mini-4` also has `mini-simulator`. Use `runs-on: [self-hosted, macOS, mini-simulator]` for each
 job that boots an iOS simulator. A single runner executes one job at a time across all eligible
-repositories. Listeners also share `ios-simulator`: `mini-4`, `mini-3` and the rented `macrun-unit-06`. The MacBook's
-pool VM runner `macbook-kidsports-1` was one until 2026-12-06 (#1285): it took dolphin-labs Mac jobs and never started
-a step, so its `ios-pool` and `ios-simulator` labels were removed; it keeps `macbook` for its own project. The Air's
+repositories. Listeners also share `ios-simulator`: `mini-4`, `mini-3`, `macbook-kidsports-1` in the MacBook's
+pool VM (`kidsports-ci`, as its own `admin`; the owner, 2026-11-27: "MacBook Pro can be used for Mac testing"), and the
+rented `macrun-unit-06`. The MacBook's runner was out from 2026-12-06 to 2026-12-14 (#1285: its VM's data volume
+filled, and it took dolphin-labs Mac jobs without starting a step); it came back once its VM was restarted, its disk
+cleaned, and the hourly disk cleaner installed there (dolphin-labs #6312). The Air's
 `air-sign-1` is not one: it is the signing runner (dolphin-labs#1891). A job that may run on any Mac's simulator asks
 for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
 `--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
 API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
-labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself. General builds and archives can still use all four mini runners. Setup adds a missing
+labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
+runner is registered by kid-sports-highlights' `scripts/ci-vm.sh`. General builds and archives can still use all four mini runners. Setup adds a missing
 simulator label to the existing registration through GitHub, preserving its other labels and active job.
 
 Jobs that call `xcodebuild test` or `test-without-building` through PATH share two
@@ -2299,9 +2302,17 @@ process has open, oldest first. A simulator named for a runner (`mini-N`) is era
 job (no `Runner.Worker` under `~/runners/mini-N`, checked again just before the erase); every other simulator and
 every DerivedData entry wait while the mac-build cleanup admission lock or any slot lock is held; a temp entry needs
 only its own checks, repeated just before it goes. Until 2026-11-24 every action waited for the whole VM to be idle,
-which under steady CI never happened: the volume filled and two runners crashed (#1033). It never visits `~/runners`. It
-logs counts and bytes only, to `~/Library/Logs/ci-disk-clean.log`. In the VM,
-`/usr/local/libexec/mini-simulator/ci-disk-clean --dry-run` shows what it would free.
+which under steady CI never happened: the volume filled and two runners crashed (#1033). Last, it removes repository
+checkouts from each runner's work folder (`~/runners/<runner>/_work/<repository>`; never the runner's own `_actions`,
+`_temp`, `_tool` or `_PipelineMapping`) untouched for 24 hours, oldest first, and only while that runner is running and
+idle (its `Runner.Listener` and no `Runner.Worker` under its folder, checked again just before the checkout is renamed
+out of the work folder in one step and then deleted), so a job that starts afterwards checks out again into an empty
+folder. Under 15 GB free an idle runner's checkout goes whatever its age. A runner reuses one checkout per repository,
+so these grow with the repositories it serves: the MacBook's `kidsports-ci` VM, which had no cleaner, was 95% used on
+2026-12-14, 18 GiB of it checkouts of two repositories (dolphin-labs #6312). Nothing else
+under `~/runners` is visited. It logs counts and bytes only, to `~/Library/Logs/ci-disk-clean.log`. In the VM,
+`/usr/local/libexec/mini-simulator/ci-disk-clean --dry-run` shows what it would free. Nothing outside a VM reads its
+free space yet: no metric or alarm covers a runner's disk (dolphin-labs #4837).
 
 **The CI VM runs one `swift test` at a time** (#1075). Four concurrent `swift test` jobs on the VM's 9 vCPUs starved
 WebKit's GPU process: a WKWebView probe answered in 0.1 s on a quiet VM and in 15-16 s under that load, and
@@ -2350,11 +2361,15 @@ running, for seven hours. The same install puts `ci-runner-keepalive` beside the
 running, at most once every 15 minutes per runner. A runner stopped on purpose (`svc.sh stop` unloads it) is left
 alone. It logs corrections of 5 seconds or more and each kickstart, to `/Library/Logs/ci-runner-keepalive.log`.
 
-The MacBook also has one registered runner, `macbook-kidsports-1` in its `kidsports-ci` VM. Since 2026-12-06
-(#1285) it carries only `macbook` of the custom labels, so a job requesting `[self-hosted, macOS, ios-pool]` does not go
-there. It is registered by kid-sports-highlights' `scripts/ci-vm.sh`: a re-registration (`config.sh --replace`) that
-passes `ios-pool` again puts it back in the pool, and `simulator-listeners.sh`, which manages only `ios-simulator`,
-would not notice. Remove the label again after one. Add `mini` to a job's labels to require the mini. The Default runner group allows four private repositories, `dolphin-labs`,
+The MacBook also has one registered runner, `macbook-kidsports-1` in its `kidsports-ci` VM, with custom labels
+`ios-pool`, `ios-simulator` and `macbook`. A job requesting `[self-hosted, macOS, ios-pool]` can go to an available
+runner on either Mac. It is registered by kid-sports-highlights' `scripts/ci-vm.sh`: a re-registration
+(`config.sh --replace`) resets its labels. `simulator-listeners.sh` puts `ios-simulator` back but manages nothing
+else, so put `ios-pool` back through the runner-labels API after one. Its guest gets the same disk cleaner, runner
+keepalive, test slots, coreaudiod check and microphone decision as the mini's VM from
+`scripts/mac-vm-setup.sh kidsports-ci --lan mac --simulator-slots` (over `ssh mac`, below). That is the only mode the script accepts
+for this VM: it reaches the VM through the MacBook's Tart with `TART_HOME=/Volumes/Scratch/.tart-kidsports`, and
+creates, restarts or registers nothing there. Add `mini` to a job's labels to require the mini. The Default runner group allows four private repositories, `dolphin-labs`,
 `dolphin-films`, `dolphin-maps` and `kid-sports-highlights`. A new repository needs access to the group before its labels can
 match. An organization runner administrator can grant access with
 `gh api -X PUT orgs/dolphin-labs-hq/actions/runner-groups/1/repositories/<repo-id>` and verify it with

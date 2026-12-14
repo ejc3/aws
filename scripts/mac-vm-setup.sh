@@ -16,6 +16,9 @@
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --drop-keychain
 # To install only the test slots and the hourly disk cleaner (ci-disk-clean) on a running CI VM:
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --simulator-slots
+# The MacBook's pool VM kidsports-ci (runner macbook-kidsports-1) takes that install and nothing else: kid-sports-highlights'
+# scripts/ci-vm.sh makes the VM and registers its runner, under TART_HOME=/Volumes/Scratch/.tart-kidsports on the MacBook:
+#   scripts/mac-vm-setup.sh kidsports-ci --lan mac --simulator-slots
 # To install only Rust (dolphin-labs' pinned channel with the Apple targets, for jobs that build a crate as an Apple
 # static library), which is safe while the runners build (it adds to the guest's ~/.cargo and nothing else):
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --rust
@@ -38,7 +41,8 @@ set -euo pipefail
 BASE=ghcr.io/cirruslabs/macos-tahoe-base@sha256:1b093499716409d29e8b5336844528e1cae375db97d2ad8e5aeff78cf0da201e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun-unit-06 (not the MacBook since #1285).
+# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the MacBook's macbook-kidsports-1 and the rented
+# macrun-unit-06.
 # mini selects this host and gww-ios supports workflows that still use the older label.
 CI_ORG=dolphin-labs-hq
 # ios-queue is on every mini: dolphin-labs' merge queue batches ask for it (docs/MERGE_QUEUE.md, "Runners: batches
@@ -97,7 +101,11 @@ RUST_TARGETS=aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-ap
 RUNNER_VERSION=2.338.0
 RUNNER_SHA256=df4cebda25c86a886ed204e49fee63f5c2e7cec5f447b5c98440a826bbdf9df2
 
-usage() { echo "usage: mac-vm-setup.sh ci|skevh|air-ci --lan SSH_DEST [--runners|--simulator-slots|--rust|--drop-keychain]" >&2; exit 2; }
+usage() {
+  echo "usage: mac-vm-setup.sh ci|skevh|air-ci --lan SSH_DEST [--runners|--simulator-slots|--rust|--drop-keychain]" >&2
+  echo "       mac-vm-setup.sh kidsports-ci --lan SSH_DEST --simulator-slots" >&2
+  exit 2
+}
 VM=${1:-}
 shift || true
 LAN=""
@@ -116,11 +124,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 [[ $LAN =~ ^[A-Za-z0-9][A-Za-z0-9.@_-]*$ ]] || usage
-# The CI VMs: ci on the Mac mini, air-ci on the MacBook Air.
-ci_vm() { [ "$VM" = ci ] || [ "$VM" = air-ci ]; }
+# The CI VMs: ci on the Mac mini, air-ci on the MacBook Air, kidsports-ci on the MacBook (--simulator-slots only, below).
+ci_vm() { [ "$VM" = ci ] || [ "$VM" = air-ci ] || [ "$VM" = kidsports-ci ]; }
 [ -z "$RUNNERS$SLOTS_ONLY$RUST_ONLY$DROP_KEYCHAIN" ] || ci_vm || usage
 # At most one of the four modes.
 [ $(( ${#RUNNERS} + ${#SLOTS_ONLY} + ${#RUST_ONLY} + ${#DROP_KEYCHAIN} )) -le 1 ] || usage
+# Tart on the host, as the remote shell runs it: the mini's and the Air's at ~/.local/bin/tart, in Tart's default home.
+TART='$HOME/.local/bin/tart'
 case "$VM" in
   # The two guests' RAM stays resident on the host (a guest fills it with its own cache), so together they must
   # leave macOS room beside its ~7 GB wired: at 36 + 16 of 64 GB the host ran out and hung (2026-11-22, #999).
@@ -139,6 +149,16 @@ case "$VM" in
     QUEUE_RUNNER=""
     SIMULATOR_RUNNER=""
     ;;
+  # The MacBook Pro's pool VM (dolphin-labs #6312): its runner macbook-kidsports-1 carries ios-pool and ios-simulator
+  # (simulator-listeners.sh). kid-sports-highlights' scripts/ci-vm.sh created it and registered the runner, so this
+  # script never clones, sizes, restarts or registers anything there: it installs the guest's disk cleaner, runner
+  # keepalive, test slots, coreaudiod check and microphone decision, as in the mini's VM. Its data volume filled on
+  # 2026-12-06 with no cleaner at all (ejc3/aws#1285). Tart there is Homebrew's or ~/.local/bin's, and the VM lives in
+  # its own Tart home on the scratch volume.
+  kidsports-ci)
+    [ -n "$SLOTS_ONLY" ] || usage
+    TART='/usr/bin/env TART_HOME=/Volumes/Scratch/.tart-kidsports PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH tart'
+    ;;
   *) usage ;;
 esac
 on_host() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$LAN" "$@"; }
@@ -149,7 +169,7 @@ on_host() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$LAN" "$@"; }
 install_sim_slots() {
   tar -C "$ROOT/scripts/mac" -cf - bin/mac-build ci/sim-slot-shim ci/swift-test-shim ci/ci-disk-clean ci/ci-coreaudio-check ci/ci-runner-keepalive \
       ci/ci-simulator-microphone install-ci-sim-slots.sh |
-    on_host "\$HOME/.local/bin/tart exec -i $VM /bin/zsh -lc $(printf '%q' '
+    on_host "$TART exec -i $VM /bin/zsh -lc $(printf '%q' '
       set -e
       d=$(mktemp -d)
       trap "rm -rf -- \"$d\"" EXIT
