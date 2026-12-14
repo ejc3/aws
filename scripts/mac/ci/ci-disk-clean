@@ -431,6 +431,8 @@ def work_folders(home):
         if not isinstance(work, str) or os.path.isabs(work) or ".." in Path(work).parts:
             continue
         path = folder / work
+        if os.path.normpath(path) == os.path.normpath(folder):
+            continue  # `.`: the runner's own bin/ and externals/ are not checkouts
         try:
             s = os.lstat(path)
         except FileNotFoundError:
@@ -444,9 +446,12 @@ def age_out_checkouts(home, now, apply, stats, short, urgent=lambda: False):
     emergency. Each is renamed out of the work folder in one step, after its runner is found idle again, then deleted."""
     found = []
     for folder, work in work_folders(home):
-        device = os.lstat(work).st_dev
-        with os.scandir(work) as entries:
-            entries = sorted(entries, key=lambda e: e.name)
+        try:
+            device = os.lstat(work).st_dev
+            with os.scandir(work) as entries:
+                entries = sorted(entries, key=lambda e: e.name)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue  # removed or re-registered since work_folders looked
         for entry in entries:
             if entry.name.startswith(TRASH):
                 if apply:  # renamed by an earlier run that stopped before deleting it: nothing uses it
@@ -493,6 +498,17 @@ def age_out_checkouts(home, now, apply, stats, short, urgent=lambda: False):
         except OSError:
             stats.failed += 1
             continue
+        # And once more after it: a job admitted between that check and the rename has its Runner.Worker up by now
+        # (the listener starts it as it takes the job), so the checkout goes back, whole, before anything is deleted.
+        # A job admitted after this check finds no folder and checks out again.
+        if folder_state(folder) != "idle":
+            try:
+                os.rename(doomed, path)
+            except OSError:
+                pass  # the job already made a new folder there: the renamed one is no longer anyone's
+            else:
+                stats.work_busy += 1
+                continue
         if newest > now - CACHE_AGE:
             stats.emergency += 1
         shutil.rmtree(doomed, ignore_errors=True)

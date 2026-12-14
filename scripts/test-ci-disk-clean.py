@@ -512,6 +512,33 @@ class Cleaner(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["status"], "2 checkouts wait for their runners")
 
+    def test_a_job_admitted_as_the_checkout_is_renamed_gets_it_back(self):
+        # The job's Runner.Worker appears between the last check and the rename (Codex, #1361): the check after the
+        # rename sees it, and the checkout is renamed back whole before anything is deleted.
+        macbook = self.runner("kidsports-ci-kidsports-ios-1")
+        big = self.blob(macbook / "_work/repo/repo/big", 2)
+        real, calls = self.m.folder_state, []
+
+        def state(folder):
+            if folder == macbook:
+                calls.append(1)
+                if len(calls) >= 3:
+                    return "busy"
+            return real(folder)
+
+        self.m.folder_state = state
+        result, erased, out = self.run_clean(min_free_mib=10_000)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(big.exists())
+        self.assertEqual([p.name for p in (macbook / "_work").iterdir()], ["repo"])
+        self.assertEqual(result["status"], "1 checkouts wait for their runners")
+
+    def test_a_work_folder_that_is_the_runners_own_is_never_cleaned(self):
+        dot = self.runner("dot-1", work=".")
+        kept = self.blob(dot / "bin/Runner.Listener.dll", 1, mtime=self.now - 48 * HOUR)
+        self.run_clean(min_free_mib=10_000)
+        self.assertTrue(kept.exists())
+
     def test_an_emergency_takes_an_idle_runners_recent_checkout_and_never_a_busy_ones(self):
         self.m.EMERGENCY_FREE = 10_000 * MIB
         recent = self.now - 10 * 60
