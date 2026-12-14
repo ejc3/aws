@@ -2364,8 +2364,8 @@ alone. It logs corrections of 5 seconds or more and each kickstart, to `/Library
 The MacBook also has one registered runner, `macbook-kidsports-1` in its `kidsports-ci` VM, with custom labels
 `ios-pool`, `ios-simulator` and `macbook`. A job requesting `[self-hosted, macOS, ios-pool]` can go to an available
 runner on either Mac. It is registered by kid-sports-highlights' `scripts/ci-vm.sh`: a re-registration
-(`config.sh --replace`) resets its labels. `simulator-listeners.sh` puts `ios-simulator` back but manages nothing
-else, so put `ios-pool` back through the runner-labels API after one. Its guest gets the same disk cleaner, runner
+(`config.sh --replace`) resets its labels. Run `scripts/simulator-listeners.sh` after one: it puts back `ios-simulator`,
+`ios-pool`, `ios-fast` and `ios-audio` on exactly the runners its `MANAGED` list names for each (#1364). Its guest gets the same disk cleaner, runner
 keepalive, test slots, coreaudiod check and microphone decision as the mini's VM from
 `scripts/mac-vm-setup.sh kidsports-ci --lan mac --simulator-slots` (over `ssh mac`, below). That is the only mode the script accepts
 for this VM: it reaches the VM through the MacBook's Tart with `TART_HOME=/Volumes/Scratch/.tart-kidsports`, and
