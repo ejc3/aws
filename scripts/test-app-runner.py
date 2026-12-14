@@ -1688,7 +1688,7 @@ class Issue991Tests(unittest.TestCase):
     def test_the_stall_alarms_also_reach_the_dolphin_github_router(self):
         # #1261: they reached only cost-alerts email; dolphin-aws's router opens one issue per alarm from dolphin-alerts.
         for name in ("app_runner_reconcile_silent", "app_runner_spot_quota", "app_runner_spot_usage",
-                     "app_runner_backstop_waiting", "app_runner_tick_silent"):
+                     "app_runner_backstop_waiting", "app_runner_tick_silent", "mac_runner_offline"):
             block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
             self.assertIn("alarm_actions       = local.runner_stall_actions", block, name)
             self.assertIn("ok_actions          = local.runner_stall_actions", block, name)
@@ -1706,6 +1706,17 @@ class Issue991Tests(unittest.TestCase):
                      "if length(local.runner_stall_alarm_arns) > 0"):
             self.assertIn(line, stmt)
         self.assertIn("], local.dolphin_alerts_runner_statement)", sec)
+
+    def test_a_mac_runner_offline_half_an_hour_alarms(self):
+        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "mac_runner_offline" \{.*?\n\}', APP_TF, re.S).group()
+        for line in ('metric_name         = "MacRunners"', 'dimensions          = { State = "offline" }',
+                     'statistic           = "Minimum"', "period              = 300", "evaluation_periods  = 6",
+                     "datapoints_to_alarm = 6", "threshold           = 1",
+                     'comparison_operator = "GreaterThanOrEqualToThreshold"', 'treat_missing_data  = "notBreaching"'):
+            self.assertIn(line, alarm)
+        self.assertIn("aws_cloudwatch_metric_alarm.mac_runner_offline] : a[0].arn]", APP_TF)
+        # It reads exactly what publish_counts writes.
+        self.assertIn("data += [{'MetricName': 'MacRunners', 'Dimensions': [{'Name': 'State', 'Value': k}]", APP.read_text())
 
     def test_the_queue_unread_and_backstop_alarms(self):
         unread = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" \{.*?\n\}', APP_TF, re.S).group()
