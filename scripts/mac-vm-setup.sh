@@ -72,7 +72,9 @@ RETIRED_RUNNERS="mini-1 mini-2"
 # in the same guest user's keychain as mini-4's, so either runner can take it.
 QUEUE_RUNNER=mini-3
 # And ios-simulator (owner, 2026-11-29: "We have other runners!"): Family's and Costume Party's Mac jobs ask for it alone,
-# so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never (#1150).
+# so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never. (Not
+# because of #1150: its WebKit hang is in every Tart VM, and jobs that need WebKit ask for bare-metal. Owner, 2026-12-14:
+# keep mini-3 reserved for batches.)
 # scripts/simulator-listeners.sh lists it, so its next run keeps the label.
 QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL,$FAST_LABEL,gww-ios
 SIMULATOR_RUNNER=mini-4

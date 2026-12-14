@@ -9,10 +9,12 @@
 #
 # The listeners (owner, 2026-11-27: "MacBook Pro can be used for Mac testing", dolphin-labs #2650):
 #   mini-4               the Mac mini's CI VM `ci` (scripts/mac-vm-setup.sh), which also keeps `mini-simulator`
-#   mini-3               the same VM's other runner, kept for dolphin-labs' merge queue batches (`ios-queue`). It carries
-#                        no `ios-pool`, so GWWKit's swift test and iPhone UI tests, which ask for `ios-pool` and whose
-#                        WebKit tests hung there (#1150), never reach it; Family's and Costume Party's Mac jobs, which
-#                        ask for this label alone, do (owner, 2026-11-29: "We have other runners!").
+#   mini-3               the same VM's other runner, reserved for dolphin-labs' merge queue batches (`ios-queue`). It
+#                        carries no `ios-pool`, so no pull request's pool job takes it and a batch never waits behind
+#                        one (mac-vm-setup.sh, QUEUE_RUNNER; the owner kept the reservation on 2026-12-14). Family's and
+#                        Costume Party's Mac jobs, which ask for this label alone, do take it (owner, 2026-11-29: "We
+#                        have other runners!"). Not #1150: the WebKit hang found there is in every Tart VM, and jobs
+#                        that need WebKit ask for `bare-metal`.
 #   macbook-kidsports-1  the MacBook's pool VM `kidsports-ci` (kid-sports-highlights scripts/ci-vm.sh, under
 #                        TART_HOME=/Volumes/Scratch/.tart-kidsports), its own user `admin`, never the owner's session. It
 #                        also carries ios-pool (MANAGED below), which its registration does not pass. Out of the pool from 2026-12-06 to
