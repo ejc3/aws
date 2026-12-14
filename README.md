@@ -2223,11 +2223,10 @@ with the `games-worth-watching/app-store-connect` key, and `POST /v1/devices` if
 signing (`-allowProvisioningUpdates`) adds a registered phone to the development profile on the next build. Keep
 UDIDs out of this repository.
 
-**The MacBook Air** (owner, 2026-11-28: "not a personal machine") is a pool Mac for the light jobs (owner, 2026-12-14:
-"have it run the more lightweight mac jobs"): its Tart VM `air-ci` (6 cores, 18 GB, the Air's own copy of Xcode mounted
-read-only) runs one runner, `air-1`, with `air`, `tart-vm` and `ios-simulator` and not `ios-pool`. So it takes the jobs
-that ask for `ios-simulator` alone (Family's and Costume Party's Mac jobs, dolphin-labs `apple-apps.yml`), as `mini-3`
-does, and never `native.yml`'s swift test or UI suites. Keep it with `scripts/mac-vm-setup.sh air-ci --lan air
+**The MacBook Air** (owner, 2026-11-28: "not a personal machine") is a pool Mac (owner, 2026-12-14: replaced
+`macbook-kidsports-1` in `ios-pool` after `#1374`/`#1375`): its Tart VM `air-ci` (6 cores, 18 GB, internal NVMe,
+Xcode 27B52 mounted read-only, iOS 26.5 simulator runtime) runs one runner, `air-1`, with `ios-pool`, `air`, `tart-vm`
+and `ios-simulator`. Keep it with `scripts/mac-vm-setup.sh air-ci --lan air
 --runners`, which retires `air-ci-1` and `air-sign-1` and keeps dolphin-labs' `ci-vm.sh` LaunchAgent for the VM rather
 than adding a second; `--simulator-slots` installs the guest's disk cleaner there as on the mini, and `--drop-keychain`
 deletes the build keychain the VM kept from its signing days.
@@ -2263,8 +2262,8 @@ pool VM (`kidsports-ci`, as its own `admin`; the owner, 2026-11-27: "MacBook Pro
 rented `macrun-unit-06`. The MacBook's runner was out from 2026-12-06 to 2026-12-14 (#1285: its VM's data volume
 filled, and it took dolphin-labs Mac jobs without starting a step); it came back once its VM was restarted, its disk
 cleaned, and the hourly disk cleaner installed there (dolphin-labs #6312), and was retired from heavyweight `ios-pool`
-jobs on 2026-12-14 (owner, #1374: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 27A9275) so it keeps `ios-simulator` alone for
-light jobs, like the Air's `air-1` (owner, 2026-12-14). A job that may run on any Mac's simulator asks
+jobs on 2026-12-14 (owner, #1374/#1375: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 27A9275) so it keeps `ios-simulator`
+alone for light jobs, while the Air's `air-1` (6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52) joined `ios-pool`. A job that may run on any Mac's simulator asks
 for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
 `--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
 API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
