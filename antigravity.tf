@@ -99,6 +99,20 @@ resource "aws_ssm_association" "antigravity_macs" {
         timeout 180 ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o ForwardAgent=no "$mac" '/bin/bash -s || exit 42' 2>"$errors" <<'AGY_INSTALL' || rc=$?
       ${local.antigravity_setup}
       ${local.antigravity_owner_models}
+      # The renderer calls `mac-device health` (#1366), so mac-device goes first: a Mac with the
+      # older mac-device (no health) would otherwise write "Unknown" for its devices.
+      device=$HOME/.local/bin/mac-device
+      if [[ -x $device ]]; then
+        update=$(mktemp "$HOME/.local/bin/.mac-device.XXXXXXXX")
+        cat > "$update" <<'DEVICE'
+      ${chomp(file("${path.module}/scripts/mac/bin/mac-device"))}
+      DEVICE
+        if cmp -s "$update" "$device"; then
+          rm -f "$update"
+        else
+          chmod 755 "$update" && mv -f "$update" "$device"
+        fi
+      fi
       # mac-setup owns the renderer and template. Update the renderer on an already set-up
       # Mac as it returns online; the normal LaunchAgent also refreshes ~/AGENTS.md hourly.
       renderer=$HOME/.local/bin/mac-agents-md
