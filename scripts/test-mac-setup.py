@@ -1013,6 +1013,28 @@ class DeviceHealth(Base):
         status = self.run_(BIN / "mac-device", "--status").stdout
         self.assertTrue(status.startswith("device service not answering since"), status)
 
+    def test_a_take_during_the_process_lookup_waits_for_the_kill_decision(self):
+        # Codex on #1370: the claim check and the kill hold the claims' lock together. The fake ps starts a take of
+        # the phone and waits 1 s: the take must block on the lock until health has decided, so it cannot land
+        # between the check and the kill.
+        self.devicectl(self.HUNG, self.phone())
+        marker = self.temp / "took"
+        take = (f"{BIN / 'mac-device'} take {self.UDID} --owner racer --minutes 30 > /dev/null 2>&1; "
+                f"date +%s.%N > {marker}")
+        ps = self.temp / "ps2"
+        ps.write_text(f"#!/bin/sh\n( {take} ) </dev/null >/dev/null 2>&1 &\nsleep 1\ndate +%s.%N > {self.temp / 'killed-after'}\n"
+                      f"echo '{self.helper.pid} {os.getuid()} /System/Library/CoreDevice/CoreDeviceService'\n")
+        ps.chmod(0o755)
+        r = self.health(MAC_DEVICE_PS=str(ps))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for _ in range(100):
+            if marker.exists() and marker.read_text().strip():
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(self.helper.wait(timeout=5))
+        self.assertGreater(float(marker.read_text()), float((self.temp / "killed-after").read_text()),
+                           "the take completed only after the lookup and kill had finished")
+
     def test_still_hung_after_the_restart_says_so(self):
         self.devicectl(self.HUNG)
         r = self.health()

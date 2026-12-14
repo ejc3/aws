@@ -203,14 +203,17 @@ if ($cmd eq 'health') {
     my %next = (checked => $t);
     if (hung($out, $timed)) {
         $next{since} = $h->{state} && $h->{state} eq 'hung' ? ($h->{since} // $t) : $t;
+        # The claim check and the kill under the claims' lock, so a take cannot land between them (Codex on #1370);
+        # released before the settle delay and the second listing.
         flock($lock, LOCK_EX);
         my $held = claim_held();
+        my @pids = $held ? () : helper_pids();
+        kill 'TERM', @pids if @pids;
         flock($lock, LOCK_UN);
         if ($held) {
             $next{skipped} = $t;
             logline("CoreDeviceService not answering; restart skipped: a phone claim is held");
-        } elsif (my @pids = helper_pids()) {
-            kill 'TERM', @pids;
+        } elsif (@pids) {
             logline("CoreDeviceService not answering; killed pid @pids");
             $next{restarted} = $t;
             sleep(($ENV{MAC_DEVICE_HEALTH_SETTLE} // 2) =~ /^(\d+)$/ ? $1 : 2);
