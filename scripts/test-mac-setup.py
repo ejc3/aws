@@ -947,6 +947,150 @@ class Files(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("zsh"), "needs zsh")
+class DeviceHealth(Base):
+    """mac-device health (ejc3/aws#1366): a hung CoreDeviceService is restarted unless a phone is claimed, and reported,
+    never as "no phone"; a phone unavailable for hours is flagged for a person."""
+
+    UDID = "00008120-000A1B2C3D4E5F60"
+    HUNG = "ERROR: Timed out waiting for CoreDeviceService to fully initialize. This is likely a bug in CoreDevice."
+    LIST = "Name   Hostname   Identifier   State   Model   Reality"
+
+    def setUp(self):
+        super().setUp()
+        self.devices = self.temp / "devices"
+        self.log = self.temp / "health.log"
+        self.calls = self.temp / "calls"
+        # A stand-in for the per-user helper: a real process this test may kill, listed by the fake ps.
+        self.helper = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (self.helper.kill(), self.helper.wait()))
+        ps = self.temp / "ps"
+        ps.write_text(f"#!/bin/sh\necho '{self.helper.pid} {os.getuid()} /System/Library/CoreDevice/CoreDeviceService'\n"
+                      f"echo '{self.helper.pid + 99999} {os.getuid()} /usr/libexec/CoreDeviceServiceHelper'\n"
+                      f"echo '{self.helper.pid + 99998} {os.getuid() + 1} /x/CoreDeviceService'\n")
+        ps.chmod(0o755)
+        self.env.update(MAC_DEVICE_DIR=str(self.devices), MAC_DEVICE_PS=str(ps), MAC_DEVICE_LOG=str(self.log),
+                        MAC_DEVICE_HEALTH_SETTLE="0", MAC_DEVICE_NOW="1000000")
+
+    def devicectl(self, *outputs):
+        """A fake listing that prints outputs[n] on its n-th call (the last one from then on)."""
+        fake = self.temp / "devicectl"
+        script = ["#!/bin/sh", f"n=$(wc -l < {self.calls} 2>/dev/null || echo 0); echo x >> {self.calls}"]
+        for i, out in enumerate(outputs):
+            cond = "true" if i == len(outputs) - 1 else f'[ "$n" -eq {i} ]'
+            script.append(f"if {cond}; then cat <<'OUT'\n{out}\nOUT\nexit 0; fi")
+        fake.write_text("\n".join(script) + "\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+
+    def health(self, now=1000000, **env):
+        return self.run_(BIN / "mac-device", "health", env=dict(self.env, MAC_DEVICE_NOW=str(now), **env))
+
+    def phone(self, state="connected"):
+        return f"{self.LIST}\nexample-phone   example.local   {self.UDID}   {state}   iPhone (iPhone15,3)   physical"
+
+    def test_a_hung_service_is_restarted_by_its_pid_and_listed_again(self):
+        self.devicectl(self.HUNG, self.phone())
+        r = self.health()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(self.helper.wait(timeout=5), "the helper's pid was killed")
+        self.assertIn("device service was hung and was restarted at", r.stdout)
+        self.assertIn("example-phone", r.stdout)
+        log = self.log.read_text()
+        self.assertIn(f"killed pid {self.helper.pid}\n", log)  # that pid only: not the Helper, not another user's
+        self.assertIn("device service answering again", log)
+
+    def test_a_held_claim_skips_the_restart_and_the_report_never_says_none(self):
+        self.devicectl(self.HUNG)
+        self.assertEqual(self.run_(BIN / "mac-device", "take", self.UDID, "--owner", "ui test", "--minutes", "30").returncode, 0)
+        r = self.health()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(self.helper.poll(), "nothing killed while a phone is claimed")
+        self.assertIn("device service not answering since", r.stdout)
+        self.assertIn("not restarted: a phone claim is held", r.stdout)
+        self.assertNotIn("None physical", r.stdout)
+        self.assertIn("restart skipped", self.log.read_text())
+        # --status says so too, above the phones.
+        status = self.run_(BIN / "mac-device", "--status").stdout
+        self.assertTrue(status.startswith("device service not answering since"), status)
+
+    def test_a_take_during_the_process_lookup_waits_for_the_kill_decision(self):
+        # Codex on #1370: the claim check and the kill hold the claims' lock together. The fake ps starts a take of
+        # the phone and waits 1 s: the take must block on the lock until health has decided, so it cannot land
+        # between the check and the kill.
+        self.devicectl(self.HUNG, self.phone())
+        marker = self.temp / "took"
+        take = (f"{BIN / 'mac-device'} take {self.UDID} --owner racer --minutes 30 > /dev/null 2>&1; "
+                f"date +%s.%N > {marker}")
+        ps = self.temp / "ps2"
+        ps.write_text(f"#!/bin/sh\n( {take} ) </dev/null >/dev/null 2>&1 &\nsleep 1\ndate +%s.%N > {self.temp / 'killed-after'}\n"
+                      f"echo '{self.helper.pid} {os.getuid()} /System/Library/CoreDevice/CoreDeviceService'\n")
+        ps.chmod(0o755)
+        r = self.health(MAC_DEVICE_PS=str(ps))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for _ in range(100):
+            if marker.exists() and marker.read_text().strip():
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(self.helper.wait(timeout=5))
+        self.assertGreater(float(marker.read_text()), float((self.temp / "killed-after").read_text()),
+                           "the take completed only after the lookup and kill had finished")
+
+    def test_a_status_stuck_in_its_listing_does_not_block_the_restart(self):
+        # Codex on #1370: --status lists the devices under the claims' lock. With the service hung that listing must be
+        # bounded, and health must not wait on the lock before its own listing.
+        slow = self.temp / "slow"
+        slow.write_text("#!/bin/sh\nsleep 30\n")
+        slow.chmod(0o755)
+        status = subprocess.Popen([str(BIN / "mac-device"), "--status"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  env=dict(self.env, MAC_DEVICE_LIST=str(slow), MAC_DEVICE_HEALTH_TIMEOUT="3"))
+        self.addCleanup(lambda: (status.kill(), status.wait()))
+        time.sleep(0.5)
+        self.devicectl(self.HUNG, self.phone())
+        start = time.monotonic()
+        r = self.health(MAC_DEVICE_HEALTH_TIMEOUT="3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIsNotNone(self.helper.wait(timeout=5), "restarted once the bounded status listing gave up")
+        self.assertIn("device service was hung and was restarted at", r.stdout)
+        self.assertEqual(status.wait(timeout=10), 0, "--status itself gives up after its limit")
+
+    def test_still_hung_after_the_restart_says_so(self):
+        self.devicectl(self.HUNG)
+        r = self.health()
+        self.assertIn("still not answering", r.stdout)
+        self.assertIn("the phone list is unknown, not empty", r.stdout)
+        self.assertNotIn("None physical", r.stdout)
+
+    def test_a_listing_that_never_answers_counts_as_hung(self):
+        fake = self.temp / "slow"
+        fake.write_text("#!/bin/sh\nsleep 30\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+        start = time.monotonic()
+        r = self.health(MAC_DEVICE_HEALTH_TIMEOUT="1", MAC_DEVICE_PS="true")
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIn("device service not answering since", r.stdout)
+        self.assertIn("no CoreDeviceService process of this user to restart", r.stdout)
+
+    def test_a_phone_unavailable_for_hours_needs_a_person(self):
+        self.devicectl(self.phone("unavailable"))
+        self.assertNotIn("needs a person", self.health(now=1000000).stdout)
+        self.assertNotIn("needs a person", self.health(now=1000000 + 3600).stdout)  # since is kept from the first
+        r = self.health(now=1000000 + 3 * 3600)
+        self.assertIn(f"example-phone ({self.UDID}): unavailable since", r.stdout)
+        self.assertIn("needs a person", r.stdout)
+        self.assertIsNone(self.helper.poll(), "an unavailable phone is not a hung service")
+        # Back: the flag clears.
+        self.devicectl(self.phone())
+        self.calls.unlink()
+        self.assertNotIn("needs a person", self.health(now=1000000 + 4 * 3600).stdout)
+
+    def test_nothing_attached_is_none(self):
+        self.devicectl(self.LIST)
+        r = self.health()
+        self.assertEqual(r.stdout, "- None physical right now.\n")
+
+
 class AgentsMd(Base):
     """The mini's ~/AGENTS.md: the template, then what is on the machine (devices, signing keychains)."""
 
@@ -983,6 +1127,16 @@ class AgentsMd(Base):
         self.assertNotIn("lone.keychain-db", text)
         self.assertIn("Not installed", text)  # no ~/agent-tools/env.zsh in this home
         self.assertEqual(os.readlink(self.temp / "CLAUDE.md"), str(self.out))
+
+    def test_a_hung_device_service_is_not_reported_as_no_phone(self):
+        fake = self.temp / "hung"
+        fake.write_text("#!/bin/sh\necho 'ERROR: Timed out waiting for CoreDeviceService to fully initialize.' >&2\nexit 1\n")
+        fake.chmod(0o755)
+        self.env.update(MAC_AGENTS_DEVICECTL=str(fake), MAC_DEVICE_PS="true", MAC_DEVICE_HEALTH_SETTLE="0")
+        self.assertEqual(self.write().returncode, 0)
+        text = self.out.read_text()
+        self.assertIn("device service not answering since", text)
+        self.assertNotIn("None physical", text)
 
     def test_says_so_when_nothing_is_attached_or_signable(self):
         fake = self.temp / "none"

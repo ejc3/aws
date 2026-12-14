@@ -1728,6 +1728,10 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`.
 - **`mac-device`**: a reservation for the attached iPhones. `mac-device take <udid|name> --owner TEXT --minutes N`, `release`, and
   `--status`; one file per phone in `~/agent-work/devices/`, written under a lock, expiring by itself; only the holder releases.
+  `mac-device health` (run hourly by `mac-agents-md`, #1366) lists the devices with a 60-second limit; when
+  `CoreDeviceService` hangs ("Timed out waiting for CoreDeviceService"), it kills that helper's pid under the login user,
+  never while a phone is claimed, and logs it to `~/Library/Logs/mac-device-health.log`. It reports a hung service, and
+  a phone `unavailable` for 3 hours as needing a person, in `--status` and `~/AGENTS.md`, never as "no phone".
 - **`peekaboo`**: the Peekaboo CLI through the app's Bridge, with the lease check above. It runs
   `~/Library/Application Support/Peekaboo/cli-current/peekaboo`, the CLI matching the installed app.
 - **Peekaboo itself**, pinned by `scripts/mac/peekaboo-install.sh` (openclaw/Peekaboo 4.9.5): the app in

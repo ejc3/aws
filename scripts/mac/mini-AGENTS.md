@@ -54,6 +54,10 @@ mac-device release "<udid|name>" --owner "<project, agent, PR>"
 - Only the holder (the same `--owner` text) releases early. Never release another's claim: if it is
   stale it expires, and if it is not, wait or use the other phone. `take` on a held phone exits 1 and says
   who holds it and until when.
+- **"Device service not answering" is not "no phone".** The hourly `mac-device health` restarts a hung
+  `CoreDeviceService` by itself (never while a phone is claimed) and says so above the phones in `--status` and in
+  this file's devices section. A phone flagged "needs a person" (unavailable for hours) needs a cable, an unlock or
+  Trust This Computer: report it once to the owner instead of retrying.
 - Claims are files under `~/agent-work/devices/`, one per UDID. Messages to another session are a
   courtesy, never the lock.
 
