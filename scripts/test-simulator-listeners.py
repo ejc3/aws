@@ -52,7 +52,7 @@ class SimulatorListeners(unittest.TestCase):
         runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast"),
         runner(318, "macbook-kidsports-1", "macbook", "ios-pool", "ios-simulator"),
         runner(940, "macrun-unit-06", "ios-pool", "ios-simulator", "macrun-unit-06", "bare-metal", "ios-audio", "ios-fast"),
-        runner(331, "air-sign-1", "gww-signing"),
+        runner(801, "air-1", "air", "tart-vm", "ios-simulator"),
     ]
 
     def test_already_right_changes_nothing(self):
@@ -84,7 +84,7 @@ class SimulatorListeners(unittest.TestCase):
         # mini-3 never carries ios-pool: it is reserved for merge queue batches, so no pull request's pool job may take
         # it (mac-vm-setup.sh QUEUE_RUNNER). The signing runner takes no pool job.
         runners[1] = runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast", "ios-pool")
-        runners[4] = runner(331, "air-sign-1", "gww-signing", "ios-simulator", "iOS-Audio")
+        runners.append(runner(331, "air-sign-1", "gww-signing", "ios-simulator", "iOS-Audio"))
         runners.append(runner(702, "mini-2", "ios-fast"))
         result, calls = self.run_script(runners)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -135,10 +135,16 @@ class SimulatorListeners(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("macrun-unit-06 is registered 0 times", result.stderr)
         self.assertEqual(calls, [])
+        # Nor the Air's: register air-1 with mac-vm-setup.sh air-ci --runners first.
+        result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"),
+                                         runner(940, "macrun-unit-06")])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("air-1 is registered 0 times", result.stderr)
+        self.assertEqual(calls, [])
 
     def test_a_dry_run_says_and_does_not_change(self):
         result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"),
-                                         runner(940, "macrun-unit-06")], "--dry-run")
+                                         runner(940, "macrun-unit-06"), runner(801, "air-1")], "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
         self.assertIn("mini-4: add ios-simulator", result.stdout)

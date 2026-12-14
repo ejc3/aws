@@ -28,9 +28,10 @@
 #                        It also carries ios-audio (#1288, its simulator plays sound) and ios-fast (#1290, fast enough
 #                        for a merge-queue batch's UI part), both kept by MANAGED below; mac-vm-setup.sh gives mini-4
 #                        the same two.
-# The MacBook Air's VM `air-ci` is not a listener: its one runner, air-sign-1, is the signing runner and takes nothing
-# but dolphin-labs' TestFlight uploads (dolphin-labs #1891; it replaced air-1, a listener until then).
-# Each runner runs one job at a time, so four listeners take four simulator jobs at once, two of them in the mini's VM.
+#   air-1                the MacBook Air's VM `air-ci` (mac-vm-setup.sh), for the light Mac jobs only (owner, 2026-12-14):
+#                        ios-simulator without ios-pool, so it takes the jobs that ask for this label alone, as mini-3.
+#                        It replaced air-sign-1, the signing runner of dolphin-labs #1891, which never signed anything.
+# Each runner runs one job at a time, so five listeners take five simulator jobs at once, two of them in the mini's VM.
 #
 # It only labels: it never registers, replaces or removes a runner, and needs no registration token. A listener that
 # is not registered stops it with an error (register it where its VM is made). Re-registering a runner with
@@ -46,7 +47,7 @@ CI_ORG=dolphin-labs-hq
 # with what scripts/mac-vm-setup.sh registers them with (scripts/test-simulator-listeners.py checks it).
 # Plain words, not an associative array: a Mac's /bin/bash is 3.2.
 MANAGED=(
-  "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06"
+  "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 air-1"
   "ios-pool:mini-4 macbook-kidsports-1 macrun-unit-06"
   "ios-fast:mini-4 mini-3 macrun-unit-06"
   "ios-audio:mini-4 macrun-unit-06"
