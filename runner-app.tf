@@ -844,7 +844,8 @@ locals {
   runner_stall_alarm_arns = var.enable_github_runner ? concat(
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
       aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
-    aws_cloudwatch_metric_alarm.app_runner_tick_silent, aws_cloudwatch_metric_alarm.mac_runner_offline] : a[0].arn],
+    aws_cloudwatch_metric_alarm.app_runner_tick_silent] : a[0].arn],
+    [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
     [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
     aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
   ) : []
@@ -1140,28 +1141,36 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_runner_vcpus_per_repo" {
 # dolphin repos) share one series. A scan can take a few rounds to come back to a job deep in a long queue
 # (app_runner.py queued_jobs), so one breaching 5-minute period in the last 30 minutes raises it, and it clears only
 # after 30 minutes without one. Missing data is the reconcile-silent alarm's to report.
-# A Mac runner offline for 30 minutes (#1318). The Macs are the organization's own runners and nothing here launches
-# them, but the reconcile publishes MacRunners {State=offline} every round from the organization's runner list (GITHUB-
-# RUNNERS.md "Mac pool metrics"). Nothing read it: on 2026-12-10 every Mac dropped off and macbook-kidsports-1 stayed
-# offline 3.7 days, found only when a job sat queued (#1361). Minimum over every five minutes of half an hour, so a
-# runner restarting or a VM rebooting does not fire it. A runner removed from the organization is no longer counted,
-# and a round that could not read the list publishes nothing (reconcile-silent covers a reconcile that stopped).
-resource "aws_cloudwatch_metric_alarm" "mac_runner_offline" {
-  count               = var.enable_github_runner ? 1 : 0
-  alarm_name          = "github-mac-runner-offline"
-  comparison_operator = "GreaterThanOrEqualToThreshold"
+# Each Mac runner down for 30 minutes (#1318, #1363): offline, or gone from the organization's runner list. The Macs are
+# the organization's own runners and nothing here launches them, but the reconcile publishes MacRunnerOnline {Runner}
+# (1 or 0) every round for each Mac runner in that list (GITHUB-RUNNERS.md "Mac pool metrics"). Nothing read it until
+# #1362: on 2026-12-10 every Mac dropped off and macbook-kidsports-1 stayed offline 3.7 days, found only when a job sat
+# queued (#1361). One alarm per runner the pool expects, so the alert names the Mac, and missing data breaches: a runner
+# deregistered or re-registered under another name publishes nothing, which the count of offline runners (#1362's alarm,
+# which this replaces) could not see. Maximum below 1 in every five minutes of half an hour, so a runner restarting or a
+# VM rebooting does not fire it. A round that cannot read the list publishes nothing either, so a long read failure fires
+# every runner's alarm (reconcile-silent covers a reconcile that stopped). local.mac_runners is the runners
+# scripts/simulator-listeners.sh manages labels for (scripts/test-app-runner.py keeps them equal).
+locals {
+  mac_runners = ["mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "air-1"]
+}
+
+resource "aws_cloudwatch_metric_alarm" "mac_runner_down" {
+  for_each            = var.enable_github_runner ? toset(local.mac_runners) : toset([])
+  alarm_name          = "github-mac-runner-down-${each.key}"
+  comparison_operator = "LessThanThreshold"
   evaluation_periods  = 6
   datapoints_to_alarm = 6
   threshold           = 1
-  alarm_description   = "A Mac runner has been offline for 30 minutes. Find which: GitHubAppRunner MacRunnerOnline {Runner} reads 0 for it (GITHUB-RUNNERS.md, Mac pool metrics). Then its host: the tunnel, the Tart VM, the runner service, a full disk."
+  alarm_description   = "Mac runner ${each.key} has been offline, or missing from dolphin-labs-hq's runner list, for 30 minutes (GitHubAppRunner MacRunnerOnline). Check its host: the tunnel, the Tart VM, the runner service, a full disk, or a re-registration under another name."
   alarm_actions       = local.runner_stall_actions
   ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
-  metric_name         = "MacRunners"
-  dimensions          = { State = "offline" }
-  statistic           = "Minimum"
+  metric_name         = "MacRunnerOnline"
+  dimensions          = { Runner = each.key }
+  statistic           = "Maximum"
   period              = 300
-  treat_missing_data  = "notBreaching"
+  treat_missing_data  = "breaching"
 }
 
 resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
