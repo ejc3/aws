@@ -16,11 +16,13 @@
 #                        have other runners!"). Not #1150: the WebKit hang found there is in every Tart VM, and jobs
 #                        that need WebKit ask for `bare-metal`.
 #   macbook-kidsports-1  the MacBook's pool VM `kidsports-ci` (kid-sports-highlights scripts/ci-vm.sh, under
-#                        TART_HOME=/Volumes/Scratch/.tart-kidsports), its own user `admin`, never the owner's session. It
-#                        also carries ios-pool (MANAGED below), which its registration does not pass. Out of the pool from 2026-12-06 to
-#                        2026-12-14 (#1285: its data volume filled and it took jobs without starting a step); back once
-#                        its VM was restarted and cleaned (dolphin-labs #6312), with mac-vm-setup.sh kidsports-ci
-#                        --simulator-slots installing the hourly disk cleaner that VM never had.
+#                        TART_HOME=/Volumes/Scratch/.tart-kidsports), its own user `admin`, never the owner's session.
+#                        Out of the pool from 2026-12-06 to 2026-12-14 (#1285: its data volume filled and it took jobs
+#                        without starting a step); back once its VM was restarted and cleaned (dolphin-labs #6312), with
+#                        mac-vm-setup.sh kidsports-ci --simulator-slots installing the hourly disk cleaner that VM never
+#                        had. Retired from heavyweight `ios-pool` jobs on 2026-12-14 (owner, #1374: 4 vCPU, 8 GB RAM,
+#                        USB flash disk, Xcode 27A9275): carries `ios-simulator` without `ios-pool`, like `air-1`, so it
+#                        takes light `ios-simulator`-only jobs and never `native.yml`'s swift test or UI shards.
 #   macrun-unit-06       a rented MacRun M6 (owner, 2026-11-29; 12 cores, 16 GB, Xcode 27.2, iOS 26.5 and 27.2
 #                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
 #                        cannot start connections into it). Registered by hand on the machine itself (its own user
@@ -48,7 +50,7 @@ CI_ORG=dolphin-labs-hq
 # Plain words, not an associative array: a Mac's /bin/bash is 3.2.
 MANAGED=(
   "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 air-1"
-  "ios-pool:mini-4 macbook-kidsports-1 macrun-unit-06"
+  "ios-pool:mini-4 macrun-unit-06"
   "ios-fast:mini-4 mini-3 macrun-unit-06"
   "ios-audio:mini-4 macrun-unit-06"
 )
