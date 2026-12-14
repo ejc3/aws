@@ -302,6 +302,14 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(calls), ["remove orgs/dolphin-labs-hq/actions/runners/801/labels/gww-signing",
                                          "remove orgs/dolphin-labs-hq/actions/runners/801/labels/ios-queue"])
+        # An air-1 kept from before #1891, with the pool's labels, is reused and loses them, so it takes no heavy job
+        # (Codex on #1369).
+        result, calls = self.run_setup(vm="air-ci", absent=["air-ci-1", "air-sign-1"],
+                                       labels={"801": "air,tart-vm,ios-simulator,ios-pool,mini,gww-ios"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(calls), ["remove orgs/dolphin-labs-hq/actions/runners/801/labels/gww-ios",
+                                         "remove orgs/dolphin-labs-hq/actions/runners/801/labels/ios-pool",
+                                         "remove orgs/dolphin-labs-hq/actions/runners/801/labels/mini"])
 
     def test_no_pool_runner_keeps_the_signing_label_or_gets_a_keychain(self):
         # The mini's runners run pull requests' code: no keychain is made in their VM, and gww-signing is taken off them.

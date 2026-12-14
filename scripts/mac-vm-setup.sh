@@ -60,6 +60,9 @@ FAST_LABEL=ios-fast
 # carries it, as does macrun-unit-06 by hand; never the Air's VM until its sound test ends (#1289).
 AUDIO_LABEL=ios-audio
 CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL,$FAST_LABEL
+# The pool's labels, kept apart from CI_LABELS: a VM that registers with fewer (air-ci) still has them taken off a runner
+# it reuses (Codex on #1369: an old air-1 with ios-pool would keep taking the heavy jobs).
+POOL_LABELS=$CI_LABELS
 # Two runners in this VM (owner, 2026-11-28), not four: four jobs at once on one VM made a 28-minute swift test run
 # past its 2-hour limit (dolphin-labs batch #2689). mini-3 takes queue batches alone; mini-4 is the shared runner and
 # the one simulator. mini-1 and mini-2 are retired: deregistered, their service and directory removed.
@@ -522,10 +525,13 @@ for name in $CI_RUNNERS; do
   echo "   $name: registered at $CI_ORG ($labels)"
 done
 
-# Each runner registered before: the labels this script manages (CI_LABELS, QUEUE_LABELS, SIGNING_LABEL and AUDIO_LABEL) made what
+# Each runner registered before: the labels this script manages (POOL_LABELS, CI_LABELS, QUEUE_LABELS, SIGNING_LABEL and AUDIO_LABEL) made what
 # its line above says, by the API. Only those it should not have are removed and only missing ones added; the simulator
 # labels are mini-4's own, kept above. Plain words, not an associative array: the Mac's /bin/bash is 3.2.
-managed=$CI_LABELS,$QUEUE_LABELS,$SIGNING_LABEL,$AUDIO_LABEL
+managed=""
+for label in ${POOL_LABELS//,/ } ${CI_LABELS//,/ } ${QUEUE_LABELS//,/ } $SIGNING_LABEL $AUDIO_LABEL; do
+  [[ ,$managed, == *,$label,* ]] || managed+=${managed:+,}$label
+done
 for entry in $registered_ids; do
   name=${entry%%:*}; rest=${entry#*:}; id=${rest%%:*}; want=${rest#*:}
   current=$(gh api "orgs/$CI_ORG/actions/runners/$id" --jq '[.labels[].name] | join(",")')
