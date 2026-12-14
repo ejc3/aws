@@ -39,18 +39,18 @@ sub when { my @t = localtime($_[0]); sprintf('%04d-%02d-%02d %02d:%02d', $t[5] +
 # way of naming a phone (its name, either identifier) resolves to the same key, so the same phone cannot get two claims.
 my $UUID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/;
 my $UDID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}/;
+# Bounded like health's listing (Codex on #1370): --status and take run it under the claims' lock, and a hung
+# CoreDeviceService must not hold that lock, and with it health's restart, for as long as devicectl waits.
 sub devices {
-    my $cmd = $ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID' 2>/dev/null";
+    my ($out) = listing($ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID' 2>/dev/null");
     my @d;
-    open(my $p, '-|', '/bin/sh', '-c', $cmd) or return @d;
-    while (<$p>) {
+    for (split /\n/, $out) {
         my @uuid = /\b($UUID)\b/g;
         my @udid = /\b($UDID)\b/g;
         next unless @uuid || @udid;
         my ($name) = /^(.*?)(?:\s{2,}|\t|$)/;
         push @d, [$udid[0] // $uuid[0], $name // '', @uuid, @udid];
     }
-    close $p;
     return @d;
 }
 
@@ -80,7 +80,7 @@ sub read_claim {
 # The listing for health: the command's output with stderr, and whether it timed out. Its own process group, so a
 # timeout kills xcrun and devicectl both.
 sub listing {
-    my $cmd = $ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices";
+    my $cmd = shift // $ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices";
     my $limit = ($ENV{MAC_DEVICE_HEALTH_TIMEOUT} // '') =~ /^([1-9]\d*)$/ ? $1 : 60;
     pipe(my $r, my $w) or return ('', 0);
     my $pid = fork() // return ('', 0);
@@ -180,7 +180,8 @@ sub health_notes {
 
 make_path($dir, { mode => 0700 });
 sysopen(my $lock, "$dir/.lock", O_RDWR | O_CREAT, 0600) or die "mac-device: $dir/.lock: $!\n";
-flock($lock, LOCK_EX) or die "mac-device: lock: $!\n";
+# health takes the lock only around its claim check and kill: it must run even while another command's listing waits.
+flock($lock, LOCK_EX) or die "mac-device: lock: $!\n" unless ($ARGV[0] // '') eq 'health';
 
 my $cmd = shift @ARGV // usage();
 $cmd = 'status' if $cmd eq '--status';
@@ -195,9 +196,8 @@ while (@ARGV) {
 my $now = now();
 
 if ($cmd eq 'health') {
-    # The claims' lock is released first: the listing may take a minute, and takes and releases must not wait on it.
+    # Not under the claims' lock: the listing may take a minute, and takes and releases must not wait on it.
     my $t = now();
-    flock($lock, LOCK_UN);
     my ($out, $timed) = listing();
     my $h = read_health();
     my %next = (checked => $t);

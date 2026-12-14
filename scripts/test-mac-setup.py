@@ -1035,6 +1035,25 @@ class DeviceHealth(Base):
         self.assertGreater(float(marker.read_text()), float((self.temp / "killed-after").read_text()),
                            "the take completed only after the lookup and kill had finished")
 
+    def test_a_status_stuck_in_its_listing_does_not_block_the_restart(self):
+        # Codex on #1370: --status lists the devices under the claims' lock. With the service hung that listing must be
+        # bounded, and health must not wait on the lock before its own listing.
+        slow = self.temp / "slow"
+        slow.write_text("#!/bin/sh\nsleep 30\n")
+        slow.chmod(0o755)
+        status = subprocess.Popen([str(BIN / "mac-device"), "--status"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  env=dict(self.env, MAC_DEVICE_LIST=str(slow), MAC_DEVICE_HEALTH_TIMEOUT="3"))
+        self.addCleanup(lambda: (status.kill(), status.wait()))
+        time.sleep(0.5)
+        self.devicectl(self.HUNG, self.phone())
+        start = time.monotonic()
+        r = self.health(MAC_DEVICE_HEALTH_TIMEOUT="3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIsNotNone(self.helper.wait(timeout=5), "restarted once the bounded status listing gave up")
+        self.assertIn("device service was hung and was restarted at", r.stdout)
+        self.assertEqual(status.wait(timeout=10), 0, "--status itself gives up after its limit")
+
     def test_still_hung_after_the_restart_says_so(self):
         self.devicectl(self.HUNG)
         r = self.health()
