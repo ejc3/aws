@@ -2262,8 +2262,9 @@ repositories. Listeners also share `ios-simulator`: `mini-4`, `mini-3`, `macbook
 pool VM (`kidsports-ci`, as its own `admin`; the owner, 2026-11-27: "MacBook Pro can be used for Mac testing"), and the
 rented `macrun-unit-06`. The MacBook's runner was out from 2026-12-06 to 2026-12-14 (#1285: its VM's data volume
 filled, and it took dolphin-labs Mac jobs without starting a step); it came back once its VM was restarted, its disk
-cleaned, and the hourly disk cleaner installed there (dolphin-labs #6312). The Air's
-`air-1` is one too, without `ios-pool`, for the light jobs only (owner, 2026-12-14). A job that may run on any Mac's simulator asks
+cleaned, and the hourly disk cleaner installed there (dolphin-labs #6312), and was retired from heavyweight `ios-pool`
+jobs on 2026-12-14 (owner, #1374: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 27A9275) so it keeps `ios-simulator` alone for
+light jobs, like the Air's `air-1` (owner, 2026-12-14). A job that may run on any Mac's simulator asks
 for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
 `--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
 API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
@@ -2367,8 +2368,8 @@ running, at most once every 15 minutes per runner. A runner stopped on purpose (
 alone. It logs corrections of 5 seconds or more and each kickstart, to `/Library/Logs/ci-runner-keepalive.log`.
 
 The MacBook also has one registered runner, `macbook-kidsports-1` in its `kidsports-ci` VM, with custom labels
-`ios-pool`, `ios-simulator` and `macbook`. A job requesting `[self-hosted, macOS, ios-pool]` can go to an available
-runner on either Mac. It is registered by kid-sports-highlights' `scripts/ci-vm.sh`: a re-registration
+`ios-simulator` and `macbook` (retired from heavyweight `ios-pool` jobs on 2026-12-14, #1374; it takes light
+`ios-simulator`-only jobs like `air-1` and never `native.yml`'s swift test or UI suites). It is registered by kid-sports-highlights' `scripts/ci-vm.sh`: a re-registration
 (`config.sh --replace`) resets its labels. Run `scripts/simulator-listeners.sh` after one: it puts back `ios-simulator`,
 `ios-pool`, `ios-fast` and `ios-audio` on exactly the runners its `MANAGED` list names for each (#1364). Its guest gets the same disk cleaner, runner
 keepalive, test slots, coreaudiod check and microphone decision as the mini's VM from
