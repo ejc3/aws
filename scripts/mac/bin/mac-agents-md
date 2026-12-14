@@ -27,14 +27,10 @@ trap 'rm -f "$tmp"' EXIT
   echo
   echo "## Found: attached devices (\`xcrun devicectl list devices\`)"
   echo
-  devices=$(eval "$devicectl list devices" 2>/dev/null | awk '/physical/')
-  if [ -n "$devices" ]; then
-    echo '```'
-    print -r -- "$devices"
-    echo '```'
-  else
-    echo "- None physical right now."
-  fi
+  # mac-device health (ejc3/aws#1366): the listing with a hard timeout; a hung CoreDeviceService is restarted unless a
+  # phone is claimed, and reported as such, never as "None"; a phone unavailable for hours is flagged for a person.
+  MAC_DEVICE_LIST=${MAC_DEVICE_LIST:-$devicectl list devices} "${0:A:h}/mac-device" health ||
+    echo "- Unknown: mac-device health failed (see \`mac-device health\`)."
   echo
   if [ "$host" = mini ]; then
     echo "## Found: the iOS toolchain (\`source ~/agent-tools/env.zsh\`)"
