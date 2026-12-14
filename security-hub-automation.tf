@@ -242,6 +242,20 @@ locals {
       resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-ingest"]
       resource_tags       = []
     },
+    {
+      # The CI pool's evidence ledger (dolphin-aws, created 2026-12-14): GitHub Actions jobs call its public function URL
+      # (auth NONE) with their GitHub OIDC token, which the function verifies (OIDC_ISSUER, OIDC_AUDIENCE, OIDC_OWNER_ID)
+      # before reading or writing its tables. When the finding first fired it still ran dolphin-aws's placeholder code
+      # with reserved concurrency 0, so every request got a 429.
+      name                = "dolphin-ci-evidence-public-url-by-design"
+      order               = 15
+      description         = "Lambda.1 on the Dolphin function dolphin-ci-evidence only: the CI pool's evidence ledger, whose function URL is public because GitHub Actions jobs call it with their GitHub OIDC token, which the function verifies (issuer, audience, owner id; dolphin-aws). Any other function still alerts."
+      note                = "Dolphin dolphin-ci-evidence: public function URL by design, callers authenticated by GitHub OIDC JWT (dolphin-aws). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-evidence"]
+      resource_tags       = []
+    },
   ]
 
   security_hub_rules_by_region = {
