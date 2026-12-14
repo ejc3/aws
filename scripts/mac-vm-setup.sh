@@ -42,8 +42,8 @@ set -euo pipefail
 BASE=ghcr.io/cirruslabs/macos-tahoe-base@sha256:1b093499716409d29e8b5336844528e1cae375db97d2ad8e5aeff78cf0da201e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun-unit-06 (macbook-kidsports-1 was
-# retired from heavyweight ios-pool jobs in #1374 and keeps ios-simulator only).
+# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun-unit-06 and the Air's air-1
+# (macbook-kidsports-1 was retired from heavyweight ios-pool jobs in #1374/#1375 and keeps ios-simulator only).
 # mini selects this host and gww-ios supports workflows that still use the older label.
 CI_ORG=dolphin-labs-hq
 # ios-queue is on every mini: dolphin-labs' merge queue batches ask for it (docs/MERGE_QUEUE.md, "Runners: batches
@@ -142,18 +142,16 @@ case "$VM" in
   # leave macOS room beside its ~7 GB wired: at 36 + 16 of 64 GB the host ran out and hung (2026-11-22, #999).
   ci) CPU=9 MEMORY_MB=28672 DISK_GB=200 DIRS='--dir=xcode:$HOME/Applications/Xcode.app:ro' ;;
   skevh) CPU=4 MEMORY_MB=16384 DISK_GB=100 DIRS='' ;;
-  # The MacBook Air (M2: 4 performance and 4 efficiency cores, 24 GB, 228 GB with about 83 GB free; owner,
+  # The MacBook Air (M2: 4 performance and 4 efficiency cores, 24 GB, 228 GB internal NVMe; owner,
   # 2026-11-28: "not a personal machine"): one VM, one runner. 6 cores and 18 GB leave the host 2 cores and 6 GB.
-  # A pool VM again, for the light Mac jobs only (owner, 2026-12-14: "add the air to the ci fleet", "have it run the
-  # more lightweight mac jobs"): its runner air-1 carries ios-simulator and not ios-pool, so it takes the jobs that ask
-  # for ios-simulator alone (Family's and Costume Party's Mac jobs, dolphin-labs apple-apps.yml), as mini-3 does, and
-  # never native.yml's swift test or UI suites. `air` lets a job ask for it by name.
+  # A pool VM carrying ios-pool and ios-simulator (owner, 2026-12-14: replaced macbook-kidsports-1 in ios-pool after
+  # #1374/#1375, with Xcode 27B52 and the iOS 26.5 simulator runtime installed). `air` lets a job ask for it by name.
   # The signing runner air-sign-1 (dolphin-labs #1891, ejc3/aws #1349) is retired with it, before any identity was
   # moved here: signing stays on the mini's VM. This VM now runs pull requests' code, so signing on the Air later needs
   # a VM cloned fresh for it (the .signing-fresh marker below refuses this one).
   air-ci) CPU=6 MEMORY_MB=18432 DISK_GB=120 DIRS='--dir=xcode:$HOME/Applications/Xcode.app:ro'
     CI_RUNNERS="air-1"
-    CI_LABELS="air,$VM_LABEL"
+    CI_LABELS="ios-pool,air,$VM_LABEL"
     EXTRA_LABELS=",$SHARED_SIMULATOR_LABEL"
     # air-ci-1 (dolphin-labs' ci-vm.sh, 2026-11-27) and air-sign-1 (#1891, 2026-12-06 to 12-14) ran here before.
     RETIRED_RUNNERS="air-ci-1 air-sign-1"

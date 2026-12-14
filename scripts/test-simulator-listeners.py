@@ -45,14 +45,14 @@ class SimulatorListeners(unittest.TestCase):
             result = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True)
             return result, calls.read_text().splitlines() if calls.exists() else []
 
-    # As they are live on 2026-12-14, after #1374 retired macbook-kidsports-1 from heavyweight ios-pool jobs.
+    # As they are live on 2026-12-14, after #1374/#1375 retired macbook-kidsports-1 from ios-pool and air-1 joined it.
     RIGHT = [
         runner(717, "mini-4", "gww-ios", "mini", "ios-pool", "mini-simulator", "ios-simulator", "ios-queue", "tart-vm",
                "ios-audio", "ios-fast"),
         runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast"),
         runner(318, "macbook-kidsports-1", "macbook", "ios-simulator"),
         runner(940, "macrun-unit-06", "ios-pool", "ios-simulator", "macrun-unit-06", "bare-metal", "ios-audio", "ios-fast"),
-        runner(801, "air-1", "air", "tart-vm", "ios-simulator"),
+        runner(801, "air-1", "air", "tart-vm", "ios-pool", "ios-simulator"),
     ]
 
     def test_already_right_changes_nothing(self):
@@ -155,6 +155,7 @@ class SimulatorListeners(unittest.TestCase):
         self.assertIn("macbook-kidsports-1: add ios-simulator", result.stdout)
         self.assertNotIn("macbook-kidsports-1: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-06: add ios-pool", result.stdout)
+        self.assertIn("air-1: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-06: add ios-audio", result.stdout)
 
     def test_anything_else_is_refused(self):
