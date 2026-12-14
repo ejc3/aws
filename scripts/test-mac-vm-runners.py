@@ -35,6 +35,9 @@ if Path(sys.argv[0]).name == "ssh":
             assert {item.name for item in files} == {"bin/mac-build", "ci/sim-slot-shim", "ci/ci-disk-clean",
                                                          "ci/ci-coreaudio-check", "ci/ci-runner-keepalive", "ci/swift-test-shim",
                                                          "ci/ci-simulator-microphone", "install-ci-sim-slots.sh"}
+        if os.environ.get("INSTALLS"):
+            # Which host command ran it: the Tart in front of `exec`, up to the guest's shell.
+            print(cmd.split(" /bin/zsh -lc ", 1)[0], file=open(os.environ["INSTALLS"], "a"))
         print("test: installed CI test slots")
     elif ".signing-fresh" in cmd and cmd.startswith("test -f"):
         sys.exit(1 if config.get("signing_vm_reused") else 0)
@@ -149,10 +152,13 @@ class MiniRunnerRouting(unittest.TestCase):
                 path.chmod(0o755)
             calls = base / "calls"
             calls.touch()
+            installs = base / "installs"
+            installs.touch()
             env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"],
-                       FAKE_RUNNERS=json.dumps(config), CALLS=str(calls))
+                       FAKE_RUNNERS=json.dumps(config), CALLS=str(calls), INSTALLS=str(installs))
             result = subprocess.run(["bash", SCRIPT, vm, "--lan", "test", mode],
                                     env=env, capture_output=True, text=True, timeout=30)
+            self.installs = installs.read_text().splitlines()
             return result, calls.read_text().splitlines()
 
     def test_fresh_registers_two_runners_mini_3_for_queue_batches_and_mini_4_for_the_rest(self):
@@ -200,6 +206,28 @@ class MiniRunnerRouting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "test: installed CI test slots")
         self.assertEqual(calls, [])
+        self.assertEqual(self.installs, ["$HOME/.local/bin/tart exec -i ci"])
+
+    def test_the_macbooks_pool_vm_gets_the_install_in_its_own_tart_home_and_nothing_else(self):
+        # dolphin-labs #6312: kidsports-ci filled its disk with no cleaner (#1285). It gets the same guest install as
+        # the mini's VM, through the MacBook's Tart and the VM's Tart home; kid-sports-highlights' ci-vm.sh owns the rest.
+        result, calls = self.run_setup(vm="kidsports-ci", mode="--simulator-slots")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "test: installed CI test slots")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.installs, [
+            "/usr/bin/env TART_HOME=/Volumes/Scratch/.tart-kidsports PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH tart"
+            " exec -i kidsports-ci"])
+        # Nothing else runs against it: no clone, LaunchAgent, registration, Rust or keychain change.
+        for mode in ("--runners", "--rust", "--drop-keychain"):
+            result, calls = self.run_setup(vm="kidsports-ci", mode=mode)
+            self.assertEqual(result.returncode, 2, mode)
+            self.assertIn("usage:", result.stderr)
+            self.assertEqual((calls, self.installs), ([], []), mode)
+        result = subprocess.run(["bash", SCRIPT, "kidsports-ci", "--lan", "test"], capture_output=True, text=True,
+                                timeout=30)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("usage:", result.stderr)
 
     # Every runner already relabelled: what each carries once this script has run.
     DONE = {"703": "ios-queue,ios-simulator,tart-vm,ios-fast,gww-ios",
