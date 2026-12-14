@@ -11,7 +11,8 @@
 # copied in from the host's ~/Applications/Xcode.app, Homebrew tools), then registers its runners. ci's are a pool
 # named mini-<n> in dolphin-labs-hq's Default group: an eligible private repository can select any runner in the shared
 # iOS pool or require the mini using its host label. air-ci's one runner is the signing runner (dolphin-labs #1891),
-# and only its VM gets the builds' signing keychain.
+# and only its VM gets the builds' signing keychain. No VM is the signing runner's today: air-ci is a pool VM again
+# (owner, 2026-12-14), and signing stays in the mini's ci VM until a VM is cloned fresh for it.
 # Once the signing runner has taken the uploads, delete the keychain the pool's VM still holds:
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --drop-keychain
 # To install only the test slots and the hourly disk cleaner (ci-disk-clean) on a running CI VM:
@@ -59,6 +60,9 @@ FAST_LABEL=ios-fast
 # carries it, as does macrun-unit-06 by hand; never the Air's VM until its sound test ends (#1289).
 AUDIO_LABEL=ios-audio
 CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL,$FAST_LABEL
+# The pool's labels, kept apart from CI_LABELS: a VM that registers with fewer (air-ci) still has them taken off a runner
+# it reuses (Codex on #1369: an old air-1 with ios-pool would keep taking the heavy jobs).
+POOL_LABELS=$CI_LABELS
 # Two runners in this VM (owner, 2026-11-28), not four: four jobs at once on one VM made a 28-minute swift test run
 # past its 2-hour limit (dolphin-labs batch #2689). mini-3 takes queue batches alone; mini-4 is the shared runner and
 # the one simulator. mini-1 and mini-2 are retired: deregistered, their service and directory removed.
@@ -140,14 +144,19 @@ case "$VM" in
   skevh) CPU=4 MEMORY_MB=16384 DISK_GB=100 DIRS='' ;;
   # The MacBook Air (M2: 4 performance and 4 efficiency cores, 24 GB, 228 GB with about 83 GB free; owner,
   # 2026-11-28: "not a personal machine"): one VM, one runner. 6 cores and 18 GB leave the host 2 cores and 6 GB.
-  # Its runner is the signing runner, air-sign-1 (dolphin-labs #1891), in a VM of its own on a Mac of its own: the
-  # mini fits only two macOS VMs (ci and skevh), and a second user in ci would share a VM with pull requests' code.
+  # A pool VM again, for the light Mac jobs only (owner, 2026-12-14: "add the air to the ci fleet", "have it run the
+  # more lightweight mac jobs"): its runner air-1 carries ios-simulator and not ios-pool, so it takes the jobs that ask
+  # for ios-simulator alone (Family's and Costume Party's Mac jobs, dolphin-labs apple-apps.yml), as mini-3 does, and
+  # never native.yml's swift test or UI suites. `air` lets a job ask for it by name.
+  # The signing runner air-sign-1 (dolphin-labs #1891, ejc3/aws #1349) is retired with it, before any identity was
+  # moved here: signing stays on the mini's VM. This VM now runs pull requests' code, so signing on the Air later needs
+  # a VM cloned fresh for it (the .signing-fresh marker below refuses this one).
   air-ci) CPU=6 MEMORY_MB=18432 DISK_GB=120 DIRS='--dir=xcode:$HOME/Applications/Xcode.app:ro'
-    CI_RUNNERS="air-sign-1"
-    SIGNING_RUNNER=air-sign-1
-    # The VM was first set up by hand with dolphin-labs' apps/native/scripts/ci-vm.sh (2026-11-27), which registered
-    # air-ci-1 with ios-pool alone; air-1 then took the pool's jobs here until #1891. Both retired for air-sign-1.
-    RETIRED_RUNNERS="air-ci-1 air-1"
+    CI_RUNNERS="air-1"
+    CI_LABELS="air,$VM_LABEL"
+    EXTRA_LABELS=",$SHARED_SIMULATOR_LABEL"
+    # air-ci-1 (dolphin-labs' ci-vm.sh, 2026-11-27) and air-sign-1 (#1891, 2026-12-06 to 12-14) ran here before.
+    RETIRED_RUNNERS="air-ci-1 air-sign-1"
     QUEUE_RUNNER=""
     SIMULATOR_RUNNER=""
     ;;
@@ -516,10 +525,13 @@ for name in $CI_RUNNERS; do
   echo "   $name: registered at $CI_ORG ($labels)"
 done
 
-# Each runner registered before: the labels this script manages (CI_LABELS, QUEUE_LABELS, SIGNING_LABEL and AUDIO_LABEL) made what
+# Each runner registered before: the labels this script manages (POOL_LABELS, CI_LABELS, QUEUE_LABELS, SIGNING_LABEL and AUDIO_LABEL) made what
 # its line above says, by the API. Only those it should not have are removed and only missing ones added; the simulator
 # labels are mini-4's own, kept above. Plain words, not an associative array: the Mac's /bin/bash is 3.2.
-managed=$CI_LABELS,$QUEUE_LABELS,$SIGNING_LABEL,$AUDIO_LABEL
+managed=""
+for label in ${POOL_LABELS//,/ } ${CI_LABELS//,/ } ${QUEUE_LABELS//,/ } $SIGNING_LABEL $AUDIO_LABEL; do
+  [[ ,$managed, == *,$label,* ]] || managed+=${managed:+,}$label
+done
 for entry in $registered_ids; do
   name=${entry%%:*}; rest=${entry#*:}; id=${rest%%:*}; want=${rest#*:}
   current=$(gh api "orgs/$CI_ORG/actions/runners/$id" --jq '[.labels[].name] | join(",")')

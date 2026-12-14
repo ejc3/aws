@@ -1712,8 +1712,9 @@ resource "github_actions_runner_group" "dolphin_production" {
   }
 }
 
-# The Mac signing runner (scripts/mac-vm-setup.sh air-ci, air-sign-1; dolphin-labs#1891): the one runner whose VM keeps
-# the build keychain. Only dolphin-labs' TestFlight uploads on main reach it, so a pull request's job, or a branch's copy
+# The Mac signing runner's group (dolphin-labs#1891): the one runner whose VM would keep the build keychain. Empty since
+# 2026-12-14, when the Air's air-sign-1 was retired for the light-jobs pool (scripts/mac-vm-setup.sh air-ci); kept for a
+# signing VM cloned fresh later (ejc3/aws#1349). Only dolphin-labs' TestFlight uploads on main reach it, so a pull request's job, or a branch's copy
 # of a workflow that names its label, gets no runner. A new signing workflow is added here and to dolphin-labs'
 # web/__tests__/ciSigningRunners.test.ts in step.
 resource "github_actions_runner_group" "dolphin_mac_signing" {

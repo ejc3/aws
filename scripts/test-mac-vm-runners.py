@@ -55,12 +55,12 @@ if Path(sys.argv[0]).name == "ssh":
         agent = {"mini-4": 717, "air-1": 801, "air-sign-1": 802, "air-ci-1": 12709}.get(name) or 700 + int(name[-1])
         sys.stdout.buffer.write(b'\xef\xbb\xbf' + json.dumps({"agentId": agent}).encode())
     elif "./config.sh remove" in cmd:
-        name = re.search(r"runners/(mini-[1-4]|air-1|air-ci-1)", cmd)[1]
+        name = re.search(r"runners/(mini-[1-4]|air-1|air-ci-1|air-sign-1)", cmd)[1]
         print("retire", name, file=open(os.environ["CALLS"], "a"))
         if name in config.get("remove_fails", []):
             sys.exit(1)
     elif "./config.sh --unattended" in cmd:
-        registration = re.search(r"--name (mini-[1-4]|air-sign-1) --labels ([a-z0-9,-]+)(?: --runnergroup ([a-z0-9-]+))? --work", cmd)
+        registration = re.search(r"--name (mini-[1-4]|air-1|air-sign-1) --labels ([a-z0-9,-]+)(?: --runnergroup ([a-z0-9-]+))? --work", cmd)
         print(*[part for part in registration.groups() if part], file=open(os.environ["CALLS"], "a"))
 else:
     endpoint = next(x for x in args if x.startswith("orgs/"))
@@ -170,17 +170,13 @@ class MiniRunnerRouting(unittest.TestCase):
             "mini-4 gww-ios,mini,ios-pool,ios-queue,tart-vm,ios-fast,ios-audio,mini-simulator,ios-simulator",
         ])
 
-    def test_the_signing_runner_refuses_a_vm_that_pull_requests_ran_in(self):
-        # Codex on #1243: air-ci ran air-ci-1 for the pool, so its home can hold a job's leftovers. Without the host's
-        # marker that this script cloned the VM for signing, nothing is made or registered in it.
-        result, calls = self.run_setup(vm="air-ci", fresh=True, signing_vm_reused=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("was not cloned fresh for signing", result.stderr)
-        self.assertNotIn("keychain", calls)
-        self.assertFalse([c for c in calls if c.startswith("air-sign-1")], calls)
-        # The pool's VM needs no marker: it gets no keychain.
-        result, _ = self.run_setup(fresh=True, signing_vm_reused=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_no_vm_gets_a_keychain_while_none_is_the_signing_runners(self):
+        # air-ci is a pool VM again (owner, 2026-12-14): it runs pull requests' code, so no keychain is made there, and
+        # without a signing runner nothing asks for the .signing-fresh marker.
+        for vm in ("ci", "air-ci"):
+            result, calls = self.run_setup(vm=vm, fresh=True, signing_vm_reused=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("keychain", calls)
 
     def test_rust_alone_needs_no_registration_slots_or_vm_setup(self):
         result, calls = self.run_setup(mode="--rust")
@@ -283,29 +279,37 @@ class MiniRunnerRouting(unittest.TestCase):
             "add orgs/dolphin-labs-hq/actions/runners/717/labels labels[]=ios-audio", *self.RETIRE,
         ])
 
-    def test_the_air_is_the_signing_runner_alone_and_the_only_vm_with_the_keychain(self):
-        # Fresh: the keychain, then one runner, air-sign-1, with gww-signing and none of the pool's labels, in the signing
-        # runner group (dolphin-labs #1891).
+    def test_the_air_runs_the_light_jobs_only(self):
+        # Fresh: one runner, air-1, with air, tart-vm and ios-simulator: the jobs that ask for ios-simulator alone, and
+        # never ios-pool's (owner, 2026-12-14: "have it run the more lightweight mac jobs"). Default group, no keychain.
         result, calls = self.run_setup(vm="air-ci", fresh=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["keychain", "air-sign-1 gww-signing dolphin-mac-signing"])
-        # As it stands before #1891: air-1 with the pool's labels, and air-ci-1's old registration. Both retired once
-        # air-sign-1 is registered.
-        result, calls = self.run_setup(vm="air-ci", absent=["air-sign-1"])
+        self.assertEqual(calls, ["air-1 air,tart-vm,ios-simulator"])
+        # As it stands before: air-sign-1 (the signing runner, #1891) and air-ci-1's old registration. Both retired
+        # once air-1 is registered.
+        result, calls = self.run_setup(vm="air-ci", absent=["air-1"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["keychain", "air-sign-1 gww-signing dolphin-mac-signing", "retire air-ci-1", "retire air-1"])
-        # air-1 still holds a job: air-sign-1 is neither registered nor started beside it in the same VM (#1120).
-        result, calls = self.run_setup(vm="air-ci", absent=["air-sign-1"], busy={"801": "true"})
+        self.assertEqual(calls, ["air-1 air,tart-vm,ios-simulator", "retire air-ci-1", "retire air-sign-1"])
+        # air-sign-1 still holds a job: air-1 is neither registered nor started beside it in the same VM (#1120).
+        result, calls = self.run_setup(vm="air-ci", absent=["air-1"], busy={"802": "true"})
         self.assertEqual(result.returncode, 4)
-        self.assertEqual(calls, ["keychain"])
-        self.assertIn("air-1: running a job; run this again once it ends (its replacement is not registered yet)",
+        self.assertEqual(calls, [])
+        self.assertIn("air-sign-1: running a job; run this again once it ends (its replacement is not registered yet)",
                       result.stderr)
-        # A registered air-sign-1 that carries a pool label loses it, so no pool job can take the signing runner.
-        result, calls = self.run_setup(vm="air-ci", absent=["air-1", "air-ci-1"],
-                                       labels={"802": "gww-signing,ios-pool,ios-simulator"})
+        # A registered air-1 that carries the signing label or a pool label of the mini's loses it.
+        result, calls = self.run_setup(vm="air-ci", absent=["air-ci-1", "air-sign-1"],
+                                       labels={"801": "air,tart-vm,ios-simulator,gww-signing,ios-queue"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["keychain", "remove orgs/dolphin-labs-hq/actions/runners/802/labels/ios-pool",
-                                 "remove orgs/dolphin-labs-hq/actions/runners/802/labels/ios-simulator"])
+        self.assertEqual(sorted(calls), ["remove orgs/dolphin-labs-hq/actions/runners/801/labels/gww-signing",
+                                         "remove orgs/dolphin-labs-hq/actions/runners/801/labels/ios-queue"])
+        # An air-1 kept from before #1891, with the pool's labels, is reused and loses them, so it takes no heavy job
+        # (Codex on #1369).
+        result, calls = self.run_setup(vm="air-ci", absent=["air-ci-1", "air-sign-1"],
+                                       labels={"801": "air,tart-vm,ios-simulator,ios-pool,mini,gww-ios"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(calls), ["remove orgs/dolphin-labs-hq/actions/runners/801/labels/gww-ios",
+                                         "remove orgs/dolphin-labs-hq/actions/runners/801/labels/ios-pool",
+                                         "remove orgs/dolphin-labs-hq/actions/runners/801/labels/mini"])
 
     def test_no_pool_runner_keeps_the_signing_label_or_gets_a_keychain(self):
         # The mini's runners run pull requests' code: no keychain is made in their VM, and gww-signing is taken off them.
@@ -318,10 +322,10 @@ class MiniRunnerRouting(unittest.TestCase):
         result, calls = self.run_setup(mode="--drop-keychain")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["drop keychain"])
+        # air-ci kept the keychain from its signing days (empty, 2026-12-14): a pool VM again, so it may drop it too.
         result, calls = self.run_setup(mode="--drop-keychain", vm="air-ci")
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(calls, [])
-        self.assertIn("signing runner's VM", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["drop keychain"])
 
     def test_retired_runners_are_deregistered_and_a_busy_one_waits_for_a_rerun(self):
         done = dict(slot="717\tmini-4\tonline\ttrue\ttrue", labels=self.DONE)
