@@ -81,7 +81,8 @@ class SimulatorListeners(unittest.TestCase):
 
     def test_removes_a_managed_label_from_any_runner_not_listed_for_it(self):
         runners = [dict(r) for r in self.RIGHT]
-        # mini-3 must never carry ios-pool (#1150: GWWKit's WebKit tests hang in it); the signing runner takes no pool job.
+        # mini-3 never carries ios-pool: it is reserved for merge queue batches, so no pull request's pool job may take
+        # it (mac-vm-setup.sh QUEUE_RUNNER). The signing runner takes no pool job.
         runners[1] = runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast", "ios-pool")
         runners[4] = runner(331, "air-sign-1", "gww-signing", "ios-simulator", "iOS-Audio")
         runners.append(runner(702, "mini-2", "ios-fast"))
