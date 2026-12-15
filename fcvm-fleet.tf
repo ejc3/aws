@@ -184,10 +184,9 @@ locals {
   fcvm_fleet_host_windows       = local.fcvm_fleet_tls_port_ranges.windows.count
   # How many Minecraft servers a host runs, by environment. A host's bootstrap gives its image no more than the image's
   # /etc/fcvm-fleet/minecraft.env says its agent runs (MINECRAFT_SERVERS_MAX), and 4 to an image without that line:
-  # an agent from before ejc3/fcvm#2119 refuses a fifth server. Both staging and prod run 64 per host (128 live servers
-  # across prod's two awake g4dn.metal hosts, exercising minecraft.field >16 servers); staging verified 64/host on
-  # Gen 35 with >70% CPU idle, 311 GiB RAM free, and 30 fps GPU wall tiles.
-  fcvm_fleet_host_minecraft      = 64
+  # an agent from before ejc3/fcvm#2119 refuses a fifth server. Prod runs 64 per host (128 total, verified green);
+  # staging tests 128 per host to measure g4dn.metal headroom and restore latency ahead of raising prod to 256 total.
+  fcvm_fleet_host_minecraft      = 128
   fcvm_fleet_prod_host_minecraft = 64
 
   # Aggregated streaming (ejc3/fcvm#1232): each GPU host's aggregator, and the EC2 half's beside the coordinator, serve
