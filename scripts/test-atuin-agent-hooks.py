@@ -23,37 +23,20 @@ def codex_doc(command, copies=1):
                               for _ in range(copies)] for event in EVENTS}}
 
 
-def commands(doc, event):
-    return [hook["command"] for entry in doc["hooks"][event] for hook in entry["hooks"]]
-
-
-class NormalizeTests(unittest.TestCase):
-    def test_duplicates_collapse_to_one_absolute_hook_per_event(self):
-        doc = codex_doc(BIN + " hook codex", copies=30)
-        self.assertTrue(module.normalize(doc, "codex", BIN))
-        for event in EVENTS:
-            self.assertEqual(doc["hooks"][event],
-                             [{"hooks": [{"command": BIN + " hook codex", "type": "command"}], "matcher": "^Bash$"}])
-
-    def test_bare_hook_is_pointed_at_the_absolute_binary(self):
-        doc = codex_doc("atuin hook codex")
-        self.assertTrue(module.normalize(doc, "codex", BIN))
-        self.assertEqual(commands(doc, "PreToolUse"), [BIN + " hook codex"])
-
-    def test_fresh_bare_copy_next_to_a_normalized_one_is_dropped(self):
-        doc = codex_doc(BIN + " hook codex")
+class StripHooksTests(unittest.TestCase):
+    def test_removes_bare_absolute_and_duplicate_hooks(self):
+        doc = codex_doc(BIN + " hook codex", copies=3)
         for event in EVENTS:
             doc["hooks"][event].append({"hooks": [{"command": "atuin hook codex", "type": "command"}],
                                         "matcher": "^Bash$"})
-        self.assertTrue(module.normalize(doc, "codex", BIN))
-        for event in EVENTS:
-            self.assertEqual(commands(doc, event), [BIN + " hook codex"])
+        self.assertTrue(module.strip_hooks(doc, "codex"))
+        self.assertEqual(doc, {"hooks": {}})
 
-    def test_normalizing_twice_changes_nothing_the_second_time(self):
-        doc = codex_doc("atuin hook codex", copies=3)
-        module.normalize(doc, "codex", BIN)
+    def test_stripping_twice_changes_nothing_the_second_time(self):
+        doc = codex_doc("atuin hook codex", copies=2)
+        self.assertTrue(module.strip_hooks(doc, "codex"))
         snapshot = copy.deepcopy(doc)
-        self.assertFalse(module.normalize(doc, "codex", BIN))
+        self.assertFalse(module.strip_hooks(doc, "codex"))
         self.assertEqual(doc, snapshot)
 
     def test_other_hooks_settings_and_matchers_are_preserved(self):
@@ -62,32 +45,57 @@ class NormalizeTests(unittest.TestCase):
                 {"matcher": "Bash", "hooks": [{"type": "command", "command": "atuin hook claude-code"},
                                               {"type": "command", "command": "/usr/local/bin/audit"}]},
                 {"matcher": "Edit", "hooks": [{"type": "command", "command": "prettier --check"}]},
-                {"matcher": "Bash", "hooks": [{"type": "command", "command": "atuin hook claude-code"}]}],
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": BIN + " hook claude-code"}]}],
             "Stop": [{"hooks": [{"type": "command", "command": "notify-done"}]}]}}
-        self.assertTrue(module.normalize(doc, "claude-code", BIN))
+        self.assertTrue(module.strip_hooks(doc, "claude-code"))
         self.assertEqual(doc["model"], "opus")
         self.assertEqual(doc["permissions"], {"allow": ["Bash"]})
         self.assertEqual(doc["hooks"]["PreToolUse"], [
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": BIN + " hook claude-code"},
-                                          {"type": "command", "command": "/usr/local/bin/audit"}]},
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/audit"}]},
             {"matcher": "Edit", "hooks": [{"type": "command", "command": "prettier --check"}]}])
         self.assertEqual(doc["hooks"]["Stop"], [{"hooks": [{"type": "command", "command": "notify-done"}]}])
-
-    def test_without_the_binary_only_atuin_hooks_are_removed(self):
-        doc = codex_doc("atuin hook codex", copies=2)
-        doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "notify-done"}]}]
-        self.assertTrue(module.normalize(doc, "codex", None))
-        self.assertEqual(doc["hooks"], {"Stop": [{"hooks": [{"type": "command", "command": "notify-done"}]}]})
 
     def test_another_agents_hook_and_unusual_shapes_are_left_alone(self):
         doc = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "atuin hook codex"}]},
                                         "not-an-object", {"hooks": "not-a-list"}],
                          "Empty": [], "Odd": "not-a-list"}}
         snapshot = copy.deepcopy(doc)
-        self.assertFalse(module.normalize(doc, "claude-code", BIN))
+        self.assertFalse(module.strip_hooks(doc, "claude-code"))
         self.assertEqual(doc, snapshot)
-        self.assertFalse(module.normalize({"hooks": {}}, "codex", BIN))
-        self.assertFalse(module.normalize({"model": "opus"}, "codex", BIN))
+        self.assertFalse(module.strip_hooks({"hooks": {}}, "codex"))
+        self.assertFalse(module.strip_hooks({"model": "opus"}, "codex"))
+
+
+class ThreadCaptureTests(unittest.TestCase):
+    def test_flips_capture_true_to_false_and_is_idempotent(self):
+        src = 'search_mode = "daemon-fuzzy"\n\n[threads]\ncapture = true\n'
+        out, changed = module.disable_thread_capture(src)
+        self.assertTrue(changed)
+        self.assertEqual(out, 'search_mode = "daemon-fuzzy"\n\n[threads]\ncapture = false\n')
+        out2, changed2 = module.disable_thread_capture(out)
+        self.assertFalse(changed2)
+        self.assertEqual(out2, out)
+
+    def test_adds_capture_false_when_threads_section_only_has_comments_or_is_empty(self):
+        src = "[ui]\n# x\n\n[threads]\n# capture = true\n\n[other]\nkey = 1\n"
+        out, changed = module.disable_thread_capture(src)
+        self.assertTrue(changed)
+        self.assertEqual(out, "[ui]\n# x\n\n[threads]\ncapture = false\n# capture = true\n\n[other]\nkey = 1\n")
+        self.assertEqual(module.disable_thread_capture(out)[1], False)
+
+    def test_appends_threads_section_when_missing(self):
+        src = 'enter_accept = true\n'
+        out, changed = module.disable_thread_capture(src)
+        self.assertTrue(changed)
+        self.assertEqual(out, 'enter_accept = true\n\n[threads]\ncapture = false\n')
+        self.assertEqual(module.disable_thread_capture(out)[1], False)
+
+    def test_handles_missing_trailing_newline_and_preserves_inline_comment(self):
+        src = "[threads]\ncapture = true # default"
+        out, changed = module.disable_thread_capture(src)
+        self.assertTrue(changed)
+        self.assertEqual(out, "[threads]\ncapture = false # default")
+        self.assertEqual(module.disable_thread_capture(out)[1], False)
 
 
 class MainTests(unittest.TestCase):
@@ -98,16 +106,14 @@ class MainTests(unittest.TestCase):
 
     def write(self, relative, content, mode=0o600):
         path = os.path.join(self.home, relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(content)
         os.chmod(path, mode)
         return path
 
     def binary(self):
-        path = os.path.join(self.home, ".atuin", "bin", "atuin")
-        os.makedirs(os.path.dirname(path))
-        self.write(".atuin/bin/atuin", "#!/bin/sh\n", 0o755)
-        return path
+        return self.write(".atuin/bin/atuin", "#!/bin/sh\n", 0o755)
 
     def run_main(self):
         out = io.StringIO()
@@ -115,43 +121,57 @@ class MainTests(unittest.TestCase):
             self.assertEqual(module.main(["atuin-agent-hooks.py", self.home]), 0)
         return out.getvalue()
 
-    def test_rewrites_both_configs_keeping_permissions(self):
-        binary = self.binary()
+    def test_strips_both_agent_configs_and_disables_thread_capture_keeping_permissions(self):
+        self.binary()
         settings = self.write(".claude/settings.json", json.dumps({"model": "opus", "hooks": {
             "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "atuin hook claude-code"}]}]}}))
         hooks = self.write(".codex/hooks.json", json.dumps(codex_doc("atuin hook codex", copies=4)), 0o644)
+        cfg = self.write(".config/atuin/config.toml", "[daemon]\nenabled = true\n\n[threads]\ncapture = true\n", 0o640)
         output = self.run_main()
-        self.assertIn("normalized .claude/settings.json", output)
-        self.assertIn("normalized .codex/hooks.json", output)
-        self.assertEqual(commands(json.load(open(settings)), "PostToolUse"), [binary + " hook claude-code"])
-        self.assertEqual(commands(json.load(open(hooks)), "PreToolUse"), [binary + " hook codex"])
+        self.assertIn("stripped .claude/settings.json", output)
+        self.assertIn("stripped .codex/hooks.json", output)
+        self.assertIn("disabled thread capture in .config/atuin/config.toml", output)
+        self.assertEqual(json.load(open(settings)), {"model": "opus", "hooks": {}})
+        self.assertEqual(json.load(open(hooks)), {"hooks": {}})
+        self.assertIn("[threads]\ncapture = false\n", open(cfg).read())
         self.assertEqual(stat.S_IMODE(os.stat(settings).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(hooks).st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(os.stat(cfg).st_mode), 0o640)
+        self.assertEqual(self.run_main(), "")
+
+    def test_creates_config_with_thread_capture_disabled_when_atuin_installed_without_config(self):
+        self.binary()
+        output = self.run_main()
+        self.assertIn("created .config/atuin/config.toml", output)
+        cfg = os.path.join(self.home, ".config/atuin/config.toml")
+        self.assertEqual(open(cfg).read(), "[threads]\ncapture = false\n")
+        self.assertEqual(stat.S_IMODE(os.stat(cfg).st_mode), 0o600)
         self.assertEqual(self.run_main(), "")
 
     def test_a_symlinked_config_keeps_the_link_and_updates_its_target(self):
-        binary = self.binary()
-        os.makedirs(os.path.join(self.home, "dotfiles"))
+        self.binary()
         target = self.write("dotfiles/claude-settings.json", json.dumps({"hooks": {
             "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "atuin hook claude-code"}]}]}}))
         link = os.path.join(self.home, ".claude", "settings.json")
         os.symlink(target, link)
+        cfg_target = self.write("dotfiles/atuin.toml", "[threads]\ncapture = true\n")
+        os.makedirs(os.path.join(self.home, ".config", "atuin"), exist_ok=True)
+        cfg_link = os.path.join(self.home, ".config", "atuin", "config.toml")
+        os.symlink(cfg_target, cfg_link)
         self.run_main()
         self.assertTrue(os.path.islink(link))
         self.assertEqual(os.readlink(link), target)
-        self.assertEqual(commands(json.load(open(target)), "PreToolUse"), [binary + " hook claude-code"])
+        self.assertEqual(json.load(open(target)), {"hooks": {}})
+        self.assertTrue(os.path.islink(cfg_link))
+        self.assertEqual(os.readlink(cfg_link), cfg_target)
+        self.assertEqual(open(cfg_target).read(), "[threads]\ncapture = false\n")
 
     def test_missing_or_malformed_configs_are_skipped_untouched(self):
-        self.binary()
         broken = self.write(".codex/hooks.json", "{not json")
         self.assertEqual(self.run_main(), "")
         self.assertEqual(open(broken).read(), "{not json")
         self.assertFalse(os.path.exists(os.path.join(self.home, ".claude", "settings.json")))
-
-    def test_without_atuin_installed_the_hooks_are_removed(self):
-        hooks = self.write(".codex/hooks.json", json.dumps(codex_doc("atuin hook codex")))
-        self.run_main()
-        self.assertEqual(json.load(open(hooks)), {"hooks": {}})
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".config/atuin/config.toml")))
 
 
 if __name__ == "__main__":
