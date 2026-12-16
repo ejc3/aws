@@ -918,6 +918,12 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   | --- | --- | ---: | --- | --- |
   | `[self-hosted, dolphin, tiny]` | 2 warm `c6a/c6i/c7i/c7a.xlarge` (4 vCPU, 8 GB) across `us-west-1a` + `us-west-1c` | 4 (2/host) | Persistent listeners (`dolphin-labs` repo only), ~1–2 s pickup, temp cleanup hook between jobs, zero-gap rolling replacement every 12 h (hard cap 13 h) | ~$0.067–$0.108/h each (**~$3.80–$4.80/day total**) |
 
+  For `dolphin-labs-hq/dolphin-labs`'s bare-metal `fcvm` snapshot builds and cgroup v2 bin-packing (`ejc3/aws#1380`), `runner-app.tf` provides an opt-in **ARM64 bare-metal KVM lane** matched strictly on `[self-hosted, linux, arm64, kvm, fcvm]` (`dolphin-labs-hq/dolphin-labs` only; sibling Dolphin repos and other extra repos are never routed here, and existing x86 pools are untouched):
+
+  | Selector labels | Instance types & regions | Cap & alarm | Lifecycle & bootstrap |
+  | --- | --- | --- | --- |
+  | `[self-hosted, linux, arm64, kvm, fcvm]` | `c7gd.metal`, `m7gd.metal`, `r7gd.metal` (64 vCPU, Graviton3 + NVMe) spot in `us-east-2` primary / `us-west-1` fallback | `var.dolphin_fcvm_kvm_max_runners` (default `2`, max `4`; `0` disables), cross-Lambda mutex `__kvm__`, `too-many-app-kvm-runners-dolphin` on `LiveKvmRunners` | Ephemeral repository runner registered via `github-app/runners` / `dolphin-labs` repo token (never `/github-runner/pat`, never `dolphin-linux` org group); 15 m boot grace; boots `dolphin-labs-fcvm-runner` arm64 `Purpose=github-app-runner-image` or Canonical Ubuntu 24.04 arm64; `bootstrap.sh` fails closed before registration unless `/dev/kvm` (`kvm` group), NVMe Btrfs `/mnt/btrfs/fcvm-scratch` (`>= 20 GiB`), sized tmpfs `/mnt/fcvm-tmpfs`, and delegated cgroup v2 `dolphin-ci.slice` (`cpu memory io`) are ready, exporting `FCVM_BIN=/usr/local/bin/fcvm` and `FCVM_KERNEL_PATH=/opt/fcvm/vmlinux` |
+
   Set `warm_tiny_hosts = 0` to drain and shut down the warm pool cleanly. A host is
   counted by its `Vcpus` tag, set at launch (a host launched before that tag existed, by its `Size` tag through the map).
   A claim records the vCPUs of the host it launches; a claim from before claims recorded them counts as the largest size,

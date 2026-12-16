@@ -431,8 +431,12 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid    = "ResolveUbuntuImage"
         Effect = "Allow"
         Action = "ssm:GetParameter"
-        # Canonical's public parameter names a different AMI in each region: each runner region's own.
-        Resource = [for r in local.runner_app_regions : "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"]
+        # Canonical's public parameter names a different AMI in each region: each runner region's own
+        # (amd64 for x86 VMs, arm64 for dolphin-labs' opt-in bare-metal KVM lane).
+        Resource = flatten([for r in local.runner_app_regions : [
+          "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id",
+          "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id",
+        ]])
       },
       {
         # Describe calls take no resource ARN, so the region is the bound: the runner regions, and no other.
@@ -645,6 +649,7 @@ locals {
     DOLPHIN_POOL_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_linux[0].id : "0"
     DOLPHIN_POOL_REPOS    = jsonencode(local.dolphin_runner_pool_repos)
     DOLPHIN_PROD_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_production[0].id : "0"
+    DOLPHIN_KVM_MAX       = tostring(var.dolphin_fcvm_kvm_max_runners)
 
     # The budget buckets (locals above): one item per group in BUDGET_TABLE.
     BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name
@@ -1135,6 +1140,25 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_runner_vcpus_per_repo" {
   treat_missing_data  = "notBreaching"
 }
 
+# Dedicated backstop for dolphin-labs-hq/dolphin-labs' opt-in bare-metal arm64 KVM lane (ejc3/aws#1380):
+# capped independently of the x86 VM pool so metal bursts cannot starve ejc3/fcvm or regional Spot quotas.
+resource "aws_cloudwatch_metric_alarm" "too_many_app_kvm_runners" {
+  count               = var.enable_github_runner && var.dolphin_fcvm_kvm_max_runners > 0 ? 1 : 0
+  alarm_name          = "too-many-app-kvm-runners-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3 # 15 minutes
+  threshold           = var.dolphin_fcvm_kvm_max_runners
+  alarm_description   = "More dolphin-labs-hq/dolphin-labs bare-metal KVM runners than its cap of ${var.dolphin_fcvm_kvm_max_runners}, for 15+ minutes - the controller is over-launching"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LiveKvmRunners"
+  dimensions          = { Repo = "dolphin-labs-hq/dolphin-labs" }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
 # Per runner label: a queued job of ours has waited more than 30 minutes with no host (issue #991: a dolphin `l` job
 # waited from 16:04 to 19:59 and nothing said so). The controller publishes OldestQueuedSeconds per label on every
 # reconcile, from its own queue scan, so this needs nothing in GitHub Actions to run. The repos sharing a label (the
@@ -1540,6 +1564,17 @@ variable "enable_dolphin_runner_pool" {
   description = "Switch the initial Dolphin Linux repositories to organization registration after approving the runners App's organization permission"
   type        = bool
   default     = true
+}
+
+variable "dolphin_fcvm_kvm_max_runners" {
+  description = "Maximum concurrent bare-metal arm64 KVM runners for dolphin-labs-hq/dolphin-labs (0 disables the KVM lane)"
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.dolphin_fcvm_kvm_max_runners >= 0 && var.dolphin_fcvm_kvm_max_runners <= 4 && floor(var.dolphin_fcvm_kvm_max_runners) == var.dolphin_fcvm_kvm_max_runners
+    error_message = "dolphin_fcvm_kvm_max_runners must be an integer between 0 and 4 so it cannot starve ejc3/fcvm or breach regional Spot vCPU quotas."
+  }
 }
 
 variable "enable_dolphin_runner_pool_expansion" {
