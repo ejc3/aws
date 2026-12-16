@@ -1952,11 +1952,18 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
             count_refusal('kvm-hosts')
             return 'kvm cap', token
         try:
+            # Claims first, then a fresh EC2 listing while holding the mutex so a host
+            # launched and claim-retired by a concurrent invocation cannot be missed.
             fresh_claims = active_claims(repo)
-            kvm_hosts = {i['InstanceId'] for i in running if tag(i, 'Size') == KVM_SIZE}
+            fresh_listed = listed_instances(repo)
+            fresh_running = live + [i for i in fresh_listed if i.get('State', {}).get('Name') in LIVE_STATES]
+            if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in fresh_running):
+                return 'exists', token
+            fresh_held = {i.get('ClientToken') or '' for i in fresh_running}
+            kvm_hosts = {i['InstanceId'] for i in fresh_running if tag(i, 'Size') == KVM_SIZE}
             fresh_kvm_unseen = {
                 job for job, (c_nonce, _) in fresh_claims.items()
-                if c_nonce.startswith('kvm-') and not any(t.startswith(c_nonce + '-') for t in held)
+                if c_nonce.startswith('kvm-') and not any(t.startswith(c_nonce + '-') for t in fresh_held)
             }
             if len(kvm_hosts) + len(fresh_kvm_unseen) >= int(cfg['kvm_max']):
                 print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")

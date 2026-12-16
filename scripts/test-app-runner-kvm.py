@@ -258,6 +258,31 @@ class KvmLaunchAndIsolationTests(KvmEnvCleanup):
             self.assertEqual(app2.ensure_runner(DOLPHIN, repos2[DOLPHIN], networks2, "PAT", "404", app2.KVM_SIZE, [])[0], "kvm cap")
         self.assertEqual(ec2_2.launched, [])
 
+    def test_kvm_mutex_refreshes_ec2_hosts_after_concurrent_launch_and_claim_retirement(self):
+        app, ec2 = load_kvm_app(kvm_max="1", org_group=False)
+        repos, networks = app.config()
+        cfg = repos[DOLPHIN]
+        real_claim = app.claim
+        interleaved = {"done": False}
+
+        def interleaving_claim(repo, job_id, vcpus, *, production=False, kvm=False):
+            # Simulate another Lambda launching a KVM host AND a subsequent ensure_runner
+            # retiring its claim after our initial listing but before we acquire __kvm__.
+            if job_id == app.KVM_LANE_CLAIM and not interleaved["done"]:
+                interleaved["done"] = True
+                other_host = T.instance("i-kvm-concurrent", DOLPHIN, "410", 0, size=app.KVM_SIZE)
+                other_host["ClientToken"] = "kvm-concurrent-0"
+                ec2.instances.append(other_host)
+            return real_claim(repo, job_id, vcpus, production=production, kvm=kvm)
+
+        out = io.StringIO()
+        with mock.patch.object(app, "claim", side_effect=interleaving_claim):
+            with contextlib.redirect_stdout(out):
+                outcome, _ = app.ensure_runner(DOLPHIN, cfg, networks, "PAT", "411", app.KVM_SIZE, [])
+        self.assertEqual(outcome, "kvm cap", out.getvalue())
+        self.assertEqual(ec2.launched, [], "must not exceed kvm_max=1 when concurrent launch retired its claim")
+        self.assertEqual(app.REFUSALS.get("kvm-hosts"), 1)
+
     def test_tick_keeps_launching_non_kvm_jobs_when_kvm_lane_is_at_cap(self):
         app, ec2 = load_kvm_app(kvm_max="1", org_group=False)
         ec2.instances.append(T.instance("i-kvm-busy", DOLPHIN, "501", 3, size=app.KVM_SIZE))
