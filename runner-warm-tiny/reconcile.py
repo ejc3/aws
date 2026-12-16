@@ -1,10 +1,12 @@
 """Maintain a small warm spot pool for seconds-long dolphin-labs Linux jobs (#1292).
 
 Runs every 2 minutes with reserved concurrency 1:
-  * Keeps TARGET_HOSTS (default 2) diversified xlarge spot hosts spread across us-west-1a and
-    us-west-1c, each running SLOTS (default 2) persistent listeners labeled [dolphin, tiny].
-  * Rotates hosts cleanly at MAX_AGE_HOURS (12h): launches the fresh replacement first, then
-    deregisters and terminates the aging host once all its slots are idle (hard cap 13h).
+  * Keeps TARGET_HOSTS (default 2) diversified xlarge spot hosts across LAUNCH_NETWORKS
+    (us-east-2 primary, us-west-1 fallback), spread across AZs, each running SLOTS (default 2)
+    persistent listeners labeled [dolphin, tiny].
+  * Rotates hosts cleanly at MAX_AGE_HOURS (12h) and gracefully migrates fallback-region hosts
+    back to the primary region after FALLBACK_GRACE_HOURS (1h): launches the fresh replacement
+    first, then deregisters and terminates the old host once all its slots are idle (hard cap 13h).
   * Reaps hosts that never register a slot within BOOT_GRACE_MINUTES (10m) and removes offline
     GitHub registrations whose host is gone.
   * Emits GitHubAppRunner/WarmTinyLiveHosts and GitHubAppRunner/WarmTinyOnlineSlots.
@@ -34,10 +36,12 @@ CANONICAL_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current
 RUNNER_APP_SECRET = os.environ.get('RUNNER_APP_SECRET', 'github-app/runners')
 METRIC_NAMESPACE = os.environ.get('METRIC_NAMESPACE', 'GitHubAppRunner')
 
+CONTROL_REGION = 'us-west-1'
 TARGET_HOSTS = int(os.environ.get('TARGET_HOSTS', '2'))
 SLOTS = int(os.environ.get('SLOTS', '2'))
 VOLUME_GB = int(os.environ.get('VOLUME_GB', '40'))
 BOOT_GRACE = timedelta(minutes=int(os.environ.get('BOOT_GRACE_MINUTES', '10')))
+FALLBACK_GRACE = timedelta(hours=int(os.environ.get('FALLBACK_GRACE_HOURS', '1')))
 MAX_AGE = timedelta(hours=int(os.environ.get('MAX_AGE_HOURS', '12')))
 HARD_MAX_AGE = timedelta(hours=int(os.environ.get('HARD_MAX_AGE_HOURS', '13')))
 
@@ -45,13 +49,52 @@ WARM_RUNNER_RE = re.compile(r'^warm-(i-(?:[0-9a-f]{8}|[0-9a-f]{17}))-(\d+)$')
 BOOTSTRAP_PATH = Path(__file__).resolve().parent / 'bootstrap.sh'
 _SHA256_DIGEST_INFO = bytes.fromhex('3031300d060960864801650304020105000420')
 
-ec2 = boto3.client('ec2', region_name='us-west-1')
-ssm = boto3.client('ssm', region_name='us-west-1')
-secrets = boto3.client('secretsmanager', region_name='us-west-1')
-cloudwatch = boto3.client('cloudwatch', region_name='us-west-1')
-sts = boto3.client('sts', region_name='us-west-1')
+ec2 = boto3.client('ec2', region_name=CONTROL_REGION)
+ssm = boto3.client('ssm', region_name=CONTROL_REGION)
+secrets = boto3.client('secretsmanager', region_name=CONTROL_REGION)
+cloudwatch = boto3.client('cloudwatch', region_name=CONTROL_REGION)
+sts = boto3.client('sts', region_name=CONTROL_REGION)
 
+_EC2_BY_REGION = {}
+_SSM_BY_REGION = {}
 _ACCOUNT = None
+
+
+def ec2_for(region):
+    if region not in _EC2_BY_REGION:
+        _EC2_BY_REGION[region] = ec2 if region == CONTROL_REGION else boto3.client('ec2', region_name=region)
+    return _EC2_BY_REGION[region]
+
+
+def ssm_for(region):
+    if region not in _SSM_BY_REGION:
+        _SSM_BY_REGION[region] = ssm if region == CONTROL_REGION else boto3.client('ssm', region_name=region)
+    return _SSM_BY_REGION[region]
+
+
+def parse_networks():
+    """Return ordered list of {'region', 'security_group_id', 'subnets': [{'subnet_id', 'availability_zone'}]}."""
+    raw = os.environ.get('LAUNCH_NETWORKS')
+    if raw:
+        parsed = []
+        for entry in json.loads(raw):
+            subnets = []
+            for item in entry['subnets']:
+                if isinstance(item, dict):
+                    subnets.append({'subnet_id': item['subnet_id'], 'availability_zone': item['availability_zone']})
+                else:
+                    subnets.append({'subnet_id': item[0], 'availability_zone': item[1]})
+            parsed.append({
+                'region': entry['region'],
+                'security_group_id': entry['security_group_id'],
+                'subnets': subnets,
+            })
+        return parsed
+    return [{
+        'region': CONTROL_REGION,
+        'security_group_id': os.environ['SECURITY_GROUP_ID'],
+        'subnets': json.loads(os.environ['LAUNCH_SUBNETS']),
+    }]
 
 
 def now():
@@ -181,25 +224,33 @@ def delete_runner(runner_id, token):
         raise
 
 
-def list_live_hosts():
+def list_live_hosts(networks):
     hosts = []
-    pages = ec2.get_paginator('describe_instances').paginate(Filters=[
-        {'Name': 'tag:Role', 'Values': [ROLE]},
-        {'Name': 'tag:Repo', 'Values': [REPO]},
-        {'Name': 'instance-state-name', 'Values': ['pending', 'running']},
-    ])
-    for page in pages:
-        for res in page.get('Reservations') or []:
-            hosts.extend(res.get('Instances') or [])
+    seen_regions = set()
+    for net in networks:
+        region = net['region']
+        if region in seen_regions:
+            continue
+        seen_regions.add(region)
+        pages = ec2_for(region).get_paginator('describe_instances').paginate(Filters=[
+            {'Name': 'tag:Role', 'Values': [ROLE]},
+            {'Name': 'tag:Repo', 'Values': [REPO]},
+            {'Name': 'instance-state-name', 'Values': ['pending', 'running']},
+        ])
+        for page in pages:
+            for res in page.get('Reservations') or []:
+                for inst in res.get('Instances') or []:
+                    inst['_region'] = region
+                    hosts.append(inst)
     return hosts
 
 
-def pick_image():
-    """Newest prebuilt dolphin-labs-runner AMI owned by this account, or Canonical Ubuntu 24.04."""
+def pick_image(region):
+    """Newest prebuilt dolphin-labs-runner AMI owned by this account in region, or Canonical Ubuntu 24.04."""
     if IMAGE_NAME:
         try:
             acct = account_id()
-            listed = ec2.describe_images(Owners=['self'], Filters=[
+            listed = ec2_for(region).describe_images(Owners=['self'], Filters=[
                 {'Name': 'state', 'Values': ['available']},
                 {'Name': 'architecture', 'Values': ['x86_64']},
                 {'Name': 'tag:Purpose', 'Values': [IMAGE_PURPOSE]},
@@ -212,8 +263,8 @@ def pick_image():
                 best = max(ours, key=lambda i: i['CreationDate'])
                 return best['ImageId'], best.get('RootDeviceName') or '/dev/sda1'
         except Exception as err:
-            emit(event='warm_tiny_image_lookup_error', error=type(err).__name__)
-    ami = ssm.get_parameter(Name=CANONICAL_AMI_PARAM)['Parameter']['Value']
+            emit(event='warm_tiny_image_lookup_error', region=region, error=type(err).__name__)
+    ami = ssm_for(region).get_parameter(Name=CANONICAL_AMI_PARAM)['Parameter']['Value']
     return ami, '/dev/sda1'
 
 
@@ -225,8 +276,8 @@ def render_user_data():
     return base64.b64encode(script.encode('utf-8')).decode('ascii')
 
 
-def broker_token(instance_id, reg_token):
-    arn = f'arn:aws:ec2:us-west-1:{account_id()}:instance/{instance_id}'
+def broker_token(instance_id, region, reg_token):
+    arn = f'arn:aws:ec2:{region}:{account_id()}:instance/{instance_id}'
     ssm.put_parameter(
         Name=f'/github-runner/bootstrap/{instance_id}',
         Description='One-host GitHub Actions warm-tiny bootstrap credential',
@@ -244,13 +295,17 @@ def delete_bootstrap(instance_id):
         pass
 
 
-def launch_warm_host(subnets, instance_types, token):
-    """Launch one diversified xlarge spot host in the preferred subnet order and broker its token."""
-    ami_id, root_dev = pick_image()
+def terminate_host(host):
+    region = host.get('_region') or CONTROL_REGION
+    ec2_for(region).terminate_instances(InstanceIds=[host['InstanceId']])
+
+
+def launch_warm_host(networks, az_counts, instance_types, token, *, primary_only=False, image_cache=None):
+    """Launch one diversified xlarge spot host in region/AZ preference order and broker its token."""
     reg_token = github('POST', f'/repos/{REPO}/actions/runners/registration-token', token)['token']
     user_data = render_user_data()
-    sg_id = os.environ['SECURITY_GROUP_ID']
     profile = os.environ['INSTANCE_PROFILE']
+    cache = {} if image_cache is None else image_cache
 
     common_tags = [
         {'Key': 'Name', 'Value': 'github-app-runner-dolphin-tiny'},
@@ -261,52 +316,61 @@ def launch_warm_host(subnets, instance_types, token):
         {'Key': 'InspectorEc2Exclusion', 'Value': 'true'},
     ]
     refused = []
-    for subnet in subnets:
-        for itype in instance_types:
-            try:
-                resp = ec2.run_instances(
-                    MinCount=1,
-                    MaxCount=1,
-                    ImageId=ami_id,
-                    InstanceType=itype,
-                    NetworkInterfaces=[{
-                        'DeviceIndex': 0,
-                        'SubnetId': subnet['subnet_id'],
-                        'Groups': [sg_id],
-                        'AssociatePublicIpAddress': True,
-                    }],
-                    IamInstanceProfile={'Name': profile},
-                    InstanceMarketOptions={'MarketType': 'spot', 'SpotOptions': {'SpotInstanceType': 'one-time'}},
-                    InstanceInitiatedShutdownBehavior='terminate',
-                    MetadataOptions={'HttpTokens': 'required', 'HttpEndpoint': 'enabled',
-                                     'HttpPutResponseHopLimit': 1, 'InstanceMetadataTags': 'enabled'},
-                    BlockDeviceMappings=[{
-                        'DeviceName': root_dev,
-                        'Ebs': {'VolumeSize': VOLUME_GB, 'VolumeType': 'gp3', 'Encrypted': True, 'DeleteOnTermination': True},
-                    }],
-                    UserData=user_data,
-                    TagSpecifications=[
-                        {'ResourceType': 'instance', 'Tags': common_tags},
-                        {'ResourceType': 'volume', 'Tags': [{'Key': 'Role', 'Value': ROLE}, {'Key': 'Repo', 'Value': REPO}]},
-                        {'ResourceType': 'network-interface', 'Tags': [{'Key': 'Role', 'Value': ROLE}]},
-                    ],
-                )
-            except Exception as err:
-                code = (getattr(err, 'response', None) or {}).get('Error', {}).get('Code') or type(err).__name__
-                refused.append(f"{itype}@{subnet['availability_zone']}:{code}")
-                continue
-            iid = resp['Instances'][0]['InstanceId']
-            try:
-                broker_token(iid, reg_token)
-            except Exception:
+    targets = networks[:1] if primary_only else networks
+    for net in targets:
+        region = net['region']
+        sg_id = net['security_group_id']
+        client = ec2_for(region)
+        if region not in cache:
+            cache[region] = pick_image(region)
+        ami_id, root_dev = cache[region]
+        ordered_subnets = sorted(net['subnets'], key=lambda s: az_counts.get(s['availability_zone'], 0))
+        for subnet in ordered_subnets:
+            for itype in instance_types:
                 try:
-                    ec2.terminate_instances(InstanceIds=[iid])
+                    resp = client.run_instances(
+                        MinCount=1,
+                        MaxCount=1,
+                        ImageId=ami_id,
+                        InstanceType=itype,
+                        NetworkInterfaces=[{
+                            'DeviceIndex': 0,
+                            'SubnetId': subnet['subnet_id'],
+                            'Groups': [sg_id],
+                            'AssociatePublicIpAddress': True,
+                        }],
+                        IamInstanceProfile={'Name': profile},
+                        InstanceMarketOptions={'MarketType': 'spot', 'SpotOptions': {'SpotInstanceType': 'one-time'}},
+                        InstanceInitiatedShutdownBehavior='terminate',
+                        MetadataOptions={'HttpTokens': 'required', 'HttpEndpoint': 'enabled',
+                                         'HttpPutResponseHopLimit': 1, 'InstanceMetadataTags': 'enabled'},
+                        BlockDeviceMappings=[{
+                            'DeviceName': root_dev,
+                            'Ebs': {'VolumeSize': VOLUME_GB, 'VolumeType': 'gp3', 'Encrypted': True, 'DeleteOnTermination': True},
+                        }],
+                        UserData=user_data,
+                        TagSpecifications=[
+                            {'ResourceType': 'instance', 'Tags': common_tags},
+                            {'ResourceType': 'volume', 'Tags': [{'Key': 'Role', 'Value': ROLE}, {'Key': 'Repo', 'Value': REPO}]},
+                            {'ResourceType': 'network-interface', 'Tags': [{'Key': 'Role', 'Value': ROLE}]},
+                        ],
+                    )
+                except Exception as err:
+                    code = (getattr(err, 'response', None) or {}).get('Error', {}).get('Code') or type(err).__name__
+                    refused.append(f"{itype}@{subnet['availability_zone']}:{code}")
+                    continue
+                iid = resp['Instances'][0]['InstanceId']
+                try:
+                    broker_token(iid, region, reg_token)
                 except Exception:
-                    pass
-                raise
-            emit(event='warm_tiny_launched', instance_id=iid, instance_type=itype,
-                 az=subnet['availability_zone'], ami=ami_id)
-            return iid, subnet['availability_zone']
+                    try:
+                        client.terminate_instances(InstanceIds=[iid])
+                    except Exception:
+                        pass
+                    raise
+                emit(event='warm_tiny_launched', instance_id=iid, instance_type=itype,
+                     region=region, az=subnet['availability_zone'], ami=ami_id)
+                return iid, region, subnet['availability_zone']
     raise RuntimeError(f'All warm-tiny spot pools refused: {", ".join(refused[:8])}')
 
 
@@ -322,12 +386,13 @@ def publish_metrics(live_hosts, online_slots):
 
 def handler(event, context):
     target = int(os.environ.get('TARGET_HOSTS', str(TARGET_HOSTS)))
-    subnets = json.loads(os.environ['LAUNCH_SUBNETS'])
+    networks = parse_networks()
+    primary_region = networks[0]['region']
     instance_types = json.loads(os.environ['INSTANCE_TYPES'])
     t = now()
 
     token = repo_token()
-    hosts = list_live_hosts()
+    hosts = list_live_hosts(networks)
     runners = list_warm_runners(token)
 
     live_ids = {h['InstanceId'] for h in hosts}
@@ -355,50 +420,70 @@ def handler(event, context):
             for s in slots:
                 delete_runner(s['id'], token)
             delete_bootstrap(iid)
-            ec2.terminate_instances(InstanceIds=[iid])
+            terminate_host(h)
             terminated.append(iid)
-            emit(event='warm_tiny_terminated', instance_id=iid, reason=reason, age_minutes=int(age.total_seconds() // 60))
+            emit(event='warm_tiny_terminated', instance_id=iid, region=h.get('_region'),
+                 reason=reason, age_minutes=int(age.total_seconds() // 60))
         else:
             remaining.append(h)
 
-    # 3. Split remaining hosts into fresh (< MAX_AGE) and aging (>= MAX_AGE).
-    fresh, aging = [], []
+    # 3. Split remaining hosts into fresh, migrating (fallback region past FALLBACK_GRACE), and aging (>= MAX_AGE).
+    fresh, migrating, aging = [], [], []
     for h in remaining:
-        (aging if (t - h['LaunchTime']) >= MAX_AGE else fresh).append(h)
+        age = t - h['LaunchTime']
+        if age >= MAX_AGE:
+            aging.append(h)
+        elif h.get('_region') != primary_region and age >= FALLBACK_GRACE:
+            migrating.append(h)
+        else:
+            fresh.append(h)
 
-    # 4. Launch fresh hosts to reach target, balancing across AZs.
+    # 4. Launch fresh hosts to reach target, balancing across AZs (primary region first, fallback if needed).
     launched = []
-    if len(fresh) < target:
-        az_counts = {s['availability_zone']: 0 for s in subnets}
-        for h in fresh:
-            az = (h.get('Placement') or {}).get('AvailabilityZone') or ''
-            if az in az_counts:
-                az_counts[az] += 1
-        for _ in range(target - len(fresh)):
-            ordered = sorted(subnets, key=lambda s: az_counts.get(s['availability_zone'], 0))
-            iid, az = launch_warm_host(ordered, instance_types, token)
-            az_counts[az] = az_counts.get(az, 0) + 1
-            launched.append(iid)
+    az_counts = {s['availability_zone']: 0 for net in networks for s in net['subnets']}
+    for h in fresh:
+        az = (h.get('Placement') or {}).get('AvailabilityZone') or ''
+        if az in az_counts:
+            az_counts[az] += 1
+    image_cache = {}
+    shortfall = max(0, target - (len(fresh) + len(migrating)))
+    for _ in range(shortfall):
+        iid, region, az = launch_warm_host(networks, az_counts, instance_types, token, image_cache=image_cache)
+        az_counts[az] = az_counts.get(az, 0) + 1
+        launched.append(iid)
 
-    # 5. Cleanly drain aging hosts (or excess hosts if target was lowered to 0) once replacements are online.
+    # Gracefully migrate fallback-region hosts back to the primary region without launching duplicate fallback hosts.
+    migrate_needed = max(0, target - (len(fresh) + len(launched)))
+    for _ in range(min(len(migrating), migrate_needed)):
+        try:
+            iid, region, az = launch_warm_host(networks, az_counts, instance_types, token,
+                                               primary_only=True, image_cache=image_cache)
+        except RuntimeError as err:
+            emit(event='warm_tiny_migration_deferred', primary_region=primary_region, error=str(err))
+            break
+        az_counts[az] = az_counts.get(az, 0) + 1
+        launched.append(iid)
+
+    # 5. Cleanly drain aging/migrating hosts (or excess hosts if target was lowered to 0) once replacements are online.
     ready_fresh = sum(1 for h in fresh if any(s['status'] == 'online' for s in by_host.get(h['InstanceId'], [])))
-    drain_pool = list(aging)
+    drain_pool = [(h, 'rotated-idle') for h in aging] + [(h, 'migrated-to-primary') for h in migrating]
     if target == 0:
-        drain_pool = list(remaining)
+        drain_pool = [(h, 'target-zero') for h in remaining]
     elif len(fresh) > target:
-        drain_pool.extend(sorted(fresh, key=lambda h: h['LaunchTime'])[:len(fresh) - target])
+        for h in sorted(fresh, key=lambda h: h['LaunchTime'])[:len(fresh) - target]:
+            drain_pool.append((h, 'excess-idle'))
 
     if target == 0 or ready_fresh >= target:
-        for h in drain_pool:
+        for h, reason in drain_pool:
             iid = h['InstanceId']
             slots = by_host.get(iid, [])
             if any(s['busy'] for s in slots):
                 continue
             if all(delete_runner(s['id'], token) for s in slots):
                 delete_bootstrap(iid)
-                ec2.terminate_instances(InstanceIds=[iid])
+                terminate_host(h)
                 terminated.append(iid)
-                emit(event='warm_tiny_terminated', instance_id=iid, reason='rotated-idle')
+                emit(event='warm_tiny_terminated', instance_id=iid, region=h.get('_region'), reason=reason)
 
     online_slots = sum(
         1 for h in remaining if h['InstanceId'] not in terminated

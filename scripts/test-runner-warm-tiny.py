@@ -274,6 +274,100 @@ class WarmTinyReconcileTests(unittest.TestCase):
         self.assertEqual(deleted, ['/repos/dolphin-labs-hq/dolphin-labs/actions/runners/99'])
         self.assertIn('/github-runner/bootstrap/i-0000000000000009a', mod.ssm.deleted)
 
+    def test_ohio_primary_launch_fallback_and_zero_downtime_migration(self):
+        ohio_img = {
+            'ImageId': 'ami-ohio-prebuilt', 'OwnerId': '123456789012', 'State': 'available',
+            'CreationDate': '2026-12-15T00:00:00Z', 'RootDeviceName': '/dev/sda1',
+            'Tags': [
+                {'Key': 'Purpose', 'Value': 'github-app-runner-image'},
+                {'Key': 'Image', 'Value': 'dolphin-labs-runner'},
+                {'Key': 'Repo', 'Value': 'dolphin-labs-hq/dolphin-labs'},
+            ],
+        }
+        west_h1 = make_host('i-0000000000000011a', 'us-west-1a', 3.0, now_dt=self.now)
+        west_h2 = make_host('i-0000000000000012c', 'us-west-1c', 4.0, now_dt=self.now)
+        ec2_ohio = FakeEC2(images=[ohio_img])
+        ec2_west = FakeEC2(instances=[west_h1, west_h2])
+        ssm_ohio = FakeSSM()
+        mod = load_module(ec2_west, self.now)
+        mod._EC2_BY_REGION = {'us-east-2': ec2_ohio, 'us-west-1': ec2_west}
+        mod._SSM_BY_REGION = {'us-east-2': ssm_ohio, 'us-west-1': mod.ssm}
+        os.environ['LAUNCH_NETWORKS'] = json.dumps([
+            {'region': 'us-east-2', 'security_group_id': 'sg-ohio',
+             'subnets': [['subnet-e2a', 'us-east-2a'], ['subnet-e2b', 'us-east-2b'], ['subnet-e2c', 'us-east-2c']]},
+            {'region': 'us-west-1', 'security_group_id': 'sg-west',
+             'subnets': [['subnet-w1a', 'us-west-1a'], ['subnet-w1c', 'us-west-1c']]},
+        ])
+        deleted = []
+        try:
+            def fake_github_1(method, path, token, body=None):
+                if method == 'GET' and '/actions/runners' in path:
+                    return {'runners': [
+                        {'id': 11, 'name': 'warm-i-0000000000000011a-1', 'status': 'online', 'busy': False},
+                        {'id': 12, 'name': 'warm-i-0000000000000012c-1', 'status': 'online', 'busy': False},
+                    ]}
+                if method == 'POST' and path.endswith('/registration-token'):
+                    return {'token': 'reg-secret'}
+                if method == 'DELETE':
+                    deleted.append(path)
+                    return {}
+                raise AssertionError((method, path))
+
+            mod.github = fake_github_1
+            # Round 1: launches 2 Ohio replacements across 2 AZs with us-east-2 InstanceArns; keeps west hosts alive.
+            res1 = mod.handler({}, None)
+            self.assertEqual(len(res1['launched']), 2)
+            self.assertEqual(len(ec2_ohio.launched), 2)
+            self.assertEqual(ec2_west.launched, [])
+            self.assertEqual(ec2_west.terminated, [])
+            ohio_subnets = {kw['NetworkInterfaces'][0]['SubnetId'] for _, kw in ec2_ohio.launched}
+            self.assertEqual(len(ohio_subnets), 2)
+            for iid, kw in ec2_ohio.launched:
+                self.assertEqual(kw['ImageId'], 'ami-ohio-prebuilt')
+                self.assertEqual(kw['NetworkInterfaces'][0]['Groups'], ['sg-ohio'])
+            arns = [dict((t['Key'], t['Value']) for t in p['Tags'])['InstanceArn'] for p in mod.ssm.puts]
+            self.assertTrue(all(a.startswith('arn:aws:ec2:us-east-2:123456789012:instance/i-') for a in arns), arns)
+
+            # Round 2: both Ohio hosts are now online -> drains & terminates both idle us-west-1 hosts.
+            ec2_ohio.instances.extend([
+                make_host(ec2_ohio.launched[0][0], 'us-east-2a', 0.05, now_dt=self.now),
+                make_host(ec2_ohio.launched[1][0], 'us-east-2b', 0.05, now_dt=self.now),
+            ])
+
+            def fake_github_2(method, path, token, body=None):
+                if method == 'GET' and '/actions/runners' in path:
+                    return {'runners': [
+                        {'id': 11, 'name': 'warm-i-0000000000000011a-1', 'status': 'online', 'busy': False},
+                        {'id': 12, 'name': 'warm-i-0000000000000012c-1', 'status': 'online', 'busy': False},
+                        {'id': 21, 'name': f'warm-{ec2_ohio.launched[0][0]}-1', 'status': 'online', 'busy': False},
+                        {'id': 22, 'name': f'warm-{ec2_ohio.launched[1][0]}-1', 'status': 'online', 'busy': False},
+                    ]}
+                if method == 'DELETE':
+                    deleted.append(path)
+                    return {}
+                raise AssertionError((method, path))
+
+            mod.github = fake_github_2
+            res2 = mod.handler({}, None)
+            self.assertEqual(res2['launched'], [])
+            self.assertEqual(sorted(res2['terminated']), ['i-0000000000000011a', 'i-0000000000000012c'])
+            self.assertEqual(sorted(ec2_west.terminated), ['i-0000000000000011a', 'i-0000000000000012c'])
+            self.assertEqual(ec2_ohio.terminated, [])
+
+            # Fallback test: if Ohio refuses all types during cold start, falls back to us-west-1.
+            ec2_ohio_full = FakeEC2(fail_types={'c6a.xlarge', 'c6i.xlarge', 'c7i.xlarge', 'c7a.xlarge'})
+            ec2_west_fb = FakeEC2()
+            mod2 = load_module(ec2_west_fb, self.now)
+            mod2._EC2_BY_REGION = {'us-east-2': ec2_ohio_full, 'us-west-1': ec2_west_fb}
+            mod2._SSM_BY_REGION = {'us-east-2': FakeSSM(), 'us-west-1': mod2.ssm}
+            mod2.github = lambda m, p, t, b=None: {'runners': []} if m == 'GET' else {'token': 'reg-secret'}
+            res_fb = mod2.handler({}, None)
+            self.assertEqual(len(res_fb['launched']), 2)
+            self.assertEqual(len(ec2_west_fb.launched), 2)
+            self.assertEqual(ec2_ohio_full.launched, [])
+        finally:
+            os.environ.pop('LAUNCH_NETWORKS', None)
+
 
 class WarmTinyInfraTests(unittest.TestCase):
     def test_bootstrap_script_parses_and_deletes_token_before_starting_runners(self):
@@ -295,6 +389,11 @@ class WarmTinyInfraTests(unittest.TestCase):
         # Verify every tag key emitted by reconcile.py is permitted by TagOnlyDuringWarmTinyLaunch
         allowed = set(re.findall(r'"([^"]+)"', re.search(r'"aws:TagKeys"\s*=\s*\[([^\]]+)\]', WARM_TF).group(1)))
         self.assertTrue({'Name', 'Role', 'Repo', 'Size', 'Vcpus', 'InspectorEc2Exclusion'} <= allowed)
+        # Verify multi-region Ohio-first wiring mirrors runner-app.tf
+        self.assertIn('LAUNCH_NETWORKS   = jsonencode(local.runner_app_launch_networks)', WARM_TF)
+        self.assertIn('"aws:RequestedRegion" = local.runner_app_regions', WARM_TF)
+        self.assertIn('local.runner_app_subnet_arns', WARM_TF)
+        self.assertIn('local.runner_app_sg_arns', WARM_TF)
 
 
 if __name__ == '__main__':
