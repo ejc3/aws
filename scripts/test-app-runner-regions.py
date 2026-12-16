@@ -333,8 +333,9 @@ class TerraformTests(unittest.TestCase):
     INSTANCE = block(APP_TF, 'resource "aws_iam_role_policy" "runner_app_instance"')
 
     def statement(self, sid):
-        return self.POLICY.split(f'Sid      = "{sid}"', 1)[1].split("\n      },", 1)[0] if f'Sid      = "{sid}"' in self.POLICY \
-            else self.POLICY.split(f'Sid       = "{sid}"', 1)[1].split("\n      },", 1)[0]
+        match = re.search(rf'Sid\s+=\s+"{re.escape(sid)}"(.*?)\n      \}},', self.POLICY, re.S)
+        self.assertIsNotNone(match, sid)
+        return match.group(1)
 
     def test_ohio_first_then_us_west_1_each_with_its_app_runner_network(self):
         regions = json.loads(re.search(r"\n  runner_app_regions = (\[[^\]]*\])\n", APP_TF).group(1))
@@ -384,8 +385,11 @@ class TerraformTests(unittest.TestCase):
         self.assertIn('Resource = "arn:aws:ssm:us-west-1:', self.statement("DeleteBrokeredCredentialOnly"))
         for line in re.findall(r"arn:aws:(?:logs|ssm):[^:]*:", self.POLICY + self.INSTANCE):
             self.assertIn(line, ("arn:aws:logs:us-west-1:", "arn:aws:ssm:us-west-1:", "arn:aws:ssm:${r}:"), line)
-        # The only per-region SSM read is Canonical's public parameter.
-        self.assertIn('[for r in local.runner_app_regions : "arn:aws:ssm:${r}::parameter/aws/service/canonical/', self.POLICY)
+        # The only per-region SSM reads are Canonical's public Ubuntu 24.04 parameters (amd64 and arm64).
+        resolve = self.statement("ResolveUbuntuImage")
+        self.assertIn("for r in local.runner_app_regions", resolve)
+        self.assertIn('"arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"', resolve)
+        self.assertIn('"arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"', resolve)
         # The host's own role: its credential is read in us-west-1, and only by the ARN of the instance asking.
         self.assertNotIn("${r}", self.INSTANCE)
         self.assertIn('"ssm:resourceTag/InstanceArn" = "$${ec2:SourceInstanceARN}"', self.INSTANCE)

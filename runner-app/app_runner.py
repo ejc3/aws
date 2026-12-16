@@ -81,6 +81,20 @@ SMALL_PRIORITY_SIZE = 'sq'
 # (github-app-runner) and a reconcile/tick (github-app-runner-reconcile) from launching two
 # production hosts concurrently for two different queued production jobs (#1258).
 PROD_LANE_CLAIM = '__production__'
+# Opt-in bare-metal arm64 KVM lane for dolphin-labs-hq/dolphin-labs (ejc3/aws#1380):
+# serves explicit [self-hosted, linux, arm64, kvm, fcvm] workflows on Graviton3 bare-metal spot
+# instances with local NVMe Btrfs scratch and delegated cgroup v2, using dolphin-labs' own
+# repository registration credential (never ejc3/fcvm's /github-runner/pat or shared org group).
+KVM_REPO = PROD_REPO
+KVM_SIZE = 'fcvm-arm64'
+KVM_TYPES = ('c7gd.metal', 'm7gd.metal', 'r7gd.metal')
+KVM_VCPUS = 64
+KVM_MAX_LIMIT = 4
+KVM_IMAGE = 'dolphin-labs-fcvm-runner'
+KVM_LANE_CLAIM = '__kvm__'
+KVM_REQUIRED_LABELS = frozenset({'self-hosted', 'linux', 'arm64', 'kvm', 'fcvm'})
+KVM_REGISTER_LABELS = ('kvm', 'fcvm')
+KVM_BOOT_GRACE = timedelta(minutes=15)
 # The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
 PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
 # The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
@@ -94,6 +108,7 @@ DOLPHIN_GROUP_MAX_VCPUS = 1024
 ORG_GROUP_TAG = 'RunnerGroup'
 ORG_RUNNERS_PATH = f'/orgs/{DOLPHIN_ORG}/actions/runners'
 CANONICAL_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
+CANONICAL_ARM64_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id'
 # The tag runner-app-image.tf's pipeline puts on every image it builds, and the only own-account images the launch policy
 # admits (runner-app.tf, LaunchPrebuiltRunnerImages).
 IMAGE_PURPOSE = 'github-app-runner-image'
@@ -375,6 +390,14 @@ def config():
         cfg['prod_group'] = prod_group
         cfg['sizes'] = {**cfg['sizes'], PROD_SIZE: cfg['sizes']['l']}
         cfg['vcpus'] = {**cfg['vcpus'], PROD_SIZE: cfg['vcpus']['l']}
+    kvm_max = int(os.environ.get('DOLPHIN_KVM_MAX') or '0')
+    if kvm_max < 0 or kvm_max > KVM_MAX_LIMIT:
+        raise RuntimeError('invalid Dolphin KVM runner configuration')
+    if kvm_max and KVM_REPO in repos:
+        cfg = repos[KVM_REPO]
+        cfg['kvm_max'] = kvm_max
+        cfg['sizes'] = {**cfg['sizes'], KVM_SIZE: list(KVM_TYPES)}
+        cfg['vcpus'] = {**cfg['vcpus'], KVM_SIZE: KVM_VCPUS}
     return repos, launch_networks()
 
 
@@ -917,12 +940,15 @@ def job_size(cfg, labels):
     """The size label a job asks for when the job is this repo's, else None.
 
     A job is ours only if EVERY label it requests is one our runners carry: self-hosted,
-    linux, x64, the repo label and exactly one size label. So `[self-hosted, ARM64]` (fcvm's
-    metal) and a size label alone never match, and a typo'd label is not silently served by
-    a runner that lacks it.
+    linux, x64, the repo label and exactly one size label (or, for dolphin-labs when its
+    opt-in KVM lane is enabled, the exact bare-metal selector [self-hosted, linux, arm64,
+    kvm, fcvm]). So `[self-hosted, ARM64]` (fcvm's metal) and a size label alone never
+    match, and a typo'd label is not silently served by a runner that lacks it.
     """
     want = {str(label).lower() for label in (labels or [])}
-    sizes = {size.lower() for size in cfg['sizes']}
+    if cfg.get('kvm_max') and KVM_SIZE in cfg.get('sizes', {}) and want == KVM_REQUIRED_LABELS:
+        return KVM_SIZE
+    sizes = {size.lower() for size in cfg['sizes'] if size != KVM_SIZE}
     if cfg['label'].lower() not in want:
         return None
     requested = want & sizes
@@ -1271,7 +1297,7 @@ def save_scan_cursor(repo, cursor):
 # waiting: not reached (None), deferred, at a cap, or every pool refused ('failed'). Not one whose launch raised
 # ('error'): it raises again, first in the tick's oldest-first order every minute; the reconcile keeps retrying it.
 WAITING_PREFIX = 'queue/'
-WAITING_OUTCOMES = (None, 'deferred', 'cap', 'failed')
+WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'failed')
 WAITING_MAX_AGE = 5 * 60   # two and a half reconciles: an older list is stale and the next reconcile writes a new one
 WAITING_MAX_JOBS = 100     # bounds the item (DynamoDB's 400 KB) and the tick's work; the oldest are kept
 
@@ -1459,30 +1485,31 @@ def broker(instance_id, token, expires, region=CONTROL_REGION):
         ])
 
 
-def newest_image(repo, name, region=CONTROL_REGION):
-    """The newest available x86 image of `name` that this account's image pipeline built for `repo` in `region` (built
-    in the control region, copied to the others by the same pipeline), or None."""
+def newest_image(repo, name, region=CONTROL_REGION, arch='x86_64'):
+    """The newest available image of `name` and `arch` that this account's image pipeline built for `repo` in `region`
+    (built in the control region, copied to the others by the same pipeline), or None."""
     account = os.environ['RUNNER_ACCOUNT_ID']
     listed = ec2.client(region).describe_images(Owners=[account], Filters=[
         {'Name': 'tag:Purpose', 'Values': [IMAGE_PURPOSE]},
         {'Name': 'tag:Image', 'Values': [name]},
         {'Name': 'tag:Repo', 'Values': [repo]},
         {'Name': 'state', 'Values': ['available']},
-        {'Name': 'architecture', 'Values': ['x86_64']},
+        {'Name': 'architecture', 'Values': [arch]},
     ])['Images']
     # The filters are the request; this is the rule. Never an image of another account, or one without the tags.
     ours = [i for i in listed if i.get('OwnerId') == account and i.get('State') == 'available'
-            and i.get('Architecture') == 'x86_64' and tag(i, 'Purpose') == IMAGE_PURPOSE
+            and i.get('Architecture') == arch and tag(i, 'Purpose') == IMAGE_PURPOSE
             and tag(i, 'Image') == name and tag(i, 'Repo') == repo]
     return max(ours, key=lambda i: i['CreationDate'], default=None)
 
 
-def canonical_image(region):
-    """Canonical's Ubuntu 24.04 in `region`, from that region's public parameter."""
-    return image_ssm[region].get_parameter(Name=CANONICAL_AMI_PARAM)['Parameter']['Value'], '/dev/sda1'
+def canonical_image(region, arch='x86_64'):
+    """Canonical's Ubuntu 24.04 in `region` for `arch`, from that region's public parameter."""
+    param = CANONICAL_ARM64_AMI_PARAM if arch == 'arm64' else CANONICAL_AMI_PARAM
+    return image_ssm[region].get_parameter(Name=param)['Parameter']['Value'], '/dev/sda1'
 
 
-def runner_images(repo, cfg, regions):
+def runner_images(repo, cfg, regions, arch='x86_64', image_name=None):
     """region -> (AMI id, root device) for `repo`'s next host, looked up when the launch walk first reaches the region
     (lookup(region)); None means the walk skips that region.
 
@@ -1493,13 +1520,13 @@ def runner_images(repo, cfg, regions):
     24.04, as a repo without `image` always does. A host from Canonical's image installs what it lacks, so falling back
     is only slower. A region whose Canonical lookup fails is skipped too, as the fcvm launcher skips a region with no
     AMI."""
-    name = cfg.get('image') or ''
+    name = (cfg.get('image') or '') if image_name is None else image_name
     listed, chosen = {}, {}
 
     def built(region):
         if region not in listed:
             try:
-                listed[region] = newest_image(repo, name, region)
+                listed[region] = newest_image(repo, name, region, arch=arch)
             except OutOfTime:
                 raise
             except Exception as error:
@@ -1521,7 +1548,7 @@ def runner_images(repo, cfg, regions):
             if name:
                 print(f"{repo}: no available {name} image built by this account; launching Canonical's Ubuntu 24.04 instead")
             try:
-                chosen[region] = canonical_image(region)
+                chosen[region] = canonical_image(region, arch=arch)
             except OutOfTime:
                 raise
             except Exception as error:
@@ -1585,13 +1612,15 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     fallback-refused), so a region that keeps refusing is seen even while the fallback launches."""
     networks = as_networks(subnets)
     regions = [n['region'] for n in networks]
-    labels = f"{cfg['label']},{size}"
-    org_group = cfg.get('org_group')
+    kvm = size == KVM_SIZE
+    labels = ','.join(KVM_REGISTER_LABELS) if kvm else f"{cfg['label']},{size}"
+    org_group = None if kvm else cfg.get('org_group')
     data = user_data(repo, labels, jit=bool(org_group))
     vcpus = known_vcpus(cfg, size)
     last_error, attempt = None, 0
     refused = refused_pools()
-    image_in = runner_images(repo, cfg, regions)
+    image_in = runner_images(repo, cfg, regions, arch='arm64' if kvm else 'x86_64',
+                             image_name=KVM_IMAGE if kvm else None)
     pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for subnet in n['subnets']
              for t in cfg['sizes'][size]]
     # Stable: the refused pools keep their order among themselves, and so do the others; a refused pool goes behind
@@ -1732,7 +1761,7 @@ def settle(repo, instance_id, instance_type, subnet, job_id, labels, token, regi
 
 
 # ---------------------------------------------------------------- policy
-def claim(repo, job_id, vcpus, *, production=False):
+def claim(repo, job_id, vcpus, *, production=False, kvm=False):
     """The claim's nonce if this invocation may launch for the job (see CLAIM_SECONDS), else None.
 
     The claim records the vCPUs of the host it launches, so a launch EC2 does not list yet counts its own size against
@@ -1740,6 +1769,8 @@ def claim(repo, job_id, vcpus, *, production=False):
     t, nonce = int(now().timestamp()), uuid.uuid4().hex
     if production:
         nonce = 'prod-' + nonce  # the consistent claim identifies the single lane before EC2 lists the host
+    elif kvm:
+        nonce = 'kvm-' + nonce   # identifies in-flight KVM metal launches before EC2 lists the host
     try:
         dynamodb.put_item(
             TableName=os.environ['CLAIMS_TABLE'],
@@ -1766,7 +1797,8 @@ def active_claims(repo):
         found.update({item['job']['S']: (item.get('nonce', {}).get('S', ''),
                                          int(item['vcpus']['N']) if 'vcpus' in item else None)
                       for item in response.get('Items', [])
-                      if item['job']['S'] != PROD_LANE_CLAIM and int(item['expires_at']['N']) >= t})
+                      if item['job']['S'] not in (PROD_LANE_CLAIM, KVM_LANE_CLAIM)
+                      and int(item['expires_at']['N']) >= t})
         if 'LastEvaluatedKey' not in response:
             return found
         page = {'ExclusiveStartKey': response['LastEvaluatedKey']}
@@ -1849,6 +1881,9 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     production = size == PROD_SIZE
     if production and not production_job(repo, cfg, queued, pat):
         return 'ineligible production job', token
+    kvm = size == KVM_SIZE
+    if kvm and (repo != KVM_REPO or not cfg.get('kvm_max')):
+        return 'ineligible kvm job', token
     max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
     if budget:
         # Refill and drain to now, and decide the mode counting the host this job would add.
@@ -1874,6 +1909,13 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
         # Existing CI can still be above its throttled cap after switching from burst.
         # One production host is independent of that backlog, within the absolute backstops.
         max_hosts, max_vcpus = int(cfg['max']), cfg.get('max_vcpus')
+    if kvm:
+        kvm_hosts = {i['InstanceId'] for i in running if tag(i, 'Size') == KVM_SIZE}
+        kvm_unseen = {job for job in unseen if claimed[job][0].startswith('kvm-')}
+        if len(kvm_hosts) + len(kvm_unseen) >= int(cfg['kvm_max']):
+            print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
+            count_refusal('kvm-hosts')
+            return 'kvm cap', token
     if len(in_use) >= max_hosts:
         print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
         return 'cap', token
@@ -1905,12 +1947,30 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
             nonce = claim(repo, job_id, need, production=True)
         finally:
             release(repo, PROD_LANE_CLAIM)
+    elif kvm:
+        if not claim(repo, KVM_LANE_CLAIM, None, kvm=True):
+            count_refusal('kvm-hosts')
+            return 'kvm cap', token
+        try:
+            fresh_claims = active_claims(repo)
+            kvm_hosts = {i['InstanceId'] for i in running if tag(i, 'Size') == KVM_SIZE}
+            fresh_kvm_unseen = {
+                job for job, (c_nonce, _) in fresh_claims.items()
+                if c_nonce.startswith('kvm-') and not any(t.startswith(c_nonce + '-') for t in held)
+            }
+            if len(kvm_hosts) + len(fresh_kvm_unseen) >= int(cfg['kvm_max']):
+                print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
+                count_refusal('kvm-hosts')
+                return 'kvm cap', token
+            nonce = claim(repo, job_id, need, kvm=True)
+        finally:
+            release(repo, KVM_LANE_CLAIM)
     else:
         nonce = claim(repo, job_id, need, production=False)
     if not nonce:
         return 'claimed', token
     try:
-        if cfg.get('org_group'):
+        if cfg.get('org_group') and not kvm:
             if production:
                 cfg = production_group(cfg)
             org_token = org_pool_token(cfg)
@@ -2090,12 +2150,13 @@ def reap(repo, cfg, pat, live, runners, complete=True, pooled_dead=None, sweep_o
         age = t - instance['LaunchTime']
         runner = runners.get(instance_id)
         reason, idle = None, False
+        boot_grace = KVM_BOOT_GRACE if tag(instance, 'Size') == KVM_SIZE else BOOT_GRACE
         if age > MAX_LIFETIME:
             reason = f'older than {MAX_LIFETIME}'
-        elif runner is None and complete and age > BOOT_GRACE and not registered_now(repo, instance_id, pat, path):
+        elif runner is None and complete and age > boot_grace and not registered_now(repo, instance_id, pat, path):
             # The listing is from the start of the round: a slow boot may have registered since,
             # and could be starting a job. Recheck this one name before killing it.
-            reason = f'not registered after {BOOT_GRACE}'
+            reason = f'not registered after {boot_grace}'
         elif runner is not None and not runner.get('busy') and age > IDLE_LIMIT:
             reason, idle = f'idle after {IDLE_LIMIT}', True
         if reason and idle:
@@ -2125,8 +2186,11 @@ def reap(repo, cfg, pat, live, runners, complete=True, pooled_dead=None, sweep_o
     if not sweep_offline:
         return keep
     live_ids = {i['InstanceId'] for i in keep}
+    kvm_only = sweep_offline == 'kvm'
     for name, runner in runners.items():
-        ours = cfg['label'].lower() in {str(l.get('name', '')).lower() for l in runner.get('labels') or []}
+        runner_labels = {str(l.get('name', '')).lower() for l in runner.get('labels') or []}
+        is_kvm_runner = set(KVM_REGISTER_LABELS) <= runner_labels
+        ours = is_kvm_runner if kvm_only else (cfg['label'].lower() in runner_labels or is_kvm_runner)
         dead = name not in live_ids if pooled_dead is None else name in pooled_dead
         if ours and str(name).startswith('i-') and dead and runner.get('status') == 'offline':
             if out_of_time():
@@ -2196,7 +2260,8 @@ def reconcile_repo(repo, cfg, subnets, result):
                 repo_runners.pop(name, None)
             runners.update(pooled_runners)
             complete = complete and pooled_complete
-        live = survivors + reap(repo, cfg, pat, legacy, repo_runners, complete, sweep_offline=False)
+        live = survivors + reap(repo, cfg, pat, legacy, repo_runners, complete,
+                                sweep_offline='kvm' if cfg.get('kvm_max') or repo == KVM_REPO else False)
     else:
         # If the launch gate was shut with pooled jobs still running, a repository listing
         # cannot prove their registrations are absent. Leave those hosts to finish normally.
@@ -2211,6 +2276,8 @@ def reconcile_repo(repo, cfg, subnets, result):
     result['live'] = len(live)
     if cfg.get('vcpus'):
         result['vcpus'] = sum(host_vcpus(i, cfg) for i in live)
+    if cfg.get('kvm_max'):
+        result['kvm_live'] = sum(1 for i in live if tag(i, 'Size') == KVM_SIZE)
     # The scan gets half the remaining share, so jobs it finds always have time to launch: a
     # queue big or slow enough to use the whole share would otherwise be found and dropped on
     # every round.
@@ -2256,6 +2323,8 @@ def reconcile_repo(repo, cfg, subnets, result):
             result['live'] = len(live)
             if cfg.get('vcpus'):
                 result['vcpus'] = sum(host_vcpus(i, cfg) for i in live)
+            if cfg.get('kvm_max'):
+                result['kvm_live'] = sum(1 for i in live if tag(i, 'Size') == KVM_SIZE)
             if outcome in ('cap', 'deferred'):
                 break
     finally:
@@ -2276,7 +2345,7 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     (next_cursor); one that failed or raised does not, so a job no pool can ever serve cannot stop the scan for good.
     The cursor write is skipped once the repo's turn is over (save_scan_cursor), and the next round then re-reads from
     where this one started."""
-    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'deferred')})
+    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'deferred')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
     save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
@@ -2333,6 +2402,8 @@ def publish_counts(results, buckets=()):
              'Value': r['live'], 'Unit': 'Count'} for r in results if 'live' in r]
     data += [{'MetricName': 'LiveVcpus', 'Dimensions': [{'Name': 'Repo', 'Value': r['repo']}],
               'Value': r['vcpus'], 'Unit': 'Count'} for r in results if 'vcpus' in r]
+    data += [{'MetricName': 'LiveKvmRunners', 'Dimensions': [{'Name': 'Repo', 'Value': r['repo']}],
+              'Value': r['kvm_live'], 'Unit': 'Count'} for r in results if 'kvm_live' in r]
     if all('live' in r for r in results):
         data.append({'MetricName': 'LiveRunners', 'Dimensions': [{'Name': 'Repo', 'Value': 'ALL'}],
                      'Value': sum(r['live'] for r in results), 'Unit': 'Count'})
@@ -2814,10 +2885,10 @@ def deliver(repo, cfg, subnets, job, size):
 TICK_FIND_SECONDS = 8
 TICK_LAUNCH_SECONDS = 8
 TICK_CALL_BUDGET = 20       # GitHub calls per repo per tick to find jobs: the queued-run list's pages and their job lists
-TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy')
+TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy', 'ineligible kvm job')
 # Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
 # PollerQueuedUnlaunched (a burst at its cap is the cap working); LaunchRefusals and Throttled say when these bind.
-TICK_AT_LIMIT = ('cap', 'deferred')
+TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
 
 
 def tick_jobs(repo, cfg, pat, complete):
@@ -2916,7 +2987,7 @@ def tick(repos, subnets, context):
                 outcome = 'error'
                 print(f'{repo}: tick launch for job {job_id} failed: {type(error).__name__}: {error}')
             calls[repo] = calls.get(repo, 0) + GITHUB_CALLS[0] - before
-        if outcome in TICK_AT_LIMIT and repo not in stopped:
+        if outcome in ('cap', 'deferred') and repo not in stopped:
             stopped[repo] = outcome   # as the reconcile: once at a cap, every later job of the repo waits too
         if outcome in TICK_HANDLED:
             handled[repo].add(str(job_id))

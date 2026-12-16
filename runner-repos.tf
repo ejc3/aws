@@ -1,9 +1,12 @@
 # runner-repos.tf
 #
-# Self-hosted runners for repos other than ejc3/fcvm. Today the runner system serves exactly
-# one repo on bare metal; CoderColton/colton-games, dolphin-labs-hq/dolphin-labs,
-# dolphin-labs-hq/dolphin-films, dolphin-labs-hq/dolphin-maps, ejc3/imagine and ejc3/constellation are on
-# ordinary x86 spot instances (their jobs need no KVM).
+# Self-hosted runners for repos other than ejc3/fcvm. ejc3/fcvm keeps its own bare-metal
+# controller (runner-autoscale.tf) backed by /github-runner/pat. CoderColton/colton-games,
+# dolphin-labs-hq/dolphin-labs, dolphin-labs-hq/dolphin-films, dolphin-labs-hq/dolphin-maps,
+# ejc3/imagine and ejc3/constellation run on ordinary x86 spot instances via Pattern C
+# (runner-app.tf); dolphin-labs-hq/dolphin-labs additionally has an opt-in bare-metal ARM64
+# KVM lane ([self-hosted, linux, arm64, kvm, fcvm], bounded by var.dolphin_fcvm_kvm_max_runners)
+# on its own repository credential without ever touching /github-runner/pat.
 #
 # STEP 1 (this file, for now): each repo's controller token. A runner registration token needs
 # repo ADMIN, so each repo's owner mints a fine-grained token limited to that one repo with

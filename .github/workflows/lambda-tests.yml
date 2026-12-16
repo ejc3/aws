@@ -303,6 +303,8 @@ jobs:
         run: python3 -S -B scripts/test-app-runner-image.py
       - name: App-repo runners launch in Ohio first, fall back to us-west-1, read every region and keep the control plane in us-west-1 (offline)
         run: python3 -S -B scripts/test-app-runner-regions.py
+      - name: Dolphin Labs opt-in bare-metal arm64 KVM runner lane routing, cap, bootstrap and isolation (offline)
+        run: python3 -S -B scripts/test-app-runner-kvm.py
 
       - name: Console capture redacts private keys before archiving (offline)
         run: python3 -S -B scripts/test-console-capture-redaction.py
