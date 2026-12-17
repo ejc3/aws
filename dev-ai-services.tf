@@ -49,6 +49,11 @@ data "aws_iam_policy_document" "elevenlabs_read" {
     resources = [aws_secretsmanager_secret.stability_api_key.arn]
   }
   statement {
+    sid       = "ReadTheMeshyKey"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.meshy_api_key.arn]
+  }
+  statement {
     sid       = "ReadTheSunoSessionCookie"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.suno_cookie.arn]
@@ -57,6 +62,16 @@ data "aws_iam_policy_document" "elevenlabs_read" {
     sid       = "ReadTheRunCloudKey"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.run_cloud_api_key.arn]
+  }
+  statement {
+    sid       = "ReadTheFamilyTelegramBotToken"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.family_telegram_bot.arn]
+  }
+  statement {
+    sid       = "ReadTheLightsTrackingKey"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.lights_tracking_api_key.arn]
   }
 }
 
@@ -120,6 +135,32 @@ resource "aws_secretsmanager_secret_policy" "stability_api_key" {
   })
 }
 
+# Meshy (meshy.ai) generates build-time 3D models and textures, from text or an image. Owner, 2026-11-28: "we have a
+# meshy ai key". The Stability boundary exactly: only the container and its read policy here, the value supplied
+# out of band (put-secret-value on stdin), the same administration and two dev-role readers, and finished assets,
+# never this key, go into apps.
+resource "aws_secretsmanager_secret" "meshy_api_key" {
+  name                    = "games/meshy-api-key"
+  description             = "Meshy AI API key for build-time 3D assets; value supplied out of band."
+  recovery_window_in_days = 7
+  tags                    = { Name = "games/meshy-api-key", Project = "games" }
+}
+
+resource "aws_secretsmanager_secret_policy" "meshy_api_key" {
+  secret_arn = aws_secretsmanager_secret.meshy_api_key.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheDevBoxesCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.meshy_api_key.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.elevenlabs_readers) } }
+    }]
+  })
+}
+
 # Suno's unofficial offline utility uses an authenticated session, not an API key.
 # The owner supplies the cookie through Secrets Manager after login; Terraform must
 # never read its value. Its read boundary matches the other creative credentials.
@@ -172,7 +213,9 @@ resource "aws_secretsmanager_secret_policy" "run_cloud_api_key" {
 }
 
 locals {
-  run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn])
+  # The reaper deletes left-running sessions; the broker (run-cloud-broker.tf) leases simulators for CI;
+  # spend-crawl.tf reads the billing counters.
+  run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn, aws_iam_role.run_cloud_broker.arn, aws_iam_role.spend_crawl.arn])
 }
 
 # Reuse elevenlabs_read above: dev-server-role is already at its managed-policy
@@ -241,7 +284,9 @@ resource "aws_secretsmanager_secret_policy" "browserbase" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.browserbase.arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers) } }
+      # spend-crawl.tf reads the usage counters. Named here, not in browserbase_readers, which the search and fetch keys
+      # share (search_fetch_api_key_readers): the crawler reads this secret only.
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers, [aws_iam_role.spend_crawl.arn]) } }
     }]
   })
 }
@@ -306,7 +351,9 @@ resource "aws_secretsmanager_secret_policy" "search_fetch_api_key" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.search_fetch_api_key[each.key].arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers) } }
+      # spend-crawl.tf reads the DeepSeek balance and the ScrapingDog credits: those two keys only, never Exa's.
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers,
+      contains(local.spend_crawl_search_keys, each.key) ? [aws_iam_role.spend_crawl.arn] : []) } }
     }]
   })
 }
@@ -370,6 +417,8 @@ resource "aws_secretsmanager_secret_policy" "app_store_connect" {
         aws_iam_role.dolphin_labs_testflight.arn,
         aws_iam_role.kid_sports_highlights_testflight.arn,
         aws_iam_role.dolphin_maps_testflight.arn,
+        aws_iam_role.dolphin_labs_family_testflight.arn,
+        aws_iam_role.dolphin_labs_costume_testflight.arn,
         aws_iam_role.dev_server.arn,
       ]) } }
     }]
@@ -580,6 +629,39 @@ resource "aws_secretsmanager_secret_policy" "abliteration_api_key" {
   })
 }
 
+# InstaBox (instabox.sh: Linux and macOS machines for agents, and hosted CI runners; owner, 2026-12-07, to compare its
+# Macs with Namespace's and our own). JSON {"INSTABOX_API_KEY": "ibk_..."}, set out of band (put-secret-value from
+# stdin), never in git or state. API: https://api.instabox.sh, header X-API-Key; GET /v1/usage is the month's cost.
+# Readers: administration, dev-server-role (both metal boxes; granted in assume-constellation-terraform,
+# constellation-account.tf, since dev-server-role holds 20 of 20 managed policies) and nextjs-dev-role for the owner's
+# nextjs-ct container (nextjs-dev-fcvm-parity.tf; every member container is denied it: the key starts billed machines,
+# and a macOS lease bills 24 hours at least).
+resource "aws_secretsmanager_secret" "instabox_api_key" {
+  name                    = "instabox/api-key"
+  description             = "InstaBox API key (JSON INSTABOX_API_KEY). Value set out of band; see dev-ai-services.tf."
+  recovery_window_in_days = 7
+  tags                    = { Name = "instabox/api-key", Project = "dev" }
+}
+
+locals {
+  instabox_api_key_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]
+}
+
+resource "aws_secretsmanager_secret_policy" "instabox_api_key" {
+  secret_arn = aws_secretsmanager_secret.instabox_api_key.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheOwnersBoxesCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.instabox_api_key.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.instabox_api_key_readers) } }
+    }]
+  })
+}
+
 # DeepSeek on Amazon Bedrock for nextjs-dev-role (every nextjs-ct container), the same two models dev-server-role has
 # (BedrockRuntimeInvoke in dev-instance-common.tf), for opencode (dev-user-data.tf's opencode_user_setup, run in every
 # container). Owner, 2026-10-21: "get deepseek working on the nextjs box ... fcvm has it". The account is already
@@ -606,4 +688,109 @@ resource "aws_iam_policy" "nextjs_dev_bedrock_deepseek" {
 resource "aws_iam_role_policy_attachment" "nextjs_dev_bedrock_deepseek" {
   role       = aws_iam_role.nextjs_dev.name
   policy_arn = aws_iam_policy.nextjs_dev_bedrock_deepseek.arn
+}
+
+# Family's Telegram bot (constellation docs/FAMILY.md, "Messaging surfaces"): JSON {"TELEGRAM_BOT_TOKEN": ...}, issued by
+# BotFather to the owner. The owner's, as family/apple-development is (family-apple-signing.tf): the secret's own policy
+# decides, so no identity policy and no member session issued before an apply can reach it. Read: administration, the
+# metal boxes (dev-server-role, through elevenlabs_read) and the owner's nextjs-ct container session (ct-ejc3). Put:
+# administration and that session, so the agent the owner handed the token to stores it. Every member container is a
+# different ct-<member> session and is refused. Terraform owns only the container and its policy, never the value.
+resource "aws_secretsmanager_secret" "family_telegram_bot" {
+  name                    = "family/telegram-bot"
+  description             = "Family's Telegram bot token (BotFather); value supplied out of band, never in git."
+  recovery_window_in_days = 7
+  tags                    = { Name = "family/telegram-bot", Project = "constellation" }
+}
+
+resource "aws_secretsmanager_secret_policy" "family_telegram_bot" {
+  secret_arn = aws_secretsmanager_secret.family_telegram_bot.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OwnerContainerReadAndSet"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.nextjs_dev.arn }
+        Action    = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
+        Resource  = aws_secretsmanager_secret.family_telegram_bot.arn
+        Condition = { StringEquals = { "aws:userid" = local.family_apple_owner_session } }
+      },
+      {
+        Sid       = "OnlyAdministrationTheMetalBoxesAndTheOwnerRead"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "secretsmanager:GetSecretValue"
+        Resource  = aws_secretsmanager_secret.family_telegram_bot.arn
+        # On rollback to the shared host (nextjs_ct_serving false) only administration and the metal boxes read it.
+        Condition = merge(
+          { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } },
+          local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.family_apple_owner_session } } : {},
+        )
+      },
+      {
+        Sid       = "OnlyAdministrationAndTheOwnerSet"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:UpdateSecretVersionStage"]
+        Resource  = aws_secretsmanager_secret.family_telegram_bot.arn
+        Condition = merge(
+          { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } },
+          local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.family_apple_owner_session } } : {},
+        )
+      },
+    ]
+  })
+}
+
+# Lights' package tracking (constellation docs/LIGHTS.md, a bought box's delivery date): the 17TRACK Tracking API key, a
+# plain string. 17TRACK signs its webhooks with this same key (SHA-256 of body + "/" + key), so there is no second
+# secret. The owner's, in family/telegram-bot's shape: its own policy admits administration, the metal boxes (read,
+# through elevenlabs_read) and the owner's nextjs-ct container session (read and put, so the agent that made the key in
+# 17TRACK's dashboard stores it from the page on stdin). Every member container is refused. Terraform owns only the
+# container and its policy, never the value.
+resource "aws_secretsmanager_secret" "lights_tracking_api_key" {
+  name                    = "lights/tracking-api-key"
+  description             = "Lights package tracking: the 17TRACK Tracking API key (also verifies its webhooks); value supplied out of band, never in git."
+  recovery_window_in_days = 7
+  tags                    = { Name = "lights/tracking-api-key", Project = "constellation" }
+}
+
+resource "aws_secretsmanager_secret_policy" "lights_tracking_api_key" {
+  secret_arn = aws_secretsmanager_secret.lights_tracking_api_key.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OwnerContainerReadAndSet"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.nextjs_dev.arn }
+        Action    = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
+        Resource  = aws_secretsmanager_secret.lights_tracking_api_key.arn
+        Condition = { StringEquals = { "aws:userid" = local.family_apple_owner_session } }
+      },
+      {
+        Sid       = "OnlyAdministrationTheMetalBoxesAndTheOwnerRead"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "secretsmanager:GetSecretValue"
+        Resource  = aws_secretsmanager_secret.lights_tracking_api_key.arn
+        Condition = merge(
+          { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn]) } },
+          local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.family_apple_owner_session } } : {},
+        )
+      },
+      {
+        Sid       = "OnlyAdministrationAndTheOwnerSet"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:UpdateSecretVersionStage"]
+        Resource  = aws_secretsmanager_secret.lights_tracking_api_key.arn
+        Condition = merge(
+          { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } },
+          local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.family_apple_owner_session } } : {},
+        )
+      },
+    ]
+  })
 }

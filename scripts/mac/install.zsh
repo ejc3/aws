@@ -39,7 +39,48 @@ PLIST
   "$bin/mac-agents-md"
 }
 
-tools=(mac-build mac-build-shim)
+# A Mac that hosts a CI runner's VM never sleeps while it is on AC (#1284): on 2026-12-06 the Air took a job, entered
+# 'Maintenance Sleep' on AC 3 minutes later for 16 minutes, and GitHub cancelled the job ("lost communication"). The
+# power settings need root (sudo pmset), which setup does not have, so a LaunchAgent holds a caffeinate -s assertion
+# (no system sleep while on AC; -s does nothing on battery, so an unplugged Air still sleeps) for as long as the user is logged in, restarted if it ever exits. The pmset
+# settings are still checked, and the fix printed, because the assertion lasts only while the session does.
+runner_host_awake() {
+  local label=com.ejc3.runner-host-awake agent=$HOME/Library/LaunchAgents/com.ejc3.runner-host-awake.plist
+  mkdir -p "${agent:h}"
+  cat > "$agent.new" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/caffeinate</string><string>-s</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+PLIST
+  # launchd keeps the definition it loaded: a changed plist is reloaded (this restarts only caffeinate).
+  if ! cmp -s "$agent.new" "$agent"; then
+    mv -f "$agent.new" "$agent"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    # bootout returns before launchd has removed the job (it stops caffeinate first); wait so the bootstrap below runs.
+    local tries=0
+    while launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; do
+      (( ++tries <= 60 )) || { echo "mac-setup: the old keep-awake LaunchAgent did not unload within 30 seconds" >&2; return 1; }
+      sleep 0.5
+    done
+  else
+    rm -f "$agent.new"
+  fi
+  launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
+    || launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+    || echo "mac-setup: the keep-awake LaunchAgent is not loaded (no GUI session); it loads at the next login" >&2
+  local ac
+  ac=$(pmset -g custom 2>/dev/null | sed -n '/^AC Power:/,/^[^ ]/p' | awk '$1 == "sleep" || $1 == "standby" || $1 == "powernap" {print $1 "=" $2}' | tr '\n' ' ')
+  if [[ " $ac" != *" sleep=0 "* || " $ac" == *" standby=1 "* || " $ac" == *" powernap=1 "* ]]; then
+    echo "mac-setup: WARNING: this Mac hosts a CI runner and may sleep on AC ($ac); run: sudo pmset -c sleep 0 standby 0 powernap 0 disksleep 0" >&2
+  fi
+}
+
+tools=(mac-build mac-build-shim mac-device)
 if [[ $mode = --build-only ]]; then
   mkdir -p -m 700 "$HOME/agent-work"
   chmod 700 "$HOME/agent-work"
@@ -68,6 +109,10 @@ done
 # ~/.local/bin first on PATH in every zsh, non-interactive SSH sessions included: a managed block at the
 # end of ~/.zshenv, whatever else the file does to PATH (otherwise /usr/bin/swift would bypass the cap).
 /bin/sh "$src/set-zshenv.sh" "$HOME/.zshenv" "$mode"
+if [[ -f "$src/antigravity-install.sh" ]]; then
+  /bin/bash "$src/antigravity-install.sh"
+  /usr/bin/perl "$src/antigravity-owner-models.pl"
+fi
 for t in swift xcodebuild xcrun; do
   got=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -c "command -v $t")
   [ "$got" = "$bin/$t" ] || { echo "mac-setup: a non-interactive zsh finds $t at $got, not $bin/$t" >&2; exit 1; }
@@ -78,7 +123,14 @@ if [[ $mode = --build-only ]]; then
   # template from this repository and what is on the machine now, rewritten hourly by a LaunchAgent so
   # the attached devices it lists stay current.
   /bin/zsh "$src/ios-toolchain.zsh"
+  # tmux for agents' long-running sessions on the host: the toolchain's copy, first on PATH like the other tools.
+  if [ -e "$bin/tmux" ] && [ ! -L "$bin/tmux" ]; then
+    echo "mac-setup: $bin/tmux exists and is not our link; leaving it" >&2
+  else
+    ln -sfn "$HOME/agent-tools/tmux/bin/tmux" "$bin/tmux"
+  fi
   agents_md mini "$src/mini-AGENTS.md"
+  runner_host_awake
   echo "mac-setup: ~/AGENTS.md written (and hourly); the iOS toolchain is in ~/agent-tools (source ~/agent-tools/env.zsh)"
   echo "mac-setup: build tools ready in $bin; create each workspace with mktemp -d ~/agent-work/task.XXXXXXXX"
   "$bin/mac-build" --status
@@ -124,7 +176,16 @@ else
   /bin/sh "$src/peekaboo-install.sh"
 fi
 
-agents_md mac "$src/mac-AGENTS.md"
+# mac-setup.sh sends exactly one of the desktop templates: the owner's MacBook Pro or MacBook Air, or a family member's.
+if [ -f "$src/member-mac-AGENTS.md" ]; then
+  agents_md member "$src/member-mac-AGENTS.md"
+elif [ -f "$src/air-AGENTS.md" ]; then
+  agents_md mac "$src/air-AGENTS.md"
+  # The Air hosts the air-ci VM (its signing runner).
+  runner_host_awake
+else
+  agents_md mac "$src/mac-AGENTS.md"
+fi
 echo "mac-setup: installed mac-gui, mac-lease, mac-build (+ swift/xcodebuild/xcrun shims), peekaboo, mac-agents-md into $bin; ~/AGENTS.md written (and hourly)"
 "$bin/mac-lease" status | sed 's/^/mac-setup: desktop lease: /'
 "$bin/mac-build" --status | sed 's/^/mac-setup: build /'

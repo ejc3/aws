@@ -106,13 +106,14 @@ class NvmeSetupTests(unittest.TestCase):
         rc, calls, out = run_script({})
         self.assertEqual(rc, 0, out)
         self.assertIn("mkfs.btrfs -f -d raid0 -m raid0 /dev/nvme0n1 /dev/nvme1n1", calls)
+        self.assertIn("mount -o user_subvol_rm_allowed /dev/nvme0n1 ", calls)
         self.assertIn("Setting up btrfs RAID0", out)
 
     def test_a_reboot_reuses_the_filesystem_both_disks_already_carry_and_formats_nothing(self):
         rc, calls, out = run_script(dict(btrfs_disks(), fs_show=fs_show(2)))
         self.assertEqual(rc, 0, out)
         self.assertNotIn("mkfs.btrfs", calls)
-        self.assertIn("mount /dev/nvme0n1", calls)
+        self.assertIn("mount -o user_subvol_rm_allowed /dev/nvme0n1 ", calls)
         self.assertIn("Reusing the existing btrfs filesystem", out)
         self.assertIn("data kept", out)
 
@@ -138,11 +139,28 @@ class NvmeSetupTests(unittest.TestCase):
         rc, calls, out = run_script(dict(btrfs_disks(), fs_show=fs_show(2), mount_fails="1"))
         self.assertEqual(calls.count("mkfs.btrfs"), 1, out)
 
-    def test_an_already_mounted_store_is_left_alone(self):
+    def test_an_already_mounted_store_is_not_reformatted_and_gains_the_subvolume_delete_option(self):
         rc, calls, out = run_script(btrfs_disks(), mounted=True)
         self.assertEqual(rc, 0)
-        self.assertEqual(calls, "")
+        self.assertEqual(len(calls.splitlines()), 1, calls)
+        self.assertTrue(calls.startswith("mount -o remount,user_subvol_rm_allowed "), calls)
+        self.assertNotIn("mkfs", calls)
         self.assertIn("already mounted", out)
+
+    def test_every_store_mount_lets_its_owner_delete_subvolumes(self):
+        """fcvm deletes a torn-down clone's disk subvolume whole with BTRFS_IOC_SNAP_DESTROY. Rootless, that needs
+        user_subvol_rm_allowed on the store's mount; without it fcvm unlinks every disk file, about 900 deletions a
+        second against 7,700 or more. Every mount of /mnt/fcvm-btrfs here and on the runners carries the option."""
+        runner = (ROOT / "runner-autoscale.tf").read_text()
+        for name, text in (("dev-user-data.tf", TF), ("runner-autoscale.tf", runner)):
+            mounts = [line.strip() for line in text.splitlines()
+                      if re.search(r"\bmount\b(?!point)", line) and "/mnt/fcvm-btrfs" in line and "umount" not in line
+                      and not line.strip().startswith(("#", "echo"))]
+            self.assertTrue(mounts, name)
+            for line in mounts:
+                self.assertIn("user_subvol_rm_allowed", line, f"{name}: {line}")
+        block = runner[runner.index("RAID0 already mounted"):]
+        self.assertIn("mount -o remount,user_subvol_rm_allowed /mnt/fcvm-btrfs", block[:400])
 
     def test_an_unknown_root_disk_formats_nothing(self):
         rc, calls, out = run_script({}, root_dev="")
@@ -343,6 +361,83 @@ class ArmNetworkInterfaceTests(unittest.TestCase):
     def test_the_instance_waits_for_the_host_address(self):
         inst = re.search(r'resource "aws_instance" "firecracker_dev" \{(.*?)\n\}\n', self.FC, re.S).group(1)
         self.assertIn("depends_on = [terraform_data.firecracker_dev_host_ipv6]", inst)
+
+
+UNIT_HEREDOC = re.compile(r"cat > /etc/systemd/system/([\w@.-]+\.service) <<-?\s*'?(\w+)'?\n(.*?)\n\2\n", re.S)
+STARTS = {"start", "restart", "try-restart", "reload-or-restart"}
+
+
+def unit_name(token):
+    """agent-session-sync@ubuntu.service, agent-session-sync@$u.service and agent-session-sync@%i.service are one template."""
+    token = token.strip("\"'")
+    return re.sub(r"@[^.]*\.service$", "@.service", token)
+
+
+def unit_orderings():
+    """Every unit the Terraform writes, with the units its After= names: from the heredocs and from scripts/*.service."""
+    units = {}
+    bodies = [(m.group(1), m.group(3)) for tf in ROOT.glob("*.tf") for m in UNIT_HEREDOC.finditer(tf.read_text())]
+    bodies += [(f.name, f.read_text()) for f in (ROOT / "scripts").glob("*.service")]
+    for name, body in bodies:
+        after = units.setdefault(unit_name(name), set())
+        for line in body.splitlines():
+            if line.startswith("After="):
+                after.update(unit_name(u) for u in line[len("After="):].split())
+    return units
+
+
+def ordered_after(target, units):
+    later, grew = set(), True
+    while grew:
+        grew = False
+        for name, after in units.items():
+            if name not in later and (target in after or after & later):
+                later.add(name)
+                grew = True
+    return later
+
+
+def blocking_starts(text, units):
+    """Lines that start one of `units` and wait for it: start/restart, or enable --now, without --no-block."""
+    found = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for cmd in re.findall(r"systemctl\s+([^|;&]*)", line):
+            words = cmd.split()
+            starts = STARTS & set(words) or ("enable" in words and "--now" in words)
+            if starts and "--no-block" not in words and any(unit_name(w) in units for w in words):
+                found.append((n, line.strip()))
+    return found
+
+
+class BootOrderTests(unittest.TestCase):
+    """At boot dev-selfupdate may install a new launcher and a new agent-active-dirs. The launchers that read the
+    picker wait for it, and the script it runs never waits for a unit ordered after it (that start would wait on
+    the self-update's own job until its timeout)."""
+
+    def test_both_readers_of_the_picker_wait_for_the_self_update_themselves(self):
+        # Directly, not through each other: an ordering through fcvm-claude-rc holds only when that unit has a job.
+        units = unit_orderings()
+        for reader in ("fcvm-claude-rc.service", "agent-session-sync@.service"):
+            self.assertIn("dev-selfupdate.service", units[reader], reader)
+
+    def test_no_script_waits_on_a_unit_ordered_after_the_self_update(self):
+        later = ordered_after("dev-selfupdate.service", unit_orderings())
+        bad = [(tf.name, n, line) for tf in sorted(ROOT.glob("*.tf")) for n, line in blocking_starts(tf.read_text(), later)]
+        self.assertEqual(bad, [])
+
+    def test_the_scan_finds_a_blocking_start(self):
+        later = {"fcvm-claude-rc.service", "agent-session-sync@.service"}
+        text = textwrap.dedent("""\
+            systemctl enable --now fcvm-claude-rc.service >/dev/null 2>&1 || true
+            systemctl is-active --quiet agent-session-sync@ubuntu.service || systemctl start agent-session-sync@ubuntu.service || true
+            systemctl start --no-block "agent-session-sync@$u.service"
+            systemctl enable fcvm-claude-rc.service
+            # systemctl start fcvm-claude-rc.service
+            systemctl start codex-rc@ubuntu.service
+            """)
+        self.assertEqual([n for n, _ in blocking_starts(text, later)], [1, 2])
 
 
 if __name__ == "__main__":

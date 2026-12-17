@@ -2,7 +2,9 @@
 """Offline tests for fcvm-fleet.tf and modules/fcvm-fleet-region (ejc3/aws#606): the fleet's network admits TCP 443 only,
 the GPU hosts and the coordinator stay off until their gates and inputs exist, and the coordinator's role reaches GPU hosts
 and EC2 tiles from their templates only."""
+import ipaddress
 import re
+import shlex
 import importlib.util
 import json
 import os
@@ -272,15 +274,32 @@ class HostTests(unittest.TestCase):
             for label, (join, forward) in bypasses.items():
                 for actual, marker in ((unlisted, enforced), (image, "")):
                     cases.append((actual, approved_prefix, agent_args, "8", "0", False, marker, join, forward))
-            allow = ("forward ip6 daddr { 2001:db8:1:2:3::e, 2001:db8:1:2:3::f, "
-                     "2001:db8:1:2:3::10, 2001:db8:1:2:3::11 } tcp dport 25565 return")
+            cases = [case + ("4",) for case in cases]
+            # The deployment's count is the most servers (ejc3/fcvm#2119): the agent may run fewer (an image whose agent
+            # runs only 4), never more, and its count must be a plain number.
+            for args, most, allowed in (("--windows 4 --minecraft 16", "16", True), ("--windows 4 --minecraft 4", "16", True),
+                                        ("--windows 4 --minecraft 17", "16", False), ("--windows 4 --minecraft 016", "16", False),
+                                        ("--windows 4 --minecraft 0", "16", False), ("--windows 4 --minecraft 5", "4", False),
+                                        ("--windows 4 --minecraft 16", "1025", False)):
+                cases.append((image, approved_prefix, args, "8", "0", allowed, "", live_join, live_forward, most))
+            def allow_for(args):
+                servers = int(shlex.split(args)[shlex.split(args).index("--minecraft") + 1])
+                first = 2 + 8 + 4
+                net = ipaddress.IPv6Network(approved_prefix)
+                return ("forward ip6 daddr { " + ", ".join(str(net[i]) for i in range(first, first + servers))
+                        + " } tcp dport 25565 return")
+            allow = allow_for(agent_args)
+            self.assertEqual(allow, "forward ip6 daddr { 2001:db8:1:2:3::e, 2001:db8:1:2:3::f, "
+                                    "2001:db8:1:2:3::10, 2001:db8:1:2:3::11 } tcp dport 25565 return")
             labels = {rules: label for label, rules in bypasses.items()}
-            for actual, prefix, args, gpu_count, status, forward_allowed, limits, join, forward in cases:
+            for actual, prefix, args, gpu_count, status, forward_allowed, limits, join, forward, most in cases:
+                if forward_allowed:
+                    allow = allow_for(args)
                 with self.subTest(labels.get((join, forward), ""), actual=actual, prefix=prefix, args=args,
-                                  gpu_count=gpu_count, status=status, limits=limits, join=join, forward=forward):
+                                  gpu_count=gpu_count, status=status, limits=limits, join=join, forward=forward, most=most):
                     limits_env.write_text(limits)
                     result = subprocess.run(
-                        ["/bin/bash", "-x", "-c", script, "--", "open", approved_list, gpu_count, "4", "4"],
+                        ["/bin/bash", "-x", "-c", script, "--", "open", approved_list, gpu_count, "4", most],
                         env=dict(os.environ, BOOT_AMI=actual, PREFIX=prefix, NFT_STATUS=status, IP6_JOIN=join,
                                  IP6_FORWARD=forward, FCVM_JAVA_GUARD_WAIT="0",
                                  FLEET_AGENT_ARGS=args, WINDOWS_AGENT_ARGS="--windows-image /fixture/windows"),
@@ -464,7 +483,7 @@ class HostTests(unittest.TestCase):
                                r'\["host/x86_64/0e910245"\]\.ids, data\.aws_ami_ids\.fcvm_ami_build_region_copies'
                                r'\["host/x86_64/cad0ddad"\]\.ids\)\n')
         guard = MOD.split('%{if length(var.potato_host_amis) > 0~}\n', 1)[1].split("    unset token boot_ami\n", 1)[0]
-        self.assertEqual(guard.count("--minecraft ${var.minecraft_count}"), 1)
+        self.assertEqual(guard.count("--minecraft $mc"), 1)
         # the nested Windows case, rendered as Terraform does when the list is not empty
         windows_if = "      %{if length(var.windows_host_amis) > 0~}\n"
         minecraft_if = "      %{if length(var.minecraft_host_amis) > 0~}\n"
@@ -507,11 +526,42 @@ class HostTests(unittest.TestCase):
             ):
                 with self.subTest(actual=actual):
                     result = subprocess.run(
-                        ["/bin/bash", "-eux", "-c", "agent_args='--phones 2'\n" + boot + '\nprintf "%s" "$agent_args"'],
+                        ["/bin/bash", "-eux", "-c", "agent_args='--phones 2'\nmc=4\n" + boot + '\nprintf "%s" "$agent_args"'],
                         env=dict(os.environ, BOOT_AMI=actual), capture_output=True, text=True, check=True, timeout=5,
                     )
                     self.assertEqual(result.stdout, expected)
                     self.assertNotIn("fixture-token", result.stderr)
+
+    def test_minecraft_servers_are_the_most_the_booted_images_agent_runs(self):
+        # An agent from before ejc3/fcvm#2119 allocated 4 published Minecraft ports and refuses a fifth server, and then
+        # the host's agent does not start at all: the bootstrap gives an image no more servers than its build wrote into
+        # /etc/fcvm-fleet/minecraft.env (MINECRAFT_SERVERS_MAX, ejc3/fcvm fleet/ami/host/build.sh), and 4 without it.
+        start = MOD.index("    mc=$( {")
+        lines = MOD[start:].split("\n", 2)[:2]
+        self.assertTrue(lines[1].startswith("    mc=$${mc:-4};"), lines)
+        shell = textwrap.dedent("\n".join(lines)).replace("$${", "${")
+        self.assertNotIn("%{", shell)
+        with tempfile.TemporaryDirectory() as temp:
+            env = Path(temp) / "minecraft.env"
+            shell = shell.replace("/etc/fcvm-fleet/minecraft.env", str(env))
+            enforced = "MINECRAFT_JOIN_LIMITS=enforced\n"
+            for name, marker, most, want in (
+                ("an image from before the line", enforced, 16, "4"),
+                ("no minecraft.env", None, 16, "4"),
+                ("an image whose agent runs 1024", enforced + "MINECRAFT_SERVERS_MAX=1024\n", 16, "16"),
+                ("the deployment asks for fewer than 4", enforced + "MINECRAFT_SERVERS_MAX=1024\n", 2, "2"),
+                ("an image whose agent runs 8", "MINECRAFT_SERVERS_MAX=8\n", 16, "8"),
+                ("anything else on the line is not the line", "MINECRAFT_SERVERS_MAX=1024 # x\n", 16, "4"),
+                ("zero is not a count", "MINECRAFT_SERVERS_MAX=0\n", 16, "4"),
+                ("the last line counts", "MINECRAFT_SERVERS_MAX=8\nMINECRAFT_SERVERS_MAX=12\n", 16, "12"),
+            ):
+                with self.subTest(name):
+                    env.unlink(missing_ok=True)
+                    if marker is not None:
+                        env.write_text(marker)
+                    result = subprocess.run(["/bin/bash", "-eu", "-c", shell.replace("${var.minecraft_count}", str(most))
+                                             + '\nprintf "%s" "$mc"'], capture_output=True, text=True, check=True, timeout=5)
+                    self.assertEqual(result.stdout, want)
 
     def test_factory_host_needs_both_local_image_and_agent_support_for_each_extra_mode(self):
         # Feed the actual fallback shell fake read-only probes, using a non-default
@@ -542,7 +592,7 @@ exit 1
             shell = (textwrap.dedent(fallback).replace('/usr/local/bin/fcvm', str(fcvm))
                      .replace('/usr/bin/podman', str(podman))
                      .replace('/etc/fcvm-fleet/windows.env', str(windows_env))
-                     .replace('${var.minecraft_count}', '3')
+                     .replace('$mc', '3')
                      .replace('${var.windows_count}', '2'))
             potato_image = 'localhost/fcvm-potato:fleet'
             minecraft_image = 'localhost/fcvm-minecraft:fleet'
@@ -1341,36 +1391,59 @@ class SlotV4Tests(unittest.TestCase):
         base = decl["gpu_host_ipv4"]["base"]
         self.assertIn('fcvm_fleet_published_ports    = jsondecode(file("${path.module}/fcvm-fleet-published-ports.json"))', TF)
         self.assertIn("fcvm_fleet_slot_tls_port_base = local.fcvm_fleet_published_ports.gpu_host_ipv4.base", TF)
-        for local, mode in (("fcvm_fleet_host_gpu_slots", "slot"), ("fcvm_fleet_host_windows", "windows"),
-                            ("fcvm_fleet_host_minecraft", "minecraft")):
+        for local, mode in (("fcvm_fleet_host_gpu_slots", "slot"), ("fcvm_fleet_host_windows", "windows")):
             self.assertRegex(TF, rf"{local}\s+= local\.fcvm_fleet_tls_port_ranges\.{mode}\.count\b")
+        # Minecraft's range is host-local (ejc3/fcvm#2119): its count is the agent's ceiling, not --minecraft, which is a
+        # setting of its own per environment, within that ceiling.
+        self.assertFalse(ranges["minecraft"]["published"])
+        stage_mc = int(re.search(r"(?m)^  fcvm_fleet_host_minecraft\s+= (\d+)$", TF)[1])
+        prod_mc = int(re.search(r"(?m)^  fcvm_fleet_prod_host_minecraft\s+= (\d+)$", TF)[1])
+        for count in (stage_mc, prod_mc):
+            self.assertTrue(0 < count <= ranges["minecraft"]["count"], count)
         self.assertNotRegex(TF, r"fcvm_fleet_slot_tls_port_base\s+=\s+\d", "the base is a literal again")
         # Every region's range is one expression over the declaration; regions differ only in which modes they admit.
         ports = re.search(r"  fcvm_fleet_ipv4_viewer_ports = \{(.*?)\n  \} \}", TF, re.S)[1]
-        self.assertIn("from = local.fcvm_fleet_slot_tls_port_base + min([for m in modes : "
-                      "local.fcvm_fleet_tls_port_ranges[m].offset]...)", ports)
-        self.assertIn("to   = local.fcvm_fleet_slot_tls_port_base + max([for m in modes : "
-                      "local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count]...) - 1", ports)
+        self.assertIn("from = local.fcvm_fleet_slot_tls_port_base + min(concat([for m in modes : "
+                      "local.fcvm_fleet_tls_port_ranges[m].offset], [for r in local.fcvm_fleet_ipv4_retired_ports[region] : "
+                      "r.offset])...)", ports)
+        self.assertIn("to   = local.fcvm_fleet_slot_tls_port_base + max(concat([for m in modes : "
+                      "local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count], "
+                      "[for r in local.fcvm_fleet_ipv4_retired_ports[region] : r.offset + r.count])...) - 1", ports)
+        retired_blk = re.search(r"  fcvm_fleet_ipv4_retired_ports = \{(.*?)\n  \}", TF, re.S)[1]
+        self.assertIn('"us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? '
+                      "local.fcvm_fleet_published_ports.gpu_host_ipv4.retired : []", retired_blk)
+        self.assertRegex(retired_blk, r'(?m)^    "us-east-2" = \[\]$')
+        self.assertRegex(retired_blk, r'(?m)^    "us-west-2" = \[\]$')
         self.assertNotRegex(ports, r"\b20\d\d\d\b", "a port number is written into the expression")
         # Only us-east-1 may add the extra ports; closing its gate reuses the ordinary GPU slot range.
         gate = "fcvm_fleet_extra_ipv4_viewer_ports_enabled"
         self.assertRegex(block(f'variable "{gate}"'), r"(?m)^  default\s*= true$")
         modes = re.search(r"  fcvm_fleet_ipv4_viewer_modes = \{(.*?)\n  \}", TF, re.S)[1]
         self.assertIn(f'"us-east-1" = var.{gate} ? [', modes)
-        self.assertIn('for m in keys(local.fcvm_fleet_tls_port_ranges) : m if m != "aggregate" || local.fcvm_fleet_aggregated', modes)
+        self.assertIn('for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated)', modes)
         self.assertIn('] : ["slot"]', modes)
         self.assertRegex(modes, r'(?m)^    "us-east-2" = \["slot"\]$')
         self.assertRegex(modes, r'(?m)^    "us-west-2" = \["slot"\]$')
         self.assertIn("fcvm_fleet_aggregate_tls_port = local.fcvm_fleet_slot_tls_port_base + "
                       "local.fcvm_fleet_tls_port_ranges.aggregate.offset", TF)
-        # What that evaluates to today: the range admits every place, and the aggregator's port is the one after.
-        end = max(r["offset"] + r["count"] for m, r in ranges.items() if m != "aggregate")
+        # What that evaluates to today: the published ranges and the retired Minecraft ports (an agent from before
+        # ejc3/fcvm#2119 listens there) admit 20200 to 20215, as before the move; the aggregator's port is the one after.
+        retired = decl["gpu_host_ipv4"]["retired"]
+        end = max([r["offset"] + r["count"] for m, r in ranges.items() if r["published"] and m != "aggregate"] +
+                  [r["offset"] + r["count"] for r in retired])
         self.assertEqual((base, base + end - 1, base + ranges["aggregate"]["offset"]), (20200, 20215, 20216))
-        self.assertEqual({m: (base + r["offset"], r["count"]) for m, r in ranges.items()},
-                         {"slot": (20200, 8), "windows": (20208, 4), "minecraft": (20212, 4), "aggregate": (20216, 1)})
-        # The counts the agent is started with are the ones the range was sized for, in every region.
+        self.assertEqual({m: (base + r["offset"], r["count"], r["published"]) for m, r in ranges.items()},
+                         {"slot": (20200, 8, True), "windows": (20208, 4, True), "aggregate": (20216, 1, True),
+                          "minecraft": (21200, 1024, False), "starts": (22224, 1, False)})
+        self.assertEqual([(r["mode"], base + r["offset"], r["count"]) for r in retired], [("minecraft", 20212, 4)])
+        # No host-local port is inside the span any region admits.
+        published_end = base + max(r["offset"] + r["count"] for r in ranges.values() if r["published"])
+        for mode, r in ranges.items():
+            if not r["published"]:
+                self.assertGreater(base + r["offset"], published_end, mode)
+        # The counts the agent is started with: Windows the range was sized for, Minecraft the environment's own.
         self.assertIn('agent_args="$agent_args --windows ${var.windows_count}"', MOD)
-        self.assertIn('agent_args="$agent_args --minecraft ${var.minecraft_count}"', MOD)
+        self.assertEqual(MOD.count('agent_args="$agent_args --minecraft $mc"'), 2)
         self.assertEqual(len(re.findall(r"windows_count\s*=\s*local\.fcvm_fleet_host_windows\n", TF)), 3)
         self.assertEqual(len(re.findall(r"minecraft_count\s*=\s*local\.fcvm_fleet_host_minecraft\n", TF)), 3)
         # The agent forwards from the same base.
@@ -1774,6 +1847,17 @@ class StageSubzoneCertificateTests(unittest.TestCase):
         # The broadcast secret names the channel whose stream the metric asks about.
         self.assertIn("channel_arn      = aws_ivs_channel.fcvm_fleet_broadcast[0].arn", (ROOT / "fcvm-fleet-broadcast.tf").read_text())
 
+    def test_host_console_read_is_attached_without_using_the_roles_inline_policy_quota(self):
+        policy = block('resource "aws_iam_policy" "fcvm_fleet_coordinator_host_console"')
+        self.assertIn('Action    = "ec2:GetConsoleOutput"', policy)
+        self.assertIn('Resource  = "arn:aws:ec2:*:*:instance/*"', policy)
+        self.assertIn('"ec2:ResourceTag/Purpose" = "fcvm-fleet-host"', policy)
+        self.assertIn('"aws:RequestedRegion" = local.fcvm_fleet_regions', policy)
+        attach = block('resource "aws_iam_role_policy_attachment" "fcvm_fleet_coordinator_host_console"')
+        self.assertIn("role       = aws_iam_role.fcvm_fleet_coordinator_task.name", attach)
+        self.assertIn("policy_arn = aws_iam_policy.fcvm_fleet_coordinator_host_console.arn", attach)
+        self.assertNotIn("ec2:GetConsoleOutput", block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"'))
+
 
 def tf_code(text):
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#")) + "\n"
@@ -1901,7 +1985,7 @@ class ProdStackTests(unittest.TestCase):
         staging = block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"')
         sids = lambda text: set(re.findall(r'Sid\s+= "(\w+)"', text))
         prod_only = {"StateObjectEarlierVersions", "StateObjectVersionList", "PassTheProdHostAndTileRolesOnly",
-                     "AskWhetherTheProdBroadcastIsLive"}
+                     "AskWhetherTheProdBroadcastIsLive", "ReadFleetHostConsoles"}
         self.assertEqual(sids(launch) | sids(task) - prod_only,
                          sids(staging) - {"PassTheHostAndTileRolesOnly"})
         # The prod scope policy (Fleet=prod) is attached to the prod task role.
@@ -2039,6 +2123,11 @@ class ProdStackTests(unittest.TestCase):
         for arg in ("potato_host_amis", "windows_host_amis", "minecraft_host_amis", "minecraft_java_access",
                     "slot_tls_ports", "windows_count", "minecraft_count", "hosts_enabled"):
             pick = lambda text: re.sub(r"\s+", " ", re.search(r"\n  %s\s+= (.*?)\n  [a-z_]+\s+=" % arg, text, re.S).group(1))
+            if arg == "minecraft_count":
+                # A setting of its own per environment (ejc3/fcvm#2119), no longer a port range's count.
+                self.assertEqual(pick(stage), "local.fcvm_fleet_host_minecraft")
+                self.assertEqual(pick(prod), "local.fcvm_fleet_prod_host_minecraft")
+                continue
             if arg == "hosts_enabled":
                 # The same gate, each for its own stack's list (fcvm-fleet.tf, local.fcvm_fleet_coordinator_host_regions).
                 self.assertEqual(pick(stage), 'local.fcvm_fleet_hosts_enabled && contains(local.fcvm_fleet_coordinator_host_regions.stage, "us-east-1")')
@@ -2199,6 +2288,47 @@ class HostRegionTests(unittest.TestCase):
         for arg in ("ami_release_guarded", "potato_host_amis", "windows_host_amis", "minecraft_host_amis", "minecraft_java_access"):
             self.assertNotIn(arg, west, arg)
         self.assertIn('"us-west-2" = ["slot"]', TF)
+
+
+class LambdaLaneEnableTests(unittest.TestCase):
+    """The staging Lambda lane switch (ejc3/aws#974): off, nothing changes; on, the coordinator runs Lambda tiles from
+    the lane image staging selected in its own repository, and ejc3/fcvm's FLEET_LAMBDA_LANE is on."""
+    lane = (ROOT / "fcvm-fleet-lambda.tf").read_text()
+
+    def test_only_the_release_switch_is_on(self):
+        self.assertRegex(self.lane, r"\n  fcvm_fleet_lambda_lane_release = true\n")
+        self.assertRegex(self.lane, r"\n  fcvm_fleet_lambda_lane\s+= false\n")
+
+    def test_the_coordinator_takes_the_lane_flags_only_with_the_switch_on(self):
+        command = TF.split("fcvm_fleet_coordinator_command = concat(", 1)[1].split("\n  )\n", 1)[0]
+        flags = re.search(r"local\.fcvm_fleet_lambda_lane \? \[(.*?)\] : \[\],", command, re.S)
+        self.assertIsNotNone(flags, "the lane flags are not behind the switch")
+        self.assertEqual(re.findall(r'"(--[a-z-]+)"', flags[1]),
+                         ["--lambda", "--lambda-tiles", "--lambda-role", "--lambda-capacity-provider"])
+        self.assertIn('"aws"', flags[1])
+        self.assertIn("tostring(local.fcvm_lambda_max_tiles)", flags[1])
+        self.assertIn('aws_iam_role.fcvm_lambda_tile["stage"].arn', flags[1])
+        self.assertIn('aws_cloudformation_stack.fcvm_lambda["stage"].outputs["CapacityProviderArn"]', flags[1])
+        self.assertNotIn("--lambda", command.replace(flags[0], ""))
+
+    def test_the_lane_image_is_the_release_pointer_not_a_second_source(self):
+        self.assertNotIn("aws_ecr_image", self.lane)
+        task = block('resource "aws_ecs_task_definition" "fcvm_fleet_coordinator"')
+        self.assertIn("aws_ssm_parameter.fcvm_coordinator_lane.value", task)
+        self.assertEqual(task.count('"FLEET_LAMBDA_IMAGE"'), 1)
+
+    def test_the_switch_needs_aggregated_streaming_and_sets_fcvms_variable(self):
+        guard = block('resource "terraform_data" "fcvm_fleet_lambda_lane_needs"', self.lane)
+        self.assertIn("count = local.fcvm_fleet_lambda_lane ? 1 : 0", guard)
+        self.assertIn("condition     = local.fcvm_fleet_aggregated", guard)
+        self.assertIn('condition     = nonsensitive(aws_ssm_parameter.fcvm_coordinator_lane.value) != "none"', guard)
+        variable = block('resource "github_actions_variable" "fcvm_fleet_lambda_lane"', self.lane)
+        self.assertIn("count         = (local.fcvm_fleet_lambda_lane_release || local.fcvm_fleet_lambda_lane) ? 1 : 0", variable)
+        self.assertIn('variable_name = "FLEET_LAMBDA_LANE"', variable)
+        self.assertIn('value         = "on"', variable)
+        self.assertIn('repository    = "fcvm"', variable)
+        # Prod's switch is not this one.
+        self.assertNotIn("FLEET_LAMBDA_LANE_PROD", self.lane)
 
 
 if __name__ == "__main__":

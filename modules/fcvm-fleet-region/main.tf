@@ -141,7 +141,7 @@ variable "windows_host_amis" {
 }
 
 variable "minecraft_host_amis" {
-  description = "Exact reviewed host AMIs whose fcvm has Minecraft mode and the tile image; their hosts run four Minecraft servers."
+  description = "Exact reviewed host AMIs whose fcvm has Minecraft mode and the tile image; their hosts run minecraft_count servers, or fewer when the image's minecraft.env says its agent runs fewer (4 without the line)."
   type        = set(string)
   default     = []
 
@@ -175,7 +175,7 @@ variable "minecraft_java_access" {
 }
 
 variable "slot_tls_ports" {
-  description = "The GPU host ports each place's TLS port is forwarded on (GPU slots, then Windows sandboxes, then Minecraft servers), for IPv4 viewers (fcvm fleet agent --tls-publish-base)"
+  description = "The GPU host ports the security group admits for IPv4 viewers beside 443: the published ranges of ejc3/fcvm fleet/published-ports.json (GPU slots, then Windows sandboxes) and its retired ones (fcvm fleet agent --tls-publish-base)"
   type        = object({ from = number, to = number })
 }
 
@@ -185,7 +185,7 @@ variable "windows_count" {
 }
 
 variable "minecraft_count" {
-  description = "Minecraft servers on a host booted from one of minecraft_host_amis (--minecraft); their TLS ports follow the sandboxes'."
+  description = "The most Minecraft servers a host runs (--minecraft); a host runs fewer when its image's minecraft.env says its agent runs fewer (MINECRAFT_SERVERS_MAX, 4 without the line). Their IPv4 listeners are host-local, behind the host's front on 443 (ejc3/fcvm#2119)."
   type        = number
 }
 
@@ -320,6 +320,8 @@ locals {
     systemctl daemon-reload
     %{endif~}
     agent_args='${var.host_agent_args}'
+    mc=$( { /usr/bin/sed -n 's/^MINECRAFT_SERVERS_MAX=\([1-9][0-9]\{0,3\}\)$/\1/p' /etc/fcvm-fleet/minecraft.env 2>/dev/null || :; } | /usr/bin/tail -n 1)
+    mc=$${mc:-4}; [ "$mc" -le ${var.minecraft_count} ] || mc=${var.minecraft_count}
     %{if length(var.potato_host_amis) > 0~}
     # The publisher changes ImageId without changing user data. Check the
     # actual boot image so publishing or rolling back cannot break older agents.
@@ -341,7 +343,7 @@ locals {
       %{if length(var.minecraft_host_amis) > 0~}
       # An agent from an older image has no --minecraft and would refuse it.
       case "$boot_ami" in
-        ${join("|", sort(tolist(var.minecraft_host_amis)))}) agent_args="$agent_args --minecraft ${var.minecraft_count}" ;;
+        ${join("|", sort(tolist(var.minecraft_host_amis)))}) agent_args="$agent_args --minecraft $mc" ;;
       esac
       %{endif~}
     fi
@@ -374,7 +376,7 @@ locals {
         agent_args="$agent_args --potato-players 96"
       fi
       if "$minecraft_present" && grep -Eq -- '^[[:space:]]+--minecraft([[:space:]=]|$)' <<< "$mode_help"; then
-        agent_args="$agent_args --minecraft ${var.minecraft_count}"
+        agent_args="$agent_args --minecraft $mc"
       fi
       if "$windows_present" && grep -Eq -- '^[[:space:]]+--windows([[:space:]=]|$)' <<< "$mode_help"; then
         agent_args="$agent_args --windows ${var.windows_count}"

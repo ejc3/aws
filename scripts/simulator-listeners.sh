@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+#
+# simulator-listeners -- keep the Mac runners' shared labels (ios-simulator, ios-pool, ios-fast, ios-audio; MANAGED below)
+# on exactly the runners listed for each across dolphin-labs-hq, and on no other runner. ios-simulator marks the runners
+# that take iPhone simulator test jobs, one in each Mac's CI VM.
+#
+#   scripts/simulator-listeners.sh            check, and add or remove each managed label where it is wrong
+#   scripts/simulator-listeners.sh --dry-run  print what it would change, change nothing
+#
+# The listeners (owner, 2026-11-27: "MacBook Pro can be used for Mac testing", dolphin-labs #2650):
+#   mini-4               the Mac mini's CI VM `ci` (scripts/mac-vm-setup.sh), which also keeps `mini-simulator`
+#   mini-3               the same VM's other runner, reserved for dolphin-labs' merge queue batches (`ios-queue`). It
+#                        carries no `ios-pool`, so no pull request's pool job takes it and a batch never waits behind
+#                        one (mac-vm-setup.sh, QUEUE_RUNNER; the owner kept the reservation on 2026-12-14). Family's and
+#                        Costume Party's Mac jobs, which ask for this label alone, do take it (owner, 2026-11-29: "We
+#                        have other runners!"). Not #1150: the WebKit hang found there is in every Tart VM, and jobs
+#                        that need WebKit ask for `bare-metal`.
+#   macbook-kidsports-1  the MacBook's pool VM `kidsports-ci` (kid-sports-highlights scripts/ci-vm.sh, under
+#                        TART_HOME=/Volumes/Scratch/.tart-kidsports), its own user `admin`, never the owner's session.
+#                        Out of the pool from 2026-12-06 to 2026-12-14 (#1285: its data volume filled and it took jobs
+#                        without starting a step); back once its VM was restarted and cleaned (dolphin-labs #6312), with
+#                        mac-vm-setup.sh kidsports-ci --simulator-slots installing the hourly disk cleaner that VM never
+#                        had. Retired from heavyweight `ios-pool` jobs on 2026-12-14 (owner, #1374: 4 vCPU, 8 GB RAM,
+#                        USB flash disk, Xcode 27A9275): carries `ios-simulator` without `ios-pool`, like `air-1`, so it
+#                        takes light `ios-simulator`-only jobs and never `native.yml`'s swift test or UI shards.
+#   macrun-unit-06       a rented MacRun M6 (owner, 2026-11-29; 12 cores, 16 GB, Xcode 27.2, iOS 26.5 and 27.2
+#                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
+#                        cannot start connections into it). Registered by hand on the machine itself (its own user
+#                        `runner`, the service actions.runner.dolphin-labs-hq.macrun-unit-06) with ios-pool and this label.
+#                        It also carries ios-audio (#1288, its simulator plays sound) and ios-fast (#1290, fast enough
+#                        for a merge-queue batch's UI part), both kept by MANAGED below; mac-vm-setup.sh gives mini-4
+#                        the same two.
+#   air-1                the MacBook Air's VM `air-ci` (mac-vm-setup.sh; 6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52,
+#                        iOS 26.5): carries both `ios-simulator` and `ios-pool` (owner, 2026-12-14, replacing
+#                        macbook-kidsports-1 in `ios-pool` after #1374/#1375). It replaced air-sign-1, the signing
+#                        runner of dolphin-labs #1891, which never signed anything.
+# Each runner runs one job at a time, so five listeners take five simulator jobs at once, two of them in the mini's VM.
+#
+# It only labels: it never registers, replaces or removes a runner, and needs no registration token. A listener that
+# is not registered stops it with an error (register it where its VM is made). Re-registering a runner with
+# `config.sh --replace` resets its labels, so run this again after one (mac-vm-setup.sh --runners gives mini-3 and
+# mini-4 theirs itself). Needs a gh login with the admin:org scope (gh auth refresh -h github.com -s admin:org).
+set -euo pipefail
+
+CI_ORG=dolphin-labs-hq
+# Each managed label and exactly the runners that carry it (#1364). These four are the labels that were added by hand
+# through the runner-labels API, or that a re-registration made elsewhere can drop, so one list here keeps them: a
+# label below is added to each runner named and removed from every other runner in the organization. Labels not named
+# here (gww-ios, ios-queue, tart-vm, mini, macbook, bare-metal, ...) are never touched. mini-3's and mini-4's must agree
+# with what scripts/mac-vm-setup.sh registers them with (scripts/test-simulator-listeners.py checks it).
+# Plain words, not an associative array: a Mac's /bin/bash is 3.2.
+MANAGED=(
+  "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 air-1"
+  "ios-pool:mini-4 macrun-unit-06 air-1"
+  "ios-fast:mini-4 mini-3 macrun-unit-06"
+  "ios-audio:mini-4 macrun-unit-06"
+)
+
+DRY=""
+case "${1:-}" in
+  "") ;;
+  --dry-run) DRY=1 ;;
+  *) echo "usage: simulator-listeners.sh [--dry-run]" >&2; exit 2 ;;
+esac
+
+# id, name and its labels (lower case, comma-joined), one runner a line.
+runners=$(gh api --paginate "orgs/$CI_ORG/actions/runners?per_page=100" --jq '
+  .runners[] | [.id, .name, ([.labels[].name | ascii_downcase] | join(","))] | @tsv')
+
+act() { # act <what> <gh api args...>
+  echo "   $1"
+  [ -n "$DRY" ] || gh api "${@:2}" --silent
+}
+
+# Every named runner first, so a missing or doubled one changes nothing.
+for entry in "${MANAGED[@]}"; do
+  for name in ${entry#*:}; do
+    count=$(awk -F'\t' -v n="$name" '$2 == n' <<<"$runners" | wc -l | tr -d ' ')
+    [[ $count == 1 ]] || { echo "$name is registered $count times in $CI_ORG, not once: register it where its VM is made" >&2; exit 1; }
+  done
+done
+
+for entry in "${MANAGED[@]}"; do
+  label=${entry%%:*}
+  holders=" ${entry#*:} "
+  changed=0
+  while IFS=$'\t' read -r id name labels; do
+    [[ -n $id ]] || continue
+    [[ $id =~ ^[1-9][0-9]*$ ]] || { echo "unexpected runner id $id" >&2; exit 1; }
+    holds=false
+    [[ ",$labels," == *",$label,"* ]] && holds=true
+    if [[ $holders == *" $name "* && $holds == false ]]; then
+      act "$name: add $label" -X POST "orgs/$CI_ORG/actions/runners/$id/labels" -f "labels[]=$label"
+      changed=1
+    elif [[ $holders != *" $name "* && $holds == true ]]; then
+      act "$name: remove $label (not listed for it)" -X DELETE "orgs/$CI_ORG/actions/runners/$id/labels/$label"
+      changed=1
+    fi
+  done <<<"$runners"
+  [[ $changed == 1 ]] || echo "   $label: on${holders% } and no other runner, as it should be"
+done

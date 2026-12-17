@@ -1,18 +1,22 @@
-"""Keep exactly one Atuin shell-history hook per event for Claude Code and Codex.
+"""Strip Atuin's Claude Code and Codex hooks and disable Atuin thread capture.
 
-Atuin's installer (setup.atuin.sh, since Atuin v18.14.0) adds these hooks whenever it
-finds ~/.claude or ~/.codex, and the shared shell setup runs that installer on every boot.
-Left alone, two things go wrong:
+Atuin's installer (setup.atuin.sh, since Atuin v18.14.0) adds shell-history hooks to
+Claude Code and Codex whenever it finds ~/.claude or ~/.codex, and Atuin enables
+`[threads] capture = true` in ~/.config/atuin/config.toml. On boxes running heavy
+Claude Code and Codex sessions, those hooks and thread capture recorded hundreds of
+thousands of multi-KB agent Bash tool calls (99.9%+ of history.db), bloating
+~/.local/share/atuin to ~9 GiB per user (`history.db`, `records.db`, `threads.db`) and
+ballooning `atuin daemon` past 800 MiB RAM+swap so interactive shell search stalled.
 
-- Codex runs hooks without ~/.atuin/bin on PATH, so a bare `atuin hook codex` exits 127 on
-  every Bash tool call.
-- Once a hook is rewritten to the absolute binary, the next install no longer recognises it
-  and appends another copy. dolphin reached 30 or more per event.
+This script runs right after setup.atuin.sh in the shared shell setup:
+- Removes every `atuin hook claude-code` entry from ~/.claude/settings.json and every
+  `atuin hook codex` entry from ~/.codex/hooks.json, preserving all other hooks,
+  matchers, settings, symlinks, and permissions.
+- Sets `[threads] capture = false` in ~/.config/atuin/config.toml (creating a minimal
+  0600 file if Atuin is installed and no config.toml exists yet), preserving all other
+  settings, comments, symlinks, and permissions.
 
-This points every Atuin hook at the absolute binary, keeps the first one per event (with
-its matcher), drops the other Atuin copies, and leaves every other hook and setting alone.
-Without the Atuin binary the Atuin hooks are removed instead. Run as the user whose config
-it is:
+Idempotent. Run as the user whose home directory it is:
 
     python3 atuin-agent-hooks.py [HOME]
 """
@@ -23,24 +27,22 @@ import sys
 import tempfile
 
 AGENTS = ((".claude/settings.json", "claude-code"), (".codex/hooks.json", "codex"))
+ATUIN_CONFIG = ".config/atuin/config.toml"
 HOOK = re.compile(r"^(?:\S*/)?atuin hook (claude-code|codex)$")
+SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+CAPTURE_RE = re.compile(r"^(\s*)capture\s*=\s*([^\s#]+)(\s*(?:#.*)?)$")
 
 
-def normalize(doc, agent, binary):
-    """Normalize the agent's Atuin hooks in doc, in place. Returns True if doc changed.
-
-    binary is the absolute Atuin path, or None to remove the Atuin hooks entirely.
-    """
+def strip_hooks(doc, agent):
+    """Remove Atuin's hooks for `agent` from doc, in place. Returns True if doc changed."""
     hooks = doc.get("hooks")
     if not isinstance(hooks, dict):
         return False
-    wanted = None if binary is None else binary + " hook " + agent
     changed = False
     for event in list(hooks):
         entries = hooks[event]
         if not isinstance(entries, list):
             continue
-        kept = False
         result = []
         for entry in entries:
             inner = entry.get("hooks") if isinstance(entry, dict) else None
@@ -51,15 +53,9 @@ def normalize(doc, agent, binary):
             for hook in inner:
                 command = hook.get("command") if isinstance(hook, dict) else None
                 match = HOOK.match(command) if isinstance(command, str) else None
-                if match is None or match.group(1) != agent:
-                    new_inner.append(hook)
-                elif wanted is None or kept:
+                if match is not None and match.group(1) == agent:
                     changed = True
                 else:
-                    kept = True
-                    if command != wanted:
-                        hook = dict(hook, command=wanted)
-                        changed = True
                     new_inner.append(hook)
             if new_inner:
                 result.append(dict(entry, hooks=new_inner))
@@ -69,21 +65,74 @@ def normalize(doc, agent, binary):
             hooks[event] = result
         elif entries:
             del hooks[event]
+            changed = True
     return changed
 
 
-def write_json(path, doc):
-    """Replace the file atomically, keeping its permission bits.
+def disable_thread_capture(text):
+    """Ensure `[threads]` has `capture = false` in config.toml text.
 
-    A symlinked config is followed, so the link survives and its target is updated.
+    Returns (new_text, changed).
     """
+    lines = text.splitlines(keepends=True)
+    in_threads = False
+    saw_threads = False
+    threads_insert_at = None
+    saw_capture = False
+    changed = False
+    out = []
+
+    for line in lines:
+        sec = SECTION_RE.match(line)
+        if sec:
+            if in_threads and not saw_capture:
+                out.insert(threads_insert_at, "capture = false\n")
+                changed = True
+            in_threads = sec.group(1).strip() == "threads"
+            out.append(line)
+            if in_threads:
+                saw_threads = True
+                saw_capture = False
+                threads_insert_at = len(out)
+            continue
+        if in_threads:
+            cap = CAPTURE_RE.match(line)
+            if cap:
+                saw_capture = True
+                if cap.group(2).lower() != "false":
+                    eol = "\n" if line.endswith("\n") else ""
+                    line = f"{cap.group(1)}capture = false{cap.group(3).rstrip(chr(10))}{eol}"
+                    changed = True
+        out.append(line)
+
+    if in_threads and not saw_capture:
+        if out and not out[-1].endswith("\n"):
+            out[-1] = out[-1] + "\n"
+        out.insert(threads_insert_at, "capture = false\n")
+        changed = True
+    elif not saw_threads:
+        prefix = ""
+        if out:
+            if not out[-1].endswith("\n"):
+                out[-1] = out[-1] + "\n"
+            if out[-1].strip() != "":
+                prefix = "\n"
+        out.append(prefix + "[threads]\ncapture = false\n")
+        changed = True
+
+    return "".join(out), changed
+
+
+def write_text(path, content, default_mode=0o600):
+    """Replace the file atomically, keeping its permission bits and symlink target."""
     target = os.path.realpath(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    mode = os.stat(target).st_mode & 0o7777 if os.path.exists(target) else default_mode
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".atuin-hooks-")
     try:
         with os.fdopen(fd, "w") as fh:
-            json.dump(doc, fh, indent=2)
-            fh.write("\n")
-        os.chmod(tmp, os.stat(target).st_mode & 0o7777)
+            fh.write(content)
+        os.chmod(tmp, mode)
         os.replace(tmp, target)
     except BaseException:
         if os.path.exists(tmp):
@@ -93,9 +142,6 @@ def write_json(path, doc):
 
 def main(argv):
     home = argv[1] if len(argv) > 1 else os.path.expanduser("~")
-    binary = os.path.join(home, ".atuin", "bin", "atuin")
-    if not os.access(binary, os.X_OK):
-        binary = None
     for relative, agent in AGENTS:
         path = os.path.join(home, relative)
         try:
@@ -103,9 +149,26 @@ def main(argv):
                 doc = json.load(fh)
         except (OSError, ValueError):
             continue
-        if isinstance(doc, dict) and normalize(doc, agent, binary):
-            write_json(path, doc)
-            print("atuin agent hooks: normalized " + relative)
+        if isinstance(doc, dict) and strip_hooks(doc, agent):
+            write_text(path, json.dumps(doc, indent=2) + "\n")
+            print("atuin agent hooks: stripped " + relative)
+
+    cfg_path = os.path.join(home, ATUIN_CONFIG)
+    atuin_bin = os.path.join(home, ".atuin", "bin", "atuin")
+    if os.path.exists(cfg_path):
+        try:
+            with open(cfg_path) as fh:
+                original = fh.read()
+        except OSError:
+            original = None
+        if original is not None:
+            updated, changed = disable_thread_capture(original)
+            if changed:
+                write_text(cfg_path, updated)
+                print("atuin agent hooks: disabled thread capture in " + ATUIN_CONFIG)
+    elif os.access(atuin_bin, os.X_OK):
+        write_text(cfg_path, "[threads]\ncapture = false\n", default_mode=0o600)
+        print("atuin agent hooks: created " + ATUIN_CONFIG + " with thread capture disabled")
     return 0
 
 

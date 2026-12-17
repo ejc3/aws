@@ -245,6 +245,27 @@ class Dynamo:
 
 
 class FactoryTests(unittest.TestCase):
+    def test_fcvm_arm_reads_only_the_builders_diagnostics(self):
+        # Issue #1330: the failed phase's archived tail is readable where the fix is written, and nothing else is.
+        source = (SOURCE.parents[1] / "fcvm-fleet-ami-pipeline.tf").read_text()
+        policy = re.search(r'resource "aws_s3_bucket_policy" "fcvm_ami_pipeline" \{.*?\n\}', source, re.S).group(0)
+        flat = re.sub(r"\s+", " ", policy)
+        read = re.search(r'Sid = "FcvmArmReadsBuilderDiagnostics".*?\} \} \}', flat).group(0)
+        self.assertIn('Principal = { AWS = aws_iam_role.dev_server.arn }', read)
+        self.assertIn('Action = ["s3:GetObject", "s3:GetObjectVersion"]', read)
+        self.assertIn('Resource = "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/*/diagnostics/*"', read)
+        self.assertIn('ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn }', read)
+        listing = re.search(r'Sid = "FcvmArmListsBuilders".*?\} \} \}', flat).group(0)
+        self.assertIn('Action = ["s3:ListBucket", "s3:ListBucketVersions"]', listing)
+        self.assertIn('Resource = aws_s3_bucket.fcvm_ami_pipeline.arn,', listing)
+        self.assertIn('StringLike = { "s3:prefix" = "builders/*" }', listing)
+        self.assertIn('"ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn', listing)
+        # The dev role writes nothing here and reads no run inputs.
+        for sid in ("FcvmArmReadsBuilderDiagnostics", "FcvmArmListsBuilders"):
+            stmt = re.search(r'Sid = "%s".*?\} \} \}' % sid, flat).group(0)
+            self.assertNotIn("PutObject", stmt)
+            self.assertNotIn("/runs/", stmt)
+
     def test_codebuild_metadata_and_stop_authorize_only_the_factory_project(self):
         # AWS authorizes these APIs against the PROJECT ARN, not the build ID/ARN.
         # https://docs.aws.amazon.com/service-authorization/latest/reference/list_codebuild.html

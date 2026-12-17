@@ -8,7 +8,11 @@ or is at least 85% used, and stops as soon as neither holds. In order:
   1. erases (never deletes) simulators that are Shutdown and whose device.plist has not changed in 6 hours,
      largest first; erasing keeps each device and its UDID, so the runners' named devices stay where jobs look;
   2. removes entries of ~/Library/Developer/Xcode/DerivedData and of the user's TMPDIR that nothing has
-     modified (mtime or ctime, anywhere inside) for 24 hours and that no process has open, oldest first.
+     modified (mtime or ctime, anywhere inside) for 24 hours and that no process has open, oldest first;
+  3. removes repository checkouts from each runner's work folder (~/runners/<runner>/_work/<repository>, never the
+     runner's own _actions, _temp, _tool or _PipelineMapping) that nothing has modified for 24 hours, oldest first.
+     The runner checks out again into a missing folder. (The MacBook's kidsports-ci VM filled on 2026-12-06 with
+     18 GiB of checkouts and no cleaner: ejc3/aws#1285, dolphin-labs #6312.)
 
 What each action must first establish, without waiting:
 
@@ -25,8 +29,23 @@ What each action must first establish, without waiting:
     excludes tests, not builds; the 24-hour age is what protects a build's folder.)
   - a temp entry: nothing more than its own checks, repeated just before it goes: untouched for 24 hours and
     open in no process. No job picks up a day-old temp entry.
+  - a checkout: its runner is known to be running here and idle (its Runner.Listener and no Runner.Worker under its
+    folder), checked again just before the checkout is renamed out of the work folder in one step; only then is it
+    deleted, so a job that starts afterwards finds no folder rather than half of one. A runner that is busy, stopped
+    or unreadable keeps its checkouts.
 
-Nothing under ~/runners is visited. The log carries counts and bytes only. Python 3.9 (Xcode's /usr/bin/python3).
+Below 15 GiB free (an emergency: the volume filled at 2.9 GiB free on 2026-11-28, #1112, with all four runners
+busy around the clock, so the guards above never let anything go), two more things may go, each on the evidence that
+no running job can be using it, because no job runs longer than JOB_CAP (the longest timeout-minutes of a job
+on these runners, 265: dolphin-maps' scheduled iOS run; every Mac job in dolphin-labs and dolphin-maps sets one):
+
+  - a Shutdown simulator untouched for SIM_AGE (6 hours, past any job's start) whose UDID no running process names,
+    even while its runner is busy, checked again just before the erase;
+  - a DerivedData entry untouched for EMERGENCY_CACHE_AGE (5 hours) and open in no process, without the mac-build
+    locks, the open-file check repeated from a listing at most 10 seconds old, as for a temp entry;
+  - a checkout of an idle runner, however recently it was used: the runner's next job checks it out again.
+
+Under ~/runners only checkouts are removed. The log carries counts and bytes only. Python 3.9 (Xcode's /usr/bin/python3).
 """
 
 import argparse
@@ -48,6 +67,12 @@ MIN_FREE = 30 * GIB
 MAX_USED = 0.85
 SIM_AGE = 6 * 3600
 CACHE_AGE = 24 * 3600
+# The emergency tier: under EMERGENCY_FREE, what no running job can be using goes without the job guards. JOB_CAP is the
+# longest any job here runs: dolphin-maps ios.yml's scheduled run, 265 minutes (dolphin-labs' longest is 240). Both ages
+# are past it. A new Mac job with a longer timeout-minutes raises it.
+EMERGENCY_FREE = 15 * GIB
+JOB_CAP = 265 * 60
+EMERGENCY_CACHE_AGE = 5 * 3600
 VOLUME = "/System/Volumes/Data"
 XCRUN = "/usr/bin/xcrun"
 LSOF = "/usr/sbin/lsof"
@@ -55,6 +80,9 @@ GETCONF = "/usr/bin/getconf"
 PS = "/bin/ps"
 RUNNER = re.compile(r"\bmini-([0-9]+)\b")
 UDID = re.compile(r"^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$")
+# A checkout on its way out: renamed into its work folder under this prefix (the runner's own folders start with "_" too,
+# and no repository folder does here), then deleted. One left by a run that was stopped part-way goes in the next run.
+TRASH = "_ci-disk-clean-removing."
 
 
 class JobRunning(Exception):
@@ -66,9 +94,14 @@ class RunnerBusy(Exception):
 
 
 def runner_state(home, runner):
-    """"idle" or "busy" for a runner known to run here (its .runner file and its Runner.Listener in ps, under the
-    folder's own path or its resolved one), else "unknown". An unreadable process list counts as busy."""
-    folder = home / "runners" / f"mini-{runner}"
+    """"idle" or "busy" for runner mini-N known to run here, else "unknown" (folder_state)."""
+    return folder_state(home / "runners" / f"mini-{runner}")
+
+
+def folder_state(folder):
+    """"idle" or "busy" for the runner in this folder when it is known to run here (its .runner file and its
+    Runner.Listener in ps, under the folder's own path or its resolved one), else "unknown". An unreadable process
+    list counts as busy."""
     if not (folder / ".runner").is_file():
         return "unknown"
     try:
@@ -177,6 +210,18 @@ def device_states():
             for runtime in listing["devices"].values() for d in runtime}
 
 
+def named_by_a_process(udid):
+    """Whether any running process's command line names this UDID. An unreadable process list counts as yes."""
+    try:
+        out = subprocess.run([PS, "-axww", "-o", "command="], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if out.returncode != 0 or not out.stdout.strip():
+        return True
+    return udid in out.stdout or udid.lower() in out.stdout
+
+
 def runner_of(home, name):
     """The runner a simulator belongs to, when its name names one that is known to run here."""
     match = RUNNER.search(name)
@@ -196,9 +241,9 @@ def stale(devices, udid, cutoff):
     return stat.S_ISREG(s.st_mode) and s.st_mtime <= cutoff
 
 
-def erase_simulators(home, device, now, apply, stats, short):
+def erase_simulators(home, device, now, apply, stats, short, urgent=lambda: False):
     devices = home / "Library/Developer/CoreSimulator/Devices"
-    cutoff = now - SIM_AGE
+    cutoff = now - SIM_AGE  # past JOB_CAP: no running job has touched a device this old
     found = []
     for udid, (state, name) in device_states().items():
         if isinstance(udid, str) and UDID.match(udid) and state == "Shutdown" and stale(devices, udid, cutoff):
@@ -215,12 +260,18 @@ def erase_simulators(home, device, now, apply, stats, short):
             stats.add("simulators", before)
             continue
         runner = runner_of(home, name)
+        # The emergency tier needs no job guard: the device is older than any running job, and no process names it.
+        emergency = urgent() and not named_by_a_process(udid)
         try:
-            with guard(home, runner):
+            with (contextlib.nullcontext() if emergency else guard(home, runner)):
                 # Checked again under the guard: a job may have booted or used it since the listing.
                 if device_states().get(udid, (None,))[0] != "Shutdown" or not stale(devices, udid, cutoff):
                     continue
-                if runner and runner_state(home, runner) != "idle":
+                if emergency:
+                    if named_by_a_process(udid):
+                        continue  # a job picked it up since: checked last, just before the erase
+                    stats.emergency += 1
+                elif runner and runner_state(home, runner) != "idle":
                     raise RunnerBusy()  # a job started since: checked last, just before the erase
                 if simctl("erase", udid, check=False).returncode != 0:
                     stats.failed += 1
@@ -237,6 +288,13 @@ def erase_simulators(home, device, now, apply, stats, short):
             left = 0  # CoreSimulator recreates data/ when the device next boots
         stats.add("simulators", before - left)
     return False
+
+
+def found_newest(path, device):
+    try:
+        return tree(path, device)[1]
+    except FileNotFoundError:
+        return float("inf")
 
 
 def temp_dir():
@@ -280,8 +338,12 @@ def cache_roots(home):
         yield kind, root, s.st_dev
 
 
-def age_out_caches(home, now, apply, stats, short):
-    cutoff = now - CACHE_AGE
+def age_out_caches(home, now, apply, stats, short, urgent=lambda: False):
+    # In an emergency DerivedData's age is EMERGENCY_CACHE_AGE, past any running job's start; temp keeps CACHE_AGE.
+    def cutoff_for(kind):
+        return now - (EMERGENCY_CACHE_AGE if kind == "derived_data" and urgent() else CACHE_AGE)
+
+    cutoff = now - min(CACHE_AGE, EMERGENCY_CACHE_AGE)  # the scan keeps any candidate; each is judged again below
     found = []
     for kind, root, device in cache_roots(home):
         with os.scandir(root) as entries:
@@ -306,6 +368,8 @@ def age_out_caches(home, now, apply, stats, short):
     for _, kind, path, device, size in sorted(found):
         if not short():
             return True
+        if found_newest(path, device) > cutoff_for(kind):
+            continue  # not past the age that applies to it now
         if listed is None or time.monotonic() - listed > 60:
             opened, listed = open_paths(), time.monotonic()
         if in_use(path, opened):
@@ -313,10 +377,12 @@ def age_out_caches(home, now, apply, stats, short):
         if not apply:
             stats.add(kind, size)
             continue
-        # A temp entry needs only its own checks, repeated here; DerivedData waits for no job at all.
+        # A temp entry needs only its own checks, repeated here; DerivedData waits for no job at all, except in an
+        # emergency, when it is older than any running job and gets the temp entry's checks instead.
+        emergency = kind == "derived_data" and urgent()
         try:
-            with (no_jobs(home) if kind == "derived_data" else contextlib.nullcontext()):
-                if kind != "derived_data":
+            with (no_jobs(home) if kind == "derived_data" and not emergency else contextlib.nullcontext()):
+                if kind != "derived_data" or emergency:
                     # Without the locks, the open-file check is repeated, from a listing at most 10 seconds old.
                     if time.monotonic() - listed > 10:
                         opened, listed = open_paths(), time.monotonic()
@@ -326,8 +392,10 @@ def age_out_caches(home, now, apply, stats, short):
                     size, newest = tree(path, device)
                 except FileNotFoundError:
                     continue
-                if newest > cutoff:
+                if newest > cutoff_for(kind):
                     continue
+                if emergency:
+                    stats.emergency += 1
                 if os.path.isdir(path) and not os.path.islink(path):
                     shutil.rmtree(path, ignore_errors=True)
                 else:
@@ -344,9 +412,119 @@ def age_out_caches(home, now, apply, stats, short):
     return False
 
 
+def work_folders(home):
+    """(runner folder, its work folder) for each runner registered under ~/runners: the work folder its .runner names
+    (`_work` unless set), and only one inside the runner's own folder that is a real directory."""
+    try:
+        entries = sorted(os.scandir(home / "runners"), key=lambda e: e.name)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        folder = Path(entry.path)
+        try:
+            # The runner writes its JSON with a UTF-8 BOM.
+            work = json.loads((folder / ".runner").read_text(encoding="utf-8-sig")).get("workFolder") or "_work"
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(work, str) or os.path.isabs(work) or ".." in Path(work).parts:
+            continue
+        path = folder / work
+        if os.path.normpath(path) == os.path.normpath(folder):
+            continue  # `.`: the runner's own bin/ and externals/ are not checkouts
+        try:
+            s = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid():
+            yield folder, path
+
+
+def age_out_checkouts(home, now, apply, stats, short, urgent=lambda: False):
+    """Repository checkouts in idle runners' work folders, oldest first: untouched for CACHE_AGE, or any age in an
+    emergency. Each is renamed out of the work folder in one step, after its runner is found idle again, then deleted."""
+    found = []
+    for folder, work in work_folders(home):
+        try:
+            device = os.lstat(work).st_dev
+            with os.scandir(work) as entries:
+                entries = sorted(entries, key=lambda e: e.name)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue  # removed or re-registered since work_folders looked
+        for entry in entries:
+            if entry.name.startswith(TRASH):
+                if apply:  # renamed by an earlier run that stopped before deleting it: nothing uses it
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                continue
+            if entry.name.startswith("_"):
+                continue  # the runner's own: _actions, _temp, _tool, _PipelineMapping
+            try:
+                s = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(s.st_mode) or s.st_dev != device or s.st_uid != os.getuid():
+                continue
+            try:
+                size, newest = tree(entry.path, device)
+            except FileNotFoundError:
+                continue
+            found.append((newest, folder, entry.path, device, size))
+    for newest, folder, path, device, size in sorted(found):
+        if not short():
+            return True
+        emergency = urgent()
+        if not emergency and newest > now - CACHE_AGE:
+            continue
+        if not apply:
+            stats.add("checkouts", size)
+            continue
+        if folder_state(folder) != "idle":
+            stats.work_busy += 1
+            continue
+        try:
+            size, newest = tree(path, device)
+        except FileNotFoundError:
+            continue
+        if not emergency and newest > now - CACHE_AGE:
+            continue  # a job used it since the scan
+        # Checked last, just before the rename: a job that starts after it finds no folder and checks out again.
+        if folder_state(folder) != "idle":
+            stats.work_busy += 1
+            continue
+        doomed = os.path.join(os.path.dirname(path), f"{TRASH}{os.getpid()}.{os.path.basename(path)}")
+        try:
+            os.rename(path, doomed)
+        except OSError:
+            stats.failed += 1
+            continue
+        # And once more after it: a job admitted between that check and the rename has its Runner.Worker up by now
+        # (the listener starts it as it takes the job), so the checkout goes back, whole, before anything is deleted.
+        # A job admitted after this check finds no folder and checks out again.
+        if folder_state(folder) != "idle":
+            try:
+                os.rename(doomed, path)
+            except OSError:
+                pass  # the job already made a new folder there: the renamed one is no longer anyone's
+            else:
+                stats.work_busy += 1
+                continue
+        if newest > now - CACHE_AGE:
+            stats.emergency += 1
+        shutil.rmtree(doomed, ignore_errors=True)
+        try:
+            left = tree(doomed, device)[0]
+        except FileNotFoundError:
+            left = 0
+        stats.add("checkouts", size - left)
+    return False
+
+
 class Stats:
     def __init__(self):
         self.counts, self.bytes, self.failed, self.busy, self.waiting, self.estimate = {}, {}, 0, 0, 0, 0
+        self.work_busy = 0  # checkouts kept because their runner was busy
+        self.emergency = 0  # removals the emergency tier made
 
     def add(self, kind, freed):
         self.counts[kind] = self.counts.get(kind, 0) + 1
@@ -369,20 +547,29 @@ def clean(home, apply, now=None):
         result["free_after"] = current
         return pressure(total, current)
 
+    def urgent():
+        # Read again for each candidate: once the volume is back over EMERGENCY_FREE the guards apply again.
+        current = usage(VOLUME)[1] if apply else free + stats.estimate
+        return current < EMERGENCY_FREE
+
     home_device = os.lstat(home).st_dev
-    if erase_simulators(home, home_device, now, apply, stats, short):
+    if erase_simulators(home, home_device, now, apply, stats, short, urgent):
         result["status"] = "enough room"
-    elif age_out_caches(home, now, apply, stats, short):
+    elif age_out_caches(home, now, apply, stats, short, urgent):
+        result["status"] = "enough room"
+    elif age_out_checkouts(home, now, apply, stats, short, urgent):
         result["status"] = "enough room"
     elif not short():
         result["status"] = "enough room"
-    elif stats.waiting or stats.busy:
+    elif stats.waiting or stats.busy or stats.work_busy:
         # What needs the whole VM idle, or a busy runner idle, waits for a later run; everything else was done.
         waiting = []
         if stats.waiting:
             waiting.append(f"a mac-build job holds a slot; {stats.waiting} entries wait")
         if stats.busy:
             waiting.append(f"{stats.busy} simulators wait for their runners")
+        if stats.work_busy:
+            waiting.append(f"{stats.work_busy} checkouts wait for their runners")
         result["status"] = "; ".join(waiting)
     else:
         result["status"] = "nothing more to clean"
@@ -394,14 +581,16 @@ def report(result, dry_run):
     total = result["total"]
     parts = []
     names = (("simulators", "simulators erased"), ("derived_data", "DerivedData entries removed"),
-             ("temp", "temp entries removed"))
+             ("temp", "temp entries removed"), ("checkouts", "runner checkouts removed"))
     for key, label in names:
         if stats.counts.get(key):
             parts.append(f"{stats.counts[key]} {label} ({stats.bytes[key] / GIB:.1f} GiB)")
     if stats.failed:
-        parts.append(f"{stats.failed} erases refused")
+        parts.append(f"{stats.failed} erases or renames refused")
     if stats.busy:
         parts.append(f"{stats.busy} simulators of busy runners skipped")
+    if stats.emergency:
+        parts.append(f"{stats.emergency} by the emergency tier (under {EMERGENCY_FREE / GIB:.0f} GiB free)")
     used = (total - result["free_after"]) / total * 100 if total else 0
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     print(

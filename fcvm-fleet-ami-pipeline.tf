@@ -438,9 +438,10 @@ data "archive_file" "fcvm_ami_publish" {
 }
 
 data "archive_file" "fcvm_ami_dispatch" {
-  type        = "zip"
-  source_dir  = "${path.module}/fcvm-fleet-ami-pipeline"
-  output_path = "${path.module}/.terraform/fcvm-fleet-ami-pipeline.zip"
+  type             = "zip"
+  output_file_mode = "0664"
+  source_dir       = "${path.module}/fcvm-fleet-ami-pipeline"
+  output_path      = "${path.module}/.terraform/fcvm-fleet-ami-pipeline.zip"
 }
 
 resource "aws_lambda_function" "fcvm_ami_dispatch" {
@@ -714,7 +715,17 @@ resource "aws_s3_bucket_policy" "fcvm_ami_pipeline" {
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Sid = "TLSOnly", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [aws_s3_bucket.fcvm_ami_pipeline.arn, "${aws_s3_bucket.fcvm_ami_pipeline.arn}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
     { Sid = "FleetWorkers", Effect = "Allow", Principal = { AWS = [aws_iam_role.fcvm_ami_builder.arn, aws_iam_role.fcvm_ami_renders_builder.arn, aws_iam_role.fcvm_ami_worker_fleet.arn, aws_iam_role.fcvm_ami_publish_fleet.arn] },
-    Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"], Resource = ["${aws_s3_bucket.fcvm_ami_pipeline.arn}/runs/*", "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/*"] }
+    Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"], Resource = ["${aws_s3_bucket.fcvm_ami_pipeline.arn}/runs/*", "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/*"] },
+    # The failed phase's archived tail, read where the fix is written (issue #1330): fcvm-metal-arm's agents read the
+    # builders' diagnostics (bounded to 1 MiB, kept seven days) without the jumpbox. Read and list only, only that prefix,
+    # only dev-server-role on fcvm-arm's own instance (fcvm-x86 shares the role and cannot). dev-server-role has no room
+    # for another policy, so the grant is here.
+    { Sid    = "FcvmArmReadsBuilderDiagnostics", Effect = "Allow", Principal = { AWS = aws_iam_role.dev_server.arn },
+      Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/*/diagnostics/*",
+    Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } } },
+    { Sid    = "FcvmArmListsBuilders", Effect = "Allow", Principal = { AWS = aws_iam_role.dev_server.arn },
+      Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = aws_s3_bucket.fcvm_ami_pipeline.arn,
+    Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn }, StringLike = { "s3:prefix" = "builders/*" } } }
   ] })
 }
 

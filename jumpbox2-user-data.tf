@@ -9,13 +9,24 @@
 # re-running it.
 #
 # Every step checks before it acts, so a re-run on a configured box only changes what it
-# owns: a working Eternal Terminal of any version is kept, an existing gh login is left
-# alone, and an existing fcvm-ec2 key is never overwritten.
+# owns: Eternal Terminal is moved to the pinned version (and restarted) only when it runs
+# another, an existing gh login is left alone, and an existing fcvm-ec2 key is never overwritten.
 #
 # Runs as root (cloud-init's default), matching every other box's user_data convention --
 # per-user steps drop privileges explicitly with `sudo -u ubuntu`.
 
 locals {
+  # The Eternal Terminal build every box installs: ejc3/EternalTerminal's binaries-7.x release, rebuilt from upstream
+  # et-v<version> by its build-binaries workflow. The admin boxes and the nextjs-ct containers install it by these
+  # checksums; the metal boxes' weekly et-update takes the release as published and builds this version from source
+  # only as a fallback. The release is replaced in place on each rebuild, so a rebuild changes these checksums.
+  et_release = {
+    version = "7.1.1"
+    sha256 = {
+      aarch64 = "1a76d20fe13358d2c5b667be3d28868b2067b617dfcd7af963171c6c0c14541c"
+      x86_64  = "14179dde8c8ecd28e2c080aca6ff53b52b7d69b8d66676d9935b1d1d4d62c1fd"
+    }
+  }
   jumpbox_2_user_data = <<-SCRIPT
 #!/bin/bash
 set -uxo pipefail
@@ -71,41 +82,47 @@ if ! command -v tmux >/dev/null 2>&1 || ! /usr/local/bin/tmux -V 2>/dev/null | g
   fi
 fi
 
-# ---------------------------------------------------------------- eternal terminal (prebuilt)
-# Keep any working etserver that is already installed. The original jumpbox runs 6.2.11
-# from /usr/local/bin and ET is how its owner reaches it, so a re-run must never swap the
-# binary under a live connection. Only a box with no working etserver gets the 7.x build.
+# ---------------------------------------------------------------- eternal terminal (pinned 7.x build)
+# The build pinned in local.et_release (ejc3/EternalTerminal binaries-7.x, checked by sha256). A box running another
+# version (the original jumpbox ran 6.2.11 from /usr/local/bin) gets the pinned one in /usr/bin, the old binaries move
+# to /usr/local/lib/et-previous (so PATH, which puts /usr/local/bin first, finds the new etterminal), and etserver is
+# restarted, which drops live ET connections once (tmux sessions survive; reconnect). A box already on it is untouched.
+ET_WANT="${local.et_release.version}"
+case "$(uname -m)" in
+  aarch64) ET_SHA="${local.et_release.sha256.aarch64}" ;;
+  x86_64) ET_SHA="${local.et_release.sha256.x86_64}" ;;
+  *) ET_SHA="" ;;
+esac
+ET_CHANGED=0
+# Check OUTPUT, not exit status: some builds print their version then exit non-zero.
+if ! /usr/bin/etserver --version 2>&1 </dev/null | grep -qF "$ET_WANT" && [ -n "$ET_SHA" ]; then
+  apt-get install -y libprotobuf32t64 libsodium23 >/dev/null 2>&1 || \
+    apt-get install -y libprotobuf32t64 >/dev/null 2>&1 || \
+    echo "WARNING: could not install ET runtime deps"
+  ET_TMP=$(mktemp -d)
+  if curl -fsSL --retry 3 "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-$(uname -m).tar.gz" -o "$ET_TMP/et.tgz" \
+    && echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c --quiet - \
+    && tar xzf "$ET_TMP/et.tgz" -C "$ET_TMP" && chmod +x "$ET_TMP/et" "$ET_TMP/etserver" "$ET_TMP/etterminal" \
+    && "$ET_TMP/etserver" --version 2>&1 </dev/null | grep -qF "$ET_WANT"; then
+    install -m 755 "$ET_TMP/et" "$ET_TMP/etserver" "$ET_TMP/etterminal" /usr/bin/
+    for b in et etserver etterminal; do
+      if [ -e "/usr/local/bin/$b" ]; then mkdir -p /usr/local/lib/et-previous && mv -f "/usr/local/bin/$b" /usr/local/lib/et-previous/; fi
+    done
+    ET_CHANGED=1
+  else
+    echo "WARNING: Eternal Terminal $ET_WANT not installed (download, checksum or version check failed); keeping the current one"
+  fi
+  rm -rf "$ET_TMP"
+fi
 ET_BIN=""
 for candidate in /usr/bin/etserver /usr/local/bin/etserver; do
-  # Check OUTPUT, not exit status: some builds print their version then exit non-zero.
   if [ -x "$candidate" ] && "$candidate" --version 2>&1 </dev/null | grep -qE '[0-9]+\.[0-9]+'; then
     ET_BIN="$candidate"
     break
   fi
 done
-if [ -z "$ET_BIN" ]; then
-  apt-get install -y libprotobuf32t64 libsodium23 >/dev/null 2>&1 || \
-    apt-get install -y libprotobuf32t64 >/dev/null 2>&1 || \
-    echo "WARNING: could not install ET runtime deps"
-  EARCH=$(uname -m)
-  if curl -fsSL --retry 3 "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-$EARCH.tar.gz" -o /tmp/et.tgz && [ -s /tmp/et.tgz ]; then
-    if tar xzf /tmp/et.tgz -C /tmp && [ -s /tmp/etserver ]; then
-      chmod +x /tmp/et /tmp/etserver /tmp/etterminal 2>/dev/null
-      if /tmp/etserver --version 2>&1 </dev/null | grep -q "7\."; then
-        install -m 755 /tmp/et /tmp/etserver /tmp/etterminal /usr/bin/
-        ET_BIN=/usr/bin/etserver
-      else
-        echo "WARNING: downloaded etserver did not report a 7.x version; leaving ET uninstalled"
-      fi
-    fi
-    rm -f /tmp/et.tgz /tmp/et /tmp/etserver /tmp/etterminal
-  else
-    echo "WARNING: could not fetch Eternal Terminal binary"
-  fi
-fi
 if [ -n "$ET_BIN" ]; then
-  # Rewriting the unit never restarts a running etserver: `enable --now` only starts one
-  # that is not active, and a changed unit takes effect at the next restart or boot.
+  # `enable --now` only starts an etserver that is not active; a changed unit takes effect at the next restart.
   cat > /etc/systemd/system/etserver.service <<UNIT
 [Unit]
 Description=Eternal Terminal Server
@@ -122,6 +139,8 @@ WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
   systemctl enable --now etserver.service 2>/dev/null || true
+  # Restarted only when a new version was just installed above.
+  if [ "$ET_CHANGED" = 1 ]; then systemctl restart etserver.service || true; fi
 fi
 
 # ---------------------------------------------------------------- shell env (ubuntu only)

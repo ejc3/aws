@@ -54,7 +54,9 @@ data "cloudflare_email_routing_addresses" "verified" {
 }
 
 locals {
-  dolphin_email_routing_enabled = local.dolphin_enabled && (local.dolphin_privacy_forward != "" || local.dolphin_steve_email != "")
+  # Routing (the zone's MX and SPF) is on while any rule needs it: an alias here, or Lights' receipts rule
+  # (lights-receipts.tf), which forwards to a Worker and so needs no people/addresses key.
+  dolphin_email_routing_enabled = local.dolphin_enabled && (local.dolphin_privacy_forward != "" || local.dolphin_steve_email != "" || local.lights_receipts_enabled)
   dolphin_verified_destinations = local.dolphin_enabled ? [for a in data.cloudflare_email_routing_addresses.verified[0].result : lower(a.email)] : []
   dolphin_work_aliases = {
     for k, v in {

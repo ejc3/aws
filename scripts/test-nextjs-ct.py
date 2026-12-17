@@ -408,19 +408,85 @@ class BoxAgentNotesTests(unittest.TestCase):
             self.assertIn(phrase, notes)
 
 
+    def test_the_notes_say_the_github_api_is_a_shared_budget(self):
+        notes = (SCRIPTS / "ct" / "box-agents.md").read_text()
+        for phrase in ("The GitHub API is a shared budget", "gh event listen", "at most once every 10 minutes",
+                       "gh api rate_limit", "never a person's token"):
+            self.assertIn(phrase, notes)
+
+
+    def test_the_notes_prefer_a_pooled_merge_queue(self):
+        notes = (SCRIPTS / "ct" / "box-agents.md").read_text()
+        for phrase in ("Merge through a pooled queue", "split the batch in halves", "a native stack is one unit"):
+            self.assertIn(phrase, notes)
+
+
 class EternalTerminalTests(unittest.TestCase):
     """The phone connects with Eternal Terminal: nextjs-dev ran etserver on 2022, the containers did not, and the phone's
-    `etterminal` over ssh exited 127. One container, the owner's, gets the pinned build and the host's port."""
+    `etterminal` over ssh exited 127. Each listed account (the owner's, and Connor's since 2026-12-12) gets the pinned
+    build and a host port of its own, forwarded to its container alone."""
 
-    def test_the_build_is_pinned_and_checked_and_only_the_owner_gets_the_port(self):
-        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = "[0-9a-f]{64}", user = "ejc3", port = 2022 \}')
+    def test_the_build_is_pinned_and_checked_and_each_listed_account_gets_its_own_port(self):
+        self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = local\.et_release\.sha256\.aarch64, ports = local\.nextjs_ct_et_ports \}')
+        self.assertRegex((ROOT / "jumpbox2-user-data.tf").read_text(), r'aarch64 = "[0-9a-f]{64}"\n\s+x86_64  = "[0-9a-f]{64}"')
+        self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }", CT_USER_DATA)
         provision = (SCRIPTS / "ct" / "provision").read_text()
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)
-        self.assertIn('[ "$ET_USER" = "$U" ]', provision)
+        self.assertIn(".eternal_terminal.ports[$u]", provision)
+
+    def run_provision_et(self, installed_sha=None):
+        """Run provision's Eternal Terminal block with fake cfg, curl and systemctl in a temp root."""
+        import subprocess, tempfile, hashlib
+        provision = (SCRIPTS / "ct" / "provision").read_text()
+        block = "ET_PORT=" + provision.split("ET_PORT=", 1)[1].split("\n\n# Network", 1)[0]
+        tmp = Path(tempfile.mkdtemp())
+        root, stubs, dist = tmp / "root", tmp / "stubs", tmp / "dist"
+        for d in (root / "usr/bin", root / "usr/local/lib", root / "etc/systemd/system", stubs, dist):
+            d.mkdir(parents=True)
+        for name in ("et", "etserver", "etterminal"):
+            (dist / name).write_text("#!/bin/sh\n")
+        subprocess.run(["tar", "czf", str(tmp / "et.tgz"), "-C", str(dist), "et", "etserver", "etterminal"], check=True)
+        sha = hashlib.sha256((tmp / "et.tgz").read_bytes()).hexdigest()
+        if installed_sha:
+            (root / "usr/local/lib/et-installed").write_text(installed_sha.replace("SAME", sha) + "\n")
+        for name, body in (("curl", f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp {tmp}/et.tgz "$2"; shift; done\n'),
+                           ("apt-get", "exit 0\n"), ("systemctl", f'echo "$*" >> {tmp}/systemctl.log\n')):
+            (stubs / name).write_text("#!/bin/bash\n" + body)
+            (stubs / name).chmod(0o755)
+        for path in ("/usr/bin/", "/usr/local/lib/", "/etc/systemd/system/"):
+            block = block.replace(path, f"{root}{path}")
+        prelude = (f'U=connor\nwarn() {{ echo "WARN $*"; }}\n'
+                   f'cfg() {{ case "$*" in *ports*) echo 2023;; *.url*) echo https://example.org/et.tgz;; '
+                   f'*sha256*) echo {sha};; esac; }}\n')
+        r = subprocess.run(["bash", "-c", prelude + block], env={"PATH": f"{stubs}:/usr/bin:/bin"},
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = tmp / "systemctl.log"
+        return root, log.read_text() if log.exists() else "", r.stdout
+
+    def test_a_new_build_is_installed_and_the_running_etserver_restarted(self):
+        root, systemctl, out = self.run_provision_et(installed_sha="0" * 64)
+        self.assertTrue((root / "usr/bin/etserver").exists())
+        self.assertIn("enable --now etserver.service", systemctl)
+        self.assertEqual(systemctl.count("restart etserver.service"), 1, out)
+
+    def test_the_installed_build_is_not_restarted(self):
+        root, systemctl, _ = self.run_provision_et(installed_sha="SAME")
+        self.assertFalse((root / "usr/bin/etserver").exists())
+        self.assertNotIn("restart", systemctl)
+
+    def test_the_ports_cannot_take_ssh_or_the_credential_server(self):
+        self.assertIn("length(distinct(values(local.nextjs_ct_et_ports))) == length(local.nextjs_ct_et_ports)", CT_USER_DATA)
+        self.assertIn("p >= 1024 && p <= 65535 && !contains([8169], p)", CT_USER_DATA)
+
+    def test_each_port_is_open_in_the_security_group(self):
+        sg = (ROOT / "nextjs-dev.tf").read_text()
+        for port in (2022, 2023):
+            self.assertRegex(sg, r"from_port\s+= %d\n\s+to_port\s+= %d\n\s+protocol\s+= \"tcp\"" % (port, port))
 
     def test_the_firewall_forwards_the_port_from_outside_to_that_container_only(self):
         fw = (SCRIPTS / "host" / "nextjs-ct-firewall").read_text()
-        self.assertIn('[ "$U" = "$ET_USER" ]', fw)
+        self.assertIn(".eternal_terminal.ports[$u]", fw)
         self.assertIn('iifname != \\"ve-*\\" fib daddr type local tcp dport $ET_PORT dnat to 10.88.$N.2:$ET_PORT', fw)
         self.assertIn('iifname != \\"ve-*\\" oifname \\"$IF\\" ip daddr 10.88.$N.2 tcp dport $ET_PORT ct status dnat accept', fw)
 

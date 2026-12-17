@@ -31,6 +31,27 @@ resource "aws_ssm_parameter" "applied_status" {
 }
 
 locals {
+  # Metric values (GitHubAppRunner's OldestQueuedSeconds and the Mac pool's MacQueuedSeconds and MacRunner*, #1270), so a
+  # dev box can tell a queue's age and whether a runner is offline. Read-only numbers; no resource scope exists. Not in
+  # dev_box_deploy_status_statements: dev-server-role's inline policy is at IAM's 10,240-byte limit (the apply of #1276
+  # was refused), so it is in assume-constellation-terraform there (constellation-account.tf) and in nextjs-dev's own.
+  dev_box_read_metrics_statement = {
+    Sid      = "ReadMetrics"
+    Effect   = "Allow"
+    Action   = ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"]
+    Resource = ["*"]
+  }
+
+  # The daily CI cost pass (#1291, #1293): the account's billed cost and its budgets, read only. Cost Explorer has no
+  # resource-level permissions. For fcvm-arm (pinned to its instance) and the owner's container; every member container
+  # is denied it again (OwnerOnlyRoles, nextjs-ct-user-data.tf).
+  dev_box_read_cost_statement = {
+    Sid      = "ReadCost"
+    Effect   = "Allow"
+    Action   = ["ce:GetCostAndUsage", "ce:GetDimensionValues", "ce:GetTags", "budgets:ViewBudget"]
+    Resource = ["*"]
+  }
+
   # Read-only views that let a dev box confirm a deploy without state or secret access.
   # Each returns metadata only. Deliberately excluded because their responses can carry
   # credentials: Terraform state and its lock table, Lambda configuration (environment
@@ -44,11 +65,12 @@ locals {
       Resource = [aws_ssm_parameter.applied_status.arn]
     },
     {
-      # Which region `pbox` launches in (ohio-pbox.tf): a region name, no secret.
+      # Which region `pbox` launches in (ohio-pbox.tf), and the nightly spot survey its menu shows (pbox-spot-survey.tf):
+      # region names, placement scores and spot prices, no secret.
       Sid      = "ReadParallelBoxRegion"
       Effect   = "Allow"
       Action   = ["ssm:GetParameter"]
-      Resource = [aws_ssm_parameter.parallel_box_region.arn]
+      Resource = [aws_ssm_parameter.parallel_box_region.arn, aws_ssm_parameter.pbox_spot.arn]
     },
     {
       # Alarm definitions and states, e.g. fleet-backup-copies-missing. No resource scope.

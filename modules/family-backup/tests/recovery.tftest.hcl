@@ -1,0 +1,219 @@
+mock_provider "aws" {}
+mock_provider "aws" { alias = "backup_recovery" }
+mock_provider "aws" { alias = "prod" }
+mock_provider "aws" { alias = "prod_recovery" }
+
+override_resource {
+  target = aws_iam_role.dump_writer
+  values = { arn = "arn:aws:iam::111122223333:role/family-prod-dump" }
+}
+
+override_resource {
+  target = aws_iam_role.dump_replication
+  values = { arn = "arn:aws:iam::444455556666:role/family-backup-s3-replication" }
+}
+
+override_resource {
+  target = aws_kms_key.dump
+  values = { arn = "arn:aws:kms:us-west-1:444455556666:key/mrk-primary-dump" }
+}
+
+override_resource {
+  target = aws_kms_replica_key.dump
+  values = { arn = "arn:aws:kms:us-west-2:444455556666:key/mrk-primary-dump" }
+}
+
+override_resource {
+  target = aws_dynamodb_table.ledger[0]
+  values = { arn = "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.ledger_key[0]
+  values = { arn = "arn:aws:secretsmanager:us-west-1:444455556666:secret:family-backup/erasure-ledger-hmac-EXAMPL" }
+}
+
+variables {
+  production_account_id = "111122223333"
+  backup_account_id     = "444455556666"
+  bootstrap_role_name   = "ExampleBootstrap"
+  primary_region        = "us-west-1"
+  recovery_region       = "us-west-2"
+}
+
+run "logical_dumps_only" {
+  command = apply
+
+  assert {
+    condition = (
+      output.recovery.rds_replicated_backup_arn == null &&
+      output.recovery.ledger == null &&
+      length(data.aws_db_instance.production) == 0 &&
+      length(aws_db_instance_automated_backups_replication.production) == 0
+    )
+    error_message = "Dump storage does not require an RDS instance, an approved storage key, or a ledger."
+  }
+
+  assert {
+    condition = (
+      output.recovery.dumps.primary_bucket == "family-backup-dumps-444455556666-us-west-1" &&
+      output.recovery.dumps.recovery_bucket == "family-backup-dumps-444455556666-us-west-2" &&
+      aws_kms_key.dump.multi_region &&
+      aws_kms_replica_key.dump.primary_key_arn == output.recovery.dumps.primary_key_arn
+    )
+    error_message = "Both buckets and their independent dump-key pair belong to the backup account."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.dump_writer.policy).Statement == jsondecode(jsonencode([
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*"
+        Condition = {
+          Bool = { "aws:SecureTransport" = "true" }
+          StringEquals = {
+            "s3:x-amz-server-side-encryption"                = "aws:kms"
+            "s3:x-amz-server-side-encryption-aws-kms-key-id" = "arn:aws:kms:us-west-1:444455556666:key/mrk-primary-dump"
+            "s3:if-none-match"                               = "*"
+          }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = "kms:GenerateDataKey"
+        Resource = "arn:aws:kms:us-west-1:444455556666:key/mrk-primary-dump"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.us-west-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*" }
+        }
+      },
+    ]))
+    error_message = "The upload role can only create encrypted objects in the primary inbox and cannot read, delete, change retention, or assume recovery roles."
+  }
+
+  assert {
+    condition = (
+      one([for statement in jsondecode(aws_s3_bucket_policy.dump_primary.policy).Statement : statement
+        if statement.Effect == "Allow"]) == jsondecode(jsonencode(merge(
+          jsondecode(aws_iam_role_policy.dump_writer.policy).Statement[0],
+          { Sid = "AllowOnlyProductionDumpUpload", Principal = { AWS = output.recovery.dumps.writer_role_arn } }
+      ))) &&
+      alltrue([for statement in jsondecode(aws_s3_bucket_policy.dump_recovery.policy).Statement : statement.Effect == "Deny"]) &&
+      one([for statement in jsondecode(aws_kms_key.dump.policy).Statement : statement
+        if statement.Sid == "AllowProductionWriterS3DataKey"]) == jsondecode(jsonencode(merge(
+          jsondecode(aws_iam_role_policy.dump_writer.policy).Statement[1],
+          { Sid = "AllowProductionWriterS3DataKey", Principal = { AWS = output.recovery.dumps.writer_role_arn }, Resource = "*" }
+      )))
+    )
+    error_message = "The exact cross-account bucket grant and KMS grant both enforce the writer's identity, encryption and primary destination."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_replication_configuration.dump.bucket == output.recovery.dumps.primary_bucket &&
+      aws_s3_bucket_replication_configuration.dump.role == "arn:aws:iam::444455556666:role/family-backup-s3-replication" &&
+      one(aws_s3_bucket_replication_configuration.dump.rule).filter[0].prefix == "dumps/" &&
+      one(aws_s3_bucket_replication_configuration.dump.rule).delete_marker_replication[0].status == "Disabled" &&
+      one(aws_s3_bucket_replication_configuration.dump.rule).source_selection_criteria[0].sse_kms_encrypted_objects[0].status == "Enabled" &&
+      one(aws_s3_bucket_replication_configuration.dump.rule).destination[0].bucket == "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2" &&
+      one(aws_s3_bucket_replication_configuration.dump.rule).destination[0].encryption_configuration[0].replica_kms_key_id == output.recovery.dumps.recovery_key_arn
+    )
+    error_message = "S3 replicates encrypted dumps to Oregon under the destination key and does not forward deletion markers."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.dump_replication.policy).Statement == jsondecode(jsonencode([
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetReplicationConfiguration", "s3:ListBucket"]
+        Resource = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObjectLegalHold", "s3:GetObjectRetention", "s3:GetObjectVersionAcl",
+          "s3:GetObjectVersionForReplication", "s3:GetObjectVersionTagging",
+        ]
+        Resource = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:ReplicateObject", "s3:ReplicateTags"]
+        Resource = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = output.recovery.dumps.primary_key_arn
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.us-west-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Encrypt", "kms:GenerateDataKey"]
+        Resource = output.recovery.dumps.recovery_key_arn
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*" }
+        }
+      },
+    ]))
+    error_message = "The S3 role carries locked versions and their metadata between the exact buckets and keys."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.dump_replication.assume_role_policy).Statement[0].Principal.Service == "s3.amazonaws.com" &&
+      jsondecode(aws_iam_role.dump_writer.assume_role_policy).Statement[0].Principal.Service == "ecs-tasks.amazonaws.com" &&
+      jsondecode(aws_iam_role.dump_writer.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+      jsondecode(aws_iam_role.dump_writer.assume_role_policy).Statement[0].Condition.ArnLike["aws:SourceArn"] == "arn:aws:ecs:us-west-1:111122223333:*"
+    )
+    error_message = "S3 assumes the replication role. Only ECS tasks in the production account and primary region assume the writer."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [aws_kms_key.dump.policy, aws_kms_replica_key.dump.policy] :
+      one([for statement in jsondecode(policy).Statement : statement
+      if statement.Sid == "ProtectDumpKey"]).Condition.ArnNotEquals["aws:PrincipalArn"] == "arn:aws:iam::444455556666:role/ExampleBootstrap" &&
+      contains(one([for statement in jsondecode(policy).Statement : statement
+      if statement.Sid == "ProtectDumpKey"]).Action, "kms:PutKeyPolicy")
+    ])
+    error_message = "The backup account bootstrap role alone can rewrite either key policy."
+  }
+}
+
+run "erasure_ledger_has_an_independent_recovery_copy" {
+  command = apply
+
+  variables {
+    ledger_name = "family-backup-erasure"
+  }
+
+  assert {
+    condition = (
+      aws_dynamodb_table.ledger[0].deletion_protection_enabled &&
+      one(aws_dynamodb_table.ledger[0].ttl).enabled &&
+      one(aws_dynamodb_table.ledger[0].ttl).attribute_name == "expiresAt" &&
+      one(aws_dynamodb_table.ledger[0].point_in_time_recovery).enabled &&
+      one(aws_dynamodb_table.ledger[0].point_in_time_recovery).recovery_period_in_days == 35 &&
+      one(aws_dynamodb_table.ledger[0].replica).region_name == "us-west-2" &&
+      one(aws_dynamodb_table.ledger[0].replica).consistency_mode == "EVENTUAL" &&
+      one(aws_dynamodb_table.ledger[0].replica).deletion_protection_enabled &&
+      one(aws_dynamodb_table.ledger[0].replica).point_in_time_recovery
+    )
+    error_message = "The backup account keeps its protected erasure ledger and point-in-time recovery on both sides."
+  }
+
+  assert {
+    condition = (
+      output.recovery.ledger.primary_table_arn == "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" &&
+      output.recovery.ledger.key_secret_arn == "arn:aws:secretsmanager:us-west-1:444455556666:secret:family-backup/erasure-ledger-hmac-EXAMPL" &&
+      aws_secretsmanager_secret.ledger_key[0].recovery_window_in_days == 30
+    )
+    error_message = "Only backup-account metadata and the secret container are provisioned for O4."
+  }
+}

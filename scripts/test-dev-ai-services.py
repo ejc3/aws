@@ -47,7 +47,9 @@ class ElevenLabsSecretTests(unittest.TestCase):
         self.assertNotRegex(TF, r"bb_live_[A-Za-z0-9]{6,}")
         policy = block("aws_secretsmanager_secret_policy", "browserbase")
         self.assertIn('Effect    = "Deny"', policy)
-        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers)', policy)
+        # spend-crawl reads this secret alone, so it is named on this policy, not in browserbase_readers (which the
+        # search and fetch keys share).
+        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.browserbase_readers, [aws_iam_role.spend_crawl.arn])', policy)
         self.assertIn("browserbase_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn, aws_iam_role.dolphin_maps_loop.arn, aws_iam_role.search_fetch_usage.arn]", TF)
         # dev-ebs-only is the I/O box's role too (io-box.tf): never a reader.
         self.assertNotIn("dev_ebs_only", TF[TF.index("browserbase_readers"):TF.index("browserbase_readers") + 300])
@@ -64,7 +66,9 @@ class ElevenLabsSecretTests(unittest.TestCase):
             self.assertRegex(TF, rf"\n    {key} +=")
         policy = block("aws_secretsmanager_secret_policy", "search_fetch_api_key")
         self.assertIn('Effect    = "Deny"', policy)
-        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers)', policy)
+        # spend-crawl reads the DeepSeek and ScrapingDog keys (their balance and credits), named per key, never Exa's.
+        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.search_fetch_api_key_readers,\n'
+                      '      contains(local.spend_crawl_search_keys, each.key) ? [aws_iam_role.spend_crawl.arn] : [])', policy)
         self.assertIn("search_fetch_api_key_readers = local.browserbase_readers", TF)
         doc = block("aws_iam_policy_document", "search_fetch_api_keys_read")
         self.assertIn("resources = [for s in aws_secretsmanager_secret.search_fetch_api_key : s.arn]", doc)
@@ -110,6 +114,44 @@ class ElevenLabsSecretTests(unittest.TestCase):
 
 
 
+class FamilyTelegramBotTests(unittest.TestCase):
+    """Family's bot token is the owner's: its own policy admits administration, the metal boxes (read) and the owner's
+    container session (read and put); every member's ct-<member> session is refused, old sessions included."""
+
+    def policy(self):
+        doc = TF[TF.index('resource "aws_secretsmanager_secret_policy" "family_telegram_bot"'):]
+        return doc[:doc.index("\n}\n")]
+
+    def test_the_owner_session_reads_and_sets_and_nobody_else_sets(self):
+        doc = self.policy()
+        self.assertIn('Condition = { StringEquals = { "aws:userid" = local.family_apple_owner_session } }', doc)
+        self.assertIn('"secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret"', doc)
+        self.assertEqual(doc.count("local.nextjs_ct_serving ? { StringNotEquals"), 2, "both denies exempt only the owner session")
+
+    def test_no_identity_policy_grants_it_to_the_whole_nextjs_role(self):
+        self.assertNotIn("family_telegram_bot_put", TF)
+        self.assertNotIn("family_telegram_bot", (ROOT / "nextjs-dev-fcvm-parity.tf").read_text())
+
+
+class LightsTrackingKeyTests(unittest.TestCase):
+    """Lights' 17TRACK key is the owner's, in the Telegram bot's shape: administration, the metal boxes (read) and the
+    owner's container session (read and put); every member's ct-<member> session is refused."""
+
+    def policy(self):
+        doc = TF[TF.index('resource "aws_secretsmanager_secret_policy" "lights_tracking_api_key"'):]
+        return doc[:doc.index("\n}\n")]
+
+    def test_the_owner_session_reads_and_sets_and_nobody_else_sets(self):
+        doc = self.policy()
+        self.assertIn('Condition = { StringEquals = { "aws:userid" = local.family_apple_owner_session } }', doc)
+        self.assertIn('"secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret"', doc)
+        self.assertEqual(doc.count("local.nextjs_ct_serving ? { StringNotEquals"), 2, "both denies exempt only the owner session")
+
+    def test_no_value_and_no_whole_role_put(self):
+        self.assertNotIn('resource "aws_secretsmanager_secret_version" "lights_tracking_api_key"', TF)
+        self.assertNotIn("lights_tracking_api_key", (ROOT / "nextjs-dev-fcvm-parity.tf").read_text())
+
+
 class StabilitySecretTests(unittest.TestCase):
     def test_value_is_out_of_band_and_not_in_deployed_apps(self):
         self.assertNotIn('resource "aws_secretsmanager_secret_version" "stability_api_key"', TF)
@@ -132,6 +174,31 @@ class StabilitySecretTests(unittest.TestCase):
         self.assertIn('policy_arn = aws_iam_policy.elevenlabs_read.arn', attach)
         self.assertNotIn('resource "aws_iam_policy" "stability_read"', TF)
         self.assertNotIn('resource "aws_iam_role_policy_attachment" "stability_read"', TF)
+
+class MeshySecretTests(unittest.TestCase):
+    """games/meshy-api-key (owner, 2026-11-28): Stability's boundary exactly."""
+
+    def test_value_is_out_of_band_and_not_in_deployed_apps(self):
+        for kind in ("resource", "data"):
+            self.assertNotIn(f'{kind} "aws_secretsmanager_secret_version" "meshy_api_key"', TF)
+        self.assertNotIn('resource "vercel_project_environment_variable" "meshy_api_key"', TF)
+        self.assertNotRegex(TF, r"msy_[A-Za-z0-9]{20,}")
+        secret = block("aws_secretsmanager_secret", "meshy_api_key")
+        self.assertIn('name                    = "games/meshy-api-key"', secret)
+
+    def test_only_administration_and_the_two_dev_roles_read_it_through_the_existing_attachment(self):
+        policy = block("aws_secretsmanager_secret_policy", "meshy_api_key")
+        self.assertIn('Effect    = "Deny"', policy)
+        self.assertIn('Action    = "secretsmanager:GetSecretValue"', policy)
+        self.assertIn('Resource  = aws_secretsmanager_secret.meshy_api_key.arn', policy)
+        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.elevenlabs_readers)', policy)
+        doc = block("aws_iam_policy_document", "elevenlabs_read")
+        statement = re.search(r'statement \{\n    sid       = "ReadTheMeshyKey".*?\n  \}', doc, re.S).group()
+        self.assertIn('actions   = ["secretsmanager:GetSecretValue"]', statement)
+        self.assertIn('resources = [aws_secretsmanager_secret.meshy_api_key.arn]', statement)
+        self.assertNotIn('resource "aws_iam_policy" "meshy_read"', TF)
+        self.assertNotIn('resource "aws_iam_role_policy_attachment" "meshy_read"', TF)
+
 
 class SunoSecretTests(unittest.TestCase):
     def test_session_stays_out_of_state_and_reuses_the_exact_creative_boundary(self):

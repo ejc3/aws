@@ -36,6 +36,46 @@ def pin(text, name):
     return re.search(r"^%s=(\S+)$" % name, text, re.M).group(1)
 
 
+class AntigravityOnReturn(unittest.TestCase):
+    def test_manual_and_hourly_paths_use_the_same_installer_and_guide(self):
+        hourly = (ROOT / "antigravity-windows.tf").read_text()
+        self.assertIn('textencodebase64(file("${path.module}/scripts/windows/antigravity-stdin.ps1"), "UTF-16LE")', hourly)
+        self.assertIn('filebase64("${path.module}/scripts/antigravity-models.md")', hourly)
+        self.assertIn('filebase64("${path.module}/scripts/windows/antigravity-install.ps1")', hourly)
+        self.assertIn('file("${path.module}/scripts/antigravity-tunnel-status.sh")', hourly)
+        self.assertIn('on_pc "$(cat "$script_dir/windows/antigravity-stdin.ps1")"', SETUP)
+        self.assertIn('base64 -w0 < "$script_dir/windows/antigravity-install.ps1"', SETUP)
+        self.assertIn('base64 -w0 < "$script_dir/antigravity-models.md"', SETUP)
+        self.assertIn('runuser -u ubuntu', hourly)
+        self.assertIn('aws_instance.firecracker_dev[0].id', hourly)
+        self.assertNotIn('iam:', hourly)
+
+    def test_only_a_disconnected_tunnel_defers_a_handshake_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            ssh = Path(d) / "ssh"
+            ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ERROR" >&2\nexit "$SSH_RC"\n')
+            ssh.chmod(0o755)
+            launcher = (ROOT / "scripts/windows/antigravity-reconcile.sh").read_text()
+            helper = 'antigravity_tunnel_down() { echo "probe:$1"; return "$PROBE_RC"; }\n'
+            for rc, error, offline, expected, probed in (
+                (0, "", False, 0, False),
+                (255, "websocket: bad handshake", True, 0, True),
+                (255, "websocket: bad handshake", False, 255, True),
+                (255, "Host key verification failed.", True, 255, False),
+                (255, "Permission denied (publickey).", True, 255, False),
+                (1, "installer failed", True, 1, False),
+            ):
+                with self.subTest(error=error, offline=offline):
+                    env = dict(os.environ, PATH=d+":"+os.environ["PATH"], SSH_RC=str(rc),
+                               SSH_ERROR=error, PROBE_RC="0" if offline else "1")
+                    run = subprocess.run(["bash", "-c", helper + launcher, "bash", "dispatcher", "installer", "guide"],
+                                         capture_output=True, text=True, env=env, timeout=3)
+                    self.assertEqual(run.returncode, expected, run.stderr)
+                    self.assertEqual("probe:colin-pc" in run.stdout, probed)
+                    if expected:
+                        self.assertIn(error, run.stderr)
+
+
 class Route(unittest.TestCase):
     def test_built_like_coltons_mac_with_an_admin_only_connector_token(self):
         self.assertIn('colin_pc_ssh_hostname = "colin-pc-ssh.cc-games.dev"', TF)
@@ -268,6 +308,40 @@ class BootstrapPrint(unittest.TestCase):
             self.assertIn("$DevBox     = 'pcboot@203.0.113.7'", body)
             self.assertIn("$Port       = 21899", body)
             self.assertIn((ssh / "to-test-pc.pub").read_text().split()[1], body)
+
+
+    def test_print_mac_is_a_terminal_paste_that_authorizes_fcvm_and_tunnels_to_pcboot_only(self):
+        with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as mac:
+            ssh = Path(box) / ".ssh"
+            ssh.mkdir()
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh / "to-test-mac")], check=True)
+            r = subprocess.run(["bash", str(BOOT_GEN), "print-mac", "test-mac", "23440"], capture_output=True, text=True,
+                               env=dict(os.environ, HOME=box, FCVM_HOST="203.0.113.7"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            paste = r.stdout
+            self.assertNotIn("$HOME", paste)  # every value is filled in on the box
+            # Run it on a stand-in Mac: a fake HOME and an ssh that records its arguments and succeeds.
+            stub = Path(mac) / "bin"
+            stub.mkdir()
+            (stub / "ssh").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/ssh-args"\n')
+            (stub / "ssh").chmod(0o755)
+            run = subprocess.run(["bash", "-e", "-c", paste], capture_output=True, text=True, timeout=30,
+                                 env=dict(os.environ, HOME=mac, PATH=f"{stub}:{os.environ['PATH']}"))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            client = " ".join((ssh / "to-test-mac.pub").read_text().split()[:2])
+            self.assertEqual((Path(mac) / ".ssh/authorized_keys").read_text(), f"{client} fcvm-arm-to-test-mac\n")
+            self.assertTrue((Path(mac) / ".ssh/known_hosts.test-mac-bootstrap").read_text().startswith("203.0.113.7 ssh-ed25519 "))
+            own = (Path(mac) / ".ssh/test-mac-bootstrap.pub").read_text().strip()
+            self.assertIn(own, run.stdout)  # the line to hand to `allow`
+            args = (Path(mac) / "ssh-args").read_text().split("\n")
+            self.assertIn("127.0.0.1:23440:127.0.0.1:22", args)
+            self.assertEqual(args[args.index("-R") + 1], "127.0.0.1:23440:127.0.0.1:22")
+            self.assertIn("pcboot@203.0.113.7", args)
+            self.assertIn("StrictHostKeyChecking=yes", args)
+            # Run again: nothing is added twice.
+            subprocess.run(["bash", "-e", "-c", paste], capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, HOME=mac, PATH=f"{stub}:{os.environ['PATH']}"))
+            self.assertEqual((Path(mac) / ".ssh/authorized_keys").read_text().count(client), 1)
 
 
 class Client(unittest.TestCase):

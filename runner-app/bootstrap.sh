@@ -29,8 +29,24 @@ REPO='@@REPO@@'
 LABELS='@@LABELS@@'
 REGISTRATION='@@REGISTRATION@@'
 RUNNER_VERSION='2.337.0'
-RUNNER_SHA256='70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613'
-export AWS_DEFAULT_REGION=us-west-1 DEBIAN_FRONTEND=noninteractive
+case "$(uname -m)" in
+  aarch64|arm64)
+    RUNNER_ARCH='arm64'
+    RUNNER_SHA256='9b1dc70626422526e3c94767cf024896beb15da5342a3f4819bf2feac13e0393'
+    ;;
+  x86_64|amd64)
+    RUNNER_ARCH='x64'
+    RUNNER_SHA256='70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613'
+    ;;
+  *)
+    echo "github-app-runner: unsupported architecture $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+# The control region (app_runner.py CONTROL_REGION), whatever region this host runs in: the bootstrap credential is
+# always written there. Its read below names the region as well, so nothing on the host can move it.
+CONTROL_REGION=us-west-1
+export AWS_DEFAULT_REGION=$CONTROL_REGION DEBIAN_FRONTEND=noninteractive
 
 IMDS=http://169.254.169.254/latest
 IMDS_TOKEN=$(curl -fsS -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
@@ -65,7 +81,7 @@ if [ "$(cat "$DIR/.runner-version" 2>/dev/null || true)" != "$RUNNER_VERSION" ];
   rm -rf "$DIR"
   mkdir -p "$DIR"
   curl -fsSL -o /tmp/actions-runner.tgz \
-    "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/actions-runner-linux-x64-$RUNNER_VERSION.tar.gz"
+    "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/actions-runner-linux-${RUNNER_ARCH:-x64}-$RUNNER_VERSION.tar.gz"
   echo "$RUNNER_SHA256  /tmp/actions-runner.tgz" | sha256sum -c -
   tar xzf /tmp/actions-runner.tgz -C "$DIR"
   rm -f /tmp/actions-runner.tgz
@@ -93,6 +109,142 @@ if [ "$PREPARE_ONLY" = 1 ]; then
   exit 0
 fi
 
+# Bare-metal KVM setup for dolphin-labs-hq/dolphin-labs fcvm snapshots and cgroup v2 bin-packing
+# (ejc3/aws#1380). Runs only on hosts launched with the `kvm` label, before reading any bootstrap
+# credential or registering with GitHub: a host without /dev/kvm, local NVMe Btrfs scratch, tmpfs,
+# or delegated cgroup v2 controllers refuses to register and powers off.
+KVM_HOST=0
+case ",$LABELS," in
+  *,kvm,*) KVM_HOST=1 ;;
+esac
+
+if [ "$KVM_HOST" = 1 ]; then
+  KVM_DEVICE=${FCVM_KVM_DEVICE:-/dev/kvm}
+  UDEV_RULES_DIR=${FCVM_UDEV_RULES_DIR:-/etc/udev/rules.d}
+  CGROUP_ROOT=${FCVM_CGROUP_ROOT:-/sys/fs/cgroup}
+  CGROUP_SLICE_NAME=${FCVM_CGROUP_SLICE_NAME:-dolphin-ci.slice}
+  CGROUP_SLICE_DIR="$CGROUP_ROOT/$CGROUP_SLICE_NAME"
+  SYSTEMD_UNIT_DIR=${FCVM_SYSTEMD_UNIT_DIR:-/etc/systemd/system}
+  BTRFS_MOUNT=${FCVM_BTRFS_MOUNT:-/mnt/btrfs}
+  SCRATCH_DIR=${FCVM_SCRATCH_DIR:-$BTRFS_MOUNT/fcvm-scratch}
+  TMPFS_DIR=${FCVM_TMPFS_DIR:-/mnt/fcvm-tmpfs}
+  TMPFS_SIZE=${FCVM_TMPFS_SIZE:-32G}
+  MIN_SCRATCH_KIB=${FCVM_MIN_SCRATCH_KIB:-20971520} # 20 GiB
+  FCVM_BIN_PATH=${FCVM_BIN:-/usr/local/bin/fcvm}
+  FCVM_KERNEL_FILE=${FCVM_KERNEL_PATH:-/opt/fcvm/vmlinux}
+  FCVM_OPT_DIR=$(dirname "$FCVM_KERNEL_FILE")
+
+  # 1. Hardware KVM device R/W access for the runner user via the kvm group.
+  if [ ! -e "$KVM_DEVICE" ] || [ -d "$KVM_DEVICE" ]; then
+    echo "github-app-runner: FATAL: $KVM_DEVICE missing on KVM runner; refusing to register" >&2
+    exit 1
+  fi
+  getent group kvm >/dev/null 2>&1 || groupadd -f kvm
+  usermod -aG kvm runner
+  chgrp kvm "$KVM_DEVICE"
+  chmod 0660 "$KVM_DEVICE"
+  mkdir -p "$UDEV_RULES_DIR"
+  printf 'KERNEL=="kvm", GROUP="kvm", MODE="0660"\n' > "$UDEV_RULES_DIR/99-dolphin-kvm.rules"
+  if [ -e /dev/userfaultfd ] && [ ! -d /dev/userfaultfd ]; then
+    chgrp kvm /dev/userfaultfd || true
+    chmod 0660 /dev/userfaultfd || true
+    sysctl -w vm.unprivileged_userfaultfd=1 >/dev/null 2>&1 || true
+  fi
+
+  # 2. Local NVMe instance store formatted as Btrfs at /mnt/btrfs for CoW reflink snapshots and
+  #    per-action FCVM_DATA_DIR isolation (>= 20 GiB free).
+  ROOT_SRC=$(findmnt -no SOURCE / 2>/dev/null || true)
+  ROOT_DEV=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -n 1 || true)
+  NVME_DEVS=$(lsblk -dn -o NAME,TYPE | awk -v root="$ROOT_DEV" '$2 == "disk" && $1 ~ /^nvme/ && $1 != root { print $1 }')
+  if [ -z "$NVME_DEVS" ]; then
+    echo "github-app-runner: FATAL: no instance-store NVMe found for $BTRFS_MOUNT; refusing to register" >&2
+    exit 1
+  fi
+  command -v mkfs.btrfs >/dev/null 2>&1 || { apt-get update -q && apt-get install -y -q btrfs-progs; }
+  mkdir -p "$BTRFS_MOUNT"
+  CURRENT_BTRFS_SRC=$(findmnt -no SOURCE "$BTRFS_MOUNT" 2>/dev/null || true)
+  CURRENT_BTRFS_FS=$(findmnt -no FSTYPE "$BTRFS_MOUNT" 2>/dev/null || true)
+  if [ "$CURRENT_BTRFS_FS" = btrfs ] && [[ "$CURRENT_BTRFS_SRC" == /dev/nvme* ]]; then
+    mount -o remount,user_subvol_rm_allowed "$BTRFS_MOUNT" || true
+  else
+    mountpoint -q "$BTRFS_MOUNT" && umount "$BTRFS_MOUNT" || true
+    mapfile -t NVME_LIST <<< "$NVME_DEVS"
+    NVME_PATHS=()
+    for dev in "${NVME_LIST[@]}"; do
+      [ -n "$dev" ] && NVME_PATHS+=("/dev/$dev")
+    done
+    if [ "${#NVME_PATHS[@]}" -ge 2 ]; then
+      mkfs.btrfs -f -d raid0 -m raid0 "${NVME_PATHS[@]}"
+    else
+      mkfs.btrfs -f "${NVME_PATHS[0]}"
+    fi
+    mount -o user_subvol_rm_allowed "${NVME_PATHS[0]}" "$BTRFS_MOUNT"
+  fi
+  install -d -o runner -g runner -m 0755 "$SCRATCH_DIR"
+  AVAIL_KIB=$(df -Pk "$SCRATCH_DIR" | awk 'NR == 2 { print $4 }')
+  if [ -z "$AVAIL_KIB" ] || [ "$AVAIL_KIB" -lt "$MIN_SCRATCH_KIB" ]; then
+    echo "github-app-runner: FATAL: $SCRATCH_DIR has ${AVAIL_KIB:-0} KiB free (< $MIN_SCRATCH_KIB KiB required)" >&2
+    exit 1
+  fi
+
+  # 3. Sized tmpfs mount for ephemeral Layer 2 runtime checkpoints (--memory-dir).
+  mkdir -p "$TMPFS_DIR"
+  if [ "$(findmnt -no FSTYPE "$TMPFS_DIR" 2>/dev/null || true)" != tmpfs ]; then
+    RUNNER_UID=$(id -u runner)
+    RUNNER_GID=$(id -g runner)
+    mount -t tmpfs -o "size=$TMPFS_SIZE,mode=0755,uid=$RUNNER_UID,gid=$RUNNER_GID" tmpfs "$TMPFS_DIR"
+  fi
+
+  # 4. Unified cgroup v2 delegation (dolphin-ci.slice with cpu, memory, io controllers writable by runner).
+  if [ ! -f "$CGROUP_ROOT/cgroup.controllers" ] || [ ! -f "$CGROUP_ROOT/cgroup.subtree_control" ]; then
+    echo "github-app-runner: FATAL: unified cgroup v2 hierarchy not mounted at $CGROUP_ROOT; refusing to register" >&2
+    exit 1
+  fi
+  mkdir -p "$SYSTEMD_UNIT_DIR"
+  cat > "$SYSTEMD_UNIT_DIR/$CGROUP_SLICE_NAME" <<'SLICE_EOF'
+[Unit]
+Description=Delegated cgroup v2 slice for Dolphin CI fcvm bin-packing
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+TasksAccounting=yes
+SLICE_EOF
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl start "$CGROUP_SLICE_NAME" >/dev/null 2>&1 || true
+  fi
+  if ! (grep -qw cpu "$CGROUP_ROOT/cgroup.subtree_control" && grep -qw memory "$CGROUP_ROOT/cgroup.subtree_control" && grep -qw io "$CGROUP_ROOT/cgroup.subtree_control"); then
+    printf '+cpu +memory +io\n' > "$CGROUP_ROOT/cgroup.subtree_control"
+  fi
+  mkdir -p "$CGROUP_SLICE_DIR"
+  if [ ! -f "$CGROUP_SLICE_DIR/cgroup.subtree_control" ]; then
+    echo "github-app-runner: FATAL: $CGROUP_SLICE_DIR/cgroup.subtree_control missing; refusing to register" >&2
+    exit 1
+  fi
+  if ! (grep -qw cpu "$CGROUP_SLICE_DIR/cgroup.subtree_control" && grep -qw memory "$CGROUP_SLICE_DIR/cgroup.subtree_control" && grep -qw io "$CGROUP_SLICE_DIR/cgroup.subtree_control"); then
+    printf '+cpu +memory +io\n' > "$CGROUP_SLICE_DIR/cgroup.subtree_control"
+  fi
+  for ctrl in cpu memory io; do
+    if ! grep -qw "$ctrl" "$CGROUP_SLICE_DIR/cgroup.subtree_control"; then
+      echo "github-app-runner: FATAL: cgroup v2 controller $ctrl not delegated in $CGROUP_SLICE_DIR" >&2
+      exit 1
+    fi
+  done
+  chown runner:runner "$CGROUP_SLICE_DIR"
+  chmod 0755 "$CGROUP_SLICE_DIR"
+  for cg_file in cgroup.procs cgroup.subtree_control cgroup.threads; do
+    [ -e "$CGROUP_SLICE_DIR/$cg_file" ] && chown runner:runner "$CGROUP_SLICE_DIR/$cg_file"
+  done
+
+  # 5. Standard paths for pinned fcvm binary and Firecracker guest kernel (verified fail-closed by
+  #    dolphin-labs `build/fcvm_snapshot_builder.py check-host` against `build/fcvm/layers.json`).
+  install -d -o runner -g runner -m 0755 "$FCVM_OPT_DIR"
+  echo "github-app-runner: KVM host ready (kvm=$KVM_DEVICE scratch=$SCRATCH_DIR tmpfs=$TMPFS_DIR cgroup=$CGROUP_SLICE_DIR fcvm=$FCVM_BIN_PATH kernel=$FCVM_KERNEL_FILE)"
+fi
+
 case "$REGISTRATION" in
   jit|repository) ;;
   *) echo "github-app-runner: invalid registration mode" >&2; exit 1 ;;
@@ -101,14 +253,14 @@ esac
 # The controller writes the repo registration token or the organization's runner-specific
 # JIT configuration only after EC2 accepted the launch. The parameter is readable by this
 # instance alone, and must be deleted successfully before a job can start.
-BOOTSTRAP_CREDENTIAL=$(python3 - "$INSTANCE_ID" <<'PY'
+BOOTSTRAP_CREDENTIAL=$(python3 - "$INSTANCE_ID" "$CONTROL_REGION" <<'PY'
 import sys
 import time
 
 import boto3
 import botocore.exceptions
 
-ssm = boto3.client('ssm')
+ssm = boto3.client('ssm', region_name=sys.argv[2])
 name = f'/github-runner/bootstrap/{sys.argv[1]}'
 for _ in range(60):
     try:
@@ -147,6 +299,10 @@ fi
 # AGENT_TOOLSDIRECTORY for the setup-* actions, RUNNER_TOOL_CACHE for the runner's own
 # ${{ runner.tool_cache }}.
 printf 'AGENT_TOOLSDIRECTORY=%s\nRUNNER_TOOL_CACHE=%s\n' "$TOOL_CACHE" "$TOOL_CACHE" >> "$DIR/.env"
+if [ "$KVM_HOST" = 1 ]; then
+  printf 'FCVM_BIN=%s\nFCVM_KERNEL_PATH=%s\nFCVM_SCRATCH_DIR=%s\nFCVM_TMPFS_DIR=%s\nDOLPHIN_CGROUP_SLICE=%s\n' \
+    "$FCVM_BIN_PATH" "$FCVM_KERNEL_FILE" "$SCRATCH_DIR" "$TMPFS_DIR" "$CGROUP_SLICE_DIR" >> "$DIR/.env"
+fi
 
 # A prebuilt image lists the directories its toolchains live in (runner-app/images/), one per
 # line, so a job's setup finds them already installed; Canonical's image has no such file. They

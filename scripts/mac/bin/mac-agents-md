@@ -1,6 +1,6 @@
 #!/bin/zsh
 # mac-agents-md -- writes ~/AGENTS.md on a Mac: the template ejc3/aws scripts/mac-setup.sh installed for
-# it (~/.local/share/mac-setup/AGENTS.template.md: mini-AGENTS.md or mac-AGENTS.md) and what is on the
+# it (~/.local/share/mac-setup/AGENTS.template.md: mini-AGENTS.md, mac-AGENTS.md or member-mac-AGENTS.md) and what is on the
 # machine now: the attached devices and, on the mini (MAC_AGENTS_HOST=mini), the iOS toolchain's
 # versions and the development-signing keychains made for agents. ~/CLAUDE.md
 # points at it, so Claude and Codex sessions here read the same file. Run by setup and hourly by its
@@ -19,17 +19,18 @@ tmp=$(mktemp "${out}.XXXXXX") || exit 1
 trap 'rm -f "$tmp"' EXIT
 {
   cat "$template"
+  guide=$HOME/.gemini/config/rules/ejc3-antigravity-models.md
+  if [[ -r $guide ]]; then
+    echo
+    sed '1,3d' "$guide"  # omit Antigravity's YAML frontmatter from ~/AGENTS.md
+  fi
   echo
   echo "## Found: attached devices (\`xcrun devicectl list devices\`)"
   echo
-  devices=$(eval "$devicectl list devices" 2>/dev/null | awk '/physical/')
-  if [ -n "$devices" ]; then
-    echo '```'
-    print -r -- "$devices"
-    echo '```'
-  else
-    echo "- None physical right now."
-  fi
+  # mac-device health (ejc3/aws#1366): the listing with a hard timeout; a hung CoreDeviceService is restarted unless a
+  # phone is claimed, and reported as such, never as "None"; a phone unavailable for hours is flagged for a person.
+  MAC_DEVICE_LIST=${MAC_DEVICE_LIST:-$devicectl list devices} "${0:A:h}/mac-device" health ||
+    echo "- Unknown: mac-device health failed (see \`mac-device health\`)."
   echo
   if [ "$host" = mini ]; then
     echo "## Found: the iOS toolchain (\`source ~/agent-tools/env.zsh\`)"
@@ -55,6 +56,17 @@ trap 'rm -f "$tmp"' EXIT
     [ $found = 1 ] || echo "- None: device builds cannot be signed here yet."
   fi
   echo
+  if [ "$host" = member ]; then
+    echo "## Found: Claude and the shared pool"
+    echo
+    if launchctl print "gui/$(id -u)/dev.claw-master.agent" >/dev/null 2>&1 &&
+      grep -q '127\.0\.0\.1:8445' "$HOME/.claude/settings.json" 2>/dev/null; then
+      echo "- On the pool: \`claw-master agent\` is loaded and \`~/.claude/settings.json\` routes Claude Code through it."
+    else
+      echo "- Not on the pool: Claude Code here uses the person's own subscription and its limits."
+    fi
+    echo
+  fi
   echo "_Written $(date -u +%Y-%m-%dT%H:%MZ) by mac-agents-md._"
 } > "$tmp"
 chmod 644 "$tmp"

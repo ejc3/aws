@@ -356,11 +356,38 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_gpubox" {
         NotResource = local.fcvm_fleet_ops_parameters
       },
       {
+        # Keep StartSession denied everywhere except staging GPU hosts and the interactive shell document
+        # (fcvm_fleet_terraform_stage_host_sessions below). Split across three Deny statements because
+        # StartSession authorizes both the target instance and the document, and IAM ANDs keys inside one
+        # StringNotEquals block.
+        Sid    = "NeverStartSessionsOnOtherResources"
+        Effect = "Deny"
+        Action = "ssm:StartSession"
+        NotResource = [
+          "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*",
+          "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell",
+        ]
+      },
+      {
+        Sid       = "NeverStartSessionsOffFleetHosts"
+        Effect    = "Deny"
+        Action    = "ssm:StartSession"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringNotEquals = { "ssm:resourceTag/Purpose" = "fcvm-fleet-host" } }
+      },
+      {
+        Sid       = "NeverStartSessionsOffStagingFleet"
+        Effect    = "Deny"
+        Action    = "ssm:StartSession"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringNotEquals = { "ssm:resourceTag/Fleet" = local.fcvm_fleet_stage.fleet } }
+      },
+      {
         # Already outside the allow list above; denied by name so a later broad grant cannot reopen them.
         Sid    = "NeverSecretsIamOrWhatWorkloadsRun"
         Effect = "Deny"
         Action = ["secretsmanager:*", "kms:Decrypt", "iam:Create*", "iam:Put*", "iam:Attach*", "iam:Update*", "iam:Delete*", "iam:Detach*",
-        "iam:AddRoleToInstanceProfile", "ssm:StartSession", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"]
+        "iam:AddRoleToInstanceProfile", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"]
         Resource = "*"
       },
     ]
@@ -417,8 +444,9 @@ resource "aws_iam_instance_profile" "fcvm_fleet_gpubox" {
 }
 
 # What fcvm-arm reads to verify the fleet (owner, 2026-11-21: "If you can't read something ask for perms"): the
-# coordinators' ECS services and tasks and their logs, and the guarded Spot reclaim drill (fcvm-fleet-prod-drills.tf), which it
-# may invoke locally in the fleet account. No task definition (it names the secrets), no secret, no write besides the drill.
+# coordinators' ECS services and tasks and their logs, the image factory's failure codes, and the guarded Spot reclaim
+# drill (fcvm-fleet-prod-drills.tf), which it may invoke locally in the fleet account. No task definition (it names the
+# secrets), no secret, no write besides the drill.
 locals {
   fcvm_fleet_observed_clusters     = [local.fcvm_fleet_stacks.stage.prefix, local.fcvm_fleet_stacks.prod.prefix]
   fcvm_fleet_observed_ecs          = "arn:aws:ecs:${local.fcvm_fleet_home_region}:${local.fcvm_fleet_account_id}"
@@ -473,6 +501,28 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe" {
         Resource = [for c in local.fcvm_fleet_observed_clusters :
         "arn:aws:logs:${local.fcvm_fleet_home_region}:${local.fcvm_fleet_account_id}:log-group:/ecs/${c}-coordinator:*"]
       },
+      {
+        # The GPU hosts' own boot and agent logs (fcvm-fleet.tf fcvm_fleet_host, fcvm-fleet-prod.tf).
+        Sid      = "TheHostLogs"
+        Effect   = "Allow"
+        Action   = ["logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams"]
+        Resource = "arn:aws:logs:${local.fcvm_fleet_home_region}:${local.fcvm_fleet_account_id}:log-group:/fcvm/fleet-hosts/*:*"
+      },
+      {
+        # A live GPU host's serial console, for a host whose agent has not reached the coordinator.
+        Sid       = "TheHostConsoles"
+        Effect    = "Allow"
+        Action    = "ec2:GetConsoleOutput"
+        Resource  = "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host" } }
+      },
+      {
+        # Why the latest image factory request failed: fixed codes and build metadata only (fcvm-fleet-ami-pipeline.tf).
+        Sid      = "TheImageFactoryFailure"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = aws_ssm_parameter.fcvm_ami_failure.arn
+      },
       ], [for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill : {
         Sid      = "InvokeTheProdSpotDrill"
         Effect   = "Allow"
@@ -511,6 +561,42 @@ resource "aws_s3_object" "fcvm_fleet_ops_initial_state" {
     # The project backend owns the object and its metadata after bootstrap.
     ignore_changes = all
   }
+}
+
+# A shell on a staging GPU host through Session Manager, for a host that is running but whose agent has not
+# reached the coordinator (ejc3/fcvm#2418). Staging hosts only: production hosts stay out of reach. The hosts
+# already carry AmazonSSMManagedInstanceCore (fcvm-fleet.tf fcvm_fleet_ssm); sessions are logged by CloudTrail.
+resource "aws_iam_role_policy" "fcvm_fleet_terraform_stage_host_sessions" {
+  provider = aws.fcvm_fleet
+  name     = "sessions-on-staging-gpu-hosts"
+  role     = aws_iam_role.fcvm_fleet_terraform.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "StartSessionsOnStagingHosts"
+        Effect   = "Allow"
+        Action   = "ssm:StartSession"
+        Resource = "arn:aws:ec2:*:${local.fcvm_fleet_account_id}:instance/*"
+        Condition = { StringEquals = {
+          "ssm:resourceTag/Purpose" = "fcvm-fleet-host"
+          "ssm:resourceTag/Fleet"   = local.fcvm_fleet_stage.fleet
+        } }
+      },
+      {
+        Sid      = "TheShellDocument"
+        Effect   = "Allow"
+        Action   = "ssm:StartSession"
+        Resource = "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell"
+      },
+      {
+        Sid      = "OwnSessionsOnly"
+        Effect   = "Allow"
+        Action   = ["ssm:TerminateSession", "ssm:ResumeSession"]
+        Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
+      },
+    ]
+  })
 }
 
 resource "aws_iam_role_policy" "fcvm_fleet_terraform_ops" {
@@ -659,6 +745,10 @@ data "aws_servicequotas_service_quota" "fcvm_fleet_on_demand_g_east1" {
 
 locals {
   fcvm_fleet_on_demand_g_granted = data.aws_servicequotas_service_quota.fcvm_fleet_on_demand_g_east1.value
+  # Held (owner, 2026-11-26): AWS closed both 768 requests (filed 2026-11-06 and 2026-11-15, the second closed
+  # 2026-11-26) without raising the quota from 384. While false, the quota follows what AWS has granted and no
+  # increase is filed; set it true to ask again with the logic below.
+  fcvm_fleet_on_demand_g_request = false
 }
 
 # AWS accepts one open increase per quota. Keep the existing 768 request until AWS grants
@@ -669,7 +759,9 @@ resource "aws_servicequotas_service_quota" "fcvm_fleet_on_demand_g_east1" {
   service_code = "ec2"
   quota_code   = "L-DB2E81BA"
   value = (
-    local.fcvm_fleet_on_demand_g_granted < local.fcvm_fleet_on_demand_g_base_vcpus
+    !local.fcvm_fleet_on_demand_g_request
+    ? local.fcvm_fleet_on_demand_g_granted
+    : local.fcvm_fleet_on_demand_g_granted < local.fcvm_fleet_on_demand_g_base_vcpus
     ? local.fcvm_fleet_on_demand_g_base_vcpus
     : max(local.fcvm_fleet_on_demand_g_vcpus, local.fcvm_fleet_on_demand_g_granted)
   )

@@ -269,11 +269,11 @@ resource "aws_iam_policy" "dev_server_constellation_terraform" {
       Resource  = module.family_account.pointer_arn
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
       }, {
-      # opencode's abliteration.ai key (dev-ai-services.tf), on both metal boxes: no instance pin.
+      # opencode's abliteration.ai key and the InstaBox key (dev-ai-services.tf), on both metal boxes: no instance pin.
       Sid      = "ReadTheAbliterationApiKey"
       Effect   = "Allow"
       Action   = "secretsmanager:GetSecretValue"
-      Resource = aws_secretsmanager_secret.abliteration_api_key.arn
+      Resource = [aws_secretsmanager_secret.abliteration_api_key.arn, aws_secretsmanager_secret.instabox_api_key.arn]
       }, {
       # Both metal boxes test DNS propagation under the delegated dnstest zone with their instance credentials.
       Sid      = "ChangeFcvmProbeRecords"
@@ -296,16 +296,32 @@ resource "aws_iam_policy" "dev_server_constellation_terraform" {
         }
       }
       }, {
-      # fcvm-arm ubuntu's Cloudflare Access tokens for `ssh mini` and `ssh ci-mac` (mini-ssh.tf, mac-vms.tf), its instance only.
+      # fcvm-arm ubuntu's Cloudflare Access tokens for `ssh mini`, `ssh ci-mac`, `ssh colin-mac` and `ssh air` (mini-ssh.tf,
+      # mac-vms.tf, colin-mac-ssh.tf, air-ssh.tf), and the VEX Watch site check's token and its Worker's bindings
+      # (vex-watch-site.tf), its instance only. Here rather than in a policy of their own: dev-server-role's inline policies are at IAM's 10,240 characters
+      # in all, and a secret's own policy refuses the ec2:SourceInstanceARN pin (only aws: and secretsmanager: keys).
       Sid    = "ReadTheMiniSshTokens"
       Effect = "Allow"
       Action = "secretsmanager:GetSecretValue"
       Resource = concat(
-        [aws_secretsmanager_secret.mini_ssh_access["fcvm"].arn],
+        [aws_secretsmanager_secret.mini_ssh_access["fcvm"].arn, aws_secretsmanager_secret.colin_mac_ssh_access["fcvm"].arn,
+          aws_secretsmanager_secret.air_ssh_access["fcvm"].arn, aws_secretsmanager_secret.vex_watch_agent_access.arn,
+        aws_secretsmanager_secret.vex_watch_bindings.arn],
         [for k, c in local.mac_vm_ssh_clients : aws_secretsmanager_secret.mac_vm_ssh_access[k].arn if c.box == "fcvm"],
       )
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
-    }]
+      }, {
+      # fcvm-arm checks the claw-master Messages API on the apps' own path (claw-master-tunnel.tf) with the agent-checks
+      # token only, its instance only. Here for the same reason as the statement above.
+      Sid       = "ReadTheClawMasterApiChecksToken"
+      Effect    = "Allow"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = [for name, app in local.claw_master_api_apps : aws_secretsmanager_secret.claw_master_api_access[name].arn if app.agent_checks]
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
+      }, local.dev_box_read_metrics_statement,
+      # fcvm-arm only: dev-server-role is fcvm-x86's too.
+      merge(local.dev_box_read_cost_statement, { Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } } }),
+    ]
   })
   tags = { Name = "assume-constellation-terraform", Managed = "terraform" }
 }

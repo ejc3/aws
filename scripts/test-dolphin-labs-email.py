@@ -35,7 +35,7 @@ class DolphinLabsEmail(unittest.TestCase):
 
     def test_routing_dns_stays_while_any_alias_needs_it(self):
         self.assertIn("count   = local.dolphin_email_routing_enabled ? 1 : 0", TF)
-        self.assertIn('dolphin_email_routing_enabled = local.dolphin_enabled && (local.dolphin_privacy_forward != "" || local.dolphin_steve_email != "")', TF)
+        self.assertIn('dolphin_email_routing_enabled = local.dolphin_enabled && (local.dolphin_privacy_forward != "" || local.dolphin_steve_email != "" || local.lights_receipts_enabled)', TF)
 
     def test_work_rules_do_not_share_the_privacy_rule_priority(self):
         prios = re.findall(r"priority = (\d+)", TF)

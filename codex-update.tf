@@ -9,7 +9,7 @@
 # gets is filtered by its version, so an old client does not see new models). nextjs-dev already
 # refreshes every account daily in its own updater (nextjs-user-data.tf) and is not touched here.
 #
-# HOW. One weekly SSM State Manager association per enabled host: Run Command on a schedule, no key on disk, no
+# HOW. One nightly SSM State Manager association per enabled host: Run Command on a schedule, no key on disk, no
 # service on the box, and the permitted admin -> box direction. The installer runs as ubuntu,
 # never as root (the jumpboxes must not host a root service that re-runs a downloaded script,
 # dev-selfupdate.tf). Its per-user shell adjustment only selects the managed Codex tools. The same command installs
@@ -77,7 +77,7 @@ resource "aws_ssm_association" "codex_update" {
 
   name                = "AWS-RunShellScript"
   association_name    = each.key == "jumpbox" ? "codex-update" : "codex-update-${each.key}"
-  schedule_expression = "cron(0 9 ? * MON *)"
+  schedule_expression = "cron(0 9 * * ? *)"
   max_concurrency     = "1"
   max_errors          = "1"
 

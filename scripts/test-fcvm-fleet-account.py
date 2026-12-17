@@ -146,6 +146,7 @@ class GpuboxRoleTests(unittest.TestCase):
         self.assertEqual(attached, {
             "fcvm_fleet_terraform_gpubox", "fcvm_fleet_terraform_g_admission", "fcvm_fleet_terraform_observe",
             "fcvm_fleet_operate_budget_drill", "fcvm_fleet_terraform_ops", "fcvm_fleet_terraform_lambda",
+            "fcvm_fleet_terraform_stage_host_sessions",
         })
 
     def test_every_allowed_action_is_a_gpubox_call(self):
@@ -203,16 +204,30 @@ class GpuboxRoleTests(unittest.TestCase):
                 self.assertEqual(sid, "PassOnlyTheGpuboxRole")
 
     def test_secrets_iam_and_what_workloads_run_are_denied_by_name(self):
-        deny = self.statements()["NeverSecretsIamOrWhatWorkloadsRun"]
+        stmts = self.statements()
+        deny = stmts["NeverSecretsIamOrWhatWorkloadsRun"]
         self.assertRegex(deny, r'Effect\s+= "Deny"')
-        for action in ("secretsmanager:*", "iam:Put*", "iam:Attach*", "iam:Update*", "ssm:StartSession",
+        for action in ("secretsmanager:*", "iam:Put*", "iam:Attach*", "iam:Update*",
                        "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:ModifyInstanceAttribute"):
             self.assertIn(f'"{action}"', deny)
         self.assertNotIn('"ssm:PutParameter"', deny)
-        scoped_deny = self.statements()["NeverWriteOtherParameters"]
+        self.assertNotIn('"ssm:StartSession"', deny)
+        scoped_deny = stmts["NeverWriteOtherParameters"]
         self.assertRegex(scoped_deny, r'Effect\s+= "Deny"')
         self.assertEqual(self.actions(scoped_deny), {"ssm:PutParameter"})
         self.assertRegex(scoped_deny, r'NotResource\s+= local\.fcvm_fleet_ops_parameters')
+        # StartSession stays explicitly denied outside staging GPU hosts and SSM-SessionManagerRunShell
+        for sid in ("NeverStartSessionsOnOtherResources", "NeverStartSessionsOffFleetHosts", "NeverStartSessionsOffStagingFleet"):
+            self.assertRegex(stmts[sid], r'Effect\s+= "Deny"')
+            self.assertEqual(self.actions(stmts[sid]), {"ssm:StartSession"})
+        self.assertIn("document/SSM-SessionManagerRunShell", stmts["NeverStartSessionsOnOtherResources"])
+        self.assertIn('"ssm:resourceTag/Purpose" = "fcvm-fleet-host"', stmts["NeverStartSessionsOffFleetHosts"])
+        self.assertIn('"ssm:resourceTag/Fleet" = local.fcvm_fleet_stage.fleet', stmts["NeverStartSessionsOffStagingFleet"])
+        sess = block('resource "aws_iam_role_policy" "fcvm_fleet_terraform_stage_host_sessions"')
+        self.assertIn('"ssm:resourceTag/Purpose" = "fcvm-fleet-host"', sess)
+        self.assertIn('"ssm:resourceTag/Fleet"   = local.fcvm_fleet_stage.fleet', sess)
+        self.assertIn("document/SSM-SessionManagerRunShell", sess)
+        self.assertIn("session/$${aws:userid}-*", sess)
 
     def test_a_gpubox_reads_no_secret(self):
         pol = block('resource "aws_iam_role_policy" "fcvm_fleet_gpubox"')
@@ -279,7 +294,9 @@ class ObserveTests(unittest.TestCase):
         actions = {name for field in action_fields for name in re.findall(r'"([^"]+)"', field)}
         self.assertEqual(actions, {"ecs:DescribeClusters", "ecs:DescribeServices", "ecs:ListServices", "ecs:ListTasks",
                                    "ecs:DescribeTasks", "logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams",
-                                   "lambda:InvokeFunction"})
+                                   "ec2:GetConsoleOutput", "lambda:InvokeFunction", "ssm:GetParameter"})
+        self.assertIn("log-group:/fcvm/fleet-hosts/*:*", pol)
+        self.assertIn('"ec2:ResourceTag/Purpose" = "fcvm-fleet-host"', pol)
         self.assertIn("for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill", pol)
         self.assertIn("Resource = broker.arn", pol)
 
@@ -347,6 +364,14 @@ class ObserveTests(unittest.TestCase):
                     self.assertIn('ArnEquals = { "ecs:cluster" = ' + cluster_arns + ' }', stmt)
         self.assertIn(f'[for c in {clusters} :\n        "arn:aws:logs:${{local.fcvm_fleet_home_region}}:'
                       '${local.fcvm_fleet_account_id}:log-group:/ecs/${c}-coordinator:*"]', pol)
+
+    def test_the_observer_reads_one_parameter_the_image_factory_failure(self):
+        # ejc3/aws#1315: sanitized codes the dispatcher writes for the fleet's agents; nothing else in Parameter Store.
+        pol = block('resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe"')
+        self.assertEqual(re.findall(r'"(ssm:[A-Za-z*]+)"', pol), ["ssm:GetParameter"])
+        stmt = pol.split('"TheImageFactoryFailure"', 1)[1].split("},", 1)[0]
+        self.assertRegex(stmt, r'Action\s+= "ssm:GetParameter"')
+        self.assertRegex(stmt, r'(?m)^ *Resource\s+= aws_ssm_parameter\.fcvm_ami_failure\.arn$')
 
     def test_the_dev_box_reads_only_the_two_prod_release_log_groups_in_the_management_region(self):
         grant = block('resource "aws_iam_policy" "dev_server_constellation_terraform"', CONST)
@@ -610,7 +635,8 @@ class QuotaTests(unittest.TestCase):
             self.assertIn('quota_code   = "L-DB2E81BA"', section)
         self.assertIn("fcvm_fleet_on_demand_g_granted = data.aws_servicequotas_service_quota.fcvm_fleet_on_demand_g_east1.value", TF)
         self.assertIn(
-            "value = ( local.fcvm_fleet_on_demand_g_granted < local.fcvm_fleet_on_demand_g_base_vcpus "
+            "value = ( !local.fcvm_fleet_on_demand_g_request ? local.fcvm_fleet_on_demand_g_granted "
+            ": local.fcvm_fleet_on_demand_g_granted < local.fcvm_fleet_on_demand_g_base_vcpus "
             "? local.fcvm_fleet_on_demand_g_base_vcpus : max(local.fcvm_fleet_on_demand_g_vcpus, local.fcvm_fleet_on_demand_g_granted) )",
             " ".join(quota.split()),
         )
@@ -627,6 +653,10 @@ class QuotaTests(unittest.TestCase):
                       "data.aws_servicequotas_service_quota.fcvm_fleet_on_demand_standard_west2.value)", quota)
         pipeline = (Path(__file__).resolve().parents[1] / "fcvm-fleet-ami-pipeline.tf").read_text()
         self.assertIn("fcvm_ami_build_region   = \"us-west-2\"", pipeline)
+
+    def test_the_on_demand_request_is_held_until_the_owner_asks_again(self):
+        # Owner, 2026-11-26: "hold" after AWS closed both 768 requests without a grant. Held, the quota follows the grant.
+        self.assertRegex(TF, r"(?m)^\s*fcvm_fleet_on_demand_g_request = false$")
 
     def test_g_spot_is_480_in_us_east_1_and_never_lowered(self):
         # #913: prod's two hosts (192) and a replacement (96), staging's host (96), an image-factory host (96).

@@ -323,3 +323,20 @@ resource "aws_accessanalyzer_archive_rule" "backup_lag_copy_us_east_1" {
     eq       = local.access_analyzer_backup_lag_principals
   }
 }
+
+# run-cloud-broker's function URL is public on purpose (run-cloud-broker.tf): its resource policy lets anyone invoke the
+# URL, and the function authenticates every call itself (a GitHub OIDC token from an allowed repository, then a lease
+# token). Archived for that one function ARN and resource type only; any other public function still alerts.
+resource "aws_accessanalyzer_archive_rule" "run_cloud_broker_public_url" {
+  provider      = aws
+  analyzer_name = aws_accessanalyzer_analyzer.external_main_us_west_1.analyzer_name
+  rule_name     = "run-cloud-broker-public-url"
+  filter {
+    criteria = "resourceType"
+    eq       = ["AWS::Lambda::Function"]
+  }
+  filter {
+    criteria = "resource"
+    eq       = [aws_lambda_function.run_cloud_broker.arn]
+  }
+}

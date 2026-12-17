@@ -59,6 +59,10 @@ locals {
     # An x86 GPU box (kvm-gpu-96, pbox-flavors.tf) reboots here once, for intel_iommu=on, and this script runs again.
     ${local.pbox_gpu_iommu_reboot}
 
+    # A box that runs VMs (the kvm flavors, pbox-flavors.tf) forwards IPv6, as at home. fcvm's routed VMs
+    # also need a host IPv6 address, which these VPCs do not have yet.
+    ${local.pbox_kvm_ipv6_forwarding}
+
     # The fresh work volume: the EBS disk that is not the root disk. Instance-store NVMe (the *gd types) has another
     # model name and is left alone.
     ROOT_DISK=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
@@ -304,6 +308,12 @@ data "aws_iam_policy_document" "parallel_box_fallback" {
     }
   }
 
+  # Also the serial console and a screenshot of the owner's boxes, home and fallback alike (us-*): a box that does not
+  # come back after a kernel install (fcvm's `make install-host-kernel` reboots onto a kernel it built) answers no SSH,
+  # and its status checks only say it is unreachable; the console says whether it panicked, lost its NIC or NVMe driver,
+  # or stopped in GRUB. Both only read. Here because this statement already reaches every site's box by its Name tag
+  # (pbox-flavor-types is near IAM's 6,144 characters). The other accounts' nextjs-ct containers deny both
+  # (nextjs-ct-user-data.tf, NoMemberNeedsThese).
   statement {
     sid    = "ManageTaggedFallbackBoxOnly"
     effect = "Allow"
@@ -311,6 +321,8 @@ data "aws_iam_policy_document" "parallel_box_fallback" {
       "ec2:TerminateInstances",
       "ec2:StopInstances",
       "ec2:StartInstances",
+      "ec2:GetConsoleOutput",
+      "ec2:GetConsoleScreenshot",
     ]
     resources = local.pbox_fallback_instance_arns
 

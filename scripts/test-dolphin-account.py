@@ -47,13 +47,38 @@ class DolphinAccountTests(unittest.TestCase):
 
     def test_the_org_trail_can_encrypt_its_events_without_the_account_being_trusted(self):
         mon = (ROOT / "security-monitoring.tf").read_text()
-        ids = re.search(r"  security_account_ids = \[\n(.*?)\n  \]", mon, re.S).group(1)
-        self.assertNotIn("dolphin", ids)  # that list admits an account's principals to the Config bucket and key
-        self.assertIn('concat(local.security_account_ids, [aws_organizations_account.dolphin.id]) : "arn:aws:cloudtrail:*:${account}:trail/*"', mon)
+        # This list admits an account's principals to the Config bucket and key.
+        ids = re.search(r"  security_account_ids\s*=\s*\[\n(.*?)\n  \]", mon, re.S)
+        self.assertIsNotNone(ids)
+        self.assertCountEqual([entry.strip() for entry in ids[1].split(",") if entry.strip()], [
+            "data.aws_caller_identity.current.account_id",
+            "aws_organizations_account.dev_staging[0].id",
+        ])
+        trail_key = block(mon, 'resource "aws_kms_key" "security_cloudtrail"')
+        encryption = re.search(r'Sid\s*=\s*"CloudTrailEncryption"(.*?)\n      \}', trail_key, re.S)
+        self.assertIsNotNone(encryption)
+        self.assertRegex(encryption[1], r'Principal\s*=\s*\{\s*Service\s*=\s*"cloudtrail\.amazonaws\.com"\s*\}')
+        self.assertRegex(encryption[1], r'Action\s*=\s*"kms:GenerateDataKey\*"')
+        self.assertRegex(encryption[1], r'"aws:SourceArn"\s*=\s*local\.security_trail_arn')
+        members = re.search(
+            r'"kms:EncryptionContext:aws:cloudtrail:arn"\s*=\s*\[for account in '
+            r'concat\(\s*local\.security_account_ids\s*,\s*\[([^\]]*)\]\s*\)\s*:\s*'
+            r'"arn:aws:cloudtrail:\*:\$\{account\}:trail/\*"\s*\]',
+            encryption[1],
+        )
+        self.assertIsNotNone(members)
+        additions = [entry.strip() for entry in members[1].split(",") if entry.strip()]
+        family_accounts = [
+            "module.family_prod_account.account_id",
+            "module.family_backup_account.account_id",
+        ]
+        self.assertCountEqual(additions, ["aws_organizations_account.dolphin.id", *family_accounts])
         # The other use: security-alerts-notify matches the Dolphin id in events this account's own rules forward
         # (an administrator's copy of a member finding). A pattern, not a grant.
         self.assertIn("event_pattern = jsonencode({ account = concat(local.security_account_ids, [aws_organizations_account.dolphin.id]) })", mon)
         self.assertEqual(mon.count("aws_organizations_account.dolphin"), 2)
+        for account in family_accounts:
+            self.assertEqual(mon.count(account), 1)
 
 
 class DolphinBootstrapTests(unittest.TestCase):
@@ -139,44 +164,59 @@ class DolphinBootstrapTests(unittest.TestCase):
 
 
 class DolphinSecurityTests(unittest.TestCase):
-    def test_alerts_policy_preserves_both_exact_eventbridge_publishers(self):
-        topic = block((ROOT / "dolphin-security.tf").read_text(),
-                      'resource "aws_sns_topic_policy" "dolphin_alerts"')
-        statements = dict(re.findall(r'\{\n\s*Sid\s*=\s*"([^"]+)"(.*?)\n      \}', topic, re.S))
-        self.assertEqual(set(statements), {"__default_statement_ID", "ConfigRecorderAlarm", "BatchJobFailures",
-                                           "DolphinBudgets"})
-        sources = {
-            "ConfigRecorderAlarm": "aws_cloudwatch_event_rule.dolphin_config_recorder.arn",
-            "BatchJobFailures": '"arn:aws:events:us-west-1:${data.aws_caller_identity.dolphin.account_id}:rule/dolphin-labs-podcast-whisper-failed"',
-        }
-        for sid, source in sources.items():
-            with self.subTest(sid=sid):
-                statement = statements[sid]
-                self.assertRegex(statement, r'Effect\s*=\s*"Allow"')
-                self.assertIn('Principal = { Service = "events.amazonaws.com" }', statement)
-                self.assertRegex(statement, r'Action\s*=\s*"sns:Publish"')
-                self.assertRegex(statement, r'Resource\s*=\s*data\.aws_sns_topic\.dolphin_alerts\.arn\n')
-                self.assertIn('Condition = { ArnEquals = { "aws:SourceArn" = ' + source + ' } }', statement)
-                self.assertEqual(statement.count('"aws:SourceArn"'), 1)
-                self.assertNotIn("*", statement)
-                self.assertNotRegex(statement, r'\b(?:ArnLike|StringLike)\b')
+    def test_alerts_policy_keeps_the_batch_publisher_and_notices_policy_the_config_rule_and_budgets(self):
+        text = (ROOT / "dolphin-security.tf").read_text()
+        for header, topic_name, sids in (
+            ('resource "aws_sns_topic_policy" "dolphin_alerts"', "dolphin_alerts", {"__default_statement_ID", "BatchJobFailures"}),
+            ('resource "aws_sns_topic_policy" "dolphin_notices"', "dolphin_notices",
+             {"__default_statement_ID", "ConfigRecorderAlarm", "DolphinBudgets"}),
+        ):
+            topic = block(text, header)
+            statements = dict(re.findall(r'\{\n\s*Sid\s*=\s*"([^"]+)"(.*?)\n      \}', topic, re.S))
+            self.assertEqual(set(statements), sids, header)
+            sources = {
+                "ConfigRecorderAlarm": "aws_cloudwatch_event_rule.dolphin_config_recorder.arn",
+                "BatchJobFailures": '"arn:aws:events:us-west-1:${data.aws_caller_identity.dolphin.account_id}:rule/dolphin-labs-podcast-whisper-failed"',
+            }
+            for sid, source in sources.items():
+                if sid not in sids:
+                    continue
+                with self.subTest(sid=sid):
+                    statement = statements[sid]
+                    self.assertRegex(statement, r'Effect\s*=\s*"Allow"')
+                    self.assertIn('Principal = { Service = "events.amazonaws.com" }', statement)
+                    self.assertRegex(statement, r'Action\s*=\s*"sns:Publish"')
+                    self.assertRegex(statement, r'Resource\s*=\s*data\.aws_sns_topic\.%s\.arn\n' % topic_name)
+                    self.assertIn('Condition = { ArnEquals = { "aws:SourceArn" = ' + source + ' } }', statement)
+                    self.assertEqual(statement.count('"aws:SourceArn"'), 1)
+                    self.assertNotIn("*", statement)
+                    self.assertNotRegex(statement, r'\b(?:ArnLike|StringLike)\b')
 
     def test_only_the_two_dolphin_budgets_can_publish(self):
         topic = block((ROOT / "dolphin-security.tf").read_text(),
-                      'resource "aws_sns_topic_policy" "dolphin_alerts"')
+                      'resource "aws_sns_topic_policy" "dolphin_notices"')
         statement = dict(re.findall(r'\{\n\s*Sid\s*=\s*"([^"]+)"(.*?)\n      \}', topic, re.S))["DolphinBudgets"]
         self.assertIn('Principal = { Service = "budgets.amazonaws.com" }', statement)
         self.assertRegex(statement, r'Action\s*=\s*"sns:Publish"')
+        self.assertRegex(statement, r'Resource\s*=\s*data\.aws_sns_topic\.dolphin_notices\.arn\n')
         self.assertRegex(statement, r'StringEquals\s*=\s*\{ "aws:SourceAccount" = data\.aws_caller_identity\.dolphin\.account_id \}')
         self.assertRegex(statement, r'ArnEquals\s*=\s*\{ "aws:SourceArn" = local\.dolphin_budget_arns \}')
         self.assertNotIn("*", statement)
+        self.assertNotIn("DolphinBudgets", block((ROOT / "dolphin-security.tf").read_text(),
+                                                 'resource "aws_sns_topic_policy" "dolphin_alerts"'))
 
     def test_monitoring_grants_the_dolphin_account_nothing_here(self):
         text = (ROOT / "dolphin-security.tf").read_text()
         # The resource policies are in the Dolphin account, for its own services: the Config bucket's, and dolphin-alerts'
         # (its same-account default, the exact Config recorder and Batch failure rules, and its own budgets); the one role is this
-        # account's own, trusted only by this account's EventBridge rule.
-        self.assertEqual(text.count("Principal = "), 8)
+        # account's own, trusted only by this account's EventBridge rule. The ninth is dolphin-alerts' statement for this
+        # account's runner stall alarms (#1261), a publish INTO the Dolphin account by CloudWatch, pinned to this account
+        # and those alarm ARNs: it gives the Dolphin account nothing here.
+        self.assertEqual(text.count("Principal = "), 10)
+        runner = text.split("dolphin_alerts_runner_statement = ")[1].split("\n}\n")[0]
+        self.assertIn('Principal = { Service = "cloudwatch.amazonaws.com" }', runner)
+        self.assertIn('"aws:SourceAccount" = data.aws_caller_identity.current.account_id', runner)
+        self.assertIn('"aws:SourceArn" = local.runner_stall_alarm_arns', runner)
         self.assertEqual(text.count('resource "aws_iam_role" '), 1)
         role = block(text, 'resource "aws_iam_role" "dolphin_security_inspector"')
         self.assertNotIn("provider", role)
@@ -186,17 +226,88 @@ class DolphinSecurityTests(unittest.TestCase):
         policy = block(text, 'resource "aws_s3_bucket_policy" "dolphin_security_config"')
         self.assertIn("provider = aws.dolphin\n", policy)
         self.assertEqual(policy.count("Principal = "), 3)
-        self.assertEqual(text.count('resource "aws_sns_topic_policy"'), 1)
+        self.assertEqual(text.count('resource "aws_sns_topic_policy"'), 2)
         topic = block(text, 'resource "aws_sns_topic_policy" "dolphin_alerts"')
         self.assertIn("provider = aws.dolphin\n", topic)
-        self.assertEqual(topic.count("Principal = "), 4)
+        self.assertEqual(topic.count("Principal = "), 2)
         self.assertIn('"AWS:SourceOwner" = data.aws_caller_identity.dolphin.account_id', topic)
-        self.assertIn('"aws:SourceArn" = aws_cloudwatch_event_rule.dolphin_config_recorder.arn', topic)
         self.assertNotIn("current", topic)
+        notices = block(text, 'resource "aws_sns_topic_policy" "dolphin_notices"')
+        self.assertIn("provider = aws.dolphin\n", notices)
+        self.assertEqual(notices.count("Principal = "), 3)
+        self.assertIn('"AWS:SourceOwner" = data.aws_caller_identity.dolphin.account_id', notices)
+        self.assertIn('"aws:SourceArn" = aws_cloudwatch_event_rule.dolphin_config_recorder.arn', notices)
+        self.assertNotIn("current", notices)
         self.assertIn("provider    = aws.dolphin\n", block(text, 'resource "aws_cloudwatch_event_rule" "dolphin_config_recorder"'))
         for forbidden in ("aws_cloudwatch_event_bus_policy",
                           "aws_sqs_queue_policy", "aws_kms_key", "aws_lambda_permission"):
             self.assertNotIn('resource "' + forbidden, text)
+
+
+class DolphinAlertEmailTests(unittest.TestCase):
+    """dolphin-labs#6009: the owner's email on dolphin-alerts drops an alarm's first INSUFFICIENT_DATA to OK, and the
+    plain-text notices, which a body filter would drop whole, publish to dolphin-notices, which is not filtered."""
+    ALERTS = (ROOT / "dolphin-alerts.tf").read_text()
+
+    @staticmethod
+    def passes(policy, message):
+        """SNS's MessageBody matching for the shapes this policy uses ($or of single-key rules); a body that is not JSON
+        never matches a body policy."""
+        try:
+            body = json.loads(message)
+        except ValueError:
+            return False
+        if not isinstance(body, dict):
+            return False
+
+        def matches(rule):
+            ((key, conditions),) = rule.items()
+            for condition in conditions:
+                if "anything-but" in condition and key in body and body[key] != condition["anything-but"]:
+                    return True
+                if "exists" in condition and (key in body) == condition["exists"]:
+                    return True
+            return False
+        return any(matches(rule) for rule in policy["$or"])
+
+    def policy(self):
+        subscription = block(self.ALERTS, 'resource "aws_sns_topic_subscription" "dolphin_alerts_owner"')
+        self.assertRegex(subscription, r'filter_policy_scope\s*=\s*"MessageBody"')
+        rules = []
+        for key, how, value in re.findall(r'\{ (\w+) = \[\{ ("?[\w-]+"?) = ("?\w+"?) \}\] \}', subscription):
+            rules.append({key: [{how.strip('"'): json.loads(value) if value in ("true", "false") else value.strip('"')}]})
+        self.assertEqual(len(rules), 3, subscription)
+        return {"$or": rules}
+
+    @staticmethod
+    def alarm(old, new, name="dolphin-x-error-lines"):
+        return json.dumps({"AlarmName": name, "OldStateValue": old, "NewStateValue": new, "StateChangeTime": "t"})
+
+    def test_a_new_alarms_first_insufficient_data_to_ok_is_not_mailed(self):
+        self.assertFalse(self.passes(self.policy(), self.alarm("INSUFFICIENT_DATA", "OK")))
+
+    def test_every_alarm_and_every_recovery_is_mailed(self):
+        policy = self.policy()
+        for old, new in (("ALARM", "OK"), ("OK", "ALARM"), ("INSUFFICIENT_DATA", "ALARM"), ("ALARM", "INSUFFICIENT_DATA"),
+                         ("OK", "INSUFFICIENT_DATA")):
+            with self.subTest(old=old, new=new):
+                self.assertTrue(self.passes(policy, self.alarm(old, new)))
+        self.assertTrue(self.passes(policy, json.dumps({"detail-type": "an event"})))  # JSON that is not an alarm
+
+    def test_a_plain_text_notice_would_not_pass_the_filter_so_its_publishers_use_the_unfiltered_topic(self):
+        self.assertFalse(self.passes(self.policy(), "AWS Budget Notification December 13, 2026"))
+        security = (ROOT / "dolphin-security.tf").read_text()
+        self.assertRegex(block(security, 'resource "aws_cloudwatch_event_target" "dolphin_config_recorder"'),
+                         r'arn\s*=\s*data\.aws_sns_topic\.dolphin_notices\.arn')
+        budgets = (ROOT / "dolphin-budgets.tf").read_text()
+        self.assertEqual(budgets.count("subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_notices.arn]"), 3)
+        self.assertNotIn("dolphin_alerts", budgets)
+        topic = block(self.ALERTS, 'data "aws_sns_topic" "dolphin_notices"')
+        self.assertRegex(topic, r'name\s*=\s*"dolphin-notices"')
+        subscription = block(self.ALERTS, 'resource "aws_sns_topic_subscription" "dolphin_notices_owner"')
+        self.assertRegex(subscription, r'topic_arn\s*=\s*data\.aws_sns_topic\.dolphin_notices\.arn')
+        self.assertRegex(subscription, r'protocol\s*=\s*"email"')
+        self.assertNotIn("filter_policy", subscription)
 
 
 class DolphinIdentityCenterTests(unittest.TestCase):

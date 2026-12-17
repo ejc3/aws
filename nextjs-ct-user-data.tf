@@ -22,6 +22,13 @@
 # Terraform templates and the tests run the exact bytes the box runs. What only Terraform knows (accounts,
 # zones, pins, session policies) goes into ONE file, /etc/nextjs-ct/config.json.
 
+# Eternal Terminal: account => the host port Prompt connects to, forwarded to that account's container (nextjs-ct-firewall)
+# and opened in the security group (nextjs-dev.tf, one ingress per port). ejc3 kept nextjs-dev's 2022; Connor's account was
+# added on the owner's request (2026-12-12), when Prompt's ET login there failed because his container had no etterminal.
+locals {
+  nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }
+}
+
 locals {
   # The accounts that existed on nextjs-dev keep their uid, so their homes copy over unchanged. An account
   # added to local.nextjs_users later gets the next free uid; its container address follows from it.
@@ -79,25 +86,25 @@ locals {
   # member's own box needs.
   nextjs_ct_deny_member = [
     {
+      # Also the account's cost and budgets (applied-status.tf's ReadCost): here rather than a statement of its own,
+      # since connor's member policy is near IAM's 6,144 characters.
       Sid      = "OwnerOnlyRoles"
       Effect   = "Deny"
-      Action   = "sts:AssumeRole"
+      Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]
       Resource = "*"
     },
     {
       Sid    = "OwnerOnlySecrets"
       Effect = "Deny"
       Action = "secretsmanager:GetSecretValue"
-      # The hop key, the Google Docs token, the owner's own wbox password and the owner's Cloudflare Access tokens
-      # for the MacBook and for Colton's Mac (by name: a secret ARN ends in a random suffix).
+      # The hop key, the Google Docs token, the owner's own wbox password and every Cloudflare Access token of the owner's
+      # container: one pattern for all of them (<machine>-ssh-access-nextjs-ejc3: the MacBook, Colton's and Colin's Macs,
+      # the mini and its CI VM), since this policy is near IAM's 6,144 characters. No member's token matches it: theirs end
+      # in -nextjs-<member>. By name: a secret ARN ends in a random suffix.
       Resource = concat(
         [aws_secretsmanager_secret.dev_hop.arn, aws_secretsmanager_secret.wbox_admin.arn],
         [for s in data.aws_secretsmanager_secret.nextjs_gdocs : s.arn],
-        ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:macbook-ssh-access-nextjs-ejc3-*"],
-        ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:colton-mac-ssh-access-nextjs-ejc3-*"],
-        # The Mac mini and its CI VM (mini-ssh.tf, mac-vms.tf).
-        ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:mini-ssh-access-nextjs-ejc3-*"],
-        ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:mac-vm-ci-ssh-access-nextjs-ejc3-*"],
+        ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:*-ssh-access-nextjs-ejc3-*"],
       )
     },
     {
@@ -112,8 +119,9 @@ locals {
       Effect = "Deny"
       # CancelSpotInstanceRequests: pbox-flavor-types allows it account-wide for stale requests; a member could cancel
       # another member's or the owner's pending launch with it (a member's pbox only reports a stale request it cannot clear).
-      # AssignIpv6Addresses: the owner's `pbox up --open` boxes only (pbox-flavor-types).
-      Action   = ["ec2:GetPasswordData", "ssm:SendCommand", "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:CancelSpotInstanceRequests", "ec2:AssignIpv6Addresses"]
+      # AssignIpv6Addresses: the owner's `pbox up --open` boxes only (pbox-flavor-types). GetConsole*: the owner's pboxes'
+      # consoles (pbox-fallback.tf), which members cannot otherwise reach.
+      Action   = ["ec2:GetPasswordData", "ssm:SendCommand", "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:CancelSpotInstanceRequests", "ec2:AssignIpv6Addresses", "ec2:GetConsole*"]
       Resource = "*"
     },
     # What nextjs-dev-fcvm-parity.tf gives the owner's container (fcvm's abilities), denied to every member again.
@@ -133,10 +141,12 @@ locals {
       "arn:aws:ssm:*:*:parameter${name}"]
     },
     {
-      # Members keep Haiku 5.5 and opencode's DeepSeek, as before; every other model is the owner's.
+      # Members keep Haiku 5.5 and opencode's DeepSeek, as before; every other model is the owner's. The wildcards are
+      # InvokeModel, InvokeModelWithResponseStream (and any newer InvokeModel* call), Converse and ConverseStream: shorter
+      # than the four names, which this policy needs (the largest member's is within about 100 characters of IAM's 6,144).
       Sid         = "MemberModelsOnly"
       Effect      = "Deny"
-      Action      = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"]
+      Action      = ["bedrock:InvokeModel*", "bedrock:Converse*"]
       NotResource = local.nextjs_ct_member_bedrock
     },
     {
@@ -228,19 +238,19 @@ locals {
       NotResource = [b.role]
     },
   ] }
-  # Each member's own Cloudflare Access token for their own machine (colton-mac-ssh.tf, colin-pc-ssh.tf): denied to every
+  # Each member's own Cloudflare Access tokens for their own machines (colton-mac-ssh.tf, colin-mac-ssh.tf, colin-pc-ssh.tf): denied to every
   # other member, with or without boxes (ejc3's tokens are in OwnerOnlySecrets above), in one statement so a member's
   # session policy grows by an ARN per machine, not a statement. By name: a secret ARN ends in a random suffix.
   nextjs_ct_member_machine_tokens = {
-    colton = "colton-mac-ssh-access-nextjs-colton"
-    colin  = "colin-pc-ssh-access-nextjs-colin"
-    skevh  = "mac-vm-skevh-ssh-access-nextjs-skevh"
+    colton = ["colton-mac-ssh-access-nextjs-colton"]
+    colin  = ["colin-pc-ssh-access-nextjs-colin", "colin-mac-ssh-access-nextjs-colin"]
+    skevh  = ["mac-vm-skevh-ssh-access-nextjs-skevh"]
   }
   nextjs_ct_member_machine_ssh = { for u in local.nextjs_ct_member_users : u => [for s in [{
     Sid      = "MemberMachineTokensOwnOnly"
     Effect   = "Deny"
     Action   = "secretsmanager:GetSecretValue"
-    Resource = [for owner, secret in local.nextjs_ct_member_machine_tokens : "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${secret}-*" if owner != u]
+    Resource = flatten([for owner, secrets in local.nextjs_ct_member_machine_tokens : [for secret in secrets : "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${secret}-*"] if owner != u])
   }] : s if length(s.Resource) > 0] }
 
   # A member with no boxes of their own (added to local.nextjs_users, not to local.member_box_people).
@@ -292,9 +302,10 @@ locals {
     claw_master         = { tag = local.claw_master_tag, sha256 = local.claw_master_sha256_aarch64, server = "${local.claw_master_server_ip}:${local.claw_master_server_port}" }
     tmux_scroll         = { tag = local.tmux_scroll_tag, sha256 = local.tmux_scroll_sha256_aarch64 }
     terraform           = local.nextjs_ct_terraform
-    # Eternal Terminal for the phone (Prompt connects with it): the vendored 7.x build nextjs-dev ran, pinned. The host's
-    # 2022 (open in the security group, as on nextjs-dev) is forwarded to one container only, the owner's.
-    eternal_terminal = { url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-aarch64.tar.gz", sha256 = "adb5e91ff25c0fea435971f8f06fd5f771cb33adff07e0bbf05c3fbc3a541d60", user = "ejc3", port = 2022 }
+    # Eternal Terminal for the phone (Prompt connects with it): the vendored 7.x build nextjs-dev ran, pinned. Each account
+    # in local.nextjs_ct_et_ports gets its own host port (open in the security group, nextjs-dev.tf), forwarded to that
+    # account's container alone, where its own etserver listens.
+    eternal_terminal = { url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-aarch64.tar.gz", sha256 = local.et_release.sha256.aarch64, ports = local.nextjs_ct_et_ports }
     users = { for u in local.nextjs_users : u => {
       uid        = lookup(local.nextjs_ct_uid_pins, u, null)
       zone       = lookup(local.nextjs_user_zone, u, null)
@@ -303,7 +314,7 @@ locals {
       keys       = lookup(local.nextjs_user_keys, u, [])
       repos      = lookup(local.nextjs_user_repos, u, [])
       box_ips    = try(local.nextjs_ct_member_box[u].ips, [])
-      macs       = lookup(local.nextjs_ct_mac_clients, u, {})
+      macs       = { for a, s in lookup(local.nextjs_ct_mac_clients, u, {}) : a => s if contains(local.mac_ssh_pinned, a) }
       # Of those, the Windows PCs whose Windows-MCP the account's Claude Code gets (provision runs
       # windows-mcp-client-setup.sh as the account).
       windows_mcp = [for a in keys(lookup(local.nextjs_ct_mac_clients, u, {})) : a if contains(local.windows_mcp_pcs, a)]
@@ -319,11 +330,13 @@ locals {
     ejc3 = {
       mac        = "macbook-ssh-access-nextjs-ejc3"
       colton-mac = "colton-mac-ssh-access-nextjs-ejc3"
+      colin-mac  = "colin-mac-ssh-access-nextjs-ejc3"
+      air        = "air-ssh-access-nextjs-ejc3"
       mini       = "mini-ssh-access-nextjs-ejc3"
       ci-mac     = "mac-vm-ci-ssh-access-nextjs-ejc3"
     }
     colton = { colton-mac = "colton-mac-ssh-access-nextjs-colton" }
-    colin  = { colin-pc = "colin-pc-ssh-access-nextjs-colin" }
+    colin  = { colin-pc = "colin-pc-ssh-access-nextjs-colin", colin-mac = "colin-mac-ssh-access-nextjs-colin" }
     skevh  = { skevh-mac = "mac-vm-skevh-ssh-access-nextjs-skevh" }
   }
   # Run as root in the container by provision, once per alias: mac-ssh.sh <account> <alias> <secret>.
@@ -726,4 +739,16 @@ resource "aws_s3_object" "nextjs_ct_user_data" {
   content_type = "text/x-shellscript"
   tags         = { Name = "nextjs-ct-user-data" }
   depends_on   = [cloudflare_zero_trust_access_application.opencode_web]
+
+  lifecycle {
+    precondition {
+      # The firewall DNATs each port in prerouting before anything on the host sees it: a typo onto 22 would send
+      # outside SSH into a container and lock out admin SSH, and 8169 is the credential server's port. Distinct, too,
+      # or two containers would claim one port.
+      condition = length(distinct(values(local.nextjs_ct_et_ports))) == length(local.nextjs_ct_et_ports) && alltrue([
+        for u, p in local.nextjs_ct_et_ports : contains(local.nextjs_users, u) && p >= 1024 && p <= 65535 && !contains([8169], p)
+      ])
+      error_message = "local.nextjs_ct_et_ports: each port distinct, 1024..65535 and not 8169 (the credential server), each key a Next.js account."
+    }
+  }
 }
