@@ -2374,7 +2374,7 @@ class RendersTrackTests(unittest.TestCase):
                      "failure_parameter = aws_ssm_parameter.fcvm_ami_renders_failure.name",
                      "canonical_ami     = data.aws_ami.fcvm_ami_canonical_arm64.id", "templates         = local.fcvm_ami_renders_templates"):
             self.assertIn(line, function)
-        self.assertRegex(block("variable", "fcvm_ami_renders_track_enabled"), r"default\s*=\s*false")
+        self.assertRegex(block("variable", "fcvm_ami_renders_track_enabled"), r"default\s*=\s*true")
 
     def test_the_broker_launches_the_renders_type_and_root_only_in_renders_slots(self):
         source = (SOURCE.parents[1] / "fcvm-fleet-ami-pipeline.tf").read_text()
