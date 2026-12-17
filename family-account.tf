@@ -3,11 +3,20 @@
 # Family's own AWS account (ejc3/constellation docs/APP-ACCOUNTS.md: one account per app, Family
 # first), from modules/app-account: the account and its OU, guardrails (us-west-1 only, no leaving
 # the organization, no IAM users or keys), its state bucket and apply role `family-terraform`, a
-# budget, the /infra/family pointer, and its staging host. What runs in the account is
-# ejc3/constellation's (infra/apps/family, from infra/modules/app), applied there with that role.
+# budget, the /infra/family pointer, its staging host, and the SES sending domain for its sign-in
+# codes. What runs in the account is dolphin-labs-hq/dolphin-labs's (apps/family/infra/apps/family,
+# from apps/family/infra/modules/app), applied there with that role.
 #
 # First apply, as for every account: the provider alias below needs the account id, so apply the
 # account first (-target=module.family_account.aws_organizations_account.this), then everything.
+
+locals {
+  family_email_sender = {
+    zone_id         = var.dolphin_zone_id
+    domain          = "family-mail.dolphin-labs.dev"
+    from_local_part = "sign-in"
+  }
+}
 
 provider "aws" {
   alias  = "family"
@@ -32,11 +41,11 @@ module "family_account" {
   region               = var.aws_region
   global_actions       = local.dolphin_region_scp_global_actions
   appliers = {
-    dev_server_role_arn  = aws_iam_role.dev_server.arn
+    pinned_role_arn      = aws_iam_role.dev_server.arn
     applier_instance_arn = local.constellation_applier_instance_arn
     nextjs_dev_role_arn  = aws_iam_role.nextjs_dev.arn
   }
-  # The task and Postgres: about $43 a month with the task on (constellation docs/APP-ACCOUNTS.md).
+  # The task and Postgres: about $43 a month with the task on (dolphin-labs docs/family/APP-ACCOUNTS.md).
   monthly_budget_usd = 60
   budget_email       = local.browser_manager_owner
   stage = {
@@ -45,6 +54,7 @@ module "family_account" {
     hostname              = "family-sync-stage.dolphin-labs.dev"
     team_name             = "ejc3"
     access_issuer         = local.browser_manager_issuer
+    site_access_aud       = cloudflare_zero_trust_access_application.family_stage_check.aud
     idp_ids = concat(
       cloudflare_zero_trust_access_identity_provider.github[*].id,
       cloudflare_zero_trust_access_identity_provider.google[*].id,
@@ -59,9 +69,12 @@ module "family_account" {
     api_path_regex   = "^/(family/(v1|native)/|healthz$)"
     login_policy_ids = [cloudflare_zero_trust_access_policy.cc_games_allowed.id]
   }
+  # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
+  # the Family account from sign-in@ this subdomain; its task role may send from that address only.
+  email_sender = local.family_email_sender
 }
 
 output "family_terraform" {
-  description = "What ejc3/constellation's infra/apps/family backend and provider name (no credentials); also in /infra/family"
+  description = "What dolphin-labs-hq/dolphin-labs's apps/family/infra/apps/family backend and provider name (no credentials); also in /infra/family"
   value       = module.family_account.pointer
 }

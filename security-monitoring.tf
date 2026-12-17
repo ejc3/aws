@@ -277,9 +277,13 @@ resource "aws_kms_key" "security_cloudtrail" {
         Resource  = "*"
         Condition = {
           StringEquals = { "aws:SourceArn" = local.security_trail_arn }
-          # The Dolphin account is in the organization trail but deliberately not in security_account_ids: that list also
-          # admits its principals to this account's Config bucket and key, and nothing here may trust the Dolphin account.
-          StringLike = { "kms:EncryptionContext:aws:cloudtrail:arn" = [for account in concat(local.security_account_ids, [aws_organizations_account.dolphin.id]) : "arn:aws:cloudtrail:*:${account}:trail/*"] }
+          # Admit these member accounts to the trail's encryption context only. The Config bucket and key
+          # use security_account_ids separately for principal access.
+          StringLike = { "kms:EncryptionContext:aws:cloudtrail:arn" = [for account in concat(local.security_account_ids, [
+            aws_organizations_account.dolphin.id,
+            module.family_prod_account.account_id,
+            module.family_backup_account.account_id,
+          ]) : "arn:aws:cloudtrail:*:${account}:trail/*"] }
         }
       },
       {

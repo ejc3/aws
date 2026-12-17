@@ -19,12 +19,20 @@ correct:
     launches for queued jobs that have no runner (a lost delivery, a spot refusal), and
     terminates hosts that never registered (BOOT_GRACE), sat idle (IDLE_LIMIT) or outlived
     any job (MAX_LIFETIME). Offline runner records left by dead hosts are deleted.
+  * A tick every minute (EventBridge, `{"tick": true}`) launches for queued jobs without any webhook: the jobs of the
+    repos' queued runs, and the jobs the last reconcile found waiting (deferred at its time share, at a cap, refused).
+    It takes each through deliver(), the webhook's own path, so a job the webhook already launched for is not launched
+    for again, and every cap and the budget bucket apply. See tick().
   * A job that failed because AWS reclaimed its spot host mid-job is rerun once, when its run has finished: see
     "spot reruns". A real failure is never rerun.
 
+Hosts run in the regions of LAUNCH_NETWORKS (runner-app.tf, local.runner_app_regions), Ohio first and us-west-1 after
+it: a launch walks every pool of one region before the next (launch()), every read of the fleet covers every region and
+fails closed (RegionalEC2), and the control plane (SSM, DynamoDB, Secrets Manager, CloudWatch) stays in CONTROL_REGION.
+
 A host boots Canonical's Ubuntu 24.04, or, for a repo whose config names an `image`, the newest
-build of that prebuilt image (runner-app-image.tf), falling back to Canonical's when there is none:
-see runner_image().
+build of that prebuilt image (runner-app-image.tf) in its region, falling back to Canonical's when no region has one:
+see runner_images().
 
 The function runs one execution at a time (reserved concurrency 1), so two deliveries can
 never both decide a job is uncovered and launch twice.
@@ -35,6 +43,7 @@ instance role can read and delete only the parameter tagged with its own ARN. Th
 appears in user data.
 """
 import base64
+import collections
 import contextlib
 import hashlib
 import json
@@ -51,15 +60,55 @@ from datetime import datetime, timedelta, timezone
 import boto3
 from botocore.config import Config
 
-REGION = 'us-west-1'
+# Where the control plane lives, whatever region a host runs in: the bootstrap credentials (SSM), the claim, rerun and
+# budget tables (DynamoDB), the controller tokens (Secrets Manager) and the metrics (CloudWatch). A host in any region
+# reads its own bootstrap credential here (bootstrap.sh names this region explicitly).
+CONTROL_REGION = 'us-west-1'
 ROLE = 'github-app-runner'
 DOLPHIN_ORG = 'dolphin-labs-hq'
 DOLPHIN_GROUP_NAME = 'dolphin-linux'
-DOLPHIN_GROUP_MAX_HOSTS = 24
-DOLPHIN_GROUP_MAX_VCPUS = 768
+PROD_REPO = 'dolphin-labs-hq/dolphin-labs'
+PROD_WORKFLOW = '.github/workflows/cloudflare-stage.yml'
+PROD_WORKFLOW_REF = f'{PROD_REPO}/{PROD_WORKFLOW}@refs/heads/main'
+PROD_JOB = 'build and deploy dolphin-labs-prod'
+PROD_SIZE = 'prod-l'
+# `s` (2xlarge, 8 vCPUs) in the landing lane: the jobs of a merge queue batch, main's CI and a release that use a core
+# or two (a queue tick, a deploy step, a payload check) and were launched on 32-vCPU `lq` hosts only for `lq`'s
+# priority (dolphin-labs #5569). Launched for in `lq`'s turn (PRIORITY_ORDER). Derived from `s` here, as PROD_SIZE is
+# from `l`, so the Lambda environment (4 KB, nearly full) does not carry another copy of the size's type list.
+SMALL_PRIORITY_SIZE = 'sq'
+# Cross-Lambda mutex key in CLAIMS_TABLE for the single production lane: prevents a delivery
+# (github-app-runner) and a reconcile/tick (github-app-runner-reconcile) from launching two
+# production hosts concurrently for two different queued production jobs (#1258).
+PROD_LANE_CLAIM = '__production__'
+# Opt-in bare-metal arm64 KVM lane for dolphin-labs-hq/dolphin-labs (ejc3/aws#1380):
+# serves explicit [self-hosted, linux, arm64, kvm, fcvm] workflows on Graviton3 bare-metal spot
+# instances with local NVMe Btrfs scratch and delegated cgroup v2, using dolphin-labs' own
+# repository registration credential (never ejc3/fcvm's /github-runner/pat or shared org group).
+KVM_REPO = PROD_REPO
+KVM_SIZE = 'fcvm-arm64'
+KVM_TYPES = ('c7gd.metal', 'm7gd.metal', 'r7gd.metal')
+KVM_VCPUS = 64
+KVM_MAX_LIMIT = 4
+KVM_IMAGE = 'dolphin-labs-fcvm-runner'
+KVM_LANE_CLAIM = '__kvm__'
+KVM_REQUIRED_LABELS = frozenset({'self-hosted', 'linux', 'arm64', 'kvm', 'fcvm'})
+KVM_REGISTER_LABELS = ('kvm', 'fcvm')
+KVM_BOOT_GRACE = timedelta(minutes=15)
+# The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
+PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
+# The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
+# and 768 vCPUs on 2026-12-04 (#1248): #1229 doubled the dolphin group's burst_max_vcpus to 1024 (owner: "our runners
+# are clogged, double limits"), but this backstop still stopped the pool at 23 hosts with CI and the merge queue queued.
+# 1024 vCPUs is the group's burst ceiling. The spot vCPU quota of each runner region (runner-app.tf, Ohio's in
+# ohio-pbox.tf) is shared with the other app runners and fcvm's runners, so it can refuse first: the walk then goes on
+# to the next region (launch()).
+DOLPHIN_GROUP_MAX_HOSTS = 32
+DOLPHIN_GROUP_MAX_VCPUS = 1024
 ORG_GROUP_TAG = 'RunnerGroup'
 ORG_RUNNERS_PATH = f'/orgs/{DOLPHIN_ORG}/actions/runners'
 CANONICAL_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
+CANONICAL_ARM64_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id'
 # The tag runner-app-image.tf's pipeline puts on every image it builds, and the only own-account images the launch policy
 # admits (runner-app.tf, LaunchPrebuiltRunnerImages).
 IMAGE_PURPOSE = 'github-app-runner-image'
@@ -73,24 +122,131 @@ VOLUME_GB = int(os.environ.get('VOLUME_GB', '80'))
 # per repo, 120 calls is at most 3,600/hour, inside the token's 5,000.
 SCAN_CALL_BUDGET = 120
 MAX_RUN_PAGES = 10   # GitHub lists at most 1,000 runs for a status-filtered query
+# GitHub requests this invocation made, whatever made them (github() counts): the tick publishes its own per repo.
+GITHUB_CALLS = [0]
 
 # Bounded clients: botocore's defaults (60 s reads, several retries) let one stalled call eat a
 # repo's time share and the publishing reserve. Every call here fails in well under that.
 BOUNDED = Config(connect_timeout=3, read_timeout=8, retries={'total_max_attempts': 1})
-ec2 = boto3.client('ec2', region_name=REGION, config=BOUNDED)
+
+
+def runner_regions():
+    """Where the hosts may run, in launch order, PRIMARY FIRST: the regions of LAUNCH_NETWORKS (runner-app.tf,
+    local.runner_app_regions), or the control region alone for an environment from before region fallback. Every one
+    of them is read whenever hosts are counted, reconciled or reaped, and a failed read in any of them fails that read:
+    a host the controller cannot see would be neither counted against a cap nor reaped."""
+    raw = os.environ.get('LAUNCH_NETWORKS')
+    if not raw:
+        return [CONTROL_REGION]
+    try:
+        regions = [entry['region'] for entry in json.loads(raw)]
+    except (ValueError, TypeError, KeyError):
+        raise RuntimeError('LAUNCH_NETWORKS is not a list of region networks; refusing to run') from None
+    if not regions or len(set(regions)) != len(regions) or not all(isinstance(r, str) and r for r in regions):
+        raise RuntimeError('LAUNCH_NETWORKS names no usable region; refusing to run')
+    return regions
+
+
+RUNNER_REGIONS = runner_regions()
+
+
+class RegionalEC2:
+    """The EC2 calls this file makes, across every runner region (the shape of runner-autoscale.tf's RegionalEC2).
+
+    Reads fan out to every region, and an error in any region raises: counting, reconciling and reaping fail closed
+    rather than act on a partial fleet. A call about one instance goes to the region that owns it, learned from a
+    listing or a launch; an instance never seen is looked for in every region before it is written. Image calls name
+    their region (client()). With one region every call is that region's client, unchanged."""
+    NOT_FOUND = ('InvalidInstanceID.NotFound', 'InvalidInstanceID.Malformed')
+
+    def __init__(self, regions, config):
+        self.regions = list(regions)
+        self.clients = {region: boto3.client('ec2', region_name=region, config=config) for region in self.regions}
+        self.owner = {}
+
+    def client(self, region):
+        return self.clients[region]
+
+    def note(self, instance_id, region):
+        self.owner[instance_id] = region
+
+    def _learn(self, region, response):
+        for reservation in response.get('Reservations') or []:
+            for instance in reservation.get('Instances') or []:
+                if isinstance(instance, dict) and instance.get('InstanceId'):
+                    self.owner[instance['InstanceId']] = region
+
+    @staticmethod
+    def _code(error):
+        response = getattr(error, 'response', None)
+        return response.get('Error', {}).get('Code') if isinstance(response, dict) else None
+
+    def get_paginator(self, name):
+        if name != 'describe_instances':
+            raise ValueError(f'RegionalEC2 pages describe_instances only, not {name}')
+        facade = self
+
+        class Pages:
+            def paginate(self, **kwargs):
+                # Every region, in order; an error in any region propagates (fail closed).
+                for region in facade.regions:
+                    for page in facade.clients[region].get_paginator('describe_instances').paginate(**kwargs):
+                        facade._learn(region, page)
+                        yield page
+        return Pages()
+
+    def describe_instances(self, **kwargs):
+        if len(self.regions) == 1:
+            response = self.clients[self.regions[0]].describe_instances(**kwargs)
+            self._learn(self.regions[0], response)
+            return response
+        reservations, missing = [], None
+        for region in self.regions:
+            try:
+                response = self.clients[region].describe_instances(**kwargs)
+            except Exception as error:
+                # An id that lives in another region is not an error, unless NO region has it.
+                if kwargs.get('InstanceIds') and self._code(error) in self.NOT_FOUND:
+                    missing = error
+                    continue
+                raise
+            self._learn(region, response)
+            reservations.extend(response.get('Reservations') or [])
+        if not reservations and missing is not None:
+            raise missing
+        return {'Reservations': reservations}
+
+    def terminate_instances(self, InstanceIds, **kwargs):
+        unknown = [i for i in InstanceIds if i not in self.owner]
+        if unknown and len(self.regions) > 1:
+            self.describe_instances(InstanceIds=unknown)
+        response = None
+        groups = {}
+        for instance_id in InstanceIds:
+            groups.setdefault(self.owner.get(instance_id, self.regions[0]), []).append(instance_id)
+        for region, ids in groups.items():
+            response = self.clients[region].terminate_instances(InstanceIds=ids, **kwargs)
+        return response
+
+
+ec2 = RegionalEC2(RUNNER_REGIONS, BOUNDED)
 # RunInstances only, with botocore's own retries off, as in the metal controller
 # (runner-autoscale.tf): a pool with no spot capacity answers InsufficientInstanceCapacity, and
 # the default client retried that same pool with backoff for 7-15 seconds before launch() could
-# move on. launch() walks the pools itself, and each attempt has its own ClientToken.
-launch_ec2 = boto3.client('ec2', region_name=REGION, config=Config(
-    connect_timeout=3, read_timeout=10, retries={'total_max_attempts': 1}))
+# move on. launch() walks the pools itself, and each attempt has its own ClientToken. One per runner region.
+launch_ec2 = {region: boto3.client('ec2', region_name=region, config=Config(
+    connect_timeout=3, read_timeout=10, retries={'total_max_attempts': 1})) for region in RUNNER_REGIONS}
 # RunInstances at its worst (connect + read above). An attempt starts only if this much of the
 # invocation's work budget is left and it is still the repo's turn to start a call.
 LAUNCH_ATTEMPT_SECONDS = 3 + 10
-ssm = boto3.client('ssm', region_name=REGION, config=BOUNDED)
-secrets = boto3.client('secretsmanager', region_name=REGION, config=BOUNDED)
-dynamodb = boto3.client('dynamodb', region_name=REGION, config=BOUNDED)
-cloudwatch = boto3.client('cloudwatch', region_name=REGION, config=BOUNDED)
+ssm = boto3.client('ssm', region_name=CONTROL_REGION, config=BOUNDED)
+secrets = boto3.client('secretsmanager', region_name=CONTROL_REGION, config=BOUNDED)
+dynamodb = boto3.client('dynamodb', region_name=CONTROL_REGION, config=BOUNDED)
+cloudwatch = boto3.client('cloudwatch', region_name=CONTROL_REGION, config=BOUNDED)
+# Canonical's public image parameter, which names a different AMI in each region: the one SSM read made outside the
+# control region. The control region's is the control client above.
+image_ssm = {region: ssm if region == CONTROL_REGION else boto3.client('ssm', region_name=region, config=BOUNDED)
+             for region in RUNNER_REGIONS}
 
 # A launch claim per job (table CLAIMS_TABLE) makes "one host per job" hold across
 # invocations. DescribeInstances is eventually consistent: a redelivery seconds after a launch
@@ -118,6 +274,40 @@ AMBIGUOUS_CODES = {'InternalError', 'InternalFailure', 'ServiceUnavailable', 'Un
                    'RequestLimitExceeded', 'Throttling', 'ThrottlingException', 'RequestTimeout',
                    'RequestTimeoutException'}
 
+# Launches a limit refused, counted through one invocation and published once at its end (flush_refusals) as
+# GitHubAppRunner/LaunchRefusals, by Reason (issue #1250: the pool queued twice, first at the Dolphin backstop, then at
+# AWS's us-west-1 spot quota, and neither showed as a metric):
+#   spot-quota  RunInstances answered MaxSpotInstanceCountExceeded in the last region a launch could try: the spot vCPU
+#               quota, which every app pool and the fcvm runners share (runner-app.tf, app_runner_spot_quota; Ohio's
+#               in ohio-pbox.tf), so the job waits
+#   fallback-spot-quota  the same refusal in a region with another after it: the launch went on to the next region
+#   fallback-refused     any other refusal of a whole region (an authorization, an image) the launch moved on from:
+#               alarmed (github-app-runner-region-refused), since no later round will fix it
+#   pool-hosts  the Dolphin pool's host backstop, DOLPHIN_GROUP_MAX_HOSTS
+#   pool-vcpus  the Dolphin pool's vCPU backstop, DOLPHIN_GROUP_MAX_VCPUS (in burst; a throttled cap is the budget's)
+# A job that waits is counted once per round it waits. Only reasons that occurred are published, so a missing point is 0.
+QUOTA_CODE = 'MaxSpotInstanceCountExceeded'
+REFUSALS = {}
+
+
+def count_refusal(reason):
+    REFUSALS[reason] = REFUSALS.get(reason, 0) + 1
+
+
+def flush_refusals():
+    counts = dict(REFUSALS)
+    REFUSALS.clear()
+    if not counts:
+        return
+    try:
+        cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=[
+            {'MetricName': 'LaunchRefusals', 'Dimensions': [{'Name': 'Reason', 'Value': reason}],
+             'Value': n, 'Unit': 'Count'} for reason, n in sorted(counts.items())])
+    except Exception as error:
+        # A lost count must not fail the invocation (and page as a controller error); the log line keeps the count.
+        print(f'launch refusals {counts} not published: {type(error).__name__}')
+
+
 # A pool (instance type, AZ) that refused capacity goes to the back of the order for REFUSED_POOL_SECONDS, for every repo
 # and round, so the next launch starts with a pool that has not just said no. Issue #991: c7a in us-west-1c refused about
 # 108 launches in four hours, and every one of them tried it first before the c7i that then launched. One item in
@@ -129,12 +319,50 @@ REFUSED_POOLS_KEY = 'pools/refused'
 class LaunchRefused(Exception):
     pass
 
+
 def now():
     return datetime.now(timezone.utc)
 
 
+def launch_networks():
+    """Where a launch may go, in the order to try: [{region, security_group_id, subnets}], each subnet
+    {subnet_id, availability_zone}, most preferred first.
+
+    LAUNCH_NETWORKS is the JSON Terraform renders from local.runner_app_regions (runner-app.tf), one entry per region in
+    launch order, each subnet a [subnet_id, availability_zone] pair (Lambda's environment is 4 KB in all). Without it,
+    the environment of a controller from before region fallback, a launch goes to the control region alone through
+    LAUNCH_SUBNETS and SECURITY_GROUP_ID. A malformed list, a subnet named twice or a region that is not a runner
+    region raises before anything is minted or launched."""
+    raw = os.environ.get('LAUNCH_NETWORKS')
+    if not raw:
+        return [{'region': CONTROL_REGION, 'security_group_id': os.environ['SECURITY_GROUP_ID'],
+                 'subnets': json.loads(os.environ['LAUNCH_SUBNETS'])}]
+    try:
+        networks = [{'region': entry['region'], 'security_group_id': entry['security_group_id'],
+                     'subnets': [{'subnet_id': subnet_id, 'availability_zone': az} for subnet_id, az in entry['subnets']]}
+                    for entry in json.loads(raw)]
+    except (ValueError, TypeError, KeyError):
+        raise RuntimeError('LAUNCH_NETWORKS is not a list of region networks; refusing to launch') from None
+    subnet_ids = [s['subnet_id'] for n in networks for s in n['subnets']]
+    usable = networks and all(
+        n['region'] in RUNNER_REGIONS and isinstance(n['security_group_id'], str) and n['security_group_id'] and n['subnets']
+        and all(isinstance(v, str) and v for s in n['subnets'] for v in s.values())
+        for n in networks)
+    if not usable or [n['region'] for n in networks] != RUNNER_REGIONS or len(set(subnet_ids)) != len(subnet_ids):
+        raise RuntimeError('LAUNCH_NETWORKS names no usable network; refusing to launch')
+    return networks
+
+
+def as_networks(subnets):
+    """launch()'s `subnets` as networks: config()'s networks pass through; a bare list of subnets (an older caller) is
+    the control region's, with SECURITY_GROUP_ID."""
+    if subnets and all(isinstance(n, dict) and 'region' in n for n in subnets):
+        return subnets
+    return [{'region': CONTROL_REGION, 'security_group_id': os.environ['SECURITY_GROUP_ID'], 'subnets': list(subnets)}]
+
+
 def config():
-    """(repo => config, subnets). Settings every repo shares (the size lists) arrive once, in REPO_SHARED, and are
+    """(repo => config, launch networks). Settings every repo shares (the size lists) arrive once, in REPO_SHARED, and are
     folded into each repo's config, so Lambda's 4 KB environment does not carry a copy per repo."""
     repos = json.loads(os.environ['REPOS'])
     shared = json.loads(os.environ.get('REPO_SHARED') or '{}')
@@ -147,16 +375,37 @@ def config():
     for repo, cfg in repos.items():
         for key, value in shared.items():
             cfg.setdefault(key, value)
+        if 's' in cfg.get('sizes', {}) and SMALL_PRIORITY_SIZE not in cfg['sizes']:
+            # New dicts: REPO_SHARED's maps are one object shared by every repo.
+            cfg['sizes'] = {**cfg['sizes'], SMALL_PRIORITY_SIZE: cfg['sizes']['s']}
+            cfg['vcpus'] = {**cfg['vcpus'], SMALL_PRIORITY_SIZE: cfg['vcpus']['s']}
         if group_id and repo in members:
             cfg['org_group'] = group_id
             cfg['org_members'] = members
-    return repos, json.loads(os.environ['LAUNCH_SUBNETS'])
+    prod_group = int(os.environ.get('DOLPHIN_PROD_GROUP_ID') or '0')
+    if prod_group:
+        if prod_group < 1 or prod_group == group_id or not group_id or PROD_REPO not in members:
+            raise RuntimeError('invalid Dolphin production group configuration')
+        cfg = repos[PROD_REPO]
+        cfg['prod_group'] = prod_group
+        cfg['sizes'] = {**cfg['sizes'], PROD_SIZE: cfg['sizes']['l']}
+        cfg['vcpus'] = {**cfg['vcpus'], PROD_SIZE: cfg['vcpus']['l']}
+    kvm_max = int(os.environ.get('DOLPHIN_KVM_MAX') or '0')
+    if kvm_max < 0 or kvm_max > KVM_MAX_LIMIT:
+        raise RuntimeError('invalid Dolphin KVM runner configuration')
+    if kvm_max and KVM_REPO in repos:
+        cfg = repos[KVM_REPO]
+        cfg['kvm_max'] = kvm_max
+        cfg['sizes'] = {**cfg['sizes'], KVM_SIZE: list(KVM_TYPES)}
+        cfg['vcpus'] = {**cfg['vcpus'], KVM_SIZE: KVM_VCPUS}
+    return repos, launch_networks()
 
 
 # ---------------------------------------------------------------- GitHub
 def github(method, path, pat, body=None):
     if not HANDOFF[0] and out_of_time():
         raise OutOfTime(f'GitHub {method} {path}')
+    GITHUB_CALLS[0] += 1
     req = urllib.request.Request(
         'https://api.github.com' + path, method=method,
         data=None if body is None else json.dumps(body).encode(),
@@ -275,6 +524,10 @@ def org_group_path(cfg):
     return f"/orgs/{DOLPHIN_ORG}/actions/runner-groups/{cfg['org_group']}"
 
 
+def production_group(cfg):
+    return {**cfg, 'org_group': cfg['prod_group'], 'org_members': {PROD_REPO}}
+
+
 def org_pool_token(cfg):
     """The runtime app's runner-only token. Never substitute a repo PAT or use the admin app."""
     key = (cfg['org_group'], frozenset(cfg['org_members']))
@@ -295,10 +548,13 @@ def org_pool_token(cfg):
     if ts >= checked_until:
         path = org_group_path(cfg)
         group = github('GET', path, token)
-        if (group.get('id') != cfg['org_group'] or group.get('name') != DOLPHIN_GROUP_NAME or
+        production = cfg['org_group'] == cfg.get('prod_group')
+        name = 'dolphin-production' if production else DOLPHIN_GROUP_NAME
+        if (group.get('id') != cfg['org_group'] or group.get('name') != name or
                 group.get('visibility') != 'selected' or group.get('allows_public_repositories') is not False or
                 group.get('default') is not False or group.get('inherited') is not False or
-                group.get('restricted_to_workflows') is not False):
+                group.get('restricted_to_workflows') is not production or
+                (production and group.get('selected_workflows') != [PROD_WORKFLOW_REF])):
             raise RuntimeError('Dolphin Linux runner group does not match its private selected-repository policy')
         listing = github('GET', f'{path}/repositories?per_page=100', token)
         selected = listing.get('repositories') or []
@@ -486,8 +742,26 @@ class BucketBusy(Exception):
     """The bucket's conditional write lost BUCKET_WRITE_ATTEMPTS times in a row."""
 
 
+def budget_policies():
+    policies = json.loads(os.environ.get('BUDGET_GROUPS') or '{}')
+    for policy in policies.values():
+        window = policy.get('launch_week')
+        if window:
+            for bound in ('start', 'end'):
+                window[bound] = datetime.fromisoformat(window[bound].replace('Z', '+00:00')).timestamp()
+    return policies
+
+
+def effective_budget(policy, at):
+    window = policy.get('launch_week')
+    if window and window['start'] <= at < window['end']:
+        return {**policy, 'daily_usd': window['daily_usd'], 'throttled_vcpus': window['throttled_vcpus']}
+    return policy
+
+
 def budget_groups():
-    return json.loads(os.environ.get('BUDGET_GROUPS') or '{}')
+    at = now().timestamp()
+    return {name: effective_budget(policy, at) for name, policy in budget_policies().items()}
 
 
 def group_repos(group, repos):
@@ -518,31 +792,46 @@ def would_throttle(level, throttled, burn_h, g):
     return empties or level < float(g['reserve_fraction']) * capacity
 
 
-def bucket_step(item, now_s, listed, cfg_of, g, extra_h=0.0):
+def bucket_step(item, now_s, listed, cfg_of, policy, extra_h=0.0):
     """The bucket's state after refilling and draining up to `now_s`, from its stored `item` (None: start full).
 
     `listed` is every host of the group's repos EC2 lists, in any state; `cfg_of(instance)` is its repo's config.
     `extra_h` is the rate of a host about to be launched, which only the mode decision counts. Pure: no AWS call."""
+    g = effective_budget(policy, now_s)
+    window = policy.get('launch_week')
     capacity = capacity_usd(g)
     rates = [(i, host_rate(i, cfg_of(i)), i['LaunchTime'].timestamp()) for i in listed]
     live = [(i, r, t) for i, r, t in rates if i.get('State', {}).get('Name') in LIVE_STATES]
     live_ids = {i['InstanceId'] for i, _, _ in live}
     burn_h = sum(r for _, r, _ in live)
     if item is None:
-        return {'level_usd': capacity, 'updated_at': now_s, 'rate_usd_h': burn_h, 'spend': {}, 'drained': 0.0,
+        # The launch allowance is earned over time, including if this is the group's first observation.
+        level = capacity_usd(policy)
+        return {'level_usd': level, 'updated_at': now_s, 'rate_usd_h': burn_h, 'spend': {}, 'drained': 0.0,
                 'elapsed': 0.0, 'burn_h': burn_h, 'version': 0, 'new': True,
-                'throttled': would_throttle(capacity, False, burn_h + extra_h, g)}
+                'window_start': window['start'] if window else None,
+                'throttled': would_throttle(level, False, burn_h + extra_h, g)}
     elapsed = min(max(now_s - item['updated_at'], 0.0), MAX_LIFETIME.total_seconds())
     start = now_s - elapsed
-    drained = 0.0
-    for instance, rate, launched in rates:
-        if instance['InstanceId'] in live_ids:
-            drained += rate * max(0.0, now_s - max(start, launched)) / 3600
-        elif launched > start:
-            drained += rate * max(0.0, now_s - launched) / 3600
-    still = sum(r for _, r, t in live if t <= start)
-    drained += max(0.0, item['rate_usd_h'] - still) * elapsed / 3600
-    level = min(capacity, max(0.0, item['level_usd'] + float(g['daily_usd']) * elapsed / 86400 - drained))
+    still = sum(r for _, r, launched in live if launched <= start)
+    unlisted_rate = max(0.0, item['rate_usd_h'] - still)
+    charged = [(r, launched) for i, r, launched in rates if i['InstanceId'] in live_ids or launched > start]
+    # When first deployed into an existing interval, only credit the higher rate from the first write onward.
+    # Once observed, split at both boundaries so neither spillover nor a missed reconcile creates extra credit.
+    observed = window and item.get('window_start') == window['start']
+    boundaries = [t for t in (window['start'], window['end']) if start < t < now_s] if observed else []
+    level, drained, previous = item['level_usd'], 0.0, start
+    for end in [*boundaries, now_s]:
+        segment = effective_budget(policy, previous) if observed else policy
+        seconds = end - previous
+        cost = (unlisted_rate * seconds + sum(r * max(0.0, end - max(previous, launched))
+                                              for r, launched in charged)) / 3600
+        # Clamp when each rate takes effect, before crediting/draining the following interval.
+        limit = capacity_usd(segment)
+        level = min(limit, max(0.0, min(level, limit) + float(segment['daily_usd']) * seconds / 86400 - cost))
+        drained += cost
+        previous = end
+    level = min(level, capacity)  # the new cap also applies exactly at the exclusive end
     hour = str(int(now_s // 3600 * 3600))
     spend = {h: v for h, v in item['spend'].items() if int(h) > now_s - SPEND_WINDOW_HOURS * 3600}
     if drained:
@@ -550,6 +839,7 @@ def bucket_step(item, now_s, listed, cfg_of, g, extra_h=0.0):
     # now_s even when time moved backwards: at most that skew (milliseconds on Lambda) is then counted twice.
     return {'level_usd': level, 'updated_at': now_s, 'rate_usd_h': burn_h, 'spend': spend,
             'drained': drained, 'elapsed': elapsed, 'burn_h': burn_h, 'version': item['version'], 'new': False,
+            'window_start': window['start'] if window else None,
             'throttled': would_throttle(level, item['throttled'], burn_h + extra_h, g)}
 
 
@@ -560,7 +850,8 @@ def read_bucket(group):
     return {'level_usd': float(got['level_usd']['N']), 'updated_at': float(got['updated_at']['N']),
             'rate_usd_h': float(got.get('rate_usd_h', {}).get('N', '0')), 'throttled': bool(got.get('throttled', {}).get('BOOL')),
             'spend': {h: float(v['N']) for h, v in (got.get('spend', {}).get('M') or {}).items()},
-            'version': int(got.get('version', {}).get('N', '0'))}
+            'version': int(got.get('version', {}).get('N', '0')),
+            'window_start': float(got['window_start']['N']) if 'window_start' in got else None}
 
 
 def write_bucket(group, state):
@@ -571,6 +862,8 @@ def write_bucket(group, state):
             'throttled': {'BOOL': bool(state['throttled'])},
             'spend': {'M': {h: {'N': num(v)} for h, v in state['spend'].items()}},
             'version': {'N': str(state['version'] + 1)}}
+    if state.get('window_start') is not None:
+        item['window_start'] = {'N': str(int(state['window_start']))}
     if state['new']:
         dynamodb.put_item(TableName=BUDGET_TABLE, Item=item, ConditionExpression='attribute_not_exists(#g)',
                           ExpressionAttributeNames={'#g': 'group'})
@@ -594,15 +887,17 @@ def group_listing(group, repos):
 
 def update_bucket(group, repos, listed=None, extra_h=0.0):
     """Refill and drain `group`'s bucket to now and store it; the new state. Raises BucketBusy after losing every write."""
-    g = budget_groups()[group]
+    policy = budget_policies()[group]
     listed = group_listing(group, repos) if listed is None else listed
     cfg_of = lambda i: repos.get(tag(i, 'Repo')) or next(iter(repos.values()))
     for _ in range(BUCKET_WRITE_ATTEMPTS):
-        state = bucket_step(read_bucket(group), now().timestamp(), listed, cfg_of, g, extra_h)
+        state = bucket_step(read_bucket(group), now().timestamp(), listed, cfg_of, policy, extra_h)
         try:
             write_bucket(group, state)
         except dynamodb.exceptions.ConditionalCheckFailedException:
             continue
+        g = effective_budget(policy, state['updated_at'])
+        state['daily_usd'] = g['daily_usd']
         state['group'], state['capacity'], state['spend_7d'] = group, capacity_usd(g), sum(state['spend'].values())
         return state
     raise BucketBusy(f'budget {group}: the bucket changed under {BUCKET_WRITE_ATTEMPTS} writes in a row')
@@ -645,12 +940,15 @@ def job_size(cfg, labels):
     """The size label a job asks for when the job is this repo's, else None.
 
     A job is ours only if EVERY label it requests is one our runners carry: self-hosted,
-    linux, x64, the repo label and exactly one size label. So `[self-hosted, ARM64]` (fcvm's
-    metal) and a size label alone never match, and a typo'd label is not silently served by
-    a runner that lacks it.
+    linux, x64, the repo label and exactly one size label (or, for dolphin-labs when its
+    opt-in KVM lane is enabled, the exact bare-metal selector [self-hosted, linux, arm64,
+    kvm, fcvm]). So `[self-hosted, ARM64]` (fcvm's metal) and a size label alone never
+    match, and a typo'd label is not silently served by a runner that lacks it.
     """
     want = {str(label).lower() for label in (labels or [])}
-    sizes = {size.lower() for size in cfg['sizes']}
+    if cfg.get('kvm_max') and KVM_SIZE in cfg.get('sizes', {}) and want == KVM_REQUIRED_LABELS:
+        return KVM_SIZE
+    sizes = {size.lower() for size in cfg['sizes'] if size != KVM_SIZE}
     if cfg['label'].lower() not in want:
         return None
     requested = want & sizes
@@ -706,7 +1004,8 @@ def refuse_after_deadline(event_name=None, **_):
         raise OutOfTime(event_name or 'an AWS call')
 
 
-for _client in (ec2, launch_ec2, ssm, secrets, dynamodb):
+for _client in {id(c): c for c in (*ec2.clients.values(), *launch_ec2.values(), *image_ssm.values(),
+                                   ssm, secrets, dynamodb)}.values():
     _client.meta.events.register('before-call', refuse_after_deadline)
 
 
@@ -725,7 +1024,7 @@ def pages(repo, path, key, pat, budget, complete=None):
                 complete[0] = True
             return
         page += 1
-    print(f'{repo}: queue scan stopped at its budget of {SCAN_CALL_BUDGET} GitHub calls')
+    print(f'{repo}: queue scan stopped at its GitHub call budget or its time share')
 
 
 def run_key(run):
@@ -766,6 +1065,38 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
         complete[0] = True
 
 
+# Sizes whose queued jobs are launched for first, ahead of older jobs of other sizes: `lq`, a
+# merge queue's batch jobs and main's own CI runs (dolphin-labs #3755). They test what lands and
+# releases, so they should not wait behind PR runs. A runner registers with its own size's label,
+# so an `lq` host takes only `lq` jobs. A separate label is the only way to hold a host for a job class: a host
+# launched for one job goes to whichever queued job with its labels GitHub picks (dolphin-labs #3749).
+PRIORITY_SIZES = frozenset({'lq', 'lp', SMALL_PRIORITY_SIZE})
+# Their order among themselves: `lp` (dolphin-labs' data refresh validations and production releases, which go
+# ahead of even a batch: a stale feed and an unshipped fix are felt by fans now) before `lq`; the rest after.
+# `sq` is the same lane as `lq` on a smaller host, so it shares `lq`'s place (oldest first between them).
+PRIORITY_ORDER = {'lp': 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1}
+
+
+def queued_production(repo, cfg, pat, budget):
+    """Look directly in in-progress main deploys, even if a saturated CI run holds the normal scan cursor."""
+    if not cfg.get('prod_group') or out_of_time():
+        return []
+    path = f"/repos/{repo}/actions/workflows/cloudflare-stage.yml/runs?branch=main&status=in_progress"
+    budget[0] -= 1
+    runs = github('GET', path + '&per_page=100', pat).get('workflow_runs') or []
+    if not runs:
+        return []
+    # The production job has a stage prerequisite in the same run. Rotate through up to two active
+    # runs each round, bounding API and time use independently of how long the CI queue is.
+    offset = int(time.time() // 120) * 2 % len(runs)
+    found = []
+    for run in (runs[offset:] + runs[:offset])[:2]:
+        for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget):
+            if job.get('status') == 'queued' and job.get('name') == PROD_JOB and job_size(cfg, job.get('labels')) == PROD_SIZE:
+                found.append(job)
+    return found
+
+
 def queued_jobs(repo, cfg, pat, running_on=None):
     """[(job_id, size)] for this repo's queued jobs that ask for our labels.
 
@@ -789,7 +1120,12 @@ def queued_jobs(repo, cfg, pat, running_on=None):
     """
     found, seen, runs_seen, budget = [], set(), set(), [SCAN_CALL_BUDGET]
     cursor, ages, runs, done, ended = scan_cursor(repo), {}, {}, {}, {}
+    priority = queued_production(repo, cfg, pat, budget)
+    for job in priority:
+        seen.add(job['id'])
+        ages[str(job['id'])] = queued_age(job)
     group = cfg.get('budget_group')
+    reserved = 0
     if group and len(group_repos(group, repos := config()[0])) > 1 and not out_of_time():
         waiter = active_group_wait(group, repos)
         if waiter and waiter['repo']['S'] == repo and not out_of_time():
@@ -803,6 +1139,7 @@ def queued_jobs(repo, cfg, pat, running_on=None):
             cap = int(budget_groups()[group]['throttled_vcpus'])
             if size and min(size_vcpus(cfg, size), cap) == int(waiter['vcpus']['N']):
                 found.append((job_id, size))
+                reserved = 1
                 ages[job_id] = queued_age(job)
             else:
                 # Definitive status or label change. Do not let a stale workflow listing
@@ -828,6 +1165,8 @@ def queued_jobs(repo, cfg, pat, running_on=None):
                     continue
                 seen.add(job.get('id'))
                 size = job_size(cfg, job.get('labels'))
+                if not size:
+                    note_mac_job(job)
                 if size:
                     batch.append((run_key(run), str(job['id']), size))
                     ages[str(job['id'])] = queued_age(job)
@@ -839,7 +1178,14 @@ def queued_jobs(repo, cfg, pat, running_on=None):
         ended[status] = complete[0] and every_run
         found += [(job_id, size) for _, job_id, size in sorted(batch, key=lambda b: b[0])]
     SCANNED[repo] = {'read': cursor, 'ages': ages, 'runs': runs, 'done': done, 'ended': ended}
-    return found
+    # A priority size's jobs first, oldest first among them; then the rest, oldest first. The group's reserved
+    # waiter stays ahead of normal CI. Production has independent capacity and goes ahead of both.
+    ordered = found[:reserved] + sorted(found[reserved:], key=lambda job: PRIORITY_ORDER.get(job[1], len(PRIORITY_ORDER)))
+    if repo.startswith(DOLPHIN_ORG + '/'):
+        # Only a scan that got this far: one that raised (a GitHub outage) must not make an unread Mac queue read 0
+        # (Codex, #1276). The Mac jobs are the dolphin repos'; another repo's scan says nothing about them.
+        MAC['scanned'] = True
+    return [(str(job['id']), PROD_SIZE) for job in priority] + sorted(ordered, key=lambda job: job[1] != PROD_SIZE)
 
 
 def next_cursor(scanned, waiting):
@@ -863,6 +1209,54 @@ def next_cursor(scanned, waiting):
 # Where each repo's last queue scan stopped, one item per repo in BUDGET_TABLE: {"queued": [created_at, run id], ...}.
 SCAN_CURSOR_PREFIX = 'scan/'
 SCANNED = {}  # repo -> what queued_jobs() saw this round; reconcile_repo() takes it
+
+# The Mac pool's queue and runners (#1270). The Macs are self-hosted runners of the organization this controller does not
+# launch, so nothing measured them: on 2026-12-05 21 Mac jobs queued for 40 minutes with every runner busy, and a dev box
+# could not tell "all busy" from "one offline" (listing the organization's runners needs org admin). The queue scan
+# already reads every queued job of the dolphin repos it reaches; the Mac ones are counted here by label set (the oldest
+# queued age), and the reconcile of the pooled repo lists the organization's runners once with the token it already holds
+# (mac_runner_state). publish_counts publishes both: MacQueuedSeconds {LabelSet}, MacRunnerOnline and MacRunnerBusy
+# {Runner}, MacRunners {State}. Reset at the start of every reconcile.
+MAC = {'queued': {}, 'scanned': False, 'runners': None}
+MAC_LABEL_SETS = ('ios-pool', 'ios-pool+ios-simulator', 'bare-metal+ios-pool')   # published as 0 when none waits
+MAC_MAX_LABEL_SETS = 10        # a series per label set: a job with unusual labels must not mint metrics without bound
+MAC_IGNORED_LABELS = {'self-hosted', 'macos', 'arm64', 'x64'}
+
+
+def mac_label_set(labels):
+    """The label set a Mac job asks for, without the labels every Mac carries: 'ios-pool+ios-simulator'."""
+    return '+'.join(sorted({str(l).lower() for l in labels or []} - MAC_IGNORED_LABELS))[:200]
+
+
+def note_mac_job(job):
+    """Count a queued job that asks for a Mac (its labels include macOS) toward MacQueuedSeconds."""
+    labels = job.get('labels') or []
+    if not any(str(l).lower() == 'macos' for l in labels):
+        return
+    key = mac_label_set(labels)
+    queued = MAC['queued']
+    if key not in queued and len(queued) >= MAC_MAX_LABEL_SETS:
+        key = 'other'
+    queued[key] = max(queued.get(key, 0), int(queued_age(job)))
+
+
+def mac_runner_state(token):
+    """The organization's Mac runners as [(name, online, busy)], read once a round; None when the listing failed."""
+    if MAC['runners'] is not None:
+        return MAC['runners']
+    try:
+        runners, complete = list_runners(DOLPHIN_ORG, token, path=ORG_RUNNERS_PATH)
+    except OutOfTime:
+        raise
+    except Exception as error:
+        print(f'mac runners: listing failed ({type(error).__name__}); no MacRunner metrics this round')
+        return None
+    if not complete:
+        return None
+    MAC['runners'] = sorted((name, r.get('status') == 'online', bool(r.get('busy')))
+                            for name, r in runners.items()
+                            if any(str((l or {}).get('name', '')).lower() == 'macos' for l in r.get('labels') or []))
+    return MAC['runners']
 
 
 def scan_cursor(repo):
@@ -894,6 +1288,77 @@ def save_scan_cursor(repo, cursor):
                                                         'after': {'S': json.dumps({k: list(v) for k, v in cursor.items()})}})
     except Exception as error:
         print(f'{repo}: could not store where the queue scan stopped ({type(error).__name__})')
+
+
+# What the last reconcile found queued and did not launch for, one item per repo in BUDGET_TABLE: {"at": epoch, "jobs":
+# {job id: [size, created epoch]}}. The tick (below) launches these through deliver() between reconciles: on 2026-12-04
+# the reconcile's turn for dolphin-labs ended at its time share on most rounds ("deferring queued launches for the next
+# turn"), with 0 to 4 launches a round, while most of the invocation's time went unused. Outcomes that leave a job
+# waiting: not reached (None), deferred, at a cap, or every pool refused ('failed'). Not one whose launch raised
+# ('error'): it raises again, first in the tick's oldest-first order every minute; the reconcile keeps retrying it.
+WAITING_PREFIX = 'queue/'
+WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'failed')
+WAITING_MAX_AGE = 5 * 60   # two and a half reconciles: an older list is stale and the next reconcile writes a new one
+WAITING_MAX_JOBS = 100     # bounds the item (DynamoDB's 400 KB) and the tick's work; the oldest are kept
+
+
+def save_waiting(repo, waiting):
+    """Store the jobs this round left waiting for the tick. Written after the repo's turn, as a handoff, while the
+    invocation's work time lasts: the turn that runs out is the one whose jobs most need it. Best effort: without it the
+    tick still finds the jobs of queued runs, and the next reconcile finds the rest."""
+    if not BUDGET_TABLE:
+        return
+    end = RECONCILE_END[0] if RECONCILE_END[0] is not None else DEADLINE[0]
+    if time.monotonic() + 11 >= end:   # one bounded call (connect 3 s, read 8 s) must not eat the invocation's reserve
+        print(f'{repo}: no time left to store the {len(waiting)} jobs this round left waiting')
+        return
+    t = now().timestamp()
+    oldest = sorted(waiting.items(), key=lambda kv: -kv[1][1])[:WAITING_MAX_JOBS]
+    jobs = {job: [size, int(t - age)] for job, (size, age) in oldest}
+    try:
+        with handoff():
+            dynamodb.put_item(TableName=BUDGET_TABLE, Item={'group': {'S': WAITING_PREFIX + repo},
+                                                            'at': {'N': str(int(t))}, 'jobs': {'S': json.dumps(jobs)}})
+    except Exception as error:
+        print(f'{repo}: could not store the jobs this round left waiting ({type(error).__name__})')
+
+
+def read_waiting(repo):
+    """{job id: (size, created epoch)} the last reconcile left waiting, {} when none, stale or unreadable."""
+    if not BUDGET_TABLE or out_of_time():
+        return {}
+    try:
+        item = dynamodb.get_item(TableName=BUDGET_TABLE, Key={'group': {'S': WAITING_PREFIX + repo}},
+                                 ConsistentRead=True).get('Item') or {}
+    except OutOfTime:
+        raise
+    except Exception as error:
+        print(f'{repo}: could not read the jobs the last reconcile left waiting ({type(error).__name__})')
+        return {}
+    try:
+        if now().timestamp() - int(item['at']['N']) > WAITING_MAX_AGE:
+            return {}
+        return {str(job): (str(v[0]), int(v[1])) for job, v in json.loads(item['jobs']['S']).items()}
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return {}
+
+
+def prune_waiting(repo, handled):
+    """Drop the jobs the tick handled (launched, or found running or gone) from the repo's waiting list, keeping its
+    time, so the next tick does not take them through deliver() again ahead of newer work. The function runs one
+    invocation at a time, so nothing writes the item between the read and this write. Best effort."""
+    if not BUDGET_TABLE or not handled or time.monotonic() + 11 >= DEADLINE[0]:
+        return
+    key = {'group': {'S': WAITING_PREFIX + repo}}
+    try:
+        with handoff():
+            item = dynamodb.get_item(TableName=BUDGET_TABLE, Key=key, ConsistentRead=True).get('Item') or {}
+            jobs = json.loads(item['jobs']['S']) if item else {}
+            kept = {job: v for job, v in jobs.items() if str(job) not in handled}
+            if item and len(kept) < len(jobs):
+                dynamodb.put_item(TableName=BUDGET_TABLE, Item={**key, 'at': item['at'], 'jobs': {'S': json.dumps(kept)}})
+    except Exception as error:
+        print(f'{repo}: could not drop the jobs the tick handled from its waiting list ({type(error).__name__})')
 
 
 def queued_age(job):
@@ -1001,7 +1466,9 @@ def user_data(repo, labels, jit=False):
             .replace('@@REGISTRATION@@', 'jit' if jit else 'repository'))
 
 
-def broker(instance_id, token, expires):
+def broker(instance_id, token, expires, region=CONTROL_REGION):
+    """Write the host's credential in the CONTROL region, whatever region the host runs in, tagged with the host's own
+    ARN (which names the host's region): the only parameter its instance role may read (runner-app.tf)."""
     account = os.environ['RUNNER_ACCOUNT_ID']
     ssm.put_parameter(
         Name=f'/github-runner/bootstrap/{instance_id}',
@@ -1013,46 +1480,89 @@ def broker(instance_id, token, expires):
             {'Key': 'Role', 'Value': 'github-runner'},
             # Fleet: the only parameters this controller may delete (runner-app.tf), never fcvm's.
             {'Key': 'Fleet', 'Value': 'github-app-runner'},
-            {'Key': 'InstanceArn', 'Value': f'arn:aws:ec2:{REGION}:{account}:instance/{instance_id}'},
+            {'Key': 'InstanceArn', 'Value': f'arn:aws:ec2:{region}:{account}:instance/{instance_id}'},
             {'Key': 'CredentialExpiresAt', 'Value': expires.astimezone(timezone.utc).isoformat()},
         ])
 
 
-def newest_image(repo, name):
-    """The newest available x86 image of `name` that this account's image pipeline built for `repo`, or None."""
+def newest_image(repo, name, region=CONTROL_REGION, arch='x86_64'):
+    """The newest available image of `name` and `arch` that this account's image pipeline built for `repo` in `region`
+    (built in the control region, copied to the others by the same pipeline), or None."""
     account = os.environ['RUNNER_ACCOUNT_ID']
-    listed = ec2.describe_images(Owners=[account], Filters=[
+    listed = ec2.client(region).describe_images(Owners=[account], Filters=[
         {'Name': 'tag:Purpose', 'Values': [IMAGE_PURPOSE]},
         {'Name': 'tag:Image', 'Values': [name]},
         {'Name': 'tag:Repo', 'Values': [repo]},
         {'Name': 'state', 'Values': ['available']},
-        {'Name': 'architecture', 'Values': ['x86_64']},
+        {'Name': 'architecture', 'Values': [arch]},
     ])['Images']
     # The filters are the request; this is the rule. Never an image of another account, or one without the tags.
     ours = [i for i in listed if i.get('OwnerId') == account and i.get('State') == 'available'
-            and i.get('Architecture') == 'x86_64' and tag(i, 'Purpose') == IMAGE_PURPOSE
+            and i.get('Architecture') == arch and tag(i, 'Purpose') == IMAGE_PURPOSE
             and tag(i, 'Image') == name and tag(i, 'Repo') == repo]
     return max(ours, key=lambda i: i['CreationDate'], default=None)
 
 
-def runner_image(repo, cfg):
-    """(AMI id, root device) for `repo`'s next host. A repo whose config names an `image` gets that prebuilt image's
-    newest build; every other repo, and an opted-in repo with no such image (or none that can be listed), gets
-    Canonical's Ubuntu 24.04. A host from Canonical's image installs what it lacks, so falling back is only slower."""
-    name = cfg.get('image') or ''
-    if name:
-        try:
-            image = newest_image(repo, name)
-        except OutOfTime:
-            raise
-        except Exception as error:
-            image = None
-            print(f'{repo}: listing its {name} images failed ({type(error).__name__}: {error})')
+def canonical_image(region, arch='x86_64'):
+    """Canonical's Ubuntu 24.04 in `region` for `arch`, from that region's public parameter."""
+    param = CANONICAL_ARM64_AMI_PARAM if arch == 'arm64' else CANONICAL_AMI_PARAM
+    return image_ssm[region].get_parameter(Name=param)['Parameter']['Value'], '/dev/sda1'
+
+
+def runner_images(repo, cfg, regions, arch='x86_64', image_name=None):
+    """region -> (AMI id, root device) for `repo`'s next host, looked up when the launch walk first reaches the region
+    (lookup(region)); None means the walk skips that region.
+
+    A repo whose config names an `image` gets that prebuilt image's newest build IN THAT REGION. A region with no build
+    of it (the copy is still on its way, or failed) is skipped while another listed region has one: a prebuilt image is
+    what makes a host quick, so the walk goes on to where it is rather than boot Canonical's image here. Only when no
+    listed region has a build (none was ever made, or none can be listed) does every region boot Canonical's Ubuntu
+    24.04, as a repo without `image` always does. A host from Canonical's image installs what it lacks, so falling back
+    is only slower. A region whose Canonical lookup fails is skipped too, as the fcvm launcher skips a region with no
+    AMI."""
+    name = (cfg.get('image') or '') if image_name is None else image_name
+    listed, chosen = {}, {}
+
+    def built(region):
+        if region not in listed:
+            try:
+                listed[region] = newest_image(repo, name, region, arch=arch)
+            except OutOfTime:
+                raise
+            except Exception as error:
+                listed[region] = None
+                print(f'{repo}: listing its {name} images failed ({type(error).__name__}: {error}) in {region}')
+        return listed[region]
+
+    def lookup(region):
+        if region in chosen:
+            return chosen[region]
+        image = built(region) if name else None
         if image:
-            print(f"{repo}: launching from {name} image {image['ImageId']} built {image['CreationDate']}")
-            return image['ImageId'], image.get('RootDeviceName') or '/dev/sda1'
-        print(f"{repo}: no available {name} image built by this account; launching Canonical's Ubuntu 24.04 instead")
-    return ssm.get_parameter(Name=CANONICAL_AMI_PARAM)['Parameter']['Value'], '/dev/sda1'
+            print(f"{repo}: launching from {name} image {image['ImageId']} in {region} built {image['CreationDate']}")
+            chosen[region] = image['ImageId'], image.get('RootDeviceName') or '/dev/sda1'
+        elif name and any(built(other) for other in regions if other != region):
+            print(f'{repo}: no available {name} image in {region} yet; skipping {region} for a region that has one')
+            chosen[region] = None
+        else:
+            if name:
+                print(f"{repo}: no available {name} image built by this account; launching Canonical's Ubuntu 24.04 instead")
+            try:
+                chosen[region] = canonical_image(region, arch=arch)
+            except OutOfTime:
+                raise
+            except Exception as error:
+                if len(regions) == 1:
+                    raise
+                print(f"{repo}: Canonical's image in {region} could not be read ({type(error).__name__}); skipping {region}")
+                chosen[region] = None
+        return chosen[region]
+    return lookup
+
+
+def runner_image(repo, cfg, region=CONTROL_REGION):
+    """(AMI id, root device) for `repo`'s next host in `region` alone (see runner_images)."""
+    return runner_images(repo, cfg, [region])(region)
 
 
 def refused_pools():
@@ -1090,22 +1600,41 @@ def remember_refused(refused, instance_type, az):
 
 
 def launch(repo, cfg, subnets, size, job_id, token, nonce):
-    """One spot VM for `size`, trying each subnet and instance type in order, the pools that refused capacity in the
-    last REFUSED_POOL_SECONDS last."""
-    ami, root_device = runner_image(repo, cfg)
-    labels = f"{cfg['label']},{size}"
-    org_group = cfg.get('org_group')
+    """One spot VM for `size`, trying each region, subnet and instance type in order, the pools that refused capacity
+    in the last REFUSED_POOL_SECONDS last.
+
+    Regions in the order of `subnets` (config()'s networks, local.runner_app_regions): every pool of the primary region
+    before any of the next region's, each region with its own image (runner_images: a region without a usable one is
+    skipped), subnets and security group. The walk leaves a pool on a capacity refusal, as it always did, and leaves a
+    whole REGION on a refusal that would refuse every pool there (its spot quota, an authorization, an image), going on
+    to the next region; only in the last region the walk reaches is such a refusal raised (LaunchRefused), as it was
+    with one region. A region left that way is counted (LaunchRefusals, Reason=fallback-spot-quota or
+    fallback-refused), so a region that keeps refusing is seen even while the fallback launches."""
+    networks = as_networks(subnets)
+    regions = [n['region'] for n in networks]
+    kvm = size == KVM_SIZE
+    labels = ','.join(KVM_REGISTER_LABELS) if kvm else f"{cfg['label']},{size}"
+    org_group = None if kvm else cfg.get('org_group')
     data = user_data(repo, labels, jit=bool(org_group))
     vcpus = known_vcpus(cfg, size)
     last_error, attempt = None, 0
     refused = refused_pools()
-    pools = [(subnet, t) for subnet in subnets for t in cfg['sizes'][size]]
-    # Stable: the refused pools keep their order among themselves, and so do the others.
-    pools.sort(key=lambda p: f"{p[1]}@{p[0]['availability_zone']}" in refused)
+    image_in = runner_images(repo, cfg, regions, arch='arm64' if kvm else 'x86_64',
+                             image_name=KVM_IMAGE if kvm else None)
+    pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for subnet in n['subnets']
+             for t in cfg['sizes'][size]]
+    # Stable: the refused pools keep their order among themselves, and so do the others; a refused pool goes behind
+    # every other region's pools too, so a region whose pools just refused sends the next launch to the next region.
+    pools.sort(key=lambda p: f"{p[3]}@{p[2]['availability_zone']}" in refused)
+    left = set()      # regions this walk left: no usable image, or a refusal that holds for the whole region
+    deferred = None   # (error, code, attempt) of a region-wide refusal the walk moved on from
+    walking = None
     # Only these mean EC2 created nothing, so another pool is safe to try. Anything else -- a
     # timeout, a throttle, a 5xx -- may have launched an instance after all, so stop: the next
     # reconcile sees any host that did start (its JobId tag) and launches only if none did.
-    for subnet, instance_type in pools:
+    for index, (region, group, subnet, instance_type) in enumerate(pools):
+        if region in left:
+            continue
         # Reserve one full bounded attempt before the invocation's cleanup time. It may
         # finish past this repo's turn, but the next pool may not start then.
         if out_of_time(LAUNCH_ATTEMPT_SECONDS):
@@ -1113,9 +1642,18 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
                       f"less than {LAUNCH_ATTEMPT_SECONDS}s of invocation work time remains")
             print(f'{repo}: {reason}; deferring job {job_id} after {attempt} EC2 launch attempts')
             return None, True
+        image = image_in(region)   # looked up when the walk first reaches the region
+        if image is None:
+            left.add(region)
+            continue
+        ami, root_device = image
+        if region != walking:
+            if walking is not None:
+                print(f'{repo}: no {size} pool in {walking} launched job {job_id}; trying {region}')
+            walking = region
         attempt += 1
         try:
-            response = launch_ec2.run_instances(
+            response = launch_ec2[region].run_instances(
                 # botocore's own retries resend these exact arguments, so one token per
                 # attempt makes a retried request return the instance it already created.
                 # The claim's nonce prefixes it, which is how the claim finds its own host.
@@ -1123,7 +1661,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
                 MinCount=1, MaxCount=1, ImageId=ami, InstanceType=instance_type,
                 NetworkInterfaces=[{
                     'DeviceIndex': 0, 'SubnetId': subnet['subnet_id'],
-                    'Groups': [os.environ['SECURITY_GROUP_ID']],
+                    'Groups': [group],
                     'AssociatePublicIpAddress': True, 'Ipv6AddressCount': 1,
                 }],
                 IamInstanceProfile={'Name': os.environ['INSTANCE_PROFILE']},
@@ -1156,7 +1694,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
             last_error = error
             code = (getattr(error, 'response', None) or {}).get('Error', {}).get('Code')
             if code in CAPACITY_CODES:
-                print(f"{repo}: {instance_type} in {subnet['availability_zone']} refused: {code}")
+                print(f"{repo}: {instance_type} in {subnet['availability_zone']} ({region}) refused: {code}")
                 remember_refused(refused, instance_type, subnet['availability_zone'])
                 continue
             if code is None or code in AMBIGUOUS_CODES:
@@ -1167,18 +1705,37 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
             # and retrying other pools or later rounds will not help. Make it loud.
             # str(error) carries AWS's encoded authorization message for a denial; an
             # administrator decodes it with `aws sts decode-authorization-message`.
-            raise LaunchRefused(f'{repo}: RunInstances refused job {job_id}: {code}: {error}') from error
+            # A region that refuses this way refuses every pool in it: the walk goes on to the next region, and only
+            # the last region's refusal is raised.
+            if any(r not in left and r != region for r, _, _, _ in pools[index + 1:]):
+                left.add(region)
+                deferred = error, code, attempt
+                count_refusal('fallback-spot-quota' if code == QUOTA_CODE else 'fallback-refused')
+                print(f'{repo}: {region} refused job {job_id} ({code}: {error}); leaving {region} for the next region')
+                continue
+            if code == QUOTA_CODE:
+                count_refusal('spot-quota')
+            raise LaunchRefused(f'{repo}: RunInstances refused job {job_id} in {region}: {code}: {error}') from error
         instance_id = response['Instances'][0]['InstanceId']
+        ec2.note(instance_id, region)
         with handoff():
-            return settle(repo, instance_id, instance_type, subnet, job_id, labels, token)
+            return settle(repo, instance_id, instance_type, subnet, job_id, labels, token, region)
+    if deferred and deferred[2] == attempt:
+        # Every region after the refusing one was left without a launch attempt (no usable image): the refusal stands.
+        error, code, _ = deferred
+        if code == QUOTA_CODE:
+            count_refusal('spot-quota')
+        raise LaunchRefused(f'{repo}: RunInstances refused job {job_id}: {code}: {error}') from error
+    if attempt == 0 and left == set(regions):
+        raise LaunchRefused(f'{repo}: no region has an image to launch job {job_id} from')
     print(f'{repo}: every pool refused a {size} runner for job {job_id}: {last_error}')
     return None, True
 
 
-def settle(repo, instance_id, instance_type, subnet, job_id, labels, token):
-    """After EC2 accepted a launch: hand the host its credential, or terminate it."""
+def settle(repo, instance_id, instance_type, subnet, job_id, labels, token, region=CONTROL_REGION):
+    """After EC2 accepted a launch in `region`: hand the host its credential, or terminate it."""
     try:
-        broker(instance_id, *(token(instance_id) if callable(token) else token))
+        broker(instance_id, *(token(instance_id) if callable(token) else token), region)
     except Exception as error:
         # EC2 accepted it; without its credential it can only idle. Never launch another
         # type for the same job: the reconcile retries once this one is gone.
@@ -1199,17 +1756,21 @@ def settle(repo, instance_id, instance_type, subnet, job_id, labels, token):
         if callable(token):
             raise RuntimeError(f'{repo}: could not provision a JIT runner for {instance_id}') from None
         return None, True
-    print(f"{repo}: launched {instance_id} ({instance_type}, {subnet['availability_zone']}) for job {job_id} [{labels}]")
+    print(f"{repo}: launched {instance_id} ({instance_type}, {subnet['availability_zone']}, {region}) for job {job_id} [{labels}]")
     return instance_id, False
 
 
 # ---------------------------------------------------------------- policy
-def claim(repo, job_id, vcpus):
+def claim(repo, job_id, vcpus, *, production=False, kvm=False):
     """The claim's nonce if this invocation may launch for the job (see CLAIM_SECONDS), else None.
 
     The claim records the vCPUs of the host it launches, so a launch EC2 does not list yet counts its own size against
     the repo's vCPU cap (ensure_runner)."""
     t, nonce = int(now().timestamp()), uuid.uuid4().hex
+    if production:
+        nonce = 'prod-' + nonce  # the consistent claim identifies the single lane before EC2 lists the host
+    elif kvm:
+        nonce = 'kvm-' + nonce   # identifies in-flight KVM metal launches before EC2 lists the host
     try:
         dynamodb.put_item(
             TableName=os.environ['CLAIMS_TABLE'],
@@ -1235,7 +1796,9 @@ def active_claims(repo):
             KeyConditionExpression='repo = :repo', ExpressionAttributeValues={':repo': {'S': repo}}, **page)
         found.update({item['job']['S']: (item.get('nonce', {}).get('S', ''),
                                          int(item['vcpus']['N']) if 'vcpus' in item else None)
-                      for item in response.get('Items', []) if int(item['expires_at']['N']) >= t})
+                      for item in response.get('Items', [])
+                      if item['job']['S'] not in (PROD_LANE_CLAIM, KVM_LANE_CLAIM)
+                      and int(item['expires_at']['N']) >= t})
         if 'LastEvaluatedKey' not in response:
             return found
         page = {'ExclusiveStartKey': response['LastEvaluatedKey']}
@@ -1247,6 +1810,18 @@ def release(repo, job_id):
             dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'], Key={'repo': {'S': repo}, 'job': {'S': job_id}})
     except Exception as error:  # the claim then just expires
         print(f'{repo}: could not release the claim for job {job_id}: {type(error).__name__}')
+
+
+def production_job(repo, cfg, job, pat):
+    if (repo != PROD_REPO or not cfg.get('prod_group') or not job or job.get('name') != PROD_JOB
+            or job_size(cfg, job.get('labels')) != PROD_SIZE or not isinstance(job.get('run_id'), int)):
+        return False
+    run = github('GET', f"/repos/{repo}/actions/runs/{job['run_id']}", pat)
+    # workflow_run: dolphin-labs' releases run after main's CI and ship its newest green commit (dolphin-labs #3077).
+    # repository_dispatch: its release kick (`main-ci-gates`, sent by ci.yml once main's Linux gates pass) starts the same
+    # release before the whole CI run ends, and is often the run that reaches the deploy. Both run the workflow from main.
+    return (run.get('event') in PROD_EVENTS and run.get('head_branch') == 'main'
+            and run.get('path') == PROD_WORKFLOW and (run.get('head_repository') or {}).get('full_name') == repo)
 
 
 def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=frozenset()):
@@ -1303,6 +1878,12 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
         queued = queued_job(repo, job_id, pat)
         if not queued:
             return 'not queued', token
+    production = size == PROD_SIZE
+    if production and not production_job(repo, cfg, queued, pat):
+        return 'ineligible production job', token
+    kvm = size == KVM_SIZE
+    if kvm and (repo != KVM_REPO or not cfg.get('kvm_max')):
+        return 'ineligible kvm job', token
     max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
     if budget:
         # Refill and drain to now, and decide the mode counting the host this job would add.
@@ -1321,6 +1902,20 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     held = {i.get('ClientToken') or '' for i in running}
     unseen = {job for job, (nonce, _) in claimed.items() if not (nonce and any(t.startswith(nonce + '-') for t in held))}
     in_use = {i['InstanceId'] for i in running} | unseen
+    if production:
+        if (any(tag(host, 'Size') == PROD_SIZE for host in running)
+                or any(claimed[job][0].startswith('prod-') for job in unseen)):
+            return 'production lane busy', token
+        # Existing CI can still be above its throttled cap after switching from burst.
+        # One production host is independent of that backlog, within the absolute backstops.
+        max_hosts, max_vcpus = int(cfg['max']), cfg.get('max_vcpus')
+    if kvm:
+        kvm_hosts = {i['InstanceId'] for i in running if tag(i, 'Size') == KVM_SIZE}
+        kvm_unseen = {job for job in unseen if claimed[job][0].startswith('kvm-')}
+        if len(kvm_hosts) + len(kvm_unseen) >= int(cfg['kvm_max']):
+            print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
+            count_refusal('kvm-hosts')
+            return 'kvm cap', token
     if len(in_use) >= max_hosts:
         print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
         return 'cap', token
@@ -1342,11 +1937,49 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
                                        unseen, claimed, size, job_id, mode, state['throttled'], pat, queued)
         if outcome:
             return outcome, token
-    nonce = claim(repo, job_id, need)
+    if production:
+        if not claim(repo, PROD_LANE_CLAIM, None, production=True):
+            return 'production lane busy', token
+        try:
+            fresh_claims = active_claims(repo)
+            if any(v[0].startswith('prod-') for v in fresh_claims.values()):
+                return 'production lane busy', token
+            nonce = claim(repo, job_id, need, production=True)
+        finally:
+            release(repo, PROD_LANE_CLAIM)
+    elif kvm:
+        if not claim(repo, KVM_LANE_CLAIM, None, kvm=True):
+            count_refusal('kvm-hosts')
+            return 'kvm cap', token
+        try:
+            # Claims first, then a fresh EC2 listing while holding the mutex so a host
+            # launched and claim-retired by a concurrent invocation cannot be missed.
+            fresh_claims = active_claims(repo)
+            fresh_listed = listed_instances(repo)
+            fresh_running = live + [i for i in fresh_listed if i.get('State', {}).get('Name') in LIVE_STATES]
+            if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in fresh_running):
+                return 'exists', token
+            fresh_held = {i.get('ClientToken') or '' for i in fresh_running}
+            kvm_hosts = {i['InstanceId'] for i in fresh_running if tag(i, 'Size') == KVM_SIZE}
+            fresh_kvm_unseen = {
+                job for job, (c_nonce, _) in fresh_claims.items()
+                if c_nonce.startswith('kvm-') and not any(t.startswith(c_nonce + '-') for t in fresh_held)
+            }
+            if len(kvm_hosts) + len(fresh_kvm_unseen) >= int(cfg['kvm_max']):
+                print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
+                count_refusal('kvm-hosts')
+                return 'kvm cap', token
+            nonce = claim(repo, job_id, need, kvm=True)
+        finally:
+            release(repo, KVM_LANE_CLAIM)
+    else:
+        nonce = claim(repo, job_id, need, production=False)
     if not nonce:
         return 'claimed', token
     try:
-        if cfg.get('org_group'):
+        if cfg.get('org_group') and not kvm:
+            if production:
+                cfg = production_group(cfg)
             org_token = org_pool_token(cfg)
             bootstrap = lambda instance_id: org_jit_config(cfg, org_token, instance_id, size)
         else:
@@ -1461,6 +2094,8 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
     used = sum(host_vcpus(i, repos.get(tag(i, 'Repo')) or cfg) for i in hosts.values())
     used += sum(claimed[job][1] if claimed[job][1] is not None else largest_vcpus(cfg) for job in unseen)
     others = 0
+    lane_occupied = (any(tag(host, 'Size') == PROD_SIZE for host in hosts.values())
+                     or any(claimed[job][0].startswith('prod-') for job in unseen))
     for member in group_repos(group, repos):
         if member == repo:
             continue
@@ -1468,12 +2103,25 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
             if not (nonce and any(t.startswith(nonce + '-') for t in tokens)):
                 used += vcpus if vcpus is not None else largest_vcpus(cfg)
                 others += 1
+                if member == PROD_REPO and nonce.startswith('prod-'):
+                    lane_occupied = True
     need = size_vcpus(cfg, size)
-    if cfg.get('org_group') and len(hosts) + len(unseen) + others >= DOLPHIN_GROUP_MAX_HOSTS:
-        print(f"{repo}: at its shared pool cap of {DOLPHIN_GROUP_MAX_HOSTS} hosts; job {job_id} waits{mode}")
+    # Keep one place at the shared hard ceiling for a production job even during a full burst.
+    reserve = bool(cfg.get('org_group') and repos.get(PROD_REPO, {}).get('prod_group')
+                   and not lane_occupied and size != PROD_SIZE)
+    hard_hosts = DOLPHIN_GROUP_MAX_HOSTS - int(reserve)
+    hard_vcpus = DOLPHIN_GROUP_MAX_VCPUS - (size_vcpus(repos[PROD_REPO], PROD_SIZE) if reserve else 0)
+    cap = min(cap, hard_vcpus)
+    if cfg.get('org_group') and len(hosts) + len(unseen) + others >= hard_hosts:
+        print(f"{repo}: at its shared pool cap of {hard_hosts} hosts; job {job_id} waits{mode}")
+        count_refusal('pool-hosts')
         return 'cap'
     empty = not hosts and not unseen and not others
-    if throttled and len(group_repos(group, repos)) > 1:
+    if size == PROD_SIZE:
+        # The verified lane can borrow one L beyond the throttle, even when CI has a reservation.
+        # The pool's absolute backstop still applies. CI includes this host in all future decisions.
+        cap = hard_vcpus
+    elif throttled and len(group_repos(group, repos)) > 1:
         # The empty-pool exception still admits an oversized job, but cannot
         # let a later job take the last room reserved for an older one.
         outcome = waiting_for_group(group, repos, repo, job_id, min(need, cap) if empty else need,
@@ -1484,6 +2132,8 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
         limit = 'throttled cap' if throttled else 'shared pool cap'
         print(f"{repo}: at its group's {limit} of {cap} vCPUs ({used} in use across budget {group}, an {size} "
               f"runner needs {need}); job {job_id} waits{mode}")
+        if not throttled:
+            count_refusal('pool-vcpus')
         return 'cap'
     return None
 
@@ -1507,12 +2157,13 @@ def reap(repo, cfg, pat, live, runners, complete=True, pooled_dead=None, sweep_o
         age = t - instance['LaunchTime']
         runner = runners.get(instance_id)
         reason, idle = None, False
+        boot_grace = KVM_BOOT_GRACE if tag(instance, 'Size') == KVM_SIZE else BOOT_GRACE
         if age > MAX_LIFETIME:
             reason = f'older than {MAX_LIFETIME}'
-        elif runner is None and complete and age > BOOT_GRACE and not registered_now(repo, instance_id, pat, path):
+        elif runner is None and complete and age > boot_grace and not registered_now(repo, instance_id, pat, path):
             # The listing is from the start of the round: a slow boot may have registered since,
             # and could be starting a job. Recheck this one name before killing it.
-            reason = f'not registered after {BOOT_GRACE}'
+            reason = f'not registered after {boot_grace}'
         elif runner is not None and not runner.get('busy') and age > IDLE_LIMIT:
             reason, idle = f'idle after {IDLE_LIMIT}', True
         if reason and idle:
@@ -1542,8 +2193,11 @@ def reap(repo, cfg, pat, live, runners, complete=True, pooled_dead=None, sweep_o
     if not sweep_offline:
         return keep
     live_ids = {i['InstanceId'] for i in keep}
+    kvm_only = sweep_offline == 'kvm'
     for name, runner in runners.items():
-        ours = cfg['label'].lower() in {str(l.get('name', '')).lower() for l in runner.get('labels') or []}
+        runner_labels = {str(l.get('name', '')).lower() for l in runner.get('labels') or []}
+        is_kvm_runner = set(KVM_REGISTER_LABELS) <= runner_labels
+        ours = is_kvm_runner if kvm_only else (cfg['label'].lower() in runner_labels or is_kvm_runner)
         dead = name not in live_ids if pooled_dead is None else name in pooled_dead
         if ours and str(name).startswith('i-') and dead and runner.get('status') == 'offline':
             if out_of_time():
@@ -1566,7 +2220,9 @@ def reconcile(repo, cfg, subnets):
         return result
     except Exception as error:
         # The round still publishes what its scan saw (OldestQueuedSeconds); nothing else of a failed repo is counted.
-        error.queued = {k: result[k] for k in ('label', 'oldest_queued_s') if k in result}
+        # The label always goes with it: a repo that failed before its scan makes its label's queue age unknown this
+        # round (publish_counts), rather than leaving its siblings' ages to stand for it (#1257).
+        error.queued = {'label': cfg['label'], **{k: result[k] for k in ('oldest_queued_s',) if k in result}}
         raise
 
 
@@ -1584,20 +2240,35 @@ def reconcile_repo(repo, cfg, subnets, result):
         return {'repo': repo, 'skipped': 'no time left'}
     live = app_instances(repo)
     if cfg.get('org_group'):
-        org_token = org_pool_token(cfg)
-        pooled_runners, pooled_complete = list_runners(repo, org_token, path=f'{org_group_path(cfg)}/runners')
-        pooled_hosts = {i['InstanceId']: i for i in group_listing('dolphin', config()[0])
-                        if tag(i, ORG_GROUP_TAG) == str(cfg['org_group'])}
-        pooled_dead = {i for i, host in pooled_hosts.items()
-                       if host.get('State', {}).get('Name') in ('terminated', 'stopped')}
-        pool = [i for i in live if tag(i, ORG_GROUP_TAG) == str(cfg['org_group'])]
+        listed = group_listing('dolphin', config()[0])
+        groups = [cfg]
+        if cfg.get('prod_group') and any(tag(i, ORG_GROUP_TAG) == str(cfg['prod_group']) for i in listed + live):
+            groups.append(production_group(cfg))
+        pooled_hosts = {i['InstanceId'] for i in listed if tag(i, ORG_GROUP_TAG)}
+        repo_runners = {name: r for name, r in runners.items() if not r.get('runner_group_id') and name not in pooled_hosts}
         legacy = [i for i in live if not tag(i, ORG_GROUP_TAG)]
-        # GitHub may include group runners in the repository listing. Never reap those there.
-        runners = {name: r for name, r in runners.items() if not r.get('runner_group_id') and
-                   name not in pooled_hosts and name not in pooled_runners}
-        live = (reap(repo, cfg, pat, legacy, runners, complete and pooled_complete, sweep_offline=False) +
-                reap(repo, cfg, org_token, pool, pooled_runners, pooled_complete, pooled_dead=pooled_dead))
-        runners.update(pooled_runners)
+        # An unconfigured group after rollback is still present and charged until its jobs finish.
+        group_ids = {str(g['org_group']) for g in groups}
+        survivors = [i for i in live if tag(i, ORG_GROUP_TAG) and tag(i, ORG_GROUP_TAG) not in group_ids]
+        pool = []
+        for group_cfg in groups:
+            org_token = org_pool_token(group_cfg)
+            pooled_runners, pooled_complete = list_runners(repo, org_token, path=f'{org_group_path(group_cfg)}/runners')
+            group_id = str(group_cfg['org_group'])
+            pooled_dead = {i['InstanceId'] for i in listed if tag(i, ORG_GROUP_TAG) == group_id
+                           and i.get('State', {}).get('Name') in ('terminated', 'stopped')}
+            group_live = [i for i in live if tag(i, ORG_GROUP_TAG) == group_id]
+            survivors += reap(repo, group_cfg, org_token, group_live, pooled_runners, pooled_complete,
+                              pooled_dead=pooled_dead)
+            if group_cfg is cfg:  # only shared runners can be busy in a sibling repository
+                pool = group_live
+                mac_runner_state(org_token)
+            for name in pooled_runners:
+                repo_runners.pop(name, None)
+            runners.update(pooled_runners)
+            complete = complete and pooled_complete
+        live = survivors + reap(repo, cfg, pat, legacy, repo_runners, complete,
+                                sweep_offline='kvm' if cfg.get('kvm_max') or repo == KVM_REPO else False)
     else:
         # If the launch gate was shut with pooled jobs still running, a repository listing
         # cannot prove their registrations are absent. Leave those hosts to finish normally.
@@ -1612,6 +2283,8 @@ def reconcile_repo(repo, cfg, subnets, result):
     result['live'] = len(live)
     if cfg.get('vcpus'):
         result['vcpus'] = sum(host_vcpus(i, cfg) for i in live)
+    if cfg.get('kvm_max'):
+        result['kvm_live'] = sum(1 for i in live if tag(i, 'Size') == KVM_SIZE)
     # The scan gets half the remaining share, so jobs it finds always have time to launch: a
     # queue big or slow enough to use the whole share would otherwise be found and dropped on
     # every round.
@@ -1657,6 +2330,8 @@ def reconcile_repo(repo, cfg, subnets, result):
             result['live'] = len(live)
             if cfg.get('vcpus'):
                 result['vcpus'] = sum(host_vcpus(i, cfg) for i in live)
+            if cfg.get('kvm_max'):
+                result['kvm_live'] = sum(1 for i in live if tag(i, 'Size') == KVM_SIZE)
             if outcome in ('cap', 'deferred'):
                 break
     finally:
@@ -1677,9 +2352,11 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     (next_cursor); one that failed or raised does not, so a job no pool can ever serve cannot stop the scan for good.
     The cursor write is skipped once the repo's turn is over (save_scan_cursor), and the next round then re-reads from
     where this one started."""
-    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'deferred')})
+    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'deferred')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
+    save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
+                        if outcome_of.get(job) in WAITING_OUTCOMES})
     # The oldest queued job no live host covers (ensure_runner's 'exists' rule). A job GitHub still lists as queued while
     # its own host runs it (issue #531) is covered, so it does not count: no in-progress job names that host, so it is not
     # in `busy`, which holds only hosts running another job. Nor does one the listing still calls queued after its host
@@ -1708,7 +2385,7 @@ def reconcile_buckets(repos):
             continue
         states.append(state)
         print(f"{describe_bucket(state)}; burning ${state['burn_h']:.2f}/h, refilling "
-              f"${float(budget_groups()[group]['daily_usd']) / 24:.2f}/h; 7-day spend ${state['spend_7d']:.2f}")
+              f"${float(state['daily_usd']) / 24:.2f}/h; 7-day spend ${state['spend_7d']:.2f}")
     return states, failed
 
 
@@ -1732,15 +2409,35 @@ def publish_counts(results, buckets=()):
              'Value': r['live'], 'Unit': 'Count'} for r in results if 'live' in r]
     data += [{'MetricName': 'LiveVcpus', 'Dimensions': [{'Name': 'Repo', 'Value': r['repo']}],
               'Value': r['vcpus'], 'Unit': 'Count'} for r in results if 'vcpus' in r]
+    data += [{'MetricName': 'LiveKvmRunners', 'Dimensions': [{'Name': 'Repo', 'Value': r['repo']}],
+              'Value': r['kvm_live'], 'Unit': 'Count'} for r in results if 'kvm_live' in r]
     if all('live' in r for r in results):
         data.append({'MetricName': 'LiveRunners', 'Dimensions': [{'Name': 'Repo', 'Value': 'ALL'}],
                      'Value': sum(r['live'] for r in results), 'Unit': 'Count'})
+    # A label with a repo whose reconcile failed before its queue scan publishes no OldestQueuedSeconds this round: its
+    # siblings' ages (0 on 2026-12-04 from 00:28 to 01:26, while dolphin-labs' scan timed out every round) would say
+    # nothing waits. github-app-runner-queue-unread-<label> fires when the label goes 15 minutes without one (#1257).
+    unread = {r['label'] for r in results if 'error' in r and 'label' in r and 'oldest_queued_s' not in r}
     oldest = {}
     for r in results:
-        if 'oldest_queued_s' in r:
+        if 'oldest_queued_s' in r and r['label'] not in unread:
             oldest[r['label']] = max(oldest.get(r['label'], 0), r['oldest_queued_s'])
     data += [{'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}],
               'Value': seconds, 'Unit': 'Seconds'} for label, seconds in sorted(oldest.items())]
+    if MAC['scanned']:
+        ages = dict.fromkeys(MAC_LABEL_SETS, 0)
+        ages.update(MAC['queued'])
+        data += [{'MetricName': 'MacQueuedSeconds', 'Dimensions': [{'Name': 'LabelSet', 'Value': key}],
+                  'Value': age, 'Unit': 'Seconds'} for key, age in sorted(ages.items())]
+    if MAC['runners'] is not None:
+        for name, online, busy in MAC['runners']:
+            dims = [{'Name': 'Runner', 'Value': name}]
+            data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online), 'Unit': 'Count'},
+                     {'MetricName': 'MacRunnerBusy', 'Dimensions': dims, 'Value': int(busy), 'Unit': 'Count'}]
+        counts = {'online': sum(o for _, o, _ in MAC['runners']), 'busy': sum(b for _, _, b in MAC['runners']),
+                  'offline': sum(not o for _, o, _ in MAC['runners'])}
+        data += [{'MetricName': 'MacRunners', 'Dimensions': [{'Name': 'State', 'Value': k}], 'Value': v, 'Unit': 'Count'}
+                 for k, v in sorted(counts.items())]
     for state in buckets:
         dims = [{'Name': 'Group', 'Value': state['group']}]
         data += [{'MetricName': 'BucketLevelUsd', 'Dimensions': dims, 'Value': round(state['level_usd'], 4), 'Unit': 'None'},
@@ -1923,7 +2620,8 @@ def rerun_parent(repo, job, attempt):
     while True:
         response = dynamodb.query(
             TableName=RERUNS_TABLE, ConsistentRead=True, KeyConditionExpression='repo = :repo',
-            FilterExpression='run_id = :run AND called = :yes',
+            # `called` is a DynamoDB reserved word: a bare one fails every query (ValidationException).
+            FilterExpression='run_id = :run AND #called = :yes', ExpressionAttributeNames={'#called': 'called'},
             ExpressionAttributeValues={':repo': {'S': repo}, ':run': {'S': str(job['run_id'])}, ':yes': {'BOOL': True}},
             **page)
         for item in response.get('Items', []):
@@ -2070,14 +2768,28 @@ def rotated(order, round_no):
 
 
 def handler(event, context):
+    try:
+        return handle(event, context)
+    finally:
+        flush_refusals()
+
+
+def handle(event, context):
     started = time.monotonic()
     RECONCILE_END[0] = None
     DEADLINE[0] = float('inf')
     repos, subnets = config()
+    if event.get('tick'):
+        try:
+            return tick(repos, subnets, context)
+        finally:
+            RECONCILE_END[0] = None
+            DEADLINE[0] = float('inf')
     if event.get('reconcile') or event.get('source') == 'aws.events':
         # Each repo on its own: one repo's revoked token or GitHub timeout must not stop the
         # other's launches and reaping. The invocation still fails afterwards, for the alarm.
         results = []
+        MAC.update(queued={}, scanned=False, runners=None)
         # The Lambda clock already accounts for time spent. Take one work deadline before
         # the bucket reads; apportion only the time actually left when each repo starts.
         seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
@@ -2143,9 +2855,179 @@ def deliver(repo, cfg, subnets, job, size):
         return {'skipped': 'no controller token'}
     # A delivery can wait in Lambda's async queue while the reconcile launches for its job, and a
     # short job can finish before the delivery runs: its event still says "queued". Ask GitHub.
-    status = github('GET', f"/repos/{repo}/actions/jobs/{job['id']}", pat).get('status')
+    try:
+        status = github('GET', f"/repos/{repo}/actions/jobs/{job['id']}", pat).get('status')
+    except urllib.error.HTTPError as e:
+        if e.code not in (404, 410):   # as queued_waiter: the job is gone
+            raise
+        # GitHub no longer shows this job to the repo's controller token (deleted with its run, or not this
+        # token's to see): there is nothing it could launch for. A job that is really waiting is still found
+        # by the reconcile, which reads the repo's queued runs; raising here only paged on a delivery.
+        print(f"{repo}: delivery for job {job['id']} names a job GitHub does not show ({e.code}); nothing to launch")
+        return {'ignored': 'job not found'}
     if status != 'queued':
         print(f"{repo}: delivery for job {job['id']} is stale (now {status}); nothing to launch")
         return {'ignored': 'no longer queued'}
     outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size, app_instances(repo))
     return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome}
+
+
+# ---------------------------------------------------------------- the tick: launches without a webhook
+# The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook". That night (ejc3/aws
+# #1250) the front received GitHub's deliveries, but this function runs one execution at a time: its asynchronous queue
+# throttled them (up to 716 throttles in ten minutes), they waited up to 299 s, and up to 46 in ten minutes passed the
+# 300-second event age and were dropped. The reconcile, the only other launcher, then launched 0 to 4 dolphin-labs hosts
+# a round: its turn is a share of the invocation and ended at that share on most rounds.
+#
+# So every minute this lists each served repo's queued runs (one paged list) and the jobs of those runs, adds the jobs
+# the last reconcile found waiting (save_waiting: those cover queued jobs of runs already in progress, which the tick does
+# not list), and takes them through deliver(), the webhook's own launch path, oldest first with the priority sizes ahead,
+# across every repo, until its work time ends. A job with a host already (the webhook's or an earlier tick's) comes back
+# 'exists' or 'claimed' and launches nothing; every cap and the budget bucket apply as they do to a delivery.
+# Of each minute, the tick takes at most TICK_FIND_SECONDS to find jobs, then starts launches for TICK_LAUNCH_SECONDS,
+# the last of which may run its full LAUNCH_ATTEMPT_SECONDS: 29 s at worst, about 20 s when launches take their usual 2
+# to 4 s. With the reconcile's up to 75 s every two minutes that stays under the minute this one-at-a-time function has,
+# leaving the deliveries the rest. The launch window is its own, so a slow find can never leave too little time for a
+# launch attempt (out_of_time(LAUNCH_ATTEMPT_SECONDS) would then refuse every one).
+TICK_FIND_SECONDS = 8
+TICK_LAUNCH_SECONDS = 8
+TICK_CALL_BUDGET = 20       # GitHub calls per repo per tick to find jobs: the queued-run list's pages and their job lists
+TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy', 'ineligible kvm job')
+# Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
+# PollerQueuedUnlaunched (a burst at its cap is the cap working); LaunchRefusals and Throttled say when these bind.
+TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
+
+
+def tick_jobs(repo, cfg, pat, complete):
+    """{job id: (size, created epoch)}: queued jobs with our labels in this repo's queued runs, and the jobs its last
+    reconcile left waiting. Queued runs are read oldest first (runs_oldest_first), so a backlog's oldest runs are the
+    ones reached within the call budget; each run's jobs cost one call. What was found before the time ran out is kept.
+    `complete[0]` is set True only when every queued run was read."""
+    found, budget = dict(read_waiting(repo)), [TICK_CALL_BUDGET]
+    listed = [False]
+    try:
+        for run in runs_oldest_first(repo, 'queued', pat, budget, complete=listed):
+            if budget[0] <= 0 or out_of_time():
+                print(f'{repo}: tick stopped listing queued runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
+                return found
+            jobs_read = [False]
+            for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget,
+                             complete=jobs_read):
+                size = job_size(cfg, job.get('labels')) if job.get('status') == 'queued' else None
+                if size and job.get('id') is not None:
+                    created = parse_time(job.get('created_at'))
+                    found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
+            if not jobs_read[0]:   # this run's job list stopped part way: the queue was not read to the end
+                return found
+    except OutOfTime as stop:
+        print(f'{repo}: tick stopped finding jobs at its time, before {stop}; keeping the {len(found)} found')
+        return found
+    complete[0] = listed[0] and not out_of_time()
+    return found
+
+
+def tick_order(item):
+    """Production first, then `lp` and `lq`, then the rest; oldest first within each."""
+    _, job_id, size, created = item
+    return (size != PROD_SIZE, PRIORITY_ORDER.get(size, len(PRIORITY_ORDER)), created, job_id)
+
+
+def tick(repos, subnets, context):
+    started = time.monotonic()
+    seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
+    hard_end = started + max(0.0, seconds - RESERVE_SECONDS)
+    find_end = min(hard_end, started + TICK_FIND_SECONDS)
+    RECONCILE_END[0] = DEADLINE[0] = find_end
+    pending, failed, calls = [], [], {}
+    found = collections.Counter()
+    labels = {cfg['label'] for cfg in repos.values()}
+    unscanned = set()   # labels with a repo whose queue this tick did not read to the end
+    order = rotated(list(repos.items()), int(time.time() // 60))
+    # Find first, each repo in its share of TICK_FIND_SECONDS (as the reconcile shares its time), so a slow repo
+    # cannot leave the later ones nothing; then launch across all of them in one order, so the time goes to the oldest
+    # waiting jobs wherever they are rather than to an equal share of each repo.
+    for index, (repo, cfg) in enumerate(order):
+        t = time.monotonic()
+        DEADLINE[0] = t + max(0.0, find_end - t) / (len(order) - index)
+        before = GITHUB_CALLS[0]
+        complete = [False]
+        try:
+            pat = repo_pat(cfg)
+            if pat:
+                pending += [(repo, job_id, size, created)
+                            for job_id, (size, created) in tick_jobs(repo, cfg, pat, complete).items()]
+            else:
+                complete[0] = True   # not served: nothing of its to find
+        except OutOfTime as stop:
+            print(f'{repo}: tick stopped finding jobs at its time, before {stop}')
+        except Exception as error:
+            failed.append(repo)
+            print(f'{repo}: tick failed to find jobs: {type(error).__name__}: {error}')
+        if not complete[0]:
+            unscanned.add(cfg['label'])
+        calls[repo] = GITHUB_CALLS[0] - before
+    work_end = min(hard_end, time.monotonic() + TICK_LAUNCH_SECONDS + LAUNCH_ATTEMPT_SECONDS)
+    RECONCILE_END[0] = DEADLINE[0] = work_end
+    launched, unlaunched, outcomes, stopped = collections.Counter(), collections.Counter(), {}, {}
+    handled = collections.defaultdict(set)
+    for repo, job_id, size, _ in sorted(pending, key=tick_order):
+        cfg = repos[repo]
+        # A job behind its repo's cap waits at that cap too; behind an EC2 refusal or the time, it is not reached.
+        outcome = stopped.get(repo) if stopped.get(repo) in TICK_AT_LIMIT else None
+        if repo not in stopped and not out_of_time(LAUNCH_ATTEMPT_SECONDS):
+            before = GITHUB_CALLS[0]
+            try:
+                result = deliver(repo, cfg, subnets, {'id': job_id}, size)
+                outcome = result.get('outcome') or ('not queued' if result.get('ignored') else result.get('skipped'))
+            except OutOfTime:
+                outcome = None
+            except LaunchRefused as error:
+                # EC2 refused the launch itself (the region's spot quota, an authorization): every later launch of the
+                # repo would be refused the same way.
+                failed.append(repo)
+                outcome = 'error'
+                stopped[repo] = outcome
+                print(f'{repo}: tick launch for job {job_id} failed: {type(error).__name__}: {error}')
+            except Exception as error:
+                # This job's own failure (its record, its claim): the repo's other jobs still go.
+                failed.append(repo)
+                outcome = 'error'
+                print(f'{repo}: tick launch for job {job_id} failed: {type(error).__name__}: {error}')
+            calls[repo] = calls.get(repo, 0) + GITHUB_CALLS[0] - before
+        if outcome in ('cap', 'deferred') and repo not in stopped:
+            stopped[repo] = outcome   # as the reconcile: once at a cap, every later job of the repo waits too
+        if outcome in TICK_HANDLED:
+            handled[repo].add(str(job_id))
+        outcomes.setdefault(repo, collections.Counter())[outcome or 'not reached'] += 1
+        if outcome == 'launched':
+            launched[cfg['label']] += 1
+        elif outcome not in TICK_HANDLED + TICK_AT_LIMIT:
+            unlaunched[cfg['label']] += 1
+        found[cfg['label']] += 1
+    for repo, counts in outcomes.items():
+        print(f'{repo}: tick {dict(counts)}; {calls.get(repo, 0)} GitHub calls')
+    DEADLINE[0] = started + max(0.0, seconds - RESERVE_SECONDS)   # the pruning may use the reserve-free remainder
+    for repo, jobs in handled.items():
+        prune_waiting(repo, jobs)
+    RECONCILE_END[0] = None
+    DEADLINE[0] = float('inf')
+    # Every label every tick, 0 when nothing waits: the alarm on PollerQueuedUnlaunched treats a missing tick as failing.
+    # A label whose queue this tick did not read to the end gets no PollerQueuedUnlaunched unless it already counts a job
+    # left waiting: a 0 would claim a queue nobody checked is empty, and one 0 in five minutes holds the alarm off.
+    data = []
+    for label in sorted(labels):
+        dims = [{'Name': 'Label', 'Value': label}]
+        data.append({'MetricName': 'PollerLaunched', 'Dimensions': dims, 'Value': launched[label], 'Unit': 'Count'})
+        if label not in unscanned or unlaunched[label]:
+            data.append({'MetricName': 'PollerQueuedUnlaunched', 'Dimensions': dims, 'Value': unlaunched[label], 'Unit': 'Count'})
+    if unscanned:
+        print(f"tick did not finish reading the queues of {', '.join(sorted(unscanned))}")
+    data += [{'MetricName': 'PollerGitHubCalls', 'Dimensions': [{'Name': 'Repo', 'Value': repo}], 'Value': n, 'Unit': 'Count'}
+             for repo, n in sorted(calls.items())]
+    # The heartbeat: one per tick that got this far, whatever it found or read. Its alarm (github-app-runner-tick-silent)
+    # sees a tick that stopped running; PollerQueuedUnlaunched's treats a missing point as unknown, not failing.
+    data.append({'MetricName': 'PollerTicks', 'Value': 1, 'Unit': 'Count'})
+    cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=data)
+    if failed:
+        raise RuntimeError(f'tick failed for {", ".join(sorted(set(failed)))}')
+    return {'found': dict(found), 'launched': dict(launched), 'unlaunched': dict(unlaunched), 'calls': calls}

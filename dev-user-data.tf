@@ -74,8 +74,11 @@ fi
 # Already set up (this script also runs at boot, and self-update re-runs it later):
 # mkfs on a mounted device fails, and reformatting would throw away the cache for no
 # reason. The instance store is ephemeral, so a mount that already exists is correct.
+# user_subvol_rm_allowed lets fcvm delete a clone's disk subvolume whole (BTRFS_IOC_SNAP_DESTROY) without root; without it
+# fcvm unlinks every file of the disk instead. A store mounted before the option was added gains it by remount, which keeps data.
 if mountpoint -q /mnt/fcvm-btrfs; then
     echo "/mnt/fcvm-btrfs already mounted; leaving it alone"
+    mount -o remount,user_subvol_rm_allowed /mnt/fcvm-btrfs || echo "WARNING: could not add user_subvol_rm_allowed to /mnt/fcvm-btrfs"
     exit 0
 fi
 
@@ -94,7 +97,7 @@ reuse_existing_btrfs() {
     [ "$(btrfs filesystem show "$uuid_list" 2>/dev/null | grep -c 'devid')" -eq "$NVME_COUNT" ] || return 1
     if btrfs filesystem show "$uuid_list" 2>/dev/null | grep -qi 'missing'; then return 1; fi
     mkdir -p /mnt/fcvm-btrfs
-    mount "/dev/$(echo "$NVME_DEVS" | head -1)" /mnt/fcvm-btrfs || return 1
+    mount -o user_subvol_rm_allowed "/dev/$(echo "$NVME_DEVS" | head -1)" /mnt/fcvm-btrfs || return 1
     echo "Reusing the existing btrfs filesystem $uuid_list across $NVME_COUNT NVMe drives (data kept)"
 }
 
@@ -106,13 +109,13 @@ elif [ "$NVME_COUNT" -ge 2 ]; then
     echo "Setting up btrfs RAID0 across $NVME_COUNT NVMe drives: $NVME_PATHS"
     mkfs.btrfs -f -d raid0 -m raid0 $NVME_PATHS
     mkdir -p /mnt/fcvm-btrfs
-    mount $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
+    mount -o user_subvol_rm_allowed $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
 else
     NVME_DEV=$(echo "$NVME_DEVS" | head -1)
     echo "Setting up NVMe as btrfs: /dev/$NVME_DEV"
     mkfs.btrfs -f /dev/$NVME_DEV
     mkdir -p /mnt/fcvm-btrfs
-    mount /dev/$NVME_DEV /mnt/fcvm-btrfs
+    mount -o user_subvol_rm_allowed /dev/$NVME_DEV /mnt/fcvm-btrfs
 fi
 chmod 1777 /mnt/fcvm-btrfs
 
@@ -190,10 +193,10 @@ apt-get remove -y et || true
 add-apt-repository -r -y ppa:jgmath2000/et || true
 systemctl disable --now et.service || true
 rm -f /etc/systemd/system/et.service /usr/lib/systemd/system/et.service
-if /usr/bin/etserver --version 2>/dev/null | grep -q "7.0.0"; then
-  echo "Eternal Terminal already at 7.0.0, skipping rebuild"
+if /usr/bin/etserver --version 2>/dev/null | grep -q "${local.et_release.version}"; then
+  echo "Eternal Terminal already at ${local.et_release.version}, skipping rebuild"
 else
-git clone --recurse-submodules --depth 1 --branch et-v7.0.0 https://github.com/MisterTea/EternalTerminal.git /tmp/et
+git clone --recurse-submodules --depth 1 --branch et-v${local.et_release.version} https://github.com/MisterTea/EternalTerminal.git /tmp/et
 cd /tmp/et && mkdir build && cd build && cmake .. && make -j$(nproc)
 cp et etserver etterminal /usr/bin/
 rm -rf /tmp/et
@@ -285,8 +288,8 @@ sysctl -p /etc/sysctl.d/99-fcvm.conf \
 PODMANSYS
 
   # Interactive shell setup: starship, fzf, atuin, zsh plugins, .zshrc (identical on both arches)
-  # Normalizes the shell-history hooks Atuin's installer adds to Claude Code and Codex (see
-  # the script's docstring). Tested offline by scripts/test-atuin-agent-hooks.py.
+  # Strips the Claude Code and Codex hooks Atuin's installer adds and disables Atuin thread
+  # capture (see the script's docstring). Tested offline by scripts/test-atuin-agent-hooks.py.
   atuin_agent_hooks_py = file("${path.module}/scripts/atuin-agent-hooks.py")
 
   # opencode with DeepSeek on Amazon Bedrock, for ubuntu on the metal boxes and every account in the nextjs-ct
@@ -352,9 +355,9 @@ TOML
 [ -d ~/.fzf ] || git clone --depth 1 https://github.com/junegunn/fzf.git ~/.fzf
 [ -f ~/.fzf.zsh ] || ~/.fzf/install --all --no-bash --no-fish
 curl --proto '=https' --tlsv1.2 -sSf https://setup.atuin.sh | bash
-# The installer above adds a shell-history hook to Claude Code and Codex each time it runs.
-# Keep exactly one per event, by absolute path (scripts/atuin-agent-hooks.py explains why).
-python3 - "$HOME" <<'ATUINHOOKS' || echo "WARNING: could not normalize Atuin agent hooks"
+# The installer above adds shell-history hooks to Claude Code and Codex and enables thread
+# capture, which bloats Atuin DBs to multi-GB on agent-heavy boxes (scripts/atuin-agent-hooks.py).
+python3 - "$HOME" <<'ATUINHOOKS' || echo "WARNING: could not strip Atuin agent hooks"
 ${local.atuin_agent_hooks_py}
 ATUINHOOKS
 [ -d ~/.zsh/zsh-autosuggestions ] || git clone https://github.com/zsh-users/zsh-autosuggestions ~/.zsh/zsh-autosuggestions

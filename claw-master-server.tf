@@ -52,8 +52,8 @@ variable "enable_claw_master_server" {
 }
 
 locals {
-  claw_master_tag            = "claw-master-e27da4b"
-  claw_master_sha256_aarch64 = "b13aa8b97c887c594ba3de58092434eaa3210addd7b3317045e58f8ef3b50891"
+  claw_master_tag            = "claw-master-9f49732"
+  claw_master_sha256_aarch64 = "bb92724c95fda80ece1a9fbbe621b369b87a2f6b061dfcfb93c7764a56d24f5c"
 
   # CloudWatch agent: receives the proxy's OTLP metrics on loopback and ships them (and the log file) to
   # CloudWatch. Pinned by version and sha256 like cloudflared; the versioned S3 path is the same file as
@@ -71,13 +71,16 @@ locals {
   # Envoy in front of the servers. Pinned by version and sha256 (the official linux-aarch_64 binary).
   claw_master_envoy_version        = "1.39.1"
   claw_master_envoy_sha256_aarch64 = "8565ad0af4b1d1d3c986e5165c027add3073579182f398dd7f4d728d25e9ec62"
-  # The two servers' ports: the client-facing one on the server address, the open one on loopback.
+  # The two servers' ports: the client-facing one on the server address, the open one and the apps' API one on loopback.
   claw_master_colors = {
-    blue  = { port = 18443, open_port = 18444 }
-    green = { port = 28443, open_port = 28444 }
+    blue  = { port = 18443, open_port = 18444, api_port = 18445 }
+    green = { port = 28443, open_port = 28444, api_port = 28445 }
   }
   # How long a stopping server lets running requests finish. Its unit's stop timeout is a minute longer.
   claw_master_drain_seconds = 600
+  # Where Claude in Amazon Bedrock (bedrock-mantle) is the backup after the API credits. us-east-1 serves Opus 5.5,
+  # Opus 5, Sonnet 5, Opus 4.8 and Haiku 4.5 there (checked 2026-12-01); us-west-2 served none of them.
+  claw_master_bedrock_region = "us-east-1"
 
   # The PREFERRED order (fallback order; the first is the one a fresh session prefers when quotas tie). It is not the
   # list of what is served: the server serves every login that exists, these first, then any other in name order, so a
@@ -90,13 +93,23 @@ locals {
   # after every other subscription past that point, used only when all the others are out, still before the paid
   # API-key backup. Below the point the normal draining rules apply. An apply rewrites /etc/claude-master/profile-reserve
   # and the running server picks it up within about two minutes, with no restart.
+  # first_days = D holds the reserve only for the first D days after each weekly reset; in the rest of the week the
+  # pool may use what is left (ejc3/CLIProxyAPI#54). owner = NAME lets requests from the Claude account labelled NAME
+  # (the account-label file) use the subscription first, through its reserve. Colin's and Connor's main subscriptions
+  # are theirs alone for the first 5 days of each week (owner, 2026-12-12). Keys are exact profile names: a renewal
+  # under a new name needs its entry moved.
   claw_master_profile_reserve = {
-    "claude-colton-renewed-20261112" = { reserve = 30, last_resort = true }
+    "claude-colin-renewed-20261213"  = { reserve = 100, first_days = 5, owner = "colin" }
+    "claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }
+    "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
   }
   claw_master_profile_reserve_file = join("", concat(
-    ["# PROFILE=N[ last-resort], written by Terraform from local.claw_master_profile_reserve (claw-master-server.tf)\n"],
-    [for p in sort(keys(local.claw_master_profile_reserve)) :
-    "${p}=${local.claw_master_profile_reserve[p].reserve}${local.claw_master_profile_reserve[p].last_resort ? " last-resort" : ""}\n"],
+    ["# PROFILE=N[ last-resort][ first-days D][ owner NAME], written by Terraform from local.claw_master_profile_reserve (claw-master-server.tf)\n"],
+    [for p in sort(keys(local.claw_master_profile_reserve)) : format("%s=%d%s%s%s\n", p,
+      local.claw_master_profile_reserve[p].reserve,
+      try(local.claw_master_profile_reserve[p].last_resort, false) ? " last-resort" : "",
+      try(local.claw_master_profile_reserve[p].first_days, 0) > 0 ? " first-days ${local.claw_master_profile_reserve[p].first_days}" : "",
+    try(local.claw_master_profile_reserve[p].owner, "") != "" ? " owner ${local.claw_master_profile_reserve[p].owner}" : "")],
   ))
 
   claw_master_admin_cidrs = concat(
@@ -311,6 +324,62 @@ resource "aws_iam_role_policy" "claw_master_server_account_labels" {
   })
 }
 
+# The API keys of the organizations that hold the subscriptions' monthly API credits (claude.ai Settings > Billing >
+# API credits links a Console organization to a Max or Ultra plan), as JSON for claw-master's --credit-api-keys:
+# [{"name":"<plan>","key":"sk-ant-...","renews_day":<day of the month its credits renew>}]. Once every subscription is
+# out, the server spends these first, soonest renewal first, then Bedrock, then claude-master/backup-api-key.
+# Value set out of band (put-secret-value from stdin); until it has one, the server runs without credit keys.
+resource "aws_secretsmanager_secret" "claw_master_credit_api_keys" {
+  count                   = var.enable_claw_master_server ? 1 : 0
+  name                    = "claude-master/credit-api-keys"
+  description             = "JSON list of API keys with monthly API credits, for claw-master --credit-api-keys. Value set out of band; see claw-master-server.tf."
+  recovery_window_in_days = 7
+  tags                    = { Name = "claude-master/credit-api-keys", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "claw_master_credit_api_keys" {
+  count      = var.enable_claw_master_server ? 1 : 0
+  secret_arn = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheServerCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.claw_master_server[0].arn]) } }
+    }]
+  })
+}
+
+# The server's backups after the subscriptions: read the credit keys, and call Claude in Amazon Bedrock in one region
+# (bedrock-mantle, signed with this role). Nothing else in Bedrock.
+resource "aws_iam_role_policy" "claw_master_server_backups" {
+  count = var.enable_claw_master_server ? 1 : 0
+  name  = "backups"
+  role  = aws_iam_role.claw_master_server[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadTheCreditAPIKeys"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.claw_master_credit_api_keys[0].arn
+      },
+      {
+        # CountTokens too: the binary decides each model is served with a signed count_tokens before routing to it.
+        Sid       = "CallClaudeInBedrock"
+        Effect    = "Allow"
+        Action    = ["bedrock-mantle:CreateInference", "bedrock-mantle:CountTokens"]
+        Resource  = "arn:aws:bedrock-mantle:${local.claw_master_bedrock_region}:${data.aws_caller_identity.current.account_id}:project/*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.claw_master_bedrock_region } }
+      },
+    ]
+  })
+}
+
 resource "aws_iam_instance_profile" "claw_master_server" {
   count = var.enable_claw_master_server ? 1 : 0
   name  = "claude-master-server-profile"
@@ -390,14 +459,32 @@ if [ ! -x "$bin" ]; then bin=/usr/local/bin/claude-master; keyvar=CLAUDE_MASTER_
 key=$(aws secretsmanager get-secret-value --region ${var.aws_region} --secret-id claude-master/backup-api-key --query SecretString --output text 2>/dev/null) || key=""
 if [ -n "$key" ] && [ "$key" != "None" ]; then export "$keyvar=$key"; else echo "claw-master-serve: no backup API key; subscriptions only" >&2; fi
 unset key
+# The backups before that key, when the installed binary has their flags (it is searched, as for the reserve below): the
+# API keys with monthly credits (claude-master/credit-api-keys, in the environment like the key above), then Bedrock.
+backups=()
+if grep -qa -- --credit-api-keys "$bin"; then
+  credit=$(aws secretsmanager get-secret-value --region ${var.aws_region} --secret-id claude-master/credit-api-keys --query SecretString --output text 2>/dev/null) || credit=""
+  # Checked here first: claw-master refuses to start on a value it cannot parse (exit 2), so a typo in the
+  # out-of-band put would take the whole pool down at the next rollout or restart. A bad value is ignored, loudly.
+  if [ -n "$credit" ] && [ "$credit" != "None" ]; then
+    if [ "$${#credit}" -le 16384 ] && printf '%s' "$credit" | jq -e 'type == "array" and length > 0 and all(.[]; type == "object" and (keys == ["key", "name", "renews_day"]) and (.name | type == "string" and length > 0) and (.key | type == "string" and test("^[A-Za-z0-9_-]+$")) and (.renews_day | type == "number" and . >= 1 and . <= 31 and . == floor))' >/dev/null 2>&1; then
+      export CLAW_MASTER_CREDIT_API_KEYS="$credit"
+      backups+=(--credit-api-keys env:CLAW_MASTER_CREDIT_API_KEYS)
+    else
+      echo "claw-master-serve: claude-master/credit-api-keys is not a list of {name, key, renews_day}; credit keys ignored" >&2
+    fi
+  fi
+  unset credit
+fi
+if grep -qa -- --bedrock-region "$bin"; then backups+=(--bedrock-region ${local.claw_master_bedrock_region}); fi
 # One of the two servers behind Envoy, by color: its own ports, log file and metrics instance. With no
 # color it is the server from before Envoy (claude-master-server.service, until the first rollout moves
 # it behind Envoy): the client port itself, and no balancer.
 color=$${1:-legacy}
 balancer="--balanced --drain-timeout ${local.claw_master_drain_seconds}s"
 case "$color" in
-${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port} ;;"])}
-  legacy) port=${local.claw_master_server_port}; open=${local.claw_master_open_port}; balancer="" ;;
+${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port}; api=${v.api_port} ;;"])}
+  legacy) port=${local.claw_master_server_port}; open=${local.claw_master_open_port}; api=${local.claw_master_api_port}; balancer="" ;;
   *) echo "usage: claw-master-serve blue|green" >&2; exit 2 ;;
 esac
 # Every login that exists: the preferred order first, then any other in name order. A missing preferred login is skipped
@@ -418,12 +505,16 @@ for p in "$${found[@]:1}"; do args+=(--next-profile "$p"); done
 # pinned release leaves an older binary without it, which must still start.
 reserve=()
 if grep -qa -- --profile-reserve-file "$bin"; then reserve=(--profile-reserve-file /etc/claude-master/profile-reserve); fi
+# The apps' Messages API (claw-master-tunnel.tf), on loopback only, when the binary has it: the only requests the credit
+# keys and Bedrock serve.
+apps=()
+if grep -qa -- --api-loopback "$bin"; then apps=(--api-loopback 127.0.0.1:$api); fi
 exec "$bin" serve "$${args[@]}" \
   --listen ${local.claw_master_server_ip}:$port \
   --open-loopback 127.0.0.1:$open --state-dir /var/lib/claude-master/state \
   --log-level info --log-file /var/log/claude-master/server-$color.log --log-max-mb 20 --log-keep 5 --quota-log-interval 5m \
   --otlp-endpoint http://127.0.0.1:4318 --otlp-interval 60s --account-labels-file /etc/claude-master/account-labels \
-  --instance claw-master-$color $balancer "$${reserve[@]}"
+  --instance claw-master-$color $balancer "$${reserve[@]}" "$${backups[@]}" "$${apps[@]}"
 EOF
 chmod 0755 /usr/local/bin/claw-master-serve
 
@@ -572,7 +663,7 @@ overload_manager:
       max_active_downstream_connections: 10000
 static_resources:
   listeners:
-%{for name, addr in { cert = "${local.claw_master_server_ip}:${local.claw_master_server_port}", open = "127.0.0.1:${local.claw_master_open_port}" } ~}
+%{for name, addr in { cert = "${local.claw_master_server_ip}:${local.claw_master_server_port}", open = "127.0.0.1:${local.claw_master_open_port}", api = "127.0.0.1:${local.claw_master_api_port}" } ~}
   - name: ${name}
     address: { socket_address: { address: ${split(":", addr)[0]}, port_value: ${split(":", addr)[1]} } }
     filter_chains:
@@ -585,7 +676,7 @@ static_resources:
           idle_timeout: 3600s
 %{endfor~}
   clusters:
-%{for name in ["cert", "open"]~}
+%{for name in ["cert", "open", "api"]~}
   - name: ${name}
     type: EDS
     connect_timeout: 2s
@@ -600,11 +691,12 @@ EOF
 
 cat > /usr/local/bin/claw-master-envoy-endpoints <<'EOF'
 #!/bin/bash
-# claw-master-envoy-endpoints COLOR: point Envoy's new connections at that color's two ports.
+# claw-master-envoy-endpoints COLOR [api]: point Envoy's new connections at that color's ports (with `api`, only the
+# apps' API port: what a box from before that port needs, without touching the other two).
 set -euo pipefail
 case "$1" in
-${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port} ;;"])}
-  *) echo "usage: claw-master-envoy-endpoints blue|green" >&2; exit 2 ;;
+${join("\n", [for c, v in local.claw_master_colors : "  ${c}) port=${v.port}; open=${v.open_port}; api=${v.api_port} ;;"])}
+  *) echo "usage: claw-master-envoy-endpoints blue|green [api]" >&2; exit 2 ;;
 esac
 write() { # cluster address port
   tmp=$(mktemp /etc/envoy/eds/.$1.XXXXXX)
@@ -613,14 +705,22 @@ write() { # cluster address port
   chmod 0644 "$tmp"
   mv -f "$tmp" "/etc/envoy/eds/$1.yaml"
 }
-write cert ${local.claw_master_server_ip} "$port"
-write open 127.0.0.1 "$open"
+if [ "$${2:-}" != api ]; then
+  write cert ${local.claw_master_server_ip} "$port"
+  write open 127.0.0.1 "$open"
+fi
+write api 127.0.0.1 "$api"
 EOF
 chmod 0755 /usr/local/bin/claw-master-envoy-endpoints
 
 mkdir -p /etc/claude-master
 [ -s /etc/claude-master/active-color ] || echo blue > /etc/claude-master/active-color
-[ -e /etc/envoy/eds/cert.yaml ] && [ -e /etc/envoy/eds/open.yaml ] || /usr/local/bin/claw-master-envoy-endpoints "$(cat /etc/claude-master/active-color)"
+if [ -e /etc/envoy/eds/cert.yaml ] && [ -e /etc/envoy/eds/open.yaml ]; then
+  # A box from before the apps' API port gets only that endpoint; the two in use are left alone.
+  [ -e /etc/envoy/eds/api.yaml ] || /usr/local/bin/claw-master-envoy-endpoints "$(cat /etc/claude-master/active-color)" api
+else
+  /usr/local/bin/claw-master-envoy-endpoints "$(cat /etc/claude-master/active-color)"
+fi
 
 cat > /etc/systemd/system/envoy.service <<'EOF'
 [Unit]
@@ -982,6 +1082,15 @@ if ss -ltn 2>/dev/null | grep -q "127.0.0.1:${local.claw_master_open_port} "; th
 else
   echo "open listener: NOT listening (Envoy is stopped, or no server is running yet: sudo claw-master-rollout)"
 fi
+# The apps' API: Envoy takes its port only once restarted with the configuration that has it (the bootstrap never
+# restarts Envoy), and serves it only from a server whose binary has --api-loopback.
+if ! ss -ltn 2>/dev/null | grep -q "127.0.0.1:${local.claw_master_api_port} "; then
+  echo "apps' API: NOT listening (Envoy started before its API listener was added; restart Envoy once at a quiet moment, AGENTS.md)"
+elif ss -ltn 2>/dev/null | grep -qE "127.0.0.1:(${join("|", [for c, v in local.claw_master_colors : v.api_port])}) "; then
+  echo "apps' API: listening"
+else
+  echo "apps' API: Envoy listening, no server behind it (the binary has no --api-loopback yet)"
+fi
 echo "installed: $(sha256sum /usr/local/bin/claw-master | cut -c1-16)  pinned: ${substr(local.claw_master_sha256_aarch64, 0, 16)}  ($TAG)"
 EOF
 sed -i "s/\$TAG/$TAG/" /usr/local/bin/claw-master-status
@@ -1087,8 +1196,10 @@ resource "terraform_data" "claw_master_server_converge" {
   lifecycle {
     precondition {
       condition = alltrue([for p, r in local.claw_master_profile_reserve :
-      can(regex("^[a-z0-9][a-z0-9-]*$", p)) && floor(r.reserve) == r.reserve && r.reserve >= 0 && r.reserve <= 100])
-      error_message = "local.claw_master_profile_reserve: each key is a profile name ([a-z0-9-]) and each reserve a whole number 0..100; claw-master would refuse the file and keep the old reserves."
+        can(regex("^[a-z0-9][a-z0-9-]*$", p)) && floor(r.reserve) == r.reserve && r.reserve >= 0 && r.reserve <= 100 &&
+        contains([0, 1, 2, 3, 4, 5, 6], try(r.first_days, 0)) &&
+      (try(r.owner, "") == "" || can(regex("^[A-Za-z0-9._-]{1,48}$", try(r.owner, ""))))])
+      error_message = "local.claw_master_profile_reserve: each key is a profile name ([a-z0-9-]), each reserve a whole number 0..100, first_days (optional) 1..6 and owner (optional) [A-Za-z0-9._-], at most 48; claw-master would refuse the file and keep the old reserves."
     }
   }
 

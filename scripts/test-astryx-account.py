@@ -113,7 +113,7 @@ class ApplyRoleTests(unittest.TestCase):
         member = CT.split("nextjs_ct_deny_member = [", 1)[1].split("\n  ]\n", 1)[0]
         self.assertIn("aws_ssm_parameter.astryx.name", member)
         owner_only_roles = member.split('Sid      = "OwnerOnlyRoles"', 1)[1].split("}", 1)[0]
-        self.assertIn('Action   = "sts:AssumeRole"', owner_only_roles)
+        self.assertIn('Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]', owner_only_roles)
         self.assertIn('Resource = "*"', owner_only_roles)
 
     def test_nothing_gives_a_dev_box_the_organization_or_other_accounts(self):

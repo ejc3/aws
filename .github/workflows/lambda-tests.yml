@@ -72,6 +72,8 @@ jobs:
         run: |
           python3 -S -B scripts/test-runner-loss.py
           python3 -S -B scripts/test-runner-loss-infra.py
+          python3 -S -B scripts/test-runner-fcvm-rerun.py
+          python3 -S -B scripts/test-runner-warm-tiny.py
 
       - name: Backup copy and restore safety
         run: python3 -S -B scripts/test-backup-recovery.py
@@ -101,14 +103,30 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-relay.py
       - name: dolphin-family (deploy token in a main-only environment, runners behind a closed gate)
         run: python3 -S -B scripts/test-dolphin-family.py
+      - name: "Family TestFlight role: dolphin-labs testflight-family.yml on main in its environment, reads the key only; the environment main-only (dolphin-labs-family-testflight.tf)"
+        run: python3 -S -B scripts/test-dolphin-labs-family-testflight.py
+      - name: Costume TestFlight role, key policy and main-only environment
+        run: python3 -S -B scripts/test-dolphin-labs-costume-testflight.py
       - name: dolphin-labs' post-deploy log token reads logs only, from a main-only environment
         run: python3 -S -B scripts/test-dolphin-labs-ci-logs.py
+      - name: dolphin-labs' merge queue batch branches are the queue App's alone
+        run: python3 -S -B scripts/test-dolphin-labs-merge-queue-ruleset.py
       - name: Dolphin Labs staging check token is scoped to the canonical hostname and main-only deploy environment
         run: python3 -S -B scripts/test-dolphin-labs-stage-check.py
       - name: constellation's lights-stage smoke token is scoped to its hostname and main-only deploy environment
         run: python3 -S -B scripts/test-constellation-stage-smoke.py
+      - name: dolphin-labs' Family staging check token is scoped to family-stage's hostname and main-only deploy environment
+        run: python3 -S -B scripts/test-family-stage-check.py
+      - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
+        run: python3 -S -B scripts/test-family-mcp-stage.py
       - name: the Lights phone's sign-in skips Access only on /api/v1/*, and its key stays in the Lights container
         run: python3 -S -B scripts/test-lights-signin.py
+      - name: "Lights receipts by email: one literal rule to the Worker, the parser calls Haiku 5.5 only, the Worker's key invokes it through its IAM URL only, the deploy updates code only"
+        run: python3 -S -B scripts/test-lights-receipts.py
+      - name: "Lights production: the domain, its Access and the open paths come in their ORDER, its key, user and buckets are its own, and the loader loads Terraform's container with two Browserbase names"
+        run: python3 -S -B scripts/test-lights-prod.py
+      - name: Lights staging skips Access on exactly /privacy, /support and the visitor page /v/*
+        run: python3 -S -B scripts/test-lights-public-pages.py
       - name: dolphin-labs podcasts R2 (a private bucket, a token for its objects only, written to the Dolphin account)
         run: python3 -S -B scripts/test-dolphin-labs-podcasts.py
       - name: dolphin-labs live logs R2 (a read-only token for that bucket's objects, written to the Dolphin account)
@@ -143,6 +161,12 @@ jobs:
 
       - name: Jumpbox native Claude installation boundaries
         run: python3 -S -B scripts/test-jumpbox-native-claude.py
+
+      - name: VEX Watch site stays private
+        run: python3 -S -B scripts/test-vex-watch-site.py
+
+      - name: Jumpbox updates and alternate-day reboots
+        run: python3 -S -B scripts/test-jumpbox-updates.py
 
       - name: Dolphin SSH tunnel routing
         run: python3 -S -B scripts/test-dolphin-ssh.py
@@ -252,10 +276,19 @@ jobs:
           python3 -S -B scripts/test-mac-artifact-clean.py
       - name: Mac mini simulator runner routing
         run: python3 -S -B scripts/test-mac-vm-runners.py
+      - name: The shared ios-simulator label on exactly the two Macs' listeners (offline)
+        run: python3 -S -B scripts/test-simulator-listeners.py
+      - name: The bare-metal label on exactly the non-VM Macs (offline)
+        run: python3 -S -B scripts/test-bare-metal-runners.py
       - name: Mac mini CI VM disk cleaner (stale simulators erased, old caches aged out, never during a mac-build job; offline)
         run: python3 -S -B scripts/test-ci-disk-clean.py
       - name: Mac mini CI VM coreaudiod check (a hung coreaudiod restarted once no job runs or after 30 minutes, at most every 15; offline)
         run: python3 -S -B scripts/test-ci-coreaudio-check.py
+      - name: CI VM simulator microphone decision (GitHub's row written when missing, denied or undecided; left alone when allowed; offline)
+        run: python3 -S -B scripts/test-ci-simulator-microphone.py
+
+      - name: CI VM clock and runner keepalive (clock from time.apple.com; a loaded, stopped runner kickstarted at most every 15 minutes; offline)
+        run: python3 -S -B scripts/test-ci-runner-keepalive.py
       - name: Mac pbox explicit paid-lease approval, discovery and isolated workspaces (offline)
         run: python3 -S -B scripts/test-macpbox.py
       - name: Mac pbox 24-hour minimum and periodic safe host release (offline)
@@ -268,12 +301,19 @@ jobs:
         run: python3 -S -B scripts/test-app-runner-bootstrap.py
       - name: App-repo runner images build weekly, from Canonical's image, and retire only their own (offline)
         run: python3 -S -B scripts/test-app-runner-image.py
+      - name: App-repo runners launch in Ohio first, fall back to us-west-1, read every region and keep the control plane in us-west-1 (offline)
+        run: python3 -S -B scripts/test-app-runner-regions.py
+      - name: Dolphin Labs opt-in bare-metal arm64 KVM runner lane routing, cap, bootstrap and isolation (offline)
+        run: python3 -S -B scripts/test-app-runner-kvm.py
 
       - name: Console capture redacts private keys before archiving (offline)
         run: python3 -S -B scripts/test-console-capture-redaction.py
 
       - name: Boot secrets stay out of traces, readable logs and command lines (offline)
         run: python3 -S -B scripts/test-boot-secret-hygiene.py
+
+      - name: File-based Lambda zips pin their file mode (offline)
+        run: python3 -S -B scripts/test-archive-file-mode.py
 
       - name: Games multiplayer engine sweeper (offline)
         run: python3 -S -B scripts/test-games-mp-sweeper.py
@@ -342,6 +382,10 @@ jobs:
         run: python3 -S -B scripts/test-colton-games-moderation.py
       - name: dolphin-maps picture and text moderation (two actions, each in its own region, Dolphin account, each key to its own Worker)
         run: python3 -S -B scripts/test-dolphin-maps-moderation.py
+      - name: Lights photos of gear (private R2, versioned archive in the constellation account, one user with Rekognition and the archive prefix)
+        run: python3 -S -B scripts/test-lights-gear-photos.py
+      - name: Lights nightly backups (private R2, 31-day lifecycle inside the 30-day deletion bound, admin-only operator secret)
+        run: python3 -S -B scripts/test-lights-backups.py
       - name: dolphin-films credentials (production for administration only, non-production for the metal dev role)
         run: python3 -S -B scripts/test-dolphin-films.py
 
@@ -356,14 +400,18 @@ jobs:
         run: python3 -S -B scripts/test-member-boxes.py
       - name: codex-restart (running vs installed, refuses over running commands, restarts only stale daemons)
         run: python3 -S -B scripts/test-codex-restart.py
-      - name: Codex refresh on the ubuntu boxes (weekly SSM association)
+      - name: Codex refresh on the ubuntu boxes (nightly SSM association)
         run: python3 -S -B scripts/test-codex-update.py
+      - name: Antigravity CLI account selection and verified per-user installation
+        run: python3 -S -B scripts/test-antigravity-install.py
       - name: Daily Claude Code update on the ubuntu boxes (offline)
         run: python3 -S -B scripts/test-claude-update.py
       - name: Shared claude-master server (private, pinned, idle until its logins exist)
         run: python3 -S -B scripts/test-claw-master-server.py
       - name: New repositories get Claude and Codex sessions within seconds (agent-session-sync)
         run: python3 -S -B scripts/test-agent-session-sync.py
+      - name: Boot opens a Claude only where a person prompts, or for 3 days after a marker (agent-active-dirs)
+        run: python3 -S -B scripts/test-agent-active-dirs.py
 
       - name: Memory and swap alarms can see data and never read no data as healthy (nextjs-dev, claude-master)
         run: python3 -S -B scripts/test-nextjs-observability.py
@@ -373,8 +421,15 @@ jobs:
 
       - name: run.cloud sessions left running are deleted, persistent and keep=true ones never, the key never logged (run-cloud-reaper Lambda)
         run: python3 -S -B scripts/test-run-cloud-reaper.py
+      - name: Per-minute spend crawl (billed counters attributed exactly, the AWS export replaces the estimate, GitHub inert until configured, no key or viewer URL stored)
+        run: python3 -S -B scripts/test-spend-crawl.py
+      - name: run.cloud leases for CI only with a GitHub OIDC token of an allowed repository, one session each, capped, swept, the key never leaving (run-cloud-broker Lambda)
+        run: python3 -S -B scripts/test-run-cloud-broker.py
       - name: Alerts reach Telegram as one readable line, flapping alarms muted, inert until configured, the token never logged (alert-telegram Lambda)
         run: python3 -S -B scripts/test-alert-telegram.py
+
+      - name: Family alarm delivery and independent sanitized email (offline)
+        run: python3 -S -B modules/family-alerts/tests/test_delivery.py
 
       - name: "yourfantasymovie.com DNS (Fantasy Films): proxied records and routes to dolphin-films-prod, no switch, one zone"
         run: python3 -S -B scripts/test-yourfantasymovie.py
@@ -393,6 +448,10 @@ jobs:
 
       - name: "Staging Workers: one Access application over every Worker, URL switches owned by Terraform, Access before URLs"
         run: python3 -S -B scripts/test-workers-stage.py
+      - name: Family public pages and protected custom hostname
+        run: |
+          python3 -S -B scripts/test-family-stage-public.py
+          node --test scripts/test-family-public-pages.mjs
 
       - name: "Colton Games production on Cloudflare: one cutover switch (off), hostname Access before cutover, Free-plan zone protection without Bot Fight Mode, one-purpose keys, a loader that never mixes or prints values"
         run: python3 -S -B scripts/test-cloudflare-production.py
@@ -434,6 +493,10 @@ jobs:
 
       - name: "app accounts (modules/app-account) and the Family account: guardrails, one exact apply role, Access on the sign-in path only, the API's paths exactly (family-account.tf)"
         run: python3 -S -B scripts/test-app-account.py
+      - name: Family staging image promotion, retry recovery and CI permissions (offline)
+        run: python3 -S -B scripts/test-family-stage-api.py
+      - name: "Costume Party's staging host: Access on the sign-in path only, the server's paths exactly, the token to the Dolphin account (dolphin-costume.tf)"
+        run: python3 -S -B scripts/test-dolphin-costume.py
 
       - name: "fcvm.dev: DNSSEC, DNS-only token, coordinator tunnel behind Access, staging only (fcvm-dev.tf)"
         run: python3 -S -B scripts/test-fcvm-dev.py
@@ -512,6 +575,11 @@ jobs:
 
       - name: "pbox up needs a flavor; each flavor tries only its own types; IAM allows exactly the flavors' types (pbox-flavors.tf)"
         run: python3 -S -B scripts/test-pbox-flavors.py
+      - name: the nightly pbox spot survey asks only offered types, publishes per flavor and is read-only
+        run: python3 -S -B scripts/test-pbox-spot-survey.py
+
+      - name: "pbox /mnt/work cleaner: in-use, recent and .pbox-keep directories kept; idle caches, then task directories; pressure stops under 70% (pbox-work-clean.tf, offline)"
+        run: python3 -S -B scripts/test-pbox-work-clean.py
 
       - name: I/O box NFS admits only its client subnets (offline)
         run: python3 -S -B scripts/test-io-box-nfs.py
@@ -530,3 +598,6 @@ jobs:
 
       - name: CI settings audit parses every trigger and reports failed reads (offline)
         run: python3 -S -B scripts/test-audit-ci-settings.py
+
+      - name: Weekly sandbox benchmark OIDC role, probe Lambda, and Spot reaper (sandbox-bench.tf, offline)
+        run: python3 -S -B scripts/test-sandbox-bench.py

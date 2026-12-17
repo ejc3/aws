@@ -36,9 +36,10 @@ REPOS_TF = (ROOT / "runner-repos.tf").read_text()
 COLTON, DOLPHIN = "CoderColton/colton-games", "dolphin-labs-hq/dolphin-labs"
 # ejc3/imagine shares its owner with ejc3/fcvm (the metal runners), so its separation from fcvm is tested by repository.
 IMAGINE, FCVM = "ejc3/imagine", "ejc3/fcvm"
-SIZES = {"xl": ["c7a.16xlarge", "c7i.16xlarge"], "l": ["c7a.8xlarge", "c7i.8xlarge"], "s": ["c7a.2xlarge"]}
+SIZES = {"xl": ["c7a.16xlarge", "c7i.16xlarge"], "l": ["c7a.8xlarge", "c7i.8xlarge"],
+         "lq": ["c7a.8xlarge", "c7i.8xlarge"], "lp": ["c7a.8xlarge", "c7i.8xlarge"], "s": ["c7a.2xlarge"]}
 # runner-app.tf's runner_app_size_vcpus, which every repo's config carries as `vcpus`.
-VCPUS = {"xl": 64, "l": 32, "s": 8}
+VCPUS = {"xl": 64, "l": 32, "lq": 32, "lp": 32, "s": 8}
 # Every repo's config carries `vcpus` and `max_vcpus` as Terraform passes them (null: no vCPU cap). These three have none;
 # VcpuCapTests gives Imagine its vCPU cap.
 REPOS = {
@@ -129,6 +130,20 @@ class FakeEC2:
                            and all(matches(i, f["Name"], f["Values"]) for f in Filters)]}
 
 
+# DynamoDB reserved words among the attribute names these tables use, as live DynamoDB answered on 2026-11-26
+# ("Attribute name is a reserved keyword"). A bare one in any expression fails the call for real, so the fake fails too.
+DYNAMO_RESERVED = {"called", "error", "name", "state", "status", "ttl"}
+EXPRESSION_WORDS = {"and", "or", "not", "in", "set", "remove", "between", "attribute_exists", "attribute_not_exists",
+                    "begins_with", "contains", "size", "if_not_exists", "list_append"}
+
+
+def no_reserved(*expressions):
+    for expression in expressions:
+        for word in re.findall(r"(?<![:#\w])[A-Za-z_][A-Za-z0-9_]*", expression or ""):
+            assert word.lower() in EXPRESSION_WORDS or word.lower() not in DYNAMO_RESERVED, (
+                f"reserved word {word!r} used bare in {expression!r}: DynamoDB rejects it (use #name)")
+
+
 class FakeDynamo:
     """The launch-claim table: a conditional put that only one caller can win. And the budget table: one item per group,
     a consistent get and a put conditional on the item's absence or its version. `conflicts` makes that many bucket
@@ -142,10 +157,12 @@ class FakeDynamo:
         self.buckets, self.bucket_reads, self.bucket_writes, self.conflicts, self.rival = {}, [], [], 0, None
         self.reruns = {}
         self.waiting = {}
-        # The controller's other items in the budget table: scan/<repo> (queue scan cursors) and pools/refused.
+        # The controller's other items in the budget table: scan/<repo> (queue scan cursors), pools/refused and queue/<repo>
+        # (what the last reconcile left waiting, for the tick).
         self.state = {}
 
     def put_rerun(self, Item, ConditionExpression, ExpressionAttributeValues, ExpressionAttributeNames):
+        no_reserved(ConditionExpression)
         assert ConditionExpression == "attribute_not_exists(job)", ConditionExpression
         key = (Item["repo"]["S"], Item["job"]["S"])
         if key in self.reruns:
@@ -154,6 +171,7 @@ class FakeDynamo:
 
     def update_item(self, TableName, Key, UpdateExpression, ConditionExpression, ExpressionAttributeNames,
                     ExpressionAttributeValues):
+        no_reserved(UpdateExpression, ConditionExpression)
         assert TableName == "github-app-runner-reruns" and ConditionExpression == "#s = :from", (TableName, ConditionExpression)
         key = (Key["repo"]["S"], Key["job"]["S"])
         held = self.reruns.get(key)
@@ -169,7 +187,7 @@ class FakeDynamo:
         if Key["group"]["S"].startswith("waiting/"):
             item = self.waiting.get(Key["group"]["S"])
             return {"Item": dict(item)} if item else {}
-        if Key["group"]["S"].startswith(("scan/", "pools/")):
+        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/")):
             item = self.state.get(Key["group"]["S"])
             return {"Item": json.loads(json.dumps(item))} if item else {}
         self.bucket_reads.append(Key["group"]["S"])
@@ -179,13 +197,14 @@ class FakeDynamo:
     def put_item(self, TableName, Item, ConditionExpression=None, ExpressionAttributeValues=None, ExpressionAttributeNames=None):
         if TableName == "github-app-runner-reruns":
             return self.put_rerun(Item, ConditionExpression, ExpressionAttributeValues, ExpressionAttributeNames)
+        no_reserved(ConditionExpression)
         if TableName == "github-app-runner-budget":
             group = Item["group"]["S"]
             if group.startswith("waiting/"):
                 assert ConditionExpression is None
                 self.waiting[group] = dict(Item)
                 return
-            if group.startswith(("scan/", "pools/")):
+            if group.startswith(("scan/", "pools/", "queue/")):
                 assert ConditionExpression is None
                 self.state[group] = json.loads(json.dumps(Item))
                 return
@@ -212,6 +231,7 @@ class FakeDynamo:
         self.items[key] = Item
 
     def query(self, TableName, ConsistentRead, KeyConditionExpression, ExpressionAttributeValues, **kw):
+        no_reserved(KeyConditionExpression, kw.get("FilterExpression"))
         repo = ExpressionAttributeValues[":repo"]["S"]
         if TableName == "github-app-runner-reruns":
             v, mine = ExpressionAttributeValues, [i for (r, _), i in self.reruns.items() if r == repo]
@@ -219,8 +239,9 @@ class FakeDynamo:
             if kw["FilterExpression"] == "#s IN (:pending, :spot)":
                 keep = [i for i in mine if i["state"]["S"] in (v[":pending"]["S"], v[":spot"]["S"])]
             else:
-                assert kw["FilterExpression"] == "run_id = :run AND called = :yes", kw
-                keep = [i for i in mine if i["run_id"] == v[":run"] and i["called"] == v[":yes"]]
+                assert kw["FilterExpression"] == "run_id = :run AND #called = :yes", kw
+                called = kw["ExpressionAttributeNames"]["#called"]
+                keep = [i for i in mine if i["run_id"] == v[":run"] and i[called] == v[":yes"]]
             return {"Items": json.loads(json.dumps(keep))}
         self.queries.append(ConsistentRead)
         return {"Items": [item for (r, _), item in self.items.items() if r == repo]}
@@ -310,6 +331,8 @@ class FakeGitHub:
             runs = self.runs.get((m.group(1), m.group(2)), [])
             return {"total_count": len(runs), "workflow_runs": [{"id": r} for r in runs]}
         m = re.match(r"/repos/(.+?)/actions/jobs/(\d+)$", path)
+        if m and isinstance(self.job_status.get(int(m.group(2))), int):   # an HTTP error status for this job
+            raise urllib.error.HTTPError(path, self.job_status[int(m.group(2))], "error", {}, None)
         if m:
             return {"id": int(m.group(2)), "status": self.job_status.get(int(m.group(2)), "queued"),
                     "created_at": self.created.get(int(m.group(2)), NOW.isoformat()), **self.job_details.get(int(m.group(2)), {})}
@@ -406,6 +429,108 @@ class RoutingTests(unittest.TestCase):
                                 ["self-hosted", "imagine", "ARM64", "l"], ["self-hosted", "imagine", "l", "dolphin"]):
                 self.assertIsNone(app.job_size(cfg, fcvm_labels), (repo, fcvm_labels))
         self.assertEqual(app.job_size(REPOS[IMAGINE], ["self-hosted", "Linux", "X64", "imagine", "xl"]), "xl")
+
+
+class MacPoolTests(unittest.TestCase):
+    """#1270: the Mac pool's queue age by label set and its runners' state, from the scan and listing the controller
+    already makes."""
+
+    def test_the_scan_counts_queued_mac_jobs_by_label_set(self):
+        app, *_ = load_app()
+        app.github.runs[(DOLPHIN, "queued")] = [5]
+        app.github.jobs[5] = [
+            {"id": 51, "status": "queued", "labels": ["self-hosted", "macOS", "ios-pool", "ios-simulator"],
+             "created_at": (NOW - timedelta(minutes=40)).isoformat()},
+            {"id": 52, "status": "queued", "labels": ["self-hosted", "macOS", "ios-pool"],
+             "created_at": (NOW - timedelta(minutes=5)).isoformat()},
+            {"id": 53, "status": "queued", "labels": ["ubuntu-latest"], "created_at": NOW.isoformat()},
+        ]
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.queued_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT")
+        self.assertTrue(app.MAC["scanned"])
+        self.assertEqual(set(app.MAC["queued"]), {"ios-pool+ios-simulator", "ios-pool"})
+        self.assertGreaterEqual(app.MAC["queued"]["ios-pool+ios-simulator"], 39 * 60)
+        self.assertLess(app.MAC["queued"]["ios-pool"], 6 * 60)
+        app.publish_counts([])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        ages = {d["Dimensions"][0]["Value"]: d["Value"] for d in data if d["MetricName"] == "MacQueuedSeconds"}
+        self.assertEqual(set(ages), {"ios-pool", "ios-pool+ios-simulator", "bare-metal+ios-pool"})
+        self.assertEqual(ages["bare-metal+ios-pool"], 0, "a standard set with nothing waiting reads 0")
+
+    def test_a_scan_that_fails_publishes_no_mac_age(self):
+        # Codex on #1276: a failed listing must not make an unread Mac queue read 0.
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        fake = app.github
+        def failing(method, path, pat, body=None):
+            if "/actions/runs?status=" in path:
+                raise TimeoutError("GitHub")
+            return fake(method, path, pat, body)
+        app.github = failing
+        with self.assertRaises(TimeoutError), contextlib.redirect_stdout(io.StringIO()):
+            app.queued_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT")
+        self.assertFalse(app.MAC["scanned"])
+        app.publish_counts([])
+        names = {d["MetricName"] for _, data in app.fake_cloudwatch.metrics for d in data}
+        self.assertNotIn("MacQueuedSeconds", names)
+
+    def test_another_owners_scan_publishes_no_mac_age(self):
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.queued_jobs(COLTON, app.config()[0][COLTON], "PAT")
+        self.assertFalse(app.MAC["scanned"])
+        app.publish_counts([])
+        names = {d["MetricName"] for _, data in app.fake_cloudwatch.metrics for d in data}
+        self.assertNotIn("MacQueuedSeconds", names)
+
+    def test_label_sets_are_bounded(self):
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=True, runners=None)
+        for n in range(app.MAC_MAX_LABEL_SETS + 5):
+            app.note_mac_job({"labels": ["macOS", f"odd-{n}"], "created_at": NOW.isoformat()})
+        self.assertEqual(len(app.MAC["queued"]), app.MAC_MAX_LABEL_SETS + 1)
+        self.assertIn("other", app.MAC["queued"])
+
+    def test_the_mac_runners_are_listed_once_and_published(self):
+        app, *_ = load_app()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        runners = {
+            "air-ci-1": {"status": "offline", "busy": False, "labels": [{"name": "macOS"}, {"name": "ios-pool"}]},
+            "mini-4": {"status": "online", "busy": True, "labels": [{"name": "macOS"}, {"name": "ios-pool"}]},
+            "i-0abc": {"status": "online", "busy": True, "labels": [{"name": "dolphin"}, {"name": "l"}]},
+        }
+        with mock.patch.object(app, "list_runners", return_value=(runners, True)) as listing:
+            self.assertEqual(app.mac_runner_state("TOKEN"), [("air-ci-1", False, False), ("mini-4", True, True)])
+            app.mac_runner_state("TOKEN")
+        self.assertEqual(listing.call_count, 1, "once a round")
+        self.assertEqual(listing.call_args.kwargs["path"], app.ORG_RUNNERS_PATH)
+        app.publish_counts([])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        got = {(d["MetricName"], d["Dimensions"][0]["Value"]): d["Value"] for d in data if d["MetricName"].startswith("MacRunner")}
+        self.assertEqual(got, {("MacRunnerOnline", "air-ci-1"): 0, ("MacRunnerBusy", "air-ci-1"): 0,
+                               ("MacRunnerOnline", "mini-4"): 1, ("MacRunnerBusy", "mini-4"): 1,
+                               ("MacRunners", "busy"): 1, ("MacRunners", "offline"): 1, ("MacRunners", "online"): 1})
+
+    def test_a_failed_or_partial_listing_publishes_no_runner_state(self):
+        for side_effect in (RuntimeError("down"), None):
+            app, *_ = load_app()
+            app.MAC.update(queued={}, scanned=False, runners=None)
+            kw = {"side_effect": side_effect} if side_effect else {"return_value": ({}, False)}
+            with mock.patch.object(app, "list_runners", **kw), contextlib.redirect_stdout(io.StringIO()):
+                self.assertIsNone(app.mac_runner_state("TOKEN"))
+
+    def test_dev_boxes_may_read_metrics(self):
+        status = (ROOT / "applied-status.tf").read_text()
+        self.assertIn('Action   = ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"]',
+                      status)
+        # Not in the shared statements: dev-server-role's inline policy is at IAM's size limit.
+        shared = status.split("dev_box_deploy_status_statements = concat(")[1].split("\n  ])")[0]
+        self.assertNotIn("ReadMetrics", shared)
+        self.assertIn("local.dev_box_deploy_status_statements, [local.dev_box_read_metrics_statement])",
+                      (ROOT / "nextjs-dev.tf").read_text())
+        self.assertIn("}, local.dev_box_read_metrics_statement,", (ROOT / "constellation-account.tf").read_text())
 
 
 class LaunchTests(unittest.TestCase):
@@ -641,6 +766,32 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(len(app.fake_dynamo.deleted), 1)
         self.assertEqual(len(ec2.attempts), 1, "a definite refusal must not be tried on every other pool")
 
+    def test_a_spot_quota_refusal_is_counted_and_published_once_at_the_end(self):
+        # #1250: the region's spot quota refused the Dolphin pool's launches and only the error alarm said so.
+        app, ec2, *_ = load_app()
+        ec2.refuse_code = "MaxSpotInstanceCountExceeded"
+        with self.assertRaises(app.LaunchRefused):
+            self.deliver(app)
+        refusals = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "LaunchRefusals"]
+        self.assertEqual(refusals, [{"MetricName": "LaunchRefusals", "Dimensions": [{"Name": "Reason", "Value": "spot-quota"}],
+                                     "Value": 1, "Unit": "Count"}])
+        self.assertEqual(app.REFUSALS, {}, "the count is cleared once published")
+
+    def test_no_refusal_publishes_no_refusal_metric(self):
+        app, ec2, *_ = load_app()
+        ec2.refuse_code = "UnauthorizedOperation"
+        with self.assertRaises(app.LaunchRefused):
+            self.deliver(app)
+        self.assertFalse([d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "LaunchRefusals"])
+
+    def test_a_lost_refusal_count_does_not_fail_the_invocation(self):
+        app, *_ = load_app()
+        app.count_refusal("spot-quota")
+        with mock.patch.object(app.fake_cloudwatch, "put_metric_data", side_effect=RuntimeError("down")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            app.flush_refusals()
+        self.assertIn("not published", out.getvalue())
+
     def test_throttling_is_ambiguous_and_keeps_the_claim(self):
         app, ec2, *_ = load_app()
         ec2.refuse_code = "RequestLimitExceeded"
@@ -716,6 +867,74 @@ class LaunchTests(unittest.TestCase):
         jobs = [int(j) for j, _ in app.queued_jobs(DOLPHIN, REPOS[DOLPHIN], "PAT")]
         self.assertIn(0, jobs, "the oldest run (last page) must be reached")
         self.assertEqual(jobs[:3], [0, 1, 2], "oldest first")
+
+    def test_a_merge_queue_batch_job_is_launched_for_ahead_of_older_jobs(self):
+        # dolphin-labs' batch jobs ask for `lq`: found after three older `l` runs, they still come first,
+        # each class oldest first, so at the cap the next free host goes to the batch.
+        app, *_ = load_app()
+        def github(method, path, pat, body=None):
+            if "/jobs" in path:
+                run = int(path.split("/runs/")[1].split("/")[0])
+                size = "lq" if run >= 10 else "l"
+                return {"jobs": [{"id": run, "status": "queued", "labels": ["self-hosted", "dolphin", size]}]}
+            if "status=queued" not in path:
+                return {"total_count": 0, "workflow_runs": []}
+            return {"total_count": 5, "workflow_runs": [
+                {"id": run, "created_at": f"2026-11-27T1{n}:00:00Z"} for n, run in enumerate([1, 2, 3, 10, 11])]}
+        app.github = github
+        jobs = app.queued_jobs(DOLPHIN, REPOS[DOLPHIN], "PAT")
+        self.assertEqual(jobs, [("10", "lq"), ("11", "lq"), ("1", "l"), ("2", "l"), ("3", "l")])
+
+    def test_a_priority_release_or_validation_job_goes_ahead_of_a_batch(self):
+        # dolphin-labs' refresh validations and production releases ask for `lp`: ahead of `lq` batch jobs,
+        # older ones included, and of everything else; each class oldest first.
+        app, *_ = load_app()
+        sizes = {1: "l", 2: "lq", 3: "lp", 4: "lq", 5: "lp"}
+        def github(method, path, pat, body=None):
+            if "/jobs" in path:
+                run = int(path.split("/runs/")[1].split("/")[0])
+                return {"jobs": [{"id": run, "status": "queued", "labels": ["self-hosted", "dolphin", sizes[run]]}]}
+            if "status=queued" not in path:
+                return {"total_count": 0, "workflow_runs": []}
+            return {"total_count": 5, "workflow_runs": [
+                {"id": run, "created_at": f"2026-11-29T1{run}:00:00Z"} for run in sizes]}
+        app.github = github
+        jobs = app.queued_jobs(DOLPHIN, REPOS[DOLPHIN], "PAT")
+        self.assertEqual(jobs, [("3", "lp"), ("5", "lp"), ("2", "lq"), ("4", "lq"), ("1", "l")])
+        self.assertEqual(app.job_size(REPOS[DOLPHIN], ["self-hosted", "dolphin", "lp"]), "lp")
+        # And only a priority size moves: without one, oldest first as before.
+        self.assertEqual(app.job_size(REPOS[DOLPHIN], ["self-hosted", "dolphin", "lq"]), "lq")
+        self.assertIsNone(app.job_size(REPOS[DOLPHIN], ["self-hosted", "dolphin", "l", "lq"]),
+                          "a job asking for two sizes is no one's")
+
+    def test_the_small_landing_lane_is_s_hosts_launched_in_lqs_turn(self):
+        # `sq` (dolphin-labs #5569): the landing lane's light jobs on `s` hosts. Every repo with `s` gets it from
+        # config(), with `s`'s types and vCPUs, in a map of its own (REPO_SHARED's is one object for every repo).
+        app, *_ = load_app()
+        shared = {"sizes": {**SIZES, "s": ["c7a.2xlarge", "c7i.2xlarge"]}, "vcpus": VCPUS}
+        bare = {repo: {k: v for k, v in cfg.items() if k not in ("sizes", "vcpus")} for repo, cfg in REPOS.items()}
+        with mock.patch.dict(os.environ, {"REPOS": json.dumps(bare), "REPO_SHARED": json.dumps(shared)}):
+            repos, _ = app.config()
+        for repo in REPOS:
+            self.assertEqual(repos[repo]["sizes"]["sq"], ["c7a.2xlarge", "c7i.2xlarge"], repo)
+            self.assertEqual(repos[repo]["vcpus"]["sq"], 8, repo)
+            self.assertEqual(app.job_size(repos[repo], ["self-hosted", repos[repo]["label"], "sq"]), "sq")
+        self.assertIsNot(repos[COLTON]["sizes"], repos[DOLPHIN]["sizes"], "each repo gets its own map")
+        # Launched for in `lq`'s turn: after `lp`, oldest first with `lq`, ahead of `l` and `s`.
+        cfg = repos[DOLPHIN]
+        sizes = {1: "s", 2: "sq", 3: "lp", 4: "lq", 5: "sq", 6: "l"}
+        def github(method, path, pat, body=None):
+            if "/jobs" in path:
+                run = int(path.split("/runs/")[1].split("/")[0])
+                return {"jobs": [{"id": run, "status": "queued", "labels": ["self-hosted", "dolphin", sizes[run]]}]}
+            if "status=queued" not in path:
+                return {"total_count": 0, "workflow_runs": []}
+            return {"total_count": 6, "workflow_runs": [
+                {"id": run, "created_at": f"2026-12-12T1{run}:00:00Z"} for run in sizes]}
+        app.github = github
+        self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"),
+                         [("3", "lp"), ("2", "sq"), ("4", "lq"), ("5", "sq"), ("1", "s"), ("6", "l")])
+        self.assertEqual(app.size_vcpus(cfg, "sq"), 8, "counted against the caps as an `s` host")
 
     def test_a_single_job_whose_host_died_is_relaunched_without_waiting_out_its_claim(self):
         app, ec2, *_ = load_app()
@@ -869,6 +1088,17 @@ class LaunchTests(unittest.TestCase):
         app.github.job_status[7] = "completed"   # the reconcile already ran it; the delivery waited
         self.assertEqual(self.deliver(app), {"ignored": "no longer queued"})
         self.assertEqual(ec2.launched, [])
+
+    def test_a_delivery_for_a_job_github_does_not_show_launches_nothing_and_does_not_raise(self):
+        app, ec2, *_ = load_app()
+        app.github.job_status[7] = 404   # deleted with its run, or not the controller token's to see
+        self.assertEqual(self.deliver(app), {"ignored": "job not found"})
+        self.assertEqual(ec2.launched, [])
+        app.github.job_status[7] = 410
+        self.assertEqual(self.deliver(app), {"ignored": "job not found"})
+        app.github.job_status[7] = 502   # any other GitHub failure still fails the invocation
+        with self.assertRaises(urllib.error.HTTPError):
+            self.deliver(app)
 
     def test_instance_metadata_exposes_tags_so_inspector_honours_its_exclusion(self):
         app, ec2, *_ = load_app()
@@ -1431,6 +1661,88 @@ class Issue991Tests(unittest.TestCase):
         self.assertEqual(oldest, {"dolphin": (2400, "Seconds"), "cc-games": (0, "Seconds")})
         self.assertTrue(all(len(d["Dimensions"]) == 1 for d in data if d["MetricName"] == "OldestQueuedSeconds"))
 
+    def test_a_label_whose_repo_failed_before_its_scan_publishes_no_queue_age(self):
+        # #1257: from 00:28 to 01:26 on 2026-12-04 dolphin-labs' scan timed out every round, and its siblings' 0 stood for
+        # the dolphin label, so queued-too-long could not see the stall.
+        app, *_ = load_app()
+        app.publish_counts([{"repo": DOLPHIN, "error": "TimeoutError", "label": "dolphin"},
+                            {"repo": "dolphin-labs-hq/dolphin-maps", "live": 0, "label": "dolphin", "oldest_queued_s": 0},
+                            {"repo": COLTON, "live": 0, "label": "cc-games", "oldest_queued_s": 0}])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        oldest = {d["Dimensions"][0]["Value"] for d in data if d["MetricName"] == "OldestQueuedSeconds"}
+        self.assertEqual(oldest, {"cc-games"})
+        # A repo that failed after its scan still publishes what the scan saw.
+        app.publish_counts([{"repo": DOLPHIN, "error": "TimeoutError", "label": "dolphin", "oldest_queued_s": 900},
+                            {"repo": "dolphin-labs-hq/dolphin-maps", "live": 0, "label": "dolphin", "oldest_queued_s": 0}])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        self.assertEqual([d["Value"] for d in data if d["MetricName"] == "OldestQueuedSeconds"], [900])
+
+    def test_a_reconcile_that_raises_before_its_scan_names_its_label(self):
+        app, *_ = load_app()
+        cfg = app.config()[0][DOLPHIN]
+        with mock.patch.object(app, "reconcile_repo", side_effect=TimeoutError("read")):
+            with self.assertRaises(TimeoutError) as raised:
+                app.reconcile(DOLPHIN, cfg, SUBNETS)
+        self.assertEqual(raised.exception.queued, {"label": cfg["label"]})
+
+    def test_the_stall_alarms_also_reach_the_dolphin_github_router(self):
+        # #1261: they reached only cost-alerts email; dolphin-aws's router opens one issue per alarm from dolphin-alerts.
+        for name in ("app_runner_reconcile_silent", "app_runner_spot_quota", "app_runner_spot_usage",
+                     "app_runner_backstop_waiting", "app_runner_tick_silent", "mac_runner_down"):
+            block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
+            self.assertIn("alarm_actions       = local.runner_stall_actions", block, name)
+            self.assertIn("ok_actions          = local.runner_stall_actions", block, name)
+        for name in ("app_runner_queued_too_long", "app_runner_queue_unread", "app_runner_poller_unlaunched"):
+            block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
+            self.assertIn('alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]', block, name)
+        errors = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "runner_app_errors"')[1].split("\n}\n")[0]
+        self.assertNotIn("runner_stall_actions", errors, "the errors alarm stays on email")
+        self.assertIn("runner_stall_actions = [aws_sns_topic.cost_alerts.arn, data.aws_sns_topic.dolphin_alerts.arn]", APP_TF)
+        sec = (ROOT / "dolphin-security.tf").read_text()
+        stmt = sec.split("dolphin_alerts_runner_statement = ")[1].split("\n}\n")[0]
+        for line in ('Principal = { Service = "cloudwatch.amazonaws.com" }', 'Action    = "sns:Publish"',
+                     'StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }',
+                     'ArnEquals    = { "aws:SourceArn" = local.runner_stall_alarm_arns }',
+                     "if length(local.runner_stall_alarm_arns) > 0"):
+            self.assertIn(line, stmt)
+        self.assertIn("], local.dolphin_alerts_runner_statement)", sec)
+
+    def test_each_mac_runner_down_half_an_hour_alarms(self):
+        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "mac_runner_down" \{.*?\n\}', APP_TF, re.S).group()
+        for line in ("for_each            = var.enable_github_runner ? toset(local.mac_runners) : toset([])",
+                     'alarm_name          = "github-mac-runner-down-${each.key}"',
+                     'metric_name         = "MacRunnerOnline"', "dimensions          = { Runner = each.key }",
+                     'statistic           = "Maximum"', "period              = 300", "evaluation_periods  = 6",
+                     "datapoints_to_alarm = 6", "threshold           = 1",
+                     'comparison_operator = "LessThanThreshold"',
+                     # A deregistered runner publishes nothing (#1363): missing data is the alert.
+                     'treat_missing_data  = "breaching"'):
+            self.assertIn(line, alarm)
+        self.assertNotIn('resource "aws_cloudwatch_metric_alarm" "mac_runner_offline"', APP_TF)
+        self.assertIn("[for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],", APP_TF)
+        # It reads exactly what publish_counts writes.
+        self.assertIn("data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online)", APP.read_text())
+
+    def test_the_expected_mac_runners_are_the_ones_simulator_listeners_manages(self):
+        expected = re.search(r'mac_runners = \[([^\]]*)\]', APP_TF)[1]
+        expected = set(re.findall(r'"([^"]+)"', expected))
+        listeners = (ROOT / "scripts/simulator-listeners.sh").read_text()
+        managed = set()
+        for _, holders in re.findall(r'^  "([a-z-]+):([^"]+)"$', listeners, re.M):
+            managed |= set(holders.split())
+        self.assertEqual(expected, managed)
+
+    def test_the_queue_unread_and_backstop_alarms(self):
+        unread = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "OldestQueuedSeconds"', unread)
+        self.assertIn('statistic           = "SampleCount"', unread)
+        self.assertIn('treat_missing_data  = "breaching"', unread, "an unread queue publishes nothing")
+        backstop = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "app_runner_backstop_waiting"')[1].split("\n}\n")[0]
+        for reason in ("pool-hosts", "pool-vcpus"):
+            self.assertIn(f'dimensions  = {{ Reason = "{reason}" }}', backstop)
+        self.assertIn('expression  = "IF(FILL(hosts, 0) + FILL(vcpus, 0) > 0 AND FILL(waited, 0) > 900, 1, 0)"', backstop)
+        self.assertIn('metric_name = "OldestQueuedSeconds"', backstop)
+
     def test_an_unreadable_cursor_or_pool_list_falls_back_to_the_old_order(self):
         app, ec2, *_ = load_app()
         read = self.queue(app)
@@ -1483,12 +1795,300 @@ class Issue991Tests(unittest.TestCase):
         too_many = re.search(r'resource "aws_cloudwatch_metric_alarm" "too_many_app_runners" \{.*?\n\}', APP_TF, re.S).group()
         topic = re.search(r"alarm_actions\s+= (\[.*\])", too_many).group(1)
         self.assertEqual(topic, "[aws_sns_topic.cost_alerts.arn]")
-        self.assertIn(f"alarm_actions       = {topic}", alarm)
-        self.assertIn(f"ok_actions          = {topic}", alarm)
+        # The dolphin label's also reaches the GitHub router (#1261); the others stay on the runner alarm topic alone.
+        self.assertIn(f'alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : {topic}', alarm)
+        self.assertIn(f'ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : {topic}', alarm)
         source = APP.read_text()
         self.assertIn("'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}]", source)
         # Its state lives in the budget table, which the controller may already read and write, and nowhere new.
         self.assertIn('Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]\n        Resource = aws_dynamodb_table.runner_app_budget[0].arn', APP_TF)
+
+
+class TickTests(unittest.TestCase):
+    """The one-minute tick (app_runner.py tick()): launches for queued jobs with no webhook at all. On 2026-12-04
+    (ejc3/aws #1250) deliveries waited up to 299 s in this serialized function's queue and up to 46 in ten minutes were
+    dropped, while the reconcile launched 0 to 4 dolphin-labs hosts a round."""
+
+    LABELS = ["self-hosted", "dolphin", "l"]
+
+    def tick(self, app):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = app.handler({"tick": True}, None)
+        return result, out.getvalue()
+
+    def launched_jobs(self, ec2):
+        return [{t["Key"]: t["Value"] for t in kw["TagSpecifications"][0]["Tags"]}["JobId"] for kw in ec2.launched]
+
+    def metric(self, app, name, label):
+        values = [d["Value"] for _, data in app.fake_cloudwatch.metrics for d in data
+                  if d["MetricName"] == name and d["Dimensions"] == [{"Name": "Label", "Value": label}]]
+        return values[-1] if values else None
+
+    def queued_run(self, app, run=5, jobs=(51,), repo=DOLPHIN, labels=None):
+        app.github.runs[(repo, "queued")] = app.github.runs.get((repo, "queued"), []) + [run]
+        app.github.jobs[run] = [{"id": j, "status": "queued", "labels": list(labels or self.LABELS),
+                                 "created_at": (NOW - timedelta(minutes=10)).isoformat()} for j in jobs]
+
+    def test_a_job_whose_webhook_never_arrives_gets_its_runner_from_the_tick(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app)   # GitHub queued job 51; no workflow_job delivery ever reaches the controller
+        result, log = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"])
+        tags = {t["Key"]: t["Value"] for t in ec2.launched[0]["TagSpecifications"][0]["Tags"]}
+        self.assertEqual((tags["Repo"], tags["Size"]), (DOLPHIN, "l"))
+        self.assertEqual(result["launched"], {"dolphin": 1})
+        self.assertEqual(self.metric(app, "PollerLaunched", "dolphin"), 1)
+        for label in ("dolphin", "cc-games", "imagine"):   # every label, every tick: a silent tick is a failing one
+            self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", label), 0, label)
+        self.assertIn(f"{DOLPHIN}: tick {{'launched': 1}}", log)
+
+    def test_a_job_the_webhook_already_launched_for_is_not_launched_again(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app)
+        delivered = app.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {"id": 51, "labels": self.LABELS}}, None)
+        self.assertEqual(delivered["outcome"], "launched")
+        result, _ = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"], "the tick must find the webhook's host (its JobId tag or claim)")
+        self.assertEqual(result["launched"], {})
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "dolphin"), 0)
+        # And the other way round: a late delivery after the tick launches nothing.
+        app2, ec2b, *_ = load_app()
+        self.queued_run(app2)
+        self.tick(app2)
+        late = app2.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {"id": 51, "labels": self.LABELS}}, None)
+        self.assertEqual(late["outcome"], "exists")
+        self.assertEqual(self.launched_jobs(ec2b), ["51"])
+
+    def test_the_tick_launches_what_the_reconcile_left_waiting_in_a_run_already_in_progress(self):
+        # The tick lists only queued runs; a queued job of a run already in progress (a later stage of a workflow) reaches
+        # it through what the last reconcile found and could not launch for (save_waiting).
+        app, ec2, *_ = load_app()
+        hosts = [instance(f"i-{n}", COLTON, str(100 + n), 1) for n in range(3)]
+        ec2.instances += hosts
+        app.github.runs[(COLTON, "in_progress")] = [1]
+        app.github.jobs[1] = [{"id": 11, "status": "queued", "labels": ["self-hosted", "cc-games", "xl"]}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.handler({"reconcile": True}, None)
+        self.assertEqual(ec2.launched, [], "colton-games is at its cap of 3")
+        self.assertIn(f"queue/{COLTON}", app.fake_dynamo.state)
+        for host in hosts:
+            host["State"]["Name"] = "terminated"   # their jobs ended; the room is back before the next reconcile
+        result, _ = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["11"])
+        self.assertEqual(result["launched"], {"cc-games": 1})
+
+    def test_a_stale_waiting_list_is_not_used(self):
+        app, ec2, *_ = load_app()
+        app.fake_dynamo.state[f"queue/{COLTON}"] = {
+            "group": {"S": f"queue/{COLTON}"}, "at": {"N": str(int(NOW.timestamp()) - 600)},
+            "jobs": {"S": json.dumps({"11": ["xl", int(NOW.timestamp()) - 900]})}}
+        self.tick(app)
+        self.assertEqual(ec2.launched, [], "a list older than WAITING_MAX_AGE may name jobs long since run")
+
+    def test_the_tick_waits_at_a_cap_and_says_so(self):
+        app, ec2, *_ = load_app()
+        ec2.instances += [instance(f"i-{n}", COLTON, str(100 + n), 1) for n in range(3)]
+        self.queued_run(app, run=7, jobs=(71, 72), repo=COLTON, labels=["self-hosted", "cc-games", "s"])
+        result, log = self.tick(app)
+        self.assertEqual(ec2.launched, [])
+        # Waiting at the cap is the cap working: not counted, so a burst at its ceiling does not page.
+        self.assertEqual(result["unlaunched"], {})
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "cc-games"), 0)
+        self.assertIn("CoderColton/colton-games: at its cap of 3 runners; job ", log)
+        self.assertIn("CoderColton/colton-games: tick {'cap': 2}", log, "the second waits behind the first, at the cap")
+
+    def test_the_tick_bounds_the_github_calls_it_spends_finding_jobs(self):
+        app, ec2, *_ = load_app()
+        for run in range(100, 150):   # 50 queued runs, none with our labels
+            self.queued_run(app, run=run, jobs=(run * 10,), labels=["ubuntu-latest"])
+        fake = app.github
+        def counted(*args, **kwargs):   # as the real github() counts every request it makes
+            app.GITHUB_CALLS[0] += 1
+            return fake(*args, **kwargs)
+        app.github = counted
+        result, log = self.tick(app)
+        listing = [c for c in fake.calls if c[1].startswith(f"/repos/{DOLPHIN}/actions/runs")]
+        self.assertEqual(len(listing), app.TICK_CALL_BUDGET, "one list of queued runs, then one call per run until the budget")
+        self.assertEqual(result["calls"][DOLPHIN], len([c for c in fake.calls if f"/repos/{DOLPHIN}/" in c[1]]))
+        self.assertIn(f"{DOLPHIN}: tick stopped listing queued runs at its budget", log)
+        published = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "PollerGitHubCalls"
+                     and d["Dimensions"] == [{"Name": "Repo", "Value": DOLPHIN}]]
+        self.assertEqual([d["Value"] for d in published], [app.TICK_CALL_BUDGET])
+        # Its queue was not read to the end, so no 0 says it is empty (Codex, #1252); the other labels' are.
+        self.assertIsNone(self.metric(app, "PollerQueuedUnlaunched", "dolphin"))
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "cc-games"), 0)
+        self.assertIn("tick did not finish reading the queues of dolphin", log)
+
+    def test_a_slow_find_still_leaves_time_to_launch(self):
+        # Codex on #1252: with one window for both, a find that used its share left under LAUNCH_ATTEMPT_SECONDS and
+        # out_of_time(LAUNCH_ATTEMPT_SECONDS) refused every launch. Each GitHub call here takes a second.
+        app, ec2, *_ = load_app()
+        for run in range(100, 140):
+            self.queued_run(app, run=run, jobs=(run * 10,), labels=["ubuntu-latest"])
+        self.queued_run(app, run=99, jobs=(51,))   # the oldest run, with our job
+        clock = [1000.0]
+        fake = app.github
+        def slow(method, path, pat, body=None):
+            clock[0] += 1.0
+            return fake(method, path, pat, body)
+        app.github = slow
+        with mock.patch.object(app.time, "monotonic", side_effect=lambda: clock[0]):
+            result, log = self.tick(app)
+        self.assertIn(f"{DOLPHIN}: tick stopped", log, "its find ran out of time with runs left to read")
+        self.assertEqual(self.launched_jobs(ec2), ["51"])
+
+    def test_a_run_whose_job_list_was_cut_short_leaves_the_queue_unread(self):
+        # Codex on #1252: the last run's jobs ran past the call budget on their second page; every run had been listed,
+        # but not every job, so no 0 may say the label's queue is empty.
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=range(1000, 1101), labels=["ubuntu-latest"])   # 101 jobs: two pages
+        fake = app.github
+        def paged(method, path, pat, body=None):
+            answer = fake(method, path, pat, body)
+            m = re.search(r"/runs/5/jobs.*page=(\d+)", path)
+            if m:
+                page = int(m.group(1))
+                answer = {"jobs": answer["jobs"][(page - 1) * 100:page * 100]}
+            return answer
+        app.github = paged
+        complete = [None]
+        with mock.patch.object(app, "TICK_CALL_BUDGET", 2), contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertFalse(complete[0])
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertTrue(complete[0], "with the budget for both pages, it was read to the end")
+
+    def test_the_tick_reads_the_oldest_queued_runs_first(self):
+        # GitHub lists newest first; with a backlog past the call budget the oldest runs must be the ones reached.
+        app, ec2, *_ = load_app()
+        for run in range(149, 99, -1):   # newest first, as GitHub answers
+            self.queued_run(app, run=run, jobs=(run * 10,), labels=["ubuntu-latest"])
+        self.tick(app)
+        jobs = [c[1] for c in app.github.calls if re.search(rf"/repos/{DOLPHIN}/actions/runs/\d+/jobs", c[1])]
+        self.assertEqual(jobs[0].split("/")[-2], "100", "the oldest queued run first")
+
+    def test_what_the_tick_found_before_its_time_ran_out_is_kept(self):
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        self.queued_run(app, run=6, jobs=(61,))
+        fake = app.github
+        def slow(method, path, pat, body=None):
+            if "/runs/6/jobs" in path:
+                raise app.OutOfTime("GitHub")
+            return fake(method, path, pat, body)
+        app.github = slow
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            found = app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertEqual(set(found), {"51"})
+        self.assertFalse(complete[0])
+
+    def test_a_job_whose_launch_raises_neither_stops_its_repo_nor_is_saved_for_the_tick(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51, 52))
+        app.github.job_status[51] = 500   # its own record fails; job 52 must still launch
+        with self.assertRaises(RuntimeError):
+            self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["52"])
+        self.assertNotIn("error", app.WAITING_OUTCOMES, "a job that raised would raise again at the head of every tick")
+
+    def test_an_ec2_refusal_stops_the_repo_for_this_tick(self):
+        # The region's spot quota (or an authorization) refuses every launch of the repo the same way.
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51, 52))
+        ec2.refuse_code = "MaxSpotInstanceCountExceeded"
+        with self.assertRaises(RuntimeError), contextlib.redirect_stdout(io.StringIO()) as out:
+            app.handler({"tick": True}, None)
+        self.assertEqual(len(ec2.attempts), 1)
+        self.assertIn(f"{DOLPHIN}: tick {{'error': 1, 'not reached': 1}}", out.getvalue())
+
+    def test_the_tick_drops_what_it_handled_from_the_waiting_list(self):
+        # Otherwise each later tick delivers it again, oldest first, ahead of newer work, for up to five minutes.
+        app, ec2, *_ = load_app()
+        at = int(NOW.timestamp()) - 30
+        app.fake_dynamo.state[f"queue/{COLTON}"] = {
+            "group": {"S": f"queue/{COLTON}"}, "at": {"N": str(at)},
+            "jobs": {"S": json.dumps({"11": ["xl", at - 60], "12": ["xl", at - 50]})}}
+        app.github.job_status[12] = "in_progress"   # its host already has it
+        self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["11"])
+        item = app.fake_dynamo.state[f"queue/{COLTON}"]
+        self.assertEqual(json.loads(item["jobs"]["S"]), {}, "11 launched, 12 no longer queued")
+        self.assertEqual(item["at"]["N"], str(at), "the list keeps its age")
+
+    def test_the_tick_takes_the_priority_sizes_and_then_the_oldest_jobs_first_across_repos(self):
+        app, *_ = load_app()
+        pending = [(COLTON, "3", "s", 300), (DOLPHIN, "2", "l", 200), (DOLPHIN, "4", "lq", 400), (IMAGINE, "1", "s", 100)]
+        self.assertEqual([j for _, j, _, _ in sorted(pending, key=app.tick_order)], ["4", "1", "2", "3"])
+
+    def test_the_tick_runs_every_minute_and_its_alarms_watch_it(self):
+        rule = re.search(r'resource "aws_cloudwatch_event_rule" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('schedule_expression = "rate(1 minute)"', rule)
+        target = re.search(r'resource "aws_cloudwatch_event_target" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("input = jsonencode({ tick = true })", target)
+        self.assertIn("arn   = aws_lambda_function.runner_app_reconcile[0].arn", target, "runs off deliveries' slot (#1258)")
+        permission = re.search(r'resource "aws_lambda_permission" "runner_app_tick" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn", permission)
+        self.assertIn("function_name = aws_lambda_function.runner_app_reconcile[0].function_name", permission)
+        reconcile_fn = re.search(r'resource "aws_lambda_function" "runner_app_reconcile" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("reserved_concurrent_executions = 1", reconcile_fn)
+        reconcile_target = re.search(r'resource "aws_cloudwatch_event_target" "runner_app_reconcile" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn("arn   = aws_lambda_function.runner_app_reconcile[0].arn", reconcile_target)
+        drops = re.search(r'resource "aws_cloudwatch_metric_alarm" "runner_app_delivery_drops" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "AsyncEventsDropped"', drops)
+        self.assertIn("evaluation_periods  = 3", drops)
+        self.assertIn("datapoints_to_alarm = 3", drops)
+        policy = re.search(r'resource "aws_iam_role_policy" "runner_app_lambda" \{.*?\n\}', APP_TF, re.S).group()
+        own_logs = re.search(r'Sid\s*=\s*"OwnLogs".*?\n      \}', policy, re.S).group()
+        for suffix in ("", ":*"):
+            self.assertIn(f"log-group:/aws/lambda/github-app-runner{suffix}\"", own_logs)
+            self.assertIn(f"log-group:/aws/lambda/github-app-runner-reconcile{suffix}\"", own_logs)
+
+    def test_production_lane_claim_serializes_concurrent_delivery_and_reconcile(self):
+        app, ec2, dynamo, *_ = load_app()
+        cfg = {
+            **REPOS[DOLPHIN],
+            "org_group": 1,
+            "prod_group": 2,
+            "sizes": {**REPOS[DOLPHIN]["sizes"], app.PROD_SIZE: ["c7a.8xlarge"]},
+            "vcpus": {**REPOS[DOLPHIN]["vcpus"], app.PROD_SIZE: 32},
+        }
+        app.config = lambda: ({DOLPHIN: cfg}, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}])
+        app.queued_job = lambda *a, **k: {"id": 91, "run_id": 77, "name": app.PROD_JOB, "labels": ["self-hosted", "dolphin", app.PROD_SIZE]}
+        app.production_job = lambda *a, **k: True
+        app.org_pool_token = lambda *a, **k: "org-tok"
+        app.org_jit_config = lambda *a, **k: ("jit", app.now() + app.BOOT_GRACE)
+        # An active PROD_LANE_CLAIM held by the other Lambda blocks a second production launch
+        # without counting as a phantom host in active_claims().
+        self.assertIsNotNone(app.claim(DOLPHIN, app.PROD_LANE_CLAIM, None, production=True))
+        self.assertEqual(app.active_claims(DOLPHIN), {})
+        outcome, _ = app.ensure_runner(DOLPHIN, cfg, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}], "pat", "91", app.PROD_SIZE, [])
+        self.assertEqual(outcome, "production lane busy")
+        self.assertEqual(ec2.launched, [])
+        # Once released, the launch succeeds and releases PROD_LANE_CLAIM while keeping job 91's prod- claim.
+        app.release(DOLPHIN, app.PROD_LANE_CLAIM)
+        outcome, _ = app.ensure_runner(DOLPHIN, cfg, [{"subnet_id": "subnet-a", "availability_zone": "az-a"}], "pat", "91", app.PROD_SIZE, [])
+        self.assertEqual(outcome, "launched")
+        self.assertEqual(len(ec2.launched), 1)
+        self.assertNotIn((DOLPHIN, app.PROD_LANE_CLAIM), app.dynamodb.items)
+        self.assertIn("91", app.active_claims(DOLPHIN))
+        unlaunched = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "PollerQueuedUnlaunched"', unlaunched)
+        # An unread queue publishes no 0, and a busy dolphin-labs queue is never read to the end in the tick's share, so a
+        # missing point must not fire it; the heartbeat's own alarm sees a tick that stopped.
+        self.assertIn('treat_missing_data  = "notBreaching"', unlaunched)
+        silent = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_tick_silent" \{.*?\n\}', APP_TF, re.S).group()
+        self.assertIn('metric_name         = "PollerTicks"', silent)
+        self.assertIn('treat_missing_data  = "breaching"', silent, "a tick that stops running must fire it")
+
+    def test_every_tick_publishes_its_heartbeat(self):
+        app, *_ = load_app()
+        self.tick(app)
+        beats = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "PollerTicks"]
+        self.assertEqual(beats, [{"MetricName": "PollerTicks", "Value": 1, "Unit": "Count"}])
 
 
 class BootstrapTests(unittest.TestCase):
@@ -1496,7 +2096,7 @@ class BootstrapTests(unittest.TestCase):
         # Before the controller writes the parameter there is no tag for the role's condition to
         # match, so SSM answers AccessDenied. That must mean "not yet", not "give up".
         text = BOOTSTRAP.read_text()
-        poll = text.split("BOOTSTRAP_CREDENTIAL=$(python3 - \"$INSTANCE_ID\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        poll = text.split("BOOTSTRAP_CREDENTIAL=$(python3 - \"$INSTANCE_ID\" \"$CONTROL_REGION\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         tmp = Path(tempfile.mkdtemp(prefix="poll."))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
         (tmp / "botocore").mkdir()
@@ -1516,8 +2116,10 @@ class BootstrapTests(unittest.TestCase):
             "        if _SSM.calls == 1: raise e.ClientError('AccessDeniedException')\n"
             "        return {'Parameter': {'Value': 'TOKEN'}}\n"
             "    def delete_parameter(self, Name): pass\n"
-            "def client(name): return _SSM()\n")
-        out = subprocess.run(["python3", "-c", poll, "i-0123"], capture_output=True, text=True,
+            "def client(name, region_name=None):\n"
+            "    assert region_name == 'us-west-1', region_name\n"
+            "    return _SSM()\n")
+        out = subprocess.run(["python3", "-c", poll, "i-0123", "us-west-1"], capture_output=True, text=True,
                              env={"PYTHONPATH": str(tmp), "PATH": "/usr/bin:/bin"}, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), "TOKEN")
@@ -1923,7 +2525,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn('name         = "github-app-runner-reruns"', table)
         self.assertRegex(table, r'ttl \{\s*attribute_name = "ttl"\s*enabled\s*= true')
         # Rerun detection reads instances by id, which the controller could already do.
-        self.assertIn('Action   = ["ec2:DescribeInstances", "ec2:DescribeImages"]', APP_TF)
+        self.assertIn('Action    = ["ec2:DescribeInstances", "ec2:DescribeImages"]', APP_TF)
 
     def test_the_image_statement_matches_how_iam_sees_canonical_images(self):
         # Live: ami-0150109d3dd43737d is OwnerId 099720109477 with ImageOwnerAlias "amazon",
@@ -1993,8 +2595,9 @@ class WiringTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"REPOS": json.dumps(slim), "REPO_SHARED": json.dumps(shared)}):
             repos, _ = app.config()
         for repo in REPOS:
-            self.assertEqual(repos[repo]["sizes"], shared["sizes"], repo)
-            self.assertEqual(repos[repo]["vcpus"], shared["vcpus"], repo)
+            # Plus `sq`, which config() derives from `s` (test_the_small_landing_lane_is_s_hosts_launched_in_lqs_turn).
+            self.assertEqual(repos[repo]["sizes"], {**shared["sizes"], "sq": shared["sizes"]["s"]}, repo)
+            self.assertEqual(repos[repo]["vcpus"], {**shared["vcpus"], "sq": shared["vcpus"]["s"]}, repo)
 
     def test_repos_that_share_a_label_still_get_their_own_alarm(self):
         # CloudWatch alarm names are unique per region: two repos named after one label would be
@@ -2141,7 +2744,7 @@ class VcpuCapTests(unittest.TestCase):
         ec2.instances += hosts(IMAGINE, ["l"] * 5 + ["s"] * 3)          # 160 + 24 = 184 of 192: 8 left, room for one s
         self.assertEqual(self.ensure(app, cfg, 1, "s")[0], "launched", "8 vCPUs left fit an s host exactly")
         outcome, log = self.ensure(app, cfg, 2, "s")                     # 192 of 192 in use: nothing left
-        self.assertEqual(outcome, "cap", "at the vCPU cap (9 hosts, under the 24-host backstop) an s job waits")
+        self.assertEqual(outcome, "cap", "at the vCPU cap (9 hosts, under the host backstop) an s job waits")
         self.assertIn("at its cap of 192 vCPUs (192 in use, an s runner needs 8); job 2 waits", log)
         self.assertEqual(len(ec2.launched), 1)
 
@@ -2242,7 +2845,7 @@ class VcpuCapTerraformTests(unittest.TestCase):
         rows = dict(re.findall(r'^\s+"([^"]+/[^"]+)"\s*=\s*(\{ label[^\n]*\})', APP_TF, re.M))
         self.assertEqual(rows[IMAGINE], '{ label = "imagine", max = 64, throttled_max = 8, image = "imagine-runner" }')
         self.assertEqual(rows[COLTON], '{ label = "cc-games", max = 8, image = "colton-games-runner" }')
-        self.assertEqual(rows[DOLPHIN], '{ label = "dolphin", max = 64, throttled_max = 8, image = "dolphin-labs-runner" }')
+        self.assertEqual(rows[DOLPHIN], '{ label = "dolphin", max = 128, throttled_max = 8, image = "dolphin-labs-runner" }')
         self.assertEqual([r for r, row in rows.items() if "max_vcpus" in row], [])
         config = re.search(r"runner_app_config = \{.*?\n  \}", APP_TF, re.S).group()
         self.assertIn("max_vcpus  = try(c.max_vcpus, null)", config)
@@ -2264,6 +2867,13 @@ class VcpuCapTerraformTests(unittest.TestCase):
         policy = re.search(r'resource "aws_iam_role_policy" "runner_app_lambda" \{.*?\n\}', APP_TF, re.S).group()
         keys = re.findall(r'"([^"]+)"', re.search(r'"aws:TagKeys" = \[([^\]]+)\]', policy).group(1))
         self.assertEqual(keys, ["Name", "Role", "Repo", "Size", "Vcpus", "JobId", "InspectorEc2Exclusion", "RunnerGroup"])
+
+    def test_dolphin_labs_alarm_peak_carries_its_one_production_host(self):
+        # The production host (prod-l, an l) launches outside the repo's vCPU ceilings, so 8 xl plus it is 544:
+        # the alarm peak adds it for this one repo while the pool is active, and admission limits do not change.
+        self.assertIn('+ (repo == "dolphin-labs-hq/dolphin-labs" && local.dolphin_runner_pool_active ? local.runner_app_size_vcpus.l : 0)', APP_TF)
+        self.assertIn("cfg['vcpus'] = {**cfg['vcpus'], PROD_SIZE: cfg['vcpus']['l']}", APP.read_text())
+        self.assertIn('"peak_max", "peak_max_vcpus", "sizes", "vcpus"', APP_TF, "peak_max_vcpus never reaches the controller")
 
     def test_each_vcpu_capped_repo_alarms_above_its_vcpu_cap(self):
         self.assertIn("runner_app_vcpu_capped = { for repo, c in local.runner_app_config : repo => c if c.peak_max_vcpus != null }", APP_TF)
@@ -2321,6 +2931,14 @@ def load_budget_app(groups=None):
     os.environ["REPOS"] = json.dumps(BUDGET_REPOS)
     os.environ["BUDGET_GROUPS"] = json.dumps(groups or GROUPS)
     return app, ec2
+
+
+def launch_week_groups():
+    # Starts at NOW, lasts exactly one week. The production dates are asserted against Terraform below.
+    return dict(GROUPS, dolphin=dict(GROUPS["dolphin"], daily_usd=120, throttled_vcpus=176, launch_week={
+        "start": NOW.isoformat(), "end": (NOW + timedelta(days=7)).isoformat(),
+        "daily_usd": 192, "throttled_vcpus": 288,
+    }))
 
 
 def bucket(app, group, level, at=NOW, throttled=False, rate=0.0, spend=None, version=1):
@@ -2417,8 +3035,48 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
                 api.assert_any_call("POST", "/app/installations/456/access_tokens", "JWT",
                                     body={"permissions": {"organization_self_hosted_runners": "write"}})
 
+    def test_the_pool_backstop_is_the_doubled_burst_ceiling(self):
+        # #1248: the backstop must not sit below the dolphin group's burst ceiling (runner-app.tf), or doubling that
+        # ceiling changes nothing.
+        app = self.load()[0]
+        self.assertEqual((app.DOLPHIN_GROUP_MAX_HOSTS, app.DOLPHIN_GROUP_MAX_VCPUS), (32, 1024))
+        tf = (ROOT / "runner-app.tf").read_text()
+        self.assertIn("burst_max_vcpus = 1024", tf)
+
+    def test_the_region_spot_quota_covers_every_app_pool_at_its_peak(self):
+        # #1250: at 1,148 vCPUs us-west-1's spot quota, not the backstop, stopped the pool. It must hold the Dolphin pool's
+        # backstop, imagine's and constellation's burst ceilings, colton-games at `max` hosts of its largest size and the
+        # two metal dev boxes (96 vCPUs each), and Terraform may only raise it.
+        app = self.load()[0]
+        tf = (ROOT / "runner-app.tf").read_text()
+        quota = int(re.search(r"app_runner_spot_quota_vcpus = (\d+)", tf).group(1))
+        default_burst = int(re.search(r"burst_max_vcpus = (\d+) # vCPUs per repo in burst", tf).group(1))
+        colton = int(re.search(r'"CoderColton/colton-games" += \{[^}]*max = (\d+)', tf).group(1))
+        peak = app.DOLPHIN_GROUP_MAX_VCPUS + 2 * default_burst + colton * VCPUS["xl"] + 2 * 96
+        self.assertGreaterEqual(quota, peak)
+        self.assertIn('quota_code   = "L-34B43A08"', tf)
+        self.assertIn("value        = max(local.app_runner_spot_quota_vcpus, data.aws_servicequotas_service_quota.app_runner_spot.value)", tf)
+        alarm = tf.split('resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota"')[1].split("\n}\n")[0]
+        self.assertIn('dimensions          = { Reason = "spot-quota" }', alarm)
+        self.assertIn('metric_name         = "LaunchRefusals"', alarm)
+        self.assertEqual(app.QUOTA_CODE, "MaxSpotInstanceCountExceeded")
+
+    def test_spot_quota_use_is_alarmed_against_the_quota_as_granted(self):
+        # #1259: AWS granted 1,600 of 3,072, and nothing said how full the quota was before launches were refused.
+        tf = (ROOT / "runner-app.tf").read_text()
+        alarm = tf.split('resource "aws_cloudwatch_metric_alarm" "app_runner_spot_usage"')[1].split("\n}\n")[0]
+        self.assertIn('namespace   = "AWS/Usage"', alarm)
+        self.assertIn('dimensions  = { Service = "EC2", Resource = "vCPU", Type = "Resource", Class = "Standard/Spot" }', alarm)
+        self.assertIn('expression  = "usage / SERVICE_QUOTA(usage) * 100"', alarm)
+        self.assertIn("threshold           = 80", alarm)
+        # 03:15 on 2026-12-04: 1,120 in use of 1,148 is over the threshold; the same use of today's 1,600 is not.
+        self.assertGreater(1120 / 1148 * 100, 80)
+        self.assertLess(1120 / 1600 * 100, 80)
+
     def test_shared_burst_limits_include_cross_repo_hosts_and_unseen_claims(self):
-        for sizes, new_size in [(["s"] * 24, "s"), (["xl"] * 12, "s")]:
+        # At the pool's backstop by hosts (all s), and by vCPUs (all xl): DOLPHIN_GROUP_MAX_HOSTS and _MAX_VCPUS.
+        hosts, vcpus = self.load()[0].DOLPHIN_GROUP_MAX_HOSTS, self.load()[0].DOLPHIN_GROUP_MAX_VCPUS
+        for sizes, new_size in [(["s"] * hosts, "s"), (["xl"] * (vcpus // VCPUS["xl"]), "s")]:
             with self.subTest(sizes=sizes):
                 app, ec2 = self.load()
                 ec2.instances = aged(FILMS, sizes[:-1], 0)
@@ -2427,6 +3085,8 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
                 with mock.patch.object(app, "org_pool_token") as token:
                     self.assertEqual(app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", "1", new_size, [])[0], "cap")
                     token.assert_not_called()
+                # #1250: each backstop refusal is counted under its own reason.
+                self.assertEqual(app.REFUSALS, {"pool-hosts" if sizes[0] == "s" else "pool-vcpus": 1})
 
     def test_cross_repo_spot_attribution_and_cleanup_remain_inside_the_group(self):
         app, ec2 = self.load()
@@ -2441,6 +3101,154 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
         runners = {n: {"id": i, "status": "offline", "labels": [{"name": "dolphin"}]} for n, i in names.items()}
         app.reap(DOLPHIN, cfg, "ORG", [], runners, pooled_dead={"i-34567890"})
         self.assertEqual(app.github.calls, [("DELETE", "/orgs/dolphin-labs-hq/actions/runners/18", "ORG")])
+
+    def test_production_borrows_one_charged_host_at_both_throttled_caps(self):
+        app, ec2 = self.load()
+        bucket(app, "dolphin", 1.0, throttled=True)
+        ec2.instances = aged(DOLPHIN, ["l"] * 8, 1, first=100)
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            original = app.github
+            labels = ["self-hosted", "dolphin", "prod-l"]
+            for job_id in (1, 2):
+                original.job_details[job_id] = {"labels": labels, "run_id": 90, "name": app.PROD_JOB}
+            run = {"event": "push", "head_branch": "main", "path": app.PROD_WORKFLOW,
+                                     "head_repository": {"full_name": DOLPHIN}}
+            jit = []
+            def github(method, path, token, body=None):
+                if path == f"/repos/{DOLPHIN}/actions/runs/90":
+                    return run
+                if path.endswith("/generate-jitconfig"):
+                    jit.append(body)
+                    return {"runner": {"name": body["name"]}, "encoded_jit_config": "a2V5"}
+                return original(method, path, token, body)
+
+            def launch(job, size):
+                return app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", str(job), size, [])[0]
+
+            with mock.patch.object(app, "github", side_effect=github), \
+                    mock.patch.object(app, "org_pool_token", return_value="ORG"):
+                self.assertEqual(launch(20, "l"), "cap")
+                self.assertEqual(launch(1, app.PROD_SIZE), "launched")
+                self.assertEqual(jit[0]["runner_group_id"], 456)
+                self.assertIn("prod-l", jit[0]["labels"])
+                self.assertNotIn("l", jit[0]["labels"])
+                dedicated = ec2.instances.pop()
+                self.assertEqual(app.host_rate(dedicated, cfg), RATE["l"])
+                self.assertEqual(launch(2, app.PROD_SIZE), "production lane busy", "before EC2 sees the host")
+                ec2.instances.append(dedicated)
+                self.assertEqual(launch(2, app.PROD_SIZE), "production lane busy")
+                self.assertEqual(launch(1, app.PROD_SIZE), "exists")
+                self.assertEqual(launch(20, "l"), "cap")
+                self.assertFalse(ec2.terminated)
+                self.assertEqual(len(ec2.launched), 1)
+
+    def test_production_job_must_be_the_deploy_from_the_main_workflow(self):
+        app, _ = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfgs = app.config()[0]
+            labels = ["self-hosted", "dolphin", app.PROD_SIZE]
+            self.assertIsNone(app.job_size(cfgs[FILMS], labels))
+            job = {"name": app.PROD_JOB, "run_id": 99, "labels": labels}
+            run = {"event": "workflow_dispatch", "head_branch": "main", "path": app.PROD_WORKFLOW,
+                   "head_repository": {"full_name": DOLPHIN}}
+            # A release after main's CI (workflow_run) is the deploy from main too.
+            with mock.patch.object(app, "github", return_value=dict(run, event="workflow_run")):
+                self.assertTrue(app.production_job(DOLPHIN, cfgs[DOLPHIN], job, "PAT"))
+            # So is the release kick ci.yml sends once main's Linux gates pass (repository_dispatch, main-ci-gates).
+            with mock.patch.object(app, "github", return_value=dict(run, event="repository_dispatch")):
+                self.assertTrue(app.production_job(DOLPHIN, cfgs[DOLPHIN], job, "PAT"))
+            for change in ({}, {"event": "pull_request_target"}, {"path": ".github/workflows/ci.yml"},
+                           {"head_branch": "feature"}, {"head_repository": {"full_name": FILMS}}):
+                with self.subTest(change=change), mock.patch.object(app, "github", return_value=dict(run, **change)):
+                    self.assertEqual(app.production_job(DOLPHIN, cfgs[DOLPHIN], job, "PAT"), not change)
+            with mock.patch.object(app, "github", side_effect=AssertionError):
+                for change in ({"name": "stage"}, {"labels": ["self-hosted", "dolphin", "l"]}):
+                    self.assertFalse(app.production_job(DOLPHIN, cfgs[DOLPHIN], dict(job, **change), "PAT"))
+
+    def test_missed_delivery_behind_ci_is_found_from_the_workflow_and_offered_first(self):
+        app, _ = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            api = app.github
+            api.runs[DOLPHIN, "queued"] = [1]
+            api.jobs[1] = [{"id": 1, "status": "queued", "labels": ["dolphin", "lq"]}]
+            api.jobs[98] = [{"id": 500, "status": "queued", "name": app.PROD_JOB, "labels": ["dolphin", "prod-l"]}]
+            def github(method, path, token, body=None):
+                if path.startswith(f"/repos/{DOLPHIN}/actions/workflows/cloudflare-stage.yml/runs?"):
+                    return {"workflow_runs": [{"id": 98}]}
+                return api(method, path, token, body)
+            with mock.patch.object(app, "github", side_effect=github):
+                self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"), [("500", "prod-l"), ("1", "lq")])
+
+    def test_production_group_rejects_ordinary_groups_and_other_workflow_refs(self):
+        app, _ = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.production_group(app.config()[0][DOLPHIN])
+            expected = {"id": 456, "name": "dolphin-production", "visibility": "selected", "inherited": False,
+                        "allows_public_repositories": False, "default": False, "restricted_to_workflows": True,
+                        "selected_workflows": [app.PROD_WORKFLOW_REF]}
+            tokens = {"token": "ghs_test", "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+            members = {"total_count": 1, "repositories": [{"full_name": DOLPHIN, "private": True}]}
+            for change in ({"restricted_to_workflows": False}, {"selected_workflows": []},
+                           {"selected_workflows": [app.PROD_WORKFLOW_REF.replace("main", "feature")]}, {}):
+                with self.subTest(change=change), mock.patch.object(app, "app_credentials", return_value=(1, "JWT")), \
+                        mock.patch.object(app, "github", side_effect=[tokens, dict(expected, **change), members]):
+                    if change:
+                        with self.assertRaisesRegex(RuntimeError, "policy"):
+                            app.org_pool_token(cfg)
+                    else:
+                        self.assertEqual(app.org_pool_token(cfg), "ghs_test")
+
+    def test_a_full_burst_leaves_one_host_and_its_vcpus_for_production(self):
+        app, ec2 = self.load()
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}):
+            cfg = app.config()[0][DOLPHIN]
+            # One host and one l's vCPUs short of the backstop: the place kept for production.
+            room = app.DOLPHIN_GROUP_MAX_VCPUS - 2 * VCPUS["l"]
+            self.assertEqual(room % VCPUS["xl"], 0)
+            for existing, request in ((["s"] * (app.DOLPHIN_GROUP_MAX_HOSTS - 1), "s"),
+                                      (["xl"] * (room // VCPUS["xl"]) + ["l"], "xl")):
+                ec2.instances = aged(FILMS, existing, 0, first=100)
+                with self.subTest(existing=len(existing)), mock.patch.object(app, "org_pool_token") as token:
+                    self.assertEqual(app.ensure_runner(DOLPHIN, cfg, SUBNETS, "PAT", "8", request, [])[0], "cap")
+                    token.assert_not_called()
+
+    def test_reconcile_reaps_the_production_host_from_its_own_group(self):
+        app, ec2 = self.load()
+        name = "i-12345678"
+        host = instance(name, DOLPHIN, "7", 20, app.PROD_SIZE)
+        host["Tags"].append({"Key": "RunnerGroup", "Value": "456"})
+        ec2.instances.append(host)
+        api = app.github
+        def github(method, path, token, body=None):
+            if "/runner-groups/" in path:
+                records = [{"id": 19, "name": name, "busy": True, "status": "online"}] if "/456/" in path else []
+                return {"runners": records}
+            return api(method, path, token, body)
+        with mock.patch.dict(os.environ, {"DOLPHIN_PROD_GROUP_ID": "456"}), \
+                mock.patch.object(app, "github", side_effect=github), mock.patch.object(app, "org_pool_token", return_value="ORG"):
+            result = app.reconcile(DOLPHIN, app.config()[0][DOLPHIN], SUBNETS)
+            self.assertEqual(result["live"], 1)
+            self.assertEqual(result["vcpus"], 32)
+            self.assertFalse(ec2.terminated)
+
+    def test_the_pooled_reconcile_lists_the_organizations_mac_runners_with_its_token(self):
+        # #1270: the Mac pool's runner state comes from the organization listing, read with the pool's own token.
+        app, ec2 = self.load()
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        api = app.github
+        def github(method, path, token, body=None):
+            if path.startswith(app.ORG_RUNNERS_PATH + "?"):
+                return {"runners": [{"name": "mini-4", "status": "online", "busy": True,
+                                     "labels": [{"name": "self-hosted"}, {"name": "macOS"}, {"name": "ios-pool"}]}]}
+            if "/runner-groups/" in path:
+                return {"runners": []}
+            return api(method, path, token, body)
+        with mock.patch.object(app, "github", side_effect=github), mock.patch.object(app, "org_pool_token", return_value="ORG"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            app.reconcile(DOLPHIN, app.config()[0][DOLPHIN], SUBNETS)
+        self.assertEqual(app.MAC["runners"], [("mini-4", True, True)])
 
     def test_no_org_grant_keeps_ec2_unchanged_and_releases_launch_claim(self):
         app, ec2 = self.load()
@@ -2495,6 +3303,55 @@ class BudgetArithmeticTests(unittest.TestCase):
 
     def step(self, app, stored, listed, now=NOW, g=GROUP):
         return app.bucket_step(stored, now.timestamp(), listed, lambda i: BUDGET_REPOS[IMAGINE], g)
+
+    def test_launch_week_uses_only_the_seconds_in_the_window_on_a_warm_controller(self):
+        app, _ = load_budget_app(launch_week_groups())
+        end = NOW + timedelta(days=7)
+        for boundary, expected_before, expected_after in ((NOW, 176, 288), (end, 288, 176)):
+            with self.subTest(boundary=boundary):
+                before = boundary - timedelta(minutes=30)
+                app.now = lambda: before
+                bucket(app, "dolphin", 37, at=before, throttled=True)
+                app.update_bucket("dolphin", BUDGET_REPOS, [])
+                self.assertEqual(app.budget_groups()["dolphin"]["throttled_vcpus"], expected_before)
+                app.now = lambda: boundary
+                self.assertEqual(app.budget_groups()["dolphin"]["throttled_vcpus"], expected_after)
+                app.now = lambda: boundary + timedelta(minutes=30)
+                state = app.update_bucket("dolphin", BUDGET_REPOS, [])
+                self.assertEqual(state["level_usd"], 37 + 5 / 2 + 8 / 2)
+                self.assertEqual(state["capacity"], 384 if boundary == NOW else 240)
+                self.assertEqual(state["daily_usd"], 192 if boundary == NOW else 120)
+
+    def test_launch_week_deploy_preserves_existing_balance_and_spend_without_retroactive_credit(self):
+        app, _ = load_budget_app(launch_week_groups())
+        app.now = lambda: NOW + timedelta(hours=2)
+        hour = str(int(NOW.timestamp()))
+        bucket(app, "dolphin", 37, at=NOW, throttled=True, rate=2, spend={hour: 9})
+        changed = app.update_bucket("dolphin", BUDGET_REPOS, [])
+        self.assertEqual((changed["level_usd"], changed["spend_7d"], changed["throttled"]), (43, 13, True))
+        app.now = lambda: NOW + timedelta(hours=3)
+        self.assertEqual(app.update_bucket("dolphin", BUDGET_REPOS, [])["level_usd"], 51)
+        # A fresh controller also reads the marker on the item, so changing process cannot restart the launch window.
+        fresh, _ = load_budget_app(launch_week_groups())
+        fresh.fake_dynamo.buckets = app.fake_dynamo.buckets
+        fresh.now = lambda: NOW + timedelta(hours=4)
+        self.assertEqual(fresh.update_bucket("dolphin", BUDGET_REPOS, [])["level_usd"], 59)
+
+    def test_expiry_clamps_the_bank_before_draining_after_the_boundary_and_counts_each_host_once(self):
+        app, _ = load_budget_app(launch_week_groups())
+        end = NOW + timedelta(days=7)
+        before = end - timedelta(hours=1)
+        app.now = lambda: before
+        policy = app.budget_policies()["dolphin"]
+        stored = item(380, before.timestamp(), rate=10, spend={"1": 7})
+        stored["window_start"] = policy["launch_week"]["start"]
+        # Ten dollars per hour of previously running hosts; an L joins halfway through the final hour.
+        host = dict(aged(DOLPHIN, ["l"], 1)[0], LaunchTime=end - timedelta(minutes=30))
+        exact = self.step(app, stored, [host], end, policy)
+        self.assertEqual(exact["level_usd"], 240)
+        later = self.step(app, stored, [host], end + timedelta(hours=1), policy)
+        self.assertAlmostEqual(later["drained"], 20 + 1.5 * RATE["l"])
+        self.assertAlmostEqual(later["level_usd"], 240 + 5 - 10 - RATE["l"])
 
     def test_an_hour_refills_a_twenty_fourth_of_the_budget_and_drains_what_ran(self):
         app, _ = load_budget_app()
@@ -2592,6 +3449,20 @@ class BudgetLaunchTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             result = app.handler({"reconcile": True}, None)
         return result, out.getvalue()
+
+    def test_launch_capacity_returns_to_176_on_expiry_without_restarting_or_terminating(self):
+        app, ec2 = load_budget_app(launch_week_groups())
+        end = NOW + timedelta(days=7)
+        app.now = lambda: end - timedelta(seconds=1)
+        ec2.instances += aged(FILMS, ["l"] * 5, 1)
+        bucket(app, "dolphin", 37, at=app.now(), throttled=True)
+        self.assertEqual(self.ensure(app, DOLPHIN, 100, "l")[0], "launched")  # 160 + 32 fits within 288
+        app.now = lambda: end
+        outcome, message = self.ensure(app, DOLPHIN, 101, "l")
+        self.assertEqual(outcome, "cap")
+        self.assertIn("176 vCPUs", message)
+        self.assertIn("of $240.00", message)
+        self.assertEqual(ec2.terminated, [])
 
     def test_launches_ec2_does_not_list_yet_count_in_the_mode_decision(self):
         # Five xl launches EC2 has not listed yet: the sixth decision counts their claims as burn ($10.46/h with its own),
@@ -2729,7 +3600,8 @@ class BudgetLaunchTests(unittest.TestCase):
         # The cap the reconcile holds the group to, from Terraform's formula at these constants.
         self.assertEqual(math.floor((50 / 24 - 8 * 0.016) / 0.027), 72)
         self.assertEqual(math.floor((50 / 24 - 14 * 0.016) / 0.027), 68)
-        self.assertEqual(math.floor((120 / 24 - 14 * 0.016) / 0.027), 176, "dolphin at $120 a day (runner-app.tf)")
+        self.assertEqual(math.floor((120 / 24 - 14 * 0.016) / 0.027), 176)
+        self.assertEqual(math.floor((192 / 24 - 14 * 0.016) / 0.027), 288, "dolphin at $192 a day (runner-app.tf)")
 
     def test_a_single_large_job_runs_when_its_throttled_group_holds_nothing(self):
         # A $20 a day group's throttled cap is under one xl host's 64 vCPUs; the xl still runs, alone.
@@ -2949,10 +3821,14 @@ class BudgetLaunchTests(unittest.TestCase):
 
 
 class BudgetTerraformTests(unittest.TestCase):
-    def test_imagine_at_50_and_the_dolphin_repos_together_at_80_two_days_deep(self):
+    def test_dolphin_launch_week_and_standing_budgets_are_scoped_to_the_shared_dolphin_group(self):
         groups = re.search(r"runner_budget_groups = \{(.*?)\n  \}", APP_TF, re.S).group(1)
         self.assertIn('imagine = { daily_usd = 50, repos = ["ejc3/imagine"] }', groups)
-        self.assertRegex(groups, r'dolphin = \{\s+(?:#[^\n]*\n\s+)*daily_usd = 120\s+repos\s+= concat\(local.dolphin_runner_pool_repos, '
+        # Doubled for the dolphin group alone on 2026-12-02: its burst ceiling (128 hosts, 1,024 vCPUs) and budget.
+        self.assertRegex(groups, r'dolphin = \{\s+(?:#[^\n]*\n\s+)*burst_max\s+= 128\s+burst_max_vcpus = 1024\s+'
+                                 r'(?:#[^\n]*\n\s+)*daily_usd = 240\s+launch_week = \{\s+'
+                                 r'start\s+= "2026-11-28T17:04:30Z"\s+end\s+= "2026-12-05T17:04:30Z"\s+'
+                                 r'daily_usd = 384\s+\}\s+repos\s+= concat\(local.dolphin_runner_pool_repos, '
                                  r'\["dolphin-labs-hq/dolphin-family"\]\)')
         pool = re.search(r"dolphin_runner_pool_repos = concat\(\[(.*?)\], keys\(local.dolphin_runner_pool_expansion_active\)\)", APP_TF, re.S)
         self.assertEqual(set(re.findall(r'"([^"]+)"', pool.group(1))), {DOLPHIN, FILMS, "dolphin-labs-hq/dolphin-maps"})
@@ -2961,8 +3837,9 @@ class BudgetTerraformTests(unittest.TestCase):
         self.assertEqual(defaults, {"capacity_days": "2", "burst_max": "64", "burst_max_vcpus": "512", "lookahead_hours": "2",
                                     "reserve_fraction": "0.15", "resume_fraction": "0.30", "throttled_alarm_hours": "8"})
         rows = dict(re.findall(r'^\s+"([^"]+/[^"]+)"\s*=\s*(\{ label[^\n]*\})', APP_TF, re.M))
-        for repo, throttled in ((DOLPHIN, 8), (FILMS, 2), ("dolphin-labs-hq/dolphin-maps", 2), ("dolphin-labs-hq/dolphin-family", 2), (IMAGINE, 8)):
-            self.assertIn(f"max = 64, throttled_max = {throttled}", rows[repo], repo)
+        for repo, mx, throttled in ((DOLPHIN, 128, 8), (FILMS, 64, 2), ("dolphin-labs-hq/dolphin-maps", 64, 2),
+                                    ("dolphin-labs-hq/dolphin-family", 64, 2), (IMAGINE, 64, 8)):
+            self.assertIn(f"max = {mx}, throttled_max = {throttled}", rows[repo], repo)
 
     def test_the_cost_constants_are_stated_with_their_sources_and_passed_to_the_controller(self):
         cost = re.search(r"runner_cost = \{(.*?)\n  \}", APP_TF, re.S).group(1)
@@ -2970,19 +3847,25 @@ class BudgetTerraformTests(unittest.TestCase):
         self.assertIn("host_hour_usd = 0.016", cost)
         for source in ("describe-spot-price-history", "$0.005/h", "$0.096/GB-month"):
             self.assertIn(source, cost)
-        fn = re.search(r'resource "aws_lambda_function" "runner_app" \{.*?\n\}', APP_TF, re.S).group()
-        self.assertIn("VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)", fn)
-        self.assertIn("HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)", fn)
-        self.assertIn("BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name", fn)
+        env = re.search(r"runner_app_env = var\.enable_github_runner \? \{(.*?)\n  \} : \{\}", APP_TF, re.S).group(1)
+        self.assertIn("VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)", env)
+        self.assertIn("HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)", env)
+        self.assertIn("BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name", env)
+        for name in ("runner_app", "runner_app_reconcile"):
+            fn = re.search(rf'resource "aws_lambda_function" "{name}" \{{.*?\n\}}', APP_TF, re.S).group()
+            self.assertIn("variables = local.runner_app_env", fn, name)
         self.assertRegex(APP_TF, r'budget_group\s+= lookup\(local.runner_app_budget_group, repo, ""\)')
 
     def test_the_throttled_vcpu_cap_is_the_refill_rate_less_the_throttled_hosts_overhead(self):
         budget = re.search(r"runner_budget = \{ for name, g in local.runner_budget_groups : name => merge\(.*?\n  \}\) \}", APP_TF, re.S).group()
-        self.assertIn("throttled_vcpus = max(0, floor((g.daily_usd / 24 - sum(concat([0], [for r in g.repos : "
-                      "try(local.runner_app_repos[r].throttled_max, 0)])) * local.runner_cost.host_hour_usd) / "
-                      "local.runner_cost.vcpu_hour_usd))", budget)
-        fn = re.search(r'resource "aws_lambda_function" "runner_app" \{.*?\n\}', APP_TF, re.S).group()
-        self.assertIn("throttled_vcpus = g.throttled_vcpus", fn)
+        self.assertIn("sum(concat([0], [for r in g.repos : try(local.runner_app_repos[r].throttled_max, 0)])) "
+                      "* local.runner_cost.host_hour_usd", APP_TF)
+        for dollars in ("g.daily_usd", "g.launch_week.daily_usd"):
+            self.assertIn(f"throttled_vcpus = max(0, floor(({dollars} / 24 - local.runner_budget_host_cost[name]) "
+                          "/ local.runner_cost.vcpu_hour_usd))", budget)
+        env = re.search(r"runner_app_env = var\.enable_github_runner \? \{(.*?)\n  \} : \{\}", APP_TF, re.S).group(1)
+        self.assertIn("throttled_vcpus = g.throttled_vcpus", env)
+        self.assertIn("g.launch_week == null ? {} : { launch_week = g.launch_week }", env)
         self.assertNotIn("throttled_max_vcpus", APP_TF, "the throttled vCPU cap is the group's, not a repo's")
 
     def test_the_bucket_table_and_the_controllers_access_to_it(self):
@@ -3369,7 +4252,7 @@ class RunnersAppTerraformTests(unittest.TestCase):
     def test_the_controller_reads_the_app_secret_and_only_it_and_the_jumpboxes_can(self):
         self.assertIn("RUNNER_APP_SECRET = aws_secretsmanager_secret.github_app_runners[0].name", self.TF)
         self.assertIn("[aws_secretsmanager_secret.github_app_runners[0].arn])", self.TF)
-        self.assertIn('"aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn], local.github_admin_token_readers)', self.TF)
+        self.assertIn('"aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn, aws_iam_role.runner_warm_tiny[0].arn], local.github_admin_token_readers)', self.TF)
         self.assertIn('count                   = var.enable_github_runner ? 1 : 0\n  name                    = "github-app/runners"', self.TF)
 
 
@@ -3470,12 +4353,13 @@ class PrebuiltImageTerraformTests(unittest.TestCase):
     def test_the_launch_policy_admits_only_this_accounts_images_with_the_pipelines_tag(self):
         stmt = self.statement("LaunchPrebuiltRunnerImages")
         self.assertIn('Action   = "ec2:RunInstances"', stmt)
-        self.assertIn('Resource = "arn:aws:ec2:us-west-1::image/*"', stmt)
+        self.assertIn('Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}::image/*"]', stmt)
         self.assertIn('"ec2:Owner"               = data.aws_caller_identity.current.account_id', stmt)
         self.assertIn('"aws:ResourceTag/Purpose" = local.runner_app_image_purpose', stmt)
         self.assertNotIn("github-runner\"", stmt, "never fcvm's Purpose=github-runner images")
         # Every image statement is one of the two: Canonical's, or this account's tagged ones.
-        image_statements = re.findall(r'Sid\s+= "([^"]+)"[^}]*?Resource\s+= "arn:aws:ec2:us-west-1::image/\*"', self.POLICY, re.S)
+        image_statements = re.findall(r'Sid\s+= "([^"]+)"[^}]*?Resource\s+= \[for r in local\.runner_app_regions : "arn:aws:ec2:\$\{r\}::image/\*"\]', self.POLICY, re.S)
+        self.assertNotIn("::image/", self.POLICY.replace('"arn:aws:ec2:${r}::image/*"', ""), "no image ARN outside the region list")
         self.assertEqual(image_statements, ["LaunchCanonicalImagesOnly", "LaunchPrebuiltRunnerImages"])
         image_tf = (ROOT / "runner-app-image.tf").read_text()
         self.assertIn('runner_app_image_purpose           = "github-app-runner-image"', image_tf)

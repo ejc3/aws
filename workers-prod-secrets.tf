@@ -67,6 +67,7 @@ locals {
   workers_prod_secret_containers = {
     "colton-games"           = "Runtime secrets of the colton-games-prod Worker that Terraform does not hold (JSON: SUPABASE_URL, SUPABASE_SECRET_KEY, SKYHOOK_LEADERBOARD_SECRET). Value set out of band; see workers-prod-secrets.tf."
     "colton-games/terraform" = "Runtime secrets of the colton-games-prod Worker that Terraform makes (JSON: variable name -> value). Written by Terraform; loaded with scripts/workers-prod-secrets.sh. See workers-prod-secrets.tf."
+    "lights/terraform"       = "Runtime secrets of the lights-prod Worker that Terraform makes (JSON: the session key, the Access team and audience, the app's bundle id, the photo reader's Bedrock key). Written by lights-prod.tf; loaded with scripts/workers-prod-secrets.sh lights."
   }
 }
 

@@ -83,6 +83,10 @@ resource "cloudflare_zero_trust_access_service_token" "workers_stage_agents" {
   account_id = var.cloudflare_account_id
   name       = "workers-stage-agents"
   duration   = "8760h"
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "cloudflare_zero_trust_access_policy" "workers_stage_agents" {

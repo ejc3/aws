@@ -20,13 +20,18 @@ locals {
   # r7gd.metal are all 64 vCPU) plus (4 + 2) x 96 for x86 (128 when m6id.metal is the type
   # that launched). That shares the Standard spot quota with the parallel boxes (ohio-pbox.tf).
   # Launches fall back to us-west-1 when Ohio refuses (runner_regions), where the same pools
-  # can take 640 + 576 to 768 = 1,216 to 1,408 vCPU: more than that region's 1,148 vCPU
-  # Standard spot quota (2026-11-24), which the app runners (runner-app.tf) share. A full
-  # fallback is refused by the quota first, and leaves the app runners less while it lasts.
+  # can take 640 + 576 to 768 = 1,216 to 1,408 vCPU of that region's Standard spot quota
+  # (1,600 vCPU granted on 2026-12-04 of the 3,072 app_runner_spot_quota asks for), which the app
+  # runners share and can fill at their peaks. A full fallback then leaves them less while it lasts.
   runner_max_by_arch = {
     arm64  = 8
     x86_64 = 4
   }
+
+  # Instances each pool may hold above its cap while replacements boot and finished hosts are
+  # reaped. The webhook Lambda reads it as LAUNCH_HEADROOM, and too-many-runners (cost-alerts.tf)
+  # alarms only above cap plus headroom, the most the launcher will ever hold.
+  runner_launch_headroom = 2
 
   # MiB/s at which EBS fills a new runner's root volume from its AMI snapshot (provisioned
   # rate for volume initialization, 100 to 300), or 0 to leave it lazily loaded. The webhook
@@ -260,7 +265,7 @@ data "archive_file" "runner_webhook" {
       # launch metal spot instances without limit. Two spare slots absorb a poll's
       # worth of reaping lag and cap the blast radius of a bad signal at two extra
       # instances per architecture.
-      LAUNCH_HEADROOM = 2
+      LAUNCH_HEADROOM = int(os.environ.get('LAUNCH_HEADROOM', '2'))
 
       # A host whose runner exits cleanly after a job waits for its next
       # registration credential for the same 180 seconds user data gives a first
@@ -288,6 +293,13 @@ data "archive_file" "runner_webhook" {
       # cheaper mistake. A host whose job ended any other way gets no credential
       # and powers off when its wait ends.
       REUSABLE_CONCLUSIONS = ('success',)
+      # Only a host whose finished job ran this repository's own main is offered another job (#1102).
+      # A job from a pull request, or from any other branch, ran code nobody has reviewed, with
+      # passwordless sudo, on a host whose /mnt/fcvm-btrfs, ~/.cargo and ~/.rustup the next job
+      # inherits; the next one may hold contents: write (kernels.yml) or an environment's secrets.
+      # Such a host powers itself off when its wait ends, so every job after it starts clean.
+      TRUSTED_RUN_EVENTS = ('push', 'schedule', 'workflow_dispatch')
+      TRUSTED_BRANCH = 'main'
       # The completed handler has no queue view of its own. It asks GitHub for at
       # most this long, and a look it did not finish hands out nothing.
       QUEUE_CHECK_BUDGET_SECONDS = 8
@@ -1073,7 +1085,7 @@ data "archive_file" "runner_webhook" {
           """'on-demand' for a job that asks for the on-demand label, else 'spot'."""
           return 'on-demand' if ON_DEMAND_LABEL in [str(l).lower() for l in labels] else 'spot'
 
-      def launch_runner(arch='arm64', failed_here=None, rate_refused=None, market='spot', deadline=None):
+      def launch_runner(arch='arm64', failed_here=None, rate_refused=None, market='spot', deadline=None, job_id=None):
           """Launch a new runner instance, trying each region, subnet and instance type.
 
           `market` 'spot' launches spot capacity, the default; 'on-demand' buys the
@@ -1224,6 +1236,7 @@ data "archive_file" "runner_webhook" {
                           'Tags': [
                               {'Key': 'Name', 'Value': f'github-runner-{arch}'},
                               {'Key': 'Role', 'Value': 'github-runner'},
+                              {'Key': 'Repo', 'Value': REPO},
                               {'Key': 'Architecture', 'Value': arch},
                               {'Key': 'Market', 'Value': market},
                               {'Key': 'LeaseExpires', 'Value': lease_expiry},
@@ -1234,7 +1247,8 @@ data "archive_file" "runner_webhook" {
                               # user data runs. It says nothing about whether
                               # registration succeeded; the cleanup Lambda reads
                               # that from the DynamoDB row this tag points at.
-                          ] + ([{'Key': 'RunnerRegistrationProtocol',
+                          ] + ([{'Key': 'JobId', 'Value': str(job_id)}] if job_id is not None else [])
+                            + ([{'Key': 'RunnerRegistrationProtocol',
                                  'Value': STREAM_PROTOCOL if stream else 'ddb-v1'}]
                                if claims_registration else [])
                       }, {
@@ -1492,7 +1506,8 @@ data "archive_file" "runner_webhook" {
                   < datetime.now(timezone.utc).timestamp() + CLAIM_MARGIN_SECONDS):
               return {'statusCode': 200, 'body': f'Not reusing {name}: its reuse window has closed'}
           handoff = {'workflow_job': {key: job.get(key) for key in
-                                      ('runner_name', 'runner_id', 'labels', 'conclusion', 'completed_at')}}
+                                      ('runner_name', 'runner_id', 'run_id', 'labels', 'conclusion',
+                                       'completed_at')}}
           try:
               lambda_client.invoke(FunctionName=os.environ.get('REUSE_FUNCTION', ''),
                                    InvocationType='Event', Payload=json.dumps(handoff))
@@ -1500,6 +1515,31 @@ data "archive_file" "runner_webhook" {
               print(f'Could not hand {name} to the reuse function: {type(e).__name__}')
               return {'statusCode': 503, 'body': f'Not reusing {name}: the reuse function is unavailable'}
           return {'statusCode': 202, 'body': f'Checking {name} for reuse'}
+
+      def trusted_run(pat, run_id):
+          """None when run_id ran REPO's own TRUSTED_BRANCH from a TRUSTED_RUN_EVENTS event, else why not.
+
+          Read from GitHub's run record, never from the delivery, and every failure is a no:
+          a host is offered again only on proof that the job it ran was not someone's branch.
+          """
+          if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+              return 'the job names no workflow run'
+          if not pat:
+              return 'no GitHub token to read its workflow run'
+          try:
+              run = github_get(pat, f'https://api.github.com/repos/{REPO}/actions/runs/{run_id}')
+          except Exception as e:
+              return f'its workflow run could not be read ({type(e).__name__})'
+          run = run if isinstance(run, dict) else {}
+          head_repository = run.get('head_repository')
+          head_repository = head_repository if isinstance(head_repository, dict) else {}
+          if run.get('id') != run_id:
+              return 'its workflow run could not be read (another run answered)'
+          if run.get('event') not in TRUSTED_RUN_EVENTS:
+              return f'its run came from a {run.get("event")!r} event'
+          if run.get('head_branch') != TRUSTED_BRANCH or head_repository.get('full_name') != REPO:
+              return f'its run was not {REPO} {TRUSTED_BRANCH}'
+          return None
 
       def reuse_handler(event, context):
           """Entry point of github-runner-reuse, which runs this same source."""
@@ -1571,6 +1611,11 @@ data "archive_file" "runner_webhook" {
               return {'statusCode': 200, 'body': (f'Not reusing {name}: not a running {arch} '
                                                   f'{STREAM_PROTOCOL} host under {MAX_REUSE_AGE_HOURS}h')}
 
+          pat = get_github_pat()
+          untrusted = trusted_run(pat, job.get('run_id'))
+          if untrusted:
+              return {'statusCode': 200, 'body': f'Not reusing {name}: {untrusted}'}
+
           if not open_reuse_window(instance_id, runner_id, until):
               return {'statusCode': 200,
                       'body': f'Not reusing {name}: its registration moved on or is already held'}
@@ -1581,7 +1626,6 @@ data "archive_file" "runner_webhook" {
           on_demand_host = get_tag(host, 'Market') == 'on-demand'
           wanted = None
           if not capacity['degraded'] and capacity['counted'] < max_runners:
-              pat = get_github_pat()
               if pat:
                   wanted = queued_jobs_at_least(pat, arch, absorbable + 1, on_demand_host)
           if wanted is not True:
@@ -1791,8 +1835,11 @@ data "archive_file" "runner_webhook" {
                           continue
                       if len(launched_here) >= launch_room:
                           break
+                      launch_job_id = workflow_job.get('id') if requested == 1 else None
+                      if not (isinstance(launch_job_id, int) and not isinstance(launch_job_id, bool) and launch_job_id > 0):
+                          launch_job_id = None
                       try:
-                          instance_id, instance_type = launch_runner(arch, failed_here, rate_refused, launch_market, deadline)
+                          instance_id, instance_type = launch_runner(arch, failed_here, rate_refused, launch_market, deadline, job_id=launch_job_id)
                       except OnDemandCapacityUnavailable as e:
                           on_demand_failure = str(e)
                           break  # Ordinary jobs may still use Spot without consuming an extra slot.
@@ -1875,6 +1922,7 @@ resource "aws_lambda_function" "runner_webhook" {
       # Per architecture, from local.runner_max_by_arch.
       MAX_RUNNERS_ARM64  = tostring(local.runner_max_by_arch.arm64)
       MAX_RUNNERS_X86_64 = tostring(local.runner_max_by_arch.x86_64)
+      LAUNCH_HEADROOM    = tostring(local.runner_launch_headroom)
       WEBHOOK_SECRET     = random_password.github_webhook[0].result
       # Per architecture, from local.runner_root_volume_initialization_rate.
       ROOT_VOLUME_INIT_RATE_ARM64  = tostring(local.runner_root_volume_initialization_rate.arm64)
@@ -1999,7 +2047,7 @@ resource "aws_iam_role_policy" "runner_lambda" {
         Resource = flatten([for r in local.runner_regions : [for kind in ["instance", "volume", "network-interface"] : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:${kind}/*"]])
         Condition = {
           StringEquals                = { "ec2:CreateAction" = "RunInstances", "aws:RequestTag/Role" = "github-runner" }
-          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Name", "Role", "Architecture", "Market", "LeaseExpires", "InspectorEc2Exclusion", "RunnerRegistrationProtocol"] }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Name", "Role", "Repo", "JobId", "Architecture", "Market", "LeaseExpires", "InspectorEc2Exclusion", "RunnerRegistrationProtocol"] }
         }
       },
       {
@@ -2328,6 +2376,8 @@ if [ "$NVME_COUNT" -gt 0 ]; then
   BTRFS_DEVS=$(btrfs filesystem show /mnt/fcvm-btrfs 2>/dev/null | grep -c 'devid' || echo 0)
   if [[ "$CURRENT_MOUNT" == /dev/nvme* ]] && [ "$BTRFS_DEVS" -ge "$NVME_COUNT" ]; then
     echo "RAID0 already mounted ($BTRFS_DEVS devices), skipping"
+    # user_subvol_rm_allowed: fcvm deletes a clone's disk subvolume whole without root (see the mounts below).
+    mount -o remount,user_subvol_rm_allowed /mnt/fcvm-btrfs || echo "WARNING: could not add user_subvol_rm_allowed to /mnt/fcvm-btrfs"
   else
     # Unmount existing (loop from AMI or single-NVMe from old service)
     mountpoint -q /mnt/fcvm-btrfs && umount /mnt/fcvm-btrfs || true
@@ -2337,12 +2387,12 @@ if [ "$NVME_COUNT" -gt 0 ]; then
       NVME_PATHS=$(echo "$NVME_DEVS" | sed 's|^|/dev/|' | tr '\n' ' ')
       echo "RAID0 across $NVME_COUNT NVMe: $NVME_PATHS"
       mkfs.btrfs -f -d raid0 -m raid0 $NVME_PATHS
-      mount $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
+      mount -o user_subvol_rm_allowed $(echo "$NVME_PATHS" | awk '{print $1}') /mnt/fcvm-btrfs
     else
       NVME_DEV=$(echo "$NVME_DEVS" | head -1)
       echo "Setting up NVMe as btrfs: /dev/$NVME_DEV"
       mkfs.btrfs -f /dev/$NVME_DEV
-      mount /dev/$NVME_DEV /mnt/fcvm-btrfs
+      mount -o user_subvol_rm_allowed /dev/$NVME_DEV /mnt/fcvm-btrfs
     fi
     chmod 1777 /mnt/fcvm-btrfs
   fi
@@ -2567,6 +2617,20 @@ if [ "$MODE" = after ]; then
     exec systemctl --no-block start fcvm-runner-next.service
   fi
   echo "runner service ended with result $${SERVICE_RESULT:-unknown}; not taking another job"
+  [ -r /etc/fcvm-runner.env ] && . /etc/fcvm-runner.env || true
+  if [ -n "$${INSTANCE_ID:-}" ] && command -v aws >/dev/null 2>&1; then
+    S=$(tr -d '\r\n' < /opt/actions-runner/.service 2>/dev/null || true)
+    G=/aws/ec2/github-runner-exit
+    R=$${CONTROL_REGION:-us-west-1}
+    M=$(jq -cn --arg i "$INSTANCE_ID" --arg r "$${REGION:-}" --arg s "$${SERVICE_RESULT:-unknown}" \
+      --arg c "$${EXIT_CODE:-}/$${EXIT_STATUS:-}" --arg l "$(cat /proc/loadavg 2>/dev/null || true)" \
+      --arg j "$([ -n "$S" ] && journalctl -u "$S" --no-pager -n 40 2>/dev/null | tail -c 16000 || true)" \
+      '[{timestamp:(now*1000|floor),message:({event:"runner_abnormal_exit",instance_id:$i,region:$r,result:$s,exit:$c,loadavg:$l,journal:$j}|tojson)}]' 2>/dev/null || true)
+    if [ -n "$M" ]; then
+      AWS_MAX_ATTEMPTS=1 timeout -k 2 6 aws logs create-log-stream --region "$R" --log-group-name "$G" --log-stream-name "$INSTANCE_ID" >/dev/null 2>&1 || true
+      AWS_MAX_ATTEMPTS=1 timeout -k 2 6 aws logs put-log-events --region "$R" --log-group-name "$G" --log-stream-name "$INSTANCE_ID" --log-events "$M" >/dev/null 2>&1 || true
+    fi
+  fi
   exec systemctl --no-block poweroff
 fi
 cd /opt/actions-runner

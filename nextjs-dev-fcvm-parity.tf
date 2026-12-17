@@ -29,6 +29,7 @@ locals {
       aws_secretsmanager_secret.dolphin_maps_pems.arn,
       aws_secretsmanager_secret.claw_master_dashboard_agent_access.arn,
       aws_secretsmanager_secret.abliteration_api_key.arn,
+      aws_secretsmanager_secret.instabox_api_key.arn,
     ],
     [for k, s in aws_secretsmanager_secret.dolphin_films : s.arn if startswith(k, "nonprod/")],
   )
@@ -142,7 +143,7 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         Resource = aws_ssm_parameter.astryx.arn
       },
       {
-        # Apply ejc3/constellation's infra/apps/family (family-account.tf): its apply role trusts nextjs-dev-role too.
+        # Apply dolphin-labs-hq/dolphin-labs's apps/family/infra/apps/family (family-account.tf): its apply role trusts nextjs-dev-role too.
         Sid      = "FamilyApply"
         Effect   = "Allow"
         Action   = "sts:AssumeRole"
@@ -204,6 +205,7 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         Resource  = "*"
         Condition = { StringEquals = { "sts:AWSServiceName" = "codeartifact.amazonaws.com" } }
       },
+      local.dev_box_read_cost_statement,
     ]
   })
   tags = { Name = "nextjs-dev-fcvm-parity", Managed = "terraform" }

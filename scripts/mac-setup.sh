@@ -4,8 +4,10 @@
 #
 #   mac-gui      run a command in the logged-in GUI session (the login keychain: codesign, archive, export)
 #   mac-lease    the desktop lease: who is driving the screen right now (advisory)
+#   mac-device   claims on the attached iPhones (take, release, --status); a claim expires by itself
 #   mac-build    at most two heavy builds at once; swift/xcodebuild/xcrun shims route builds through it
 #   peekaboo     the Peekaboo CLI through the app's Bridge, waiting while another session holds the lease
+#   agy          Google Antigravity for the owner's, Colton's and Colin's Macs
 #   mac-artifact-clean  old Xcode artifacts under pressure on the MacBook Scratch volume; hourly (mac only)
 #   Peekaboo     the pinned app and CLI release (scripts/mac/peekaboo-install.sh) and the LaunchAgent that opens it
 #
@@ -38,7 +40,7 @@ done
 [[ $alias_ =~ ^[a-z][a-z0-9-]{0,30}$ ]] || usage
 mode=$update
 entry='/bin/zsh "$d/install.zsh"'
-files=(install.zsh set-zshenv.sh bin/mac-build bin/mac-build-shim)
+files=(install.zsh set-zshenv.sh bin/mac-build bin/mac-build-shim bin/mac-device)
 if [[ -n $cleaner_only ]]; then
   [[ $alias_ = mac && -z $update ]] || usage
   files=(bin/mac-build)
@@ -48,7 +50,12 @@ elif [[ $alias_ = mini ]]; then
   mode=--build-only
   files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md)
 else
-  files+=(peekaboo-install.sh bin/mac-gui bin/mac-lease bin/peekaboo bin/mac-agents-md mac-AGENTS.md)
+  # The owner's Macs get their own instructions (the MacBook Pro `mac`, the MacBook Air `air`); every other alias is a
+  # family member's Mac.
+  agents=member-mac-AGENTS.md
+  [[ $alias_ = mac ]] && agents=mac-AGENTS.md
+  [[ $alias_ = air ]] && agents=air-AGENTS.md
+  files+=(peekaboo-install.sh bin/mac-gui bin/mac-lease bin/peekaboo bin/mac-agents-md "$agents")
 fi
 if [[ $alias_ = mac ]]; then
   files+=(install-artifact-cleaner.py bin/mac-artifact-clean)
@@ -57,5 +64,9 @@ for f in "${files[@]}"; do
   [ -f "$here/$f" ] || { echo "mac-setup: missing $here/$f" >&2; exit 1; }
 done
 # One SSH session: the files as a tar stream on stdin, unpacked into a private temporary directory.
+case "$alias_:$cleaner_only" in
+  mac:|air:|mini:|colton-mac:|colin-mac:)
+    files+=(-C "$here/.." antigravity-install.sh antigravity-models.md antigravity-owner-models.pl) ;;
+esac
 tar -C "$here" -cf - "${files[@]}" | ssh -o BatchMode=yes -o ConnectTimeout=20 "$alias_" \
   '/bin/zsh -c '\''d=$(mktemp -d /tmp/mac-setup.XXXXXXXX) && tar -C "$d" -xf - && '"$entry"' "$d" '"$mode"'; rc=$?; rm -rf "$d"; exit $rc'\'''

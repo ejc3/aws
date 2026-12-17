@@ -1,11 +1,11 @@
 # dolphin-budgets.tf
 #
-# The Dolphin account's own cost budgets, on dolphin-alerts (dolphin-labs#1283's monitoring audit). The account had
+# The Dolphin account's own cost budgets, on dolphin-notices (dolphin-labs#1283's monitoring audit). The account had
 # none, and its spend went from about $9 a day in October to $45-69 a day from 2026-11-06 (the podcast pipeline's GPU
 # and Haiku) without anything saying so. The podcast pipeline caps its own spend (dolphin-aws podcasts.tf); these watch
 # the whole account. They live here, beside the topic's policy, so the Budgets statement that lets them publish
 # (dolphin-security.tf, DolphinBudgets) is in place in the same apply. Notifications reach the topic's email
-# subscription (dolphin-alerts.tf); the GitHub router in dolphin-aws passes over anything not a CloudWatch alarm.
+# subscription (dolphin-alerts.tf), unfiltered; the GitHub router in dolphin-aws reads the topic too.
 # Budgets reads costs a few hours late.
 
 locals {
@@ -30,10 +30,10 @@ resource "aws_budgets_budget" "dolphin_daily" {
     threshold                 = 100
     threshold_type            = "PERCENTAGE"
     notification_type         = "ACTUAL"
-    subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_alerts.arn]
+    subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_notices.arn]
   }
 
-  depends_on = [aws_sns_topic_policy.dolphin_alerts]
+  depends_on = [aws_sns_topic_policy.dolphin_notices]
 }
 
 resource "aws_budgets_budget" "dolphin_monthly" {
@@ -49,15 +49,15 @@ resource "aws_budgets_budget" "dolphin_monthly" {
     threshold                 = 100
     threshold_type            = "PERCENTAGE"
     notification_type         = "FORECASTED"
-    subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_alerts.arn]
+    subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_notices.arn]
   }
   notification {
     comparison_operator       = "GREATER_THAN"
     threshold                 = 100
     threshold_type            = "PERCENTAGE"
     notification_type         = "ACTUAL"
-    subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_alerts.arn]
+    subscriber_sns_topic_arns = [data.aws_sns_topic.dolphin_notices.arn]
   }
 
-  depends_on = [aws_sns_topic_policy.dolphin_alerts]
+  depends_on = [aws_sns_topic_policy.dolphin_notices]
 }

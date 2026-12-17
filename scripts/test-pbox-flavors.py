@@ -6,6 +6,7 @@ Offline: reads the Terraform and the script, and runs the real script against a 
 is `aws ec2 describe-instance-type-offerings` in us-east-2c (every type but g5g.metal offered, checked 2026-10-19; g5g.metal
 in us-west-2a/b/c, checked 2026-10-22; g4dn.metal in us-east-2a/b/c, checked 2026-10-22), `aws ec2 describe-images` for the
 x86_64 Ubuntu build in each site's region, and `aws iam simulate-principal-policy` against nextjs-dev-role after the apply."""
+import datetime
 import json
 import os
 import re
@@ -27,7 +28,7 @@ MODULE = (ROOT / "modules" / "pbox-fallback-site" / "main.tf").read_text()
 
 # vCPU of each size suffix the flavors use; a plain .metal is the whole host, so it is per type
 SIZE_VCPU = {"8xlarge": 32, "12xlarge": 48, "24xlarge": 96, "48xlarge": 192, "metal-24xl": 96, "metal-48xl": 192}
-METAL_VCPU = {"g5g.metal": 64, "g4dn.metal": 96}
+METAL_VCPU = {"c7g.metal": 64, "m7g.metal": 64, "r7g.metal": 64, "g5g.metal": 64, "g4dn.metal": 96}
 X86_TYPES = {"g4dn.metal"}  # the one x86_64 type; every other is Graviton
 
 
@@ -83,7 +84,8 @@ class Menu(unittest.TestCase):
         for shape in ("compute", "general", "memory", "storage"):
             self.assertEqual([n for n in names if n.startswith(shape + "-")],
                              [f"{shape}-{s}" for s in (32, 48, 96, 192)])
-        self.assertEqual([n for n in names if n.startswith("kvm-")], ["kvm-96", "kvm-192", "kvm-gpu-64", "kvm-gpu-96"])
+        self.assertEqual([n for n in names if n.startswith("kvm-")],
+                         ["kvm-64", "kvm-96", "kvm-192", "kvm-gpu-64", "kvm-gpu-96"])
 
     def test_no_flavor_is_under_24_vcpu_and_every_type_has_the_flavors_size(self):
         for f, (vcpu, mem, _, _, types) in script_menu().items():
@@ -688,6 +690,36 @@ class SecurityUpdatesAtBoot(unittest.TestCase):
                 self.assertLess(at, text.index("${local.pbox_local_nvme_setup}"))
 
 
+class KvmIpv6Forwarding(unittest.TestCase):
+    # ejc3/aws#1316: fcvm's routed VMs need IPv6 forwarding on the host, which the stock image leaves off.
+    SNIPPET = FLAVORS_TF.split("pbox_kvm_ipv6_forwarding = <<-FWD\n", 1)[1].split("\n  FWD\n", 1)[0]
+
+    def run_snippet(self, kvm):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "sysctl.d").mkdir()
+            if kvm:
+                (Path(d) / "kvm").touch()
+            script = self.SNIPPET.replace("/dev/kvm", f"{d}/kvm").replace("/etc/sysctl.d", f"{d}/sysctl.d")
+            self.assertNotIn("/etc/", script)
+            run = subprocess.run(["bash", "-uc", 'sysctl() { echo "sysctl $1 $(cat "$2")"; }\n' + script],
+                                 capture_output=True, text=True, check=True)
+            return run.stdout.strip(), [f.read_text().strip() for f in (Path(d) / "sysctl.d").iterdir()]
+
+    def test_a_kvm_box_forwards_ipv6_now_and_after_a_reboot(self):
+        self.assertEqual(self.run_snippet(kvm=True), ("sysctl -p net.ipv6.conf.all.forwarding=1", ["net.ipv6.conf.all.forwarding=1"]))
+
+    def test_a_box_that_cannot_run_vms_is_left_alone(self):
+        self.assertEqual(self.run_snippet(kvm=False), ("", []))
+
+    def test_both_boots_that_offer_kvm_flavors_run_it_between_the_gpu_reboot_and_the_work_volume(self):
+        for name, text in (("home", LAUNCH), ("fallback", FALLBACK)):
+            with self.subTest(boot=name):
+                self.assertEqual(text.count("${local.pbox_kvm_ipv6_forwarding}"), 1)
+                at = text.index("${local.pbox_kvm_ipv6_forwarding}")
+                self.assertLess(text.index("${local.pbox_gpu_iommu_reboot}"), at)
+                self.assertLess(at, text.index("refusing to format anything"))
+
+
 class LocalNvme(unittest.TestCase):
     def test_every_pbox_boot_mounts_local_nvme_found_by_model_and_never_formats_a_used_disk(self):
         nvme = re.search(r"pbox_local_nvme_setup = <<-NVME\n(.*?)\n  NVME\n", FLAVORS_TF, re.S).group(1)
@@ -711,7 +743,11 @@ import json, os, sys
 args = sys.argv[1:]
 a = " ".join(args)
 open(os.environ["FAKE_LOG"], "a").write(json.dumps(args) + "\n")
-if "get-parameter" in a:
+if "get-parameter" in a and "/infra/pbox-spot" in a:
+    if not os.environ.get("FAKE_SPOT"):
+        sys.exit(254)
+    print(os.environ["FAKE_SPOT"])
+elif "get-parameter" in a:
     if os.environ.get("FAKE_DISCOVERY_ERROR"):
         sys.exit(254)
     print(os.environ.get("FAKE_POINTER") or '{"region": "us-east-2", "x86_image": "ami-0x86home", "fallback": {"regions": {}}}')
@@ -801,12 +837,24 @@ class ScriptRuns(unittest.TestCase):
     def launched_types(self):
         return [c[c.index("--instance-type") + 1] for c in self.calls() if "run-instances" in c]
 
+    def test_mac_delegates_arguments_and_exit_status_before_linux_discovery(self):
+        helper = self.tmp / "macpbox"
+        helper.write_text('#!/bin/sh\nfor arg do printf "%s\\0" "$arg"; done\nexit 23\n')
+        helper.chmod(0o755)
+        for user, args in (("ejc3", ()), ("colton", ("workspace", "agent with spaces")),
+                           ("ejc3", ("up", "--approved-minimum-24h", "--approved-usd-hour", "1.97"))):
+            with self.subTest(user=user, args=args):
+                rc, out, err = self.pbox("mac", *args, user=user)
+                self.assertEqual(rc, 23, err)
+                self.assertEqual(out, "".join(arg + "\0" for arg in args))
+                self.assertEqual(self.calls(), [])
+
     def test_up_without_a_flavor_fails_prints_the_menu_and_calls_nothing(self):
         for args in (("up",), ("up", "3"), ("up", "3", "--fallback"), ("capacity",)):
             with self.subTest(args=args):
                 rc, out, err = self.pbox(*args)
                 self.assertEqual(rc, 2, err)
-                self.assertEqual(self.calls(), [], "not one AWS call, so nothing is launched")
+                self.assertEqual(self.survey_reads_only(), True, "only the spot survey is read, so nothing is launched")
                 self.assertEqual(out, "")
                 self.assertIn("needs a FLAVOR", err)
                 for f in script_menu():
@@ -985,7 +1033,8 @@ class ScriptRuns(unittest.TestCase):
         self.assertEqual(self.launched_types(), [])
 
     def test_local_nvme_requires_kvm_up_or_capacity_before_aws_calls(self):
-        for args in (("up", "storage-96"), ("capacity", "kvm-gpu-64"), ("status",), ("up",)):
+        for args in (("up", "storage-96"), ("up", "kvm-64"), ("capacity", "kvm-64"),
+                     ("capacity", "kvm-gpu-64"), ("status",), ("up",)):
             with self.subTest(args=args):
                 rc, _, err = self.pbox(*args, "--local-nvme")
                 self.assertEqual(rc, 2, err)
@@ -1034,9 +1083,9 @@ class ScriptRuns(unittest.TestCase):
     def test_a_member_picks_a_flavor_too_and_never_kvm(self):
         rc, _, err = self.pbox("up", user="colin")
         self.assertEqual(rc, 2, err)
-        self.assertEqual(self.calls(), [])
+        self.assertTrue(self.survey_reads_only(), "only the spot survey is read")
         self.assertNotIn("kvm-", err)
-        for f in ("kvm-96", "kvm-gpu-64"):
+        for f in ("kvm-64", "kvm-96", "kvm-gpu-64"):
             rc, _, err = self.pbox("up", f, user="colin")
             self.assertEqual(rc, 2, err)
             self.assertEqual(self.launched_types(), [])
@@ -1044,10 +1093,39 @@ class ScriptRuns(unittest.TestCase):
         self.assertEqual(rc, 3, err)
         self.assertEqual(self.launched_types(), script_menu()["memory-32"][4])
 
-    def test_flavors_lists_the_menu_with_types_and_needs_no_aws(self):
+    def survey_reads_only(self):
+        return all(c[:2] == ["ssm", "get-parameter"] and "/infra/pbox-spot" in c for c in self.calls())
+
+    def test_flavors_shows_the_nightly_spot_survey_beside_each_flavor(self):
+        made = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=5)
+        survey = json.dumps({"generated_at": made.strftime("%Y-%m-%dT%H:%M:%SZ"), "flavors": {
+            "compute-32": {"home": [9, "us-east-2c", 0.4207, "c9g.8xlarge"], "best": [[9, "us-west-2d", 0.3903, "c8gd.8xlarge"]]},
+            "storage-32": {"home": [3, "us-east-2c", 0.67, "i4g.8xlarge"], "best": [[3, "us-east-2a", 0.5765, "i4g.8xlarge"]],
+                           "types": 2},
+            "general-32": {"error": "InvalidParameterValue"}}})
+        rc, _, err = self.pbox("flavors", FAKE_SPOT=survey)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.survey_reads_only())
+        self.assertIn("now: home 9 us-east-2c $0.42/hr (c9g.8xlarge)  |  best elsewhere (--fallback): 9 us-west-2d $0.39/hr (c8gd.8xlarge)", err)
+        self.assertIn("now: home 3 us-east-2c $0.67/hr (i4g.8xlarge)", err)
+        self.assertIn("[only 2 type(s): AWS scores that low whatever the capacity", err)
+        self.assertIn("now: survey: InvalidParameterValue", err)
+        self.assertIn("5 h old): score 1-10", err)
+        self.assertIn("prefer one whose home score is 7 or more", err)
+        # A member launches only at home: no other AZs.
+        _, _, err = self.pbox("flavors", user="skevh", FAKE_SPOT=survey)
+        self.assertIn("now: home 9 us-east-2c $0.42/hr (c9g.8xlarge)\n", err)
+        self.assertNotIn("best elsewhere", err)
+        # An old survey says so.
+        old = json.loads(survey); old["generated_at"] = "2026-11-01T10:00:00Z"
+        _, _, err = self.pbox("flavors", FAKE_SPOT=json.dumps(old))
+        self.assertIn("STALE", err)
+
+    def test_flavors_lists_the_menu_with_types_and_without_a_survey(self):
         rc, _, err = self.pbox("flavors")
         self.assertEqual(rc, 0)
-        self.assertEqual(self.calls(), [])
+        self.assertTrue(self.survey_reads_only())
+        self.assertNotIn("now:", err)
         self.assertIn("types, in order: c8g.48xlarge c9g.48xlarge", err)
         self.assertIn("kvm-192", err)
         _, _, err = self.pbox("flavors", user="skevh")
