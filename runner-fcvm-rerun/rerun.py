@@ -42,6 +42,8 @@ RERUN_CONCLUSIONS = ('failure', 'cancelled')
 SPOT_LOOKBACK = timedelta(hours=2)
 RERUN_WINDOW = timedelta(hours=6)
 RERUN_RECORD_DAYS = 7
+DISCOVERY_STATUSES = ('in_progress', 'failure')
+RUNS_PER_PAGE = 100
 MAX_RUN_PAGES = 3
 LATEST_JOB_PAGES = 10
 GITHUB_TIMEOUT = 15
@@ -354,105 +356,113 @@ def discover_lost_jobs(repo, spot_hosts, token, deadline=None):
         return []
     earliest_reclaim = min(reclaimed_times) - timedelta(minutes=10)
     known = known_job_ids(repo)
+    seen_runs = set()
     created = []
     timestamp = int(now().timestamp())
 
-    for page in range(1, MAX_RUN_PAGES + 1):
-        if not has_time(deadline):
-            break
-        runs = github('GET', f'/repos/{repo}/actions/runs?per_page=30&page={page}', token).get('workflow_runs') or []
-        if not runs:
-            break
-        oldest_updated = None
-        for run in runs:
+    # GitHub lists workflow runs newest created_at first, not updated_at first, so a rerun of an
+    # older PR sits behind pages of newer runs. Querying active (in_progress) and failed (failure)
+    # runs at per_page=100 without stopping early on an older updated_at reaches old reruns while
+    # still skipping stale runs before fetching /jobs (#1386).
+    for status in DISCOVERY_STATUSES:
+        for page in range(1, MAX_RUN_PAGES + 1):
             if not has_time(deadline):
                 break
-            updated = parse_time(run.get('updated_at'))
-            if updated is not None and (oldest_updated is None or updated < oldest_updated):
-                oldest_updated = updated
-            if updated is not None and updated < earliest_reclaim:
-                continue
-            if run.get('status') == 'completed' and run.get('conclusion') == 'cancelled':
-                continue
-            run_id = run.get('id')
-            if run_id is None:
-                continue
-            for jpage in range(1, LATEST_JOB_PAGES + 1):
+            runs = github(
+                'GET',
+                f'/repos/{repo}/actions/runs?status={status}&per_page={RUNS_PER_PAGE}&page={page}',
+                token,
+            ).get('workflow_runs') or []
+            if not runs:
+                break
+            for run in runs:
                 if not has_time(deadline):
                     break
-                jobs = github(
-                    'GET',
-                    f'/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={jpage}',
-                    token,
-                ).get('jobs') or []
-                for job in jobs:
-                    job_id = str(job.get('id') or '')
-                    if not job_id or job_id in known:
-                        continue
-                    if job.get('status') != 'completed' or job.get('conclusion') not in RERUN_CONCLUSIONS:
-                        continue
-                    match = RUNNER_INSTANCE_NAME.fullmatch(str(job.get('runner_name') or ''))
-                    if not match:
-                        continue
-                    iid = match.group(1)
-                    host = spot_hosts.get(iid)
-                    if not host:
-                        continue
-                    reclaim_dt = parse_time(host.get('reclaimed_at'))
-                    ended_dt = parse_time(job.get('completed_at'))
-                    if not (reclaim_dt and ended_dt):
-                        continue
-                    if reclaim_dt > ended_dt:
-                        # Host was reclaimed only after the job ended: a real failure, never rerun.
-                        emit(event='fcvm_spot_after_job_end', repo=repo, job_id=job_id, instance=iid,
-                             reclaimed_at=host.get('reclaimed_at'), completed_at=str(job.get('completed_at')))
+                run_id = run.get('id')
+                if run_id is None or run_id in seen_runs:
+                    continue
+                seen_runs.add(run_id)
+                updated = parse_time(run.get('updated_at'))
+                if updated is not None and updated < earliest_reclaim:
+                    continue
+                if run.get('status') == 'completed' and run.get('conclusion') == 'cancelled':
+                    continue
+                for jpage in range(1, LATEST_JOB_PAGES + 1):
+                    if not has_time(deadline):
+                        break
+                    jobs = github(
+                        'GET',
+                        f'/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={jpage}',
+                        token,
+                    ).get('jobs') or []
+                    for job in jobs:
+                        job_id = str(job.get('id') or '')
+                        if not job_id or job_id in known:
+                            continue
+                        if job.get('status') != 'completed' or job.get('conclusion') not in RERUN_CONCLUSIONS:
+                            continue
+                        match = RUNNER_INSTANCE_NAME.fullmatch(str(job.get('runner_name') or ''))
+                        if not match:
+                            continue
+                        iid = match.group(1)
+                        host = spot_hosts.get(iid)
+                        if not host:
+                            continue
+                        reclaim_dt = parse_time(host.get('reclaimed_at'))
+                        ended_dt = parse_time(job.get('completed_at'))
+                        if not (reclaim_dt and ended_dt):
+                            continue
+                        if reclaim_dt > ended_dt:
+                            # Host was reclaimed only after the job ended: a real failure, never rerun.
+                            emit(event='fcvm_spot_after_job_end', repo=repo, job_id=job_id, instance=iid,
+                                 reclaimed_at=host.get('reclaimed_at'), completed_at=str(job.get('completed_at')))
+                            known.add(job_id)
+                            continue
+                        attempt = int(job.get('run_attempt') or run.get('run_attempt') or 1)
+                        parent = rerun_parent(repo, {'id': job_id, 'run_id': run_id, 'name': job.get('name')}, attempt)
+                        if parent:
+                            emit(event='fcvm_spot_already_rerun', repo=repo, job_id=job_id,
+                                 parent_job_id=parent['job_id'], instance=iid)
+                            known.add(job_id)
+                            continue
+                        rec = {
+                            'job': job_id,
+                            'job_id': job_id,
+                            'run_id': str(run_id),
+                            'run_attempt': attempt,
+                            'name': str(job.get('name') or ''),
+                            'instance': iid,
+                            'region': str(host.get('region') or ''),
+                            'reclaimed_at': str(host.get('reclaimed_at') or ''),
+                            'conclusion': str(job.get('conclusion')),
+                            'completed_at': str(job.get('completed_at') or ''),
+                            'state': 'spot',
+                            'first_seen': timestamp,
+                            'called': False,
+                        }
+                        try:
+                            dynamodb.put_item(
+                                TableName=RERUNS_TABLE,
+                                Item={
+                                    'repo': {'S': repo},
+                                    'ttl': {'N': str(timestamp + RERUN_RECORD_DAYS * 86400)},
+                                    **{k: ddb(v) for k, v in rec.items()},
+                                },
+                                ConditionExpression='attribute_not_exists(job)',
+                            )
+                        except dynamodb.exceptions.ConditionalCheckFailedException:
+                            known.add(job_id)
+                            continue
                         known.add(job_id)
-                        continue
-                    attempt = int(job.get('run_attempt') or run.get('run_attempt') or 1)
-                    parent = rerun_parent(repo, {'id': job_id, 'run_id': run_id, 'name': job.get('name')}, attempt)
-                    if parent:
-                        emit(event='fcvm_spot_already_rerun', repo=repo, job_id=job_id,
-                             parent_job_id=parent['job_id'], instance=iid)
-                        known.add(job_id)
-                        continue
-                    rec = {
-                        'job': job_id,
-                        'job_id': job_id,
-                        'run_id': str(run_id),
-                        'run_attempt': attempt,
-                        'name': str(job.get('name') or ''),
-                        'instance': iid,
-                        'region': str(host.get('region') or ''),
-                        'reclaimed_at': str(host.get('reclaimed_at') or ''),
-                        'conclusion': str(job.get('conclusion')),
-                        'completed_at': str(job.get('completed_at') or ''),
-                        'state': 'spot',
-                        'first_seen': timestamp,
-                        'called': False,
-                    }
-                    try:
-                        dynamodb.put_item(
-                            TableName=RERUNS_TABLE,
-                            Item={
-                                'repo': {'S': repo},
-                                'ttl': {'N': str(timestamp + RERUN_RECORD_DAYS * 86400)},
-                                **{k: ddb(v) for k, v in rec.items()},
-                            },
-                            ConditionExpression='attribute_not_exists(job)',
-                        )
-                    except dynamodb.exceptions.ConditionalCheckFailedException:
-                        known.add(job_id)
-                        continue
-                    known.add(job_id)
-                    created.append(rec)
-                    emit(event='fcvm_spot_job_lost', repo=repo, job_id=job_id, run_id=str(run_id),
-                         instance=iid, region=rec['region'], reclaimed_at=rec['reclaimed_at'],
-                         completed_at=rec['completed_at'])
-                    count_spot(repo, 'SpotLost')
-                if len(jobs) < 100:
-                    break
-        if len(runs) < 30 or (oldest_updated is not None and oldest_updated < earliest_reclaim):
-            break
+                        created.append(rec)
+                        emit(event='fcvm_spot_job_lost', repo=repo, job_id=job_id, run_id=str(run_id),
+                             instance=iid, region=rec['region'], reclaimed_at=rec['reclaimed_at'],
+                             completed_at=rec['completed_at'])
+                        count_spot(repo, 'SpotLost')
+                    if len(jobs) < 100:
+                        break
+            if len(runs) < RUNS_PER_PAGE:
+                break
     return created
 
 
