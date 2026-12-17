@@ -26,14 +26,13 @@ variable "fcvm_ami_factory_paused" {
 
 # The renders track (ejc3/fcvm fleet/ami/README.md, "The renders track"): pages mode's arm64 host image, built by a
 # CodeBuild project of its own (fcvm-fleet-image-factory-renders) on m8gd.metal-24xl, with its own queue, slots, lease,
-# release pointer (/fcvm-fleet/ami-release-renders) and failure record (dispatch.py, publish.py). Off until ejc3/fcvm's
-# executor has the track on main: an executor without it ignores FLEET_AMI_TRACK and runs the pair's flow, which the broker
-# refuses at its first launch (the renders build may use only renders slots), so every request would cost a failed build.
+# release pointer (/fcvm-fleet/ami-release-renders) and failure record (dispatch.py, publish.py). Enabled now that
+# ejc3/fcvm's executor carries FLEET_AMI_TRACK=renders on main (fleet/ami/pipeline.py, fleet/ami/renders/).
 # fcvm_ami_pipeline_enabled and fcvm_ami_factory_paused apply to this track as to the pair.
 variable "fcvm_ami_renders_track_enabled" {
   description = "Build the renders host image on its own factory track for every admitted request"
   type        = bool
-  default     = false
+  default     = true
 }
 
 locals {
