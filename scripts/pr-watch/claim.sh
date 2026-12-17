@@ -6,6 +6,10 @@
 #                     /pr-watch job and stop). Under flock, so sessions racing each other get one owner.
 #   claim.sh status   prints "fresh" or "stale" (the SessionStart hook's question: has any session run it lately?).
 #
+# Each claim that owns the watch also publishes PRWatch/Heartbeat to CloudWatch (us-west-1), in the background and best
+# effort: a failed or slow publish never changes the answer or delays it. The alarm pr-watch-silent (pr-watch-alarm.tf)
+# fires when no run has claimed for 90 minutes, three missed runs (#1260). PR_WATCH_METRIC=0 skips the publish.
+#
 # A session is named by its messaging socket (CLAUDE_CODE_MESSAGING_SOCKET, one per Claude process), falling back to the
 # parent process id. Nothing about a session's liveness is guessed: a watch that stops running (its session ended, its
 # 7-day job expired, nobody ever prompted it) simply stops refreshing, and after 45 minutes another session takes over.
@@ -37,6 +41,10 @@ claim)
   fi
   printf '%s %s\n' "$now" "$me" >"$beat.tmp" && mv "$beat.tmp" "$beat"
   echo owner
+  if [[ "${PR_WATCH_METRIC:-1}" != 0 ]]; then
+    (timeout 20 aws cloudwatch put-metric-data --region us-west-1 --namespace PRWatch --metric-name Heartbeat \
+      --value 1 --unit Count </dev/null >/dev/null 2>&1 9>&- &) || true   # 9>&-: the publish must not hold the claim lock
+  fi
   ;;
 *)
   echo "usage: $0 claim|status" >&2

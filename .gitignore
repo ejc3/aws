@@ -1,5 +1,7 @@
 # Terraform
 .terraform/
+# A module's lock file is a by-product of its mocked tests; the root's lock file pins the providers.
+/modules/*/.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 terraform.tfvars

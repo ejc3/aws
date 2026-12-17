@@ -31,9 +31,12 @@ class ParityTests(unittest.TestCase):
         self.assertIn("[aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn, aws_iam_role.dolphin_maps_loop.arn]",
                       read("dolphin-maps-loop.tf"))
         self.assertIn("[aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]", read("claw-master-dashboard-site.tf"))
+        self.assertIn("instabox_api_key_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]", read("dev-ai-services.tf"))
+        self.assertIn("Resource = [aws_secretsmanager_secret.abliteration_api_key.arn, aws_secretsmanager_secret.instabox_api_key.arn]",
+                      read("constellation-account.tf"))  # the metal boxes' grant
         secrets = TF.split("nextjs_dev_parity_secrets = concat(", 1)[1].split("\n  )\n", 1)[0]
         for name in ("turso_api_token", "claw_master_backup_key", "dolphin_relay_signup", "dolphin_maps_pems",
-                     "claw_master_dashboard_agent_access", "dolphin_films"):
+                     "claw_master_dashboard_agent_access", "abliteration_api_key", "instabox_api_key", "dolphin_films"):
             self.assertIn(f"aws_secretsmanager_secret.{name}", secrets, name)
         self.assertIn('if startswith(k, "nonprod/")', secrets)  # never production's
 
@@ -50,7 +53,24 @@ class ParityTests(unittest.TestCase):
             self.assertIn(f'"{action}"', member, action)
         for res in ("aws_cloudwatch_log_group.claw_master_server.arn", "aws_s3_bucket.dolphin_maps_loop.arn"):
             self.assertIn(res, member, res)
-        self.assertIn('Action   = "sts:AssumeRole"', member)  # constellation's apply role, as Dolphin's
+        self.assertIn('Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]', member)  # constellation's apply role, as Dolphin's
+
+    def test_cost_read_is_read_only_for_the_owner_and_fcvm_and_denied_to_members(self):
+        # #1291, #1293: the daily CI cost pass reads the billed cost and the budgets, and nothing else.
+        stmt = read("applied-status.tf").split("dev_box_read_cost_statement = {", 1)[1].split("\n  }\n", 1)[0]
+        actions = re.search(r"Action\s+= \[([^]]*)\]", stmt).group(1)
+        self.assertEqual(sorted(a.strip().strip('"') for a in actions.split(",")),
+                         ["budgets:ViewBudget", "ce:GetCostAndUsage", "ce:GetDimensionValues", "ce:GetTags"])
+        self.assertIn('Effect   = "Allow"', stmt)
+        parity = TF.split('resource "aws_iam_policy" "nextjs_dev_fcvm_parity"', 1)[1]
+        self.assertIn("local.dev_box_read_cost_statement", parity)
+        self.assertIn('merge(local.dev_box_read_cost_statement, { Condition = { StringEquals = { "ec2:SourceInstanceARN" = '
+                      'local.constellation_applier_instance_arn } } })', read("constellation-account.tf"))
+        member = CT.split("nextjs_ct_deny_member = [", 1)[1].split("\n  ]\n", 1)[0]
+        roles = member.split('Sid      = "OwnerOnlyRoles"', 1)[1].split("},", 1)[0]
+        self.assertIn('Effect   = "Deny"', roles)
+        self.assertIn('Action   = ["sts:AssumeRole", "ce:*", "budgets:ViewBudget"]', roles)
+        self.assertIn('Resource = "*"', roles)
 
     def test_members_keep_exactly_haiku_and_deepseek(self):
         keep = TF.split("nextjs_ct_member_bedrock = [", 1)[1].split("\n  ]\n", 1)[0]

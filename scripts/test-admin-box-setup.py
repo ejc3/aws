@@ -27,8 +27,13 @@ def rendered(template):
     return template.replace("$${", "${").replace("%%{", "%{")
 
 
-ADMIN_SCRIPT = rendered(between(ADMIN_TF, "jumpbox_2_user_data = <<-SCRIPT\n", "\nSCRIPT\n"))
-ET = between(ADMIN_SCRIPT, "# ---------------------------------------------------------------- eternal terminal (prebuilt)\n",
+ET_PINS = (("${local.et_release.version}", "9.9.9"), ("${local.et_release.sha256.aarch64}", "PIN_AARCH64"),
+           ("${local.et_release.sha256.x86_64}", "PIN_X86_64"))
+_ADMIN_TF = ADMIN_TF
+for _ref, _value in ET_PINS:
+    _ADMIN_TF = _ADMIN_TF.replace(_ref, _value)
+ADMIN_SCRIPT = rendered(between(_ADMIN_TF, "jumpbox_2_user_data = <<-SCRIPT\n", "\nSCRIPT\n"))
+ET = between(ADMIN_SCRIPT, "# ---------------------------------------------------------------- eternal terminal (pinned 7.x build)\n",
              "# ---------------------------------------------------------------- shell env")
 KEY = between(ADMIN_SCRIPT, "# ---------------------------------------------------------------- fcvm-ec2 key\n",
               'echo "admin box ready"')
@@ -61,7 +66,7 @@ class AdminBoxScriptTests(unittest.TestCase):
                              capture_output=True, check=True).stdout
         return os.path.basename(out) if out else ""
 
-    def test_a_working_etserver_of_any_version_is_kept(self):
+    def test_a_working_etserver_is_found_when_none_is_pinned_for_the_arch(self):
         version_6 = '#!/bin/sh\necho "et version 6.2.11"\nexit 1\n'
         self.assertEqual(self.select_et(usr_local=version_6), "usr-local-etserver")
         self.assertEqual(self.select_et(usr_bin="#!/bin/sh\nexit 1\n", usr_local=version_6), "usr-local-etserver")
@@ -69,11 +74,60 @@ class AdminBoxScriptTests(unittest.TestCase):
                          "usr-bin-etserver")
         self.assertEqual(self.select_et(), "")
 
-    def test_install_only_without_a_working_etserver_and_never_restarts(self):
-        self.assertIn('if [ -z "$ET_BIN" ]; then', ET)
-        self.assertIn("ExecStart=$ET_BIN --port 2022", ET)
-        self.assertNotRegex(ET, r"systemctl\s+(restart|stop|try-restart|reload-or-restart|kill)")
-        self.assertIn("systemctl enable --now etserver.service", ET)
+    def run_et(self, usr_bin=None, usr_local=None, good_checksum=True):
+        """Run the whole Eternal Terminal block with fake curl, apt-get, uname and systemctl in a temp root."""
+        tmp = Path(tempfile.mkdtemp())
+        stubs, root, dist = tmp / "stubs", tmp / "root", tmp / "dist"
+        for d in (stubs, root / "usr/bin", root / "usr/local/bin", root / "etc/systemd/system", dist):
+            d.mkdir(parents=True)
+        for name in ("et", "etserver", "etterminal"):
+            executable(dist / name, '#!/bin/sh\necho "et version 9.9.9"\n')
+        subprocess.run(["tar", "czf", str(tmp / "et.tgz"), "-C", str(dist), "et", "etserver", "etterminal"], check=True)
+        digest = subprocess.run(["sha256sum", str(tmp / "et.tgz")], capture_output=True, text=True,
+                                check=True).stdout.split()[0]
+        if usr_bin is not None:
+            executable(root / "usr/bin/etserver", usr_bin)
+        if usr_local is not None:
+            for name in ("et", "etserver", "etterminal"):
+                executable(root / "usr/local/bin" / name, usr_local)
+        executable(stubs / "uname", "#!/bin/sh\necho aarch64\n")
+        executable(stubs / "apt-get", "#!/bin/sh\nexit 0\n")
+        executable(stubs / "curl", f'#!/bin/bash\necho "$*" >> {tmp}/curl.log\n'
+                   f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp {tmp}/et.tgz "$2"; shift; done\n')
+        executable(stubs / "systemctl", f'#!/bin/sh\necho "$*" >> {tmp}/systemctl.log\n')
+        block = ET.replace("PIN_AARCH64", digest if good_checksum else "0" * 64)
+        for path in ("/usr/local/lib/et-previous", "/usr/local/bin/", "/usr/bin/", "/etc/systemd/system/"):
+            block = block.replace(path, f"{root}{path}")
+        r = subprocess.run(["bash", "-c", block], env={"PATH": f"{stubs}:/usr/bin:/bin"}, capture_output=True,
+                           text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        read = lambda p: p.read_text() if p.exists() else ""
+        return root, read(tmp / "systemctl.log"), read(tmp / "curl.log"), r.stdout
+
+    def test_another_version_is_replaced_by_the_pinned_build_and_restarted_once(self):
+        root, systemctl, curl, _ = self.run_et(usr_local='#!/bin/sh\necho "et version 6.2.11"\nexit 1\n')
+        self.assertIn("binaries-7.x/et-aarch64.tar.gz", curl)
+        self.assertIn("9.9.9", (root / "usr/bin/etserver").read_text())
+        self.assertFalse((root / "usr/local/bin/etserver").exists())
+        self.assertFalse((root / "usr/local/bin/etterminal").exists())
+        self.assertTrue((root / "usr/local/lib/et-previous/etserver").exists())
+        self.assertIn(f"ExecStart={root}/usr/bin/etserver --port 2022",
+                      (root / "etc/systemd/system/etserver.service").read_text())
+        self.assertEqual(systemctl.count("restart etserver.service"), 1)
+
+    def test_the_pinned_version_is_left_alone(self):
+        root, systemctl, curl, _ = self.run_et(usr_bin='#!/bin/sh\necho "et version 9.9.9"\n')
+        self.assertEqual(curl, "")
+        self.assertNotIn("restart", systemctl)
+        self.assertIn("enable --now etserver.service", systemctl)
+
+    def test_a_bad_checksum_keeps_the_current_build_and_never_restarts(self):
+        old = '#!/bin/sh\necho "et version 6.2.11"\n'
+        root, systemctl, _, out = self.run_et(usr_local=old, good_checksum=False)
+        self.assertIn("6.2.11", (root / "usr/local/bin/etserver").read_text())
+        self.assertFalse((root / "usr/bin/etserver").exists())
+        self.assertNotIn("restart", systemctl)
+        self.assertIn("not installed", out)
 
     def test_fcvm_key_is_never_overwritten_and_never_traced(self):
         self.assertIn('if [ -s "$FCVM_KEY_FILE" ]; then', KEY)

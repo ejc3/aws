@@ -132,6 +132,13 @@ elif "dolphin-maps/musickit" in a:
     if p == "DENIED":
         sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
     print(p)
+elif "lights/tracking-api-key" in a:
+    p = os.environ.get("FAKE_TRACKING")
+    if p is None:
+        sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
+    if p == "DENIED":
+        sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
+    print(p)
 elif "cloudflare-workers-deploy-token" in a:
     print("cfat_fake-deploy-token-value-for-the-test-0000000000")
 else:
@@ -167,7 +174,7 @@ class LoaderTests(unittest.TestCase):
             managed_json = json.dumps(self.FANTASY if args[:1] == ("dolphin-labs",) else self.MANAGED)
         env = dict(os.environ, PATH="%s:%s" % (self.tmp, os.environ["PATH"]), NPX_LOG=str(self.log),
                    NPX_STDIN=str(self.stdin), NPX_ENV=str(self.env), AWS_LOG=str(self.aws_log), AWS_PROFILE="example-profile")
-        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE"):
+        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING"):
             env.pop(k, None)
         env.update(extra_env)
         for name, value in (("FAKE_STAGE_JSON", stage_json), ("FAKE_MANAGED_JSON", managed_json)):
@@ -310,7 +317,8 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(json.loads(self.stdin.read_text()), {**payload, **extra})
 
     LIGHTS = {"LIGHTS_AWS_ACCESS_KEY_ID": "AKIAFAKELIGHTS000001", "LIGHTS_AWS_SECRET_ACCESS_KEY": "lights-secret-0123",
-              "LIGHTS_BEDROCK_REGION": "us-west-2", "LIGHTS_BEDROCK_MODEL": "us.anthropic.claude-haiku-5-5"}
+              "LIGHTS_BEDROCK_REGION": "us-west-2", "LIGHTS_BEDROCK_MODEL": "us.anthropic.claude-haiku-5-5",
+              "LIGHTS_ADMIN_SECRET": "test-admin-secret-0123", "APPLE_BUNDLE_ID": "dev.example.lights"}
 
     BROWSERBASE = {"BROWSERBASE_API_KEY": "test-browserbase-key", "BROWSERBASE_PROJECT_ID": "test-browserbase-project"}
 
@@ -365,6 +373,35 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("lights", managed_json=None, FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE))
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("workers-stage/lights/terraform", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    FAMILY_MCP = {"ACCESS_CLIENT_ID": "test-client-id", "ACCESS_CLIENT_SECRET": "test-client-secret-0123",
+                  "ACCESS_AUTHORIZATION_URL": "https://team.example/authorization", "ACCESS_TOKEN_URL": "https://team.example/token",
+                  "ACCESS_JWKS_URL": "https://team.example/jwks", "ACCESS_ISSUER": "https://team.example",
+                  "ORBIT_API": "https://api.example", "FAMILY_SERVICE_SECRET": "test-family-service-0123"}
+
+    def test_family_mcp_loads_terraforms_container_into_its_worker_in_this_account(self):
+        r, out = self.run_loader("family-mcp", stage_json=json.dumps(self.FAMILY_MCP), managed_json=None)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), self.FAMILY_MCP)
+        self.assertIn("secret bulk --name family-mcp-stage", self.log.read_text())
+        calls = self.aws_calls()
+        self.assertFalse([c for c in calls if "assume-role" in c or "/terraform" in c])
+        self.assertTrue([c for c in calls if "--secret-id workers-stage/family-mcp " in c])
+        for secret in ("test-client-secret-0123", "test-family-service-0123"):
+            self.assertNotIn(secret, out)
+            self.assertNotIn(secret, self.log.read_text())
+
+    def test_family_mcp_refuses_a_missing_name_or_the_site_var_before_cloudflare(self):
+        for name in sorted(self.FAMILY_MCP):
+            partial = {k: v for k, v in self.FAMILY_MCP.items() if k != name}
+            r, out = self.run_loader("family-mcp", stage_json=json.dumps(partial), managed_json=None)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("missing required names: " + name, out)
+        r, out = self.run_loader("family-mcp", stage_json=json.dumps(dict(self.FAMILY_MCP, FAMILY_SITE_URL="https://site.example")),
+                                 managed_json=None)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAMILY_SITE_URL is a var", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_other_sites_never_assume_a_role(self):
@@ -437,6 +474,41 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("AccessDeniedException", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_lights_gets_the_tracking_key_from_this_account_and_no_other_site_reads_it(self):
+        key = "test-tracking-key-0123456789"
+        r, out = self.run_loader("lights", managed_json=json.dumps(self.LIGHTS), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING=key)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.LIGHTS, **self.BROWSERBASE, "LIGHTS_TRACKING_API_KEY": key})
+        self.assertIn("LIGHTS_TRACKING_API_KEY", out)
+        read = [c for c in self.aws_calls() if "lights/tracking-api-key" in c]
+        self.assertEqual(len(read), 1, read)
+        self.assertIn("KEY=- PROFILE=example-profile", read[0])
+        self.assertNotIn(key, out + self.log.read_text())
+        for site in ("imagine", "dolphin-maps"):
+            self.aws_log.unlink(missing_ok=True)
+            r, out = self.run_loader(site, stage_json=json.dumps({"AUTH_SECRET": "dolphin-value-0123456789"}), FAKE_TRACKING=key)
+            self.assertEqual(r.returncode, 0, out)
+            self.assertFalse([c for c in self.aws_calls() if "tracking" in c], site)
+            self.assertNotIn("LIGHTS_TRACKING_API_KEY", self.stdin.read_text())
+
+    def test_lights_loads_without_a_tracking_value_and_refuses_a_denied_read(self):
+        r, out = self.run_loader("lights", managed_json=json.dumps(self.LIGHTS), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("lights/tracking-api-key has no value yet", out)
+        self.assertNotIn("LIGHTS_TRACKING_API_KEY", self.stdin.read_text())
+        self.log.unlink()
+        r, out = self.run_loader("lights", managed_json=json.dumps(self.LIGHTS), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING="DENIED")
+        self.assertEqual(r.returncode, 1, out)
+        self.assertIn("AccessDeniedException", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_the_tracking_name_cannot_also_come_from_terraform(self):
+        managed = {**self.LIGHTS, "LIGHTS_TRACKING_API_KEY": "from-terraform-0123"}
+        r, out = self.run_loader("lights", managed_json=json.dumps(managed), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING="test-tracking-key-0123456789")
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("LIGHTS_TRACKING_API_KEY is in both", out)
+        self.assertFalse(self.log.exists())
 
 if __name__ == "__main__":
     unittest.main(buffer=True)

@@ -76,6 +76,24 @@ resource "cloudflare_zone_setting" "gww_always_use_https" {
   value      = "on"
 }
 
+# IMAGE TRANSFORMATIONS, for the share-preview Worker (dolphin-labs#3290). The preview renderer reads a podcast's artwork
+# through `fetch(url, { cf: { image: { width: 640, ... } } })` so a 3000 px cover arrives at the size a card draws
+# (web/lib/og/images.ts). With this off the request returns the original, which the renderer refuses over 4 MB: the
+# card is then the branded one (the Worker logs `og_picture` with outcome `too_big`, counted in Workers Logs).
+#
+# COST: Cloudflare Images transformations are billed per unique transformation a month: the first 5,000 are free and
+# each 1,000 after cost $0.50 (the same source image at the same size is one, however often it is read). The
+# renderer asks for one size of each distinct artwork once per card version, and caches the card, so a month's count
+# is the number of distinct shows and episodes shared: hundreds, inside the free allowance. Zero on a month with no
+# shares. Revert by setting `off`.
+#
+# CREDENTIAL: Zone Settings write on this zone, as for always_use_https above.
+resource "cloudflare_zone_setting" "gww_image_resizing" {
+  zone_id    = var.gww_zone_id
+  setting_id = "image_resizing"
+  value      = "on"
+}
+
 resource "cloudflare_ruleset" "gww_redirects" {
   zone_id     = var.gww_zone_id
   name        = "gamesworthwatching.com redirects"
@@ -97,6 +115,65 @@ resource "cloudflare_ruleset" "gww_redirects" {
         }
       }
       enabled = true
+    },
+  ]
+}
+
+# The Free plan's one rate-limiting rule: per address (and data centre), 10 s window, 10 s block, on the two anonymous
+# routes that read or write per request with no cache in front of a varied query: Photos' team search
+# (/api/media/search, dolphin-labs-hq/dolphin-labs#1609: each distinct query reads up to about 18 game records) and the
+# app-health beacon (/api/app-health, #1885: each report counts toward the alarms the app's decode errors raise). The
+# busiest address on either route over 2026-11-27/28 made 10 requests in a minute (GraphQL analytics,
+# httpRequestsAdaptiveGroups by address and minute), so 60 in 10 s is six times a whole busy minute packed into ten
+# seconds, room for many phones behind one carrier address, and far below a script varying the query to miss the cache.
+resource "cloudflare_ruleset" "gww_rate_limit" {
+  zone_id     = var.gww_zone_id
+  name        = "gamesworthwatching.com rate limiting"
+  description = "Anonymous per-request routes (gamesworthwatching-zone.tf)"
+  kind        = "zone"
+  phase       = "http_ratelimit"
+
+  rules = [
+    {
+      ref         = "anonymous_routes_per_address"
+      description = "/api/media/search and /api/app-health: at most 60 requests per address in 10 s"
+      expression  = "(http.request.uri.path in {\"/api/media/search\" \"/api/app-health\"})"
+      action      = "block"
+      ratelimit = {
+        characteristics     = ["ip.src", "cf.colo.id"]
+        period              = 10
+        requests_per_period = 60
+        mitigation_timeout  = 10
+      }
+      enabled = true
+    },
+  ]
+}
+
+# A managed challenge for one kind of automated client on the game pages (issue #1327, dolphin-labs-hq/dolphin-labs#5532).
+# Since 2026-12-10 a client has fetched /game/<season>/<league>-<id> pages through exits outside the US, about 110
+# requests a half hour, most taking over 4 s, so the Worker's server render times out (the dolphin-worker-error-logs
+# alarm, 2026-12-12). It speaks HTTP/1.1 with no cookie and a browser's User-Agent from a different consumer ISP and
+# country each time, so a per-address rate limit never sees it (and the zone's one Free-plan rate-limiting rule is
+# gww_rate_limit's). GraphQL analytics for /game/* over the 23 hours to 2026-12-12 11:30 UTC: 37,309 requests, 6,421 of
+# them HTTP/1.1, 5,693 of those from no known bot, mostly Brazil, Argentina, Singapore, Pakistan and other countries
+# outside the US, claiming Chrome or Firefox; browsers people use speak HTTP/2 or 3 (30,888 of the rest). Search engines,
+# AI crawlers and link previews are known bots (cf.client.bot) and pass. A managed challenge, not a block: a person
+# behind an HTTP/1.1 proxy is asked to pass a check once and gets the cookie that skips the rule.
+resource "cloudflare_ruleset" "gww_waf" {
+  zone_id     = var.gww_zone_id
+  name        = "gamesworthwatching.com custom rules"
+  description = "Automated clients on the game pages (gamesworthwatching-zone.tf)"
+  kind        = "zone"
+  phase       = "http_request_firewall_custom"
+
+  rules = [
+    {
+      ref         = "game_pages_http1_no_cookie"
+      description = "/game/*: HTTP/1.x with no cookie from no known bot gets a managed challenge (#1327)"
+      expression  = "(starts_with(http.request.uri.path, \"/game/\") and http.request.version in {\"HTTP/1.0\" \"HTTP/1.1\"} and http.cookie eq \"\" and not cf.client.bot)"
+      action      = "managed_challenge"
+      enabled     = true
     },
   ]
 }

@@ -517,7 +517,10 @@ class TerraformTests(unittest.TestCase):
         policy = block(AI_TF, "aws_secretsmanager_secret_policy", "run_cloud_api_key")
         self.assertIn('Effect    = "Deny"', policy)
         self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.run_cloud_api_key_readers)', policy)
-        self.assertIn("run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn])", AI_TF)
+        # The reaper, the broker (run-cloud-broker.tf) and the spend crawl (spend-crawl.tf, the billing counters), and
+        # nobody else beyond ElevenLabs' readers.
+        self.assertIn("run_cloud_api_key_readers = concat(local.elevenlabs_readers, [aws_iam_role.run_cloud_reaper.arn, "
+                      "aws_iam_role.run_cloud_broker.arn, aws_iam_role.spend_crawl.arn])", AI_TF)
         self.assertIn("elevenlabs_readers = [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn]", AI_TF,
                       "ElevenLabs keeps its two readers")
         # No other secret, here or anywhere, names the reaper.
@@ -525,7 +528,8 @@ class TerraformTests(unittest.TestCase):
         self.assertEqual(AI_TF.count("aws_iam_role.run_cloud_reaper"), 1)
         for path in ROOT.glob("*.tf"):
             if path.name not in ("run-cloud-reaper.tf", "dev-ai-services.tf"):
-                self.assertNotIn("run_cloud_reaper", path.read_text(), path.name)
+                # The broker's precondition reads var.run_cloud_reaper_max_age_minutes; only the reaper's role is pinned.
+                self.assertNotIn("aws_iam_role.run_cloud_reaper", path.read_text(), path.name)
 
     def test_the_numbers_are_variables_with_defaults_wired_into_the_environment(self):
         for var, default, env in (("run_cloud_reaper_idle_minutes", 10, "IDLE_MINUTES"),

@@ -121,6 +121,73 @@ class Build(Base):
         self.assertEqual(self.run_(BIN / "mac-build", "sh", "-c", "exit 7").returncode, 7)
 
 
+class Device(Base):
+    A = "00008120-000A1B2C3D4E5F60"
+    B = "00008101-000A1B2C3D4E5F61"
+
+    def setUp(self):
+        super().setUp()
+        lst = self.temp / "list"
+        lst.write_text(f"Name  Identifier  State\nexample-phone-a  {self.A}  connected\nexample-phone-b  {self.B}  connected\n")
+        self.env.update(MAC_DEVICE_DIR=str(self.temp / "devices"), MAC_DEVICE_LIST=f"cat {lst}", MAC_DEVICE_NOW="1000000")
+
+    def dev(self, *args, now=None):
+        env = dict(self.env, MAC_DEVICE_NOW=str(now)) if now else self.env
+        return self.run_(BIN / "mac-device", *args, env=env)
+
+    def test_take_blocks_others_and_release_frees(self):
+        self.assertEqual(self.dev("take", self.A, "--owner", "one", "--minutes", "30").returncode, 0)
+        r = self.dev("take", "phone-a", "--owner", "two", "--minutes", "30")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("held by one", r.stderr)
+        self.assertEqual(self.dev("take", self.B, "--owner", "two", "--minutes", "30").returncode, 0)
+        status = self.dev("--status").stdout
+        self.assertIn(f"{self.A} (example-phone-a): held by one", status)
+        self.assertIn("30 min left", status)
+        self.assertEqual(self.dev("release", self.A, "--owner", "one").returncode, 0)
+        self.assertIn(f"{self.A} (example-phone-a): free", self.dev("--status").stdout)
+        self.assertEqual(self.dev("take", self.A, "--owner", "two", "--minutes", "5").returncode, 0)
+
+    def test_only_the_holder_releases(self):
+        self.dev("take", self.A, "--owner", "one", "--minutes", "30")
+        r = self.dev("release", self.A, "--owner", "two")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("held by one", self.dev("--status").stdout)
+
+    def test_a_claim_expires_on_its_own(self):
+        self.dev("take", self.A, "--owner", "one", "--minutes", "10")
+        self.assertEqual(self.dev("take", self.A, "--owner", "two", "--minutes", "5", now=1000000 + 599).returncode, 1)
+        self.assertIn("free", self.dev("--status", now=1000000 + 600).stdout.splitlines()[0])
+        self.assertEqual(self.dev("take", self.A, "--owner", "two", "--minutes", "5", now=1000000 + 600).returncode, 0)
+        self.assertIn("held by two", self.dev("--status", now=1000000 + 601).stdout)
+
+    def test_the_holder_renews_and_the_cap_holds(self):
+        self.dev("take", self.A, "--owner", "one", "--minutes", "10")
+        self.assertEqual(self.dev("take", self.A, "--owner", "one", "--minutes", "60", now=1000300).returncode, 0)
+        self.assertIn("60 min left", self.dev("--status", now=1000300).stdout)
+        self.assertEqual(self.dev("take", self.A, "--owner", "one", "--minutes", "241").returncode, 2)
+
+    def test_every_name_for_a_phone_is_one_claim(self):
+        # devicectl with --columns UDID lists the CoreDevice identifier and the hardware UDID (Apple's own example).
+        core = "6A2F1B6C-0E3D-4A57-9C1B-2D8E7F6A5B4C"
+        lst = self.temp / "list-udid"
+        lst.write_text(f"Name  Hostname  Identifier  State  Model  UDID\n"
+                       f"example-phone-a  phone-a.local  {core}  connected  iPhone 14 Pro Max  {self.A}\n")
+        self.env["MAC_DEVICE_LIST"] = f"cat {lst}"
+        self.assertEqual(self.dev("take", "phone-a", "--owner", "one", "--minutes", "30").returncode, 0)
+        for name in (self.A, core, core.lower(), "example-phone-a"):
+            r = self.dev("take", name, "--owner", "two", "--minutes", "30")
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn("held by one", r.stderr)
+        self.assertEqual(sorted(p.name for p in (self.temp / "devices").iterdir() if not p.name.startswith(".")),
+                         [self.A], "one claim file, keyed by the UDID")
+        self.assertEqual(self.dev("release", core, "--owner", "one").returncode, 0)
+        self.assertIn(f"{self.A} (example-phone-a): free", self.dev("--status").stdout)
+
+    def test_an_unknown_name_is_refused(self):
+        self.assertEqual(self.dev("take", "no-such", "--owner", "one", "--minutes", "5").returncode, 2)
+
+
 class Lease(Base):
     def lease(self, *args, **kw):
         return self.run_(BIN / "mac-lease", *args, **kw)
@@ -450,6 +517,21 @@ esac
         self.assertEqual(self.selected_developer(), "unset")
         self.set_("--build-only")
         self.assertEqual(self.selected_developer(), "unset")
+
+    def nice_of_a_shell(self, **env):
+        shell_env = {"HOME": str(self.temp), "ZDOTDIR": str(self.temp), "PATH": "/usr/bin:/bin", **env}
+        return int(subprocess.check_output(["zsh", "-c", "ps -o nice= -p $$"], env=shell_env, text=True))
+
+    def test_on_the_mini_work_started_over_ssh_runs_at_nice_10_and_nothing_else_changes(self):
+        base = int(subprocess.check_output(["ps", "-o", "nice=", "-p", str(os.getpid())], text=True))
+        if base > 10:
+            self.skipTest("the test runner itself runs above nice 10")
+        self.set_("--build-only")
+        self.assertEqual(self.nice_of_a_shell(SSH_CONNECTION="198.51.100.7 50000 192.0.2.1 22"), 10)
+        self.assertEqual(self.nice_of_a_shell(), base, "a shell not started over SSH (launchd, the desktop) keeps its priority")
+        self.set_()
+        self.assertNotIn("renice", self.zshenv.read_text(), "only the mini lowers its SSH work")
+        self.assertEqual(self.nice_of_a_shell(SSH_CONNECTION="198.51.100.7 50000 192.0.2.1 22"), base)
 
     def resolved(self):
         # As an SSH command runs: non-interactive, non-login zsh, which reads only ~/.zshenv.
@@ -782,7 +864,7 @@ class Files(unittest.TestCase):
         for f in (BIN / "mac-build-shim", BIN / "peekaboo", ROOT / "scripts" / "mac" / "set-zshenv.sh",
                   ROOT / "scripts" / "mac" / "peekaboo-install.sh"):
             subprocess.run(["sh", "-n", str(f)], check=True)
-        for f in ("mac-lease", "mac-build"):
+        for f in ("mac-lease", "mac-build", "mac-device"):
             subprocess.run(["perl", "-c", str(BIN / f)], check=True, capture_output=True)
         if shutil.which("zsh"):
             for f in (BIN / "mac-gui", ROOT / "scripts" / "mac" / "install.zsh"):
@@ -808,16 +890,22 @@ class Files(unittest.TestCase):
             ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$OUT/args"\ncat > "$OUT/files.tar"\n')
             ssh.chmod(0o755)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], OUT=tmp)
-            build = {"install.zsh", "set-zshenv.sh", "bin/mac-build", "bin/mac-build-shim"}
+            agy = {"antigravity-install.sh", "antigravity-models.md", "antigravity-owner-models.pl"}
+            build = {"install.zsh", "set-zshenv.sh", "bin/mac-build", "bin/mac-build-shim", "bin/mac-device"}
             desktop = {"peekaboo-install.sh", "bin/mac-gui", "bin/mac-lease", "bin/peekaboo", "bin/mac-agents-md",
                        "mac-AGENTS.md"}
+            member = desktop - {"mac-AGENTS.md"} | {"member-mac-AGENTS.md"}
+            air = desktop - {"mac-AGENTS.md"} | {"air-AGENTS.md"}
             cleaner = {"install-artifact-cleaner.py", "bin/mac-artifact-clean"}
             mini = {"ios-toolchain.zsh", "mini-AGENTS.md", "bin/mac-agents-md"}
             for args, names, flag in [
-                (["mini"], build | mini, "--build-only"),
-                ([], build | desktop | cleaner, ""),
+                (["mini"], build | mini | agy, "--build-only"),
+                ([], build | desktop | cleaner | agy, ""),
                 (["mac", "--artifact-cleaner-only"], cleaner | {"bin/mac-build"}, ""),
-                (["colton-mac", "--update-peekaboo"], build | desktop, "--update-peekaboo"),
+                (["colton-mac", "--update-peekaboo"], build | member | agy, "--update-peekaboo"),
+                (["colin-mac"], build | member | agy, ""),
+                (["air"], build | air | agy, ""),
+                (["skevh-mac"], build | member, ""),
             ]:
                 subprocess.run([str(setup), *args], env=env, check=True)
                 with tarfile.open(dest / "files.tar") as archive:
@@ -859,6 +947,150 @@ class Files(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("zsh"), "needs zsh")
+class DeviceHealth(Base):
+    """mac-device health (ejc3/aws#1366): a hung CoreDeviceService is restarted unless a phone is claimed, and reported,
+    never as "no phone"; a phone unavailable for hours is flagged for a person."""
+
+    UDID = "00008120-000A1B2C3D4E5F60"
+    HUNG = "ERROR: Timed out waiting for CoreDeviceService to fully initialize. This is likely a bug in CoreDevice."
+    LIST = "Name   Hostname   Identifier   State   Model   Reality"
+
+    def setUp(self):
+        super().setUp()
+        self.devices = self.temp / "devices"
+        self.log = self.temp / "health.log"
+        self.calls = self.temp / "calls"
+        # A stand-in for the per-user helper: a real process this test may kill, listed by the fake ps.
+        self.helper = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (self.helper.kill(), self.helper.wait()))
+        ps = self.temp / "ps"
+        ps.write_text(f"#!/bin/sh\necho '{self.helper.pid} {os.getuid()} /System/Library/CoreDevice/CoreDeviceService'\n"
+                      f"echo '{self.helper.pid + 99999} {os.getuid()} /usr/libexec/CoreDeviceServiceHelper'\n"
+                      f"echo '{self.helper.pid + 99998} {os.getuid() + 1} /x/CoreDeviceService'\n")
+        ps.chmod(0o755)
+        self.env.update(MAC_DEVICE_DIR=str(self.devices), MAC_DEVICE_PS=str(ps), MAC_DEVICE_LOG=str(self.log),
+                        MAC_DEVICE_HEALTH_SETTLE="0", MAC_DEVICE_NOW="1000000")
+
+    def devicectl(self, *outputs):
+        """A fake listing that prints outputs[n] on its n-th call (the last one from then on)."""
+        fake = self.temp / "devicectl"
+        script = ["#!/bin/sh", f"n=$(wc -l < {self.calls} 2>/dev/null || echo 0); echo x >> {self.calls}"]
+        for i, out in enumerate(outputs):
+            cond = "true" if i == len(outputs) - 1 else f'[ "$n" -eq {i} ]'
+            script.append(f"if {cond}; then cat <<'OUT'\n{out}\nOUT\nexit 0; fi")
+        fake.write_text("\n".join(script) + "\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+
+    def health(self, now=1000000, **env):
+        return self.run_(BIN / "mac-device", "health", env=dict(self.env, MAC_DEVICE_NOW=str(now), **env))
+
+    def phone(self, state="connected"):
+        return f"{self.LIST}\nexample-phone   example.local   {self.UDID}   {state}   iPhone (iPhone15,3)   physical"
+
+    def test_a_hung_service_is_restarted_by_its_pid_and_listed_again(self):
+        self.devicectl(self.HUNG, self.phone())
+        r = self.health()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(self.helper.wait(timeout=5), "the helper's pid was killed")
+        self.assertIn("device service was hung and was restarted at", r.stdout)
+        self.assertIn("example-phone", r.stdout)
+        log = self.log.read_text()
+        self.assertIn(f"killed pid {self.helper.pid}\n", log)  # that pid only: not the Helper, not another user's
+        self.assertIn("device service answering again", log)
+
+    def test_a_held_claim_skips_the_restart_and_the_report_never_says_none(self):
+        self.devicectl(self.HUNG)
+        self.assertEqual(self.run_(BIN / "mac-device", "take", self.UDID, "--owner", "ui test", "--minutes", "30").returncode, 0)
+        r = self.health()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(self.helper.poll(), "nothing killed while a phone is claimed")
+        self.assertIn("device service not answering since", r.stdout)
+        self.assertIn("not restarted: a phone claim is held", r.stdout)
+        self.assertNotIn("None physical", r.stdout)
+        self.assertIn("restart skipped", self.log.read_text())
+        # --status says so too, above the phones.
+        status = self.run_(BIN / "mac-device", "--status").stdout
+        self.assertTrue(status.startswith("device service not answering since"), status)
+
+    def test_a_take_during_the_process_lookup_waits_for_the_kill_decision(self):
+        # Codex on #1370: the claim check and the kill hold the claims' lock together. The fake ps starts a take of
+        # the phone and waits 1 s: the take must block on the lock until health has decided, so it cannot land
+        # between the check and the kill.
+        self.devicectl(self.HUNG, self.phone())
+        marker = self.temp / "took"
+        take = (f"{BIN / 'mac-device'} take {self.UDID} --owner racer --minutes 30 > /dev/null 2>&1; "
+                f"date +%s.%N > {marker}")
+        ps = self.temp / "ps2"
+        ps.write_text(f"#!/bin/sh\n( {take} ) </dev/null >/dev/null 2>&1 &\nsleep 1\ndate +%s.%N > {self.temp / 'killed-after'}\n"
+                      f"echo '{self.helper.pid} {os.getuid()} /System/Library/CoreDevice/CoreDeviceService'\n")
+        ps.chmod(0o755)
+        r = self.health(MAC_DEVICE_PS=str(ps))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for _ in range(100):
+            if marker.exists() and marker.read_text().strip():
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(self.helper.wait(timeout=5))
+        self.assertGreater(float(marker.read_text()), float((self.temp / "killed-after").read_text()),
+                           "the take completed only after the lookup and kill had finished")
+
+    def test_a_status_stuck_in_its_listing_does_not_block_the_restart(self):
+        # Codex on #1370: --status lists the devices under the claims' lock. With the service hung that listing must be
+        # bounded, and health must not wait on the lock before its own listing.
+        slow = self.temp / "slow"
+        slow.write_text("#!/bin/sh\nsleep 30\n")
+        slow.chmod(0o755)
+        status = subprocess.Popen([str(BIN / "mac-device"), "--status"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  env=dict(self.env, MAC_DEVICE_LIST=str(slow), MAC_DEVICE_HEALTH_TIMEOUT="3"))
+        self.addCleanup(lambda: (status.kill(), status.wait()))
+        time.sleep(0.5)
+        self.devicectl(self.HUNG, self.phone())
+        start = time.monotonic()
+        r = self.health(MAC_DEVICE_HEALTH_TIMEOUT="3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIsNotNone(self.helper.wait(timeout=5), "restarted once the bounded status listing gave up")
+        self.assertIn("device service was hung and was restarted at", r.stdout)
+        self.assertEqual(status.wait(timeout=10), 0, "--status itself gives up after its limit")
+
+    def test_still_hung_after_the_restart_says_so(self):
+        self.devicectl(self.HUNG)
+        r = self.health()
+        self.assertIn("still not answering", r.stdout)
+        self.assertIn("the phone list is unknown, not empty", r.stdout)
+        self.assertNotIn("None physical", r.stdout)
+
+    def test_a_listing_that_never_answers_counts_as_hung(self):
+        fake = self.temp / "slow"
+        fake.write_text("#!/bin/sh\nsleep 30\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+        start = time.monotonic()
+        r = self.health(MAC_DEVICE_HEALTH_TIMEOUT="1", MAC_DEVICE_PS="true")
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIn("device service not answering since", r.stdout)
+        self.assertIn("no CoreDeviceService process of this user to restart", r.stdout)
+
+    def test_a_phone_unavailable_for_hours_needs_a_person(self):
+        self.devicectl(self.phone("unavailable"))
+        self.assertNotIn("needs a person", self.health(now=1000000).stdout)
+        self.assertNotIn("needs a person", self.health(now=1000000 + 3600).stdout)  # since is kept from the first
+        r = self.health(now=1000000 + 3 * 3600)
+        self.assertIn(f"example-phone ({self.UDID}): unavailable since", r.stdout)
+        self.assertIn("needs a person", r.stdout)
+        self.assertIsNone(self.helper.poll(), "an unavailable phone is not a hung service")
+        # Back: the flag clears.
+        self.devicectl(self.phone())
+        self.calls.unlink()
+        self.assertNotIn("needs a person", self.health(now=1000000 + 4 * 3600).stdout)
+
+    def test_nothing_attached_is_none(self):
+        self.devicectl(self.LIST)
+        r = self.health()
+        self.assertEqual(r.stdout, "- None physical right now.\n")
+
+
 class AgentsMd(Base):
     """The mini's ~/AGENTS.md: the template, then what is on the machine (devices, signing keychains)."""
 
@@ -896,6 +1128,16 @@ class AgentsMd(Base):
         self.assertIn("Not installed", text)  # no ~/agent-tools/env.zsh in this home
         self.assertEqual(os.readlink(self.temp / "CLAUDE.md"), str(self.out))
 
+    def test_a_hung_device_service_is_not_reported_as_no_phone(self):
+        fake = self.temp / "hung"
+        fake.write_text("#!/bin/sh\necho 'ERROR: Timed out waiting for CoreDeviceService to fully initialize.' >&2\nexit 1\n")
+        fake.chmod(0o755)
+        self.env.update(MAC_AGENTS_DEVICECTL=str(fake), MAC_DEVICE_PS="true", MAC_DEVICE_HEALTH_SETTLE="0")
+        self.assertEqual(self.write().returncode, 0)
+        text = self.out.read_text()
+        self.assertIn("device service not answering since", text)
+        self.assertNotIn("None physical", text)
+
     def test_says_so_when_nothing_is_attached_or_signable(self):
         fake = self.temp / "none"
         fake.write_text("#!/bin/sh\necho 'Name   Identifier   State'\n")
@@ -905,6 +1147,15 @@ class AgentsMd(Base):
         text = self.out.read_text()
         self.assertIn("None physical right now.", text)
         self.assertIn("None: device builds cannot be signed here yet.", text)
+
+    def test_installed_antigravity_guidance_reaches_agent_instructions_without_rule_frontmatter(self):
+        rule = self.temp / ".gemini/config/rules/ejc3-antigravity-models.md"
+        rule.parent.mkdir(parents=True)
+        guide = (ROOT / "scripts/antigravity-models.md").read_text()
+        rule.write_text("---\ntrigger: always_on\n---\n" + guide)
+        self.assertEqual(self.write().returncode, 0)
+        self.assertIn(guide, self.out.read_text())
+        self.assertNotIn("trigger: always_on", self.out.read_text())
 
     def test_on_a_desktop_mac_lists_the_devices_and_no_mini_sections(self):
         self.env["MAC_AGENTS_HOST"] = "mac"
@@ -917,6 +1168,33 @@ class AgentsMd(Base):
         self.assertIn("A phone", text)
         self.assertNotIn("iOS toolchain", text)
         self.assertNotIn("signing keychains", text)
+
+    def test_a_members_mac_says_whether_it_is_on_the_pool(self):
+        self.env["MAC_AGENTS_HOST"] = "member"
+        bindir = self.temp / "fakebin"
+        bindir.mkdir()
+        launchctl = bindir / "launchctl"
+        launchctl.write_text("#!/bin/sh\nexit \"${LAUNCHCTL_RC:-1}\"\n")
+        launchctl.chmod(0o755)
+        self.env["PATH"] = f"{bindir}:{self.env['PATH']}"
+        self.assertEqual(self.write().returncode, 0)
+        self.assertIn("Not on the pool", self.out.read_text())
+        (self.temp / ".claude").mkdir()
+        (self.temp / ".claude" / "settings.json").write_text('{"env": {"HTTPS_PROXY": "http://127.0.0.1:8445"}}')
+        self.assertEqual(self.write().returncode, 0)
+        self.assertIn("Not on the pool", self.out.read_text(), "settings without a loaded agent is not the pool")
+        (self.temp / ".claude" / "settings.json").write_text("{}")
+        self.env["LAUNCHCTL_RC"] = "0"
+        self.assertEqual(self.write().returncode, 0)
+        self.assertIn("Not on the pool", self.out.read_text(), "a loaded agent without the settings is not the pool")
+        (self.temp / ".claude" / "settings.json").write_text('{"env": {"HTTPS_PROXY": "http://127.0.0.1:8445"}}')
+        self.assertEqual(self.write().returncode, 0)
+        text = self.out.read_text()
+        self.assertIn("## Found: Claude and the shared pool", text)
+        self.assertIn("On the pool:", text)
+        self.env["MAC_AGENTS_HOST"] = "mini"
+        self.write()
+        self.assertNotIn("shared pool", self.out.read_text(), "only a member's Mac gets the pool line")
 
     def test_refuses_without_its_template_and_leaves_no_file(self):
         self.env["MAC_AGENTS_TEMPLATE"] = str(self.temp / "missing.md")
@@ -937,13 +1215,30 @@ class IosToolchain(unittest.TestCase):
     script = (ROOT / "scripts" / "mac" / "ios-toolchain.zsh").read_text()
 
     def test_pins_each_download(self):
-        for name in ("node", "xcodegen", "micromamba"):
+        for name in ("node", "xcodegen", "micromamba", "rustup"):
             m = re.search(r"^%s_sha256=([0-9a-f]+)$" % name, self.script, re.M)
             self.assertIsNotNone(m, name)
             self.assertEqual(len(m.group(1)), 64, name)
-        for name in ("node_version", "pnpm_version", "xcodegen_version", "micromamba_version", "cocoapods_version"):
+        for name in ("node_version", "pnpm_version", "xcodegen_version", "micromamba_version", "cocoapods_version",
+                     "rustup_version"):
             self.assertRegex(self.script, r"(?m)^%s=[0-9][0-9.\-]*$" % name)
-        self.assertEqual(self.script.count('fetch "https://'), 3)
+        self.assertEqual(self.script.count('fetch "https://'), 4)
+        # #1175: 2.48.0 broke pod install ("no parent for object Local.xcconfig"); 2.46.0, the MacBook's, works.
+        self.assertRegex(self.script, r"(?m)^xcodegen_version=2\.46\.0$")
+
+    def test_installs_ffmpeg_and_rustup_inside_agent_tools(self):
+        self.assertRegex(self.script, r"(?m)^ffmpeg_spec='ffmpeg>=7,<8'$")
+        self.assertIn('create -y -q -p "$root/ffmpeg" -c conda-forge "$ffmpeg_spec"', self.script)
+        self.assertIn('export CARGO_HOME="$root/cargo" RUSTUP_HOME="$root/rustup"', self.script)
+        self.assertIn('--default-toolchain none --no-modify-path', self.script)
+        self.assertIn('$root/ffmpeg/bin:$root/cargo/bin:', self.script)
+
+    def test_installs_tmux_from_conda_forge_and_links_it_onto_path(self):
+        self.assertRegex(self.script, r"(?m)^tmux_spec='tmux>=3\.5,<4'$")
+        self.assertIn('create -y -q -p "$root/tmux" -c conda-forge "$tmux_spec"', self.script)
+        install = (ROOT / "scripts" / "mac" / "install.zsh").read_text()
+        self.assertIn('ln -sfn "$HOME/agent-tools/tmux/bin/tmux" "$bin/tmux"', install)
+        self.assertLess(install.index('/bin/zsh "$src/ios-toolchain.zsh"'), install.index('"$bin/tmux"'))
 
     def test_refuses_a_download_whose_hash_is_not_the_pinned_one(self):
         fetch = re.search(r"(?ms)^fetch\(\) \{.*?^\}", self.script).group(0)
@@ -958,6 +1253,39 @@ class IosToolchain(unittest.TestCase):
         self.assertIn('"$bin/mac-agents-md"', install)
         self.assertIn('agents_md mini "$src/mini-AGENTS.md"', install)
         self.assertIn('agents_md mac "$src/mac-AGENTS.md"', install)
+        self.assertIn('agents_md member "$src/member-mac-AGENTS.md"', install)
+
+    def test_a_family_members_mac_is_not_told_it_is_the_owners(self):
+        member = (ROOT / "scripts" / "mac" / "member-mac-AGENTS.md").read_text()
+        self.assertNotIn("owner's own desktop Mac", member)
+        for needle in ("environment **Local**", "/login", "--foreground", "peekaboo see --no-elements"):
+            self.assertIn(needle, member)
+
+class RunnerHostAwakeTests(unittest.TestCase):
+    """#1284: the Macs that host a CI runner's VM (the mini, the Air) hold a no-sleep assertion; the others do not."""
+    INSTALL = (Path(__file__).parent / "mac" / "install.zsh").read_text()
+
+    def test_the_agent_keeps_caffeinate_running(self):
+        body = self.INSTALL.split("runner_host_awake() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("<string>/usr/bin/caffeinate</string><string>-s</string>", body)
+        self.assertIn("<key>KeepAlive</key><true/>", body)
+        self.assertIn("<key>RunAtLoad</key><true/>", body)
+        self.assertIn("sudo pmset -c sleep 0 standby 0 powernap 0 disksleep 0", body)
+        self.assertNotIn("sudo -n", body)
+        # A changed plist is reloaded: launchd keeps the definition it loaded.
+        self.assertIn('if ! cmp -s "$agent.new" "$agent"; then', body)
+        self.assertIn('launchctl bootout "gui/$(id -u)/$label"', body)
+        self.assertIn('while launchctl print "gui/$(id -u)/$label"', body)
+
+    def test_only_the_runner_hosts_call_it(self):
+        mini = self.INSTALL.split("if [[ $mode = --build-only ]]; then\n  # The iOS app toolchain", 1)[1].split("exit 0", 1)[0]
+        self.assertIn("runner_host_awake", mini)
+        air = self.INSTALL.split('elif [ -f "$src/air-AGENTS.md" ]; then', 1)[1].split("else", 1)[0]
+        self.assertIn("runner_host_awake", air)
+        member = self.INSTALL.split('if [ -f "$src/member-mac-AGENTS.md" ]; then', 1)[1].split("elif", 1)[0]
+        self.assertNotIn("runner_host_awake", member)
+        self.assertEqual(self.INSTALL.count("\n  runner_host_awake\n"), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)

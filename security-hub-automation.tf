@@ -104,11 +104,27 @@ locals {
       resource_ids        = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/nextjs-ct-member-"]
       resource_tags       = []
     },
+    {
+      # Lambda.1 (the function policy allows public access) on run-cloud-broker only: its function URL is public on
+      # purpose (run-cloud-broker.tf). The policy admits lambda:InvokeFunctionUrl with FunctionUrlAuthType NONE and
+      # lambda:InvokeFunction only through the URL, and the function authenticates every route itself (a GitHub OIDC
+      # token from an allowed repository, then a lease token); it is capped at 10 concurrent runs. Any other public
+      # function still alerts.
+      name                = "run-cloud-broker-public-url-by-design"
+      order               = 12
+      description         = "Lambda.1 on the run-cloud-broker function only: its URL is public by design and the function authenticates every call itself (GitHub OIDC, then a lease token). Any other public function still alerts."
+      note                = "run-cloud-broker's function URL is public by design; the function authenticates every call (run-cloud-broker.tf). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = [aws_lambda_function.run_cloud_broker.arn]
+      resource_tags       = []
+    },
   ]
 
-  # EC2.18 / EC2.19 (open to the internet) on exactly the groups that open SSH (22) and Eternal Terminal (2022) to the
-  # world, by design TODAY: key-only SSH is one of the fleet's two ways in. A new or other group opened to the internet
-  # still alerts. The suppression is per group, not per port, so the test pins these groups' public ports to 22 and 2022.
+  # EC2.18 / EC2.19 (open to the internet) on exactly the groups that open SSH (22) and Eternal Terminal (2022; on the
+  # Next.js box's group also 2023, Connor's container's) to the world, by design TODAY: key-only SSH is one of the fleet's
+  # two ways in. A new or other group opened to the internet still alerts. The suppression is per group, not per port, so
+  # the test pins these groups' public ports to 22 and 2022 (and that one 2023).
   security_hub_open_ssh_rule = {
     name                = "public-ssh-by-design"
     order               = 7
@@ -139,7 +155,9 @@ locals {
   }) if contains(["guardduty-protection-plans-off-by-design", "inspector-ecr-lambda-code-off-by-design", "config-custom-recorder-role-by-design"], r.name)]
 
   # The Dolphin account (dolphin-security.tf, the same modules/security-region): Inspector's ECR and Lambda code scanning,
-  # plus ECS.2 on exactly its Redis and rundown-collector services, which take a public IP only to egress (their groups
+  # plus ECS.2 on exactly its Redis (production's and, since dolphin-labs#2300, staging's own redis-stage), rundown-collector
+  # and Costume Party staging (dolphin-costume-stage) services, which
+  # take a public IP only to egress (their groups
   # allow no inbound, they sit behind no load balancer, and the account has no NAT; dolphin-aws), and Config.1, which fails by design on the recorder's own role. A rule cannot
   # match the finding's status reason, so that one would also hide a stopped or deleted recorder: Dolphin has no
   # security-forward-audit path, so the alarm in its own account (dolphin_config_recorder, dolphin-security.tf) raises
@@ -162,13 +180,15 @@ locals {
     {
       name                = "dolphin-redis-public-ip-by-design"
       order               = 9
-      description         = "ECS.2 on the Dolphin Redis and rundown-collector services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
-      note                = "Dolphin Redis and rundown-collector: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
+      description         = "ECS.2 on the Dolphin Redis (production and staging), rundown-collector and Costume Party staging services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
+      note                = "Dolphin Redis (prod and stage), rundown-collector and Costume staging: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
       controls            = ["ECS.2"]
       resource_comparison = "EQUALS"
       resource_ids = [
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/redis",
+        "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/redis-stage",
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/rundown-collector",
+        "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-costume-stage",
       ]
       resource_tags = []
     },
@@ -194,6 +214,47 @@ locals {
         { key = "Name", value = "dolphin-labs-podcast-whisper-spot" },
         { key = "Name", value = "dolphin-labs-podcast-whisper-on-demand" },
       ]
+    },
+    {
+      # dolphin-labs' GitHub webhook receiver (dolphin-aws webhook.tf, dolphin-labs#4903): GitHub signs a delivery, it
+      # does not sign in, so the function URL is public (auth NONE). The receiver refuses with a 401, before reading
+      # anything, a delivery whose X-Hub-Signature-256 is not the HMAC-SHA256 of the body under the webhook secret.
+      name                = "dolphin-labs-webhook-public-url-by-design"
+      order               = 13
+      description         = "Lambda.1 on the Dolphin function dolphin-labs-webhook only: its function URL is public because GitHub signs deliveries rather than signing in, and the receiver refuses a delivery whose X-Hub-Signature-256 does not match the webhook secret (dolphin-aws webhook.tf). Any other function still alerts."
+      note                = "Dolphin dolphin-labs-webhook: public function URL by design, GitHub deliveries verified by HMAC signature (dolphin-aws webhook.tf). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-labs-webhook"]
+      resource_tags       = []
+    },
+    {
+      # The dolphin-ci GitHub App's webhook ingest (dolphin-aws, created 2026-12-13): the same shape as dolphin-labs-webhook
+      # above. GitHub signs each delivery rather than signing in, so its function URL is public (auth NONE); the function
+      # verifies the signature with the webhook secret (WEBHOOK_SECRET_ID) and stores each delivery once. When the finding
+      # first fired it still ran dolphin-aws's placeholder code with reserved concurrency 0, so every request got a 429.
+      name                = "dolphin-ci-ingest-public-url-by-design"
+      order               = 14
+      description         = "Lambda.1 on the Dolphin function dolphin-ci-ingest only: its function URL is public because GitHub signs webhook deliveries rather than signing in, and the function verifies each delivery's signature with the webhook secret (dolphin-aws). Any other function still alerts."
+      note                = "Dolphin dolphin-ci-ingest: public function URL by design, GitHub deliveries verified by signature (dolphin-aws). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-ingest"]
+      resource_tags       = []
+    },
+    {
+      # The CI pool's evidence ledger (dolphin-aws, created 2026-12-14): GitHub Actions jobs call its public function URL
+      # (auth NONE) with their GitHub OIDC token, which the function verifies (OIDC_ISSUER, OIDC_AUDIENCE, OIDC_OWNER_ID)
+      # before reading or writing its tables. When the finding first fired it still ran dolphin-aws's placeholder code
+      # with reserved concurrency 0, so every request got a 429.
+      name                = "dolphin-ci-evidence-public-url-by-design"
+      order               = 15
+      description         = "Lambda.1 on the Dolphin function dolphin-ci-evidence only: the CI pool's evidence ledger, whose function URL is public because GitHub Actions jobs call it with their GitHub OIDC token, which the function verifies (issuer, audience, owner id; dolphin-aws). Any other function still alerts."
+      note                = "Dolphin dolphin-ci-evidence: public function URL by design, callers authenticated by GitHub OIDC JWT (dolphin-aws). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-evidence"]
+      resource_tags       = []
     },
   ]
 

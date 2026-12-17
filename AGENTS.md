@@ -21,7 +21,7 @@ symlinks into `fcvm/kernel/patches/`, so a fix there lands on both architectures
 deliberately excludes it, so the host takes a strict subset.
 
 **The host must not be older than the L1 guest kernel** (ejc3/fcvm#659): a 6.19 or later L1
-on a 6.18 host wedges L2. fcvm pins the arm64 host at 7.3.3, built from its own
+on a 6.18 host wedges L2. fcvm pins the arm64 host at 7.3.6, built from its own
 `kernel/patches-arm64-host`, ahead of its guests. On fcvm-metal-arm the SSM association
 `fcvm-arm-host-kernel` (firecracker-dev.tf) installs the host kernel of
 `var.fcvm_host_kernel_commit` and selects it for the next boot, once per commit change. It
@@ -286,6 +286,71 @@ broad `terraform init -upgrade`, which can advance unrelated `~>` providers.
 - There is no application database. DynamoDB is limited to Terraform locking and runner
   registration claims. Older notes about Aurora Serverless auto-pause no longer apply
 
+### Sandbox and host cost survey (sandbox-bench.tf, ejc3/sandbox-bench)
+
+Before choosing where short-lived compute runs (agent sandboxes, small CI jobs, burst hosts), read the survey rather
+than starting a new one: `ejc3/sandbox-bench` (public) runs every Monday at 10:00 UTC and measures each provider's cold
+boot, warm exec, a fixed workload and the end-to-end task, with $/hour and $ per 1,000 short and 3-minute jobs.
+
+- **Results:** `LEADERBOARD.md` in that repository and https://ejc3.github.io/sandbox-bench/ (latest), `history/<date>.json`
+  (every run). The catalog baseline is a public Nov 2026 ranking of sandbox providers; fcvm is listed as a self-hosted
+  reference.
+- **What it measures:** 2 vCPU / 4 GB sandboxes and short tasks. It does not yet answer where the 32-vCPU CI build hosts
+  or the Macs are cheapest; that needs its own measurement with that job mix.
+- **Adding a provider:** most watchlisted ones need only an API key in `sandbox-bench/providers` (us-west-1, JSON,
+  administration and the `sandbox-bench-runner` role only); a provider that needs a card or a sign-up is the owner's.
+- **This repository holds its AWS side only** (`sandbox-bench.tf`): the OIDC role, the secrets container, the Lambda
+  probe, the scoped EC2 spot grant and a reaper that ends any of its instances after 45 minutes.
+
+### Spend crawl (spend-crawl.tf)
+
+Every 15 minutes the Lambda `spend-crawl` (`scripts/spend-crawl.py`) records what we spend on things billed by the
+minute, second or hour, with dimensions (service, kind, project or repository, person, box, account, CI job, session).
+Owner, 2026-12-02: each provider's own billing data where one exists, a feed rather than polling where one is offered,
+and an estimate only as a labelled fallback. Every row carries its `basis`: `billed`, `billed-quantity` (the provider's
+billed quantity times our plan's price) or `estimate`.
+
+- **Sources.** run.cloud `/run-cloud/usage` counters (billed), Browserbase `/v1/projects/{id}/usage` counters
+  (billed-quantity), GitHub's billing usage API (billed, daily, replaces today and yesterday), and a CUR 2.0 Data Export
+  (`aws_bcmdataexports_export.spend_crawl`: hourly, resource level, every account in the organization) that AWS delivers
+  into the crawler's bucket at least daily; the crawler reads it when its `Manifest.json` changes. The counters'
+  change is shared among the sessions that ran in the window, so the shares add up to the bill. For the hours the export
+  has not settled (later than its newest EC2 hour minus 6), this account's instances times spot or list price stand in
+  (`aws-estimate`); an hour counts one or the other, never both. Claude and Bedrock use is in `ClawMaster`, not here.
+- **The fetchers and scrapers** (owner, 2026-12-02: "make sure we have pulls for all our fetcher / scraper services"):
+  - **DeepSeek:** `/user/balance` (billed). A drop in the USD balance is spend; a rise is a top-up, re-baselined and
+    reported.
+  - **ScrapingDog:** `/account` credits used x `spend_crawl_scrapingdog_usd_per_credit` (billed-quantity). A drop is
+    the monthly credit period restarting.
+  - **Cloudflare Browser Run:** browser time per hour from GraphQL `browserRenderingBrowserTimeUsageAdaptiveGroups`,
+    read with the read-only `cloudflare-observability-token` and never the Browser Run write token, x
+    `spend_crawl_cloudflare_browser_usd_per_hour`. It leaves out the 10 included hours and the concurrent-browser charge.
+  - **Exa:** per-key daily cost from its Team Management API (billed). Inert until `spend-crawl/exa` holds a service key.
+  - **Secret policies:** the crawler reads `deepseek/api-key`, `scrapingdog/api-key` and the observability token by exact
+    ARN. Each of their policies names it for that secret alone (`local.spend_crawl_search_keys`, not the shared reader
+    lists).
+- **Data.** Bucket `spend-crawl-<account id>` (us-west-1): `rollup/latest.json` (24 h at 15 minutes, a week hourly
+  and daily, 30 days daily, by service, project, person and kind, top spenders, burn rate), `raw/date=YYYY-MM-DD/` (every
+  row with its session, instance and CI job ids; 400 days), `state/state.json.gz` (its memory; versioned), `cur/` (the
+  export). The claw-master dashboard Worker's read-only key may `GetObject` `rollup/latest.json` only. CloudWatch
+  namespace `Spend` holds a few series (`SpendUSD`, `ActiveUnits`, `SourceUp`); keep per-person and per-session detail out
+  of it (every dimension value is a billed metric).
+- **Dimensions come from tags.** The export carries the cost allocation tags activated here (`Name`, `PboxOwner`,
+  `PboxLaunchedBy`, `Repo`, `JobId`, `Role`, `RunnerGroup`, plus `Project`, `Purpose` and `Fleet` from elsewhere), from
+  activation onward. run.cloud sessions are attributed by their `tags` (`project`/`repo`, `user`, `run`) and Browserbase
+  sessions by `userMetadata` (same keys): set them at create and the crawl shows them.
+- **GitHub is inert until the owner mints a token** (no App or admin PAT here can read billing: both 403). Put
+  `{"owners": [{"name": "dolphin-labs-hq", "type": "org", "token": "..."}, {"name": "ejc3", "type": "user", "token": "..."}]}`
+  into `spend-crawl/github` from a 0600 file: fine-grained tokens with read-only billing access (organization
+  Administration read for the organization, Plan read for the user). Until then the source reports `unconfigured`.
+- **Exa is inert until the owner has a Team Management service key** (Exa enables it per team, on request). Put
+  `{"service_key": "...", "api_keys": [{"id": "<key publicId>", "name": "<what it is for>"}]}` into `spend-crawl/exa`
+  from a 0600 file.
+- **Not crawled:** Namespace, Blacksmith and MacRun (no credential of theirs exists here; a read-only billing key from
+  each would add them).
+- `aws lambda invoke --function-name spend-crawl --payload '{"dry_run": true}' --cli-binary-format raw-in-base64-out
+  /dev/stdout` crawls and writes nothing. Alarms (cost-alerts): two failed runs in 30 minutes, none for 45.
+
 ### Ohio (us-east-2) is being prepared, not yet used
 
 The 2026-10-03 cost review found us-west-1 is the most expensive US region (on-demand and EBS 17-20% over the
@@ -303,17 +368,27 @@ webhook's invocation has time for it. A capacity or quota refusal is remembered 
 the registration table), so the next launches skip to pools that have not just refused instead of spending the invocation
 on Ohio again; a walk that runs out of time is retried by the next poll. Every listed region is read on every launch
 decision, and a failed read in either fails the launch. A runner in us-west-1 costs about three times Ohio's, and a full
-fallback there meets its 1,148 vCPU spot quota, shared with the app runners. Every listed region is counted, reused and reaped, and the launch IAM allows exactly the
+fallback there meets its spot quota (1,600 vCPU granted of the 3,072 `app_runner_spot_quota` asks for), shared with the app runners. Every listed region is counted, reused and reaped, and the launch IAM allows exactly the
 listed regions' subnets, security groups and runner AMIs. A region left out of the list is no longer reaped: drop one only
 once no runner is left there. The control plane (SSM, DynamoDB, the Lambdas) stays in
-us-west-1; an instance uses `CONTROL_REGION` for those and its own region for EC2. The app runners (runner-app.tf) have not
-moved. **The parallel boxes** live in Ohio (`ohio-pbox.tf`): their own VPC, security group, key pair, launch templates and
+us-west-1; an instance uses `CONTROL_REGION` for those and its own region for EC2. **The app runners** (runner-app.tf) run in
+both regions (owner, 2026-12-12; their spot in Ohio was about 45% under us-west-1's): `local.runner_app_regions`,
+`["us-east-2", "us-west-1"]`, Ohio first since AWS granted its raised spot quota (5,632, 2026-12-12; before it, Ohio's
+3,072 already peaked at 2,000-2,544 vCPUs with the fcvm runners and parallel boxes), reaches `github-app-runner` as `LAUNCH_NETWORKS`. A
+launch walks every pool of the first region first; a refusal that holds for a whole region (quota,
+authorization, image) moves it to the next region (`LaunchRefusals` `fallback-spot-quota` / `fallback-refused`, the
+latter alarmed as `github-app-runner-region-refused`), and only the last region's is raised. Counting, reconcile, reaping
+and spot-rerun reads cover every listed region and fail closed; IAM names exactly the listed regions' subnets, groups,
+images and instances. The image pipeline (runner-app-image.tf) builds in us-west-1 and copies each build to the other
+listed regions, keeping three per region; a region without a copy yet is skipped. Their credentials, tables, tokens and
+metrics stay in us-west-1. Ohio's spot quota (`ohio_spot_standard`) adds their 2,560-vCPU peak (`app_runner_pool_peak_vcpus`);
+us-west-1's (`app_runner_spot_quota`) is kept for the fallback. Rollback after the flip: put `"us-west-1"` first again. **The parallel boxes** live in Ohio (`ohio-pbox.tf`): their own VPC, security group, key pair, launch templates and
 idle watchdog, and a peering route to the I/O box's one subnet for the NFS scratch. They moved from us-west-2 on 2026-10-05
 from a snapshot copy of each work volume (no fresh snapshot, as the owner accepted), and the us-west-2 site was retired:
 the old volumes, the move snapshots, the launch templates and the security group are deleted, so the Ohio volumes are the
 only copy (`prevent_destroy`). `scripts/parallel-box.sh` reads the region from `/infra/parallel-box`, published from
 `local.parallel_box_region`. `pbox up N FLAVOR` needs a flavor (`pbox-flavors.tf`: compute, general, memory or storage at 32,
-48, 96 or 192 vCPU, kvm-96/kvm-192, kvm-gpu-64, a g5g.metal with its two T4G GPUs on vfio-pci for passthrough, which
+48, 96 or 192 vCPU, kvm-64/kvm-96/kvm-192, kvm-gpu-64, a g5g.metal with its two T4G GPUs on vfio-pci for passthrough, which
 only the fallback sites offer (a GPU flavor implies `--fallback`: every region that offers the type), or kvm-gpu-96, an x86 g4dn.metal with eight T4, at home: the one x86
 type, launched with `--image-id` set to the site's x86_64 build of the same Ubuntu image (published in `/infra/parallel-box`,
 pinned by exact ARN in both launch grants), whose first boot adds `intel_iommu=on iommu=pt` and reboots once
@@ -321,7 +396,10 @@ pinned by exact ARN in both launch grants), whose first boot adds `intel_iommu=o
 us-west-2 and us-east-1; a quota refusal names its limit and value, and pbox cancels that region's spot requests still open or active
 after their instance is gone (`ec2:CancelSpotInstanceRequests` in `pbox-flavor-types`, never the persistent boxes') and retries once; the script's FLAVORS and the IAM deny `pbox-flavor-types` follow that one menu, and a
 test keeps them equal); with none it exits 2 and prints the menu. An agent picks the smallest flavor that fits the work's
-shape and size. When the home AZ has no capacity, `pbox up N FLAVOR` exits 3 and names `--fallback`; `pbox up N FLAVOR
+shape and size. `pbox flavors` (and the menu `up` prints without a flavor) shows, beside each flavor, last night's spot
+placement score and cheapest spot price at home and at the best other AZ (`pbox-spot-survey.tf`, `/infra/pbox-spot`):
+prefer a home score of 7 or more, and take another flavor or `--fallback` at 3 or less. For a single nested VM or a unit-test lane, `kvm-64` offers three diskless Graviton3 pools with EBS
+scratch. Use `pbox capacity N kvm-64` to score that pool without launching. When the home AZ has no capacity, `pbox up N FLAVOR` exits 3 and names `--fallback`; `pbox up N FLAVOR
 --fallback` (or `--regions us-east-1,us-west-2`) then launches at a fallback site (`pbox-fallback.tf`: one per US region,
 every AZ but the home one, best spot placement score first) **with a fresh, empty work volume** that is deleted with the
 box, and no NFS scratch. `pbox capacity FLAVOR` shows the scores; `ip`, `ssh`, `status` and `down` find a box wherever it runs.
@@ -352,11 +430,19 @@ there is no `pbox lease` for a running box. Members' boxes and the GPU test boxe
 eight slots, so a slot name can point at another instance minutes later (#621): `up`'s last line carries `id=i-...` (also,
 with `failed=<reason>`, when the box was launched but did not come up), scripts carry that id and pass `--instance i-...` to
 `ip`, `ssh` and `down`, which refuse when the slot holds another instance, and they never re-resolve a slot by name. The
-owner's launches tag `PboxLaunchedBy` (`PBOX_CALLER`, default the host); `down` without `--instance` refuses a box another
-caller launched in the last hour unless `--force`. Members' grants pin their tag keys, so their boxes carry no such tag.
+owner's launches tag `PboxLaunchedBy` (`PBOX_CALLER`, default the host) and `PboxOwner` (#1077: `--owner` or `PBOX_OWNER`,
+default the host plus the Claude session); `ip`, `ssh`, `down` and an `up` that would attach refuse another owner's box
+unless `--force-other-owner`. The owner's `down` requires `--instance` (alone it only prints what the slot holds), and
+refuses a leased box (untagged, or another owner's) whose lease has not ended unless `--force`: on 2026-11-25 another session's `pbox down N` ended a leased,
+busy box. Members' grants pin their tag keys, so their boxes carry neither tag, and a member's `pbox down` needs no id.
 Every pbox boot (home, fallback and member) installs the security updates after its packages (`pbox_security_updates`
 in `pbox-flavors.tf`, owner 2026-10-23): `unattended-upgrade`, the security pocket only, retried while apt is busy, never a
 reboot, so a new kernel waits for the next boot and a failed update still leaves a usable box.
+Every pbox's `/mnt/work` is cleaned hourly and once after boot (`pbox-work-clean.tf`, installed by SSM associations in
+the four pbox regions because a home box's user data is already near its 16 KiB cap; owner 2026-11-26, after several
+slots filled to 100%): idle build caches after 2 days, idle top-level task directories after 7, and over 85% the oldest
+idle ones until under 70%. Never a directory with a process in it, anything changed in 24 hours, or anything holding a
+`.pbox-keep`; the unit can write only `/mnt/work` and its lock. Agents keep a directory longer with `.pbox-keep`.
 The I/O box ignores `user_data`, so an SSM association (`aws_ssm_association.io_box_exports`)
 keeps its `/etc/exports.d/io-box.exports` equal to the security group's client list whenever it is up. Known region
 pins to lift when each move is wired up:
@@ -531,8 +617,9 @@ The function serializes against this backend's DynamoDB lock and changes only th
 coordinator image. CI owns that code and therefore its fleet-only runtime capabilities;
 the fleet account still has no path into this account.
 
-**EC2 Mac leases require direct owner approval**: use `macpbox status` / `quote` / `ssh` /
-`workspace` to inspect and reuse the one shared host. Every NEW allocation requires approval
+**EC2 Mac leases require direct owner approval.** Use `pbox mac status` to find the shared
+host and `pbox mac quote` for the current price. On a running Mac, create your task's directory
+with `pbox mac workspace NAME`, then connect with `pbox mac ssh`. Every NEW allocation requires approval
 in the current owner conversation after presenting its current price and 24-hour minimum
 (Oregon M4 Pro currently $1.97/hour, $47.28 minimum, plus EBS, IPv4 and transfer). Billing
 begins at successful host allocation even if instance launch fails; stopping is not release.
@@ -567,7 +654,7 @@ The long-lived development and administration instances are:
 | jumpbox-2 | t4g.micro (2 vCPU / 1GB) | on-demand | Independent recovery admin host | jumpbox2.tf |
 | fcvm-metal-arm | r8gd.metal-24xl (96 vCPU / 768GB, Graviton4) | spot | Firecracker/KVM on ARM64 | firecracker-dev.tf |
 | fcvm-metal-x86 | c5d.metal | spot | Firecracker/KVM on x86 | x86-dev.tf |
-| nextjs-dev | m7g.2xlarge (8 vCPU / 32 GiB) | **on-demand** | Kids' Next.js games behind Cloudflare Access | nextjs-ct.tf / nextjs-dev.tf |
+| nextjs-dev | m7g.4xlarge (16 vCPU / 64 GiB) | **on-demand** | Kids' Next.js games behind Cloudflare Access | nextjs-ct.tf / nextjs-dev.tf |
 | io-box | i8ge.large | persistent spot | Private ephemeral NFS scratch | io-box.tf |
 | wbox | g4dn.xlarge, Windows Server 2025 | on-demand, stopped when idle 1h | Windows game playtesting; RDP/DCV from dev boxes only; `wbox up/down/run/launch` | wbox.tf |
 | wbox-, pbox-, gbox-`<member>` | per member (colton, connor, colin, skevh): a Windows g4dn spot box in us-west-1a, a Graviton spot box in us-east-2c, a small NVIDIA box in us-west-2a | launched and terminated on demand; idle and lifetime reaped | Each member's own boxes, each with a fixed private IP; the wbox and pbox keep a persistent disk per person. The same `wbox` / `pbox` / `gbox` commands, run from the member's account, act on them (`member-boxes.tf`) | member-wbox.tf, member-pbox.tf, member-gbox.tf |
@@ -655,8 +742,9 @@ only. Rules an agent must keep:
   and gboxes only: a member pbox is reached at its public address with SSH open to the internet (the Ohio pbox
   security group), so between members the boundary there is the per-member SSH key, not the network.
 - **Ports are per container**; the host reaches a dev server at `10.88.<uid-1000>.2:<port>`. Only the owner's
-  container has `ssh mac`; colton's and the owner's have `ssh colton-mac` (`local.nextjs_ct_mac_clients`: Cloudflare
-  Access with each account's own token, `mac-ssh-client.tf`); every other member's policy denies those tokens.
+  container has `ssh mac`; colton's and the owner's have `ssh colton-mac`, and colin's and the owner's `ssh colin-mac`
+  (`local.nextjs_ct_mac_clients`: Cloudflare Access with each account's own token, `mac-ssh-client.tf`); every other
+  member's policy denies those tokens, and the owner's are one pattern (`*-ssh-access-nextjs-ejc3-*`) denied to every member.
 - **Box-wide agent notes** (`scripts/nextjs-ct/ct/box-agents.md`): provision installs them as `/etc/claude-code/CLAUDE.md` in
   every container, so every account's Claude Code reads them on top of the person's own file (which stays theirs: the
   starter file is create-only). They say the claw-master `HTTPS_PROXY` is a forwarder, not a firewall (an agent unset it
@@ -759,7 +847,10 @@ check both the allow and a deliberate deny.
 `fcvm-claude-rc.service` starts `t-claude --remote-control` at boot in every folder with session
 activity in the last 30 days (owner, 2026-10-13): a person prompted a Claude conversation there, or it
 was marked for interactive use (`claude-interactive` in its git directory; interactive t-claude use
-touches it, and agents touch it when they clone or create a worktree for the user). The rule is one
+touches it, and agents touch it when they clone or create a worktree for the user). A marker with no
+prompt in the window keeps a folder for only 3 days after the marker file was created, however often it
+is touched again, so a folder nobody prompts drops off (owner, 2026-11-26). Messages between Claude sessions
+are never prompts. The rule is one
 script, `scripts/agent-active-dirs.py` (`/usr/local/bin/agent-active-dirs --explain` shows why each folder
 qualifies), shared with nextjs-dev's `agents-start` and with `agent-session-sync` after a reboot. It
 reads the prompt's origin Claude Code records (`origin.kind: human`), so SDK-injected turns, background
@@ -894,6 +985,34 @@ access token returns 401). One box therefore owns each login: `claude-master-ser
   `scripts/claw-master-mac-bundle.sh OUTDIR` (an administrator action; it contains the token). The
   certificate listener on the private address is unchanged: dev boxes keep per-box certificates. Never
   put the open port in a security group or bind it to anything but loopback.
+- **Apps calling Claude through the pool** (the Messages API endpoint; `claw-master-tunnel.tf`). An app (a site's
+  server code, a script, the Agent SDK) calls `https://inference-api.cc-games.dev/v1/messages` (and
+  `/v1/messages/count_tokens`, nothing else) with its own Cloudflare Access service token. No certificate, no AWS access
+  and no Anthropic key: the token is the whole credential. Only the credit API keys, then Bedrock, then the paid key serve
+  it, never a subscription (a subscription's login is for Claude Code and claude.ai, and the credits' terms cover the API
+  and the Agent SDK, not Claude Code); interactive Claude Code pointed at it is refused.
+  - **Getting a token.** Each app has an entry in `local.claw_master_api_apps` and its own secret
+    `claude-master/api-access/<name>` (us-west-1), JSON `{"base_url","client_id","client_secret"}`, readable by
+    administrators only (`agent-checks` also by fcvm-arm, for checking the endpoint). A new app is a pull request adding
+    its entry; once applied, give the app the value in its own environment (a site's server-side variables, written the
+    `vercel-env.tf` way; never `NEXT_PUBLIC_`, a repository or a log). Revoking one app is removing its entry.
+  - **Calling it.** Point the SDK at the base URL and send the two Access headers on every request. The SDK's API key is
+    required by the SDK but unused (it is dropped):
+    `new Anthropic({ baseURL: env.CLAW_API_BASE_URL, apiKey: "unused", defaultHeaders: { "CF-Access-Client-Id": env.CLAW_API_CLIENT_ID, "CF-Access-Client-Secret": env.CLAW_API_CLIENT_SECRET } })`;
+    in Python `anthropic.Anthropic(base_url=..., api_key="unused", default_headers={...})`. From a shell, send the
+    headers on curl's stdin, never as arguments:
+    `printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\nanthropic-version: 2023-06-01\ncontent-type: application/json\n' "$ID" "$SECRET" | curl -sS -H @- https://inference-api.cc-games.dev/v1/messages/count_tokens -d '{"model":"claude-haiku-4-5","messages":[{"role":"user","content":"hi"}]}'`
+    (a token count is free on Bedrock and on the credit keys). Without a valid token, Access refuses the request (a redirect to
+    its login page or a 403); it never reaches the API.
+  - **What it serves.** The credit keys serve every model their organizations have; Bedrock only the models it was
+    checked to serve (in `us-east-1`: Opus 5.5, Opus 5, Sonnet 5, Opus 4.8, Haiku 4.5; not Sonnet 5.5, Haiku 5.5 or
+    Fable 5.2). With nothing able to take a request the answer is a 429; back off and retry. Stream long requests:
+    Cloudflare ends a response that sends nothing for 100 seconds.
+  - **On the server.** Envoy listens on `127.0.0.1:8445` and passes it to the active color's `--api-loopback` port
+    (18445 / 28445); `claw-master-status` says `apps' API: listening`. Envoy takes a new listener only when restarted,
+    which the bootstrap never does: after the apply that added it, restart Envoy once at a quiet moment
+    (`sudo systemctl restart envoy` drops the connections in flight). Never put 8445 in a security group or bind it to
+    anything but loopback.
 - **Client certificates renew themselves** (`claw-master-cert-renew.tf`, `scripts/claw-master-cert-renew.py`). A Lambda runs daily at
   08:00 UTC; for each client in `local.claw_master_clients` it reads the certificate's end date over SSM and, with under 14 days
   left, renews it: the client makes a NEW key and request (the key never leaves the box), the server signs it, the client verifies it
@@ -1216,7 +1335,7 @@ with, so after `current` moves to a new release nothing changes until the daemon
 restart interrupts the turns it is running. On 2026-09-30 fcvm-arm's daemon (started Sep 28) still ran
 0.154.0 with 0.159.2 installed, and the model list a client gets is filtered by its version.
 
-- **Refresh is automatic.** `codex-update.tf`: a dedicated weekly SSM association re-runs the installer as
+- **Refresh is automatic.** `codex-update.tf`: a dedicated nightly SSM association at 09:00 UTC re-runs the installer as
   `ubuntu` on each jumpbox and metal box. A stopped metal box catches up when it comes online. Every host has
   its own delivery and status. If noninteractive zsh cannot find Codex or selects the system npm install, the updater sets
   ubuntu’s zsh to search the managed Codex package’s bin directory first.
@@ -1393,14 +1512,14 @@ ssh -i ~/.ssh/fcvm-ec2 ubuntu@<x86_dev_public_ip>
 
 ### Machines outside AWS: never a key of theirs on `ubuntu`
 
-The owner's rule (2026-10-20). A PC or Mac reached from the dev boxes (`ssh mac`, `ssh colton-mac`, `ssh colin-pc`, `ssh mini` and its VMs) is less
+The owner's rule (2026-10-20). A PC or Mac reached from the dev boxes (`ssh mac`, `ssh colton-mac`, `ssh colin-mac`, `ssh colin-pc`, `ssh mini` and its VMs) is less
 trusted than the boxes: it may be compromised. So:
 
 - **No key of such a machine is authorized for `ubuntu`** (or any account an agent runs as) on a dev box, except the
   owner's explicitly approved Mac Touch ID key for `ejc3` on the Next.js server (`local.nextjs_user_keys.ejc3`). Not for a
   reverse tunnel either: `restrict,port-forwarding,permitlisten=...` still allows remote Unix-socket forwards (OpenSSH has
   no per-key option against them), and a mistake in those options is a foothold on the box that holds the agents' AWS
-  role. The machines are reached outward, through their own Cloudflare route (`colin-pc-ssh.tf`, `colton-mac-ssh.tf`).
+  role. The machines are reached outward, through their own Cloudflare route (`colin-pc-ssh.tf`, `colton-mac-ssh.tf`, `colin-mac-ssh.tf`).
 - **If a reverse tunnel is ever needed**, it terminates on a dedicated account with no shell, locked down in
   `sshd_config` (`Match User <it>`: `AllowStreamLocalForwarding no`, `AllowTcpForwarding remote`, `PermitListen` its one
   port, `ForceCommand /bin/false`, `PermitTTY no`, `X11Forwarding no`, `AllowAgentForwarding no`), its key with an
@@ -1490,13 +1609,15 @@ Available if a task needs them; neither needs a key on disk.
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
-  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games` and `dolphin-maps-loop-signals` (one bundle) on EventBridge
+  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals` and `dolphin-maps-loop-pems` (one bundle) on EventBridge
   schedules in America/Los_Angeles time (live samples every 5 minutes on weekday mornings, the sweep on Sunday night,
   the refit an hour later, the games at 05:15 daily with `balldontlie/api-key`; all off until
   `dolphin_maps_loop_enabled`; one failed sweep, refit or games pass alarms; the sweep function also runs the week passes
   on the month's first Saturday from 20:00, one a day of the week 20 minutes apart, and the weekend pass on
   Thursday 23:00, on the same switch; the signals pass nightly at 02:30 on its own, `dolphin_maps_signals_enabled`,
-  with `dolphin-maps/drives-read`), reading `browserbase/credentials`
+  with `dolphin-maps/drives-read`; `dolphin-maps-loop-pems` every 5 minutes on its own switch,
+  `dolphin_maps_pems_feed_enabled`, keeping each snapshot of Caltrans PeMS's real-time feed under `pems-feed/` in the
+  bucket, never replaced, which only administration deletes and dev-server-role reads), reading `browserbase/credentials`
   and committing to the repository through its own GitHub App (`github-app/dolphin-maps-loop`, contents
   write on dolphin-maps only; the function and the jumpbox role read it). Every pass journals each page's
   text to `journal/` in the `dolphin-maps-loop-<account>` bucket; dev-server-role reads it for replays.
@@ -1513,6 +1634,10 @@ Available if a task needs them; neither needs a key on disk.
   generating assets as `STABILITY_API_KEY`; no key in app bundles, profiles or logs.
   Terraform owns only the container and grants. Pricing and capabilities must come from
   the current official API documentation; the web subscription and API credits differ.
+- **Meshy AI** (build-time 3D models and textures, from text or an image; meshy.ai). `games/meshy-api-key` in
+  us-west-1 has the same admin/dev-role read boundary as Stability. Fetch it only when generating assets as
+  `MESHY_API_KEY`, sent to curl on stdin (`-H @-`), never on a command line; no key in app bundles, profiles or logs.
+  Generation spends credits: check the current API docs for prices, and ship the finished assets, not the key.
 
 - **run.cloud** (cloud iOS simulators: create one, install a simulator build, tap, type,
   screenshot, read the pasteboard). The fallback when every Mac simulator is busy.
@@ -1521,6 +1646,13 @@ Available if a task needs them; neither needs a key on disk.
   (with `RUN_CLOUD_API_URL=https://api.run.cloud`) for the `runcloud` CLI or `@run-cloud/sdk`.
   Billed per active simulator minute: give each session an inactivity and a hard timeout,
   and delete it when done. Terraform owns only the container and grants.
+- **InstaBox** (instabox.sh: Linux and macOS machines for agents and hosted CI runners, `runs-on: instabox-macos`;
+  owner, 2026-12-07, to compare its Macs with Namespace's and ours), metal boxes and the owner's nextjs-ct container.
+  `instabox/api-key` in us-west-1, JSON `{"INSTABOX_API_KEY": ...}`, `turso/api-token`'s boundary: administration, both
+  metal boxes and the owner's container; every member container is denied it (`dev-ai-services.tf`). API
+  `https://api.instabox.sh`, header `X-API-Key` sent on curl's stdin (`-H @-`), never on a command line; `GET /v1/usage`
+  is the month's cost and credit. It starts billed machines: a macOS lease bills 24 hours at least, so delete what you
+  start and ask the owner before a Mac lease.
 - **The run.cloud reaper** (`run-cloud-reaper.tf`, `scripts/run-cloud-reaper.py`): the Lambda `run-cloud-reaper` runs every 5
   minutes, reads that key, lists the account's active iOS and Android sessions, sandboxes and boxes, and deletes an active
   session or a running, non-persistent sandbox that has no inactivity and no hard timeout or one over its cap (once it is 5 minutes
@@ -1536,7 +1668,41 @@ Available if a task needs them; neither needs a key on disk.
   secret, writes its own log group and publishes its own namespace, nothing else. Alarms (cost-alerts): two failed runs in 15
   minutes, or no run for 15. `aws lambda invoke --function-name run-cloud-reaper --payload '{"dry_run": true}'
   --cli-binary-format raw-in-base64-out /dev/stdout` shows the decisions without deleting anything.
+- **The run.cloud broker** (`run-cloud-broker.tf`, `scripts/run-cloud-broker.py`; owner, 2026-12-02): how CI uses run.cloud
+  WITHOUT the key. A Lambda function URL (output `run_cloud_broker`; dolphin-labs' repository variable `RUN_CLOUD_BROKER_URL`).
+  A job with `permissions: id-token: write` mints a GitHub OIDC token for audience `run-cloud-broker` and calls
+  `POST /v1/leases` `{"minutes": 20}` with it as the Bearer; only repositories in `var.run_cloud_broker_repositories` are
+  admitted, pinned to their repository and owner ids, and never from a `pull_request_target` run (fork PRs get no token).
+  The answer holds a lease token: set `RUN_CLOUD_API_URL` to the broker URL and `RUN_CLOUD_API_KEY` to the lease token and
+  the `runcloud` CLI works as before for ONE session (create with the SDK's session fields only, its own calls, the asset
+  upload an `--install` makes; a list shows only it; tags, PUT/PATCH, other sessions, sandboxes and account calls are
+  refused; paths are checked segment by segment and rebuilt, so `..`, `%` and empty segments are refused). Uploads are
+  capped (4 a lease, 2 GiB each), only a lease's own uploads can be finalized, read, deleted or named by a session call
+  (install, camera-video, microphone-audio, gallery), and they are deleted when the lease ends; `restoreState`,
+  `saveState`, `orgId` and `devHost` are refused, and an idempotency key is scoped to the lease. Not through the broker:
+  the SDK's `settings` (PATCH), streamed logs and audio, and answers over 6 MB (the Lambda limit). dolphin-labs'
+  `.github/actions/run-cloud-lease` does the lease and its release.
+  `POST /v1/leases/{id}/renew` `{"minutes": 10}` extends the lease (not a session's own `--hard-timeout`, which run.cloud
+  enforces: ask for a hard timeout as long as the lease may run), `DELETE /v1/leases/{id}` (or deleting the session) ends it, and a
+  sweep every minute deletes the session of an expired lease. Limits: 30 minutes a lease, 55 with renewals (under the
+  reaper's 60), 3 open per repository, 6 in all, 600 minutes a UTC day (the variables; unused minutes come back when a lease
+  ends early), 10 concurrent function runs. A lease and its counters change in one transaction. A create whose answer was
+  lost is found by its `lease` tag and deleted with the lease. Leases are in the DynamoDB table
+  `run-cloud-broker` for a week; each request is one JSON line in `/aws/lambda/run-cloud-broker` (lease, repo, run, actor,
+  route, status). Prefer it to a repository secret holding the key: the key stays in Secrets Manager and the function.
 
+- **Family's Telegram bot** (dolphin-labs `docs/family/FAMILY.md`, "Messaging surfaces").
+  `family/telegram-bot` in us-west-1, JSON `{"TELEGRAM_BOT_TOKEN": ...}`. The secret's own policy, in
+  `family/apple-development`'s shape (`family-apple-signing.tf`), admits administration, the metal boxes (read) and the owner's
+  nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
+  member container is refused. Fetch it at use time as `TELEGRAM_BOT_TOKEN`, and pass it to `curl` on stdin (`curl -K -`),
+  never in a URL on a command line. Terraform owns only the container and its policy.
+- **Lights package tracking** (constellation `docs/LIGHTS.md`, a bought box's delivery date). `lights/tracking-api-key` in
+  us-west-1, a plain string: the 17TRACK Tracking API key, which also verifies 17TRACK's webhooks (their `sign` header is
+  the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
+  administration, the metal boxes (read) and the owner's nextjs-ct container session (read and put); every member
+  container is refused. Fetch it at use time as `LIGHTS_TRACKING_API_KEY` and send it to `curl` on stdin (`-H @-`, header
+  `17token`), never on a command line. Terraform owns only the container and its policy.
 - **Suno offline utility** (optional unofficial adapter). games/suno-cookie in us-west-1
   uses the same admin/dev-role read boundary as ElevenLabs and Stability. Fetch as
   SUNO_COOKIE at use time only. It is a full website session: never in files, command
@@ -1603,6 +1769,14 @@ Available if a task needs them; neither needs a key on disk.
   `retry-after` included, and it backs off itself. Readable by dev-server-role, nextjs-dev-role (the owner's container: every
   member container's session denies it) and admins. Export it as `CLAUDE_MASTER_BACKUP_API_KEY` from
   `get-secret-value`; never into a file in a repo, a command line or a commit.
+- **claw-master's backups before that key** (server only). From the release with `--credit-api-keys`,
+  `--bedrock-region` and `--api-loopback` (ejc3/CLIProxyAPI#51, #53), the apps' API endpoint (below, "Apps calling
+  Claude through the pool"; never Claude Code, which keeps the subscriptions and the paid key) is served by, in order:
+  the API keys holding the subscriptions' monthly API credits (`claude-master/credit-api-keys`, a JSON list `[{"name","key","renews_day"}]`, soonest renewal
+  first; readable by the server's role and admins only, value set out of band once a Console organization is linked to
+  a plan under claude.ai Settings > Billing > API credits), then Claude in Amazon Bedrock (bedrock-mantle in
+  `us-east-1`, signed with the server's role, `bedrock-mantle:CreateInference` and `CountTokens` on its projects there only), then the paid key above.
+  The server log names the backup in use; the routing summary's `backup=` lists each one's state.
 - **Cloudflare logs and metrics**, metal boxes and nextjs-dev. `cloudflare-observability-token` (us-west-1) is a
   long-lived READ-ONLY Cloudflare token (`cloudflare-observability.tf`): Workers Logs and the telemetry query API, live
   `wrangler tail`, the GraphQL Analytics API, Workers versions and deployments, Logpush jobs and the request tracer for
@@ -1789,7 +1963,7 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   that rule's topology and failure metrics like its own (`security_delivery_extra_rules`). A Config aggregator `dolphin` reads its
   configuration. Not covered: the Dolphin account's CloudTrail control-plane alerts (`security-forward-audit`); the org
   CloudTrail (its key's encryption context lists the Dolphin account) still records every call. One exception stays inside
-  the Dolphin account: a rule there (`dolphin-config-recorder-changes`) mails `dolphin-alerts` when its Config recorder or
+  the Dolphin account: a rule there (`dolphin-config-recorder-changes`) mails `dolphin-notices` when its Config recorder or
   delivery channel is stopped, deleted or changed, which is what lets Security Hub suppress its by-design Config.1 (the
   recorder's own role) as it does here; a failed delivery alarms. The AI-services opt-out
   at the root covers it. Do not add it to `security_account_ids`: that list admits an account's principals to this
@@ -1843,11 +2017,39 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   photo of a house. Its key is written to `workers-stage/lights/terraform` and loaded with
   `scripts/workers-stage-secrets.sh lights`. The loader also reads `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`
   from this account's `browserbase/credentials` for the inventory check. Run it after `deploy-lights-web` finishes. The Worker itself joins `workers-stage.tf` after its first deploy, as every staging Worker does.
+- **Lights' photos of gear** (`lights-gear-photos.tf`): people attach photos to the parts they have; the Worker
+  `lights-stage` shrinks each to a JPEG, checks it with Rekognition `DetectModerationLabels` (us-west-1) and keeps it only
+  when it passes. Primary: the private R2 bucket `lights-gear-photos` (no public domain, `prevent_destroy`, bound in
+  constellation's `apps/lights-web/wrangler.jsonc` as `GEAR_PHOTOS`). Second copy: `lights-gear-photos-archive-<id>` in
+  the constellation account, versioned, written before the Worker answers; R2 has no versioning, so versions and delete
+  protection live there. Only the lifecycle (versions no longer current, after 5 days, inside the 30-day deletion window)
+  or administration removes a version. The Worker's user `lights-photos-worker-stage` is in the constellation account
+  (Lights is its only Rekognition caller, so the metric is Lights' alone), with Rekognition pinned to us-west-1 and
+  put/delete on the archive's `gear-photos/` only. Its key goes into `workers-stage/lights/terraform` as
+  `LIGHTS_PHOTOS_AWS_ACCESS_KEY_ID`, `LIGHTS_PHOTOS_AWS_SECRET_ACCESS_KEY`, `LIGHTS_PHOTOS_REGION` and
+  `LIGHTS_PHOTOS_ARCHIVE`; load with `scripts/workers-stage-secrets.sh lights` after a deploy. Alarm
+  `lights-gear-photos-moderation-volume` (constellation account, on `constellation-alerts`) fires above 200 checks an
+  hour. Rotate: `terraform apply -replace='aws_iam_access_key.lights_gear_photos_worker["stage"]'`, then the loader.
+- **Lights' nightly backups** (`lights-backups.tf`): the private R2 bucket `lights-backups` (no public domain, `prevent_destroy`,
+  bound in constellation's `apps/lights-web/wrangler.jsonc` as `BACKUPS`; the deploy token binds it by name, no R2 grant). Each
+  night, per account, between 02:00 and 05:59 UTC, the Worker writes a dump of each house's and the account's Durable Object
+  SQLite, plus receipts and tracking records, under `backups/<account key>/<YYYY-MM-DD>/...`, never overwriting an earlier
+  day (R2 has no versioning: the days are the versions). Retention: a lifecycle rule deletes objects 31 days after creation,
+  so a backup is kept 30 full days and no copy outlives about a month (the privacy policy's "deleted within 30 days, backups
+  included"; Delete My Data also removes an account's backups itself on day 23). A precondition fails a plan whose days leave
+  30 to 31. Not in it: photos of gear (the versioned S3 archive above) and raw receipt mail (`lights-receipts`). Restore
+  commands: constellation `docs/LIGHTS.md`, "Restore steps". The operator secret is `lights/admin-secret` (us-west-1, a random
+  string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
+  in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
+  `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
   Workers" Access application; its URLs are on (`urls = true`) now that it covers it. The photo reader's key is
   `lights-vision.tf`'s.
+  For the public beta (TestFlight's Public group), its own Access application ("Lights staging",
+  `constellation-stage-smoke.tf`) also admits anyone who signs in with Google (`lights_stage_google`); one-time
+  email codes stay for the allowed people.
 - **State:** `constellation-terraform-state-<id>` in that account, versioned, private, objects for the apply role only.
 - **No CI credential**, as with Dolphin: GitHub holds no AWS role for this account (state and configuration reads can carry
   secret values, and any same-repository pull request could read them). Its CI validates without credentials; plans run on
@@ -2055,7 +2257,7 @@ Astryx sync (the sync server of ejc3/astryx-swift: Postgres, zero-cache and the 
 Each app moves to a member account of its own (ejc3/constellation `docs/APP-ACCOUNTS.md`), built by one call of
 `modules/app-account`, which is what `astryx-account.tf` and `astryx-stage.tf` build for Astryx, generalised. Family is the
 first: `family`, in OU `Family`, root address the `family_account` key of `people/addresses`. What runs inside is
-ejc3/constellation's `infra/apps/family` (from its `infra/modules/app`), applied there with `family-terraform`.
+dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/family/infra/modules/app`), applied there with `family-terraform`.
 
 - **The module builds:** the account (`close_on_deletion = false`, `prevent_destroy`) and its OU; the guardrail SCP on that
   OU only (the app's region, global services exempt; no leaving the organization; no IAM users, keys or console passwords;
@@ -2072,10 +2274,155 @@ ejc3/constellation's `infra/apps/family` (from its `infra/modules/app`), applied
   connector's Access rule miss. Family: `family-sync-stage.dolphin-labs.dev`, sign-in at `/family/native/login` for the
   family allowlist, `^/(family/(v1|native)/|healthz$)` to the API on :8081, zero-cache on :4848; the API's `/family/zero/*`
   (zero-cache's calls on the task's localhost) is never routed.
+- **Sending domain (optional, `email.tf`):** an SES domain identity in the app's account with Easy DKIM and a custom MAIL
+  FROM (`bounce.<domain>`), their records in the zone, and the From address in the pointer (`email`). Nothing here can
+  send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
+  `family-mail.dolphin-labs.dev`, its sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"). Once, by
+  hand: SES production access for the app's account in its region, as for the work address below.
+- **Family's remote MCP on staging** (`family-mcp-stage.tf`, the `constellation-mcp-stage.tf` pattern): the Worker
+  `family-mcp-stage` (dolphin-labs `apps/family/mcp`), its own OAuth server, signing people in through an Access for SaaS
+  application that admits `cc_games_allowed` (the family allowlist) only. Its OAuth KV id is `FAMILY_MCP_STAGE_KV_ID` in
+  dolphin-labs' main-only `cloudflare-deploy` environment. Its secrets are `workers-stage/family-mcp` (administration
+  only, all Terraform's), loaded by `scripts/workers-stage-secrets.sh family-mcp`. The service secret's other copy is the
+  API's `constellation/nonprod/family-service` in the Family account, put by hand from a jumpbox and injected by
+  dolphin-labs. Two switches, both false: `family_mcp_stage_enabled` (everything but routing) and then
+  `family_mcp_stage_routed` (the hostname `family-mcp-stage.dolphin-labs.dev`, then its exact-host bypass), flipped by the
+  stage operator only after checking the OAuth gate. The order is in README.md, "Family staging MCP". Pinned by
+  `scripts/test-family-mcp-stage.py`.
 - **First apply** of a new account: the account first (`-target=module.<app>_account.aws_organizations_account.this`), then
   everything, as for every account.
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against
   its real routes.
+
+### The Family key broker (family-key-broker.tf, modules/family-key-broker)
+
+A7 of dolphin-labs `docs/family/PRODUCTION.md` (and `ENCRYPTION.md` 5.3; the owner chose the federated role on
+2026-12-02, dolphin-labs#3340): the AWS side of the broker in Family's identity instance. Each environment gets its own
+set, in its own account:
+
+- **The key.** A symmetric multi-Region KMS key that encrypts ("wraps") the identity instance's root keys (`kmsWrapper`
+  in `services/identity`). KMS rotates it in place every year; no key is ever scheduled for deletion, which replaces
+  `docs/IDENTITY.md`'s rotate-and-destroy bound (PRODUCTION.md, "Encryption keys"). Terraform's 30-day deletion window
+  and `prevent_destroy` cover only Terraform's own requests. Production adds a replica in the recovery Region. The alias
+  is `alias/family-<env>-key-broker`.
+- **The key policies.** Both keys enforce the same use and retention rules; only production's primary allows
+  replication, and only to the recovery Region.
+  - No account-root statement: the key policy does not delegate access to the account's IAM policies.
+  - The broker role may call `Encrypt` and `Decrypt` only, and only with the context `{"dolphin-identity": "root/*"}`
+    and no other context key. The context is a constant in the module, matching `kmsWrapper`: a change to one is a
+    change to the other.
+  - The administering role (production: A1's `FamilyAccountBootstrapRole`; staging: `OrganizationAccountAccessRole`),
+    which this repository applies with in that account, manages the keys and their policies. Under the policies as
+    written it cannot use them, rotate them on demand, disable their rotation or move the primary Region.
+  - Every principal, the administering role included, is refused `ScheduleKeyDeletion`, `DisableKey` and `CreateGrant`.
+- **The account guards.** Two service control policies from the management account, attached to the environment's
+  account only (two of the ten Organizations allows on an account). They hold even if a key policy were rewritten from
+  inside the account. Like every service control policy, they govern principals in that account only, not an AWS
+  service or another account:
+  - the identity guard, attached before anything else is made: nobody deletes or passes the broker role or the
+    administering role, and only the administering role changes the broker role, its federation provider, itself, or
+    the alarm's rules, targets, roles and delivery alarm. Each environment's workload apply role
+    (`family-terraform`, `family-prod-terraform`) has `AdministratorAccess` and is refused these. In the recovery
+    Region, which A1 opens to EventBridge for this alarm alone, no rule but the key guard's may be made or changed;
+  - the key guard, attached once the keys exist: nobody, the administering role included, deletes, disables or grants
+    on the broker's keys, or rewrites a key policy with KMS's lockout check turned off (the check that refuses a policy
+    its caller could not change again).
+
+  Lifting a guard is an Organizations change, which only the management account makes.
+- **What the guards leave to the administering role.** It is trusted fully: A1 makes the jumpbox's apply principal the
+  only administrator of these accounts. It can rewrite a key policy (to let another principal, even one in another
+  account, use a key) or the broker role's trust, and so could assume the broker role and use the key. A key-policy
+  change pages the owner in production; a trust change and the use that follows show in CloudTrail (IAM's change and
+  the broker's own `Decrypt`), not in the alarm. Its changes go through this repository's review.
+- **The role.** `family-<env>-key-broker` can be assumed only through `AssumeRoleWithWebIdentity`, with a token from the
+  identity instance's own federation issuer, never the directory's person, app, device or model tokens. The trust pins
+  `aud` and `sub`. IAM reads `aud` from a token's `azp` claim when it has one, so the issuer signs these tokens with one
+  `aud` and no `azp`, and the trust also requires the token's own audience (`oaud`) to match whenever IAM sets it. A
+  guard policy on the role refuses it everything but `kms:Encrypt` and `kms:Decrypt` on its own keys. Sessions are
+  capped at one hour. KMS knows the role by its unique id, so the role has `prevent_destroy` and the guard refuses its
+  deletion.
+- **No grants, and no AWS service (proposed).** Neither key encrypts the database. RDS uses a key through grants, which
+  this key refuses. The proposal is that the database's recovery points (the instance and its second-Region copy) and
+  the dump bucket use keys of their own. The plan's text ties the recovery point to this key's replica, so
+  dolphin-labs#3585 asks for its wording to be clarified; this module decides nothing for the owner.
+- **The alarm (production; staging only if given a topic, for O8's test).** An EventBridge rule in each Region matches
+  `ScheduleKeyDeletion`, `DisableKey`, `PutKeyPolicy`, `CancelKeyDeletion`, `DisableKeyRotation`, `ReplicateKey` and
+  `UpdatePrimaryRegion` on any key in the account, as CloudTrail delivers them to that Region's bus, refused calls
+  included as far as CloudTrail delivers them (O8's deliberate fault, a refused `ScheduleKeyDeletion`, shows it does). The recovery Region's rule forwards to the primary Region's default bus. The primary rule publishes to A6's
+  alert topic through its own role (`family-<env>-key-guard-publish`), and a CloudWatch alarm pages through the same
+  topic if that delivery fails. Two gaps: a failed forward from the recovery Region is not alarmed (its metric stays in
+  that Region; O8's deliberate fault checks the path, and dolphin-labs#3585 tracks a standing check, to settle with O8
+  and A6 before production is switched on), and a topic that
+  refuses every publisher silences both. The topic, its subscriptions and the function that posts to the owner are
+  A6's, and A6 protects them.
+- **Audit.** The organization trail records every management event in both Regions, KMS's `Encrypt` and `Decrypt`
+  included; A1 adds the production account to the trail key's policy. A refused call from another account is logged
+  only in the caller's account, and does not reach this account's alarm.
+- **Off until first set.** While `local.family_key_broker_federation.<env>` has never been set, nothing is created.
+  Once an environment is on, setting it back to null is a plan that fails: the keys, the broker role and both guards
+  have `prevent_destroy`. Deleting the module call or those blocks would remove that protection, so never apply a
+  plan that destroys or replaces a key, the broker role or a guard. The order for each environment:
+  1. The owner confirms the identity instance's hostname (K1.3; dolphin-labs#3605 proposes the names).
+  2. K1's issuer-only first step: the federation issuer serves its OIDC discovery document and public signing keys
+     (JWKS), which AWS must be able to retrieve: not behind a Cloudflare Access sign-in, and not challenged by
+     Cloudflare's browser or bot checks. Only those two are public; signing and the application's routes keep their
+     own access rules.
+  3. That environment's federation object is set here and applied: staging first, production in a later change.
+  4. The checks after the apply, below.
+  5. K1 starts using the broker.
+- **Production, after A1.** Production is a second call of the module with A1's names, shown in the header of
+  `family-key-broker.tf`. The default provider stays the management account (for the guards); `aws.primary` and
+  `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
+  - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
+    calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
+    undo a deletion or a disabling there. The identity guard keeps that EventBridge opening to the key guard's rule.
+  - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
+    role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
+    cannot take the alarm. When the production call is added, A6's topic policy adds the module's
+    `alarm_topic_statement`, which lets the delivery alarm publish as CloudWatch. The publish role is in the same
+    account and needs no statement unless the topic policy refuses other principals.
+- **The administering role.** Never rename, delete or recreate it. KMS knows a role in a key policy by its unique id,
+  and with no account-root statement, a key whose only administrator is gone cannot be repaired from inside the
+  account. The identity guard refuses its deletion.
+- **After each apply** (not testable offline; PRODUCTION.md A7's acceptance and O8):
+  - the replica is created under A1's policy (A1 refuses `CreateKey` in the recovery Region unless
+    `kms:MultiRegionKeyType` is `REPLICA`, and AWS's documentation does not say whether the `CreateKey` that
+    `ReplicateKey` authorizes passes that check) and stays in step with the primary;
+  - a test wrap and unwrap works from the broker only, the replica decrypts a test object, and any other role is
+    refused;
+  - the alarm fires from a deliberate fault in each Region, and the delivery alarm fires when publishing is refused;
+  - each use is in CloudTrail, and both guards are attached to that environment's account only.
+- **Break-glass.** Under the guards nothing in the account can delete or disable a broker key; these steps are for a
+  guard that was lifted or a policy that was changed. Your own undo calls and every reviewed key-policy apply page too:
+  check the caller. Act at once: a key pending deletion or disabled already fails every wrap and unwrap, and its caller
+  may have chosen a seven-day wait. From the primary jumpbox, as the environment's administering role, with `--region`
+  set:
+  1. Find the broker's key ARNs (`terraform output family_key_broker`). The rule watches every key in the account, and
+     a refused call may name none. Read the event's `errorCode`, key and Region, and run `aws kms describe-key` on the
+     broker's key in that Region.
+  2. Refused, and the key is `Enabled`: nothing to restore. Find out who called, and why.
+  3. Allowed, and the key is `Enabled` (a `PutKeyPolicy`, `DisableKeyRotation`, `ReplicateKey` or
+     `UpdatePrimaryRegion`): read its policy, rotation status and replicas, find the caller, then step 6.
+  4. `PendingDeletion` or `PendingReplicaDeletion`: run `aws kms cancel-key-deletion`, then `aws kms enable-key` (a
+     cancelled deletion leaves the key disabled).
+  5. `Disabled`: run `aws kms enable-key`.
+  6. From the management account, check that both guards exist and are attached to the account. Then plan and apply
+     reviewed `main` from a fresh worktree and check that the follow-up plan is empty. That puts back both key policies
+     and both guards, as long as the key policy still lets the administering role call `PutKeyPolicy`. If it does not
+     (every call on the key is refused), stop and escalate to AWS Support: nothing in the account can repair it, and
+     that recovery is unverified.
+
+  In the recovery Region, A1's policy allows the two undo calls once its recovery actions include
+  `local.family_key_broker_recovery_actions`; until then both are refused there. KMS deletes no primary key while it
+  has a replica. No step deletes a key, and no principal gets a standing exception.
+- **Tests,** both run in `drift.yml`:
+  - `scripts/test-family-key-broker.py` renders the policies with Terraform's console and decides each request with a
+    small evaluator: the key policies, the trust, the role's guard, both account guards, the publish role and the topic
+    statement. It also reads from the configuration what a mocked plan cannot see (which role each policy is on, the
+    order the guards come in), and holds the recovery Region's call-by-call decision. This is offline evidence about
+    the policy text, not a live refusal.
+  - `modules/family-key-broker/tests` holds mocked plans of the production and staging shapes and the refused inputs.
+    CI initializes it with the provider the root's init installed from the root's lock file (`-plugin-dir`).
 
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
 
@@ -2095,6 +2442,17 @@ the apex MX, SPF TXT and Cloudflare's DKIM key stay Email Routing's.
   `aws sesv2 put-account-details --production-access-enabled ...` in an OrganizationAccountAccessRole session there; AWS
   reviews it), then the Gmail setting. Until then the account is in the SES sandbox and sends only to verified addresses.
 
+### Costume Party's staging host (dolphin-costume.tf here, costume.tf in dolphin-aws)
+
+Costume Party moved into dolphin-labs (dolphin-labs#2503); its server runs in the Dolphin account as one Fargate task
+(dolphin-aws `costume.tf`) whose connector dials out. Here: the tunnel `dolphin-costume`, the hostname
+`costume-stage.dolphin-labs.dev`, and Access. `/lattice/native/login` (the path every phone build signs in at) is behind
+Access for the owner alone and checked again at the connector; `^/(lattice/v1/costume(/|$)|healthz$)` goes to the server
+on 127.0.0.1:8081 with its own token; everything else is a 404 (the server's task-local handover route is never routed).
+The connector token goes to the Dolphin account as `costume/nonprod/tunnel` (key `TUNNEL_TOKEN`), and the host's values
+(the Access team and audience tag, no credential) to its `/costume/stage` parameter. `scripts/test-dolphin-costume.py`
+pins all of it.
+
 ### The Dolphin Redis (dolphin-redis.tf here, redis.tf in dolphin-aws)
 
 dolphin-labs' Redis moved off the Vercel Marketplace (an Upstash store on the retired dolphin-labs Vercel team, which
@@ -2108,6 +2466,20 @@ stock server answers that with an empty 500, and the token is checked before any
 replaced: 74 s measured for a stopped task. A probe Lambda, alarms on the topic `dolphin-alerts` and the dashboard
 `dolphin-platform` watch it.
 
+Staging is moving to a tunnel, a task and a Valkey of its own (dolphin-labs#2300): a staging-only load test on 2026-12-02
+saturated the shared task's CPU (srh-stage and the shared cloudflared) and production's probe took 7.2 s. Here that is
+the `dolphin-redis-stage` tunnel and the `dolphin-redis/stage` secret (its connector token and the staging REST token);
+`local.dolphin_redis_stage_own_tunnel` moves kv-stage's DNS to it once dolphin-aws's `redis-stage` service is running,
+and `local.dolphin_redis_shared_serves_stage = false` then drops kv-stage from the shared tunnel. The header of
+`dolphin-redis.tf` has the order.
+
+Production also gets a cache store that evicts (dolphin-labs#1937): a second Valkey on a task of its own (dolphin-aws
+`redis-cache.tf`, `allkeys-lru`, nothing saved), behind the `dolphin-redis-cache` tunnel and
+`https://kv-cache.gamesworthwatching.com`. Here that is the tunnel, its DNS, its REST token, the `dolphin-redis/cache`
+secret (read by that task) and `cache_token` in `dolphin-redis/instance` (read by the probe). Consumers get
+`KV_CACHE_REST_API_URL` and `KV_CACHE_REST_API_TOKEN` from the `prod` entry of `dolphin-redis/clients`; the sites send it
+only keys the next read rebuilds, and taking the two variables away sends every key back to production's server.
+
 This repository still owns what the task reads: the tunnel, its DNS (`https://kv.gamesworthwatching.com` for production,
 `https://kv-stage.gamesworthwatching.com` for staging) and the tokens, in `dolphin-redis/instance` (tunnel and REST tokens,
 read by the task) and `dolphin-redis/clients` (each consumer's URL and token) in the Dolphin account, because they are
@@ -2115,7 +2487,9 @@ Cloudflare's and Cloudflare credentials stay off nextjs-dev. No inbound rule: th
 with Upstash. Consumers: the production Worker (via `vercel-env/dolphin-labs/production`), the staging Worker
 (`workers-stage/dolphin-labs`), the news pass (`dolphin-labs/news`) and the dolphin-labs repository's `KV_REST_API_*`
 Actions secrets. Rotate a token with `terraform apply -replace='random_password.dolphin_redis_token["prod"]'` here, then
-start a new task so it reads the secret again, and copy the new value to those consumers. The service is in the Dolphin
+start a new task so it reads the secret again, and copy the new value to those consumers. The staging token is also in
+`dolphin-redis/stage`, read by dolphin-aws's `redis-stage` service: after rotating `["stage"]`, force a new deployment of
+that service too (`--service redis-stage`), and of `redis` while it still runs srh-stage. The service is in the Dolphin
 account, so the restart needs a session there, not this account's credentials: from a jumpbox, assume
 `OrganizationAccountAccessRole` in the Dolphin account as `scripts/workers-stage-secrets.sh` does (output
 `dolphin_account_id` has the id) and run `aws ecs update-service --region us-west-1 --cluster dolphin --service redis
@@ -2143,6 +2517,19 @@ apply. The bucket needs **Workers R2 Storage Write** (permission group `bf7481a1
 token `cloudflare-tunnel-token`. Add it with one PUT of the token's definition, the same way Workers KV Storage Write was
 added.
 
+### dolphin-labs merge queue batch branches (dolphin-labs-merge-queue-ruleset.tf)
+
+dolphin-labs' pooled merge queue pushes each batch as a `merge-queue/batch-*` branch and lands it as one pull request.
+The ruleset `merge-queue-batches` there restricts creating, updating and deleting those branches, and its only bypass
+actor is the queue's own GitHub App, `dolphin-labs-merge-queue` (owner, 2026-11-28, dolphin-labs#2515). Never add
+another bypass actor: the queue's gates trust a batch because the App pushed it.
+
+- It is the one ruleset Terraform manages. `main-pr-required` on the same repository is not in Terraform.
+- It goes through the administration agent's GitHub App (`github.dolphin_labs_ci`), which needs the repository's
+  Administration write for it, as it does for the environments it manages.
+- A batch branch the queue left behind can be deleted only with the App's token; the queue deletes a closed batch's
+  itself.
+
 ### Dolphin site probe token and budgets (dolphin-site-probe.tf, dolphin-budgets.tf)
 
 The site probe in the Dolphin account (dolphin-aws `monitoring.tf`) alarms on the production Worker as Cloudflare saw it:
@@ -2154,8 +2541,11 @@ on the gamesworthwatching.com zone. Terraform writes it, with the account and zo
 Rotate with `terraform apply -replace=cloudflare_account_token.dolphin_site_probe`.
 
 `dolphin-budgets.tf` keeps the Dolphin account's cost budgets (`dolphin-daily`, $100; `dolphin-monthly`, $1,500
-forecast and actual) on `dolphin-alerts`, after the topic's policy (`dolphin-security.tf`, `DolphinBudgets`) lets
+forecast and actual) on `dolphin-notices`, after the topic's policy (`dolphin-security.tf`, `DolphinBudgets`) lets
 those two budgets publish, in the same apply.
+`dolphin-notices` (the topic is dolphin-aws's, `alerts-github.tf`) takes the plain-text notices, Budgets and the Config recorder rule, and
+the owner's email on it is unfiltered. The owner's email on `dolphin-alerts` filters on the alarm message's JSON body to drop an
+alarm's first INSUFFICIENT_DATA to OK (dolphin-labs#6009), which would drop any message that is not JSON.
 
 ### dolphin-labs live logs R2 (dolphin-labs-live-logs.tf)
 
@@ -2291,8 +2681,11 @@ Cloudflare's addresses instead of players'. Cloudflare's protections reach produ
   `cloudflare_worker.colton_games_stage` in `cloudflare.tf` is adopted the same way and has never been updated, so expect that error
   there when its URL gate is first turned on. The
   rule from #16 holds here: Cloudflare infrastructure is created by `terraform apply` with the typed provider, never by `curl`,
-  `local-exec` or the dashboard. (The deploy token is the one documented exception: a credential, minted by script as the
-  registrar token is.)
+  `local-exec` or the dashboard. (The deploy token is one documented exception: a credential, minted by script as the
+  registrar token is. lights-receipts.tf's Email Routing subaddressing is the other, approved by the owner on 2026-11-30
+  (#1179): the pinned provider has no `support_subaddress` attribute, so one `local-exec` call sets it, and every plan
+  reads it back through a read-only `data "external"` and warns through a check block if it is ever switched off.
+  Replace it with the typed resource once the provider has one.)
 - **The Workers' runtime secrets are kept in AWS, not in Cloudflare.** A Worker's secrets are write-only (nothing can read one
   back), so `workers-stage-secrets.tf` owns one administration-only container per site, `workers-stage/<site>` (JSON of variable
   name to value; the Dolphin sites' (dolphin-labs, dolphin-films, dolphin-maps) are in the Dolphin account under the same names, below), and

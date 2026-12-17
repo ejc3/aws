@@ -57,7 +57,7 @@ resource "aws_cloudwatch_metric_alarm" "nextjs_disk_read_flood" {
   }
 }
 
-# No CPU-credit alarm: m7g.2xlarge is not burstable (it had one while the box was a t4g; removed 2026-11-25).
+# No CPU-credit alarm: m7g is not burstable (it had one while the box was a t4g; removed 2026-11-25).
 
 # Parity with the other dev hosts, which have had this since they were built.
 resource "aws_cloudwatch_metric_alarm" "nextjs_status_check" {

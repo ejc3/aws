@@ -98,8 +98,10 @@ class SSM:
         if os.environ.get("DELETE_FAILS") == "1":
             raise RuntimeError("mock SSM refused deletion")
 
-def client(service):
+def client(service, region_name=None):
     assert service == "ssm"
+    # The credential lives in the control region, whatever region the host runs in.
+    assert region_name == "us-west-1", region_name
     return SSM()
 """
 

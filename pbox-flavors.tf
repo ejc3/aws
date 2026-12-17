@@ -12,10 +12,12 @@
 #   kvm       bare metal, for /dev/kvm (fcvm, firecracker); the owner's slots only, never a member's
 #   kvm-gpu   bare metal with NVIDIA GPUs bound to vfio-pci, for GPU passthrough into fcvm microVMs; the owner's only
 #
-# Sizes are 32, 48, 96 and 192 vCPU. No Graviton c, m or r type has 24 vCPU (there is no 6xlarge), so 32 is the smallest
-# and nothing is under the 24-vCPU floor. Everything is Graviton (arm64), the launch templates' AMI, except kvm-gpu-96.
-# Every type but g5g.metal is offered in us-east-2c, the home AZ (checked 2026-10-19 with describe-instance-type-offerings);
-# a fallback AZ that does not offer a type skips it (us-west-1 has no i8g, i8ge or i4g and no 9th-generation types).
+# Compute, general, memory and storage sizes are 32, 48, 96 and 192 vCPU. No Graviton c, m or r type has 24 vCPU
+# (there is no 6xlarge), so 32 is the smallest. Everything is Graviton (arm64), the launch templates' AMI, except kvm-gpu-96.
+# A fallback AZ that does not offer a type skips it (us-west-1 has no i8g, i8ge or i4g and no 9th-generation types).
+#
+# The CPU KVM sizes are 64, 96 and 192 vCPU. The 64-vCPU Graviton3 metal types and r8g.metal-24xl are EBS-only;
+# all four are offered in the home AZ (us-east-2c) and 13 fallback AZs (checked 2026-11-28).
 #
 # kvm-gpu-64 is g5g.metal alone: 64 vCPU, 128 GiB, two NVIDIA T4G, and the only Graviton metal type with a GPU. It is not
 # offered in us-east-2 at all (us-west-2a/b/c and us-east-1a-d offer it, checked 2026-10-22), so it launches only at a
@@ -55,7 +57,8 @@ locals {
     "storage-48"  = ["i8g.12xlarge", "i8ge.12xlarge"]
     "storage-96"  = ["i8g.24xlarge", "i8ge.24xlarge"]
     "storage-192" = ["i8g.48xlarge", "i8ge.48xlarge"]
-    "kvm-96"      = ["c8g.metal-24xl", "c8gd.metal-24xl", "m8g.metal-24xl", "m8gd.metal-24xl"]
+    "kvm-64"      = ["c7g.metal", "m7g.metal", "r7g.metal"]
+    "kvm-96"      = ["c8g.metal-24xl", "c8gd.metal-24xl", "m8g.metal-24xl", "m8gd.metal-24xl", "r8g.metal-24xl"]
     "kvm-192"     = ["c8g.metal-48xl", "c8gd.metal-48xl", "c9g.metal-48xl", "c9gd.metal-48xl", "m8g.metal-48xl", "m8gd.metal-48xl"]
     "kvm-gpu-64"  = ["g5g.metal"]
     "kvm-gpu-96"  = ["g4dn.metal"]
@@ -141,6 +144,18 @@ for _ in $(seq 1 10); do
   sleep 30
 done
   SEC
+
+  # IPv6 forwarding on a box that runs VMs (the kvm flavors, found by /dev/kvm): fcvm's routed network mode needs the host
+  # to forward between a VM's veth and the uplink, and its preflight refuses the VM otherwise (ejc3/aws#1316). Live now,
+  # and in sysctl.d for a later reboot. The uplink keeps its router-advertised default route: systemd-networkd handles the
+  # advertisements itself on this image (the kernel's accept_ra is 0), and goes on doing so with forwarding on, with DHCPv6
+  # configured or not (an --open box), across a restart of networkd (checked on home pboxes, 2026-12-11).
+  pbox_kvm_ipv6_forwarding = <<-FWD
+if [ -e /dev/kvm ]; then
+  echo net.ipv6.conf.all.forwarding=1 > /etc/sysctl.d/90-pbox-ipv6-forwarding.conf
+  sysctl -p /etc/sysctl.d/90-pbox-ipv6-forwarding.conf
+fi
+  FWD
 
   # GPU passthrough host (the kvm-gpu flavors): every NVIDIA PCI function (vendor 0x10de) goes to vfio-pci, so fcvm can hand
   # it to a microVM. A box without one skips all of it. The host never gets an NVIDIA driver: driverctl's override binds

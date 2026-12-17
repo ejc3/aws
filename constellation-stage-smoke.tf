@@ -46,12 +46,30 @@ resource "cloudflare_zero_trust_access_application" "lights_stage_smoke" {
   domain           = local.lights_stage_hostname
   session_duration = "24h"
 
-  policies = [
-    { id = cloudflare_zero_trust_access_policy.cc_games_allowed.id, precedence = 1 },
-    { id = cloudflare_zero_trust_access_policy.cc_games_service.id, precedence = 2 },
-    { id = cloudflare_zero_trust_access_policy.workers_stage_agents.id, precedence = 3 },
-    { id = cloudflare_zero_trust_access_policy.lights_stage_smoke.id, precedence = 4 },
-  ]
+  policies = concat(
+    [
+      { id = cloudflare_zero_trust_access_policy.cc_games_allowed.id, precedence = 1 },
+      { id = cloudflare_zero_trust_access_policy.cc_games_service.id, precedence = 2 },
+      { id = cloudflare_zero_trust_access_policy.workers_stage_agents.id, precedence = 3 },
+      { id = cloudflare_zero_trust_access_policy.lights_stage_smoke.id, precedence = 4 },
+    ],
+    [for p in cloudflare_zero_trust_access_policy.lights_stage_google : { id = p.id, precedence = 5 }],
+  )
+}
+
+# The public beta (the owner, 2026-12-06: "Public test flight please", then "Can we add open Gmail login too"): anyone
+# who signs in with Google passes staging's Access, so TestFlight's public testers can use the phone's sign-in
+# (/native/login; the Worker trusts whoever Access lets through, apps/lights-web/worker/session.ts) with a Google
+# account, and open the staging web page. One-time email codes stay for the allowed people only. The /api/v1 paths
+# already skip Access (lights-signin.tf), where Sign in with Apple is open to anyone.
+resource "cloudflare_zero_trust_access_policy" "lights_stage_google" {
+  count            = var.enable_google_login ? 1 : 0
+  account_id       = var.cloudflare_account_id
+  name             = "Lights staging: anyone signed in with Google (the public beta)"
+  decision         = "allow"
+  session_duration = "24h"
+  include          = [{ everyone = {} }]
+  require          = [{ login_method = { id = cloudflare_zero_trust_access_identity_provider.google[0].id } }]
 }
 
 resource "github_actions_environment_secret" "lights_stage_smoke_id" {

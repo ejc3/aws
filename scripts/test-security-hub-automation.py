@@ -40,6 +40,8 @@ EXPECTED_RULES = {
     "config-custom-recorder-role-by-design": (["Config.1"], "", []),
     "public-ip-assignment-by-design": (["EC2.25", "ECS.2"], "", []),
     "nextjs-ct-session-policies-by-design": (["IAM.1"], "PREFIX", [IAM_PREFIX]),
+    # The one public Lambda function: run-cloud-broker's URL, which authenticates every call itself.
+    "run-cloud-broker-public-url-by-design": (["Lambda.1"], "EQUALS", ["aws_lambda_function.run_cloud_broker.arn"]),
 }
 # The one tag-scoped rule: Dolphin's podcast speech-to-text workers, whose instance ids change every Batch run.
 WHISPER_RULE = "dolphin-podcast-whisper-public-ip-by-design"
@@ -56,7 +58,8 @@ SSH_GROUPS = {
     "us-west-2": ["[module.pbox_fallback_us_west_2.security_group_arn]"],
     "us-east-1": ["[module.pbox_fallback_us_east_1.security_group_arn]"],
 }
-# The groups the open-SSH rule names, by file: their internet-facing ingress must stay tcp 22 and 2022 only, because
+# The groups the open-SSH rule names, by file: their internet-facing ingress must stay tcp 22 and 2022 only (and, on the
+# Next.js box's group, 2023: Connor's container's Eternal Terminal), because
 # the suppression is per group and would also hide a new public port on one of them.
 SSH_GROUP_SOURCES = {
     "nextjs-dev.tf": "nextjs_dev",
@@ -281,8 +284,19 @@ class SecurityHubAutomation(unittest.TestCase):
             "dolphin-inspector-ecr-lambda-code-off-by-design": (["Inspector.2", "Inspector.3"], "", [], [], 8),
             "dolphin-redis-public-ip-by-design": (["ECS.2"], "EQUALS",
                                                   ['"arn:aws:ecs:us-west-1:${%s}:service/dolphin/redis"' % DOLPHIN,
-                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/rundown-collector"' % DOLPHIN], [], 9),
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/redis-stage"' % DOLPHIN,
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/rundown-collector"' % DOLPHIN,
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-costume-stage"' % DOLPHIN], [], 9),
             "dolphin-config-custom-recorder-role-by-design": (["Config.1"], "", [], [], 10),
+            "dolphin-labs-webhook-public-url-by-design": (["Lambda.1"], "EQUALS",
+                                                          ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-labs-webhook"' % DOLPHIN],
+                                                          [], 13),
+            "dolphin-ci-ingest-public-url-by-design": (["Lambda.1"], "EQUALS",
+                                                       ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-ci-ingest"' % DOLPHIN],
+                                                       [], 14),
+            "dolphin-ci-evidence-public-url-by-design": (["Lambda.1"], "EQUALS",
+                                                         ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-ci-evidence"' % DOLPHIN],
+                                                         [], 15),
             WHISPER_RULE: (["EC2.9"], "", [], WHISPER_TAGS, 11),
         })
         # they share us-west-1 with the main rules: orders and names must not collide
@@ -329,14 +343,14 @@ class SecurityHubAutomation(unittest.TestCase):
         (_, target), = blocks(dolphin, r'resource "aws_cloudwatch_event_target" "dolphin_config_recorder"')
         self.assertEqual(attr(target, "provider"), "aws.dolphin")
         self.assertEqual(attr(target, "rule"), "aws_cloudwatch_event_rule.dolphin_config_recorder.name")
-        self.assertEqual(attr(target, "arn"), "data.aws_sns_topic.dolphin_alerts.arn")
+        self.assertEqual(attr(target, "arn"), "data.aws_sns_topic.dolphin_notices.arn")
         # the topic lets EventBridge publish for exactly this rule, and keeps the default same-account statement
-        (_, policy), = blocks(dolphin, r'resource "aws_sns_topic_policy" "dolphin_alerts"')
+        (_, policy), = blocks(dolphin, r'resource "aws_sns_topic_policy" "dolphin_notices"')
         self.assertEqual(attr(policy, "provider"), "aws.dolphin")
         self.assertIn('Principal = { Service = "events.amazonaws.com" }', policy)
         self.assertIn('ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.dolphin_config_recorder.arn }', policy)
         self.assertIn('"AWS:SourceOwner" = data.aws_caller_identity.dolphin.account_id', policy)
-        self.assertIn("aws_sns_topic_policy.dolphin_alerts", attr(target, "depends_on"))
+        self.assertIn("aws_sns_topic_policy.dolphin_notices", attr(target, "depends_on"))
         # a failed delivery alarms
         (_, alarm), = blocks(dolphin, r'resource "aws_cloudwatch_metric_alarm" "dolphin_config_recorder_delivery"')
         self.assertEqual(attr(alarm, "provider"), "aws.dolphin")
@@ -391,7 +405,10 @@ class SecurityHubAutomation(unittest.TestCase):
             for _, ingress in blocks(found[0][1], r"(?m)^\s*(?:dynamic \")?ingress\"?"):
                 if "0.0.0.0/0" in ingress or "::/0" in ingress:
                     ports = (attr(ingress, "from_port"), attr(ingress, "to_port"), attr(ingress, "protocol"))
-                    self.assertIn(ports, {("22", "22", '"tcp"'), ("2022", "2022", '"tcp"')}, (path, ingress))
+                    allowed = {("22", "22", '"tcp"'), ("2022", "2022", '"tcp"')}
+                    if path == "nextjs-dev.tf":  # Connor's container's Eternal Terminal (local.nextjs_ct_et_ports)
+                        allowed.add(("2023", "2023", '"tcp"'))
+                    self.assertIn(ports, allowed, (path, ingress))
             # A rule added from outside the resource would escape the check above: there must be none. Root groups are
             # referenced from root files, the module's group from the module's own files.
             scope = [f for f in tf_files() if ("modules" in f.relative_to(ROOT).parts) == path.startswith("modules/")]
