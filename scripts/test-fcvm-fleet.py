@@ -1434,11 +1434,13 @@ class SlotV4Tests(unittest.TestCase):
         self.assertEqual((base, base + end - 1, base + ranges["aggregate"]["offset"]), (20200, 20215, 20216))
         self.assertEqual({m: (base + r["offset"], r["count"], r["published"]) for m, r in ranges.items()},
                          {"slot": (20200, 8, True), "windows": (20208, 4, True), "aggregate": (20216, 1, True),
-                          "minecraft": (21200, 1024, False)})
+                          "minecraft": (21200, 1024, False), "starts": (22224, 1, False)})
         self.assertEqual([(r["mode"], base + r["offset"], r["count"]) for r in retired], [("minecraft", 20212, 4)])
         # No host-local port is inside the span any region admits.
-        local = base + ranges["minecraft"]["offset"]
-        self.assertGreater(local, base + max(r["offset"] + r["count"] for r in ranges.values() if r["published"]))
+        published_end = base + max(r["offset"] + r["count"] for r in ranges.values() if r["published"])
+        for mode, r in ranges.items():
+            if not r["published"]:
+                self.assertGreater(base + r["offset"], published_end, mode)
         # The counts the agent is started with: Windows the range was sized for, Minecraft the environment's own.
         self.assertIn('agent_args="$agent_args --windows ${var.windows_count}"', MOD)
         self.assertEqual(MOD.count('agent_args="$agent_args --minecraft $mc"'), 2)
