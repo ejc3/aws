@@ -95,11 +95,9 @@ locals {
   # and the running server picks it up within about two minutes, with no restart.
   # first_days = D holds the reserve only for the first D days after each weekly reset; in the rest of the week the
   # pool may use what is left (ejc3/CLIProxyAPI#54). owner = NAME lets requests from the Claude account labelled NAME
-  # (the account-label file) use the subscription first, through its reserve. Colin's and Connor's main subscriptions
-  # are theirs alone for the first 5 days of each week (owner, 2026-12-12). Keys are exact profile names: a renewal
-  # under a new name needs its entry moved.
+  # (the account-label file) use the subscription first, through its reserve. Connor has his main subscription to
+  # himself for the first five days of each week. Move its entry when a renewal changes the profile name.
   claw_master_profile_reserve = {
-    "claude-colin-renewed-20261213"  = { reserve = 100, first_days = 5, owner = "colin" }
     "claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }
     "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
   }
