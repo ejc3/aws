@@ -121,7 +121,7 @@ install_rust_and_fcvm() {
   sudo -u "$RUNNER_USER" -H git -C "$src_dir" fetch --depth 1 --no-tags origin "$FCVM_COMMIT"
   sudo -u "$RUNNER_USER" -H git -C "$src_dir" checkout -q --detach FETCH_HEAD
   local actual_commit
-  actual_commit=$(git -C "$src_dir" rev-parse HEAD)
+  actual_commit=$(sudo -u "$RUNNER_USER" -H git -C "$src_dir" rev-parse HEAD)
   if [ "$actual_commit" != "$FCVM_COMMIT" ]; then
     echo "dolphin-labs-fcvm-runner: FATAL: checked out commit $actual_commit != pinned $FCVM_COMMIT" >&2
     return 1

@@ -962,6 +962,8 @@ class DolphinFcvmImageScriptTests(unittest.TestCase):
         self.assertRegex(pins["RUSTUP_INIT_SHA256"], r"^[0-9a-f]{64}$")
         for value in pins.values():
             self.assertRegex(value, r"^[A-Za-z0-9][A-Za-z0-9._:/@+,-]{0,199}$")
+        self.assertIn('sudo -u "$RUNNER_USER" -H git -C "$src_dir" rev-parse HEAD', text,
+                      "rev-parse must run as the checkout owner to avoid Git dubious-ownership errors")
 
 
 class TerraformTests(unittest.TestCase):
