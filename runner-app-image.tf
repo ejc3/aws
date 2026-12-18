@@ -39,7 +39,9 @@
 locals {
   runner_app_image_purpose           = "github-app-runner-image"
   runner_app_image_builder           = "github-app-runner-image-builder"
-  runner_app_image_builder_types     = ["c7a.2xlarge", "c7i.2xlarge", "c6a.2xlarge"]
+  runner_app_image_amd64_types       = ["c7a.2xlarge", "c7i.2xlarge", "c6a.2xlarge"]
+  runner_app_image_arm64_types       = ["c7g.2xlarge", "m7g.2xlarge", "c6g.2xlarge"]
+  runner_app_image_builder_types     = concat(local.runner_app_image_amd64_types, local.runner_app_image_arm64_types)
   runner_app_image_builder_volume_gb = 30
 
   # One entry per image. `script` is under runner-app/images/; `versions` are exported to it as environment variables.
@@ -137,6 +139,31 @@ locals {
         PLAYWRIGHT_VERSION  = "1.61.1"
         PLAYWRIGHT_BROWSERS = "chromium,webkit"
         APT_PACKAGES        = "postgresql-16,postgresql-client-16"
+      }
+    }
+
+    # Pre-baked arm64 bare-metal KVM runner image for dolphin-labs-hq/dolphin-labs
+    # (`["self-hosted", "linux", "arm64", "kvm", "fcvm"]`, ejc3/aws#1391).
+    # Pins come from dolphin-labs-hq/dolphin-labs:
+    #   build/fcvm/layers.json   (fcvm_version, fcvm_source.{repo,commit,rust_toolchain}, kernel_source.arm64.*)
+    #   build/fcvm_setup_host.sh (RUSTUP_INIT_VERSION, RUSTUP_INIT_SHA256_ARM64)
+    # Build on demand after changing any pin:
+    #   aws lambda invoke --region us-west-1 --function-name github-app-runner-image \
+    #     --cli-binary-format raw-in-base64-out --payload '{"build": ["dolphin-labs-fcvm-runner"]}' /dev/stdout
+    "dolphin-labs-fcvm-runner" = {
+      repo   = "dolphin-labs-hq/dolphin-labs"
+      arch   = "arm64"
+      script = "dolphin-labs-fcvm-runner.sh"
+      versions = {
+        FCVM_VERSION        = "0.1.0"
+        FCVM_REPO           = "ejc3/fcvm"
+        FCVM_COMMIT         = "a93d45520041ea665c1c5a85c1670c04cf2c1e4b"
+        FCVM_RUST_TOOLCHAIN = "1.100.1"
+        RUSTUP_INIT_VERSION = "1.29.4"
+        RUSTUP_INIT_SHA256  = "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125"
+        KERNEL_RELEASE      = "kernel-default-7.3.8-aarch64-ca1837829fd0"
+        KERNEL_ASSET        = "vmlinux-default-7.3.8-aarch64-ca1837829fd0.bin"
+        KERNEL_SHA256       = "9241c6ddd43785e3c6a3933c3134d513354daf79dc9487b4443e1604712b52c0"
       }
     }
   }
@@ -258,10 +285,13 @@ resource "aws_iam_role_policy" "runner_app_image_lambda" {
         ]
       },
       {
-        Sid      = "ResolveUbuntuImage"
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:us-west-1::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+        Sid    = "ResolveUbuntuImage"
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          "arn:aws:ssm:us-west-1::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id",
+          "arn:aws:ssm:us-west-1::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id",
+        ]
       },
       {
         # Describe calls take no resource ARN, so the region is the bound: us-west-1, where the function builds, and
@@ -444,7 +474,10 @@ resource "aws_lambda_function" "runner_app_image" {
   environment {
     variables = {
       IMAGES = jsonencode({
-        for name, image in local.runner_app_images : name => merge(image, { builder_types = local.runner_app_image_builder_types })
+        for name, image in local.runner_app_images : name => merge(image, {
+          arch          = try(image.arch, "amd64")
+          builder_types = try(image.arch, "amd64") == "arm64" ? local.runner_app_image_arm64_types : local.runner_app_image_amd64_types
+        })
       })
       LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
       SECURITY_GROUP_ID = aws_security_group.runner_app[0].id

@@ -329,6 +329,7 @@ class KvmBootstrapTests(unittest.TestCase):
         free_kib=50 * 1024 * 1024,
         has_cgroup2=True,
         arch="aarch64",
+        prebaked_fcvm=False,
     ):
         with tempfile.TemporaryDirectory(prefix="kvm-bootstrap-") as scratch:
             root = Path(scratch)
@@ -355,6 +356,20 @@ class KvmBootstrapTests(unittest.TestCase):
             if has_kvm:
                 kvm_dev.write_text("")
                 kvm_dev.chmod(0o600)
+            uffd_dev = root / "dev" / "userfaultfd"
+            uffd_dev.write_text("")
+            uffd_dev.chmod(0o600)
+            proc_sys = root / "proc" / "sys"
+            for rel in (
+                "kernel/apparmor_restrict_unprivileged_userns",
+                "kernel/unprivileged_userns_clone",
+                "vm/unprivileged_userfaultfd",
+                "net/ipv4/conf/all/forwarding",
+                "net/ipv4/ping_group_range",
+            ):
+                p = proc_sys / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("0\n")
 
             cgroup_root = root / "sys" / "fs" / "cgroup"
             cgroup_root.mkdir(parents=True)
@@ -370,6 +385,21 @@ class KvmBootstrapTests(unittest.TestCase):
             btrfs_mount = root / "mnt" / "btrfs"
             tmpfs_dir = root / "mnt" / "fcvm-tmpfs"
             opt_fcvm = root / "opt" / "fcvm"
+            fcvm_bin = root / "usr" / "local" / "bin" / "fcvm"
+            fcvm_cfg = etc / "fcvm" / "rootfs-config.toml"
+            prebaked_assets = opt_fcvm / "assets"
+            if prebaked_fcvm:
+                fcvm_bin.parent.mkdir(parents=True, exist_ok=True)
+                fcvm_bin.write_text(
+                    '#!/bin/bash\nset -euo pipefail\n'
+                    'echo "fcvm FCVM_DATA_DIR=${FCVM_DATA_DIR:-} $*" >> "$JOURNAL"\n'
+                )
+                fcvm_bin.chmod(0o755)
+                fcvm_cfg.parent.mkdir(parents=True, exist_ok=True)
+                fcvm_cfg.write_text('[paths]\nassets_dir = "/mnt/btrfs/fcvm-assets"\ndata_dir = "/mnt/btrfs/fcvm-scratch"\n')
+                (prebaked_assets / "initrd").mkdir(parents=True, exist_ok=True)
+                (prebaked_assets / "initrd" / "fc-agent.img").write_text("prebaked-initrd\n")
+                (opt_fcvm / ".fcvm-install-stamp").write_text("a93d45520041ea665c1c5a85c1670c04cf2c1e4b bsha asha\n")
             journal = root / "journal"
             journal.touch()
             (root / "bootstrap.log").touch()
@@ -472,21 +502,37 @@ else:
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "JOURNAL": str(journal),
                 "FCVM_KVM_DEVICE": str(kvm_dev),
+                "FCVM_USERFAULTFD_DEVICE": str(uffd_dev),
                 "FCVM_UDEV_RULES_DIR": str(etc / "udev" / "rules.d"),
+                "FCVM_SYSCTL_D_DIR": str(etc / "sysctl.d"),
+                "FCVM_PROC_SYS": str(proc_sys),
                 "FCVM_CGROUP_ROOT": str(cgroup_root),
                 "FCVM_SYSTEMD_UNIT_DIR": str(etc / "systemd" / "system"),
                 "FCVM_BTRFS_MOUNT": str(btrfs_mount),
                 "FCVM_SCRATCH_DIR": str(btrfs_mount / "fcvm-scratch"),
                 "FCVM_TMPFS_DIR": str(tmpfs_dir),
+                "FCVM_BIN": str(fcvm_bin),
                 "FCVM_KERNEL_PATH": str(opt_fcvm / "vmlinux"),
+                "FCVM_CONFIG_PATH": str(fcvm_cfg),
+                "FCVM_PREBAKED_ASSETS_DIR": str(prebaked_assets),
             }
             res = subprocess.run(["bash", "-s"], input=script, text=True, capture_output=True, timeout=15, env=env)
             log = res.stdout + res.stderr + (root / "bootstrap.log").read_text()
             env_file = (runner / ".env").read_text() if (runner / ".env").exists() else ""
             slice_unit = (etc / "systemd" / "system" / "dolphin-ci.slice").read_text() if (etc / "systemd" / "system" / "dolphin-ci.slice").exists() else ""
             udev_rule = (etc / "udev" / "rules.d" / "99-dolphin-kvm.rules").read_text() if (etc / "udev" / "rules.d" / "99-dolphin-kvm.rules").exists() else ""
+            uffd_rule = (etc / "udev" / "rules.d" / "99-fcvm-userfaultfd.rules").read_text() if (etc / "udev" / "rules.d" / "99-fcvm-userfaultfd.rules").exists() else ""
+            sysctl_conf = (etc / "sysctl.d" / "99-fcvm.conf").read_text() if (etc / "sysctl.d" / "99-fcvm.conf").exists() else ""
+            setup_stamp = (btrfs_mount / "fcvm-assets" / ".fcvm-setup-commit").read_text() if (btrfs_mount / "fcvm-assets" / ".fcvm-setup-commit").exists() else ""
+            hydrated_initrd = (btrfs_mount / "fcvm-assets" / "initrd" / "fc-agent.img").exists()
             subtree = (slice_dir / "cgroup.subtree_control").read_text() if (slice_dir / "cgroup.subtree_control").exists() else ""
-            return res.returncode, journal.read_text().splitlines(), log, env_file, slice_unit, udev_rule, subtree
+            return res.returncode, journal.read_text().splitlines(), log, env_file, slice_unit, udev_rule, subtree, {
+                "uffd_rule": uffd_rule,
+                "sysctl_conf": sysctl_conf,
+                "setup_stamp": setup_stamp,
+                "hydrated_initrd": hydrated_initrd,
+                "uffd_mode": oct(uffd_dev.stat().st_mode & 0o777),
+            }
 
     def test_bootstrap_syntax_and_arm64_runner_sha_pin_match_autoscale(self):
         subprocess.run(["bash", "-n", str(BOOTSTRAP)], check=True)
@@ -497,26 +543,49 @@ else:
         self.assertIn("actions-runner-linux-${RUNNER_ARCH:-x64}-$RUNNER_VERSION.tar.gz", text)
 
     def test_kvm_bootstrap_configures_kvm_btrfs_tmpfs_cgroup_v2_and_exports_fcvm_paths(self):
-        code, journal, log, env_file, slice_unit, udev_rule, subtree = self.run_bootstrap()
+        code, journal, log, env_file, slice_unit, udev_rule, subtree, extra = self.run_bootstrap()
         self.assertEqual(code, 0, log)
         self.assertIn("usermod -aG kvm runner", journal)
         self.assertTrue(any(line.startswith("mkfs.btrfs -f -d raid0 -m raid0 /dev/nvme1n1 /dev/nvme2n1") for line in journal), journal)
         self.assertTrue(any("user_subvol_rm_allowed" in line and "/mnt/btrfs" in line for line in journal), journal)
         self.assertTrue(any(line.startswith("mount -t tmpfs -o size=32G,mode=0755,uid=1001,gid=1001 tmpfs") for line in journal), journal)
         self.assertIn('KERNEL=="kvm", GROUP="kvm", MODE="0660"', udev_rule)
+        self.assertEqual(extra["uffd_rule"], 'KERNEL=="userfaultfd", MODE="0666"\n')
+        self.assertEqual(extra["uffd_mode"], "0o666")
+        for line in (
+            "kernel.apparmor_restrict_unprivileged_userns = 0",
+            "kernel.unprivileged_userns_clone = 1",
+            "vm.unprivileged_userfaultfd = 1",
+            "net.ipv4.conf.all.forwarding = 1",
+            "net.ipv4.ping_group_range = 0 2147483647",
+        ):
+            self.assertIn(line, extra["sysctl_conf"])
+        self.assertIn("sysctl -w kernel.apparmor_restrict_unprivileged_userns=0", journal)
         self.assertIn("CPUAccounting=yes", slice_unit)
         self.assertIn("MemoryAccounting=yes", slice_unit)
         self.assertIn("IOAccounting=yes", slice_unit)
         for ctrl in ("cpu", "memory", "io"):
             self.assertIn(ctrl, subtree)
-        self.assertIn("FCVM_BIN=/usr/local/bin/fcvm", env_file)
+        self.assertIn("FCVM_BIN=", env_file)
         self.assertIn("FCVM_KERNEL_PATH=", env_file)
+        self.assertIn("FCVM_DATA_DIR=", env_file)
         self.assertIn("FCVM_SCRATCH_DIR=", env_file)
         self.assertIn("FCVM_TMPFS_DIR=", env_file)
         self.assertIn("DOLPHIN_CGROUP_SLICE=", env_file)
         # KVM setup happened before reading the broker credential.
         self.assertLess(journal.index("usermod -aG kvm runner"), journal.index("read broker"))
         self.assertIn("run.sh", journal)
+
+    def test_kvm_bootstrap_hydrates_prebaked_assets_and_completes_fcvm_setup_before_registering(self):
+        code, journal, log, env_file, _, _, _, extra = self.run_bootstrap(prebaked_fcvm=True)
+        self.assertEqual(code, 0, log)
+        self.assertTrue(extra["hydrated_initrd"])
+        self.assertEqual(extra["setup_stamp"], "a93d45520041ea665c1c5a85c1670c04cf2c1e4b\n")
+        runtime_idx = next(i for i, line in enumerate(journal) if "setup --runtime-dir --config" in line)
+        setup_idx = next(i for i, line in enumerate(journal) if line.startswith("fcvm FCVM_DATA_DIR=") and "setup --config" in line)
+        self.assertLess(runtime_idx, setup_idx)
+        self.assertLess(setup_idx, journal.index("read broker"))
+        self.assertIn("FCVM_DATA_DIR=", env_file)
 
     def test_kvm_bootstrap_fails_closed_before_registration_when_prerequisites_missing(self):
         for name, kwargs, needle in (
@@ -534,13 +603,15 @@ else:
                 self.assertEqual(journal[-1], "shutdown")
 
     def test_non_kvm_bootstrap_skips_all_kvm_setup(self):
-        code, journal, log, env_file, slice_unit, udev_rule, _ = self.run_bootstrap(
+        code, journal, log, env_file, slice_unit, udev_rule, _, extra = self.run_bootstrap(
             labels="dolphin,l", has_kvm=False, nvme_devs=(), has_cgroup2=False, arch="x86_64",
         )
         self.assertEqual(code, 0, log)
         self.assertEqual(slice_unit, "")
         self.assertEqual(udev_rule, "")
+        self.assertEqual(extra["sysctl_conf"], "")
         self.assertNotIn("FCVM_BIN=", env_file)
+        self.assertNotIn("FCVM_DATA_DIR=", env_file)
         self.assertFalse(any("mkfs.btrfs" in line or "usermod" in line for line in journal), journal)
 
 

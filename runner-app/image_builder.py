@@ -32,7 +32,11 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 REGION = 'us-west-1'
-CANONICAL_AMI_PARAM = '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
+CANONICAL_AMI_PARAMS = {
+    'amd64': '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id',
+    'arm64': '/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id',
+}
+CANONICAL_AMI_PARAM = CANONICAL_AMI_PARAMS['amd64']
 # The tag every image this pipeline makes carries, and the only images the controller's prebuilt-image launch statement
 # admits (runner-app.tf). Not fcvm's Purpose=github-runner: fcvm's launcher and the Ohio replicator pick by that tag.
 PURPOSE = 'github-app-runner-image'
@@ -83,6 +87,9 @@ def images_config():
     for name, cfg in images.items():
         if not NAME.match(name) or not re.match(r'^[A-Za-z0-9._-]+\.sh$', cfg['script']):
             raise ValueError(f'bad image name or script: {name!r} {cfg.get("script")!r}')
+        arch = cfg.get('arch', 'amd64')
+        if arch not in CANONICAL_AMI_PARAMS:
+            raise ValueError(f'{name}: unsupported architecture {arch!r}')
         for key, value in cfg['versions'].items():
             if not VERSION_KEY.match(key) or not VERSION_VALUE.match(value):
                 raise ValueError(f'{name}: bad version pin {key}={value!r}')
@@ -137,7 +144,10 @@ def start(name, cfg, subnets):
     if builders(name):
         print(f'{name}: a build is already in flight')
         return 'building'
-    ami = ssm.get_parameter(Name=CANONICAL_AMI_PARAM)['Parameter']['Value']
+    arch = cfg.get('arch', 'amd64')
+    if arch not in CANONICAL_AMI_PARAMS:
+        raise ValueError(f'{name}: unsupported architecture {arch!r}')
+    ami = ssm.get_parameter(Name=CANONICAL_AMI_PARAMS[arch])['Parameter']['Value']
     data = user_data(name, cfg)
     last = None
     for subnet in subnets:
