@@ -13,6 +13,13 @@ variable "audit_bucket_name" { type = string }
 variable "audit_bucket_arn" { type = string }
 variable "posture_enabled" { type = bool }
 variable "record_global_iam" { type = bool }
+# Resource types Config records once a day instead of on every change, on top of the instance, network interface and
+# volume types that are always daily. The Dolphin account adds CloudWatch alarms and EC2 fleets (the Batch spot fleets):
+# their state changes are the most frequent configuration items there and are billed per item.
+variable "extra_daily_resource_types" {
+  type    = list(string)
+  default = []
+}
 # false: no EventBridge forwarding (no rules, targets or DLQ). The Dolphin account uses it: nothing there may write into
 # the admin account, so its findings reach the admin account as GuardDuty and Security Hub administrator instead.
 variable "forward_findings" {
@@ -322,9 +329,9 @@ resource "aws_config_configuration_recorder" "security" {
   recording_mode {
     recording_frequency = "CONTINUOUS"
     recording_mode_override {
-      description         = "Bound runner churn cost; instance and volume posture can lag by up to 24 hours"
+      description         = "Bound runner and fleet churn cost; their posture can lag by up to 24 hours"
       recording_frequency = "DAILY"
-      resource_types      = ["AWS::EC2::Instance", "AWS::EC2::NetworkInterface", "AWS::EC2::Volume"]
+      resource_types      = concat(["AWS::EC2::Instance", "AWS::EC2::NetworkInterface", "AWS::EC2::Volume"], var.extra_daily_resource_types)
     }
   }
   depends_on = [aws_iam_role_policy_attachment.config, aws_iam_role_policy.config_delivery]

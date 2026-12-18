@@ -1153,7 +1153,13 @@ class TerraformSafetyTests(unittest.TestCase):
         recorder = block(REGIONAL, "aws_config_configuration_recorder", "security")
         self.assertRegex(recorder, r'include_global_resource_types\s*=\s*var\.record_global_iam')
         self.assertRegex(recorder, r'recording_frequency\s*=\s*"DAILY"')
-        self.assertRegex(recorder, r'resource_types\s*=\s*\["AWS::EC2::Instance",\s*"AWS::EC2::NetworkInterface",\s*"AWS::EC2::Volume"\]')
+        self.assertRegex(recorder, r'resource_types\s*=\s*concat\(\["AWS::EC2::Instance",\s*"AWS::EC2::NetworkInterface",\s*"AWS::EC2::Volume"\],\s*var\.extra_daily_resource_types\)')
+        # Only the Dolphin account's recorder adds alarms and fleets; the admin account's stays as it was.
+        dolphin_tf = (ROOT / "dolphin-security.tf").read_text()
+        start = dolphin_tf.index('module "dolphin_security_us_west_1" {')
+        dolphin = dolphin_tf[start:dolphin_tf.index("\n}\n", start)]
+        self.assertRegex(dolphin, r'extra_daily_resource_types\s*=\s*\["AWS::CloudWatch::Alarm",\s*"AWS::EC2::EC2Fleet"\]')
+        self.assertNotIn("extra_daily_resource_types", TERRAFORM)
         hub = block(REGIONAL, "aws_securityhub_account", "security")
         self.assertRegex(hub, r'enable_default_standards\s*=\s*false')
         standard = block(REGIONAL, "aws_securityhub_standards_subscription", "foundational")
