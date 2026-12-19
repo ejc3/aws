@@ -34,8 +34,10 @@ A host boots Canonical's Ubuntu 24.04, or, for a repo whose config names an `ima
 build of that prebuilt image (runner-app-image.tf) in its region, falling back to Canonical's when no region has one:
 see runner_images().
 
-The function runs one execution at a time (reserved concurrency 1), so two deliveries can
-never both decide a job is uncovered and launch twice.
+Deliveries run several at a time (runner-app.tf, ejc3/aws#1401), beside the reconcile and the tick in their own
+function. A job's claim (a conditional write) means two invocations never both launch for one job, and each decision
+-- read the claims and the fleet, check the caps and the budget, take the claim -- holds its cap scope's lock (see
+"the decision lock"), so two decisions can never both find the last free place under a cap.
 
 The registration token is brokered exactly as for fcvm: the controller launches first, then
 writes /github-runner/bootstrap/<instance-id> tagged with that instance's ARN, and the runner
@@ -50,6 +52,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import time
 import uuid
@@ -1789,8 +1792,8 @@ def claim(repo, job_id, vcpus, *, production=False, kvm=False):
 def active_claims(repo):
     """{job: (nonce, vcpus)} for the jobs this repo launched for (or is launching for) within
     CLAIM_SECONDS; vcpus is None for a claim made before claims recorded it. A consistent read:
-    together with the serialized controller (reserved concurrency 1) it makes the repo cap hold
-    even when DescribeInstances has not caught up with a burst of launches."""
+    together with the decision lock (decision_lock) it makes the repo cap hold even when
+    DescribeInstances has not caught up with a burst of launches."""
     t, found, page = int(now().timestamp()), {}, {}
     while True:
         response = dynamodb.query(
@@ -1812,6 +1815,80 @@ def release(repo, job_id):
             dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'], Key={'repo': {'S': repo}, 'job': {'S': job_id}})
     except Exception as error:  # the claim then just expires
         print(f'{repo}: could not release the claim for job {job_id}: {type(error).__name__}')
+
+
+# ---------------------------------------------------------------- the decision lock
+# github-app-runner ran one delivery at a time from 60f3782 (2026-02-27): two invocations each read the same count
+# before launching, and together put up more hosts than the cap. At one at a time it could not keep up: on 2026-12-19
+# it was busy up to 56 s of a minute, throttled 1,800 to 4,700 deliveries an hour and dropped 25 to 79 an hour at the
+# 300-second event age (ejc3/aws#1401). So deliveries now run in parallel, and only the decision is serialized: from
+# reading the claims and the fleet, through every cap, the budget bucket and the group's reservation, to taking the
+# job's claim. That holds one lock per cap scope, a conditional write in the claims table. The launch after it, the
+# slow part (RunInstances, the credential), runs outside the lock: the claim taken under it already counts the host
+# against every cap until EC2 lists it. The reconcile and the tick decide under the same lock.
+DECISION_LOCKS = '__decide__'   # the locks' partition in the claims table; no repository has that name
+# A lock outlives the longest invocation (both functions time out at 120 s, runner-app.tf), so it never lapses under a
+# holder still deciding. One a crashed holder left lapses after this and is taken over.
+LOCK_SECONDS = 120
+# How long a decision waits for its scope's lock: a decision takes a second or two, so this is a queue of about ten.
+# Past it the job is 'deferred', as at a busy budget bucket, and the tick takes it within a minute.
+LOCK_WAIT_SECONDS = 20
+LOCK_POLL_SECONDS = (0.1, 0.4)
+
+
+def decision_scope(repo, cfg):
+    """The caps a decision reads: a budget group's span its repos (its bucket, throttled vCPUs, reservation and the
+    Dolphin pool's backstop), so its repos share one lock. A repo in no group has caps of its own."""
+    group = cfg.get('budget_group') or ''
+    return f'group:{group}' if group else f'repo:{repo}'
+
+
+def take_lock(scope):
+    """The lock's nonce if this invocation now holds `scope`'s lock, else None."""
+    t, nonce = int(now().timestamp()), uuid.uuid4().hex
+    try:
+        dynamodb.put_item(
+            TableName=os.environ['CLAIMS_TABLE'],
+            Item={'repo': {'S': DECISION_LOCKS}, 'job': {'S': scope}, 'nonce': {'S': nonce},
+                  'expires_at': {'N': str(t + LOCK_SECONDS)}, 'ttl': {'N': str(t + 86400)}},
+            ConditionExpression='attribute_not_exists(job) OR expires_at < :now',
+            ExpressionAttributeValues={':now': {'N': str(t)}})
+        return nonce
+    except dynamodb.exceptions.ConditionalCheckFailedException:
+        return None
+
+
+def drop_lock(scope, nonce):
+    """Drop the lock only while it is still this holder's: one that lapsed and was taken over is the new holder's."""
+    try:
+        with handoff():
+            dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'],
+                                 Key={'repo': {'S': DECISION_LOCKS}, 'job': {'S': scope}},
+                                 ConditionExpression='#n = :nonce', ExpressionAttributeNames={'#n': 'nonce'},
+                                 ExpressionAttributeValues={':nonce': {'S': nonce}})
+    except dynamodb.exceptions.ConditionalCheckFailedException:
+        print(f'decision lock {scope} had lapsed and been taken over before it was dropped')
+    except Exception as error:   # it then lapses after LOCK_SECONDS
+        print(f'could not drop the decision lock {scope}: {type(error).__name__}')
+
+
+@contextlib.contextmanager
+def decision_lock(scope):
+    """Hold `scope`'s lock for the block, yielding True; or yield False after LOCK_WAIT_SECONDS (or the invocation's
+    time) without it."""
+    until = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        nonce = take_lock(scope)
+        if nonce:
+            break
+        if time.monotonic() >= until or out_of_time(LAUNCH_ATTEMPT_SECONDS):
+            yield False
+            return
+        time.sleep(random.uniform(*LOCK_POLL_SECONDS))
+    try:
+        yield True
+    finally:
+        drop_lock(scope, nonce)
 
 
 def production_job(repo, cfg, job, pat):
@@ -1847,137 +1924,20 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
 
     A job that already had a host (one tagged for it is listed, in any state) and none covers it now is launched for
     again only once GitHub's own record of the job, asked directly, still says it is queued with no runner assigned.
-    Its host may have run a sibling job and exited, which a stale listing cannot tell from this job still waiting."""
-    # Claims first, then a fresh listing: every launch whose claim was read is, in that listing,
-    # either not yet visible (the claim stands in for it) or visible and counted by its real
-    # state. `live`, taken earlier in the invocation, is only added to that, never trusted alone.
-    budget = cfg.get('budget_group') or ''
-    repos = config()[0] if budget else {}
-    claimed = active_claims(repo)
-    if budget:
-        # One listing of the whole group serves the cap (this repo's hosts) and the bucket (every member's).
-        group_listed = group_listing(budget, repos)
-        listed = [i for i in group_listed if tag(i, 'Repo') == repo]
-    else:
-        listed = listed_instances(repo)
-    running = live + [i for i in listed if i.get('State', {}).get('Name') in LIVE_STATES]
-    if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in running):
-        return 'exists', token
-    # A claim goes once ITS OWN launch is listed, in any state (its nonce prefixes the host's
-    # ClientToken): short jobs do not hold cap slots, and a job whose host failed and terminated
-    # while it stayed queued is relaunched now rather than when the claim expires. A claim with
-    # no listed host of its own -- even if an older host of the same job is listed -- stays.
-    # Clean up FIRST, before deciding this job is "claimed".
-    tokens = {i.get('ClientToken') or '' for i in listed}
-    for job, (nonce, _) in list(claimed.items()):
-        if nonce and any(t.startswith(nonce + '-') for t in tokens):
-            release(repo, job)
-            del claimed[job]
-    if job_id in claimed:
-        return 'claimed', token
-    queued = None
-    if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
-        queued = queued_job(repo, job_id, pat)
-        if not queued:
-            return 'not queued', token
-    production = size == PROD_SIZE
-    if production and not production_job(repo, cfg, queued, pat):
-        return 'ineligible production job', token
-    kvm = size == KVM_SIZE
-    if kvm and (repo != KVM_REPO or not cfg.get('kvm_max')):
-        return 'ineligible kvm job', token
-    max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
-    if budget:
-        # Refill and drain to now, and decide the mode counting the host this job would add.
-        ids = {i['InstanceId'] for i in group_listed}
-        try:
-            state = update_bucket(budget, repos, group_listed + [i for i in live if i['InstanceId'] not in ids],
-                                  size_rate(cfg, size) + pending_rate(budget, repos, repo, claimed, group_listed + live))
-        except BucketBusy as conflict:
-            print(f'{repo}: {conflict}; job {job_id} waits for the next round')
+    Its host may have run a sibling job and exited, which a stale listing cannot tell from this job still waiting.
+
+    The decision (decide()) holds its cap scope's lock (decision_lock), so deliveries, the reconcile and the tick can
+    run at once and still never both take the last place under a cap; the launch after it does not. A job whose
+    scope stays locked past LOCK_WAIT_SECONDS is 'deferred' for the next round."""
+    scope = decision_scope(repo, cfg)
+    with decision_lock(scope) as held:
+        if not held:
+            print(f'{repo}: another invocation is deciding for {scope}; job {job_id} waits for the next round')
             return 'deferred', token
-        max_hosts, max_vcpus = limits(cfg, state['throttled'])
-        mode = f' ({describe_bucket(state)})'
-    # Hosts by instance (two hosts can carry one JobId, above), plus claims for launches not in
-    # `running` at all. A launch this invocation made is in `live` (with its ClientToken) but not
-    # yet listed: its claim must stay, but it is one slot, not two.
-    held = {i.get('ClientToken') or '' for i in running}
-    unseen = {job for job, (nonce, _) in claimed.items() if not (nonce and any(t.startswith(nonce + '-') for t in held))}
-    in_use = {i['InstanceId'] for i in running} | unseen
-    if production:
-        if (any(tag(host, 'Size') == PROD_SIZE for host in running)
-                or any(claimed[job][0].startswith('prod-') for job in unseen)):
-            return 'production lane busy', token
-        # Existing CI can still be above its throttled cap after switching from burst.
-        # One production host is independent of that backlog, within the absolute backstops.
-        max_hosts, max_vcpus = int(cfg['max']), cfg.get('max_vcpus')
-    if kvm:
-        kvm_hosts = {i['InstanceId'] for i in running if tag(i, 'Size') == KVM_SIZE}
-        kvm_unseen = {job for job in unseen if claimed[job][0].startswith('kvm-')}
-        if len(kvm_hosts) + len(kvm_unseen) >= int(cfg['kvm_max']):
-            print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
-            count_refusal('kvm-hosts')
-            return 'kvm cap', token
-    if len(in_use) >= max_hosts:
-        print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
-        return 'cap', token
-    capped = max_vcpus is not None
-    need = size_vcpus(cfg, size) if capped else known_vcpus(cfg, size)
-    if capped:
-        # Each host once (`running` can list one twice: `live` and the fresh listing), by its own vCPUs; each unseen
-        # launch by its claim's. A claim made before claims recorded vCPUs counts as the largest size: too high only
-        # holds a job back until that claim's host is listed or the claim expires, where too low could pass the cap.
-        hosts = {i['InstanceId']: i for i in running}
-        used = (sum(host_vcpus(i, cfg) for i in hosts.values())
-                + sum(claimed[job][1] if claimed[job][1] is not None else largest_vcpus(cfg) for job in unseen))
-        if used + need > int(max_vcpus):
-            print(f"{repo}: at its cap of {max_vcpus} vCPUs ({used} in use, an {size} runner needs {need}); "
-                  f"job {job_id} waits{mode}")
-            return 'cap', token
-    if budget and (state['throttled'] or cfg.get('org_group')):
-        outcome = group_capacity_check(repo, cfg, budget, repos, group_listed, running,
-                                       unseen, claimed, size, job_id, mode, state['throttled'], pat, queued)
-        if outcome:
-            return outcome, token
-    if production:
-        if not claim(repo, PROD_LANE_CLAIM, None, production=True):
-            return 'production lane busy', token
-        try:
-            fresh_claims = active_claims(repo)
-            if any(v[0].startswith('prod-') for v in fresh_claims.values()):
-                return 'production lane busy', token
-            nonce = claim(repo, job_id, need, production=True)
-        finally:
-            release(repo, PROD_LANE_CLAIM)
-    elif kvm:
-        if not claim(repo, KVM_LANE_CLAIM, None, kvm=True):
-            count_refusal('kvm-hosts')
-            return 'kvm cap', token
-        try:
-            # Claims first, then a fresh EC2 listing while holding the mutex so a host
-            # launched and claim-retired by a concurrent invocation cannot be missed.
-            fresh_claims = active_claims(repo)
-            fresh_listed = listed_instances(repo)
-            fresh_running = live + [i for i in fresh_listed if i.get('State', {}).get('Name') in LIVE_STATES]
-            if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in fresh_running):
-                return 'exists', token
-            fresh_held = {i.get('ClientToken') or '' for i in fresh_running}
-            kvm_hosts = {i['InstanceId'] for i in fresh_running if tag(i, 'Size') == KVM_SIZE}
-            fresh_kvm_unseen = {
-                job for job, (c_nonce, _) in fresh_claims.items()
-                if c_nonce.startswith('kvm-') and not any(t.startswith(c_nonce + '-') for t in fresh_held)
-            }
-            if len(kvm_hosts) + len(fresh_kvm_unseen) >= int(cfg['kvm_max']):
-                print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
-                count_refusal('kvm-hosts')
-                return 'kvm cap', token
-            nonce = claim(repo, job_id, need, kvm=True)
-        finally:
-            release(repo, KVM_LANE_CLAIM)
-    else:
-        nonce = claim(repo, job_id, need, production=False)
-    if not nonce:
-        return 'claimed', token
+        outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy)
+    if outcome:
+        return outcome, token
+    production, kvm = size == PROD_SIZE, size == KVM_SIZE
     try:
         if cfg.get('org_group') and not kvm:
             if production:
@@ -2003,6 +1963,141 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
         release(repo, job_id)
     return 'failed', token
 
+
+def decide(repo, cfg, pat, job_id, size, live, busy):
+    """ensure_runner()'s decision, under its scope's lock: (outcome, None, None) when the job waits or needs nothing,
+    else (None, nonce, need) with the job's claim taken and the vCPUs it counts."""
+    # Claims first, then a fresh listing: every launch whose claim was read is, in that listing,
+    # either not yet visible (the claim stands in for it) or visible and counted by its real
+    # state. `live`, taken earlier in the invocation, is only added to that, never trusted alone.
+    budget = cfg.get('budget_group') or ''
+    repos = config()[0] if budget else {}
+    claimed = active_claims(repo)
+    if budget:
+        # One listing of the whole group serves the cap (this repo's hosts) and the bucket (every member's).
+        group_listed = group_listing(budget, repos)
+        listed = [i for i in group_listed if tag(i, 'Repo') == repo]
+    else:
+        listed = listed_instances(repo)
+    running = live + [i for i in listed if i.get('State', {}).get('Name') in LIVE_STATES]
+    if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in running):
+        return 'exists', None, None
+    # A claim goes once ITS OWN launch is listed, in any state (its nonce prefixes the host's
+    # ClientToken): short jobs do not hold cap slots, and a job whose host failed and terminated
+    # while it stayed queued is relaunched now rather than when the claim expires. A claim with
+    # no listed host of its own -- even if an older host of the same job is listed -- stays.
+    # Clean up FIRST, before deciding this job is "claimed".
+    tokens = {i.get('ClientToken') or '' for i in listed}
+    for job, (nonce, _) in list(claimed.items()):
+        if nonce and any(t.startswith(nonce + '-') for t in tokens):
+            release(repo, job)
+            del claimed[job]
+    if job_id in claimed:
+        return 'claimed', None, None
+    queued = None
+    if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
+        queued = queued_job(repo, job_id, pat)
+        if not queued:
+            return 'not queued', None, None
+    production = size == PROD_SIZE
+    if production and not production_job(repo, cfg, queued, pat):
+        return 'ineligible production job', None, None
+    kvm = size == KVM_SIZE
+    if kvm and (repo != KVM_REPO or not cfg.get('kvm_max')):
+        return 'ineligible kvm job', None, None
+    max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
+    if budget:
+        # Refill and drain to now, and decide the mode counting the host this job would add.
+        ids = {i['InstanceId'] for i in group_listed}
+        try:
+            state = update_bucket(budget, repos, group_listed + [i for i in live if i['InstanceId'] not in ids],
+                                  size_rate(cfg, size) + pending_rate(budget, repos, repo, claimed, group_listed + live))
+        except BucketBusy as conflict:
+            print(f'{repo}: {conflict}; job {job_id} waits for the next round')
+            return 'deferred', None, None
+        max_hosts, max_vcpus = limits(cfg, state['throttled'])
+        mode = f' ({describe_bucket(state)})'
+    # Hosts by instance (two hosts can carry one JobId, above), plus claims for launches not in
+    # `running` at all. A launch this invocation made is in `live` (with its ClientToken) but not
+    # yet listed: its claim must stay, but it is one slot, not two.
+    held = {i.get('ClientToken') or '' for i in running}
+    unseen = {job for job, (nonce, _) in claimed.items() if not (nonce and any(t.startswith(nonce + '-') for t in held))}
+    in_use = {i['InstanceId'] for i in running} | unseen
+    if production:
+        if (any(tag(host, 'Size') == PROD_SIZE for host in running)
+                or any(claimed[job][0].startswith('prod-') for job in unseen)):
+            return 'production lane busy', None, None
+        # Existing CI can still be above its throttled cap after switching from burst.
+        # One production host is independent of that backlog, within the absolute backstops.
+        max_hosts, max_vcpus = int(cfg['max']), cfg.get('max_vcpus')
+    if kvm:
+        kvm_hosts = {i['InstanceId'] for i in running if tag(i, 'Size') == KVM_SIZE}
+        kvm_unseen = {job for job in unseen if claimed[job][0].startswith('kvm-')}
+        if len(kvm_hosts) + len(kvm_unseen) >= int(cfg['kvm_max']):
+            print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
+            count_refusal('kvm-hosts')
+            return 'kvm cap', None, None
+    if len(in_use) >= max_hosts:
+        print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
+        return 'cap', None, None
+    capped = max_vcpus is not None
+    need = size_vcpus(cfg, size) if capped else known_vcpus(cfg, size)
+    if capped:
+        # Each host once (`running` can list one twice: `live` and the fresh listing), by its own vCPUs; each unseen
+        # launch by its claim's. A claim made before claims recorded vCPUs counts as the largest size: too high only
+        # holds a job back until that claim's host is listed or the claim expires, where too low could pass the cap.
+        hosts = {i['InstanceId']: i for i in running}
+        used = (sum(host_vcpus(i, cfg) for i in hosts.values())
+                + sum(claimed[job][1] if claimed[job][1] is not None else largest_vcpus(cfg) for job in unseen))
+        if used + need > int(max_vcpus):
+            print(f"{repo}: at its cap of {max_vcpus} vCPUs ({used} in use, an {size} runner needs {need}); "
+                  f"job {job_id} waits{mode}")
+            return 'cap', None, None
+    if budget and (state['throttled'] or cfg.get('org_group')):
+        outcome = group_capacity_check(repo, cfg, budget, repos, group_listed, running,
+                                       unseen, claimed, size, job_id, mode, state['throttled'], pat, queued)
+        if outcome:
+            return outcome, None, None
+    if production:
+        if not claim(repo, PROD_LANE_CLAIM, None, production=True):
+            return 'production lane busy', None, None
+        try:
+            fresh_claims = active_claims(repo)
+            if any(v[0].startswith('prod-') for v in fresh_claims.values()):
+                return 'production lane busy', None, None
+            nonce = claim(repo, job_id, need, production=True)
+        finally:
+            release(repo, PROD_LANE_CLAIM)
+    elif kvm:
+        if not claim(repo, KVM_LANE_CLAIM, None, kvm=True):
+            count_refusal('kvm-hosts')
+            return 'kvm cap', None, None
+        try:
+            # Claims first, then a fresh EC2 listing while holding the mutex so a host
+            # launched and claim-retired by a concurrent invocation cannot be missed.
+            fresh_claims = active_claims(repo)
+            fresh_listed = listed_instances(repo)
+            fresh_running = live + [i for i in fresh_listed if i.get('State', {}).get('Name') in LIVE_STATES]
+            if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in fresh_running):
+                return 'exists', None, None
+            fresh_held = {i.get('ClientToken') or '' for i in fresh_running}
+            kvm_hosts = {i['InstanceId'] for i in fresh_running if tag(i, 'Size') == KVM_SIZE}
+            fresh_kvm_unseen = {
+                job for job, (c_nonce, _) in fresh_claims.items()
+                if c_nonce.startswith('kvm-') and not any(t.startswith(c_nonce + '-') for t in fresh_held)
+            }
+            if len(kvm_hosts) + len(fresh_kvm_unseen) >= int(cfg['kvm_max']):
+                print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
+                count_refusal('kvm-hosts')
+                return 'kvm cap', None, None
+            nonce = claim(repo, job_id, need, kvm=True)
+        finally:
+            release(repo, KVM_LANE_CLAIM)
+    else:
+        nonce = claim(repo, job_id, need, production=False)
+    if not nonce:
+        return 'claimed', None, None
+    return None, nonce, need
 
 def queued_job(repo, job_id, pat):
     """The current GitHub record when the job is queued and has no assigned runner."""
@@ -2070,7 +2165,7 @@ def waiting_for_group(group, repos, repo, job_id, need, free, cap, pat, queued):
         if active:
             print(f"{repo}: job {job_id} waits for {owner} job {item['job']['S']} ({item['vcpus']['N']} reserved vCPUs)")
             return 'cap'
-    # The controller has reserved concurrency one. This row is separate from the
+    # Its group's decisions are serialized (decision_lock). This row is separate from the
     # spend bucket, so a refill cannot overwrite it. Only a fresh live job renews it.
     if free < need:
         dynamodb.put_item(**table, Item={**key, 'repo': {'S': repo}, 'job': {'S': job_id},

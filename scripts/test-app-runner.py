@@ -252,8 +252,19 @@ class FakeDynamo:
         self.queries.append(ConsistentRead)
         return {"Items": [item for (r, _), item in self.items.items() if r == repo]}
 
-    def delete_item(self, TableName, Key):
+    def delete_item(self, TableName, Key, ConditionExpression=None, ExpressionAttributeNames=None,
+                    ExpressionAttributeValues=None):
         key = (Key["repo"]["S"], Key["job"]["S"])
+        if ConditionExpression is not None:
+            # Only the decision lock deletes conditionally: its holder drops it only while it is still its own.
+            no_reserved(ConditionExpression)
+            assert ConditionExpression == "#n = :nonce" and ExpressionAttributeNames == {"#n": "nonce"}, ConditionExpression
+            held = self.items.get(key)
+            if held is None or held["nonce"]["S"] != ExpressionAttributeValues[":nonce"]["S"]:
+                raise self.exceptions.ConditionalCheckFailedException(key)
+            self.dropped_locks = getattr(self, "dropped_locks", []) + [key]
+            self.items.pop(key)
+            return
         self.deleted.append(key)
         self.items.pop(key, None)
 
@@ -1129,6 +1140,119 @@ class LaunchTests(unittest.TestCase):
         app, ec2, *_ = load_app(tokens={})
         self.assertEqual(self.deliver(app), {"skipped": "no controller token"})
         self.assertEqual(ec2.launched, [])
+
+
+class ParallelDeliveryTests(unittest.TestCase):
+    """ejc3/aws#1401: github-app-runner takes deliveries several at a time. Each test runs a second delivery in the
+    middle of the first, at the point where the two would race, as two concurrent invocations would."""
+
+    def deliver(self, app, job, repo=COLTON, labels=("self-hosted", "cc-games", "xl")):
+        return app.handler({"repo": repo, "action": "queued", "workflow_job": {"id": job, "labels": list(labels)}}, None)
+
+    def during_first_claim(self, app, second):
+        """Run `second()` when the first delivery writes its job's claim: after it has read the claims and the listing
+        and found room, before its claim is stored. Returns where second()'s result is kept."""
+        dynamo, results = app.fake_dynamo, []
+        put = dynamo.put_item
+
+        def racing_put(**kw):
+            item = kw["Item"]
+            if not results and kw["TableName"] == "github-app-runner-claims" and item["job"]["S"].isdigit():
+                results.append(None)   # once: the second delivery's own claim must not start a third
+                results[0] = second()
+            return put(**kw)
+        dynamo.put_item = racing_put
+        return results
+
+    def test_two_deliveries_for_one_job_at_once_launch_one_host(self):
+        app, ec2, *_ = load_app()
+        app.LOCK_WAIT_SECONDS = 0
+        second = self.during_first_claim(app, lambda: self.deliver(app, 7))
+        first = self.deliver(app, 7)
+        self.assertEqual(len(ec2.launched), 1, (first, second))
+        self.assertEqual(sorted([first["outcome"], second[0]["outcome"]])[1], "launched", (first, second))
+
+    def test_a_redelivery_while_the_first_is_launching_launches_nothing(self):
+        app, ec2, *_ = load_app()
+        run, second = ec2.run_instances, []
+
+        def racing_run(**kw):
+            if not second:
+                second.append(self.deliver(app, 7))
+            return run(**kw)
+        ec2.run_instances = racing_run
+        self.assertEqual(self.deliver(app, 7)["outcome"], "launched")
+        self.assertEqual(second[0]["outcome"], "claimed", "the first delivery's claim covers the job while it launches")
+        self.assertEqual(len(ec2.launched), 1)
+
+    def test_two_deliveries_for_different_jobs_at_once_cannot_pass_the_cap(self):
+        # colton-games' cap is 3 and two hosts run. Both deliveries would see room for one more: one may launch.
+        app, ec2, *_ = load_app()
+        app.LOCK_WAIT_SECONDS = 0
+        ec2.instances += [instance(f"i-{n}", COLTON, str(100 + n), 1) for n in range(2)]
+        second = self.during_first_claim(app, lambda: self.deliver(app, 8))
+        with contextlib.redirect_stdout(io.StringIO()):
+            first = self.deliver(app, 7)
+        self.assertEqual(len(ec2.launched), 1, f"the cap of 3 was passed: {first}, {second}")
+        self.assertEqual((first["outcome"], second[0]["outcome"]), ("launched", "deferred"))
+        self.assertEqual({k for k in app.fake_dynamo.items if k[0] == "__decide__"}, set(), "the lock is dropped")
+
+    def test_a_delivery_waits_for_the_lock_and_then_decides(self):
+        app, ec2, *_ = load_app()
+        other = app.take_lock("repo:" + COLTON)
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            app.drop_lock("repo:" + COLTON, other)   # the other invocation finishes its decision
+        with mock.patch.object(app.time, "sleep", sleep):
+            self.assertEqual(self.deliver(app, 7)["outcome"], "launched")
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(0 < waits[0] <= 1, waits)
+
+    def test_a_lock_held_past_the_wait_defers_the_job_and_leaves_the_holders_lock(self):
+        app, ec2, *_ = load_app()
+        other = app.take_lock("repo:" + COLTON)
+        clock = [1000.0]
+        with mock.patch.object(app.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(app.time, "monotonic", lambda: clock[0]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.deliver(app, 7)["outcome"], "deferred")
+        self.assertEqual(ec2.launched, [])
+        self.assertIn("waits for the next round", out.getvalue())
+        self.assertEqual(app.fake_dynamo.items[("__decide__", "repo:" + COLTON)]["nonce"]["S"], other)
+        self.assertGreaterEqual(clock[0] - 1000.0, app.LOCK_WAIT_SECONDS)
+
+    def test_a_lock_a_crashed_holder_left_lapses(self):
+        app, ec2, *_ = load_app()
+        t = int(NOW.timestamp())
+        app.fake_dynamo.items[("__decide__", "repo:" + COLTON)] = {
+            "repo": {"S": "__decide__"}, "job": {"S": "repo:" + COLTON}, "nonce": {"S": "gone"},
+            "expires_at": {"N": str(t - 1)}}
+        self.assertEqual(self.deliver(app, 7)["outcome"], "launched")
+
+    def test_a_lock_lasts_as_long_as_the_function_can_run(self):
+        # A lock must not lapse under a holder that is still deciding: both functions time out at 120 s.
+        for name in ("runner_app", "runner_app_reconcile"):
+            fn = re.search(r'resource "aws_lambda_function" "%s" \{.*?\n\}' % name, APP_TF, re.S).group()
+            self.assertIn("timeout          = 120\n", fn, name)
+        app, *_ = load_app()
+        self.assertGreaterEqual(app.LOCK_SECONDS, 120)
+
+    def test_the_lock_is_dropped_when_the_decision_fails(self):
+        app, ec2, *_ = load_app()
+        app.github.job_status[7] = "queued"
+        with mock.patch.object(app, "active_claims", side_effect=RuntimeError("dynamodb down")):
+            with self.assertRaises(RuntimeError):
+                self.deliver(app, 7)
+        self.assertEqual(app.fake_dynamo.items, {})
+        self.assertEqual(app.fake_dynamo.dropped_locks, [("__decide__", "repo:" + COLTON)])
+
+    def test_a_budget_group_decides_under_one_lock_and_other_repos_under_their_own(self):
+        app, *_ = load_app()
+        self.assertEqual(app.decision_scope(DOLPHIN, {**REPOS[DOLPHIN], "budget_group": "dolphin"}), "group:dolphin")
+        self.assertEqual(app.decision_scope("dolphin-labs-hq/dolphin-maps", {"budget_group": "dolphin"}), "group:dolphin")
+        self.assertEqual(app.decision_scope(COLTON, REPOS[COLTON]), "repo:" + COLTON)
 
 
 class ReconcileTests(unittest.TestCase):
@@ -2658,11 +2782,12 @@ class WiringTests(unittest.TestCase):
                 self.assertIn('runner_repo_pat["%s"].secret_string' % repo, provider, repo)
             self.assertIn('events     = ["workflow_job"]', hook[0])
 
-    def test_security_group_has_no_inbound_and_the_controller_is_serialized(self):
+    def test_security_group_has_no_inbound_and_deliveries_run_ten_at_a_time(self):
         sg = re.search(r'resource "aws_security_group" "runner_app" \{.*?\n\}', APP_TF, re.S).group()
         self.assertNotIn("ingress", sg)
+        # #1401: deliveries in parallel, bounded; the decision lock (ParallelDeliveryTests) keeps the caps.
         fn = re.search(r'resource "aws_lambda_function" "runner_app" \{.*?\n\}', APP_TF, re.S).group()
-        self.assertIn("reserved_concurrent_executions = 1", fn)
+        self.assertIn("reserved_concurrent_executions = 10\n", fn)
 
     def test_controller_touches_only_app_runners(self):
         policy = re.search(r'resource "aws_iam_role_policy" "runner_app_lambda" \{.*?\n\}', APP_TF, re.S).group()

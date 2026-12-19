@@ -676,9 +676,14 @@ resource "aws_lambda_function" "runner_app" {
   # listing would run out. 256 MB also doubles the CPU share, which shortens every round.
   memory_size = 256
 
-  # Dedicated delivery slot (#1258): one webhook delivery at a time, never blocked by the
-  # 2-minute reconcile (25-70s) or 1-minute tick (15-29s), which run in runner_app_reconcile.
-  reserved_concurrent_executions = 1
+  # Webhook deliveries only (#1258): the 2-minute reconcile and 1-minute tick run in runner_app_reconcile.
+  # Ten at a time (#1401). At one, on 2026-12-19 the function was busy up to 56 s of a minute, throttled 1,800 to
+  # 4,700 times an hour and dropped 25 to 79 deliveries an hour at the 300-second event age, with up to 156 deliveries
+  # arriving in a minute (65 at the 99th percentile) and a launch taking about 6 s (90th percentile). Ten covers that
+  # 99th-percentile minute with every delivery a launch (65 x 6 s / 60 s = 6.5). A job's claim stops two deliveries
+  # launching for one job, and the decision lock (app_runner.py, decision_lock) serializes each cap scope's decisions,
+  # so the caps hold as they did at one; only the launches overlap. It also bounds the EC2 and GitHub calls in flight.
+  reserved_concurrent_executions = 10
 
   environment {
     variables = local.runner_app_env
@@ -745,7 +750,8 @@ resource "aws_lambda_function" "runner_app" {
 # and IAM role with its own reserved_concurrent_executions = 1, so 25-70s reconciles and 15-29s
 # ticks no longer throttle GitHub webhook deliveries into the 300s AsyncEventsDropped cliff.
 # Per-job conditional claims in CLAIMS_TABLE (and PROD_LANE_CLAIM for the single production lane)
-# prevent duplicate launches across the two functions.
+# prevent duplicate launches across the two functions, and the decision lock (app_runner.py,
+# decision_lock) keeps their decisions and the deliveries' from passing a cap together.
 resource "aws_lambda_function" "runner_app_reconcile" {
   count            = var.enable_github_runner ? 1 : 0
   filename         = data.archive_file.runner_app.output_path
@@ -770,6 +776,10 @@ resource "aws_lambda_function" "runner_app_reconcile" {
 
 # Deliveries arrive asynchronously from the front. No retry after an error: a retry after a
 # launch could double it, and the one-minute tick and two-minute reconcile cover anything dropped.
+# maximum_retry_attempts governs function errors only: Lambda already retries a THROTTLED event,
+# with backoff, until it is maximum_event_age_in_seconds old (#1401's drops were events that aged
+# out that way). 300 s stays: by then the one-minute tick has run five times, and a longer age would
+# only slow github-app-runner-delivery-drops.
 resource "aws_lambda_function_event_invoke_config" "runner_app" {
   count                        = var.enable_github_runner ? 1 : 0
   function_name                = aws_lambda_function.runner_app[0].function_name
