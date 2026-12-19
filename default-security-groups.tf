@@ -96,3 +96,16 @@ resource "aws_default_security_group" "dolphin_west1_default" {
   provider = aws.dolphin
   vpc_id   = data.aws_vpc.dolphin_west1_default.id
 }
+
+# dolphin-aws's CI build VPC (`dolphin-build-vpc`, 2026-12): its default group alerted EC2.2 on 2026-12-14 with AWS's stock
+# self-referencing rule and no network interface attached. dolphin-aws owns the VPC; the default group is emptied here as
+# every other one is, so dolphin-aws must not declare an aws_default_security_group for it too (the two would fight).
+data "aws_vpc" "dolphin_build" {
+  provider = aws.dolphin
+  tags     = { Name = "dolphin-build-vpc" }
+}
+
+resource "aws_default_security_group" "dolphin_build" {
+  provider = aws.dolphin
+  vpc_id   = data.aws_vpc.dolphin_build.id
+}

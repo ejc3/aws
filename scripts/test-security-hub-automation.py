@@ -80,6 +80,7 @@ DEFAULT_GROUPS = {
     "staging_west1_default": ("aws.staging", "data.aws_vpc.staging_west1_default.id"),
     "staging_east1_default": ("aws.staging_dr", "data.aws_vpc.staging_east1_default.id"),
     "dolphin_west1_default": ("aws.dolphin", "data.aws_vpc.dolphin_west1_default.id"),
+    "dolphin_build": ("aws.dolphin", "data.aws_vpc.dolphin_build.id"),
 }
 
 
@@ -297,6 +298,12 @@ class SecurityHubAutomation(unittest.TestCase):
             "dolphin-ci-evidence-public-url-by-design": (["Lambda.1"], "EQUALS",
                                                          ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-ci-evidence"' % DOLPHIN],
                                                          [], 15),
+            "dolphin-ci-supervisor-status-public-url-by-design": (["Lambda.1"], "EQUALS",
+                                                                  ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-ci-supervisor-status"' % DOLPHIN],
+                                                                  [], 16),
+            "dolphin-ci-shadow-public-url-by-design": (["Lambda.1"], "EQUALS",
+                                                       ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-ci-shadow"' % DOLPHIN],
+                                                       [], 17),
             WHISPER_RULE: (["EC2.9"], "", [], WHISPER_TAGS, 11),
         })
         # they share us-west-1 with the main rules: orders and names must not collide

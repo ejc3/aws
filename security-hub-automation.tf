@@ -256,6 +256,31 @@ locals {
       resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-evidence"]
       resource_tags       = []
     },
+    {
+      # The CI pool supervisor's status endpoint (dolphin-aws, 2026-12-14): `GET /status` for the outside supervisor-watcher
+      # Worker, authenticated in code with a bearer token (STATUS_TOKEN_SECRET_ID); a request without it gets 401.
+      name                = "dolphin-ci-supervisor-status-public-url-by-design"
+      order               = 16
+      description         = "Lambda.1 on the Dolphin function dolphin-ci-supervisor-status only: its function URL is public because the supervisor-watcher Worker outside AWS calls it, and the function checks a bearer token (dolphin-aws). Any other function still alerts."
+      note                = "Dolphin dolphin-ci-supervisor-status: public function URL by design, bearer-token authenticated (dolphin-aws). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-supervisor-status"]
+      resource_tags       = []
+    },
+    {
+      # The CI shadow pool's read-only API (dolphin-aws, 2026-12-14): callers present a GitHub OIDC token or a reader token
+      # (OIDC_ISSUER, OIDC_AUDIENCE, OIDC_OWNER_ID, READER_TOKEN_SECRET_ID). When the finding fired it ran the placeholder
+      # code with reserved concurrency 0, so every request got a 429.
+      name                = "dolphin-ci-shadow-public-url-by-design"
+      order               = 17
+      description         = "Lambda.1 on the Dolphin function dolphin-ci-shadow only: the CI shadow pool's read-only API, whose function URL is public because its callers authenticate with a GitHub OIDC token or a reader token, verified by the function (dolphin-aws). Any other function still alerts."
+      note                = "Dolphin dolphin-ci-shadow: public function URL by design, OIDC or reader-token authenticated (dolphin-aws). security-hub-automation.tf"
+      controls            = ["Lambda.1"]
+      resource_comparison = "EQUALS"
+      resource_ids        = ["arn:aws:lambda:us-west-1:${data.aws_caller_identity.dolphin.account_id}:function:dolphin-ci-shadow"]
+      resource_tags       = []
+    },
   ]
 
   security_hub_rules_by_region = {
