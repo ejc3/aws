@@ -45,6 +45,7 @@ appears in user data.
 import base64
 import collections
 import contextlib
+import gzip
 import hashlib
 import json
 import math
@@ -1615,7 +1616,8 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     kvm = size == KVM_SIZE
     labels = ','.join(KVM_REGISTER_LABELS) if kvm else f"{cfg['label']},{size}"
     org_group = None if kvm else cfg.get('org_group')
-    data = user_data(repo, labels, jit=bool(org_group))
+    # EC2 accepts 16 KiB before base64 encoding. cloud-init decompresses these bytes at boot.
+    data = gzip.compress(user_data(repo, labels, jit=bool(org_group)).encode(), mtime=0)
     vcpus = known_vcpus(cfg, size)
     last_error, attempt = None, 0
     refused = refused_pools()

@@ -28,6 +28,7 @@ BUILDER_PY = ROOT / "runner-app" / "image_builder.py"
 IMAGE_BUILD = ROOT / "runner-app" / "image-build.sh"
 IMAGINE_SCRIPT = ROOT / "runner-app" / "images" / "imagine-runner.sh"
 NODE_WEB_SCRIPT = ROOT / "runner-app" / "images" / "node-web-runner.sh"
+FCVM_SCRIPT = ROOT / "runner-app" / "images" / "dolphin-labs-fcvm-runner.sh"
 # Read where the tests use them, and empty when missing, so each test fails on its own on a tree without the pipeline.
 IMAGE_TF = (ROOT / "runner-app-image.tf").read_text() if (ROOT / "runner-app-image.tf").exists() else ""
 APP_TF = (ROOT / "runner-app.tf").read_text()
@@ -129,8 +130,11 @@ class FakeEC2:
 
 class FakeSSM:
     def get_parameter(self, Name):
-        assert Name == "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id", Name
-        return {"Parameter": {"Value": "ami-canonical"}}
+        if Name == "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id":
+            return {"Parameter": {"Value": "ami-canonical"}}
+        if Name == "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id":
+            return {"Parameter": {"Value": "ami-canonical-arm64"}}
+        raise AssertionError(Name)
 
 
 class FakeClientError(Exception):
@@ -273,6 +277,49 @@ class BuildTests(unittest.TestCase):
         result, _, error = call(mod, {})
         self.assertIsNone(error)
         self.assertEqual((result, ec2.launched), ({"imagine-runner": "advanced"}, []))
+
+    def test_an_arm64_image_resolves_canonical_arm64_and_launches_arm64_builder(self):
+        mod, ec2 = load_builder()
+        arm_versions = {
+            "FCVM_VERSION": "0.1.0",
+            "FCVM_REPO": "ejc3/fcvm",
+            "FCVM_COMMIT": "a93d45520041ea665c1c5a85c1670c04cf2c1e4b",
+            "FCVM_RUST_TOOLCHAIN": "1.100.1",
+            "RUSTUP_INIT_VERSION": "1.29.4",
+            "RUSTUP_INIT_SHA256": "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125",
+            "KERNEL_RELEASE": "kernel-default-7.3.8-aarch64-ca1837829fd0",
+            "KERNEL_ASSET": "vmlinux-default-7.3.8-aarch64-ca1837829fd0.bin",
+            "KERNEL_SHA256": "9241c6ddd43785e3c6a3933c3134d513354daf79dc9487b4443e1604712b52c0",
+        }
+        arm_images = {
+            "dolphin-labs-fcvm-runner": {
+                "repo": "dolphin-labs-hq/dolphin-labs",
+                "arch": "arm64",
+                "script": "dolphin-labs-fcvm-runner.sh",
+                "versions": arm_versions,
+                "builder_types": ["c7g.2xlarge", "m7g.2xlarge"],
+            }
+        }
+        with unittest.mock.patch.dict(os.environ, {"IMAGES": json.dumps(arm_images)}):
+            result, log, error = call(mod, {"build": ["dolphin-labs-fcvm-runner"]})
+        self.assertIsNone(error, log)
+        self.assertEqual(result, {"dolphin-labs-fcvm-runner": "started"})
+        (kw,) = ec2.launched
+        self.assertEqual(kw["ImageId"], "ami-canonical-arm64")
+        self.assertEqual(kw["InstanceType"], "c7g.2xlarge")
+        raw = kw["UserData"]
+        self.assertLess(len(raw), 16384, "EC2's user data limit")
+        script = gzip.decompress(raw).decode()
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+        self.assertIn(FCVM_SCRIPT.read_text().rstrip("\n"), script)
+
+    def test_an_unsupported_architecture_is_refused(self):
+        mod, ec2 = load_builder()
+        bad = {"imagine-runner": dict(IMAGES["imagine-runner"], arch="riscv64")}
+        with unittest.mock.patch.dict(os.environ, {"IMAGES": json.dumps(bad)}):
+            _, _, error = call(mod, {"build": True})
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(ec2.launched, [])
 
 
 class AdvanceTests(unittest.TestCase):
@@ -698,6 +745,227 @@ class NodeWebImageScriptTests(unittest.TestCase):
         self.assertIn("for_each = toset([for image in local.runner_app_images : image.script])", IMAGE_TF)
 
 
+class DolphinFcvmImageScriptTests(unittest.TestCase):
+    """runner-app/images/dolphin-labs-fcvm-runner.sh run against local fixtures and stubs."""
+
+    def fixture(self, *, arch="aarch64", corrupt_kernel=False, corrupt_rustup=False, wrong_version=False):
+        tmp = Path(tempfile.mkdtemp(prefix="fcvm-image-script."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
+        served = tmp / "served"
+        kernel_dir = served / "ejc3/fcvm/releases/download/kernel-rel"
+        kernel_dir.mkdir(parents=True)
+        kernel_file = kernel_dir / "vmlinux-test.bin"
+        kernel_file.write_bytes(b"fake-arm64-vmlinux-payload\n")
+        kernel_sha = "0" * 64 if corrupt_kernel else hashlib.sha256(kernel_file.read_bytes()).hexdigest()
+
+        rustup_dir = served / "rustup/1.29.4/aarch64-unknown-linux-gnu"
+        rustup_dir.mkdir(parents=True)
+        rustup_init = rustup_dir / "rustup-init"
+        rustup_init.write_text(
+            '#!/bin/bash\nset -euo pipefail\nmkdir -p "$HOME/.cargo/bin"\n'
+            'echo "rustup-init $*" >> "$LOG"\n'
+            'cat > "$HOME/.cargo/bin/rustup" <<\'EOF\'\n#!/bin/bash\necho "rustup $*" >> "$LOG"\nEOF\n'
+            'cat > "$HOME/.cargo/bin/cargo" <<\'EOF\'\n#!/bin/bash\nset -euo pipefail\n'
+            'echo "cargo $*" >> "$LOG"\n'
+            'if [[ "$*" == *"-p fcvm"* ]]; then\n'
+            '  mkdir -p target/release\n'
+            f'  cat > target/release/fcvm <<\'BIN\'\n#!/bin/bash\n'
+            f'if [ "${{1:-}}" = "--version" ]; then echo "fcvm {"9.9.9" if wrong_version else "0.1.0"}"; exit 0; fi\n'
+            'echo "fcvm $*" >> "$LOG"\n'
+            'if [ "${1:-}" = "setup" ] && [ "${2:-}" = "--generate-config" ]; then\n'
+            '  mkdir -p "$FCVM_CONFIG_DIR/fcvm"\n'
+            '  printf \'[paths]\\ndata_dir = "/mnt/fcvm-btrfs"\\nassets_dir = "/mnt/fcvm-btrfs"\\n\' > "$FCVM_CONFIG_DIR/fcvm/rootfs-config.toml"\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "${1:-}" = "setup" ] && [ "${2:-}" = "--runner-bundle" ]; then\n'
+            '  cfg=""; for ((i=1; i<=$#; i++)); do if [ "${!i}" = "--config" ]; then j=$((i+1)); cfg="${!j}"; fi; done\n'
+            '  assets=$(awk -F\'"\' \'/^assets_dir/ { print $2 }\' "$cfg")\n'
+            '  mkdir -p "$assets/initrd" "$assets/kernels" "$3"\n'
+            '  echo "initrd-data" > "$assets/initrd/fc-agent.img"\n'
+            '  echo "kernel-data" > "$assets/kernels/vmlinux.bin"\n'
+            '  exit 0\n'
+            'fi\n'
+            'BIN\n'
+            '  chmod +x target/release/fcvm\n'
+            'elif [[ "$*" == *"-p fc-agent"* ]]; then\n'
+            '  mkdir -p target/aarch64-unknown-linux-musl/release\n'
+            '  printf "#!/bin/sh\\necho fc-agent\\n" > target/aarch64-unknown-linux-musl/release/fc-agent\n'
+            '  chmod +x target/aarch64-unknown-linux-musl/release/fc-agent\n'
+            'fi\nEOF\n'
+            'chmod +x "$HOME/.cargo/bin/rustup" "$HOME/.cargo/bin/cargo"\n'
+        )
+        rustup_sha = "f" * 64 if corrupt_rustup else hashlib.sha256(rustup_init.read_bytes()).hexdigest()
+
+        # Local git repo for ejc3/fcvm so `git fetch` checks out a real commit SHA offline.
+        repo_dir = served / "ejc3/fcvm.git"
+        repo_dir.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
+        (repo_dir / "README.md").write_text("fcvm fixture\n")
+        env_git = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+        subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True, env=env_git)
+        subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "-m", "pin"], check=True, env=env_git)
+        commit_sha = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "uname").write_text(f"#!/bin/bash\necho {arch}\n")
+        (tmp / "bin" / "curl").write_text(
+            '#!/bin/bash\nout=; url=\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2;; --retry) shift 2;; '
+            '-*) shift;; *) url=$1; shift;; esac; done\n'
+            f'file={served}/${{url#https://mirror.example/}}\n[ -f "$file" ] || exit 22\n'
+            'if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi\n'
+        )
+        (tmp / "bin" / "sudo").write_text('#!/bin/bash\nwhile [[ $1 == -* ]]; do [ "$1" = -u ] && shift; shift; done\nexec "$@"\n')
+        (tmp / "bin" / "chown").write_text("#!/bin/bash\nexit 0\n")
+        (tmp / "bin" / "usermod").write_text('#!/bin/bash\necho "usermod $*" >> "$LOG"\n')
+        for f in ("uname", "curl", "sudo", "chown", "usermod"):
+            (tmp / "bin" / f).chmod(0o755)
+        return tmp, commit_sha, kernel_sha, rustup_sha
+
+    def run_steps(self, tmp, steps, **pins):
+        env_lines = "\n".join(f"export {k}={v!r}" for k, v in pins.items())
+        script = (
+            f"set -euo pipefail\nexport IMAGE_SCRIPT_FUNCTIONS_ONLY=1 TMPDIR={tmp}\n"
+            f"{env_lines}\nsource {FCVM_SCRIPT}\n{steps}\n"
+        )
+        return subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={"PATH": f"{tmp / 'bin'}:/usr/bin:/bin", "HOME": str(tmp / "home"), "LOG": str(tmp / "run.log")},
+        )
+
+    def test_kernel_build_stamp_sysctls_udev_subuid_and_config_assets_match_fcvm_setup_host(self):
+        tmp, commit_sha, kernel_sha, rustup_sha = self.fixture()
+        (tmp / "etc").mkdir()
+        (tmp / "etc" / "subuid").write_text("ubuntu:100000:65536\n")
+        (tmp / "etc" / "subgid").write_text("ubuntu:100000:65536\n")
+        pins = {
+            "FCVM_VERSION": "0.1.0",
+            "FCVM_REPO": "ejc3/fcvm",
+            "FCVM_COMMIT": commit_sha,
+            "FCVM_RUST_TOOLCHAIN": "1.100.1",
+            "RUSTUP_INIT_VERSION": "1.29.4",
+            "RUSTUP_INIT_SHA256": rustup_sha,
+            "KERNEL_RELEASE": "kernel-rel",
+            "KERNEL_ASSET": "vmlinux-test.bin",
+            "KERNEL_SHA256": kernel_sha,
+            "GITHUB_MIRROR": f"file://{tmp / 'served'}",
+            "RUSTUP_ARCHIVE_MIRROR": "https://mirror.example/rustup",
+            "FCVM_BIN": str(tmp / "usr/local/bin/fcvm"),
+            "KERNEL_PATH": str(tmp / "opt/fcvm/vmlinux"),
+            "CONFIG_PATH": str(tmp / "etc/fcvm/rootfs-config.toml"),
+            "PREBAKED_ASSETS_DIR": str(tmp / "opt/fcvm/assets"),
+            "RUNNER_HOME": str(tmp / "home"),
+            "RUNNER_PATH_FILE": str(tmp / "etc/github-app-runner/path"),
+            "FUSE_CONF": str(tmp / "etc/fuse.conf"),
+            "SYSCTL_FILE": str(tmp / "etc/sysctl.d/99-fcvm.conf"),
+            "UDEV_RULE_FILE": str(tmp / "etc/udev/rules.d/99-fcvm-userfaultfd.rules"),
+            "SUBUID_FILE": str(tmp / "etc/subuid"),
+            "SUBGID_FILE": str(tmp / "etc/subgid"),
+        }
+        # install_kernel uses curl against https://mirror.example, install_rust_and_fcvm uses git against file://
+        out_k = self.run_steps(tmp, "install_kernel", **{**pins, "GITHUB_MIRROR": "https://mirror.example"})
+        self.assertEqual(out_k.returncode, 0, out_k.stderr)
+        self.assertEqual((tmp / "opt/fcvm/vmlinux").read_bytes(), b"fake-arm64-vmlinux-payload\n")
+
+        out = self.run_steps(
+            tmp,
+            "install_rust_and_fcvm\nconfigure_host_sysctls_and_identity\nconfigure_fcvm_config_and_assets",
+            **pins,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        fcvm_bin = tmp / "usr/local/bin/fcvm"
+        agent_bin = tmp / "usr/local/bin/fc-agent"
+        self.assertTrue(fcvm_bin.is_file() and agent_bin.is_file())
+        expected_stamp = (
+            f"{commit_sha} {hashlib.sha256(fcvm_bin.read_bytes()).hexdigest()} "
+            f"{hashlib.sha256(agent_bin.read_bytes()).hexdigest()}\n"
+        )
+        self.assertEqual((tmp / "opt/fcvm/.fcvm-install-stamp").read_text(), expected_stamp)
+        self.assertIn(f"{tmp / 'home'}/.cargo/bin", (tmp / "etc/github-app-runner/path").read_text())
+
+        sysctl_text = (tmp / "etc/sysctl.d/99-fcvm.conf").read_text()
+        for line in (
+            "kernel.apparmor_restrict_unprivileged_userns = 0",
+            "kernel.unprivileged_userns_clone = 1",
+            "vm.unprivileged_userfaultfd = 1",
+            "net.ipv4.conf.all.forwarding = 1",
+            "net.ipv4.ping_group_range = 0 2147483647",
+        ):
+            self.assertIn(line, sysctl_text)
+        self.assertEqual((tmp / "etc/udev/rules.d/99-fcvm-userfaultfd.rules").read_text(), 'KERNEL=="userfaultfd", MODE="0666"\n')
+        self.assertIn("user_allow_other", (tmp / "etc/fuse.conf").read_text())
+
+        log = (tmp / "run.log").read_text()
+        self.assertIn("usermod --add-subuids 196608-262143 runner", log)
+        self.assertIn("usermod --add-subgids 196608-262143 runner", log)
+        self.assertIn("cargo +1.100.1 build --locked --release -p fc-agent --target aarch64-unknown-linux-musl", log)
+
+        cfg_text = (tmp / "etc/fcvm/rootfs-config.toml").read_text()
+        self.assertIn('assets_dir = "/mnt/btrfs/fcvm-assets"', cfg_text)
+        self.assertIn('data_dir = "/mnt/btrfs/fcvm-scratch"', cfg_text)
+        self.assertTrue((tmp / "opt/fcvm/assets/initrd/fc-agent.img").is_file())
+        self.assertTrue((tmp / "opt/fcvm/assets/kernels/vmlinux.bin").is_file())
+
+    def test_corrupt_kernel_corrupt_rustup_wrong_arch_and_version_mismatch_fail_closed(self):
+        tmp, commit_sha, kernel_sha, rustup_sha = self.fixture(corrupt_kernel=True)
+        out = self.run_steps(
+            tmp, "install_kernel",
+            FCVM_REPO="ejc3/fcvm", KERNEL_RELEASE="kernel-rel", KERNEL_ASSET="vmlinux-test.bin",
+            KERNEL_SHA256=kernel_sha, GITHUB_MIRROR="https://mirror.example", KERNEL_PATH=str(tmp / "opt/fcvm/vmlinux"),
+        )
+        self.assertNotEqual(out.returncode, 0)
+        self.assertFalse((tmp / "opt/fcvm/vmlinux").exists())
+
+        tmp2, commit2, _, rustup_sha2 = self.fixture(corrupt_rustup=True)
+        out2 = self.run_steps(
+            tmp2, "install_rust_and_fcvm",
+            FCVM_VERSION="0.1.0", FCVM_REPO="ejc3/fcvm", FCVM_COMMIT=commit2, FCVM_RUST_TOOLCHAIN="1.100.1",
+            RUSTUP_INIT_VERSION="1.29.4", RUSTUP_INIT_SHA256=rustup_sha2,
+            RUSTUP_ARCHIVE_MIRROR="https://mirror.example/rustup", RUNNER_HOME=str(tmp2 / "home"),
+        )
+        self.assertNotEqual(out2.returncode, 0)
+
+        tmp3, commit3, _, rustup_sha3 = self.fixture(arch="x86_64")
+        out3 = self.run_steps(tmp3, "verify_arm64_host")
+        self.assertNotEqual(out3.returncode, 0)
+        self.assertIn("expected arm64", out3.stderr)
+
+        tmp4, commit4, _, rustup_sha4 = self.fixture(wrong_version=True)
+        out4 = self.run_steps(
+            tmp4, "install_rust_and_fcvm",
+            FCVM_VERSION="0.1.0", FCVM_REPO="ejc3/fcvm", FCVM_COMMIT=commit4, FCVM_RUST_TOOLCHAIN="1.100.1",
+            RUSTUP_INIT_VERSION="1.29.4", RUSTUP_INIT_SHA256=rustup_sha4,
+            GITHUB_MIRROR=f"file://{tmp4 / 'served'}", RUSTUP_ARCHIVE_MIRROR="https://mirror.example/rustup",
+            FCVM_BIN=str(tmp4 / "usr/local/bin/fcvm"), KERNEL_PATH=str(tmp4 / "opt/fcvm/vmlinux"),
+            RUNNER_HOME=str(tmp4 / "home"), RUNNER_PATH_FILE=str(tmp4 / "etc/path"),
+        )
+        self.assertNotEqual(out4.returncode, 0)
+        self.assertIn("does not match pinned 0.1.0", out4.stderr)
+
+    def test_script_is_valid_and_matches_runner_app_image_tf_pins(self):
+        subprocess.run(["bash", "-n", str(FCVM_SCRIPT)], check=True)
+        text = FCVM_SCRIPT.read_text()
+        needed = set(re.findall(r'"\$\{([A-Z0-9_]+):\?\}"', text))
+        entry = re.search(
+            r'^    "dolphin-labs-fcvm-runner" = \{\n(.*?)\n      versions = \{\n(.*?)\n      \}',
+            IMAGE_TF, re.M | re.S,
+        )
+        self.assertIsNotNone(entry)
+        self.assertIn('arch   = "arm64"', entry.group(1))
+        self.assertIn('script = "dolphin-labs-fcvm-runner.sh"', entry.group(1))
+        pins = dict(re.findall(r'^\s+([A-Z0-9_]+)\s+= "([^"]*)"', entry.group(2), re.M))
+        self.assertEqual(set(pins), needed)
+        self.assertRegex(pins["FCVM_COMMIT"], r"^[0-9a-f]{40}$")
+        self.assertRegex(pins["KERNEL_SHA256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(pins["RUSTUP_INIT_SHA256"], r"^[0-9a-f]{64}$")
+        for value in pins.values():
+            self.assertRegex(value, r"^[A-Za-z0-9][A-Za-z0-9._:/@+,-]{0,199}$")
+        self.assertIn('sudo -u "$RUNNER_USER" -H git -C "$src_dir" rev-parse HEAD', text,
+                      "rev-parse must run as the checkout owner to avoid Git dubious-ownership errors")
+
+
 class TerraformTests(unittest.TestCase):
     def block(self, kind, name, text=IMAGE_TF):
         return re.search(r'^resource "' + kind + r'" "' + name + r'" \{\n.*?^\}', text, re.M | re.S).group()
@@ -742,6 +1010,9 @@ class TerraformTests(unittest.TestCase):
 
     def test_the_function_builds_only_from_canonical_and_retires_only_its_own_images(self):
         policy = self.block("aws_iam_role_policy", "runner_app_image_lambda")
+        resolve = self.statement(policy, "ResolveUbuntuImage")
+        self.assertIn("ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id", resolve)
+        self.assertIn("ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id", resolve)
         launch_image = self.statement(policy, "BuildFromCanonicalImagesOnly")
         self.assertIn('"ec2:Owner" = [local.runner_app_ami_owner, "amazon"]', launch_image)
         self.assertEqual(len(re.findall(r'Action\s+= "ec2:RunInstances"\n\s+Resource\s+= "arn:aws:ec2:us-west-1::image/\*"', policy)), 1)

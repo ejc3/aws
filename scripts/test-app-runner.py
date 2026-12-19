@@ -8,6 +8,7 @@ client. Nothing here touches AWS or GitHub.
 import importlib.util
 import base64
 import contextlib
+import gzip
 import io
 import math
 import os
@@ -60,6 +61,11 @@ ENV = {"REPOS": json.dumps(REPOS), "LAUNCH_SUBNETS": json.dumps(SUBNETS), "SECUR
        "BUDGET_TABLE": "github-app-runner-budget", "BUDGET_GROUPS": "{}",
        "VCPU_HOUR_USD": "0.027", "HOST_HOUR_USD": "0.016"}
 NOW = datetime(2026, 9, 27, 16, 0, tzinfo=timezone.utc)
+
+
+def launch_script(kwargs):
+    """Decode the raw EC2 parameter as cloud-init does at boot."""
+    return gzip.decompress(kwargs["UserData"]).decode()
 
 
 class Refused(Exception):
@@ -555,9 +561,11 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(put["Name"], f"/github-runner/bootstrap/{ec2.instances[0]['InstanceId']}")
         self.assertIn({"Key": "InstanceArn", "Value": f"arn:aws:ec2:us-west-1:123456789012:instance/{ec2.instances[0]['InstanceId']}"}, put["Tags"])
         self.assertIn({"Key": "Fleet", "Value": "github-app-runner"}, put["Tags"])
-        self.assertIn(f"REPO='{COLTON}'", kw["UserData"])
-        self.assertIn("LABELS='cc-games,xl'", kw["UserData"])
-        self.assertNotIn("REGTOKEN", kw["UserData"], "the registration token must never be in user data")
+        self.assertLessEqual(len(kw["UserData"]), 16 * 1024)
+        script = launch_script(kw)
+        self.assertIn(f"REPO='{COLTON}'", script)
+        self.assertIn("LABELS='cc-games,xl'", script)
+        self.assertNotIn("REGTOKEN", script, "the registration token must never be in user data")
 
     def test_an_imagine_job_gets_a_host_registered_to_imagine_alone(self):
         app, ec2, ssm, secrets = load_app()
@@ -572,9 +580,10 @@ class LaunchTests(unittest.TestCase):
         self.assertIn(("POST", f"/repos/{IMAGINE}/actions/runners/registration-token", "PAT-IMAGINE"), app.github.calls)
         self.assertEqual(secrets.read, [f"github-runner/repo-pat/{IMAGINE}"])
         self.assertFalse([c for c in app.github.calls if not c[1].startswith(f"/repos/{IMAGINE}/")], app.github.calls)
-        self.assertIn(f"REPO='{IMAGINE}'", kw["UserData"])
-        self.assertIn("LABELS='imagine,l'", kw["UserData"])
-        self.assertNotIn("REGTOKEN", kw["UserData"])
+        script = launch_script(kw)
+        self.assertIn(f"REPO='{IMAGINE}'", script)
+        self.assertIn("LABELS='imagine,l'", script)
+        self.assertNotIn("REGTOKEN", script)
 
     def test_a_job_naming_another_repos_label_is_not_launched_for(self):
         app, ec2, *_ = load_app()
@@ -3004,8 +3013,9 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
         self.assertEqual(put["Name"], f"/github-runner/bootstrap/{host}")
         self.assertEqual(put["Value"], blob)
         self.assertEqual(put["Tier"], "Advanced")
-        self.assertNotIn(blob, ec2.launched[0]["UserData"])
-        self.assertIn("REGISTRATION='jit'", ec2.launched[0]["UserData"])
+        script = launch_script(ec2.launched[0])
+        self.assertNotIn(blob, script)
+        self.assertIn("REGISTRATION='jit'", script)
         self.assertNotIn("registration-token", str(original.calls))
         self.assertEqual(app.tag(ec2.instances[0], "RunnerGroup"), str(self.group_id))
 
@@ -3918,8 +3928,9 @@ class ConstellationTests(unittest.TestCase):
         self.assertIn(("POST", f"/repos/{CONSTELLATION}/actions/runners/registration-token", "PAT-CONSTELLATION"), app.github.calls)
         self.assertEqual(secrets.read, [f"github-runner/repo-pat/{CONSTELLATION}"])
         self.assertFalse([c for c in app.github.calls if not c[1].startswith(f"/repos/{CONSTELLATION}/")], app.github.calls)
-        self.assertIn(f"REPO='{CONSTELLATION}'", kw["UserData"])
-        self.assertIn("LABELS='constellation,xl'", kw["UserData"])
+        script = launch_script(kw)
+        self.assertIn(f"REPO='{CONSTELLATION}'", script)
+        self.assertIn("LABELS='constellation,xl'", script)
 
     def test_its_labels_and_imagines_never_select_each_other_nor_fcvms(self):
         app, ec2, _ = self.served()
