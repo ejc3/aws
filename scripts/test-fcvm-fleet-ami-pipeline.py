@@ -1550,7 +1550,8 @@ class FactoryTests(unittest.TestCase):
             "curl: (22) The requested URL returned error: 403 S8nV9kQ2R4zM",
             'Error: building at STEP "RUN fetch S8nV9kQ2R4zM": while running runtime: exit status 7',
             "make: *** [Makefile:742: " + "q" * 80 + "] Error 1",
-            "make[1]: *** [Makefile:742: starts-image] Error 2",
+            "error: could not compile `private-crate` (lib)",
+            "make[1]: *** [Makefile:742: private-target] Error 2",
             "PHASE build FAILED (exit 1) at line S8nV9kQ2R4zM",
             "PHASE build FAILED (exit 2) at line 331",
         ]) + "\n"
@@ -1601,7 +1602,8 @@ class FactoryTests(unittest.TestCase):
     def test_failure_parameter_never_copies_short_log_values(self):
         _, _, fleet_ssm = self.failure_fixture()
         encoded = json.dumps(fleet_ssm.values["/fcvm-fleet/ami-factory-failure"])
-        for opaque in ("Q3Z4mW9P2h8N", "M7vSp8R4K2dQ", "D3vmQ8w2R5pN", "S8nV9kQ2R4zM"):
+        for opaque in ("Q3Z4mW9P2h8N", "M7vSp8R4K2dQ", "D3vmQ8w2R5pN", "S8nV9kQ2R4zM",
+                       "private-crate", "private-target"):
             with self.subTest(opaque=opaque):
                 self.assertNotIn(opaque, encoded)
 
@@ -1617,7 +1619,8 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(value["step"], {"slot": "host-build", "step": "build"})
         self.assertEqual(value["script"], {"exit": 2, "line": 331})
         self.assertEqual(value["trail"], ["warm-phone: no first frame", "curl: exit 22",
-                                          "podman build: a step failed, exit 7", "make starts-image (line 742): exit 2",
+                                          "podman build: a step failed, exit 7", "cargo could not compile crate",
+                                          "make (line 742): exit 2",
                                           "phase build failed: exit 2 at line 331"])
         self.assertEqual(value["unavailable"], [])
         # The request's status answers with it, and no other request's does.
@@ -1674,6 +1677,27 @@ class FactoryTests(unittest.TestCase):
         value = fleet_ssm.values["/fcvm-fleet/ami-factory-failure"]
         self.assertEqual((value["reason"], value["source_sha"], value["build_status"]), ("unknown_failure", None, None))
         self.assertNotIn("private", json.dumps(value))
+
+    def test_executor_selects_the_phase_receipt_of_the_reported_failure(self):
+        host = {"kind": "host", "phase": "build", "version_id": "host-version"}
+        tile = {"kind": "tile", "phase": "prep", "version_id": "tile-version"}
+        for step, expected in (({"slot": "host-build", "step": "build"}, host),
+                               ({"slot": "host-build", "step": "launch"}, None),
+                               (None, tile)):
+            with self.subTest(step=step):
+                messages = [{"phaseDiagnostics": host}, {"phaseDiagnostics": tile}]
+                if step is not None:
+                    messages.insert(1, {"factoryStepFailed": step})
+                logs = Mock()
+                logs.get_log_events.return_value = {"events": [{"message": json.dumps(m)} for m in messages]}
+                self.factory.client = lambda *args: logs
+                self.assertEqual(self.factory.executor_failure({"logs": {"groupName": "g", "streamName": "s"}}),
+                                 (None, expected, step))
+
+    def test_executor_failure_without_a_log_locator(self):
+        for logs in ({}, {"groupName": "group"}, {"streamName": "stream"}):
+            with self.subTest(logs=logs):
+                self.assertEqual(self.factory.executor_failure({"logs": logs}), (None, None, None))
 
     def test_viewer_path_failure_keeps_only_its_code(self):
         class Logs:

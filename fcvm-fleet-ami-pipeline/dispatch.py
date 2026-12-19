@@ -59,7 +59,7 @@ PUBLIC_FIELDS = ("request_id", "status", "source_sha", "input_sha256", "priority
 
 
 # Cross-account failure status. Log text can include output from any builder subprocess.
-# Classify known symptoms without copying any log text or regex capture to the Fleet account.
+# Only fixed labels, enumerated values and bounded diagnostic numbers may leave the control account.
 FAILURE_VERSION = 1
 FAILURE_LOG_EVENTS = 200
 FAILURE_TAIL_BYTES = 32 * 1024
@@ -89,18 +89,17 @@ DIAGNOSTIC_CODES = (
     (re.compile(r"permission denied|access denied", re.I), "permission_denied"),
     (re.compile(r"timed out|deadline exceeded", re.I), "timeout"),
 )
-# Lines whose whole shape the build's own tools fix (ejc3/fcvm build.sh, make, cargo, curl, systemd). A report
-# rebuilds each from its matched names and numbers; a line of any other shape is not copied, whatever it says.
+# Capture only numbers or enumerated labels. Make targets and Cargo crate names can contain private text.
 NAME = r"[a-z][a-z_-]{0,40}[0-9]{0,3}[a-z_-]{0,20}"
 TRAIL_LINES = 12
 TRAIL_SHAPES = (
     (re.compile(r"^PHASE (prep|build|bake|image|trace) FAILED \(exit ([0-9]{1,3})\) at line ([0-9]{1,5})$"),
      "phase {0} failed: exit {1} at line {2}"),
     (re.compile(r"^PHASE (prep|build|bake|image|trace) FAILED \(exit ([0-9]{1,3})\)$"), "phase {0} failed: exit {1}"),
-    (re.compile(r"^make(?:\[[0-9]{1,2}\])?: \*\*\* \[(?:Makefile|[a-z/-]{1,60}\.mk):([0-9]{1,5}): (" + NAME + r")\] Error ([0-9]{1,3})$"),
-     "make {1} (line {0}): exit {2}"),
+    (re.compile(r"^make(?:\[[0-9]{1,2}\])?: \*\*\* \[(?:Makefile|[a-z/-]{1,60}\.mk):([0-9]{1,5}): " + NAME + r"\] Error ([0-9]{1,3})$"),
+     "make (line {0}): exit {1}"),
     (re.compile(r"^error\[(E[0-9]{4})\]"), "rustc {0}"),
-    (re.compile(r"^error: could not compile `(" + NAME + r")`"), "cargo could not compile {0}"),
+    (re.compile(r"^error: could not compile `" + NAME + r"`"), "cargo could not compile crate"),
     (re.compile(r"^Error: building at STEP .*: exit status ([0-9]{1,3})$"), "podman build: a step failed, exit {0}"),
     (re.compile(r"^curl: \(([0-9]{1,2})\) "), "curl: exit {0}"),
     (re.compile(r"^(fleet-ami-(?:windows|minecraft)-image) failed$"), "{0} failed"),
@@ -800,14 +799,15 @@ class Factory:
         return complete
 
     def executor_failure(self, build):
-        """A fixed executor error code and a validated archive locator; the locator stays internal."""
+        """Return a fixed error code, an internal archive locator and the reported executor step."""
         logs = build.get("logs") or {}
         group, stream = logs.get("groupName"), logs.get("streamName")
         if not isinstance(group, str) or not isinstance(stream, str):
-            return None, None
+            return None, None, None
         events = self.client("logs").get_log_events(logGroupName=group, logStreamName=stream,
             startFromHead=False, limit=FAILURE_LOG_EVENTS)["events"]
         error, receipt, step = None, None, None
+        phase_receipts = {}
         kinds = TRACK_KINDS[self.track_of(build.get("id"))]
         for event in events:
             message = str(event.get("message", "")).strip()
@@ -822,6 +822,7 @@ class Factory:
                     if not isinstance(version, str) or not 0 < len(version) <= 1024 or version == "null":
                         version = None
                     receipt = {"kind": kind, "phase": value["phase"], "version_id": version}
+                    phase_receipts[(kind + "-build", value["phase"])] = receipt
             elif message.startswith('{"factoryStepFailed"'):
                 try:
                     value = json.loads(message)["factoryStepFailed"]
@@ -835,6 +836,9 @@ class Factory:
                     if pattern.match(message):
                         error = code
                         break
+        # Parallel phases can report in either order. Older executors only provide a receipt.
+        if step is not None:
+            receipt = phase_receipts.get((step["slot"], step["step"]))
         return error, receipt, step
 
     def phase_diagnostics(self, journal, receipt):
