@@ -52,8 +52,8 @@ variable "enable_claw_master_server" {
 }
 
 locals {
-  claw_master_tag            = "claw-master-9f49732"
-  claw_master_sha256_aarch64 = "bb92724c95fda80ece1a9fbbe621b369b87a2f6b061dfcfb93c7764a56d24f5c"
+  claw_master_tag            = "claw-master-8475dd3"
+  claw_master_sha256_aarch64 = "0ddf421a1939c338836b4daaeafffaba97cd1921b08d1b8cbce8ceecc822c2b9"
 
   # CloudWatch agent: receives the proxy's OTLP metrics on loopback and ships them (and the log file) to
   # CloudWatch. Pinned by version and sha256 like cloudflared; the versioned S3 path is the same file as
