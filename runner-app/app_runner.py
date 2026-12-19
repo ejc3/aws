@@ -315,7 +315,8 @@ def flush_refusals():
 # A pool (instance type, AZ) that refused capacity goes to the back of the order for REFUSED_POOL_SECONDS, for every repo
 # and round, so the next launch starts with a pool that has not just said no. Issue #991: c7a in us-west-1c refused about
 # 108 launches in four hours, and every one of them tried it first before the c7i that then launched. One item in
-# BUDGET_TABLE (REFUSED_POOLS_KEY: {"type@az": until}), read and written only by this serialized controller.
+# BUDGET_TABLE (REFUSED_POOLS_KEY: {"type@az": until}). Launches run in parallel (#1401), so a write first reads the
+# item again and keeps what another launch stored since (remember_refused).
 REFUSED_POOL_SECONDS = 10 * 60
 REFUSED_POOLS_KEY = 'pools/refused'
 
@@ -1597,6 +1598,9 @@ def remember_refused(refused, instance_type, az):
     if not BUDGET_TABLE or out_of_time():
         return
     try:
+        # Another launch may have stored a pool since this one read the item: keep it, and the later of two times.
+        for pool, until in refused_pools().items():
+            refused[pool] = max(until, refused.get(pool, 0))
         dynamodb.put_item(TableName=BUDGET_TABLE, Item={'group': {'S': REFUSED_POOLS_KEY},
                                                         'pools': {'S': json.dumps(refused, sort_keys=True)}})
     except Exception as error:
@@ -1809,10 +1813,16 @@ def active_claims(repo):
         page = {'ExclusiveStartKey': response['LastEvaluatedKey']}
 
 
-def release(repo, job_id):
+def release(repo, job_id, nonce):
+    """Delete the claim only while it is still the one `nonce` names. Invocations run in parallel (#1401): one whose
+    claim was released and taken over by another (its host listed, the job claimed again) must not delete the new one."""
     try:
         with handoff():
-            dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'], Key={'repo': {'S': repo}, 'job': {'S': job_id}})
+            dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'], Key={'repo': {'S': repo}, 'job': {'S': job_id}},
+                                 ConditionExpression='#n = :nonce', ExpressionAttributeNames={'#n': 'nonce'},
+                                 ExpressionAttributeValues={':nonce': {'S': nonce}})
+    except dynamodb.exceptions.ConditionalCheckFailedException:
+        print(f'{repo}: the claim for job {job_id} was already released or taken by another invocation')
     except Exception as error:  # the claim then just expires
         print(f'{repo}: could not release the claim for job {job_id}: {type(error).__name__}')
 
@@ -1830,9 +1840,10 @@ DECISION_LOCKS = '__decide__'   # the locks' partition in the claims table; no r
 # A lock outlives the longest invocation (both functions time out at 120 s, runner-app.tf), so it never lapses under a
 # holder still deciding. One a crashed holder left lapses after this and is taken over.
 LOCK_SECONDS = 120
-# How long a decision waits for its scope's lock: a decision takes a second or two, so this is a queue of about ten.
-# Past it the job is 'deferred', as at a busy budget bucket, and the tick takes it within a minute.
-LOCK_WAIT_SECONDS = 20
+# A decision waits for its scope's lock while its invocation still has time for a launch after it (a delivery about a
+# minute; the reconcile and the tick their turn). Past that it stops as at any deadline (OutOfTime): the delivery ends
+# 'out of time', and the reconcile and the tick leave the job waiting for their next round rather than treating a busy
+# lock as a full cap. Counted as LaunchRefusals, Reason=decision-lock.
 LOCK_POLL_SECONDS = (0.1, 0.4)
 
 
@@ -1856,6 +1867,11 @@ def take_lock(scope):
         return nonce
     except dynamodb.exceptions.ConditionalCheckFailedException:
         return None
+    except Exception:
+        # The write may have been stored with its answer lost (a read timeout): drop it, or it holds the scope for
+        # LOCK_SECONDS with no holder. Only a lock still carrying this nonce is deleted.
+        drop_lock(scope, nonce)
+        raise
 
 
 def drop_lock(scope, nonce):
@@ -1874,19 +1890,18 @@ def drop_lock(scope, nonce):
 
 @contextlib.contextmanager
 def decision_lock(scope):
-    """Hold `scope`'s lock for the block, yielding True; or yield False after LOCK_WAIT_SECONDS (or the invocation's
-    time) without it."""
-    until = time.monotonic() + LOCK_WAIT_SECONDS
+    """Hold `scope`'s lock for the block. Waits while the invocation has time for a launch after it, then raises
+    OutOfTime."""
     while True:
         nonce = take_lock(scope)
         if nonce:
             break
-        if time.monotonic() >= until or out_of_time(LAUNCH_ATTEMPT_SECONDS):
-            yield False
-            return
+        if out_of_time(LAUNCH_ATTEMPT_SECONDS):
+            count_refusal('decision-lock')
+            raise OutOfTime(f'the decision lock {scope}')
         time.sleep(random.uniform(*LOCK_POLL_SECONDS))
     try:
-        yield True
+        yield
     finally:
         drop_lock(scope, nonce)
 
@@ -1927,16 +1942,22 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     Its host may have run a sibling job and exited, which a stale listing cannot tell from this job still waiting.
 
     The decision (decide()) holds its cap scope's lock (decision_lock), so deliveries, the reconcile and the tick can
-    run at once and still never both take the last place under a cap; the launch after it does not. A job whose
-    scope stays locked past LOCK_WAIT_SECONDS is 'deferred' for the next round."""
-    scope = decision_scope(repo, cfg)
-    with decision_lock(scope) as held:
-        if not held:
-            print(f'{repo}: another invocation is deciding for {scope}; job {job_id} waits for the next round')
-            return 'deferred', token
-        outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy)
+    run at once and still never both take the last place under a cap. GitHub's record of the job and the launch come
+    after it, outside the lock: the job's claim already counts the host against every cap, and a job GitHub no longer
+    shows queued gives its claim back."""
+    with decision_lock(decision_scope(repo, cfg)):
+        outcome, nonce, need, verify = decide(repo, cfg, pat, job_id, size, live, busy)
     if outcome:
         return outcome, token
+    if verify:
+        try:
+            queued = queued_job(repo, job_id, pat)
+        except Exception:
+            release(repo, job_id, nonce)
+            raise
+        if not queued:
+            release(repo, job_id, nonce)
+            return 'not queued', token
     production, kvm = size == PROD_SIZE, size == KVM_SIZE
     try:
         if cfg.get('org_group') and not kvm:
@@ -1952,7 +1973,7 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
         # Prelaunch/refusal errors did not create a host. A JIT handoff error reaches here only
         # after EC2 accepted termination; ambiguous creation or termination keeps the claim.
         # Free the job for the next round and let the error reach the alarm.
-        release(repo, job_id)
+        release(repo, job_id, nonce)
         raise
     if instance_id:
         live.append({'InstanceId': instance_id, 'Tags': [{'Key': 'JobId', 'Value': job_id}, {'Key': 'Size', 'Value': size}]
@@ -1960,13 +1981,14 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
                      'LaunchTime': now(), 'State': {'Name': 'pending'}, 'ClientToken': f'{nonce}-local'})
         return 'launched', token
     if definite:
-        release(repo, job_id)
+        release(repo, job_id, nonce)
     return 'failed', token
 
 
 def decide(repo, cfg, pat, job_id, size, live, busy):
-    """ensure_runner()'s decision, under its scope's lock: (outcome, None, None) when the job waits or needs nothing,
-    else (None, nonce, need) with the job's claim taken and the vCPUs it counts."""
+    """ensure_runner()'s decision, under its scope's lock: (outcome, None, None, False) when the job waits or needs
+    nothing, else (None, nonce, need, verify) with the job's claim taken, the vCPUs it counts, and whether GitHub must
+    still show the job queued with no runner before the launch."""
     # Claims first, then a fresh listing: every launch whose claim was read is, in that listing,
     # either not yet visible (the claim stands in for it) or visible and counted by its real
     # state. `live`, taken earlier in the invocation, is only added to that, never trusted alone.
@@ -1981,7 +2003,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
         listed = listed_instances(repo)
     running = live + [i for i in listed if i.get('State', {}).get('Name') in LIVE_STATES]
     if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in running):
-        return 'exists', None, None
+        return 'exists', None, None, False
     # A claim goes once ITS OWN launch is listed, in any state (its nonce prefixes the host's
     # ClientToken): short jobs do not hold cap slots, and a job whose host failed and terminated
     # while it stayed queued is relaunched now rather than when the claim expires. A claim with
@@ -1990,21 +2012,23 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
     tokens = {i.get('ClientToken') or '' for i in listed}
     for job, (nonce, _) in list(claimed.items()):
         if nonce and any(t.startswith(nonce + '-') for t in tokens):
-            release(repo, job)
+            release(repo, job, nonce)
             del claimed[job]
     if job_id in claimed:
-        return 'claimed', None, None
-    queued = None
-    if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
-        queued = queued_job(repo, job_id, pat)
-        if not queued:
-            return 'not queued', None, None
+        return 'claimed', None, None, False
     production = size == PROD_SIZE
+    # GitHub's record is read under the lock only for a production job, whose eligibility reads it; any other job's is
+    # read after the lock, before its launch (ensure_runner), so a decision holds the lock for no GitHub call.
+    verify, queued = bool(cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live)), None
+    if verify and production:
+        queued, verify = queued_job(repo, job_id, pat), False
+        if not queued:
+            return 'not queued', None, None, False
     if production and not production_job(repo, cfg, queued, pat):
-        return 'ineligible production job', None, None
+        return 'ineligible production job', None, None, False
     kvm = size == KVM_SIZE
     if kvm and (repo != KVM_REPO or not cfg.get('kvm_max')):
-        return 'ineligible kvm job', None, None
+        return 'ineligible kvm job', None, None, False
     max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
     if budget:
         # Refill and drain to now, and decide the mode counting the host this job would add.
@@ -2014,7 +2038,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
                                   size_rate(cfg, size) + pending_rate(budget, repos, repo, claimed, group_listed + live))
         except BucketBusy as conflict:
             print(f'{repo}: {conflict}; job {job_id} waits for the next round')
-            return 'deferred', None, None
+            return 'deferred', None, None, False
         max_hosts, max_vcpus = limits(cfg, state['throttled'])
         mode = f' ({describe_bucket(state)})'
     # Hosts by instance (two hosts can carry one JobId, above), plus claims for launches not in
@@ -2026,7 +2050,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
     if production:
         if (any(tag(host, 'Size') == PROD_SIZE for host in running)
                 or any(claimed[job][0].startswith('prod-') for job in unseen)):
-            return 'production lane busy', None, None
+            return 'production lane busy', None, None, False
         # Existing CI can still be above its throttled cap after switching from burst.
         # One production host is independent of that backlog, within the absolute backstops.
         max_hosts, max_vcpus = int(cfg['max']), cfg.get('max_vcpus')
@@ -2036,10 +2060,10 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
         if len(kvm_hosts) + len(kvm_unseen) >= int(cfg['kvm_max']):
             print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
             count_refusal('kvm-hosts')
-            return 'kvm cap', None, None
+            return 'kvm cap', None, None, False
     if len(in_use) >= max_hosts:
         print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
-        return 'cap', None, None
+        return 'cap', None, None, False
     capped = max_vcpus is not None
     need = size_vcpus(cfg, size) if capped else known_vcpus(cfg, size)
     if capped:
@@ -2052,26 +2076,28 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
         if used + need > int(max_vcpus):
             print(f"{repo}: at its cap of {max_vcpus} vCPUs ({used} in use, an {size} runner needs {need}); "
                   f"job {job_id} waits{mode}")
-            return 'cap', None, None
+            return 'cap', None, None, False
     if budget and (state['throttled'] or cfg.get('org_group')):
         outcome = group_capacity_check(repo, cfg, budget, repos, group_listed, running,
                                        unseen, claimed, size, job_id, mode, state['throttled'], pat, queued)
         if outcome:
-            return outcome, None, None
+            return outcome, None, None, False
     if production:
-        if not claim(repo, PROD_LANE_CLAIM, None, production=True):
-            return 'production lane busy', None, None
+        lane = claim(repo, PROD_LANE_CLAIM, None, production=True)
+        if not lane:
+            return 'production lane busy', None, None, False
         try:
             fresh_claims = active_claims(repo)
             if any(v[0].startswith('prod-') for v in fresh_claims.values()):
-                return 'production lane busy', None, None
+                return 'production lane busy', None, None, False
             nonce = claim(repo, job_id, need, production=True)
         finally:
-            release(repo, PROD_LANE_CLAIM)
+            release(repo, PROD_LANE_CLAIM, lane)
     elif kvm:
-        if not claim(repo, KVM_LANE_CLAIM, None, kvm=True):
+        lane = claim(repo, KVM_LANE_CLAIM, None, kvm=True)
+        if not lane:
             count_refusal('kvm-hosts')
-            return 'kvm cap', None, None
+            return 'kvm cap', None, None, False
         try:
             # Claims first, then a fresh EC2 listing while holding the mutex so a host
             # launched and claim-retired by a concurrent invocation cannot be missed.
@@ -2079,7 +2105,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
             fresh_listed = listed_instances(repo)
             fresh_running = live + [i for i in fresh_listed if i.get('State', {}).get('Name') in LIVE_STATES]
             if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in fresh_running):
-                return 'exists', None, None
+                return 'exists', None, None, False
             fresh_held = {i.get('ClientToken') or '' for i in fresh_running}
             kvm_hosts = {i['InstanceId'] for i in fresh_running if tag(i, 'Size') == KVM_SIZE}
             fresh_kvm_unseen = {
@@ -2089,15 +2115,15 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
             if len(kvm_hosts) + len(fresh_kvm_unseen) >= int(cfg['kvm_max']):
                 print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
                 count_refusal('kvm-hosts')
-                return 'kvm cap', None, None
+                return 'kvm cap', None, None, False
             nonce = claim(repo, job_id, need, kvm=True)
         finally:
-            release(repo, KVM_LANE_CLAIM)
+            release(repo, KVM_LANE_CLAIM, lane)
     else:
         nonce = claim(repo, job_id, need, production=False)
     if not nonce:
-        return 'claimed', None, None
-    return None, nonce, need
+        return 'claimed', None, None, False
+    return None, nonce, need, verify
 
 def queued_job(repo, job_id, pat):
     """The current GitHub record when the job is queued and has no assigned runner."""
