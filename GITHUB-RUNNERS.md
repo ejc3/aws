@@ -1428,8 +1428,8 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   (`LaunchCanonicalImagesOnly`, as before) or this account owns it **and** it carries `Purpose=github-app-runner-image`
   (`LaunchPrebuiltRunnerImages`), the tag only the pipeline's own role may put on, at `CreateImage`. Not fcvm's
   `Purpose=github-runner` images, which fcvm's launcher and the Ohio replicator pick by that tag, and no image of any
-  other account. The controller asks for the newest available x86 image tagged with the repo's `image` name and its own
-  `Repo`, and checks owner and tags itself as well; a plan refuses an `image` built for another repo.
+  other account. The controller asks for the newest available image matching the lane's architecture, image name and
+  `Repo`, and checks owner, architecture and tags itself as well; a plan refuses an `image` built for another repo.
 - **Copied to every app runner region.** Images are built in us-west-1 only. On every 5-minute step the pipeline copies
   the newest available build of each name to each other region of `runner_app_regions` that has no copy of it, pending
   or available (`COPY_REGIONS`; `CopyImage` with the source's `Purpose`, `Image` and `Repo` tags on the image and its
@@ -1442,6 +1442,13 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   such image in any region, or whose images cannot be listed, launches Canonical's too, with a log line saying so. On a prebuilt image
   the bootstrap skips what is there (the packages, the runner of its exact pinned version) and installs anything else as
   on a stock host; the jobs' own setup steps still install any toolchain that is missing or of another version.
+- **Dolphin's ARM64 KVM image.** The weekly build of `dolphin-labs-fcvm-runner` uses an on-demand ARM64 builder.
+  Its kernel, fcvm source commit and Rust toolchain match Dolphin's `build/fcvm/layers.json`. The builder checks
+  the kernel and rustup installer digests, installs fcvm and the static fc-agent, and stages the runner bundle.
+  Each new KVM host copies these assets onto its local NVMe Btrfs volume and runs fcvm setup before registration.
+  Check the first build's `BuildStatus=complete`, the available source AMI and its Ohio copy. The first real
+  KVM job should name that AMI and complete Dolphin's `build/fcvm_setup_host.sh` without compiling or fetching
+  the pinned binaries. Measure the job step and the time from instance launch to registration.
 - **What is in `imagine-runner`.** Everything bootstrap installs, by bootstrap itself (`GITHUB_APP_RUNNER_PREPARE_ONLY=1`,
   which stops before registration), so the runner is bootstrap's pin, refreshed at every build; then
   `runner-app/images/imagine-runner.sh`: pkg-config, docker.io and docker-buildx (the runner in the docker group), rustup

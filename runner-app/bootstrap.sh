@@ -179,30 +179,35 @@ SYSCTL_EOF
 
   # 2. Local NVMe instance store formatted as Btrfs at /mnt/btrfs for CoW reflink snapshots and
   #    per-action FCVM_DATA_DIR isolation (>= 20 GiB free).
-  ROOT_SRC=$(findmnt -no SOURCE / 2>/dev/null || true)
-  ROOT_DEV=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -n 1 || true)
-  NVME_DEVS=$(lsblk -dn -o NAME,TYPE | awk -v root="$ROOT_DEV" '$2 == "disk" && $1 ~ /^nvme/ && $1 != root { print $1 }')
+  ROOT_SRC=$(findmnt -no SOURCE /)
+  ROOT_DEV=$(lsblk -dn -o PKNAME "$ROOT_SRC")
+  if [ -z "$ROOT_DEV" ]; then
+    echo "github-app-runner: FATAL: cannot identify root disk; refusing to format" >&2
+    exit 1
+  fi
+  NVME_DEVS=$(lsblk -dn -o NAME,TYPE,MODEL | awk -v root="$ROOT_DEV" \
+    '$1 != root && $2 == "disk" && / Amazon EC2 NVMe Instance Storage[[:space:]]*$/ {print "/dev/" $1}')
   if [ -z "$NVME_DEVS" ]; then
     echo "github-app-runner: FATAL: no instance-store NVMe found for $BTRFS_MOUNT; refusing to register" >&2
     exit 1
   fi
   command -v mkfs.btrfs >/dev/null 2>&1 || { apt-get update -q && apt-get install -y -q btrfs-progs; }
   mkdir -p "$BTRFS_MOUNT"
-  CURRENT_BTRFS_SRC=$(findmnt -no SOURCE "$BTRFS_MOUNT" 2>/dev/null || true)
-  CURRENT_BTRFS_FS=$(findmnt -no FSTYPE "$BTRFS_MOUNT" 2>/dev/null || true)
-  if [ "$CURRENT_BTRFS_FS" = btrfs ] && [[ "$CURRENT_BTRFS_SRC" == /dev/nvme* ]]; then
-    mount -o remount,user_subvol_rm_allowed "$BTRFS_MOUNT" || true
+  if mountpoint -q "$BTRFS_MOUNT"; then
+    # Accept an existing Btrfs mount only when every member is one of this host's instance stores.
+    MOUNTED_DEVS=$(btrfs filesystem show --raw "$BTRFS_MOUNT" | awk '$1 == "devid" {print $NF}' | sort)
+    if [ "$MOUNTED_DEVS" != "$(sort <<< "$NVME_DEVS")" ]; then
+      echo "github-app-runner: FATAL: unexpected devices mounted at $BTRFS_MOUNT" >&2
+      exit 1
+    fi
+    mount -o remount,user_subvol_rm_allowed "$BTRFS_MOUNT"
   else
-    mountpoint -q "$BTRFS_MOUNT" && umount "$BTRFS_MOUNT" || true
-    mapfile -t NVME_LIST <<< "$NVME_DEVS"
-    NVME_PATHS=()
-    for dev in "${NVME_LIST[@]}"; do
-      [ -n "$dev" ] && NVME_PATHS+=("/dev/$dev")
-    done
+    mapfile -t NVME_PATHS <<< "$NVME_DEVS"
+    # The first boot of an ephemeral runner gets blank disks. Refuse existing filesystem signatures.
     if [ "${#NVME_PATHS[@]}" -ge 2 ]; then
-      mkfs.btrfs -f -d raid0 -m raid0 "${NVME_PATHS[@]}"
+      mkfs.btrfs -d raid0 -m raid0 "${NVME_PATHS[@]}"
     else
-      mkfs.btrfs -f "${NVME_PATHS[0]}"
+      mkfs.btrfs "${NVME_PATHS[0]}"
     fi
     mount -o user_subvol_rm_allowed "${NVME_PATHS[0]}" "$BTRFS_MOUNT"
   fi

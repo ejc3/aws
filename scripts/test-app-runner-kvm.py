@@ -158,9 +158,11 @@ class KvmLaunchAndIsolationTests(KvmEnvCleanup):
         self.assertEqual(tags["Size"], mod.KVM_SIZE)
         self.assertEqual(tags["Vcpus"], "64")
         self.assertNotIn("RunnerGroup", tags, "KVM host is single-repo, never shared with sibling Dolphin repos")
-        self.assertIn("REGISTRATION='repository'", kw["UserData"])
-        self.assertIn("LABELS='kvm,fcvm'", kw["UserData"])
-        self.assertIn(f"REPO='{DOLPHIN}'", kw["UserData"])
+        self.assertLessEqual(len(kw["UserData"]), 16 * 1024)
+        script = T.launch_script(kw)
+        self.assertIn("REGISTRATION='repository'", script)
+        self.assertIn("LABELS='kvm,fcvm'", script)
+        self.assertIn(f"REPO='{DOLPHIN}'", script)
         # Credential brokered to /github-runner/bootstrap/<id> in us-west-1 via repo registration-token, never /github-runner/pat.
         self.assertTrue(any(p == f"/repos/{DOLPHIN}/actions/runners/registration-token" for _, p, _ in mod.github.calls))
         self.assertEqual(len(control.put), 1)
@@ -326,6 +328,8 @@ class KvmBootstrapTests(unittest.TestCase):
         labels="kvm,fcvm",
         has_kvm=True,
         nvme_devs=("nvme1n1", "nvme2n1"),
+        root_disk="nvme0n1",
+        mounted_devs=(),
         free_kib=50 * 1024 * 1024,
         has_cgroup2=True,
         arch="aarch64",
@@ -404,7 +408,8 @@ class KvmBootstrapTests(unittest.TestCase):
             journal.touch()
             (root / "bootstrap.log").touch()
 
-            nvme_lines = "nvme0n1 disk\n" + "".join(f"{dev} disk\n" for dev in nvme_devs)
+            nvme_lines = "nvme0n1 disk Amazon Elastic Block Store\nnvme3n1 disk Amazon Elastic Block Store\n"
+            nvme_lines += "".join(f"{dev} disk Amazon EC2 NVMe Instance Storage\n" for dev in nvme_devs)
             stub = root / "stub"
             stub.write_text(f"""#!{sys.executable}
 import os, sys
@@ -444,11 +449,16 @@ elif cmd == "findmnt":
         print("")
 elif cmd == "lsblk":
     if "PKNAME" in args:
-        print("nvme0n1")
-    else:
+        print({root_disk!r})
+    elif args == ["-dn", "-o", "NAME,TYPE,MODEL"]:
         sys.stdout.write({nvme_lines!r})
+    else:
+        sys.exit(1)
 elif cmd == "mountpoint":
-    sys.exit(1)
+    sys.exit(0 if {bool(mounted_devs)!r} else 1)
+elif cmd == "btrfs":
+    for idx, device in enumerate({mounted_devs!r}, start=1):
+        print(f"devid {{idx}} size 800 used 15 path /dev/{{device}}")
 elif cmd == "mkfs.btrfs":
     rec(f"mkfs.btrfs {{' '.join(args)}}")
 elif cmd == "mount":
@@ -476,7 +486,7 @@ else:
             for name in (
                 "uname", "curl", "dpkg-query", "id", "getent", "groupadd", "usermod", "chgrp", "chmod",
                 "chown", "sysctl", "systemctl", "findmnt", "lsblk", "mountpoint", "mkfs.btrfs", "mount",
-                "umount", "df", "install", "sudo", "sync", "shutdown", "apt-get", "useradd", "tar",
+                "umount", "btrfs", "df", "install", "sudo", "sync", "shutdown", "apt-get", "useradd", "tar",
             ):
                 (commands / name).symlink_to(stub)
             for name in ("config.sh", "run.sh"):
@@ -546,7 +556,8 @@ else:
         code, journal, log, env_file, slice_unit, udev_rule, subtree, extra = self.run_bootstrap()
         self.assertEqual(code, 0, log)
         self.assertIn("usermod -aG kvm runner", journal)
-        self.assertTrue(any(line.startswith("mkfs.btrfs -f -d raid0 -m raid0 /dev/nvme1n1 /dev/nvme2n1") for line in journal), journal)
+        self.assertEqual([line for line in journal if line.startswith("mkfs.btrfs")],
+                         ["mkfs.btrfs -d raid0 -m raid0 /dev/nvme1n1 /dev/nvme2n1"])
         self.assertTrue(any("user_subvol_rm_allowed" in line and "/mnt/btrfs" in line for line in journal), journal)
         self.assertTrue(any(line.startswith("mount -t tmpfs -o size=32G,mode=0755,uid=1001,gid=1001 tmpfs") for line in journal), journal)
         self.assertIn('KERNEL=="kvm", GROUP="kvm", MODE="0660"', udev_rule)
@@ -590,6 +601,8 @@ else:
     def test_kvm_bootstrap_fails_closed_before_registration_when_prerequisites_missing(self):
         for name, kwargs, needle in (
             ("missing_kvm", {"has_kvm": False}, "/kvm missing"),
+            ("unknown_root", {"root_disk": ""}, "cannot identify root disk"),
+            ("mounted_ebs", {"mounted_devs": ("nvme1n1", "nvme3n1")}, "unexpected devices mounted"),
             ("no_nvme", {"nvme_devs": ()}, "no instance-store NVMe"),
             ("low_disk", {"free_kib": 10 * 1024 * 1024}, "KiB free"),
             ("no_cgroup2", {"has_cgroup2": False}, "unified cgroup v2"),
@@ -599,6 +612,8 @@ else:
                 self.assertNotEqual(code, 0, log)
                 self.assertIn(needle, log)
                 self.assertNotIn("read broker", journal, "must refuse before reading bootstrap credential")
+                if name in ("mounted_ebs", "unknown_root", "no_nvme"):
+                    self.assertFalse(any(line.startswith("mkfs.btrfs") for line in journal))
                 self.assertNotIn("run.sh", journal)
                 self.assertEqual(journal[-1], "shutdown")
 
