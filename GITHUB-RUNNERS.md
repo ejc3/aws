@@ -318,7 +318,7 @@ The token is on no command line. sudo writes the command it runs to `auth.log` a
 journal as `COMMAND=`, and the job user `ubuntu` reads both through `adm`; `ps` shows every
 process's arguments to every user. So `sudo -u ubuntu bash -c` takes the token on stdin, and
 that unprivileged shell hands it to `config.sh` as `ACTIONS_RUNNER_INPUT_TOKEN`, which the
-runner (2.337.0, `CommandSettings`) reads when `--token` is absent and removes from its own
+runner (2.338.2, `CommandSettings`) reads when `--token` is absent and removes from its own
 environment. sudo logs the literal `$(cat)` in its place, and it still resets the
 environment, so the runner's `.env` and `.path` are what they were. Xtrace is off wherever a
 token is held: the IMDSv2 session tokens in user data, which echoes the MAC, ENI, region and
@@ -1549,8 +1549,8 @@ process), so an in-flight request may finish after the polling admission deadlin
 It preserves the existing NVMe/IPv6 gates, validates GitHub's exact `.runner` identity,
 and conditionally claims the same instance-ARN DynamoDB row before starting any service.
 
-Bootstrap downloads runner `2.337.0` and verifies its architecture-specific SHA-256
-against the [official release asset digests](https://github.com/actions/runner/releases/tag/v2.337.0)
+Bootstrap downloads runner `2.338.2` and verifies its architecture-specific SHA-256
+against the [official release asset digests](https://github.com/actions/runner/releases/tag/v2.338.2)
 before extraction. A failed download or checksum never reaches registration.
 Registration uses `--ephemeral --disableupdate`, so automatic updates cannot replace the
 verified wrapper. The credential is unset from the shell and its SSM
@@ -1564,11 +1564,11 @@ deletion and requests poweroff; earlier
 NVMe/IPv6/download failures retain the controller's existing startup/lease reaping.
 Controller cleanup remains the fallback if a shutdown request fails.
 
-Verified against released runner `v2.337.0`, source commit
-[`397b032`](https://github.com/actions/runner/tree/397b032cbf865e9c3ddfab89d533ec19325e1273):
-[`Runner.cs`](https://github.com/actions/runner/blob/397b032cbf865e9c3ddfab89d533ec19325e1273/src/Runner.Listener/Runner.cs#L523)
+Verified against released runner `v2.338.2`, source commit
+[`d1eb12d`](https://github.com/actions/runner/tree/d1eb12d4b115c301201de27d667284e1a80f2ab5):
+[`Runner.cs`](https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L602)
 returns success after an ephemeral job, and
-[`RunnerService.js`](https://github.com/actions/runner/blob/397b032cbf865e9c3ddfab89d533ec19325e1273/src/Misc/layoutbin/RunnerService.js#L74)
+[`RunnerService.js`](https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Misc/layoutbin/RunnerService.js#L83)
 stops on that exit. The environment setting stops unknown/signal exits after one
 failure; known retry/update exits remain capped at ten consecutive attempts. The
 standard `runsvc.sh` waits for that wrapper, allowing systemd's post-stop hook to run.

@@ -405,7 +405,7 @@ mkdir -p "$REG_TMP/bin" "$REG_TMP/work"
 # the fake extractor can run. Actual release packages are verified separately at
 # each reviewed version bump.
 echo "verified runner package:"
-if grep -q '^RUNNER_VERSION="2.337.0"$' "$USERDATA" \
+if grep -q '^RUNNER_VERSION="2.338.2"$' "$USERDATA" \
    && ! grep -q 'actions/runner/releases/latest' "$USERDATA"; then
     ok "runner version is pinned instead of resolved from mutable latest"
 else
@@ -426,7 +426,7 @@ download_case() { # scenario arch expected_rc expected_extract
       curl() {
         echo download >> "$JOURNAL"
         case " $* " in
-          *" https://github.com/actions/runner/releases/download/v2.337.0/actions-runner-linux-$RUNNER_ARCH-2.337.0.tar.gz -o runner.tar.gz ") : ;;
+          *" https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-$RUNNER_ARCH-2.338.2.tar.gz -o runner.tar.gz ") : ;;
           *) return 90 ;;
         esac
         [ "$FAKE_SCENARIO" != download_failure ] || return 22
@@ -437,8 +437,8 @@ download_case() { # scenario arch expected_rc expected_extract
         read -r digest filename
         [ "$filename" = runner.tar.gz ] || return 91
         case "$RUNNER_ARCH:$digest" in
-          arm64:9b1dc70626422526e3c94767cf024896beb15da5342a3f4819bf2feac13e0393) : ;;
-          x64:70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613) : ;;
+          arm64:670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945) : ;;
+          x64:baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40) : ;;
           *) return 91 ;;
         esac
         if [ "$FAKE_SCENARIO" = checksum_failure ]; then
@@ -621,7 +621,7 @@ case " $* " in
   *) echo "registration permits an unverified wrapper update" >&2; exit 92 ;;
 esac
 echo config >> "$JOURNAL"
-# Runner 2.337.0 takes the token from --token or, when that is absent, from
+# Runner 2.338.2 takes the token from --token or, when that is absent, from
 # ACTIONS_RUNNER_INPUT_TOKEN (CommandSettings.GetArg); unattended configuration
 # with neither fails. The name comes from --name, as the real runner's does.
 TOKEN=${ACTIONS_RUNNER_INPUT_TOKEN:-}

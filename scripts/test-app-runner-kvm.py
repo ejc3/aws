@@ -336,7 +336,7 @@ class KvmBootstrapTests(unittest.TestCase):
             for d in (runner / "bin", commands, modules, etc / "sudoers.d", etc / "apt" / "apt.conf.d",
                       etc / "github-app-runner", etc / "udev" / "rules.d", etc / "systemd" / "system"):
                 d.mkdir(parents=True)
-            (runner / ".runner-version").write_text("2.337.0\n")
+            (runner / ".runner-version").write_text("2.338.2\n")
             (modules / "boto3.py").write_text(
                 'import os\nfrom pathlib import Path\n'
                 'class SSM:\n'
