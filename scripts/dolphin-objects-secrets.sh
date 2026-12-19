@@ -76,6 +76,7 @@ fi
 JSON=$(FIRST="$FIRST" SECOND="$SECOND" NAMES="$NAMES" python3 -c '
 import json, os, re, sys
 merged = {}
+owners = {}
 for label in ("FIRST", "SECOND"):
     try:
         d = json.loads(os.environ[label])
@@ -94,16 +95,34 @@ for label in ("FIRST", "SECOND"):
         if k in merged:
             sys.exit("%s is in both sources: each name has one owner" % k)
         merged[k] = v
+        owners[k] = label
+if sys.argv[2] == "production":
+    for k, source in owners.items():
+        expected_source = "SECOND" if k == "THERUNDOWN_API_KEY" else "FIRST"
+        if source != expected_source:
+            sys.exit("%s is in the wrong production source" % k)
 missing = sorted(set(os.environ["NAMES"].split()) - set(merged))
 if missing:
     sys.exit("no source holds: " + ", ".join(missing))
 print("loading %d names into %s: %s" % (len(merged), sys.argv[1], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
-' "$WORKER")
+' "$WORKER" "$ENVIRONMENT")
 unset FIRST SECOND
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
-CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')
+CLOUDFLARE_API_TOKEN=$(read_here cloudflare-workers-deploy-token) || exit 1
+if [[ -z "${CLOUDFLARE_API_TOKEN//[[:space:]]/}" || "$CLOUDFLARE_API_TOKEN" == None ]]; then
+  echo "cloudflare-workers-deploy-token has no value" >&2
+  exit 1
+fi
 export CLOUDFLARE_API_TOKEN
-printf '%s' "$JSON" | (cd /tmp && npx --yes wrangler@4.147.0 secret bulk --name "$WORKER" 2>&1 | grep -E "Successfully|Error|✘" | sed 's/^/  wrangler: /')
-unset JSON CLOUDFLARE_API_TOKEN
+
+# npm and Wrangler discover configuration from their working directory and its parents.
+workdir=$(mktemp -d "$HOME/.dolphin-objects.XXXXXXXX")
+trap 'rm -rf -- "$workdir"' EXIT
+cd "$workdir"
+if ! printf '%s' "$JSON" | WRANGLER_WRITE_LOGS=false npx --yes wrangler@4.147.0 secret bulk --name "$WORKER" >/dev/null 2>&1; then
+  echo "Wrangler could not load secrets into $WORKER" >&2
+  exit 1
+fi
+echo "Loaded secrets into $WORKER"

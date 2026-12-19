@@ -30,12 +30,18 @@ for secret, var in (("workers-stage/dolphin-labs/terraform", "FAKE_STAGE_TF"), (
         print(value)
         sys.exit(0)
 if "cloudflare-workers-deploy-token" in a:
-    print("cfat_fake-deploy-token-value-for-the-test-0000000000")
+    print(os.environ.get("FAKE_CF_TOKEN", "cfat_fake-deploy-token-value-for-the-test-0000000000"))
 '''
 FAKE_NPX = r'''#!/usr/bin/env python3
 import os, sys
 open(os.environ["NPX_LOG"], "a").write("ARGV " + " ".join(sys.argv[1:]) + "\n")
 open(os.environ["NPX_STDIN"], "w").write(sys.stdin.read())
+open(os.path.join(os.environ["HOME"], "wrangler-cwd"), "w").write(os.getcwd())
+if os.environ.get("WRANGLER_WRITE_LOGS") != "false":
+    sys.exit(1)
+if os.environ.get("FAIL_WRANGLER"):
+    print("Error: fake-sensitive-cloudflare-error")
+    sys.exit(1)
 print("Successfully created secret for key: X")
 '''
 
@@ -52,7 +58,9 @@ RUNDOWN = {"THERUNDOWN_API_KEY": "prod-rundown-0123", "OTHER": "not-for-the-obje
 
 class LoaderTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
         for name, body in (("aws", FAKE_AWS), ("npx", FAKE_NPX)):
             p = self.tmp / name
             p.write_text(body)
@@ -61,7 +69,7 @@ class LoaderTests(unittest.TestCase):
 
     def run_loader(self, environment, **sources):
         env = dict(os.environ, PATH="%s:%s" % (self.tmp, os.environ["PATH"]), NPX_LOG=str(self.npx_log),
-                   NPX_STDIN=str(self.stdin), AWS_LOG=str(self.aws_log), AWS_PROFILE="example-profile")
+                   NPX_STDIN=str(self.stdin), AWS_LOG=str(self.aws_log), AWS_PROFILE="example-profile", HOME=str(self.tmp))
         for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE"):
             env.pop(k, None)
         defaults = {"FAKE_STAGE": STAGE, "FAKE_STAGE_TF": STAGE_TF, "FAKE_PROD": PROD, "FAKE_RUNDOWN": RUNDOWN}
@@ -126,6 +134,24 @@ class LoaderTests(unittest.TestCase):
         self.refused("production", "CRON_SECRET is a placeholder", FAKE_PROD={**PROD, "CRON_SECRET": "[hidden]"})
         self.refused("production", "THERUNDOWN_API_KEY is in both sources", FAKE_PROD={**PROD, "THERUNDOWN_API_KEY": "x-0123456"})
 
+    def test_production_names_must_come_from_their_own_sources(self):
+        self.refused("production", "THERUNDOWN_API_KEY", FAKE_PROD={**PROD, "THERUNDOWN_API_KEY": "stale"},
+                     FAKE_RUNDOWN={"OTHER": "unrelated"})
+        self.refused("production", "CRON_SECRET", FAKE_PROD={k: v for k, v in PROD.items() if k != "CRON_SECRET"},
+                     FAKE_RUNDOWN={**RUNDOWN, "CRON_SECRET": "stale"})
+
+    def test_wrangler_runs_from_a_private_config_directory_and_hides_raw_errors(self):
+        r, out = self.run_loader("staging", FAIL_WRANGLER="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("fake-sensitive-cloudflare-error", out)
+        self.assertIn("dolphin-objects-stage", out)
+        cwd = Path((self.tmp / "wrangler-cwd").read_text())
+        self.assertEqual(cwd.parent, self.tmp)
+        self.assertFalse(cwd.exists())
+
+    def test_an_empty_deploy_token_refuses_before_wrangler(self):
+        self.refused("staging", "cloudflare-workers-deploy-token", FAKE_CF_TOKEN="")
+
     def test_an_unreadable_source_refuses(self):
         self.refused("production", "could not read therundown/api-key", FAKE_RUNDOWN=None)
         self.refused("staging", "could not read workers-stage/dolphin-labs/terraform", FAKE_STAGE_TF=None)
@@ -136,4 +162,4 @@ class LoaderTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)
