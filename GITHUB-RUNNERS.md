@@ -1464,7 +1464,13 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   the runner's home with that toolchain, its components and targets, and `wasm-bindgen-cli` where it pins `WASM_BINDGEN_VERSION`,
   with `~/.cargo/bin` first on every job's `PATH` (as in `imagine-runner`); and, where an image pins `SWIFT_VERSION`
   with `SWIFT_SHA256` (dolphin-maps), swift.org's x86_64 Ubuntu toolchain of that release, checked against the hash, in
-  `/opt/swift-<version>` with its `usr/bin` on every job's `PATH`. Nothing else goes on `PATH`: the setup steps put the
+  `/opt/swift-<version>` with its `usr/bin` on every job's `PATH`; and, where an image pins `DOLPHIN_CI_AGENT_URL` with
+  `DOLPHIN_CI_AGENT_SHA256` (dolphin-labs), that repository's per-job profiler (its `dolphin-ci/agent`): the tarball its
+  `package.sh` builds, read from the private `ejc3-github-app-runner-artifacts` bucket under `dolphin-ci-agent/<commit>/`
+  (the builder's role may read that prefix and no other object), checked against the hash and run once, in
+  `/opt/dolphin-ci-agent`. Its two hooks are named in `/etc/github-app-runner/env` as `ACTIONS_RUNNER_HOOK_JOB_STARTED`
+  and `ACTIONS_RUNNER_HOOK_JOB_COMPLETED`, which bootstrap appends to the runner's `.env`; a hook never fails a job.
+  A new build is uploaded under its own commit and pinned by key and hash. Nothing else goes on `PATH`: the setup steps put the
   tool-cache copies there. Each repo boots its image (`image = "<name>"` in its entry); the first builds
   were on 2026-10-17.
 - **The pipeline.** Lambda `github-app-runner-image` (`runner-app/image_builder.py`), the shape of fcvm's builder
