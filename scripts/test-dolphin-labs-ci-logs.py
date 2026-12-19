@@ -19,6 +19,18 @@ def block(kind, name):
 
 
 class TokenTests(unittest.TestCase):
+    def test_the_pinning_token_reads_worker_scripts_and_nothing_else_from_main_only(self):
+        tok = block("cloudflare_account_token", "dolphin_labs_scripts_read")
+        self.assertEqual(re.findall(r"\{ id = ([^ ]+) \}", tok),
+                         ["local.cloudflare_observability_account_groups.workers_scripts_read"])
+        self.assertIn('workers_scripts_read       = "1a71c399035b4950a1bd1466bbe4f420"', OBSERVABILITY)
+        self.assertEqual(tok.count("effect"), 1)
+        self.assertIn("provider   = cloudflare.token_minter", tok)
+        sec = block("github_actions_environment_secret", "dolphin_labs_scripts_read")
+        self.assertIn('secret_name     = "CF_WORKERS_SCRIPTS_API_TOKEN"', sec)
+        self.assertIn("environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment", sec)
+        self.assertIn("cloudflare_account_token.dolphin_labs_scripts_read.value", sec)
+
     def test_token_reads_workers_logs_and_nothing_else(self):
         tok = block("cloudflare_account_token", "dolphin_labs_ci_logs")
         self.assertIn("provider   = cloudflare.token_minter", tok)
@@ -88,7 +100,7 @@ class GitHubTests(unittest.TestCase):
 
     def test_every_github_resource_uses_the_app_provider(self):
         resources = re.findall(r'^resource "github_[a-z_]+" "[^"]+" \{\n(.*?)^\}', TF, re.M | re.S)
-        self.assertEqual(len(resources), 11)
+        self.assertEqual(len(resources), 12)
         for body in resources:
             self.assertIn("provider", body)
             self.assertIn("github.dolphin_labs_ci", body)

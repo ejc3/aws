@@ -167,3 +167,30 @@ resource "github_actions_environment_secret" "dolphin_films_cloudflare_productio
   secret_name     = "CLOUDFLARE_API_TOKEN"
   plaintext_value = cloudflare_account_token.workers_deploy.value
 }
+
+# Version pinning (dolphin-labs#5851, OpenNext's Cloudflare skew protection): before each production deploy,
+# dolphin-labs' cloudflare-stage.yml lists dolphin-labs-prod's recent versions and the deployment mapping the live one
+# carries (web/scripts/skew-pinning.mjs), as OpenNext documents with "an API token with Workers Scripts:Read". Workers
+# Scripts Read on this account and nothing else: it lists and reads Worker scripts and versions, and cannot deploy or
+# change anything. Cloudflare scopes it to the account, not one Worker, so it reads every Worker's code and bindings
+# (never a secret's value): main only, in the same `cloudflare-deploy` environment as the deploy token. Until it exists
+# the deploy pins nothing and says so ("Version pinning: off"), and builds and deploys as before. ROTATE with
+# `terraform apply -replace=cloudflare_account_token.dolphin_labs_scripts_read`.
+resource "cloudflare_account_token" "dolphin_labs_scripts_read" {
+  provider   = cloudflare.token_minter
+  account_id = var.cloudflare_account_id
+  name       = "dolphin-labs-scripts-read"
+  policies = [{
+    effect            = "allow"
+    permission_groups = [{ id = local.cloudflare_observability_account_groups.workers_scripts_read }]
+    resources         = jsonencode({ "com.cloudflare.api.account.${var.cloudflare_account_id}" = "*" })
+  }]
+}
+
+resource "github_actions_environment_secret" "dolphin_labs_scripts_read" {
+  provider        = github.dolphin_labs_ci
+  repository      = local.dolphin_labs_ci_repository
+  environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  secret_name     = "CF_WORKERS_SCRIPTS_API_TOKEN"
+  plaintext_value = cloudflare_account_token.dolphin_labs_scripts_read.value
+}
