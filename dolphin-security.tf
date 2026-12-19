@@ -225,7 +225,9 @@ module "dolphin_security_us_west_1" {
   audit_bucket_arn      = aws_s3_bucket.dolphin_security_config.arn
   posture_enabled       = local.security_posture_enabled
   record_global_iam     = true
-  depends_on            = [aws_s3_bucket_policy.dolphin_security_config]
+  # CloudWatch alarms and the Batch spot fleets change constantly: daily keeps their Config item cost down.
+  extra_daily_resource_types = ["AWS::CloudWatch::Alarm", "AWS::EC2::EC2Fleet"]
+  depends_on                 = [aws_s3_bucket_policy.dolphin_security_config]
 }
 
 module "security_defaults_dolphin_us_west_1" {
