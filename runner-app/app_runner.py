@@ -2928,6 +2928,33 @@ def tick_jobs(repo, cfg, pat, complete):
     return found
 
 
+def tick_covered(pending):
+    """{(repo, job id)} of the pending jobs a live host is tagged for, from one listing of every repo with a pending
+    job: deliver() would answer 'exists' for each (ensure_runner checks a live host first), at a GitHub call or more
+    apiece. In a burst most queued jobs already have a host from their delivery, still booting (GitHub lists a job as
+    queued until its runner registers), and on 2026-12-19 (dolphin-labs #6992) taking each through deliver() spent the
+    launch window on them: at most 2 jobs a tick launched, and every job behind was counted in PollerQueuedUnlaunched
+    whether it had a host or not. Only a live host counts; a claim still goes through deliver(), which releases a claim
+    whose host has gone. An empty set when the listing fails or runs out of time: every job then goes through
+    deliver()."""
+    repos = sorted({repo for repo, *_ in pending})
+    if not repos:
+        return set()
+    try:
+        pages = ec2.get_paginator('describe_instances').paginate(Filters=[
+            {'Name': 'tag:Role', 'Values': [ROLE]},
+            {'Name': 'tag:Repo', 'Values': repos},
+            {'Name': 'instance-state-name', 'Values': LIVE_STATES},
+        ])
+        return {(tag(i, 'Repo'), tag(i, 'JobId'))
+                for page in pages for r in page['Reservations'] for i in r['Instances']}
+    except OutOfTime as stop:
+        print(f'tick did not list the live hosts in its time, before {stop}; every job goes through deliver()')
+    except Exception as error:
+        print(f'tick could not list the live hosts ({type(error).__name__}: {error}); every job goes through deliver()')
+    return set()
+
+
 def tick_order(item):
     """Production first, then `lp` and `lq`, then the rest; oldest first within each."""
     _, job_id, size, created = item
@@ -2972,11 +2999,14 @@ def tick(repos, subnets, context):
     RECONCILE_END[0] = DEADLINE[0] = work_end
     launched, unlaunched, outcomes, stopped = collections.Counter(), collections.Counter(), {}, {}
     handled = collections.defaultdict(set)
+    covered = tick_covered(pending)
     for repo, job_id, size, _ in sorted(pending, key=tick_order):
         cfg = repos[repo]
         # A job behind its repo's cap waits at that cap too; behind an EC2 refusal or the time, it is not reached.
         outcome = stopped.get(repo) if stopped.get(repo) in TICK_AT_LIMIT else None
-        if repo not in stopped and not out_of_time(LAUNCH_ATTEMPT_SECONDS):
+        if (repo, str(job_id)) in covered:
+            outcome = 'exists'   # its host is up or booting: nothing to launch, and none of the window spent
+        elif repo not in stopped and not out_of_time(LAUNCH_ATTEMPT_SECONDS):
             before = GITHUB_CALLS[0]
             try:
                 result = deliver(repo, cfg, subnets, {'id': job_id}, size)

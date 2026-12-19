@@ -1947,6 +1947,50 @@ class TickTests(unittest.TestCase):
         self.assertIn(f"{DOLPHIN}: tick stopped", log, "its find ran out of time with runs left to read")
         self.assertEqual(self.launched_jobs(ec2), ["51"])
 
+    def test_jobs_whose_hosts_are_still_booting_take_none_of_the_launch_window(self):
+        # dolphin-labs #6992 (2026-12-19): in a burst, most queued jobs already have a host from their delivery, still
+        # booting, and GitHub lists them as queued until it registers. Taking each through deliver() cost a GitHub call
+        # or more, so the 8-second launch window ran out on them, at most 2 jobs a tick launched, and every job behind
+        # was counted in PollerQueuedUnlaunched whether it had a host or not: the alarm went red 9 times that day.
+        # Each GitHub call here takes a second.
+        app, ec2, *_ = load_app()
+        roomy = dict(REPOS, **{DOLPHIN: dict(REPOS[DOLPHIN], max=100)})   # the pool's cap is not what this is about
+        patch = mock.patch.dict(os.environ, {"REPOS": json.dumps(roomy)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        covered = list(range(51, 61))
+        self.queued_run(app, run=5, jobs=covered)   # created ten minutes ago, so ahead of 61 in the tick's order
+        ec2.instances += [instance(f"i-{j}", DOLPHIN, str(j), 1, size="l") for j in covered]
+        app.github.runs[(DOLPHIN, "queued")].append(6)
+        app.github.jobs[6] = [{"id": 61, "status": "queued", "labels": list(self.LABELS),
+                               "created_at": (NOW - timedelta(minutes=1)).isoformat()}]
+        clock = [1000.0]
+        fake = app.github
+        def slow(method, path, pat, body=None):
+            clock[0] += 1.0
+            return fake(method, path, pat, body)
+        app.github = slow
+        # time=0 fixes the repos' turn order (rotated by the minute), so dolphin-labs' queue is read to the end.
+        app.time = types.SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 0)
+        result, log = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["61"], "the one job with no host is launched for")
+        self.assertEqual(result["unlaunched"], {})
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "dolphin"), 0)
+        self.assertIn(f"{DOLPHIN}: tick {{'exists': 10, 'launched': 1}}", log)
+        job_reads = [c for c in fake.calls if re.search(r"/actions/jobs/(5[1-9]|60)$", c[1])]
+        self.assertEqual(job_reads, [], "a job with a live host is settled from one listing, not a call per job")
+
+    def test_a_job_whose_host_has_gone_is_still_launched_for(self):
+        # Only a live host covers a job: one that has terminated (its job cancelled, AWS took it) does not.
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        gone = instance("i-gone", DOLPHIN, "51", 5, size="l")
+        gone["State"]["Name"] = "terminated"
+        ec2.instances.append(gone)
+        result, _ = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"])
+        self.assertEqual(result["launched"], {"dolphin": 1})
+
     def test_a_run_whose_job_list_was_cut_short_leaves_the_queue_unread(self):
         # Codex on #1252: the last run's jobs ran past the call budget on their second page; every run had been listed,
         # but not every job, so no 0 may say the label's queue is empty.
