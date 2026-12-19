@@ -867,7 +867,12 @@ m8gd.metal-24xl at a time with a 128 GiB root, a 360-minute lease, and the arm64
 or the released renders image as its base. A request the pair admits while it is live (queued,
 building or awaiting publication) is queued there too, with the same id, source, priority and daily
 window, and its own CodeBuild idempotency token; the next five-minute tick starts it. Its failures
-go to `/fcvm-fleet/ami-factory-failure-renders` in us-east-1, never to the pair's record. Neither
+go to `/fcvm-fleet/ami-factory-failure-renders` in us-east-1, never to the pair's record. A
+failure's record (each track's parameter, and `last-failure` in the factory's own state) names the
+slot and step, the build script's line and exit status, and the log lines whose form the build's
+tools fix (`TRAIL_SHAPES`), rebuilt from their names and numbers; no other text of the log leaves
+the control account. The pair's record is also part of a failed request's `status` answer, which
+ejc3/fcvm's release check prints and files as an issue. Neither
 track's queue, slots, worker session, expiry sweep or image cleanup reads or changes the other's.
 The renders builders run with their own instance profile (`fcvm-fleet-ami-renders-builder`), and a
 renders build's worker session has no Secrets Manager action, so neither can touch the pair's TLS

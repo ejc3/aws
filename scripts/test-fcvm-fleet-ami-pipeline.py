@@ -1544,11 +1544,21 @@ class FactoryTests(unittest.TestCase):
             "warm-phone: cold boot ok=0 streaming_ms=61234 gpu=0000:18:00.0",
             '{"error":"the app did not start: adb could not install /work/robotpark-0123456789abcdef.apk: '
             'adb: failed to install /work/robotpark-0123456789abcdef.apk: Failure [INSTALL_FAILED_FIXTURE: reason]"}',
-            "PHASE build FAILED (exit 1)",
+            "make: *** [Makefile:742: Q3Z4mW9P2h8N] Error 1",
+            "make: *** [Makefile:742: starts-image M7vSp8R4K2dQ] Error 1",
+            "error: could not compile `D3vmQ8w2R5pN` (bin)",
+            "curl: (22) The requested URL returned error: 403 S8nV9kQ2R4zM",
+            'Error: building at STEP "RUN fetch S8nV9kQ2R4zM": while running runtime: exit status 7',
+            "make: *** [Makefile:742: " + "q" * 80 + "] Error 1",
+            "make[1]: *** [Makefile:742: starts-image] Error 2",
+            "PHASE build FAILED (exit 1) at line S8nV9kQ2R4zM",
+            "PHASE build FAILED (exit 2) at line 331",
         ]) + "\n"
         events = [{"message": "[Container] 2026/11/12 23:14:30 Running command python fleet/ami/pipeline.py"},
                   {"message": json.dumps({"phaseDiagnostics": {"kind": "host", "phase": "build", "sha256": "e" * 64,
                                                                "size": 1234, "version_id": version_id}})},
+                  {"message": json.dumps({"factoryStepFailed": {"slot": "tile-build", "step": "S8nV9kQ2R4zM"}})},
+                  {"message": json.dumps({"factoryStepFailed": {"slot": "host-build", "step": "build"}})},
                   {"message": "Traceback (most recent call last):"},
                   {"message": "__main__.BuilderCommandFailed: the isolated builder command failed S8nV9kQ2R4zM"}]
         reads = []
@@ -1604,7 +1614,17 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(value["reason"], "build_failed_or_expired")
         self.assertEqual(value["executor_error"], "builder_command_failed")
         self.assertEqual(value["phase"], {"kind": "host", "phase": "build"})
+        self.assertEqual(value["step"], {"slot": "host-build", "step": "build"})
+        self.assertEqual(value["script"], {"exit": 2, "line": 331})
+        self.assertEqual(value["trail"], ["warm-phone: no first frame", "curl: exit 22",
+                                          "podman build: a step failed, exit 7", "make starts-image (line 742): exit 2",
+                                          "phase build failed: exit 2 at line 331"])
         self.assertEqual(value["unavailable"], [])
+        # The request's status answers with it, and no other request's does.
+        answer = self.factory.request({"action": "status", "request_id": INPUT_SHA})
+        self.assertEqual((answer["status"], answer["failure"]), ("failed", value))
+        self.store.values["/factory/last-failure"]["request_id"] = "5" * 64
+        self.assertNotIn("failure", self.factory.request({"action": "status", "request_id": INPUT_SHA}))
         s3 = [kwargs for kind, kwargs in reads if kind == "s3"]
         self.assertEqual(len(s3), 1)
         self.assertEqual((s3[0]["Bucket"], s3[0]["VersionId"]), ("fixture-factory", "fixture-version"))
@@ -1619,6 +1639,13 @@ class FactoryTests(unittest.TestCase):
         writes = len(fleet_ssm.writes)
         self.factory.reconcile()
         self.assertEqual(len(fleet_ssm.writes), writes)
+
+    def test_a_trail_is_bounded_and_a_failure_line_belongs_to_its_phase(self):
+        text = "\n".join(["curl: (%d) x" % n for n in range(40)] + ["PHASE prep FAILED (exit 1) at line 9"])
+        trail = mod.failure_trail(text)
+        self.assertEqual((len(trail), trail[-2:]), (mod.TRAIL_LINES, ["curl: exit 39", "phase prep failed: exit 1 at line 9"]))
+        self.assertIsNone(mod.failure_line(text, "build"))
+        self.assertEqual(mod.failure_trail("PHASE build FAILED (exit 1)"), ["phase build failed: exit 1"])
 
     def test_an_unreadable_log_or_diagnostics_still_publishes_and_says_so(self):
         _, _, fleet_ssm = self.failure_fixture(logs_fail=True)
@@ -1654,7 +1681,7 @@ class FactoryTests(unittest.TestCase):
                 return {"events": [{"message": "RuntimeError: candidate viewer path failed: example private detail"}]}
         self.factory.client = lambda *args: Logs()
         self.assertEqual(self.factory.executor_failure({"logs": {"groupName": "group", "streamName": "stream"}}),
-                         ("viewer_path_failed", None))
+                         ("viewer_path_failed", None, None))
 
     def test_publisher_rollback_reports_once_during_repeated_cleanup(self):
         for lease_expired in (False, True):
@@ -2125,7 +2152,7 @@ class RendersTrackTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.logs("RuntimeError: " + line)
                 self.assertEqual(self.factory.executor_failure({"id": RENDERS_BUILD, "logs": {"groupName": "g", "streamName": "s"}}),
-                                 (code, None))
+                                 (code, None, None))
 
     def test_a_successful_renders_build_redrives_its_own_publication(self):
         self.factory.journal(RENDERS_BUILD)

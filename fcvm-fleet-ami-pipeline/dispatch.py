@@ -89,10 +89,54 @@ DIAGNOSTIC_CODES = (
     (re.compile(r"permission denied|access denied", re.I), "permission_denied"),
     (re.compile(r"timed out|deadline exceeded", re.I), "timeout"),
 )
+# Lines whose whole shape the build's own tools fix (ejc3/fcvm build.sh, make, cargo, curl, systemd). A report
+# rebuilds each from its matched names and numbers; a line of any other shape is not copied, whatever it says.
+NAME = r"[a-z][a-z_-]{0,40}[0-9]{0,3}[a-z_-]{0,20}"
+TRAIL_LINES = 12
+TRAIL_SHAPES = (
+    (re.compile(r"^PHASE (prep|build|bake|image|trace) FAILED \(exit ([0-9]{1,3})\) at line ([0-9]{1,5})$"),
+     "phase {0} failed: exit {1} at line {2}"),
+    (re.compile(r"^PHASE (prep|build|bake|image|trace) FAILED \(exit ([0-9]{1,3})\)$"), "phase {0} failed: exit {1}"),
+    (re.compile(r"^make(?:\[[0-9]{1,2}\])?: \*\*\* \[(?:Makefile|[a-z/-]{1,60}\.mk):([0-9]{1,5}): (" + NAME + r")\] Error ([0-9]{1,3})$"),
+     "make {1} (line {0}): exit {2}"),
+    (re.compile(r"^error\[(E[0-9]{4})\]"), "rustc {0}"),
+    (re.compile(r"^error: could not compile `(" + NAME + r")`"), "cargo could not compile {0}"),
+    (re.compile(r"^Error: building at STEP .*: exit status ([0-9]{1,3})$"), "podman build: a step failed, exit {0}"),
+    (re.compile(r"^curl: \(([0-9]{1,2})\) "), "curl: exit {0}"),
+    (re.compile(r"^(fleet-ami-(?:windows|minecraft)-image) failed$"), "{0} failed"),
+    (re.compile(r"^(warm|warm-root|warm-phone): .*\bok=0\b"), "{0}: no first frame"),
+    (re.compile(r"^E: "), "apt: error"),
+    (re.compile(r"^dpkg: error"), "dpkg: error"),
+)
+PHASE_FAILED = re.compile(r"^PHASE (prep|build|bake|image|trace) FAILED \(exit ([0-9]{1,3})\) at line ([0-9]{1,5})$")
+# The executor's steps outside a build script's phases (ejc3/fcvm fleet/ami/pipeline.py report_failure).
+EXECUTOR_STEPS = ("launch", "install", "security-update", "reboot", "prep", "build", "image", "trace", "bake",
+                  "export-renderer", "export-store", "seal", "verify")
 
 
 def diagnostic_codes(text):
     return [code for pattern, code in DIAGNOSTIC_CODES if pattern.search(text)]
+
+
+def failure_trail(text):
+    """The newest TRAIL_LINES lines of a phase's log that have one of TRAIL_SHAPES, rebuilt."""
+    trail = []
+    for line in text.splitlines():
+        for pattern, words in TRAIL_SHAPES:
+            match = pattern.match(line.strip())
+            if match:
+                trail.append(words.format(*match.groups()))
+                break
+    return trail[-TRAIL_LINES:]
+
+
+def failure_line(text, phase):
+    """The exit status and the build script's line a phase failed at, from its script's last word."""
+    for line in reversed(text.splitlines()):
+        match = PHASE_FAILED.match(line.strip())
+        if match and match[1] == phase:
+            return {"exit": int(match[2]), "line": int(match[3])}
+    return None
 
 
 class Refused(Exception):
@@ -617,7 +661,12 @@ class Factory:
         if action == "status":
             strict(event, ["action", "request_id"], ["action", "request_id"])
             self.reconcile()
-            return public_record(self.request_record(event["request_id"]))
+            answer = public_record(self.request_record(event["request_id"]))
+            # Why it failed, in the fixed words of publish_failure, for ejc3/fcvm's release check.
+            failure = self.load("/last-failure", {})
+            if answer.get("status") == "failed" and failure.get("request_id") == answer["request_id"]:
+                answer["failure"] = failure
+            return answer
         strict(event, ["action", "source_sha", "input_sha256", "priority"], ["action", "source_sha", "input_sha256", "priority"])
         if action != "request" or not SHA.fullmatch(str(event["source_sha"])) or not INPUT.fullmatch(str(event["input_sha256"])) or event["priority"] not in ("normal", "critical"):
             raise Refused("invalid image request")
@@ -758,7 +807,7 @@ class Factory:
             return None, None
         events = self.client("logs").get_log_events(logGroupName=group, logStreamName=stream,
             startFromHead=False, limit=FAILURE_LOG_EVENTS)["events"]
-        error, receipt = None, None
+        error, receipt, step = None, None, None
         kinds = TRACK_KINDS[self.track_of(build.get("id"))]
         for event in events:
             message = str(event.get("message", "")).strip()
@@ -773,15 +822,24 @@ class Factory:
                     if not isinstance(version, str) or not 0 < len(version) <= 1024 or version == "null":
                         version = None
                     receipt = {"kind": kind, "phase": value["phase"], "version_id": version}
+            elif message.startswith('{"factoryStepFailed"'):
+                try:
+                    value = json.loads(message)["factoryStepFailed"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if (isinstance(value, dict) and value.get("slot") in TRACK_SLOTS[self.track_of(build.get("id"))]
+                        and value.get("step") in EXECUTOR_STEPS):
+                    step = {"slot": value["slot"], "step": value["step"]}
             else:
                 for pattern, code in EXECUTOR_ERRORS:
                     if pattern.match(message):
                         error = code
                         break
-        return error, receipt
+        return error, receipt, step
 
-    def phase_diagnostic_codes(self, journal, receipt):
-        """Classify a bounded read of one archived phase from its builder's prefix."""
+    def phase_diagnostics(self, journal, receipt):
+        """A bounded read of one archived phase from its builder's prefix, classified: its codes, the line its
+        script failed at and its trail. None of them holds text of the log beyond the shapes above."""
         instance_id = journal["slots"].get(receipt["kind"] + "-build", {}).get("instance_id")
         if not receipt.get("version_id") or not isinstance(instance_id, str) or not re.fullmatch(r"i-[0-9a-f]{17}", instance_id):
             return None
@@ -790,7 +848,9 @@ class Factory:
         response = self.client("s3", False, self.env["PIPELINE_REGION"]).get_object(Bucket=self.env["PIPELINE_BUCKET"],
             Key=key, VersionId=receipt["version_id"], Range="bytes=-" + str(FAILURE_TAIL_BYTES))
         with closing(response["Body"]) as body:
-            return diagnostic_codes(body.read(FAILURE_TAIL_BYTES).decode("utf-8", "replace"))
+            text = body.read(FAILURE_TAIL_BYTES).decode("utf-8", "replace")
+        return {"diagnostic_codes": diagnostic_codes(text), "script": failure_line(text, receipt["phase"]),
+                "trail": failure_trail(text)}
 
     def publish_failure(self, record, journal=None, build=None):
         """Write fixed failure codes and validated build metadata; never forward free-form text."""
@@ -807,26 +867,32 @@ class Factory:
                  "source_sha": source if isinstance(source, str) and SHA.fullmatch(source) else None,
                  "status": "failed", "reason": reason, "failed_at": int(self.now()),
                  "build_status": status if status in BUILD_STATUSES else None,
-                 "executor_error": None, "phase": None, "diagnostic_codes": [], "unavailable": []}
+                 "executor_error": None, "step": None, "phase": None, "script": None, "trail": [],
+                 "diagnostic_codes": [], "unavailable": []}
         if track == "renders":
             value["track"] = "renders"
         receipt = None
         if build is not None:
             try:
-                value["executor_error"], receipt = self.executor_failure(build)
+                value["executor_error"], receipt, value["step"] = self.executor_failure(build)
                 if receipt:
                     value["phase"] = {"kind": receipt["kind"], "phase": receipt["phase"]}
             except Exception:
                 value["unavailable"].append("executor_log")
         if receipt:
             try:
-                codes = self.phase_diagnostic_codes(journal, receipt) if journal is not None else None
+                diagnostics = self.phase_diagnostics(journal, receipt) if journal is not None else None
             except Exception:
-                codes = None
-            if codes is None:
+                diagnostics = None
+            if diagnostics is None:
                 value["unavailable"].append("phase_diagnostics")
             else:
-                value["diagnostic_codes"] = codes
+                value.update(diagnostics)
+        try:
+            # The factory's own copy, which a request's status answers with.
+            self.save(self.state(track) + "/last-failure", value)
+        except Exception as error:
+            print(json.dumps({"last_failure_error": type(error).__name__}))
         try:
             self.release_ssm().put_parameter(Name=name, Type="String", Overwrite=True,
                 Value=json.dumps(value, separators=(",", ":")))
