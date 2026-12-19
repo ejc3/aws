@@ -1039,12 +1039,17 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     each when nothing waits). GitHub: one call per served repo per tick when no run is queued (60 an hour per repo's
     token; 300 an hour for the five repos served on 2026-12-04), at most 20 per repo to find jobs, then two or three per job it tries (the job's
     record in `deliver()`, again in `ensure_runner()` for the Dolphin pool, and a registration token for a repository
-    runner). One DynamoDB read per repo per tick and one write per repo per reconcile.
+    runner). One DynamoDB read per repo per tick and one write per repo per reconcile; and, in a tick that found jobs,
+    one EC2 listing (each runner region) of their repos' live hosts.
   - **Metrics.** Per label, every tick: `PollerLaunched` and `PollerQueuedUnlaunched` (jobs it found queued and did not
     launch for: refused by every pool, a launch that raised, or not reached in its time; 0 when none). Jobs waiting at a
     cap or the budget's group wait are not counted: that is the cap working (`LaunchRefusals` and `Throttled` show when
-    they bind). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched` that tick unless it
-    already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. Every tick:
+    they bind). Nor are jobs a live host is tagged for, which GitHub lists as queued while the host boots: the tick
+    settles those from one listing of every repo's live hosts before it launches (`tick_covered`), so they take none of
+    its launch window. Until 2026-12-19 each went through `deliver()` at a GitHub call or more apiece; in a burst the
+    window ran out on them, at most 2 jobs a tick launched, and every job behind counted, host or not (dolphin-labs
+    #6992: 9 alarms that day). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched`
+    that tick unless it already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. Every tick:
     `PollerTicks`, its heartbeat. The log line is `<repo>: tick {outcome: count}; N GitHub calls`.
   - **Alarms.** `github-app-runner-poller-unlaunched-<label>`: `PollerQueuedUnlaunched` above 0 in every 5 minutes of
     15. A missing point is unknown, not failing: a busy dolphin-labs queue (18 queued runs on 2026-12-04) is more than
