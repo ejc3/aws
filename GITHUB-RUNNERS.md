@@ -896,11 +896,13 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   them, or a delivery and the reconcile or tick, from both finding the last place under a cap is the **decision
   lock** (`decision_lock` in `app_runner.py`): reading the claims and the fleet, every cap, the budget bucket and the
   group's reservation, and taking the job's claim happen under one lock per cap scope (a budget group, or a repo in
-  none), a conditional write in the claims table (`repo` = `__decide__`). GitHub's record of the job (still queued,
-  no runner) is read after it, and the launch runs outside it: the claim already counts the host, and a job GitHub
-  shows taken gives its claim back. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
+  none), a conditional write in the claims table (`repo` = `__decide__`). The launch runs outside it: the claim
+  already counts the host. For an org-pool job the delivery's own GitHub record of the job, read just before, stands
+  in for asking again, so on that path the lock is held for no GitHub call; hosts that ended while a decision waited
+  are judged by the fresh listing. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
   holder. A decision waits for the lock while its invocation has time for a launch, then stops as at its deadline
-  (`LaunchRefusals`, `Reason=decision-lock`). Claims and locks are released only by the nonce that took them.
+  (`LaunchRefusals`, `Reason=decision-lock`); each delivery logs its wait and hold (`decision lock`). Claims and locks
+  are released only by the nonce that took them.
   For `ejc3/imagine`, `ejc3/constellation` and the dolphin repos the cap is set by their [budget bucket](#budget-buckets):
   512 vCPUs and 64 hosts each while the bucket is healthy, their throttled host caps (Imagine 8, constellation 4,
   `dolphin-labs` 8, `dolphin-films`, `dolphin-maps` and `dolphin-family` 2) and one vCPU cap for the whole group while it is

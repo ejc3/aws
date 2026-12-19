@@ -1271,32 +1271,23 @@ class ParallelDeliveryTests(unittest.TestCase):
         self.assertEqual(app.fake_dynamo.items, {}, "a lock nobody holds would block the scope for LOCK_SECONDS")
         self.assertEqual(ec2.launched, [])
 
-    def test_no_github_call_is_made_while_a_lock_is_held(self):
-        # The job's record is asked for after the decision, so a slow GitHub does not hold up the scope's decisions.
+    def test_a_host_that_ended_while_the_decision_waited_does_not_count(self):
+        # colton-games at its cap of 3 when the delivery listed its hosts; one ended while it waited for the lock.
         app, ec2, *_ = load_app()
-        dead = instance("i-old", COLTON, "7", 5)   # job 7 had a host: GitHub must still show it queued
-        dead["State"]["Name"] = "terminated"
-        ec2.instances.append(dead)
-        github, during = app.github, []
-
-        def watched(method, path, pat, body=None):
-            during.append((path, any(k[0] == "__decide__" for k in app.fake_dynamo.items)))
-            return github(method, path, pat, body)
-        app.github = watched
-        self.assertEqual(self.deliver(app, 7)["outcome"], "launched")
-        self.assertEqual([path for path, locked in during if locked], [])
-        self.assertEqual([path for path, _ in during].count(f"/repos/{COLTON}/actions/jobs/7"), 2, during)
-
-    def test_a_job_github_shows_taken_after_the_decision_gives_its_claim_back(self):
+        ec2.instances += [instance(f"i-{n}", COLTON, str(100 + n), 1) for n in range(3)]
+        live = app.app_instances(COLTON)
+        ec2.instances[0] = {**ec2.instances[0], "State": {"Name": "terminated"}}
+        outcome, _ = app.ensure_runner(COLTON, app.config()[0][COLTON], app.config()[1], "PAT-COLTON", "7", "xl",
+                                       [dict(i) for i in live])
+        self.assertEqual(outcome, "launched")
+        # And a host of this very job that ended no longer covers it: GitHub, asked, still shows it queued.
         app, ec2, *_ = load_app()
-        dead = instance("i-old", COLTON, "7", 5)
-        dead["State"]["Name"] = "terminated"
-        ec2.instances.append(dead)
-        app.github.job_details[7] = {"runner_name": "i-other"}
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.deliver(app, 7)["outcome"], "not queued")
-        self.assertEqual(ec2.launched, [])
-        self.assertEqual(app.fake_dynamo.items, {})
+        ec2.instances.append(instance("i-old", COLTON, "7", 5))
+        live = app.app_instances(COLTON)
+        ec2.instances[0] = {**ec2.instances[0], "State": {"Name": "terminated"}}
+        outcome, _ = app.ensure_runner(COLTON, app.config()[0][COLTON], app.config()[1], "PAT-COLTON", "7", "xl",
+                                       [dict(i) for i in live])
+        self.assertEqual(outcome, "launched")
 
     def test_a_claim_taken_over_is_not_released_by_its_first_holder(self):
         app, *_ = load_app()
@@ -3179,6 +3170,32 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         return app, ec2
+
+    def test_an_org_pool_delivery_holds_the_decision_lock_for_no_github_call(self):
+        # #1401: the busiest path. deliver()'s own record of the job stands in for asking GitHub under the lock.
+        app, ec2 = self.load()
+        original, during = app.github, []
+
+        def github(method, path, token, body=None):
+            during.append((path, any(k[0] == "__decide__" for k in app.fake_dynamo.items)))
+            if path.endswith("/generate-jitconfig"):
+                return {"runner": {"name": body["name"]}, "encoded_jit_config": "JIT"}
+            return original(method, path, token, body)
+
+        job = {"repo": DOLPHIN, "action": "queued", "workflow_job": {"id": 7, "labels": ["self-hosted", "dolphin", "l"]}}
+        with mock.patch.object(app, "github", side_effect=github), mock.patch.object(app, "org_pool_token", return_value="ORG"):
+            self.assertEqual(app.handler(job, None)["outcome"], "launched")
+        self.assertEqual([path for path, locked in during if locked], [], during)
+        self.assertEqual([path for path, _ in during].count(f"/repos/{DOLPHIN}/actions/jobs/7"), 1, "asked once")
+
+    def test_an_org_pool_job_its_record_shows_taken_launches_nothing(self):
+        app, ec2 = self.load()
+        app.github.job_details[7] = {"runner_name": "i-other"}
+        job = {"repo": DOLPHIN, "action": "queued", "workflow_job": {"id": 7, "labels": ["self-hosted", "dolphin", "l"]}}
+        with mock.patch.object(app, "org_pool_token", return_value="ORG"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(app.handler(job, None)["outcome"], "not queued")
+        self.assertEqual(ec2.launched, [])
+        self.assertEqual(app.fake_dynamo.items, {}, "no claim, no lock left")
 
     def test_job_brokers_one_jit_credential_and_does_not_register_a_repo_runner(self):
         app, ec2 = self.load()

@@ -1918,7 +1918,16 @@ def production_job(repo, cfg, job, pat):
             and run.get('path') == PROD_WORKFLOW and (run.get('head_repository') or {}).get('full_name') == repo)
 
 
-def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=frozenset()):
+def current(live, listed):
+    """The live hosts: `live` (taken earlier in the invocation, and its own launches EC2 does not list yet) as the fresh
+    listing now has them, plus the listing's live hosts. A decision can wait for its lock (#1401), and a host that ended
+    meanwhile must not count against a cap or cover a job."""
+    fresh = {i['InstanceId']: i for i in listed}
+    return [i for i in [fresh.get(h['InstanceId'], h) for h in live] + list(listed)
+            if i.get('State', {}).get('Name') in LIVE_STATES]
+
+
+def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=frozenset(), record=None):
     """Launch for `job_id` unless it already has a host or the repo is at its cap.
 
     The cap is `max` hosts and, where the repo sets `max_vcpus`, that many vCPUs too: the job waits when the vCPUs of
@@ -1942,22 +1951,18 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     Its host may have run a sibling job and exited, which a stale listing cannot tell from this job still waiting.
 
     The decision (decide()) holds its cap scope's lock (decision_lock), so deliveries, the reconcile and the tick can
-    run at once and still never both take the last place under a cap. GitHub's record of the job and the launch come
-    after it, outside the lock: the job's claim already counts the host against every cap, and a job GitHub no longer
-    shows queued gives its claim back."""
-    with decision_lock(decision_scope(repo, cfg)):
-        outcome, nonce, need, verify = decide(repo, cfg, pat, job_id, size, live, busy)
+    run at once and still never both take the last place under a cap; the launch after it runs outside the lock, its
+    claim already counting the host against every cap. `record` is GitHub's record of the job as deliver() read it just
+    before: for an org-pool job it stands in for asking again under the lock (see decide())."""
+    scope, asked = decision_scope(repo, cfg), time.monotonic()
+    with decision_lock(scope):
+        got = time.monotonic()
+        outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy, record)
+    if got - asked >= 1 or time.monotonic() - got >= 3:   # how the lock is doing, where it costs anything (#1401)
+        print(f'{repo}: decision lock {scope}: waited {got - asked:.1f} s, held {time.monotonic() - got:.1f} s '
+              f'for job {job_id} ({outcome or "launching"})')
     if outcome:
         return outcome, token
-    if verify:
-        try:
-            queued = queued_job(repo, job_id, pat)
-        except Exception:
-            release(repo, job_id, nonce)
-            raise
-        if not queued:
-            release(repo, job_id, nonce)
-            return 'not queued', token
     production, kvm = size == PROD_SIZE, size == KVM_SIZE
     try:
         if cfg.get('org_group') and not kvm:
@@ -1985,10 +1990,9 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     return 'failed', token
 
 
-def decide(repo, cfg, pat, job_id, size, live, busy):
-    """ensure_runner()'s decision, under its scope's lock: (outcome, None, None, False) when the job waits or needs
-    nothing, else (None, nonce, need, verify) with the job's claim taken, the vCPUs it counts, and whether GitHub must
-    still show the job queued with no runner before the launch."""
+def decide(repo, cfg, pat, job_id, size, live, busy, record=None):
+    """ensure_runner()'s decision, under its scope's lock: (outcome, None, None) when the job waits or needs nothing,
+    else (None, nonce, need) with the job's claim taken and the vCPUs it counts."""
     # Claims first, then a fresh listing: every launch whose claim was read is, in that listing,
     # either not yet visible (the claim stands in for it) or visible and counted by its real
     # state. `live`, taken earlier in the invocation, is only added to that, never trusted alone.
@@ -2001,9 +2005,9 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
         listed = [i for i in group_listed if tag(i, 'Repo') == repo]
     else:
         listed = listed_instances(repo)
-    running = live + [i for i in listed if i.get('State', {}).get('Name') in LIVE_STATES]
+    running = current(live, listed)
     if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in running):
-        return 'exists', None, None, False
+        return 'exists', None, None
     # A claim goes once ITS OWN launch is listed, in any state (its nonce prefixes the host's
     # ClientToken): short jobs do not hold cap slots, and a job whose host failed and terminated
     # while it stayed queued is relaunched now rather than when the claim expires. A claim with
@@ -2015,20 +2019,26 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
             release(repo, job, nonce)
             del claimed[job]
     if job_id in claimed:
-        return 'claimed', None, None, False
-    production = size == PROD_SIZE
-    # GitHub's record is read under the lock only for a production job, whose eligibility reads it; any other job's is
-    # read after the lock, before its launch (ensure_runner), so a decision holds the lock for no GitHub call.
-    verify, queued = bool(cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live)), None
-    if verify and production:
-        queued, verify = queued_job(repo, job_id, pat), False
+        return 'claimed', None, None
+    queued = None
+    if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
+        if record is not None and cfg.get('org_group'):
+            # deliver() read this record just before the lock, so the lock is held for no GitHub call on the busiest
+            # path. Any pool host may take any of the pool's jobs, so a job taken while this one waited for the lock
+            # only means its host takes another (the count is what matters). Elsewhere GitHub is asked now.
+            queued = record if record.get('status') == 'queued' and not record.get('runner_name') else None
+            if not queued:
+                print(f"{repo}: job {job_id} is queued on {record.get('runner_name')}; nothing to launch")
+        else:
+            queued = queued_job(repo, job_id, pat)
         if not queued:
-            return 'not queued', None, None, False
+            return 'not queued', None, None
+    production = size == PROD_SIZE
     if production and not production_job(repo, cfg, queued, pat):
-        return 'ineligible production job', None, None, False
+        return 'ineligible production job', None, None
     kvm = size == KVM_SIZE
     if kvm and (repo != KVM_REPO or not cfg.get('kvm_max')):
-        return 'ineligible kvm job', None, None, False
+        return 'ineligible kvm job', None, None
     max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
     if budget:
         # Refill and drain to now, and decide the mode counting the host this job would add.
@@ -2038,7 +2048,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
                                   size_rate(cfg, size) + pending_rate(budget, repos, repo, claimed, group_listed + live))
         except BucketBusy as conflict:
             print(f'{repo}: {conflict}; job {job_id} waits for the next round')
-            return 'deferred', None, None, False
+            return 'deferred', None, None
         max_hosts, max_vcpus = limits(cfg, state['throttled'])
         mode = f' ({describe_bucket(state)})'
     # Hosts by instance (two hosts can carry one JobId, above), plus claims for launches not in
@@ -2050,7 +2060,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
     if production:
         if (any(tag(host, 'Size') == PROD_SIZE for host in running)
                 or any(claimed[job][0].startswith('prod-') for job in unseen)):
-            return 'production lane busy', None, None, False
+            return 'production lane busy', None, None
         # Existing CI can still be above its throttled cap after switching from burst.
         # One production host is independent of that backlog, within the absolute backstops.
         max_hosts, max_vcpus = int(cfg['max']), cfg.get('max_vcpus')
@@ -2060,10 +2070,10 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
         if len(kvm_hosts) + len(kvm_unseen) >= int(cfg['kvm_max']):
             print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
             count_refusal('kvm-hosts')
-            return 'kvm cap', None, None, False
+            return 'kvm cap', None, None
     if len(in_use) >= max_hosts:
         print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
-        return 'cap', None, None, False
+        return 'cap', None, None
     capped = max_vcpus is not None
     need = size_vcpus(cfg, size) if capped else known_vcpus(cfg, size)
     if capped:
@@ -2076,20 +2086,20 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
         if used + need > int(max_vcpus):
             print(f"{repo}: at its cap of {max_vcpus} vCPUs ({used} in use, an {size} runner needs {need}); "
                   f"job {job_id} waits{mode}")
-            return 'cap', None, None, False
+            return 'cap', None, None
     if budget and (state['throttled'] or cfg.get('org_group')):
         outcome = group_capacity_check(repo, cfg, budget, repos, group_listed, running,
                                        unseen, claimed, size, job_id, mode, state['throttled'], pat, queued)
         if outcome:
-            return outcome, None, None, False
+            return outcome, None, None
     if production:
         lane = claim(repo, PROD_LANE_CLAIM, None, production=True)
         if not lane:
-            return 'production lane busy', None, None, False
+            return 'production lane busy', None, None
         try:
             fresh_claims = active_claims(repo)
             if any(v[0].startswith('prod-') for v in fresh_claims.values()):
-                return 'production lane busy', None, None, False
+                return 'production lane busy', None, None
             nonce = claim(repo, job_id, need, production=True)
         finally:
             release(repo, PROD_LANE_CLAIM, lane)
@@ -2097,15 +2107,15 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
         lane = claim(repo, KVM_LANE_CLAIM, None, kvm=True)
         if not lane:
             count_refusal('kvm-hosts')
-            return 'kvm cap', None, None, False
+            return 'kvm cap', None, None
         try:
             # Claims first, then a fresh EC2 listing while holding the mutex so a host
             # launched and claim-retired by a concurrent invocation cannot be missed.
             fresh_claims = active_claims(repo)
             fresh_listed = listed_instances(repo)
-            fresh_running = live + [i for i in fresh_listed if i.get('State', {}).get('Name') in LIVE_STATES]
+            fresh_running = current(live, fresh_listed)
             if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in fresh_running):
-                return 'exists', None, None, False
+                return 'exists', None, None
             fresh_held = {i.get('ClientToken') or '' for i in fresh_running}
             kvm_hosts = {i['InstanceId'] for i in fresh_running if tag(i, 'Size') == KVM_SIZE}
             fresh_kvm_unseen = {
@@ -2115,15 +2125,15 @@ def decide(repo, cfg, pat, job_id, size, live, busy):
             if len(kvm_hosts) + len(fresh_kvm_unseen) >= int(cfg['kvm_max']):
                 print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
                 count_refusal('kvm-hosts')
-                return 'kvm cap', None, None, False
+                return 'kvm cap', None, None
             nonce = claim(repo, job_id, need, kvm=True)
         finally:
             release(repo, KVM_LANE_CLAIM, lane)
     else:
         nonce = claim(repo, job_id, need, production=False)
     if not nonce:
-        return 'claimed', None, None, False
-    return None, nonce, need, verify
+        return 'claimed', None, None
+    return None, nonce, need
 
 def queued_job(repo, job_id, pat):
     """The current GitHub record when the job is queued and has no assigned runner."""
@@ -2979,7 +2989,8 @@ def deliver(repo, cfg, subnets, job, size):
     # A delivery can wait in Lambda's async queue while the reconcile launches for its job, and a
     # short job can finish before the delivery runs: its event still says "queued". Ask GitHub.
     try:
-        status = github('GET', f"/repos/{repo}/actions/jobs/{job['id']}", pat).get('status')
+        record = github('GET', f"/repos/{repo}/actions/jobs/{job['id']}", pat)
+        status = record.get('status')
     except urllib.error.HTTPError as e:
         if e.code not in (404, 410):   # as queued_waiter: the job is gone
             raise
@@ -2991,7 +3002,7 @@ def deliver(repo, cfg, subnets, job, size):
     if status != 'queued':
         print(f"{repo}: delivery for job {job['id']} is stale (now {status}); nothing to launch")
         return {'ignored': 'no longer queued'}
-    outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size, app_instances(repo))
+    outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size, app_instances(repo), record=record)
     return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome}
 
 
