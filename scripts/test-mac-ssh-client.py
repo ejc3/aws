@@ -781,6 +781,7 @@ esac
                       self.argv_log.read_text())
         plist = plistlib.loads((self.home / "Library/LaunchAgents/com.ccgames.colton-mac-ssh.cloudflared.plist").read_bytes())
         self.assertEqual(plist["ProgramArguments"], [f"{self.home}/.local/bin/cloudflared", "tunnel", "--no-autoupdate",
+                                                     "--protocol", "http2",
                                                      "run", "--token-file", f"{self.home}/.cloudflared/colton-mac-ssh.token"])
         self.assertEqual((plist["Label"], plist["RunAtLoad"], plist["KeepAlive"]),
                          ("com.ccgames.colton-mac-ssh.cloudflared", True, True))
@@ -859,7 +860,7 @@ esac
 <plist version="1.0"><dict>
   <key>Label</key><string>com.ejcampbell.macbook-ssh.cloudflared</string>
   <key>ProgramArguments</key><array>
-    <string>HOME/.local/bin/cloudflared</string><string>tunnel</string><string>--no-autoupdate</string>
+    <string>HOME/.local/bin/cloudflared</string><string>tunnel</string><string>--no-autoupdate</string><string>--protocol</string><string>http2</string>
     <string>run</string><string>--token-file</string><string>HOME/.cloudflared/macbook-ssh.token</string>
   </array>
   <key>RunAtLoad</key><true/>
@@ -872,7 +873,8 @@ esac
 """
 
     def owners_mac(self):
-        """The MacBook as it was set up by hand (README "MacBook: Rebuilding from nothing"), read on 2026-10-19."""
+        """The MacBook as it was set up by hand (README "MacBook: Rebuilding from nothing"), read on 2026-10-19,
+        with --protocol http2 added on 2026-12-19."""
         (self.home / ".ssh/to-mac.pub").write_text(self.keys["fcvm"] + " aws-fcvm-arm->mac-tunnel\n")
         (self.nextjs / "ejc3.pub").write_text(self.keys["ejc3"] + " dev->mac-tunnel\n")
         (self.home / ".ssh/authorized_keys").write_text(self.keys["fcvm"] + " aws-fcvm-arm->mac-tunnel\n"
