@@ -2529,10 +2529,10 @@ fi
 
 # Keep this release and its official asset digests with the verified wrapper
 # contract in GITHUB-RUNNERS.md; updates are reviewed, not discovered at boot.
-RUNNER_VERSION="2.337.0"
+RUNNER_VERSION="2.338.2"
 case "$RUNNER_ARCH" in
-  arm64) RUNNER_SHA256="9b1dc70626422526e3c94767cf024896beb15da5342a3f4819bf2feac13e0393" ;;
-  x64) RUNNER_SHA256="70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613" ;;
+  arm64) RUNNER_SHA256="670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945" ;;
+  x64) RUNNER_SHA256="baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40" ;;
   *) echo "FATAL: unverified runner architecture $RUNNER_ARCH"; exit 1 ;;
 esac
 RUNNER_URL="https://github.com/actions/runner/releases/download/v$${RUNNER_VERSION}/actions-runner-linux-$${RUNNER_ARCH}-$${RUNNER_VERSION}.tar.gz"
