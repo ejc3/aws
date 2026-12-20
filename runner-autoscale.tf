@@ -2411,6 +2411,8 @@ chmod 666 /dev/kvm
 chmod 666 /dev/userfaultfd
 sysctl -w vm.unprivileged_userfaultfd=1
 sysctl -w kernel.unprivileged_userns_clone=1 || true
+# Ubuntu 24.04's AppArmor default refuses unprivileged user namespaces; Buck2 checks need them (dolphin-labs#7230).
+sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 iptables -P FORWARD ACCEPT || true
 
 # Assign a global IPv6 address, make the OS acquire it, and PROVE it before
