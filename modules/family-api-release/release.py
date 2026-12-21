@@ -86,13 +86,22 @@ class Release:
             if any(current["request"].get(key) != value for key, value in event.items()):
                 raise ValueError("The same run cannot change its release")
         else:
-            if current and current["phase"] not in ("confirmed", "rolled_back"):
+            if not self.finished(current):
                 raise ValueError("Complete or roll back the previous workflow run first")
             current = self.prepare(event, current)
 
         if current["phase"] in ("prepared", "submitting"):
             return self.submit(current)
         return self.result(current)
+
+    def finished(self, record):
+        if record["phase"] != "rolling_back":
+            return record["phase"] in ("confirmed", "rolled_back")
+        # The restored release can itself be broken, and then this rollback never completes. Once
+        # ECS runs the deployment it acknowledged, a new run may replace it.
+        acknowledged = record.get("rollback_deployment_id")
+        current = self.primary_deployment(self.service(), record["baseline"]).get("id")
+        return acknowledged is not None and current == acknowledged
 
     def confirm_bootstrap(self, event):
         service = self.service()
@@ -121,9 +130,13 @@ class Release:
         service = self.service()
         baseline = service["taskDefinition"]
         last_good = prior["last_good"]
-        if baseline != last_good["task_definition"] or not self.healthy(service, baseline):
+        # Not its health: a confirmed release that breaks later has to be replaceable.
+        if baseline != last_good["task_definition"]:
             raise ValueError("The current task differs from the last confirmed Family release")
         baseline_commit, baseline_digest = last_good["commit"], last_good["digest"]
+        # Images ship without approval, so a newer one may be live than when these settings were approved.
+        if event["action"] == "promote_settings" and (commit, digest) != (baseline_commit, baseline_digest):
+            raise ValueError("Settings promotion must keep the last confirmed commit and image")
         revision = baseline
         if event["action"] in ("promote_settings", "promote_previous"):
             # Static settings are registered by the operator, never passed through from CI.
@@ -225,10 +238,16 @@ class Release:
                 raise ValueError("ECS submission is uncertain. Request rollback with this run number.")
         elif target != record["baseline"]:
             self.save(record, "submitting")
-            if self.service_in(record)["taskDefinition"] != target:
+            try:
+                requested = self.service_in(record)["taskDefinition"] == target
                 self.check_proof(record["commit"], record["digest"])
                 if record["request"]["action"] == "promote_settings":
                     self.check_target(record["request"], settings_approval=True)
+            except Exception:
+                # ECS was not asked for anything, so this run may still try again.
+                self.save(record, "prepared")
+                raise
+            if not requested:
                 self.update(target)
         return self.save(record, "submitted")
 
@@ -268,7 +287,10 @@ class Release:
             raise ValueError("The selected task revision is not running and healthy")
         good = {"commit": record["commit"], "digest": record["digest"], "task_definition": record["target"]}
         last_good = record.get("last_good")
-        if last_good and last_good != good:
+        if record["request"]["action"] == "promote_previous":
+            # The release just replaced was given up on. Bringing it back takes a new promotion.
+            record.pop("previous_good", None)
+        elif last_good and last_good != good:
             record["previous_good"] = last_good
         record["last_good"] = good
         return self.save(record, "confirmed")

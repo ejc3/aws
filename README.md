@@ -318,7 +318,13 @@ step in the `family-prod-api-release` table (the journal).
 
 **Turning it on.** `family_prod_api_release_enabled` defaults to off. After W2 is approved, set its default to `true` in
 a reviewed change, so every jumpbox plans the same thing, and apply. Both tables have deletion protection: leave the
-switch on afterwards. Before the first release, check:
+switch on afterwards.
+
+Before enabling it, run `aws lambda get-account-settings` in the production account and region. The function reserves
+one slot, and AWS refuses that when the account's `UnreservedConcurrentExecutions` would fall below its minimum. New
+accounts can start with a quota that low: if so, raise "Concurrent executions" in Service Quotas first.
+
+Before the first release, check:
 
 - GitHub shows `family-prod` and `family-stage-proof` with `main` as their only deployment branch and no reviewer.
 - The production workflow on `main` can assume `family-prod-api-ci`. A branch, and another workflow that names the
@@ -341,7 +347,7 @@ Use the production account's operator role, and the journal's `run_number` for `
 
 | Reply | Meaning | Next |
 | --- | --- | --- |
-| `rolling_back` | ECS accepted the last healthy revision, which is not steady yet | wait, then send the same request again |
+| `rolling_back` | ECS accepted the last healthy revision, which is not steady yet | wait, then send the same request again. If that revision is itself broken now, a new run may replace it |
 | `rolled_back` | ECS acknowledged the last healthy revision and it is running and healthy | smoke it from outside; then a new run may release |
 | "active with one desired task" | the service is stopped | PRODUCTION.md section 6, "Attaching a reviewed revision while stopped" |
 | "Another deployment changed" | ECS runs a revision this run did not submit | the same section: attach `last_good.task_definition` |
@@ -350,7 +356,12 @@ This covers a release ECS never answered (`submitting` in the journal). If the c
 promotion carries on. If it never does, the broker refuses to send it twice and never reports it as released: the
 rollback asks ECS for the last healthy revision, waits for that acknowledged deployment, and ends at `rolled_back`. If
 the lost request takes effect even after that, the same rollback request works again. A new run can then promote the same
-commit. [Family production plan, section 6](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#6-the-deploy-path-for-users)
+commit.
+
+**When a confirmed release breaks later**, its run is over and `rollback` is refused. Start a new run with
+`promote_previous`, which restores the release confirmed before it, or promote a fix. Both work while the live release is
+unhealthy, as long as the service still wants one task. `promote_previous` never brings back a release it replaced.
+[Family production plan, section 6](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#6-the-deploy-path-for-users)
 
 ### Family public pages
 

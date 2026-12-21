@@ -64,6 +64,7 @@ class Ecs:
             }
         }
         self.desired = 1
+        self.running = None  # Tasks running, when that differs from the desired count.
         self.rollout = "COMPLETED"
         self.updated = []
         self.lost_response = False
@@ -80,7 +81,7 @@ class Ecs:
                 "taskDefinition": revision,
                 "status": "ACTIVE",
                 "desiredCount": self.desired,
-                "runningCount": self.desired,
+                "runningCount": self.desired if self.running is None else self.running,
                 "deployments": [{
                     "status": "PRIMARY",
                     "id": str(1 if self.reported_revision else self.deployment_id),
@@ -302,6 +303,67 @@ class ReleaseTests(unittest.TestCase):
         self.ecs.reported_revision = None
         self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
         self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+
+    def test_a_confirmed_release_that_breaks_later_can_be_replaced(self):
+        self.promote()
+        self.dispatch("confirm")
+        self.ecs.running = 0  # The confirmed release is crash-looping.
+        restored = self.dispatch("promote_previous", 3)
+        self.assertEqual((restored["phase"], restored["task_definition"]), ("submitted", TASK + "1"))
+        self.ecs.running = 1
+        self.assertEqual(self.dispatch("confirm", 3)["phase"], "confirmed")
+
+    def test_a_broken_baseline_does_not_lock_out_a_fix(self):
+        self.ecs.running = 0
+        self.promote()
+        with self.assertRaisesRegex(ValueError, "not running and healthy"):
+            self.dispatch("confirm")
+        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+            self.promote(THIRD, 3)
+        # The restored release is as broken as before, so it is never called rolled back.
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.assertEqual(self.promote(THIRD, 3)["phase"], "submitted")
+        self.ecs.running = 1
+        self.assertEqual(self.dispatch("confirm", 3)["phase"], "confirmed")
+
+    def test_a_new_run_cannot_start_before_ecs_acknowledges_the_rollback(self):
+        self.promote()
+        self.ecs.lost_request = True
+        with self.assertRaises(TimeoutError):
+            self.dispatch("rollback")
+        self.ecs.lost_request = False
+        self.ecs.reported_revision = TASK + "1"  # A stale read is not an acknowledgement.
+        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+            self.promote(THIRD, 3)
+        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+
+    def test_a_failed_check_before_the_ecs_request_can_be_retried(self):
+        with patch.object(self.ecr, "batch_get_image", side_effect=[
+            self.ecr.batch_get_image(repositoryName="family-prod/api", imageIds=[{"imageDigest": IMAGES[NEXT]}]),
+            TimeoutError("read throttled"),
+        ]):
+            with self.assertRaises(TimeoutError):
+                self.promote()
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "prepared")
+        self.assertEqual(self.promote()["phase"], "submitted")
+        self.assertEqual(self.ecs.updated, [TASK + "2"])
+
+    def test_promote_previous_cannot_bring_back_the_release_it_replaced(self):
+        self.promote()
+        self.dispatch("confirm")
+        self.dispatch("promote_previous", 3)
+        self.dispatch("confirm", 3)
+        with self.assertRaisesRegex(ValueError, "no previous confirmed"):
+            self.dispatch("promote_previous", 4)
+        self.assertEqual(self.ecs.current, TASK + "1")
+
+    def test_settings_registered_for_an_older_release_cannot_replace_a_newer_image(self):
+        revision = self.prepare_settings()  # Approved on BASE, before NEXT ships.
+        self.promote()
+        self.dispatch("confirm")
+        with self.assertRaisesRegex(ValueError, "last confirmed commit and image"):
+            self.promote_settings(revision, run=3)
+        self.assertNotIn(revision, self.ecs.updated)
 
     def test_same_run_cannot_change_candidate_and_later_run_cannot_steal_pending_release(self):
         self.promote()
