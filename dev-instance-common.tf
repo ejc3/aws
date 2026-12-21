@@ -81,6 +81,15 @@ resource "aws_iam_policy" "dev_server_service_quotas_read" {
           [for g in aws_cloudwatch_log_group.fcvm_coordinator_release_prod : "${g.arn}:*"],
         )
       },
+      # How long each stage of a fleet image build took (fcvm-fleet-ami-pipeline.tf): the factory prints a
+      # `factoryStage` row (stage, start, seconds) as each stage ends, and only receipts for the private phase
+      # logs. A build has taken 3.5 h with no way to say which stage held it (ejc3/fcvm fleet/ami/pipeline.py).
+      {
+        Sid      = "ReadImageFactoryLogs"
+        Effect   = "Allow"
+        Action   = ["logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams"]
+        Resource = "${aws_cloudwatch_log_group.fcvm_ami_codebuild.arn}:*"
+      },
       # The runner image builder (github-ami-builder.tf) reports a failure only through its
       # serial console; its user data carries no credential. Its own instances only.
       {
