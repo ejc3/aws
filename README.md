@@ -324,11 +324,18 @@ Before enabling it, run `aws lambda get-account-settings` in the production acco
 one slot, and AWS refuses that when the account's `UnreservedConcurrentExecutions` would fall below its minimum. New
 accounts can start with a quota that low: if so, raise "Concurrent executions" in Service Quotas first.
 
+**Database snapshots.** A release that changes the database script takes a snapshot first. `family-prod-snapshot-expiry`
+runs twice a day: it deletes those snapshots after 7 days, and raises its alarm for any other manual snapshot of the
+production database older than 28 days, since a copy kept longer would break the 37-day deletion promise. The alarm also
+goes off when a day passes without a clean run. It reaches the owner through `family-alerts`, so turn
+`family_prod_alerts_enabled` on before production holds real data.
+
 Before the first release, check:
 
 - GitHub shows `family-prod` and `family-stage-proof` with `main` as their only deployment branch and no reviewer.
 - The production workflow on `main` can assume `family-prod-api-ci`. A branch, and another workflow that names the
   environment, are refused.
+- `family-prod-snapshot-expiry` runs clean when invoked by hand, and its alarm names the `family-alerts` topic.
 - The function has one reserved slot, and a synchronous `{"action":"barrier"}` returns `{"phase":"drained"}`.
 - In the rollback drill, asking ECS for the revision it already runs returns the existing deployment's ID and restarts
   nothing. The broker relies on that when it recovers an unanswered release.

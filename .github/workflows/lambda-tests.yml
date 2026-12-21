@@ -498,7 +498,9 @@ jobs:
       - name: Family staging image promotion, retry recovery and CI permissions (offline)
         run: python3 -S -B scripts/test-family-stage-api.py
       - name: Family production staging-proof, release journal and rollback tests (offline)
-        run: python3 -S -B modules/family-api-release/tests/test_release.py
+        run: |
+          python3 -S -B modules/family-api-release/tests/test_release.py
+          python3 -S -B modules/family-api-release/tests/test_snapshots.py
       - name: "Costume Party's staging host: Access on the sign-in path only, the server's paths exactly, the token to the Dolphin account (dolphin-costume.tf)"
         run: python3 -S -B scripts/test-dolphin-costume.py
 

@@ -18,4 +18,5 @@ module "family_prod_api_release" {
   account_id         = module.family_prod_account.account_id
   staging_account_id = module.family_account.account_id
   staging_oidc_arn   = aws_iam_openid_connect_provider.family_github.arn
+  alarm_topic_arn    = one(module.family_prod_alerts[*].ingress_topic_arn)
 }

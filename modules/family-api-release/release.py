@@ -87,7 +87,7 @@ class Release:
                 raise ValueError("The same run cannot change its release")
         else:
             if not self.finished(current):
-                raise ValueError("Complete or roll back the previous workflow run first")
+                raise ValueError(f"Complete or roll back workflow run {int(current['run_number'])} first")
             current = self.prepare(event, current)
 
         if current["phase"] in ("prepared", "submitting"):

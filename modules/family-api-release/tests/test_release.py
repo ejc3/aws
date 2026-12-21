@@ -259,7 +259,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
         self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
         self.assertEqual(self.ecs.current, TASK + "1")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.ecs.reported_revision = None
         self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
@@ -276,7 +276,7 @@ class ReleaseTests(unittest.TestCase):
             self.promote()
         with self.assertRaisesRegex(ValueError, "Only a submitted release"):
             self.dispatch("confirm")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(NEXT, 3)
         self.assertEqual(self.ecs.updated, [TASK + "2"])
 
@@ -344,7 +344,7 @@ class ReleaseTests(unittest.TestCase):
         self.promote()
         with self.assertRaisesRegex(ValueError, "not running and healthy"):
             self.dispatch("confirm")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         # The restored release is as broken as before, so it is never called rolled back.
         self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
@@ -359,7 +359,7 @@ class ReleaseTests(unittest.TestCase):
             self.dispatch("rollback")
         self.ecs.lost_request = False
         self.ecs.reported_revision = TASK + "1"  # A stale read is not an acknowledgement.
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
 
@@ -431,7 +431,7 @@ class ReleaseTests(unittest.TestCase):
         self.promote()
         self.ecs.rollout = "IN_PROGRESS"
         self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.ecs.rollout = "FAILED"
         self.assertEqual(self.promote(THIRD, 3)["phase"], "submitted")
@@ -518,7 +518,7 @@ class ReleaseTests(unittest.TestCase):
         self.promote()
         with self.assertRaisesRegex(ValueError, "same run cannot change"):
             self.promote(THIRD)
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.dispatch("confirm")
         self.promote(THIRD, 3)

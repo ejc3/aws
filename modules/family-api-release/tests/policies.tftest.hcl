@@ -2,6 +2,9 @@ mock_provider "aws" {
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111122223333:role/example-release" }
   }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-west-1:111122223333:rule/family-prod-snapshot-expiry" }
+  }
   mock_resource "aws_iam_openid_connect_provider" {
     defaults = { arn = "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com" }
   }
@@ -315,5 +318,38 @@ run "each_role_is_granted_exactly_these_actions" {
       })
     ])
     error_message = "A condition on a release role's permissions changed."
+  }
+}
+
+run "old_database_copies_are_deleted_or_reported" {
+  command = apply
+
+  variables {
+    alarm_topic_arn = "arn:aws:sns:us-west-1:111122223333:family-alerts"
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : s.Resource
+      if contains(flatten([s.Action]), "rds:DeleteDBSnapshot")
+    ] == ["arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*"]
+    error_message = "The cleanup may delete only the release workflow's own snapshots."
+  }
+
+  assert {
+    condition = join(" ", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : s.Action
+    ]))) == "logs:CreateLogStream logs:PutLogEvents rds:DeleteDBSnapshot rds:DescribeDBSnapshots"
+    error_message = "The cleanup's permissions changed."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.snapshots.treat_missing_data == "breaching" &&
+      aws_cloudwatch_metric_alarm.snapshots.comparison_operator == "LessThanThreshold" &&
+      aws_cloudwatch_metric_alarm.snapshots.alarm_actions == toset([var.alarm_topic_arn]) &&
+      aws_cloudwatch_event_target.snapshots.arn == aws_lambda_function.snapshots.arn
+    )
+    error_message = "A day without a clean run must raise the alarm."
   }
 }
