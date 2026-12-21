@@ -2319,6 +2319,18 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against
   its real routes.
 
+### Family's staging identity hostname (family-identity-stage.tf)
+
+`family-identity-stage.dolphin-labs.dev` is the staging identity service's only address. The Worker is dolphin-labs'
+(`deploy-family-identity.yml`). README "Family staging identity" has the order. Rules:
+
+- **Two paths are open, by name:** the federation issuer's `openid-configuration` and `jwks.json`, which AWS reads and
+  which hold public keys only. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
+  before the service refuses every caller with no credential on each route itself, with a test per route.
+- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS` and nothing else.** The loader refuses any other name.
+  Whoever holds that key can use staging's broker role, so it exists in the container and the Worker only.
+- **The check's service token** opens this hostname and no other.
+
 ### The Family key broker (family-key-broker.tf, modules/family-key-broker)
 
 A7 of dolphin-labs `docs/family/PRODUCTION.md` (and `ENCRYPTION.md` 5.3; the owner chose the federated role on

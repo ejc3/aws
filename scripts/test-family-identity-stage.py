@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""family-identity-stage.tf: Family's staging identity service has one address, all of it behind Access before it is routed,
+with exactly the two federation documents AWS reads open, and a check token no other hostname admits."""
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TF = (ROOT / "family-identity-stage.tf").read_text()
+STAGE = (ROOT / "workers-stage.tf").read_text()
+EVERYTHING = "\n".join(path.read_text() for path in sorted(ROOT.glob("*.tf")))
+ACCESS = "cloudflare_zero_trust_access_application"
+POLICY = "cloudflare_zero_trust_access_policy"
+TOKEN = "cloudflare_zero_trust_access_service_token.family_identity_stage_check"
+
+
+def code(text):
+    return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+
+
+def block(text, kind, name):
+    m = re.search(r'^resource "%s" "%s" \{\n(.*?)^\}' % (kind, name), code(text), re.M | re.S)
+    assert m, (kind, name)
+    return m.group(1)
+
+
+def policies(app):
+    return re.findall(r"id\s*=\s*cloudflare_zero_trust_access_policy\.(\w+)\.id,?\s+precedence\s*=\s*(\d+)", app)
+
+
+class AccessTests(unittest.TestCase):
+    def test_only_the_two_federation_documents_skip_the_sign_in(self):
+        self.assertIn('family_identity_stage_hostname = "family-identity-stage.dolphin-labs.dev"', code(TF))
+        paths = re.search(r"family_identity_stage_public_paths = \[(.*?)\]", code(TF), re.S).group(1)
+        self.assertEqual(re.findall(r'"([^"]*)"', paths),
+                         ["aws-federation/.well-known/jwks.json", "aws-federation/.well-known/openid-configuration"])
+        app = block(TF, ACCESS, "family_identity_stage_federation")
+        self.assertIn('domain     = "${local.family_identity_stage_hostname}/${local.family_identity_stage_public_paths[0]}"', app)
+        self.assertIn('for path in local.family_identity_stage_public_paths : { type = "public", uri = "${local.family_identity_stage_hostname}/${path}" }', app)
+        self.assertNotIn("*", app)
+        self.assertEqual(policies(app), [("family_identity_stage_federation", "1")])
+        bypass = block(TF, POLICY, "family_identity_stage_federation")
+        self.assertIn('decision   = "bypass"', bypass)
+        self.assertIn("everyone = {}", bypass)
+        self.assertEqual(len(re.findall(r'decision\s*= "bypass"', code(TF))), 1)
+        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_federation.id"), 1)
+
+    def test_the_whole_host_is_protected_and_before_it_is_routed(self):
+        host = block(TF, ACCESS, "family_identity_stage_host")
+        self.assertIn("domain           = local.family_identity_stage_hostname", host)
+        self.assertIn('{ type = "public", uri = local.family_identity_stage_hostname }', host)
+        self.assertIn("prevent_destroy = true", host)
+        stage = policies(block(STAGE, ACCESS, "workers_stage"))
+        self.assertTrue(stage)
+        self.assertEqual(policies(host), stage + [("family_identity_stage_check", "4")])
+        domain = block(TF, "cloudflare_workers_custom_domain", "family_identity_stage")
+        self.assertIn("service    = local.family_identity_stage_worker", domain)
+        self.assertIn(f"depends_on = [{ACCESS}.family_identity_stage_host]", domain)
+        self.assertIn('family_identity_stage_worker   = "family-identity-stage"', code(TF))
+        self.assertIn("depends_on = [cloudflare_workers_custom_domain.family_identity_stage]",
+                      block(TF, ACCESS, "family_identity_stage_federation"))
+
+    def test_the_worker_gets_no_other_address(self):
+        self.assertNotRegex(code(TF), r"cloudflare_workers_(route|script_subdomain|script)\b")
+        self.assertNotIn('"family-identity-stage"', STAGE)
+        self.assertEqual(code(EVERYTHING).count("local.family_identity_stage_worker"), 1)
+
+    def test_the_check_token_opens_this_hostname_alone(self):
+        policy = block(TF, POLICY, "family_identity_stage_check")
+        self.assertIn('decision         = "non_identity"', policy)
+        self.assertEqual(re.findall(r"token_id = (\S+)", policy), [TOKEN + ".id"])
+        self.assertEqual(code(EVERYTHING).count(TOKEN + ".id"), 1)
+        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_check.id"), 1)
+
+
+class GitHubTests(unittest.TestCase):
+    def test_the_token_is_held_by_the_main_only_deploy_environment_and_nowhere_else(self):
+        for name, secret, half in (("family_identity_stage_check_id", "FAMILY_IDENTITY_STAGE_ACCESS_CLIENT_ID", "client_id"),
+                                   ("family_identity_stage_check_secret", "FAMILY_IDENTITY_STAGE_ACCESS_CLIENT_SECRET", "client_secret")):
+            sec = block(TF, "github_actions_environment_secret", name)
+            self.assertIn('secret_name     = "%s"' % secret, sec)
+            self.assertIn("provider        = github.dolphin_labs_ci", sec)
+            self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", sec)
+            self.assertRegex(sec, r"(?m)^  plaintext_value\s*= %s$" % re.escape(f"{TOKEN}.{half}"))
+            self.assertEqual(code(EVERYTHING).count(f"{TOKEN}.{half}"), 1)
+
+    def test_the_address_is_announced_only_once_everything_it_checks_is_there(self):
+        var = block(TF, "github_actions_environment_variable", "family_identity_stage_url")
+        self.assertIn('variable_name = "FAMILY_IDENTITY_STAGE_URL"', var)
+        self.assertIn('value         = "https://${local.family_identity_stage_hostname}"', var)
+        for needed in (ACCESS + ".family_identity_stage_federation",
+                       "github_actions_environment_secret.family_identity_stage_check_id",
+                       "github_actions_environment_secret.family_identity_stage_check_secret"):
+            self.assertIn(needed, var.split("depends_on", 1)[1])
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)
