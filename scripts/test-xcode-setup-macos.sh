@@ -11,7 +11,7 @@ app=$HOME/Applications/Xcode.app
 prefs=/Library/Preferences/com.apple.dt.Xcode
 frameworks=/Library/Developer/PrivateFrameworks
 work=$(mktemp -d)
-step() { printf '\n=== %s\n' "$*"; }
+step() { printf '\n=== %s %s\n' "$(date +%T)" "$*"; }
 die() { echo "FAILED: $*" >&2; cat "$dir/state" "$dir/log" >&2 || true; exit 1; }
 # Wait for the daemon to say so. 15 minutes is a hang guard, not a timing assumption.
 await() {
@@ -21,6 +21,8 @@ await() {
 }
 # What an App Store update does as far as launchd sees: version.plist changes.
 update() { sudo touch "$app/Contents/version.plist"; }
+# A hang guard: the command is ended, and the test with it, after so many seconds.
+bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die "$!\n"' "$@"; }
 ask() { "$app/Contents/Developer/usr/bin/xcodebuild" "$@"; }
 
 # "ssh mini CMD" is this machine's login shell, as sshd would start it.
@@ -61,22 +63,26 @@ rc=0; ask -checkFirstLaunchStatus || rc=$?
 echo "with $old's components (CoreDevice $before): -checkFirstLaunchStatus exits $rc"
 [ "$rc" = 69 ] || die "Xcode does not ask for its components"
 mkfifo "$work/end"
-"$root/scripts/mac/bin/mac-build" /bin/sh -c "echo > '$work/building'; read x < '$work/end'" &
+"$root/scripts/mac/bin/mac-build" /bin/sh -c "echo > '$work/building'; exec /bin/cat '$work/end'" &
 build=$!
-until [ -e "$work/building" ]; do sleep 1; done
+trap 'kill $build 2>/dev/null || true' EXIT
+until [ -e "$work/building" ]; do kill -0 $build || die "the build never started"; sleep 1; done
 update
 await '^detail=to install Xcode.s components: a build is running$'
 "$root/scripts/mac/bin/mac-device" --status 2> "$work/err" | tee "$work/status"
 grep -q "com.ejc3.xcode-setup installs them by itself; it last said: waiting" "$work/status"
 [ ! -s "$work/err" ] || { cat "$work/err"; die "mac-device printed warnings"; }
-echo > "$work/end"
+kill -0 $build || die "the build ended early"
+bounded 60 /bin/sh -c "echo done > '$work/end'"
 wait $build
+trap - EXIT
 await "^detail=installed Xcode .*'s components$"
 ask -checkFirstLaunchStatus
 echo "CoreDevice $before is now $(version)"
 [ "$(version)" != "$before" ] || die "CoreDevice was not updated"
 # The command that waited for an administrator for a week, as the login user.
-"$app/Contents/Developer/usr/bin/devicectl" list devices < /dev/null
+bounded 300 "$app/Contents/Developer/usr/bin/devicectl" list devices < /dev/null | tee "$work/devices"
+grep -q "No devices found\|Identifier" "$work/devices"
 
 step "A licence to accept: it stops, and installs nothing"
 sudo defaults export "$prefs" "$work/prefs.plist"
@@ -87,7 +93,8 @@ sudo mv "$frameworks/CoreDevice.framework" "$work/"
 update
 await '^state=licence$'
 if [ -e "$frameworks/CoreDevice.framework" ]; then die "it installed without a licence"; fi
-if ask -license check; then die "the licence was accepted"; fi
+rc=0; ask -license check || rc=$?
+[ $rc = 69 ] || die "-license check now exits $rc: the licence must still be waiting"
 sudo defaults import "$prefs" "$work/prefs.plist"
 ask -license check
 update
@@ -108,6 +115,7 @@ cat > "$app/Contents/Developer/usr/bin/xcodebuild" <<SWAPPED
   /bin/cat '$work/wheel' 2>/dev/null && echo "READ wheel's file"
   /bin/cat '$work/admin' 2>/dev/null && echo "READ admin's file"
   /bin/ls /private/var/root >/dev/null 2>&1 && echo "READ root's home"
+  for n in 3 4 5 6 7 8 9; do ( : <&\$n ) 2>/dev/null && echo "INHERITED descriptor \$n"; done
   /usr/bin/touch '$dir/planted' 2>/dev/null && echo "WROTE the daemon's folder"
 } >> /tmp/swapped-ran
 [ "\$1" = -license ] && exit 0

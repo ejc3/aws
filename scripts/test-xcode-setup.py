@@ -54,6 +54,7 @@ CODESIGN = r"""#!/bin/sh
 for app; do :; done
 echo "$*" >> '@T@/codesign.args'
 s="$app/Contents/_CodeSignature/CodeResources"
+case "$*" in *" -R "*) ;; *) [ -d "$app" ]; exit ;; esac  # a plain check: TextEdit's own signature is sound
 [ -e "$s" ] || { echo "$app: code object is not signed at all" >&2; exit 1; }
 want="apple com.apple.dt.Xcode $(sha256sum < "$app/Contents/Developer/usr/bin/xcodebuild")"
 [ "$(cat "$s")" = "$want" ] || { echo "test-requirement: code failed to satisfy specified code requirement(s)" >&2; exit 3; }
@@ -439,7 +440,7 @@ class Install(MadeUpMac):
         r = self.tool("verify")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for line in ("TEST TREE", f"0644 {ME}:", f"installed from commit {COMMIT}", "now: ready:", "launchd has com.ejc3.xcode-setup loaded", "; nothing to do", "builds and phones: idle",
-                     "its files root's: refused:", "TextEdit is not taken for Xcode",
+                     "its files root's: refused:", "TextEdit, soundly signed, is not taken for Xcode",
                      "copied and verified in", "Xcode 99.1 as root, from the verified copy: ready", "the copy was removed",
                      "all checks passed"):
             self.assertIn(line, r.stdout)
@@ -515,7 +516,11 @@ class Install(MadeUpMac):
 
     def test_the_self_test_fails_when_another_app_passes_for_xcode(self):
         self.script("usr/bin/codesign", CODESIGN.replace("for app; do :; done", 'for app; do :; done\ncase "$app" in *TextEdit*) exit 0 ;; esac'))
-        self.failing_check("Apple's TextEdit is not taken for Xcode")
+        self.failing_check("Apple's TextEdit, soundly signed, is not taken for Xcode")
+
+    def test_the_self_test_fails_when_there_is_no_other_app_to_refuse(self):
+        (self.t / "System/Applications/TextEdit.app").rmdir()
+        self.failing_check("Apple's TextEdit, soundly signed, is not taken for Xcode")
 
     def test_the_self_test_fails_when_the_installed_xcode_is_refused(self):
         self.make_xcode(signer=None)
@@ -535,10 +540,26 @@ class Install(MadeUpMac):
         # The first version on the Mac printed "ok" and nothing else for two checks that had failed.
         self.install()
         self.kickstart()
-        (self.dir / "self-test.result").write_text("ok    \n")
-        r = self.tool("verify")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("1 FAILED", r.stdout)
+        result = self.dir / "self-test.result"
+        whole = result.read_text()
+        for text in (whole.replace("ok    builds and phones: idle", "ok    "), whole.split("\n", 1)[1], ""):
+            result.write_text(text)
+            r = self.tool("verify")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("the self-test is incomplete", r.stdout)
+        result.write_text(whole)
+        self.assertEqual(self.tool("verify").returncode, 0)
+
+    def test_verify_fails_on_a_daemon_that_gets_nowhere(self):
+        self.install()
+        self.kickstart()
+        state, now = self.dir / "state", int(time.time())
+        for text in (f"state=ready\ndetail=x\nchecked={now - 7300}\n", f"state=unknown\ndetail=x\nchecked={now}\n",
+                     f"state=waiting\ndetail=to install: /x/admission.lock: Permission denied\nchecked={now}\n"):
+            state.write_text(text)
+            r = self.tool("verify")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("FAIL  now: ", r.stdout)
 
     def test_a_folder_others_may_write_is_not_installed_into(self):
         (self.t / "Library").chmod(0o775)

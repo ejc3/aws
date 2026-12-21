@@ -103,8 +103,8 @@ sub listing {
     my $err;
     if ($apart) { open($err, '+>', undef) or return ('', 0, 1, "no temporary file: $!") }
     my $limit = ($ENV{MAC_DEVICE_HEALTH_TIMEOUT} // '') =~ /^([1-9]\d*)$/ ? $1 : 60;
-    pipe(my $r, my $w) or return ('', 0, 1);
-    my $pid = fork() // return ('', 0, 1);
+    pipe(my $r, my $w) or return ('', 0, 1, "$!");
+    my $pid = fork() // return ('', 0, 1, "$!");
     if (!$pid) {
         setpgrp(0, 0);
         close $r;

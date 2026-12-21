@@ -44,6 +44,7 @@ my $COPY_LIMIT = limit(COPY => 900);         # the copy, its ownership check, it
 my $INSTALL_LIMIT = limit(INSTALL => 1800);  # -runFirstLaunch
 my $WAIT = limit(WAIT => 3300);              # for builds and phones; the hourly run then tries again
 my $POLL = limit(POLL => 30);
+my $SELF_CHECKS = 8;                         # what a complete self-test answers; fewer is a failure
 my $RETRY = 21600;                           # after a failed install, or for a bundle already refused: 6 hours, not hourly
 # Apple's own signature on Xcode: the App Store's certificate, or Apple's software signing.
 my $REQUIREMENT = '=identifier "com.apple.dt.Xcode" and (anchor apple or '
@@ -372,8 +373,8 @@ sub self_test {
     my @r;
     # Two arguments, always: a match that fails in list context is no argument at all, and the text would pass for the answer.
     my $check = sub {
-        my ($ok, $text) = @_ == 2 ? @_ : (0, 'a check without an answer or a text: ' . join(' ', @_));
-        push @r, ($ok && length $text ? 'ok    ' : 'FAIL  ') . clean($text);
+        my ($ok, $text) = @_ == 2 && length $_[1] ? @_ : (0, "a check without an answer or a text (@_)");
+        push @r, ($ok ? 'ok    ' : 'FAIL  ') . clean($text);
     };
     my ($state, $why) = ask($app, $user);
     my $first = $state;
@@ -392,12 +393,15 @@ sub self_test {
     for ($ROOT_UID, $user->{uid}) {
         chown($_, -1, "$path/xcodebuild");
         my ($not, $because) = prepare("$DIR/made-up/Xcode.app");
-        $check->(scalar(($not // '') eq 'refused' && !-e "$DIR/made-up/ran"), 'a made-up unsigned Xcode, its files '
+        my $reason = $_ == $ROOT_UID ? "Apple's signature" : 'root does not own';    # each for its own reason
+        $check->(scalar(($not // '') eq 'refused' && index($because, $reason) >= 0 && !-e "$DIR/made-up/ran"), 'a made-up unsigned Xcode, its files '
             . ($_ == $ROOT_UID ? "root's: " : "partly $user->{name}'s: ") . ($not ? "$not: $because" : 'ACCEPTED'));
     }
     command({ limit => $ASK }, "$T/bin/rm", '-rf', "$DIR/made-up");
-    my $other = signed_by_apple("$T/System/Applications/TextEdit.app");
-    $check->(scalar(defined $other && !$other), "Apple's TextEdit is not taken for Xcode");
+    my $edit = "$T/System/Applications/TextEdit.app";
+    my $sound = command({ limit => $COPY_LIMIT }, "$T/usr/bin/codesign", '--verify', $edit);
+    my $other = signed_by_apple($edit);
+    $check->(scalar(defined $sound && $sound == 0 && defined $other && !$other), "Apple's TextEdit, soundly signed, is not taken for Xcode");
     my $t = time;
     my ($not, $because) = prepare($app);
     $check->(!$not, 'the installed Xcode: ' . ($not ? "$not: $because" : 'copied and verified in ' . (time - $t) . ' s'));
@@ -537,12 +541,17 @@ sub verify {
     if (open(my $fh, '<', "$DIR/commit")) { chomp(my $c = <$fh> // ''); print "      installed from commit $c\n" }
     if (open(my $fh, '<', "$DIR/self-test.result")) {
         print "      the daemon's own test, when it was installed:\n";
-        while (<$fh>) { $bad++ unless /^ok {4}\S/; print }
+        my $n = 0;
+        while (<$fh>) { /^ok {4}\S/ ? $n++ : $bad++; print }
+        $say->(0, "the self-test is incomplete: $n of $SELF_CHECKS checks passed") if $n != $SELF_CHECKS;
     } else {
         $say->(0, 'the daemon has not tested itself');
     }
     my $s = read_state();
-    $say->(scalar(($s->{state} // '') =~ /^(?:ready|waiting|installing)$/), 'now: ' . ($s->{state} // 'no state') . ': ' . ($s->{detail} // ''));
+    my $now = ($s->{state} // 'no state') . ': ' . ($s->{detail} // '');
+    my $fresh = time - ($s->{checked} // 0) < 7200;
+    $say->(scalar($fresh && $now =~ /^(?:ready|installing): |^waiting: .*: (?:a build is running|a phone is claimed|mac-device is in use)$/),
+        "now: $now" . ($fresh ? '' : ' (not refreshed for two hours: the daemon is not running)'));
     print $bad ? "xcode-setup: $bad FAILED\n" : "xcode-setup: all checks passed\n";
     exit($bad ? 1 : 0);
 }
