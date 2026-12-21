@@ -22,6 +22,14 @@
 # MAC_DEVICE_STUCK_HOURS (default 3) is flagged as needing a person: a cable, an unlock or Trust This Computer.
 # What it saw is kept in .health beside the claims, and --status prints it. MAC_DEVICE_PS (a command printing
 # "pid uid comm" lines) and MAC_DEVICE_LOG are test seams.
+#
+# Two other reasons for no list are told apart from a hung service and from "no phone" (ejc3/aws#1414), and restart nothing:
+#   - Xcode's components are not installed. After an Xcode update its devicectl runs `xcodebuild -runFirstLaunch`, which asks
+#     for an administrator and waits; that looked like a hung service, and a restart cannot fix it. Xcode is asked first
+#     (`xcodebuild -checkFirstLaunchStatus`; MAC_DEVICE_XCODEBUILD is the test seam), and devicectl is not run at all until
+#     it is ready. On the mini a root daemon installs them (scripts/mac/xcode-setup), and what it last said is added.
+#   - The selected toolchain has no devicectl (the Command Line Tools). DEVELOPER_DIR defaults to ~/Applications/Xcode.app
+#     when that is installed, as in mac-agents-md.
 # Installed by ejc3/aws scripts/mac-setup.sh.
 use strict;
 use warnings;
@@ -30,6 +38,8 @@ use File::Path qw(make_path);
 
 my $dir = $ENV{MAC_DEVICE_DIR} // "$ENV{HOME}/agent-work/devices";
 my $max = ($ENV{MAC_DEVICE_MAX_MINUTES} // '') =~ /^([1-9]\d*)$/ ? $1 : 240;
+my $host_xcode = "$ENV{HOME}/Applications/Xcode.app/Contents/Developer";
+$ENV{DEVELOPER_DIR} = $host_xcode if !length($ENV{DEVELOPER_DIR} // '') && -d $host_xcode;
 sub now { ($ENV{MAC_DEVICE_NOW} // '') =~ /^(\d+)$/ ? $1 : time }
 sub usage { print STDERR "usage: mac-device take DEVICE --owner TEXT --minutes N | release DEVICE --owner TEXT | --status | health\n"; exit 2 }
 sub when { my @t = localtime($_[0]); sprintf('%04d-%02d-%02d %02d:%02d', $t[5] + 1900, $t[4] + 1, @t[3, 2, 1]) }
@@ -41,8 +51,11 @@ my $UUID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-
 my $UDID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}/;
 # Bounded like health's listing (Codex on #1370): --status and take run it under the claims' lock, and a hung
 # CoreDeviceService must not hold that lock, and with it health's restart, for as long as devicectl waits.
+# $no_list says why there is no list, when that is not because no phone is attached.
+my $no_list;
 sub devices {
-    my ($out) = listing($ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID' 2>/dev/null");
+    if (my $missing = components_missing()) { $no_list = $missing->[1]; return }
+    my ($out, $timed, $rc, $err) = listing($ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID'", 1);
     my @d;
     for (split /\n/, $out) {
         my @uuid = /\b($UUID)\b/g;
@@ -50,6 +63,9 @@ sub devices {
         next unless @uuid || @udid;
         my ($name) = /^(.*?)(?:\s{2,}|\t|$)/;
         push @d, [$udid[0] // $uuid[0], $name // '', @uuid, @udid];
+    }
+    if (!@d) {
+        $no_list = hung("$out$err", $timed) ? 'the device service is not answering' : $rc ? unlisted("$out$err", $rc) : undef;
     }
     return @d;
 }
@@ -63,6 +79,7 @@ sub resolve {
         return $q;    # not attached now: the identifier as given (a UDID needs no list)
     }
     my @hit = grep { index(lc $_->[1], lc $q) >= 0 } @d;
+    die "mac-device: cannot look up '$q': $no_list (use its UDID)\n" if $no_list;
     die "mac-device: no attached device matches '$q' (use its UDID)\n" unless @hit;
     die "mac-device: '$q' matches " . join(', ', map { "$_->[1] ($_->[0])" } @hit) . "; use the UDID\n" if @hit > 1;
     return $hit[0][0];
@@ -77,18 +94,21 @@ sub read_claim {
     return \%c;
 }
 
-# The listing for health: the command's output with stderr, and whether it timed out. Its own process group, so a
-# timeout kills xcrun and devicectl both.
+# The listing: the command's output with stderr, whether it timed out, and its exit status. With $apart, stderr comes last,
+# by itself. Its own process group, so a timeout kills xcrun and devicectl both.
 sub listing {
     my $cmd = shift // $ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices";
+    my $apart = shift;
+    my $err;
+    if ($apart) { open($err, '+>', undef) or return ('', 0, 1, "no temporary file: $!") }
     my $limit = ($ENV{MAC_DEVICE_HEALTH_TIMEOUT} // '') =~ /^([1-9]\d*)$/ ? $1 : 60;
-    pipe(my $r, my $w) or return ('', 0);
-    my $pid = fork() // return ('', 0);
+    pipe(my $r, my $w) or return ('', 0, 1);
+    my $pid = fork() // return ('', 0, 1);
     if (!$pid) {
         setpgrp(0, 0);
         close $r;
         open(STDOUT, '>&', $w);
-        open(STDERR, '>&', $w);
+        open(STDERR, '>&', $err // $w);
         exec '/bin/sh', '-c', $cmd;
         exit 127;
     }
@@ -104,10 +124,43 @@ sub listing {
     if ($@ eq "timeout\n") { $timed = 1; kill 'KILL', -$pid }
     close $r;
     waitpid($pid, 0);
-    return ($out, $timed);
+    my $rc = $? >> 8 || $? & 127;
+    return ($out, $timed, $rc) unless $apart;
+    seek($err, 0, 0);
+    local $/;
+    return ($out, $timed, $rc, <$err> // '');
 }
 
 sub hung { my ($out, $timed) = @_; return $timed || $out =~ /Timed out waiting for CoreDeviceService/ }
+
+# Why devicectl gave no list though nothing hung, in its own words.
+sub unlisted {
+    my ($out, $rc) = @_;
+    return 'devicectl is not available: the selected toolchain has none (DEVELOPER_DIR, else xcode-select, must name a full Xcode)'
+        if $rc == 127 || $out =~ /unable to find utility|requires Xcode/;
+    my ($line) = grep { /\S/ } split /\n/, $out;
+    return "devicectl failed (exit $rc)" . (defined $line ? ": $line" : '');
+}
+
+# [state, why] when Xcode says its first-launch setup is incomplete; nothing when it is complete or cannot say.
+# Both answers Xcode gives for "incomplete" are exit 69; `-license check` tells the licence from the components.
+sub components_missing {
+    my $tool = $ENV{MAC_DEVICE_XCODEBUILD} // (length($ENV{DEVELOPER_DIR} // '') ? '"$DEVELOPER_DIR/usr/bin/xcodebuild"' : '/usr/bin/xcodebuild');
+    my (undef, $timed, $rc) = listing("$tool -checkFirstLaunchStatus");
+    return if $timed || $rc != 69;
+    (undef, $timed, $rc) = listing("$tool -license check");
+    my $licence = !$timed && $rc == 69;
+    my $why = $licence
+        ? "Xcode's new licence has not been accepted, so its components cannot be installed: the owner accepts it with `sudo xcodebuild -license`"
+        : "Xcode's components are not installed, as after an update: an administrator runs `sudo xcodebuild -runFirstLaunch`";
+    $why .= ' (with DEVELOPER_DIR=' . $ENV{DEVELOPER_DIR} . ')' if length($ENV{DEVELOPER_DIR} // '');
+    # The daemon's own word, where it is installed (world-readable, written by root).
+    if (open(my $fh, '<', $ENV{MAC_XCODE_SETUP_STATE} // '/Library/com.ejc3.xcode-setup/state')) {
+        my %s = map { /^(\w+)=(.*)$/ ? ($1 => $2) : () } <$fh>;
+        $why .= "; the setup daemon, which installs them by itself, says: $s{state}: $s{detail}" if $s{state} && $s{detail};
+    }
+    return [$licence ? 'licence' : 'components', $why];
+}
 
 # The CoreDeviceService pids of this user: the process name exactly, never a pattern.
 sub helper_pids {
@@ -160,7 +213,9 @@ sub claim_held {
 sub health_notes {
     my ($h, $t) = @_;
     my @n;
-    if (($h->{state} // '') eq 'hung') {
+    if ($h->{why}) {
+        push @n, "$h->{why}: the phone list is unknown, not empty (since " . when($h->{since} // $t) . "; the device service was not restarted)";
+    } elsif (($h->{state} // '') eq 'hung') {
         my $why = $h->{restarted} ? "restarted at " . when($h->{restarted}) . ", still not answering"
             : $h->{skipped} ? "not restarted: a phone claim is held; the next hourly check retries"
             : "no CoreDeviceService process of this user to restart";
@@ -181,7 +236,10 @@ sub health_notes {
 make_path($dir, { mode => 0700 });
 sysopen(my $lock, "$dir/.lock", O_RDWR | O_CREAT, 0600) or die "mac-device: $dir/.lock: $!\n";
 # health takes the lock only around its claim check and kill: it must run even while another command's listing waits.
-flock($lock, LOCK_EX) or die "mac-device: lock: $!\n" unless ($ARGV[0] // '') eq 'health';
+if (($ARGV[0] // '') ne 'health' && !flock($lock, LOCK_EX | LOCK_NB)) {
+    print STDERR "mac-device: waiting for another mac-device command, or for Xcode's components to install (xcode-setup)\n";
+    flock($lock, LOCK_EX) or die "mac-device: lock: $!\n";
+}
 
 my $cmd = shift @ARGV // usage();
 $cmd = 'status' if $cmd eq '--status';
@@ -198,10 +256,18 @@ my $now = now();
 if ($cmd eq 'health') {
     # Not under the claims' lock: the listing may take a minute, and takes and releases must not wait on it.
     my $t = now();
-    my ($out, $timed) = listing();
+    my $missing = components_missing();
+    my ($out, $timed, $rc) = $missing ? ('', 0, 0) : listing();
     my $h = read_health();
     my %next = (checked => $t);
-    if (hung($out, $timed)) {
+    # No list, and no hang: said as it is, and nothing restarted.
+    ($next{state}, $next{why}) = $missing ? @$missing
+        : !hung($out, $timed) && $rc && $out !~ /physical/ ? ('unlisted', unlisted($out, $rc)) : ();
+    if ($next{why}) {
+        my $same = ($h->{state} // '') eq $next{state};
+        $next{since} = $same ? $h->{since} // $t : $t;
+        logline("$next{why}; nothing restarted") unless $same;
+    } elsif (hung($out, $timed)) {
         $next{since} = $h->{state} && $h->{state} eq 'hung' ? ($h->{since} // $t) : $t;
         # The claim check and the kill under the claims' lock, so a take cannot land between them (Codex on #1370);
         # released before the settle delay and the second listing.
@@ -225,7 +291,7 @@ if ($cmd eq 'health') {
     } else {
         $next{restarted} = $h->{restarted} if $h->{restarted};
     }
-    $next{state} = hung($out, $timed) ? 'hung' : 'ok';
+    $next{state} //= hung($out, $timed) ? 'hung' : 'ok';
     my @physical = grep { /physical/ } split /\n/, $out;
     if ($next{state} eq 'ok') {
         for my $line (@physical) {
@@ -244,8 +310,8 @@ if ($cmd eq 'health') {
     my @notes = health_notes(\%next, $t);
     print "- $_\n" for @notes;
     print "\n" if @notes;
-    if ($next{state} eq 'hung') {
-        # No list, and never "None": an agent must not read a hung service as no phone attached.
+    if ($next{state} ne 'ok') {
+        # No list, and never "None": an agent must not read any of these as no phone attached.
     } elsif (@physical) {
         print "```\n", map({ "$_\n" } @physical), "```\n";
     } else {
@@ -255,8 +321,13 @@ if ($cmd eq 'health') {
 }
 
 if ($cmd eq 'status') {
-    print "$_\n" for health_notes(read_health(), $now);
     my %name = map { $_->[0] => $_->[1] } devices();
+    # What this listing met, else what the last hourly check did (a list just read outdates "no list").
+    my $h = read_health();
+    delete $h->{why};
+    delete $h->{state} if ($h->{state} // '') ne 'hung' || !$no_list || $no_list !~ /not answering/;
+    print "$_\n" for health_notes($h, $now);
+    print "$no_list: the phone list is unknown, not empty\n" if $no_list && ($h->{state} // '') ne 'hung';
     opendir(my $dh, $dir) or die "mac-device: $dir: $!\n";
     my %seen = map { $_ => 1 } grep { !/^\./ && !/\.tmp\./ } readdir $dh;
     $seen{$_} = 1 for keys %name;

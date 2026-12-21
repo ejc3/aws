@@ -1,0 +1,488 @@
+#!/usr/bin/perl
+# xcode-setup -- finishes Xcode's setup after an update, as root, so nobody has to type an administrator password.
+#
+# An App Store update replaces Xcode.app but does not install the components it ships (CoreDevice, MobileDevice and
+# others): `xcodebuild -runFirstLaunch` does, as an administrator. Until then `devicectl` asks for one and waits
+# (ejc3/aws#1414). launchd runs this as root at boot, when Xcode's version.plist or Info.plist changes, and hourly
+# (WatchPaths can miss a change). Installed, checked and removed by ejc3/aws scripts/mac-setup.sh mini --xcode-setup.
+#
+#   xcode-setup run --user NAME --xcode PATH    the daemon's entry
+#   xcode-setup install --commit SHA            for the user sudo was run by (SUDO_USER)
+#   xcode-setup verify                          files and folders, the loaded job, and a self-test inside the daemon
+#   xcode-setup uninstall
+#
+# The bundle is NOT trusted: it sits in a folder the login user can write, so any path in it may be swapped at any time.
+#   1. Whether there is work is asked of the bundle AS THE LOGIN USER, who could run it anyway. No root, no trust.
+#   2. If there is, the bundle is copied (APFS clones, no extra space) into this root-only folder. Everything after
+#      that uses the copy, never the original, so a swap after the check changes nothing.
+#   3. The copy is refused if any file in it is not root's (then somebody else could still write to it), or if codesign
+#      does not find Apple's own signature on it, as com.apple.dt.Xcode, over every file.
+#   4. Only then does root run the copy's xcodebuild. The copy is deleted when the run ends.
+# `-runFirstLaunch` also AGREES TO THE LICENCE. A new licence is the owner's to accept, so this runs only after
+# `-license check` says the current one already is, asked of the user's bundle and again of the copy.
+# It waits for builds (mac-build) and phone claims (mac-device), and holds both off while the components install.
+use strict;
+use warnings;
+use Fcntl qw(:flock :mode O_RDWR O_RDONLY O_CREAT O_NOFOLLOW O_NONBLOCK);
+use POSIX ();
+
+my $LABEL = 'com.ejc3.xcode-setup';
+# The one test seam: another root for every path below, tools included. Never honoured for root.
+my $T = $> != 0 && ($ENV{XCODE_SETUP_TEST_ROOT} // '') =~ m{^(/.+)$} ? $1 : '';
+my ($ROOT_UID, $ROOT_GID) = $T ? ($>, $) + 0) : (0, 0);
+my $DIR = "$T/Library/$LABEL";
+my $SCRIPT = "$DIR/xcode-setup";
+my $PLIST = "$T/Library/LaunchDaemons/$LABEL.plist";
+my $COPY = "$DIR/copy/Xcode.app";
+my $LOG = "$DIR/log";
+sub limit { my ($name, $seconds) = @_; $T && ($ENV{"XCODE_SETUP_TEST_$name"} // '') =~ /^(\d+)$/ ? $1 : $seconds }
+my $ASK = limit(ASK => 60);                  # one question to xcodebuild
+my $COPY_LIMIT = limit(COPY => 900);         # the copy, its ownership check, its signature check: each
+my $INSTALL_LIMIT = limit(INSTALL => 1800);  # -runFirstLaunch
+my $WAIT = limit(WAIT => 2700);              # for builds and phones; the hourly run then tries again
+my $POLL = limit(POLL => 30);
+my $RETRY = 21600;                           # a -runFirstLaunch that failed is tried again after 6 hours, not hourly
+# Apple's own signature on Xcode: the App Store's certificate, or Apple's software signing.
+my $REQUIREMENT = '=identifier "com.apple.dt.Xcode" and (anchor apple or '
+    . '(anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9] exists))';
+
+my $child;    # the running command's process group
+my $lock;     # one run at a time
+my $installed = '';    # the login user's bundle, for messages
+$SIG{TERM} = $SIG{INT} = sub { kill 'KILL', -$child if $child; POSIX::_exit(1) };
+$ENV{PATH} = '/usr/bin:/bin:/usr/sbin:/sbin';
+umask 022;
+chdir '/';
+
+sub fail { print STDERR "xcode-setup: @_\n"; exit 1 }
+sub stamp { my @t = gmtime($_[0]); sprintf '%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0] }
+sub clean { my $s = shift // ''; $s =~ s/[^\x20-\x7e]+/ /g; length $s > 300 ? '...' . substr($s, -300) : $s }
+
+sub logline {
+    rename($LOG, "$LOG.1") if (-s $LOG // 0) > 262144;
+    open(my $l, '>>', $LOG) or return;
+    print $l stamp(time), " @_\n";
+}
+
+sub write_file {
+    my ($path, $mode, $text, $tmp) = @_;
+    $tmp //= "$path.new";
+    unlink $tmp;
+    open(my $o, '>', $tmp) or fail("$tmp: $!");
+    print $o $text or fail("$tmp: $!");
+    close $o or fail("$tmp: $!");
+    chown($ROOT_UID, $ROOT_GID, $tmp) or fail("$tmp: $!");
+    chmod($mode, $tmp) or fail("$tmp: $!");
+    rename($tmp, $path) or fail("$path: $!");
+}
+
+sub read_state {
+    my %s;
+    open(my $fh, '<', "$DIR/state") or return \%s;
+    while (<$fh>) { chomp; $s{$1} = $2 if /^(\w+)=(.*)$/ }
+    return \%s;
+}
+
+# World-readable: mac-device says what it holds. Logged only when it changes, so a run with nothing to do is quiet.
+sub record {
+    my ($state, $detail, $tried) = @_;
+    my $was = read_state();
+    my $now = time;
+    my $same = ($was->{state} // '') eq $state;
+    logline("$state: $detail") unless $same && ($state eq 'waiting' || ($was->{detail} // '') eq $detail);
+    write_file("$DIR/state", 0644, join('', "state=$state\n", "detail=$detail\n",
+        'since=' . ($same ? $was->{since} // $now : $now) . "\n", "checked=$now\n", $tried ? "tried=$tried\n" : ''));
+    return $state;
+}
+
+# Run a command to its end or its limit: the exit status, or undef when it was killed at the limit. Its own process
+# group, stdin and output detached. as => user: with that user's rights only, and its output discarded.
+sub command {
+    my ($o, @cmd) = @_;
+    my $pid = fork() // fail("fork: $!");
+    if (!$pid) {
+        $SIG{TERM} = $SIG{INT} = 'DEFAULT';
+        setpgrp(0, 0);
+        my $out = $o->{as} ? '/dev/null' : "$DIR/output";
+        open(STDIN, '<', '/dev/null') && open(STDOUT, '>', $out) && open(STDERR, '>&', \*STDOUT) or POSIX::_exit(126);
+        %ENV = (PATH => $ENV{PATH}, HOME => '/var/root', LANG => 'C', ($o->{env} ? %{$o->{env}} : ()),
+            $T ? map({ $_ => $ENV{$_} } grep { /^FAKE_|^XCODE_SETUP_TEST_/ } keys %ENV) : ());
+        become($o->{as}) if $o->{as};
+        exec { $cmd[0] } @cmd or POSIX::_exit(127);
+    }
+    $child = $pid;
+    my $done = 0;
+    eval {
+        local $SIG{ALRM} = sub { die "timeout\n" };
+        alarm $o->{limit};
+        waitpid($pid, 0);
+        $done = 1;
+        alarm 0;
+    };
+    alarm 0;
+    my $rc = $?;
+    if (!$done) { kill 'KILL', -$pid; kill 'KILL', $pid; waitpid($pid, 0) }
+    undef $child;
+    return unless $done;
+    return $rc & 127 ? 128 + ($rc & 127) : $rc >> 8;
+}
+
+sub last_output {
+    open(my $fh, '<', "$DIR/output") or return '';
+    my @l = grep { /\S/ } <$fh>;
+    return clean(join ' | ', map { chomp; $_ } @l > 5 ? @l[-5 .. -1] : @l);
+}
+
+# Give up root for good, in a child. Anything short of that ends the child.
+sub become {
+    my $u = shift;
+    if ($> != $u->{uid}) {
+        $) = "$u->{gid} $u->{gid}";
+        POSIX::setgid($u->{gid});
+        POSIX::setuid($u->{uid});
+    }
+    POSIX::_exit(126) if $< != $u->{uid} || $> != $u->{uid} || $u->{uid} == 0 || $) + 0 != $u->{gid} || $( + 0 != $u->{gid};
+    POSIX::_exit(126) if defined POSIX::setuid(0) || $> == 0;
+}
+
+sub login_user {
+    my $name = shift // '';
+    my @p = getpwnam($name);
+    fail("no login user '" . clean($name) . "'") unless @p && $p[2] > 0;
+    return { name => $name, uid => $p[2], gid => $p[3], home => $T ? "$T/home" : $p[7] };
+}
+
+# xcodebuild in the bundle at $app: as the login user, or (no user) as root, which only the verified copy may be.
+sub xcodebuild {
+    my ($app, $user, $limit, @args) = @_;
+    fail("refusing to run anything but the verified copy as root") if !$user && $app ne $COPY;
+    my $dev = "$app/Contents/Developer";
+    return command({ limit => $limit, as => $user,
+        env => { DEVELOPER_DIR => $dev, $user ? (HOME => $user->{home}, USER => $user->{name}) : () } },
+        "$dev/usr/bin/xcodebuild", @args);
+}
+
+# What the bundle says about itself: absent, licence, unknown, ready or needed, and why.
+sub ask {
+    my ($app, $user) = @_;
+    return (absent => "no Xcode at $app") unless -d "$app/Contents";
+    my $rc = xcodebuild($app, $user, $ASK, '-license', 'check');
+    return (unknown => 'xcodebuild -license check did not answer') unless defined $rc;
+    return (licence => "this Xcode's licence has not been accepted; that is the owner's to do: sudo $installed/Contents/Developer/usr/bin/xcodebuild -license") if $rc == 69;
+    return (unknown => "xcodebuild -license check exited $rc") if $rc;
+    $rc = xcodebuild($app, $user, $ASK, '-checkFirstLaunchStatus');
+    return (unknown => 'xcodebuild -checkFirstLaunchStatus did not answer') unless defined $rc;
+    return $rc ? (needed => "Xcode's components are not installed") : (ready => "Xcode's components are installed");
+}
+
+sub remove_copy {
+    command({ limit => $COPY_LIMIT }, "$T/bin/rm", '-rf', "$DIR/copy");
+    return !-e "$DIR/copy" && !-l "$DIR/copy";
+}
+
+sub signed_by_apple {
+    my $app = shift;
+    my $rc = command({ limit => $COPY_LIMIT }, "$T/usr/bin/codesign", '--verify', '--deep', '--strict=all',
+        '-R', $REQUIREMENT, $app);
+    return defined $rc && $rc == 0;
+}
+
+# Copy the bundle into this root-only folder and check the copy. Returns why it was refused, or nothing.
+# The folder is readable by all (a component's installer may not be root) and writable by root alone.
+sub prepare {
+    my $app = shift;
+    remove_copy() or return 'an earlier copy could not be removed';
+    # A clone needs one volume. Another volume may also ignore owners, which would blind the check below.
+    my ($here, $there) = ((stat $DIR)[0], (lstat $app)[0]);
+    return 'it is not on the same volume as ' . $DIR unless defined $there && $here == $there;
+    mkdir("$DIR/copy", 0755) or return "$DIR/copy: $!";
+    my $rc = command({ limit => $COPY_LIMIT }, "$T/bin/cp", '-c', '-R', $app, $COPY);
+    return 'it could not be copied: ' . (defined $rc ? last_output() : 'timed out') unless defined $rc && $rc == 0;
+    return 'it is not a folder' if -l $COPY || !-d $COPY;
+    # Clones keep their owner. A file another account owns, or may write, is one it can change after the signature
+    # check. App Store installs are root's throughout, except symbolic links, whose owner gains nothing here.
+    my @others = ('!', '-type', 'l', '(', '!', '-user', $ROOT_UID, '-o', '-perm', '-002',
+        '-o', '(', '-perm', '-020', '!', '-group', $ROOT_GID, ')',
+        '-o', '(', '!', '-type', 'f', '!', '-type', 'd', ')', $^O eq 'darwin' ? ('-o', '-acl') : (), ')');
+    $rc = command({ limit => $COPY_LIMIT }, "$T/usr/bin/find", $COPY, @others, '-print');
+    return 'its files could not be listed' unless defined $rc && $rc == 0;
+    return 'root does not own every file in it, or others may write to them: ' . last_output() if -s "$DIR/output";
+    return "it does not carry Apple's signature as com.apple.dt.Xcode over every file: " . last_output()
+        unless signed_by_apple($COPY);
+    return;
+}
+
+# Builds and phone claims, seen and held as the login user, whose files they are. ('idle', $hold): no build runs and no
+# phone is claimed, and none can start until $hold is closed. Otherwise what is busy.
+sub hold_idle {
+    my $user = shift;
+    pipe(my $r, my $w) && pipe(my $go, my $hold) or fail("pipe: $!");
+    my $pid = fork() // fail("fork: $!");
+    if (!$pid) {
+        $SIG{TERM} = $SIG{INT} = 'DEFAULT';
+        close $_ for grep { defined } $r, $hold, $lock;
+        become($user);
+        my $say = sub { syswrite($w, "$_[0]\n"); POSIX::_exit(0) };
+        my @held;
+        # Every mac-build job holds admission.lock shared; every mac-device command takes .lock.
+        for (["$user->{home}/.local/state/mac-build", 'admission.lock', 'a build is running'],
+             ["$user->{home}/agent-work/devices", '.lock', 'mac-device is in use']) {
+            my ($dir, $file, $busy) = @$_;
+            next unless -d $dir;
+            sysopen(my $fh, "$dir/$file", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or $say->("$dir/$file: $!");
+            flock($fh, LOCK_EX | LOCK_NB) or $say->($busy);
+            push @held, $fh;
+        }
+        if (opendir(my $dh, "$user->{home}/agent-work/devices")) {
+            for my $id (grep { !/^\./ && !/\.tmp\./ } readdir $dh) {
+                sysopen(my $fh, "$user->{home}/agent-work/devices/$id", O_RDONLY | O_NONBLOCK) or next;
+                while (<$fh>) { $say->('a phone is claimed') if /^until=(\d+)$/ && $1 > time }
+            }
+        }
+        syswrite($w, "idle\n");
+        sysread($go, my $end, 1);    # held until the daemon closes its end, or dies
+        POSIX::_exit(0);
+    }
+    close $w;
+    close $go;
+    my $said = '';
+    eval { local $SIG{ALRM} = sub { die "timeout\n" }; alarm $ASK; $said = <$r> // ''; alarm 0 };
+    alarm 0;
+    chomp $said;
+    $said = clean($said);
+    return (idle => { fh => $hold, pid => $pid }) if $said eq 'idle';
+    kill 'KILL', $pid;
+    waitpid($pid, 0);
+    return ($said || 'builds and phones could not be checked');
+}
+
+sub release { my $h = shift; close $h->{fh}; kill 'KILL', $h->{pid}; waitpid($h->{pid}, 0) }
+
+sub wait_idle {
+    my ($user, $until) = @_;
+    while (1) {
+        my ($said, $hold) = hold_idle($user);
+        return $hold if $hold;
+        record(waiting => "to install Xcode's components: $said");
+        return if time >= $until;
+        sleep $POLL;
+    }
+}
+
+sub version {
+    open(my $fh, '<', "$COPY/Contents/version.plist") or return 'Xcode';
+    local $/;
+    return <$fh> =~ m{<key>CFBundleShortVersionString</key>\s*<string>([\w.]+)</string>} ? "Xcode $1" : 'Xcode';
+}
+
+sub finish_setup {
+    my ($app, $user) = @_;
+    my ($state, $why) = ask($app, $user);
+    return record($state, $why) unless $state eq 'needed';
+    my $was = read_state();
+    return record($was->{state}, $was->{detail}, $was->{tried})
+        if ($was->{state} // '') eq 'failed' && time - ($was->{tried} // 0) < $RETRY;
+    my $until = time + $WAIT;
+    my $hold = wait_idle($user, $until) or return 'waiting';
+    release($hold);    # the copy and its checks take a while and disturb nobody
+    my $refused = prepare($app);
+    return record(refused => "Xcode was not run as root: $refused") if $refused;
+    my $version = version();
+    ($state, $why) = ask($COPY);    # the answers that count: from the verified copy
+    return record($state, $why) unless $state eq 'needed';
+    $hold = wait_idle($user, $until) or return 'waiting';
+    record(installing => "${version}'s components");
+    my $rc = xcodebuild($COPY, undef, $INSTALL_LIMIT, '-runFirstLaunch');
+    my $said = last_output();
+    release($hold);
+    ($state, $why) = ask($COPY);
+    return record(ready => "installed ${version}'s components") if defined $rc && $rc == 0 && $state eq 'ready';
+    return record(failed => "$version: xcodebuild -runFirstLaunch " . (defined $rc ? "exited $rc" : 'timed out')
+        . "; now: $why; it said: $said", time);
+}
+
+sub run {
+    my ($app, $user) = @_;
+    $installed = $app;
+    sysopen($lock, "$DIR/lock", O_RDWR | O_CREAT, 0644) or fail("$DIR/lock: $!");
+    flock($lock, LOCK_EX | LOCK_NB) or return;    # another run is at work
+    command({ limit => $ASK }, "$T/bin/rm", '-rf', "$DIR/made-up");
+    if (!remove_copy()) { record(failed => "an earlier copy at $DIR/copy could not be removed"); exit 1 }
+    if (-e "$DIR/self-test") {
+        unlink "$DIR/self-test";
+        self_test($app, $user);
+    }
+    finish_setup($app, $user);
+    unlink "$DIR/output";
+    if (!remove_copy()) { logline("the copy at $DIR/copy could not be removed"); exit 1 }
+}
+
+# Inside the daemon, under launchd, where its rights are the ones it will have after an update. Changes nothing: it stops
+# before -runFirstLaunch.
+sub self_test {
+    my ($app, $user) = @_;
+    my @r;
+    my $check = sub { push @r, ($_[0] ? 'ok    ' : 'FAIL  ') . clean($_[1]) };
+    my ($state, $why) = ask($app, $user);
+    $check->($state eq 'ready', "dry run as $user->{name}: $state: $why" . ($state eq 'ready' ? '; nothing to do' : ''));
+    my ($busy, $hold) = hold_idle($user);
+    release($hold) if $hold;
+    $check->($busy =~ /^(?:idle|a build is running|a phone is claimed|mac-device is in use)$/, "builds and phones: $busy");
+    # A made-up, unsigned Xcode whose xcodebuild would leave a mark if anything ran it: first with every file root's,
+    # then with one the login user owns.
+    my $path = "$DIR/made-up";
+    mkdir($path, 0755);
+    for (qw(Xcode.app Contents Developer usr bin)) { $path .= "/$_"; mkdir($path, 0755) }
+    write_file("$DIR/made-up/Xcode.app/Contents/Info.plist", 0644, '<plist version="1.0"><dict>'
+        . '<key>CFBundleIdentifier</key><string>com.apple.dt.Xcode</string></dict></plist>');
+    write_file("$path/xcodebuild", 0755, "#!/bin/sh\n/usr/bin/touch '$DIR/made-up/ran'\n");
+    for ($ROOT_UID, $user->{uid}) {
+        chown($_, -1, "$path/xcodebuild");
+        my $refused = prepare("$DIR/made-up/Xcode.app");
+        $check->($refused && !-e "$DIR/made-up/ran", 'a made-up unsigned Xcode, its files '
+            . ($_ == $ROOT_UID ? "root's: " : "partly $user->{name}'s: ") . ($refused ? "refused: $refused" : 'ACCEPTED'));
+    }
+    command({ limit => $ASK }, "$T/bin/rm", '-rf', "$DIR/made-up");
+    $check->(!signed_by_apple("$T/System/Applications/TextEdit.app"), "Apple's TextEdit is not taken for Xcode");
+    my $t = time;
+    my $refused = prepare($app);
+    $check->(!$refused, 'the installed Xcode: ' . ($refused ? "refused, $refused" : 'copied and verified in ' . (time - $t) . ' s'));
+    if (!$refused) {
+        ($state, $why) = ask($COPY);
+        $check->($state eq 'ready', version() . " as root, from the verified copy: $state: $why");
+    }
+    $check->(remove_copy(), 'the copy was removed');
+    write_file("$DIR/self-test.result", 0644, join("\n", @r) . "\n");
+}
+
+# Root's, and nobody else may write to it: no group or other write bit, no access list, not a link.
+sub locked_down {
+    my $path = shift;
+    my @s = lstat($path) or return "missing";
+    my $mode = S_IMODE($s[2]);
+    return 'a symbolic link' if S_ISLNK($s[2]);
+    return "owned by $s[4]" if $s[4] != $ROOT_UID;
+    return sprintf('mode %04o', $mode) if $mode & 022;
+    if ($^O eq 'darwin') {
+        my $out = readpipe_list('/usr/bin/find', $path, '-maxdepth', '0', '-acl');
+        return 'an access list' if !defined $out || length $out;
+    }
+    return;
+}
+
+sub readpipe_list {
+    my @cmd = @_;
+    my $pid = open(my $fh, '-|') // return;
+    if (!$pid) { open(STDERR, '>', '/dev/null'); exec { $cmd[0] } @cmd or POSIX::_exit(127) }
+    local $/;
+    my $out = <$fh> // '';
+    return close($fh) ? $out : undef;
+}
+
+my @FOLDERS = ("$T/", "$T/Library", "$T/Library/LaunchDaemons");
+
+sub loaded { defined readpipe_list("$T/bin/launchctl", 'print', "system/$LABEL") }
+
+sub unload {
+    return unless loaded();
+    system { "$T/bin/launchctl" } "$T/bin/launchctl", 'bootout', "system/$LABEL";
+    for (1 .. 120) { return unless loaded(); select(undef, undef, undef, 0.5) }
+    fail("launchd did not unload $LABEL within 60 seconds");
+}
+
+sub describe {
+    my $path = shift;
+    my @s = lstat $path;
+    return sprintf '%04o %s:%s %s', S_IMODE($s[2]), getpwuid($s[4]) // $s[4], getgrgid($s[5]) // $s[5], $path;
+}
+
+sub install {
+    my $commit = shift;
+    fail('--commit takes a full commit id') unless $commit =~ /^[0-9a-f]{40}$/;
+    my $user = login_user($ENV{SUDO_USER});
+    my $app = "$user->{home}/Applications/Xcode.app";
+    fail("no Xcode at $app") unless -d $app;
+    for (@FOLDERS) { my $bad = locked_down($_); fail("$_ is not safe to install into: $bad") if $bad }
+    mkdir($DIR, 0755) || $!{EEXIST} or fail("$DIR: $!");
+    my $bad = locked_down($DIR);
+    fail("$DIR is not safe to install into: $bad") if $bad;
+    fail("$DIR and $app are on different volumes") if (stat $DIR)[0] != (stat $app)[0];
+    sysopen($lock, "$DIR/lock", O_RDWR | O_CREAT, 0644) or fail("$DIR/lock: $!");
+    flock($lock, LOCK_EX | LOCK_NB) or fail('the daemon is at work (see ' . "$DIR/state); run this again when it is done");
+    open(my $self, '<', $0) or fail("$0: $!");
+    my $source = do { local $/; <$self> };
+    my $x = sub { my $s = shift; $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; "<string>$s</string>" };
+    my $plist = join "\n", '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+        '<plist version="1.0"><dict>',
+        '  <key>Label</key>' . $x->($LABEL),
+        '  <key>ProgramArguments</key><array>' . join('', map { $x->($_) } $SCRIPT, 'run', '--user', $user->{name}, '--xcode', $app) . '</array>',
+        '  <key>RunAtLoad</key><true/>',
+        '  <key>WatchPaths</key><array>' . join('', map { $x->("$app/Contents/$_") } 'version.plist', 'Info.plist') . '</array>',
+        '  <key>StartInterval</key><integer>3600</integer>',
+        '  <key>Nice</key><integer>10</integer>',
+        '  <key>StandardErrorPath</key>' . $x->($LOG),
+        '</dict></plist>', '';
+    unload();
+    write_file($SCRIPT, 0755, $source);
+    write_file("$DIR/commit", 0644, "$commit\n");
+    write_file($PLIST, 0644, $plist, "$DIR/plist.new");
+    close $lock;
+    system { "$T/bin/launchctl" } "$T/bin/launchctl", 'enable', "system/$LABEL";
+    system({ "$T/bin/launchctl" } "$T/bin/launchctl", 'bootstrap', 'system', $PLIST) == 0 or fail("launchd did not load $PLIST");
+    print "xcode-setup: installed from commit $commit:\n";
+    print '  ', describe($_), "\n" for $DIR, $SCRIPT, "$DIR/commit", $PLIST;
+    print "  for $app, asked about as $user->{name}\n";
+}
+
+sub verify {
+    my $bad = 0;
+    my $say = sub { my ($ok, $text) = @_; $bad++ unless $ok; print $ok ? 'ok    ' : 'FAIL  ', "$text\n" };
+    for (@FOLDERS, $DIR, $SCRIPT, "$DIR/commit", $PLIST, grep { -e } map { "$DIR/$_" } qw(state log lock)) {
+        my $why = locked_down($_);
+        $say->(!$why, $why ? "$_: $why" : describe($_));
+    }
+    my $job = readpipe_list("$T/bin/launchctl", 'print', "system/$LABEL");
+    $say->(defined $job && index($job, $SCRIPT) >= 0, "launchd has $LABEL loaded, running $SCRIPT");
+    if (!$bad) {
+        unlink "$DIR/self-test.result";
+        write_file("$DIR/self-test", 0600, '');
+        print "      asking the daemon to test itself (it copies and verifies Xcode; a minute or so)\n";
+        my $until = time + limit(VERIFY => 1200);
+        for (my $n = 0; !-e "$DIR/self-test.result" && time < $until; $n++) {
+            # Again while the request lies there: a run already under way when it was made does not see it.
+            system { "$T/bin/launchctl" } "$T/bin/launchctl", 'kickstart', "system/$LABEL" if $n % 5 == 0 && -e "$DIR/self-test";
+            sleep 1;
+        }
+        if (open(my $fh, '<', "$DIR/self-test.result")) {
+            while (<$fh>) { $bad++ unless /^ok /; print }
+        } else {
+            unlink "$DIR/self-test";
+            $say->(0, "the daemon's self-test did not finish; it says: " . (read_state()->{detail} // 'nothing'));
+        }
+    }
+    print $bad ? "xcode-setup: $bad FAILED\n" : "xcode-setup: all checks passed\n";
+    exit($bad ? 1 : 0);
+}
+
+sub uninstall {
+    unload();
+    unlink $PLIST;
+    system { "$T/bin/rm" } "$T/bin/rm", '-rf', $DIR;
+    fail("$DIR or $PLIST is still there") if -e $DIR || -e $PLIST;
+    print "xcode-setup: removed $PLIST and $DIR; nothing else was installed\n";
+}
+
+my $cmd = shift @ARGV // '';
+my %o;
+while (@ARGV >= 2 && $ARGV[0] =~ /^--(user|xcode|commit)$/) { $o{$1} = $ARGV[1]; splice @ARGV, 0, 2 }
+my %need = (run => 'user xcode', install => 'commit', verify => '', uninstall => '');
+if (@ARGV || !exists $need{$cmd} || join(' ', sort keys %o) ne $need{$cmd}) {
+    print STDERR "usage: xcode-setup install --commit SHA | verify | uninstall | run --user NAME --xcode PATH\n";
+    exit 2;
+}
+fail('run this as root') unless $> == $ROOT_UID;
+if ($cmd eq 'run') { run($o{xcode}, login_user($o{user})) }
+elsif ($cmd eq 'install') { install($o{commit}) }
+elsif ($cmd eq 'verify') { verify() }
+else { uninstall() }

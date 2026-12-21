@@ -18,6 +18,10 @@
 #   scripts/mac-setup.sh mac --artifact-cleaner-only     install only the MacBook Scratch cleaner
 #   scripts/mac-setup.sh mini      the mini: private workspaces, the shared build slots, the iOS app toolchain on the
 #                                  host (scripts/mac/ios-toolchain.zsh) and its ~/AGENTS.md (mac-agents-md, hourly)
+#   scripts/mac-setup.sh mini --xcode-setup install COMMIT | verify | uninstall
+#                                  the mini's root daemon that finishes Xcode's setup after an update
+#                                  (scripts/mac/xcode-setup). The one part that needs an administrator: it asks for the
+#                                  mini's password, or reads it from stdin when stdin is not a terminal
 #
 # Idempotent; it replaces files and never restarts, kills or relaunches anything, except that --update-peekaboo quits a
 # running Peekaboo of another version, installs the pinned one and reopens it. The macOS privacy grants Peekaboo needs
@@ -25,7 +29,35 @@
 # drive", has the routes and the rules these tools serve.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/mac" && pwd)
-usage() { echo "usage: scripts/mac-setup.sh [SSH_ALIAS] [--update-peekaboo | --artifact-cleaner-only]" >&2; exit 2; }
+usage() { echo "usage: scripts/mac-setup.sh [SSH_ALIAS] [--update-peekaboo | --artifact-cleaner-only]
+       scripts/mac-setup.sh mini --xcode-setup install COMMIT | verify | uninstall" >&2; exit 2; }
+
+# The daemon goes from the named commit straight to root, as an argument: it is never a file the login user could change
+# between a check and its use. Root checks its sha256, runs its installer, and keeps nothing else.
+if [[ ${2:-} = --xcode-setup ]]; then
+  [[ $1 = mini ]] || usage
+  if [ -t 0 ]; then tty=-tt; sudo='/usr/bin/sudo -k'; else tty=-T; sudo='/usr/bin/sudo -k -S -p ""'; fi
+  case "$#:${3:-}" in
+    4:install)
+      [[ $4 =~ ^[0-9a-f]{40}$ ]] || { echo "mac-setup: install takes a full 40-character commit id" >&2; exit 2; }
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      git -C "$here" show "$4:scripts/mac/xcode-setup" > "$work/xcode-setup"
+      payload=$(gzip -9nc "$work/xcode-setup" | base64 | tr -d '\n')
+      sum=$({ sha256sum "$work/xcode-setup" 2>/dev/null || shasum -a 256 "$work/xcode-setup"; } | cut -c1-64)
+      echo "mac-setup: scripts/mac/xcode-setup at $4, sha256 $sum" >&2
+      remote='exec </dev/null; set -eu; umask 077; d=$(/usr/bin/mktemp -d /private/var/root/xcode-setup.XXXXXXXX)
+trap "/bin/rm -rf $d" EXIT
+printf %s "$1" | /usr/bin/base64 -D | /usr/bin/gunzip > "$d/xcode-setup"
+[ "$(/usr/bin/shasum -a 256 < "$d/xcode-setup" | /usr/bin/cut -c1-64)" = "$2" ] || { echo "xcode-setup: it did not arrive intact" >&2; exit 1; }
+/usr/bin/env -i SUDO_USER="$SUDO_USER" /usr/bin/perl "$d/xcode-setup" install --commit "$3"'
+      ssh "$tty" -o ConnectTimeout=20 mini "$sudo /bin/sh -c '$remote' xcode-setup '$payload' $sum $4" ;;
+    3:verify | 3:uninstall)
+      ssh "$tty" -o ConnectTimeout=20 mini "$sudo /usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup $3" ;;
+    *) usage ;;
+  esac
+  exit
+fi
 alias_=mac
 update=""
 cleaner_only=""
@@ -48,7 +80,7 @@ if [[ -n $cleaner_only ]]; then
 elif [[ $alias_ = mini ]]; then
   [[ -z $update ]] || usage
   mode=--build-only
-  files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md)
+  files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md xcode-setup)
 else
   # The owner's Macs get their own instructions (the MacBook Pro `mac`, the MacBook Air `air`); every other alias is a
   # family member's Mac.
