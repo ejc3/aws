@@ -1,6 +1,6 @@
 #!/bin/bash
 # scripts/mac/xcode-setup on a real Mac, as real root, under real launchd, with a real Xcode: what the stand-ins of
-# test-xcode-setup.py cannot show. It installs a root daemon and removes Xcode's component receipts, so it runs only on a
+# test-xcode-setup.py cannot show. It installs a root daemon and removes Xcode's components, so it runs only on a
 # disposable CI runner (.github/workflows/mac-xcode-setup.yml), whose sudo needs no password.
 set -euo pipefail
 [ "$(uname -s)" = Darwin ] && [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] \
@@ -9,6 +9,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 dir=/Library/com.ejc3.xcode-setup
 app=$HOME/Applications/Xcode.app
 prefs=/Library/Preferences/com.apple.dt.Xcode
+frameworks=/Library/Developer/PrivateFrameworks
 work=$(mktemp -d)
 step() { printf '\n=== %s\n' "$*"; }
 die() { echo "FAILED: $*" >&2; cat "$dir/state" "$dir/log" >&2 || true; exit 1; }
@@ -49,15 +50,16 @@ grep -q "xcode-setup: all checks passed" "$work/verify"
 if grep -q FAIL "$work/verify"; then die "verify"; fi
 
 step "An update: components missing, a build running. It waits, then installs them from the copy"
-receipt=
-rc=0
-for id in $(pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(XcodeSystemResources|MobileDevice|CoreTypes)'); do
-  sudo pkgutil --forget "$id"
-  rc=0; ask -checkFirstLaunchStatus || rc=$?
-  echo "without $id: -checkFirstLaunchStatus exits $rc"
-  [ $rc = 0 ] || { receipt=$id; break; }
-done
-[ -n "$receipt" ] && [ "$rc" = 69 ] || die "nothing made Xcode ask for its components"
+# The machine as the older Xcode left it: that one's components, not this one's.
+old=$(for x in /Applications/Xcode*.app; do readlink -f "$x"; done | sort -uV | head -1)
+[ "$old" != "$(readlink -f /Applications/Xcode.app)" ] || die "this runner has only one Xcode"
+sudo mv "$frameworks" "$work/frameworks"
+sudo installer -pkg "$old/Contents/Resources/Packages/XcodeSystemResources.pkg" -target /
+version() { /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$frameworks/CoreDevice.framework/Versions/A/Resources/Info.plist"; }
+before=$(version)
+rc=0; ask -checkFirstLaunchStatus || rc=$?
+echo "with $old's components (CoreDevice $before): -checkFirstLaunchStatus exits $rc"
+[ "$rc" = 69 ] || die "Xcode does not ask for its components"
 mkfifo "$work/end"
 "$root/scripts/mac/bin/mac-build" /bin/sh -c "echo > '$work/building'; read x < '$work/end'" &
 build=$!
@@ -70,24 +72,27 @@ grep -q "com.ejc3.xcode-setup installs them by itself; it last said: waiting" "$
 echo > "$work/end"
 wait $build
 await "^detail=installed Xcode .*'s components$"
-pkgutil --pkg-info "$receipt"
 ask -checkFirstLaunchStatus
+echo "CoreDevice $before is now $(version)"
+[ "$(version)" != "$before" ] || die "CoreDevice was not updated"
+# The command that waited for an administrator for a week, as the login user.
+"$app/Contents/Developer/usr/bin/devicectl" list devices < /dev/null
 
 step "A licence to accept: it stops, and installs nothing"
 sudo defaults export "$prefs" "$work/prefs.plist"
 sudo defaults delete "$prefs"
 rc=0; ask -license check || rc=$?
 [ $rc = 69 ] || die "-license check exits $rc without an accepted licence"
-sudo pkgutil --forget "$receipt"
+sudo mv "$frameworks/CoreDevice.framework" "$work/"
 update
 await '^state=licence$'
-if pkgutil --pkg-info "$receipt"; then die "it installed without a licence"; fi
+if [ -e "$frameworks/CoreDevice.framework" ]; then die "it installed without a licence"; fi
 if ask -license check; then die "the licence was accepted"; fi
 sudo defaults import "$prefs" "$work/prefs.plist"
 ask -license check
 update
 await '^state=ready$'
-pkgutil --pkg-info "$receipt"
+version
 
 step "A bundle the login user swapped in: asked with that user's rights, never run as root"
 sudo mv "$app" "$work/real.app"
