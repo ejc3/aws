@@ -140,17 +140,22 @@ sub last_output {
     return clean(join ' | ', map { chomp; $_ } @l > 5 ? @l[-5 .. -1] : @l);
 }
 
-# Give up root for good, in a child. Anything short of that ends the child.
+# Give up root for good, in a child. Anything short of that ends the child, with a status that says which step. The groups
+# are judged by whether setgroups() worked, not by reading them back: on macOS getgroups(), and so $), lists every group the
+# directory gives the user, whatever the process holds. scripts/test-xcode-setup-macos.sh checks what is left, as root.
 sub become {
     my $u = shift;
+    POSIX::_exit(121) if $u->{uid} == 0;
     if ($> != $u->{uid}) {
-        $) = "$u->{gid} $u->{gid}";
-        POSIX::setgid($u->{gid});
-        POSIX::setuid($u->{uid});
-        POSIX::_exit(126) if defined POSIX::setgid(0) || grep { $_ != $u->{gid} } split ' ', $);
+        $! = 0;
+        $) = "$u->{gid} $u->{gid}";    # setgroups() to that one group, then setegid()
+        POSIX::_exit(122) if $!;
+        defined POSIX::setgid($u->{gid}) or POSIX::_exit(123);
+        defined POSIX::setuid($u->{uid}) or POSIX::_exit(124);
+        POSIX::_exit(125) if defined POSIX::setgid(0);
     }
-    POSIX::_exit(126) if $< != $u->{uid} || $> != $u->{uid} || $u->{uid} == 0 || $) + 0 != $u->{gid} || $( + 0 != $u->{gid};
-    POSIX::_exit(126) if defined POSIX::setuid(0) || $> == 0;
+    POSIX::_exit(125) if $< != $u->{uid} || $> != $u->{uid} || $) + 0 != $u->{gid} || $( + 0 != $u->{gid};
+    POSIX::_exit(125) if defined POSIX::setuid(0) || $> == 0;
 }
 
 sub login_user {
@@ -365,13 +370,17 @@ sub run {
 sub self_test {
     my ($app, $user) = @_;
     my @r;
-    my $check = sub { push @r, ($_[0] ? 'ok    ' : 'FAIL  ') . clean($_[1]) };
+    # Two arguments, always: a match that fails in list context is no argument at all, and the text would pass for the answer.
+    my $check = sub {
+        my ($ok, $text) = @_ == 2 ? @_ : (0, 'a check without an answer or a text: ' . join(' ', @_));
+        push @r, ($ok && length $text ? 'ok    ' : 'FAIL  ') . clean($text);
+    };
     my ($state, $why) = ask($app, $user);
     my $first = $state;
-    $check->($state =~ /^(?:ready|needed|licence)$/, "dry run as $user->{name}: $state: $why" . ($state eq 'ready' ? '; nothing to do' : ''));
+    $check->(scalar($state =~ /^(?:ready|needed|licence)$/), "dry run as $user->{name}: $state: $why" . ($state eq 'ready' ? '; nothing to do' : ''));
     my ($busy, $hold) = hold_idle($user);
     release($hold) if $hold;
-    $check->($busy =~ /^(?:idle|a build is running|a phone is claimed|mac-device is in use)$/, "builds and phones: $busy");
+    $check->(scalar($busy =~ /^(?:idle|a build is running|a phone is claimed|mac-device is in use)$/), "builds and phones: $busy");
     # A made-up, unsigned Xcode whose xcodebuild would leave a mark if anything ran it: first with every file root's,
     # then with one the login user owns.
     my $path = "$DIR/made-up";
@@ -383,12 +392,12 @@ sub self_test {
     for ($ROOT_UID, $user->{uid}) {
         chown($_, -1, "$path/xcodebuild");
         my ($not, $because) = prepare("$DIR/made-up/Xcode.app");
-        $check->(($not // '') eq 'refused' && !-e "$DIR/made-up/ran", 'a made-up unsigned Xcode, its files '
+        $check->(scalar(($not // '') eq 'refused' && !-e "$DIR/made-up/ran"), 'a made-up unsigned Xcode, its files '
             . ($_ == $ROOT_UID ? "root's: " : "partly $user->{name}'s: ") . ($not ? "$not: $because" : 'ACCEPTED'));
     }
     command({ limit => $ASK }, "$T/bin/rm", '-rf', "$DIR/made-up");
     my $other = signed_by_apple("$T/System/Applications/TextEdit.app");
-    $check->(defined $other && !$other, "Apple's TextEdit is not taken for Xcode");
+    $check->(scalar(defined $other && !$other), "Apple's TextEdit is not taken for Xcode");
     my $t = time;
     my ($not, $because) = prepare($app);
     $check->(!$not, 'the installed Xcode: ' . ($not ? "$not: $because" : 'copied and verified in ' . (time - $t) . ' s'));
@@ -396,7 +405,7 @@ sub self_test {
         ($state, $why) = ask($COPY);
         $check->($state eq $first, version() . " as root, from the verified copy: $state: $why");
     }
-    $check->(remove_copy(), 'the copy was removed');
+    $check->(scalar(remove_copy()), 'the copy was removed');
     write_file("$DIR/self-test.result", 0644, join("\n", @r) . "\n");
 }
 
@@ -528,12 +537,12 @@ sub verify {
     if (open(my $fh, '<', "$DIR/commit")) { chomp(my $c = <$fh> // ''); print "      installed from commit $c\n" }
     if (open(my $fh, '<', "$DIR/self-test.result")) {
         print "      the daemon's own test, when it was installed:\n";
-        while (<$fh>) { $bad++ unless /^ok /; print }
+        while (<$fh>) { $bad++ unless /^ok {4}\S/; print }
     } else {
         $say->(0, 'the daemon has not tested itself');
     }
     my $s = read_state();
-    print '      now: ', $s->{state} // 'no state', ': ', $s->{detail} // '', "\n";
+    $say->(scalar(($s->{state} // '') =~ /^(?:ready|waiting|installing)$/), 'now: ' . ($s->{state} // 'no state') . ': ' . ($s->{detail} // ''));
     print $bad ? "xcode-setup: $bad FAILED\n" : "xcode-setup: all checks passed\n";
     exit($bad ? 1 : 0);
 }

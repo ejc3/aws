@@ -983,7 +983,9 @@ class DeviceHealth(Base):
         self.env["MAC_DEVICE_LIST"] = str(fake)
 
     def health(self, now=1000000, **env):
-        return self.run_(BIN / "mac-device", "health", env=dict(self.env, MAC_DEVICE_NOW=str(now), **env))
+        r = self.run_(BIN / "mac-device", "health", env=dict(self.env, MAC_DEVICE_NOW=str(now), **env))
+        self.assertEqual(r.stderr, "", "no Perl warnings")
+        return r
 
     def phone(self, state="connected"):
         return f"{self.LIST}\nexample-phone   example.local   {self.UDID}   {state}   iPhone (iPhone15,3)   physical"

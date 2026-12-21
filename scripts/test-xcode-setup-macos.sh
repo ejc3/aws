@@ -1,0 +1,126 @@
+#!/bin/bash
+# scripts/mac/xcode-setup on a real Mac, as real root, under real launchd, with a real Xcode: what the stand-ins of
+# test-xcode-setup.py cannot show. It installs a root daemon and removes Xcode's component receipts, so it runs only on a
+# disposable CI runner (.github/workflows/mac-xcode-setup.yml), whose sudo needs no password.
+set -euo pipefail
+[ "$(uname -s)" = Darwin ] && [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] \
+  || { echo "only for a disposable GitHub-hosted macOS runner" >&2; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=/Library/com.ejc3.xcode-setup
+app=$HOME/Applications/Xcode.app
+prefs=/Library/Preferences/com.apple.dt.Xcode
+work=$(mktemp -d)
+step() { printf '\n=== %s\n' "$*"; }
+die() { echo "FAILED: $*" >&2; cat "$dir/state" "$dir/log" >&2 || true; exit 1; }
+# Wait for the daemon to say so. 15 minutes is a hang guard, not a timing assumption.
+await() {
+  local n=0
+  until grep -Eq "$1" "$dir/state" 2>/dev/null; do n=$((n + 1)); [ $n -lt 900 ] || die "the state never matched: $1"; sleep 1; done
+  cat "$dir/state"
+}
+# What an App Store update does as far as launchd sees: version.plist changes.
+update() { sudo touch "$app/Contents/version.plist"; }
+ask() { "$app/Contents/Developer/usr/bin/xcodebuild" "$@"; }
+
+# "ssh mini CMD" is this machine's login shell, as sshd would start it.
+mkdir "$work/bin"
+printf '#!/bin/bash\nfor c; do :; done\nexec /bin/zsh -c "$c"\n' > "$work/bin/ssh"
+chmod 755 "$work/bin/ssh"
+setup() { PATH="$work/bin:$PATH" "$root/scripts/mac-setup.sh" mini --xcode-setup "$@" < /dev/null; }
+
+step "An Xcode as the App Store leaves it: in ~/Applications, every file root's"
+sw_vers
+mkdir -p "$HOME/Applications"
+cp -c -R "$(readlink -f /Applications/Xcode.app)" "$app"
+sudo chown -h -R root:wheel "$app"
+ask -license check
+ask -checkFirstLaunchStatus
+
+step "Install by the documented command, and verify"
+commit=$(git -C "$root" rev-parse HEAD)
+setup install "$commit"
+setup verify | tee "$work/verify"
+grep -q "ok    dry run as $(id -un): ready: .*nothing to do" "$work/verify"
+grep -q "ok    builds and phones: idle" "$work/verify"
+grep -q "ok    a made-up unsigned Xcode, its files root's: refused: it does not carry Apple's signature" "$work/verify"
+grep -q "ok    a made-up unsigned Xcode, its files partly $(id -un)'s: refused: root does not own every file" "$work/verify"
+grep -q "ok    Xcode .* as root, from the verified copy: ready" "$work/verify"
+grep -q "xcode-setup: all checks passed" "$work/verify"
+if grep -q FAIL "$work/verify"; then die "verify"; fi
+
+step "An update: components missing, a build running. It waits, then installs them from the copy"
+receipt=
+rc=0
+for id in $(pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(XcodeSystemResources|MobileDevice|CoreTypes)'); do
+  sudo pkgutil --forget "$id"
+  rc=0; ask -checkFirstLaunchStatus || rc=$?
+  echo "without $id: -checkFirstLaunchStatus exits $rc"
+  [ $rc = 0 ] || { receipt=$id; break; }
+done
+[ -n "$receipt" ] && [ "$rc" = 69 ] || die "nothing made Xcode ask for its components"
+mkfifo "$work/end"
+"$root/scripts/mac/bin/mac-build" /bin/sh -c "echo > '$work/building'; read x < '$work/end'" &
+build=$!
+until [ -e "$work/building" ]; do sleep 1; done
+update
+await '^detail=to install Xcode.s components: a build is running$'
+"$root/scripts/mac/bin/mac-device" --status 2> "$work/err" | tee "$work/status"
+grep -q "com.ejc3.xcode-setup installs them by itself; it last said: waiting" "$work/status"
+[ ! -s "$work/err" ] || { cat "$work/err"; die "mac-device printed warnings"; }
+echo > "$work/end"
+wait $build
+await "^detail=installed Xcode .*'s components$"
+pkgutil --pkg-info "$receipt"
+ask -checkFirstLaunchStatus
+
+step "A licence to accept: it stops, and installs nothing"
+sudo defaults export "$prefs" "$work/prefs.plist"
+sudo defaults delete "$prefs"
+rc=0; ask -license check || rc=$?
+[ $rc = 69 ] || die "-license check exits $rc without an accepted licence"
+sudo pkgutil --forget "$receipt"
+update
+await '^state=licence$'
+if pkgutil --pkg-info "$receipt"; then die "it installed without a licence"; fi
+if ask -license check; then die "the licence was accepted"; fi
+sudo defaults import "$prefs" "$work/prefs.plist"
+ask -license check
+update
+await '^state=ready$'
+pkgutil --pkg-info "$receipt"
+
+step "A bundle the login user swapped in: asked with that user's rights, never run as root"
+sudo mv "$app" "$work/real.app"
+mkdir -p "$app/Contents/Developer/usr/bin"
+for group in wheel admin; do
+  echo secret > "$work/$group"
+  sudo chown "root:$group" "$work/$group"
+  sudo chmod 040 "$work/$group"
+done
+cat > "$app/Contents/Developer/usr/bin/xcodebuild" <<SWAPPED
+#!/bin/sh
+{ echo "uid=\$(id -u) ruid=\$(id -ru) gid=\$(id -g)"
+  /bin/cat '$work/wheel' 2>/dev/null && echo "READ wheel's file"
+  /bin/cat '$work/admin' 2>/dev/null && echo "READ admin's file"
+  /bin/ls /private/var/root >/dev/null 2>&1 && echo "READ root's home"
+  /usr/bin/touch '$dir/planted' 2>/dev/null && echo "WROTE the daemon's folder"
+} >> /tmp/swapped-ran
+[ "\$1" = -license ] && exit 0
+exit 69
+SWAPPED
+chmod 755 "$app/Contents/Developer/usr/bin/xcodebuild"
+cp "$work/real.app/Contents/version.plist" "$work/real.app/Contents/Info.plist" "$app/Contents/"
+sudo launchctl kickstart system/com.ejc3.xcode-setup
+await '^state=refused$'
+sort -u /tmp/swapped-ran
+[ "$(sort -u /tmp/swapped-ran)" = "uid=$(id -u) ruid=$(id -u) gid=$(id -g)" ] || die "the swapped bundle had more than the login user's rights"
+rm -rf "$app"
+sudo mv "$work/real.app" "$app"
+
+step "Install again over itself, verify, uninstall"
+setup install "$commit"
+setup verify
+setup uninstall
+for left in "$dir" /Library/LaunchDaemons/com.ejc3.xcode-setup.plist; do [ ! -e "$left" ] || die "$left is left"; done
+if launchctl print system/com.ejc3.xcode-setup >/dev/null 2>&1; then die "the daemon is still loaded"; fi
+printf '\nall passed\n'

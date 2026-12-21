@@ -268,8 +268,8 @@ if ($cmd eq 'health') {
     my $h = read_health();
     my %next = (checked => $t);
     # No list, and no hang: said as it is, and nothing restarted.
-    ($next{state}, $next{why}) = $missing ? @$missing
-        : !hung($out, $timed) && $rc && $out !~ /physical/ ? ('unlisted', unlisted($out, $rc)) : ();
+    @next{qw(state why)} = @$missing if $missing;
+    @next{qw(state why)} = ('unlisted', unlisted($out, $rc)) if !$missing && !hung($out, $timed) && $rc && $out !~ /physical/;
     if ($next{why}) {
         my $same = ($h->{state} // '') eq $next{state};
         $next{since} = $same ? $h->{since} // $t : $t;

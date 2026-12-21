@@ -493,7 +493,52 @@ class Install(MadeUpMac):
         self.kickstart()
         r = self.tool("verify")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("its files root's: ACCEPTED", r.stdout)
+        self.assertEqual(r.stdout.count("FAIL  a made-up unsigned Xcode, its files root's: ACCEPTED"), 2, r.stdout)
+
+    def failing_check(self, text):
+        """Installed and self-tested as things are now: verify fails, and says FAIL beside this text."""
+        self.install()
+        self.kickstart()
+        r = self.tool("verify")
+        self.assertEqual((r.returncode, r.stderr), (1, ""), r.stdout)
+        self.assertRegex(r.stdout, rf"(?m)^FAIL  .*{text}")
+        for line in r.stdout.splitlines():
+            self.assertNotRegex(line, r"^(ok|FAIL)\s*$", "a check says what it checked")
+
+    def test_the_self_test_fails_when_the_login_users_question_goes_unanswered(self):
+        self.answer(licence=126)
+        self.failing_check(f"dry run as {ME}: unknown: xcodebuild -license check exited 126")
+
+    def test_the_self_test_fails_when_builds_cannot_be_checked(self):
+        (self.home / ".local/state/mac-build/admission.lock").mkdir()
+        self.failing_check("builds and phones: .*admission.lock")
+
+    def test_the_self_test_fails_when_another_app_passes_for_xcode(self):
+        self.script("usr/bin/codesign", CODESIGN.replace("for app; do :; done", 'for app; do :; done\ncase "$app" in *TextEdit*) exit 0 ;; esac'))
+        self.failing_check("Apple's TextEdit is not taken for Xcode")
+
+    def test_the_self_test_fails_when_the_installed_xcode_is_refused(self):
+        self.make_xcode(signer=None)
+        self.failing_check("the installed Xcode: refused: .*not signed at all")
+
+    def test_the_self_test_fails_when_the_copy_answers_otherwise(self):
+        self.answer(first_copy=69)
+        self.failing_check("Xcode 99.1 as root, from the verified copy: needed")
+
+    def test_the_self_test_fails_when_the_copy_stays(self):
+        self.script("bin/rm", '#!/bin/sh\ncase "$*" in *copy.*) exit 1 ;; esac\nexec /bin/rm "$@"\n')
+        self.install()
+        subprocess.run([str(self.t / "bin/launchctl"), "kickstart"], env=self.env, timeout=GUARD)  # it ends in an error too
+        self.assertRegex((self.dir / "self-test.result").read_text(), "(?m)^FAIL  the copy was removed$")
+
+    def test_a_check_without_a_text_is_a_failure(self):
+        # The first version on the Mac printed "ok" and nothing else for two checks that had failed.
+        self.install()
+        self.kickstart()
+        (self.dir / "self-test.result").write_text("ok    \n")
+        r = self.tool("verify")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("1 FAILED", r.stdout)
 
     def test_a_folder_others_may_write_is_not_installed_into(self):
         (self.t / "Library").chmod(0o775)
