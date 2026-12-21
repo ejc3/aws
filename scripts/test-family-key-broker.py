@@ -516,8 +516,16 @@ class ModuleShapeTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
-    def test_every_environment_is_off_until_its_issuer_is_set(self):
-        self.assertRegex(WIRING, r"family_key_broker_federation = \{\n    stage = null\n  \}")
+    def test_staging_trusts_exactly_its_own_issuer_and_no_other_environment_is_on(self):
+        federation = WIRING[WIRING.index("  family_key_broker_federation = {"):]
+        federation = federation[:federation.index("\n  }\n")]
+        self.assertEqual(re.findall(r"(?m)^    (\w+) = ", federation), ["stage"])
+        # What the service signs with: dolphin-labs services/identity/wrangler.jsonc env.staging, changed in the same review.
+        for line in ('issuer_url = "https://family-identity-stage.dolphin-labs.dev/aws-federation"',
+                     'audience   = "sts.amazonaws.com"',
+                     'subject    = "family-identity-stage:key-broker"',
+                     'person_token_issuers = ["https://family-identity-stage.dolphin-labs.dev"]'):
+            self.assertIn(line, federation)
         self.assertIn('for_each = local.family_key_broker_federation.stage == null ? {} : { stage = local.family_key_broker_federation.stage }', WIRING)
 
     def test_staging_is_in_the_staging_account_administered_by_this_repositorys_role(self):
