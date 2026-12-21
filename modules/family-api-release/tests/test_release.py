@@ -67,19 +67,23 @@ class Ecs:
         self.rollout = "COMPLETED"
         self.updated = []
         self.lost_response = False
+        self.reported_revision = None
+        self.deployment_id = 1
 
     def describe_services(self, *, cluster, services):
         assert cluster == "family-prod" and services == ["family-prod"]
+        revision = self.reported_revision or self.current
         return {
             "services": [{
                 "serviceArn": SERVICE,
-                "taskDefinition": self.current,
+                "taskDefinition": revision,
                 "status": "ACTIVE",
                 "desiredCount": self.desired,
                 "runningCount": self.desired,
                 "deployments": [{
                     "status": "PRIMARY",
-                    "taskDefinition": self.current,
+                    "id": str(1 if self.reported_revision else self.deployment_id),
+                    "taskDefinition": revision,
                     "rolloutState": self.rollout,
                 }],
             }]
@@ -99,10 +103,15 @@ class Ecs:
     def update_service(self, *, cluster, service, taskDefinition):
         assert cluster == service == "family-prod"
         self.updated.append(taskDefinition)
+        if self.current != taskDefinition:
+            self.deployment_id += 1
         self.current = taskDefinition
         if self.lost_response:
             raise TimeoutError("response lost after the service changed")
-        return {"service": {"taskDefinition": taskDefinition}}
+        return {"service": {
+            "taskDefinition": taskDefinition,
+            "deployments": [{"status": "PRIMARY", "id": str(self.deployment_id), "taskDefinition": taskDefinition}],
+        }}
 
 
 class BarrierTests(unittest.TestCase):
@@ -203,6 +212,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result["phase"], "submitted")
         self.assertEqual(len(self.ecs.definitions), 2)
         self.assertEqual(self.ecs.updated, [TASK + "2"])
+
+    def test_lost_update_response_and_stale_baseline_cannot_complete_a_rollback(self):
+        self.ecs.lost_response = True
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.ecs.lost_response = False
+        self.ecs.reported_revision = TASK + "1"
+        self.assertEqual(self.ecs.current, TASK + "2")  # ECS accepted the request but reads lag.
+
+        with self.assertRaisesRegex(ValueError, "ECS submission is uncertain"):
+            self.dispatch("rollback")
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "submitting")
+        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+            self.promote(THIRD, 3)
+        self.assertEqual(self.ecs.updated, [TASK + "2"])
+
+        self.ecs.reported_revision = None  # The pending candidate is now visible.
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+
+    def test_acknowledged_update_and_stale_baseline_must_request_rollback(self):
+        self.promote()
+        self.ecs.reported_revision = TASK + "1"
+        self.assertEqual(self.ecs.current, TASK + "2")
+
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+        self.assertEqual(self.ecs.current, TASK + "1")
+        self.ecs.reported_revision = None
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
 
     def test_same_run_cannot_change_candidate_and_later_run_cannot_steal_pending_release(self):
         self.promote()
@@ -311,10 +351,12 @@ class ReleaseTests(unittest.TestCase):
             self.promote_settings(revision)
         self.ecs.current = TASK + "1"  # ECS circuit breaker restored the baseline.
         self.ecs.lost_response = False
-        with self.assertRaisesRegex(ValueError, "Roll back this run before retrying in a new workflow run"):
+        with self.assertRaisesRegex(ValueError, "ECS submission is uncertain"):
             self.promote_settings(revision)
+        with self.assertRaisesRegex(ValueError, "ECS submission is uncertain"):
+            self.dispatch("rollback")
         self.assertEqual(self.ecs.updated, [revision])
-        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "submitting")
 
     def test_retry_rechecks_approval_before_the_first_ecs_update(self):
         revision = self.prepare_settings()
