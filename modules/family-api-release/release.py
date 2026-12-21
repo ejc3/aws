@@ -100,10 +100,11 @@ class Release:
         if record["phase"] != "rolling_back":
             return record["phase"] in ("confirmed", "rolled_back")
         # The restored release can itself be broken, and then this rollback never completes. Once
-        # ECS runs the deployment it acknowledged, a new run may replace it.
-        acknowledged = record.get("rollback_deployment_id")
-        current = self.primary_deployment(self.service(), record["baseline"]).get("id")
-        return acknowledged is not None and current == acknowledged
+        # ECS has settled on the deployment it acknowledged, a new run may replace it. Not sooner:
+        # if the new run failed, ECS would go back past an unfinished restore to the bad release.
+        current = self.primary_deployment(self.service(), record["baseline"])
+        return ("rollback_deployment_id" in record and current.get("id") == record["rollback_deployment_id"]
+                and current.get("rolloutState") in ("COMPLETED", "FAILED"))
 
     def confirm_bootstrap(self, event):
         service = self.service()
@@ -185,7 +186,8 @@ class Release:
             raise ValueError("The selected digest has no successful staging smoke receipt")
         result = self.ecr.batch_get_image(repositoryName=self.repository_name, imageIds=[{"imageDigest": digest}])
         images = result.get("images", [])
-        if result.get("failures") or len(images) != 1 or images[0]["imageId"]["imageDigest"] != digest:
+        # One digest can carry several tags, and so come back more than once.
+        if result.get("failures") or {image["imageId"]["imageDigest"] for image in images} != {digest}:
             raise ValueError("The selected digest is absent from the production repository")
 
     def service(self):
@@ -233,15 +235,15 @@ class Release:
     def submit(self, record):
         target = record["target"]
         if record["phase"] == "submitting":
-            # The earlier request got no answer. Seeing a revision that never ran before settles
+            # The earlier request got no answer. Seeing the revision this run registered settles
             # it. Seeing the baseline does not: the write may have been lost, still be landing, or
-            # have failed and been reverted. Nor does seeing a revision that ran in the past.
-            # Never send it twice. This run's rollback is the way out.
+            # have failed and been reverted. Nor does seeing any other revision, which can have
+            # run before. Never send it twice. This run's rollback is the way out.
             service = self.service()
-            if service["taskDefinition"] != target or record["request"]["action"] == "promote_previous":
+            if service["taskDefinition"] != target or record["request"]["action"] != "promote":
                 raise ValueError("ECS submission is uncertain. Request rollback with this run number.")
             record["deployment_id"] = self.primary_deployment(service, target).get("id")
-        elif target != record["baseline"]:
+        else:
             self.save(record, "submitting")
             try:
                 self.service_in(record)
@@ -265,8 +267,7 @@ class Release:
 
             # Reading the baseline is not proof that it will stay: an unanswered candidate may
             # still be landing. Every rollback request asks ECS for the baseline, and only the
-            # deployment ECS names in reply can finish it. ECS answers a request for the revision
-            # it already runs with the existing deployment, so asking again restarts nothing.
+            # deployment ECS names in reply can finish it.
             baseline = record["baseline"]
             record["rollback_deployment_id"] = self.request(baseline)
             self.save(record, "rolling_back")
@@ -312,12 +313,19 @@ class Release:
         return service
 
     def request(self, revision):
-        """Ask ECS to run a revision, and return the deployment it answers with."""
-        changed = self.ecs.update_service(cluster=FAMILY, service=FAMILY, taskDefinition=revision)["service"]
-        deployment = self.primary_deployment(changed, revision).get("id")
-        if not deployment:
+        """Ask ECS to run a revision, and return the ID of the deployment it answers with.
+
+        ECS answers a request for the revision it already runs with the existing deployment, so
+        asking again restarts nothing. A failed deployment starts no more tasks, so replace it.
+        """
+        service = {"cluster": FAMILY, "service": FAMILY, "taskDefinition": revision}
+        deployment = self.primary_deployment(self.ecs.update_service(**service)["service"], revision)
+        if deployment.get("rolloutState") == "FAILED":
+            changed = self.ecs.update_service(**service, forceNewDeployment=True)["service"]
+            deployment = self.primary_deployment(changed, revision)
+        if not deployment.get("id"):
             raise RuntimeError("ECS did not acknowledge the requested revision. Request rollback with this run number.")
-        return deployment
+        return deployment["id"]
 
     def save(self, record, phase):
         record["phase"] = phase

@@ -61,7 +61,7 @@ class Ecr:
         digest = imageIds[0]["imageDigest"]
         if digest not in self.images.values():
             return {"images": [], "failures": [{"failureCode": "ImageNotFound"}]}
-        return {"images": [{"imageId": {"imageDigest": digest}}]}
+        return {"images": [{"imageId": {"imageDigest": digest, "imageTag": tag}} for tag in ("first", "second")]}
 
 
 class Ecs:
@@ -128,17 +128,23 @@ class Ecs:
             self.deployment_id += 1
         self.current = revision
 
-    def update_service(self, *, cluster, service, taskDefinition):
+    def update_service(self, *, cluster, service, taskDefinition, forceNewDeployment=False):
         assert cluster == service == "family-prod"
         self.updated.append(taskDefinition)
         if self.lost_request:
             raise TimeoutError("request lost before it reached ECS")
         self.deploy(taskDefinition)
+        if forceNewDeployment:
+            self.deployment_id += 1
+            self.rollout = "IN_PROGRESS"
         if self.lost_response:
             raise TimeoutError("response lost after the service changed")
         return {"service": {
             "taskDefinition": taskDefinition,
-            "deployments": [{"status": "PRIMARY", "id": str(self.deployment_id), "taskDefinition": taskDefinition}],
+            "deployments": [{
+                "status": "PRIMARY", "id": str(self.deployment_id), "taskDefinition": taskDefinition,
+                "rolloutState": self.rollout,
+            }],
         }}
 
 
@@ -421,6 +427,47 @@ class ReleaseTests(unittest.TestCase):
                     self.dispatch("confirm", 3)
                 self.assertEqual(self.journal.items["family-prod"]["last_good"]["task_definition"], TASK + "2")
 
+    def test_a_new_run_waits_for_an_unfinished_restore(self):
+        self.promote()
+        self.ecs.rollout = "IN_PROGRESS"
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+            self.promote(THIRD, 3)
+        self.ecs.rollout = "FAILED"
+        self.assertEqual(self.promote(THIRD, 3)["phase"], "submitted")
+
+    def test_a_failed_restore_is_deployed_again(self):
+        self.promote()
+        self.ecs.rollout = "IN_PROGRESS"
+        self.dispatch("rollback")
+        self.ecs.rollout, self.ecs.running = "FAILED", 0
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.assertEqual((self.ecs.deployment_id, self.ecs.rollout), (4, "IN_PROGRESS"))
+        self.ecs.rollout, self.ecs.running = "COMPLETED", 1
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.assertEqual(self.ecs.deployment_id, 4)
+
+    def test_promoting_the_live_commit_replaces_its_failed_deployment(self):
+        self.ecs.rollout, self.ecs.running = "FAILED", 0
+        self.promote(BASE)
+        self.assertEqual((self.ecs.current, self.ecs.deployment_id), (TASK + "1", 2))
+        self.ecs.rollout, self.ecs.running = "COMPLETED", 1
+        self.assertEqual(self.dispatch("confirm")["phase"], "confirmed")
+
+    def test_an_old_deployment_of_a_settings_revision_cannot_answer_for_a_lost_request(self):
+        revision = self.prepare_settings()
+        self.promote_settings(revision)
+        self.dispatch("rollback")
+        self.ecs.lost_request = True
+        with self.assertRaises(TimeoutError):
+            self.promote_settings(revision, run=3)
+        self.ecs.lost_request = False
+        self.ecs.reported_revision = revision  # A stale read of run 2's deployment.
+        with self.assertRaisesRegex(ValueError, "Request rollback with this run number"):
+            self.promote_settings(revision, run=3)
+        self.ecs.reported_revision = None
+        self.assertEqual(self.dispatch("rollback", 3)["phase"], "rolled_back")
+
     def test_a_failed_check_before_the_ecs_request_can_be_retried(self):
         with patch.object(self.ecr, "batch_get_image", side_effect=[
             self.ecr.batch_get_image(repositoryName="family-prod/api", imageIds=[{"imageDigest": IMAGES[NEXT]}]),
@@ -536,7 +583,7 @@ class ReleaseTests(unittest.TestCase):
             self.promote_settings(revision)
         self.assertEqual(self.ecs.updated, [])
 
-    def test_retry_keeps_the_approved_settings_revision_after_lost_ecs_response(self):
+    def test_a_lost_settings_response_is_rolled_back_and_promoted_by_a_new_run(self):
         revision = self.prepare_settings()
         self.ecs.lost_response = True
         with self.assertRaises(TimeoutError):
@@ -545,9 +592,11 @@ class ReleaseTests(unittest.TestCase):
         self.ecs.lost_response = False
         with self.assertRaisesRegex(ValueError, "same run cannot change"):
             self.promote_settings(TASK + "13")
-        result = self.promote_settings(revision)
-        self.assertEqual(result["phase"], "submitted")
+        with self.assertRaisesRegex(ValueError, "Request rollback with this run number"):
+            self.promote_settings(revision)
         self.assertEqual(self.ecs.updated, [revision])
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.assertEqual(self.promote_settings(revision, run=3)["phase"], "submitted")
 
     def test_retry_does_not_resubmit_a_failed_arn_after_ecs_restores_the_baseline(self):
         revision = self.prepare_settings()

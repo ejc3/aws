@@ -347,14 +347,14 @@ Use the production account's operator role, and the journal's `run_number` for `
 
 | Reply | Meaning | Next |
 | --- | --- | --- |
-| `rolling_back` | ECS accepted the last healthy revision, which is not steady yet | wait, then send the same request again. If that revision is itself broken now, a new run may replace it |
+| `rolling_back` | ECS accepted the last healthy revision, which is not steady yet | wait, then send the same request again; it also redeploys a restore that ECS marked failed. If that revision is itself broken now, a new run may replace it once ECS stops deploying it |
 | `rolled_back` | ECS acknowledged the last healthy revision and it is running and healthy | smoke it from outside; then a new run may release |
 | "active with one desired task" | the service is stopped | PRODUCTION.md section 6, "Attaching a reviewed revision while stopped" |
 | "Another deployment changed" | ECS runs a revision this run did not submit | restore the recorded revision, below, then send the same request again |
 
 This covers a release ECS never answered (`submitting` in the journal). If the candidate shows up in ECS, repeating the
-promotion carries on (except `promote_previous`, whose revision has run before, so seeing it proves nothing). If it
-never does, the broker refuses to send it twice and never reports it as released: the
+promotion of an image carries on. (`promote_previous` and `promote_settings` go straight to rollback: their revision can
+have run before, so seeing it proves nothing.) If it never does, the broker refuses to send it twice and never reports it as released: the
 rollback asks ECS for the last healthy revision, waits for that acknowledged deployment, and ends at `rolled_back`. If
 the lost request takes effect even after that, the same rollback request works again. A new run can then promote the same
 commit.
@@ -366,7 +366,7 @@ with other dispatch paused, read `last_good.task_definition` from the journal wi
 smoke it from outside. Releases then work again.
 
 ```bash
-aws ecs update-service --cluster family-prod --service family-prod --task-definition LAST_GOOD_ARN
+aws ecs update-service --cluster family-prod --service family-prod --task-definition LAST_GOOD_ARN --force-new-deployment
 ```
 
 **When a confirmed release breaks later**, its run is over and `rollback` is refused. Start a new run with

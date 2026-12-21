@@ -88,6 +88,8 @@ resource "aws_iam_role_policy" "deploy" {
       },
       { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.release.arn },
       { Effect = "Allow", Action = "dynamodb:GetItem", Resource = aws_dynamodb_table.stage_tested.arn },
+      # The workflow checks that ECS runs the exact revision before and after each outside smoke.
+      { Effect = "Allow", Action = "ecs:DescribeServices", Resource = local.service },
       {
         Effect   = "Allow", Action = ["rds:CreateDBSnapshot", "rds:DescribeDBSnapshots"]
         Resource = ["${local.rds}:db:${local.prod}", "${local.rds}:snapshot:${local.prod}-predeploy-*"]

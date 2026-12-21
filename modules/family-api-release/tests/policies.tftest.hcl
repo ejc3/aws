@@ -140,7 +140,7 @@ run "the_production_workflow_and_stage_smoke_cannot_do_each_others_work" {
       one(jsondecode(aws_iam_role_policy.stage_attest.policy).Statement).Action == "dynamodb:PutItem" &&
       one(jsondecode(aws_iam_role_policy.stage_attest.policy).Statement).Resource == aws_dynamodb_table.stage_tested.arn &&
       github_repository_environment_deployment_policy.stage_proof_main.branch_pattern == "main" &&
-      !can(regex("dynamodb:PutItem|ecs:|iam:|secretsmanager:|kms:", aws_iam_role_policy.deploy.policy))
+      !can(regex("dynamodb:PutItem|\"ecs:[^D]|iam:|secretsmanager:|kms:", aws_iam_role_policy.deploy.policy))
     )
     error_message = "The staging workflow must only attest, and the production workflow must not attest or update ECS directly."
   }
@@ -224,6 +224,7 @@ run "each_role_is_granted_exactly_these_actions" {
             "ecr:BatchGetImage arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
             "lambda:InvokeFunction arn:aws:lambda:us-west-1:111122223333:function:family-prod-api-release",
             "dynamodb:GetItem arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-stage-tested",
+            "ecs:DescribeServices arn:aws:ecs:us-west-1:111122223333:service/family-prod/family-prod",
             "rds:CreateDBSnapshot arn:aws:rds:us-west-1:111122223333:db:family-prod",
             "rds:CreateDBSnapshot arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*",
             "rds:DescribeDBSnapshots arn:aws:rds:us-west-1:111122223333:db:family-prod",
