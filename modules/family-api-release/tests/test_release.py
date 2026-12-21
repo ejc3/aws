@@ -21,15 +21,35 @@ class Table:
     def __init__(self, items=None):
         self.items = copy.deepcopy(items or {})
         self.fail_on_phase = None
+        self.delay_on_phase = None
+        self.delayed = None
 
     def get_item(self, *, Key, ConsistentRead):
         assert ConsistentRead
         return {"Item": copy.deepcopy(self.items.get(next(iter(Key.values())), {}))}
 
-    def put_item(self, *, Item):
+    def put_item(self, *, Item, **condition):
         if self.fail_on_phase is not None and Item.get("phase") == self.fail_on_phase:
             raise TimeoutError("journal write failed before persistence")
+        if self.delay_on_phase is not None and Item.get("phase") == self.delay_on_phase:
+            self.delayed = dict(copy.deepcopy(condition), Item=copy.deepcopy(Item))
+            raise TimeoutError("journal write still in flight")
+        self.write(Item=Item, **condition)
+
+    def write(self, *, Item, ConditionExpression, ExpressionAttributeNames, ExpressionAttributeValues=None):
+        stored = self.items.get(Item["service"])
+        if ConditionExpression == "attribute_not_exists(#key)":
+            met = ExpressionAttributeNames == {"#key": "service"} and stored is None
+        else:
+            assert ConditionExpression == "#key = :read" and ExpressionAttributeNames == {"#key": "version"}
+            met = stored is not None and stored["version"] == ExpressionAttributeValues[":read"]
+        if not met:
+            raise ConditionFailed("the journal changed since it was read")
         self.items[Item["service"]] = copy.deepcopy(Item)
+
+
+class ConditionFailed(Exception):
+    pass
 
 
 class Ecr:
@@ -337,6 +357,23 @@ class ReleaseTests(unittest.TestCase):
             self.promote(THIRD, 3)
         self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
 
+    def test_a_restored_release_that_breaks_is_not_still_reported_rolled_back(self):
+        self.promote()
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.ecs.running = 0
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.assertEqual(self.promote(THIRD, 3)["phase"], "submitted")
+
+    def test_a_journal_write_that_lands_late_cannot_undo_the_recovery(self):
+        self.journal.delay_on_phase = "submitted"
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.journal.delay_on_phase = None
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        with self.assertRaises(ConditionFailed):
+            self.journal.write(**self.journal.delayed)
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "rolled_back")
+
     def test_a_failed_check_before_the_ecs_request_can_be_retried(self):
         with patch.object(self.ecr, "batch_get_image", side_effect=[
             self.ecr.batch_get_image(repositoryName="family-prod/api", imageIds=[{"imageDigest": IMAGES[NEXT]}]),
@@ -497,8 +534,8 @@ class ReleaseTests(unittest.TestCase):
                 revision = self.prepare_settings()
                 put = self.journal.put_item
 
-                def record_and_change_proof(*, Item):
-                    put(Item=Item)
+                def record_and_change_proof(*, Item, **condition):
+                    put(Item=Item, **condition)
                     if Item["phase"] == "submitting":
                         if changed == "approval":
                             self.ecs.definitions[revision]["tags"].pop()

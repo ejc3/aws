@@ -204,3 +204,80 @@ run "the_broker_can_only_roll_family_production_and_cannot_read_secrets" {
     error_message = "The release journal and staging receipts must survive the switch being turned off."
   }
 }
+
+# Every action and resource each role is granted, so a new or wider grant has to be added here.
+run "each_role_is_granted_exactly_these_actions" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for role in [
+        {
+          policy = aws_iam_role_policy.deploy.policy
+          grants = [
+            "ecr:GetAuthorizationToken *",
+            "ecr:BatchCheckLayerAvailability arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
+            "ecr:InitiateLayerUpload arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
+            "ecr:UploadLayerPart arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
+            "ecr:CompleteLayerUpload arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
+            "ecr:PutImage arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
+            "ecr:BatchGetImage arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
+            "lambda:InvokeFunction arn:aws:lambda:us-west-1:111122223333:function:family-prod-api-release",
+            "dynamodb:GetItem arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-stage-tested",
+            "rds:CreateDBSnapshot arn:aws:rds:us-west-1:111122223333:db:family-prod",
+            "rds:CreateDBSnapshot arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*",
+            "rds:DescribeDBSnapshots arn:aws:rds:us-west-1:111122223333:db:family-prod",
+            "rds:DescribeDBSnapshots arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*",
+          ]
+        },
+        {
+          policy = aws_iam_role_policy.stage_pull.policy
+          grants = [
+            "ecr:GetAuthorizationToken *",
+            "ecr:BatchGetImage arn:aws:ecr:us-west-1:333322221111:repository/family/api",
+            "ecr:GetDownloadUrlForLayer arn:aws:ecr:us-west-1:333322221111:repository/family/api",
+            "ecr:DescribeImages arn:aws:ecr:us-west-1:333322221111:repository/family/api",
+          ]
+        },
+        {
+          policy = aws_iam_role_policy.stage_attest.policy
+          grants = ["dynamodb:PutItem arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-stage-tested"]
+        },
+        {
+          policy = aws_iam_role_policy.release.policy
+          grants = [
+            "logs:CreateLogStream ${aws_cloudwatch_log_group.release.arn}:*",
+            "logs:PutLogEvents ${aws_cloudwatch_log_group.release.arn}:*",
+            "dynamodb:GetItem arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-stage-tested",
+            "dynamodb:GetItem arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-release",
+            "dynamodb:PutItem arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-release",
+            "ecr:BatchGetImage arn:aws:ecr:us-west-1:111122223333:repository/family-prod/api",
+            "ecs:DescribeServices arn:aws:ecs:us-west-1:111122223333:service/family-prod/family-prod",
+            "ecs:UpdateService arn:aws:ecs:us-west-1:111122223333:service/family-prod/family-prod",
+            "ecs:DescribeTaskDefinition *",
+            "ecs:RegisterTaskDefinition arn:aws:ecs:us-west-1:111122223333:task-definition/family-prod:*",
+            "ecs:TagResource arn:aws:ecs:us-west-1:111122223333:task-definition/family-prod:*",
+            "iam:PassRole arn:aws:iam::111122223333:role/family-prod-task",
+            "iam:PassRole arn:aws:iam::111122223333:role/family-prod-task-execution",
+          ]
+        },
+      ] :
+      join("\n", sort(distinct(role.grants))) == join("\n", sort(flatten([
+        for statement in jsondecode(role.policy).Statement : [
+          for action in flatten([statement.Action]) : [
+            for resource in flatten([statement.Resource]) : "${action} ${resource}"
+          ]
+        ]
+      ])))
+    ])
+    error_message = "A release role's permissions changed. Review the grant, then list it here."
+  }
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s
+      if try(s.Action == "iam:PassRole", false)
+    ]).Condition == jsondecode(jsonencode({ StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }))
+    error_message = "The broker may pass Family's task roles only to ECS tasks."
+  }
+}

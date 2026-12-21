@@ -158,9 +158,9 @@ class Release:
             "service": FAMILY, "run_number": event["run_number"], "request": event,
             "commit": commit, "digest": digest, "baseline": baseline,
             "baseline_commit": baseline_commit, "baseline_digest": baseline_digest,
-            "target": revision, "phase": "prepared",
+            "target": revision, "version": prior["version"],
         })
-        self.journal.put_item(Item=record)
+        self.save(record, "prepared")
         return record
 
     def check_target(self, candidate, *, settings_approval):
@@ -257,7 +257,8 @@ class Release:
                 raise ValueError("Use a new promote_previous run for a confirmed release")
             baseline = record["baseline"]
             service = self.service_in(record)
-            if record["phase"] == "rolled_back" and service["taskDefinition"] == baseline:
+            if (record["phase"] == "rolled_back"
+                    and self.healthy(service, baseline, record["rollback_deployment_id"])):
                 return self.result(record)
             if record["phase"] != "rolling_back":
                 self.save(record, "rolling_back")
@@ -323,7 +324,18 @@ class Release:
 
     def save(self, record, phase):
         record["phase"] = phase
-        self.journal.put_item(Item=record)
+        # Replace only the record this invocation read, so a write that lands late cannot undo a
+        # recovery that has happened since.
+        read = record.get("version")
+        record["version"] = (read or 0) + 1
+        self.journal.put_item(Item=record, **({
+            "ConditionExpression": "#key = :read",
+            "ExpressionAttributeNames": {"#key": "version"},
+            "ExpressionAttributeValues": {":read": read},
+        } if read else {
+            "ConditionExpression": "attribute_not_exists(#key)",
+            "ExpressionAttributeNames": {"#key": "service"},
+        }))
         return self.result(record)
 
     @staticmethod
