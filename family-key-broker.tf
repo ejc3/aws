@@ -8,9 +8,8 @@
 # federation provider and the alarm to the administering role. Production adds the replica in the recovery Region and
 # an alarm in both Regions.
 #
-# Staging is here; production follows A1. Both stay off (nothing is created) until their federation issuer is set,
-# because the owner has not chosen the identity instance's hostname (PRODUCTION.md section 1; ENCRYPTION.md K1.3
-# proposes it, dolphin-labs#3605 asks). IAM connects to the issuer when it creates the federation provider, and STS
+# Staging is here and on; production follows A1. An environment is off (nothing is created) until its federation issuer is
+# set, and never off again after that. The hostnames were decided on dolphin-labs#3605. IAM connects to the issuer when it creates the federation provider, and STS
 # reads the issuer's discovery document and keys at every sign-in, so K1 first serves those two, reachable from AWS
 # without a Cloudflare Access sign-in; then an environment is switched on here; then K1 uses the broker.
 #
@@ -32,7 +31,16 @@
 locals {
   # One object per environment: { issuer_url, audience, subject, person_token_issuers }. null: off.
   family_key_broker_federation = {
-    stage = null
+    # What the staging identity service signs with (dolphin-labs services/identity/wrangler.jsonc, env.staging): the same
+    # three values, changed in both places in one review. Its hostname is family-identity-stage.tf's, which is applied, and
+    # answers with the issuer's two documents, before this is: IAM reads them when it creates the federation provider.
+    stage = {
+      issuer_url = "https://family-identity-stage.dolphin-labs.dev/aws-federation"
+      audience   = "sts.amazonaws.com"
+      subject    = "family-identity-stage:key-broker"
+      # The service has no person, app, device or model tokens yet. When K2 turns them on, this is their issuer.
+      person_token_issuers = ["https://family-identity-stage.dolphin-labs.dev"]
+    }
   }
 
   # What the replica needs in the recovery Region beyond A1's KMS actions: its alarm's rule and target (the role it
