@@ -51,6 +51,7 @@ my $REQUIREMENT = '=identifier "com.apple.dt.Xcode" and (anchor apple or '
 
 my $child;    # the running command's process group
 my $lock;     # one run at a time
+my $guard;    # held while components install, and by a command that would unload the daemon meanwhile
 my $copies = 0;
 my $installed = '';    # the login user's bundle, for messages
 $SIG{TERM} = $SIG{INT} = sub { kill 'KILL', -$child if $child; POSIX::_exit(1) };
@@ -307,6 +308,11 @@ sub version {
     return <$fh> =~ m{<key>CFBundleShortVersionString</key>\s*<string>([\w.]+)</string>} ? "Xcode $1" : 'Xcode';
 }
 
+sub take_guard {
+    sysopen($guard, "$DIR/installing", O_RDWR | O_CREAT, 0600) or fail("$DIR/installing: $!");
+    return flock($guard, LOCK_EX | LOCK_NB);
+}
+
 sub finish_setup {
     my ($app, $user) = @_;
     my ($state, $why) = ask($app, $user);
@@ -326,9 +332,11 @@ sub finish_setup {
     ($state, $why) = ask($COPY);    # the answers that count: from the verified copy
     return record($state, $why) unless $state eq 'needed';
     $hold = wait_idle($user, $until) or return 'waiting';
+    if (!take_guard()) { release($hold); return record(waiting => 'an administrator is changing this daemon') }
     record(installing => "${version}'s components");
     my $rc = xcodebuild($COPY, undef, $INSTALL_LIMIT, '-runFirstLaunch');
     my $said = last_output();
+    close $guard;
     release($hold) or logline('the hold on builds and phones ended before the install did');
     ($state, $why) = ask($COPY);
     return record(ready => "installed ${version}'s components") if defined $rc && $rc == 0 && $state eq 'ready';
@@ -434,11 +442,9 @@ sub describe {
 }
 
 # Installing over, or removing, a daemon that is copying or waiting is safe; one that is installing components is not.
+# The guard is kept until the daemon is unloaded, so it cannot start installing in between.
 sub not_mid_install {
-    sysopen($lock, "$DIR/lock", O_RDWR | O_CREAT, 0600) or fail("$DIR/lock: $!");
-    fail("it is installing Xcode's components now; run this again when $DIR/state no longer says so")
-        if !flock($lock, LOCK_EX | LOCK_NB) && (read_state()->{state} // '') eq 'installing';
-    close $lock;
+    take_guard() or fail("it is installing Xcode's components now; run this again when $DIR/state no longer says so");
 }
 
 # For the owner, at a terminal: Xcode shows its licence and asks. Nothing here answers for them.
@@ -458,8 +464,9 @@ sub licence {
     remove_copy();
     print "xcode-setup: $state: $why\n";
     close $lock;
-    exit 1 if $not || $state eq 'licence';
-    system { "$T/bin/launchctl" } "$T/bin/launchctl", 'kickstart', "system/$LABEL";    # the components, now
+    exit 1 if $not || $state !~ /^(?:ready|needed)$/;
+    system({ "$T/bin/launchctl" } "$T/bin/launchctl", 'kickstart', "system/$LABEL") == 0    # the components, now
+        or fail('accepted, but the daemon did not start; it will within the hour');
 }
 
 sub install {
@@ -489,12 +496,12 @@ sub install {
         '  <key>StandardErrorPath</key>' . $x->($LOG),
         '</dict></plist>', '';
     unload();
-    chmod(0600, "$DIR/lock");
-    unlink "$DIR/self-test.result";
+    unlink "$DIR/self-test.result", "$DIR/state";    # what was refused or failed is tried again at once
     write_file("$DIR/self-test", 0600, '');    # the daemon's first run answers it
     write_file($SCRIPT, 0755, $source);
     write_file("$DIR/commit", 0644, "$commit\n");
     write_file($PLIST, 0644, $plist, "$DIR/plist.new");
+    close $guard;
     system { "$T/bin/launchctl" } "$T/bin/launchctl", 'enable', "system/$LABEL";
     system({ "$T/bin/launchctl" } "$T/bin/launchctl", 'bootstrap', 'system', $PLIST) == 0 or fail("launchd did not load $PLIST");
     print "xcode-setup: installed from commit $commit:\n";
@@ -506,13 +513,14 @@ sub install {
 sub verify {
     my $bad = 0;
     my $say = sub { my ($ok, $text) = @_; $bad++ unless $ok; print $ok ? 'ok    ' : 'FAIL  ', "$text\n" };
-    my $installed = -e "$DIR/lock" || -e $PLIST;
+    print "      TEST TREE $T, not this Mac\n" if $T;
+    my $installed = -e $PLIST;
     my $until = time + limit(VERIFY => 900);
     print "      waiting for the daemon to finish testing itself (a minute or so)\n" if $installed && !-e "$DIR/self-test.result";
     sleep 1 while $installed && !(-e "$DIR/self-test.result" && -e "$DIR/state") && time < $until;
-    for (@FOLDERS, $DIR, $SCRIPT, "$DIR/commit", $PLIST, map { "$DIR/$_" } qw(lock log state self-test.result)) {
+    for (@FOLDERS, $DIR, $SCRIPT, "$DIR/commit", $PLIST, map { "$DIR/$_" } qw(lock installing log state self-test.result)) {
         my $why = locked_down($_);
-        $why = 'readable by others, who could then hold it' if !$why && /lock$/ && (lstat $_)[2] & 0077;
+        $why = 'readable by others, who could then hold it' if !$why && m{/(?:lock|installing)$} && (lstat $_)[2] & 0077;
         $say->(!$why, $why ? "$_: $why" : describe($_));
     }
     my $job = readpipe_list("$T/bin/launchctl", 'print', "system/$LABEL");

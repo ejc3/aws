@@ -52,8 +52,9 @@ my $UDID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}/;
 # Bounded like health's listing (Codex on #1370): --status and take run it under the claims' lock, and a hung
 # CoreDeviceService must not hold that lock, and with it health's restart, for as long as devicectl waits.
 # $no_list says why there is no list, when that is not because no phone is attached.
-my ($no_list, $unusable);
-sub devices {
+my ($no_list, $unusable, $listed);
+sub devices { $listed //= [list_devices()]; return @$listed }    # one listing a command, so one answer
+sub list_devices {
     if (my $missing = components_missing()) { $no_list = $unusable = $missing->[1]; return }
     my ($out, $timed, $rc, $err) = listing($ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID'", 1);
     my @d;

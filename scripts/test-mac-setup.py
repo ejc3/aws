@@ -1135,6 +1135,12 @@ class DeviceHealth(Base):
         self.assertIn("example-phone", r.stdout)
         self.assertNotIn("components", r.stdout)
 
+    def test_a_take_asks_xcode_and_lists_the_phones_once(self):
+        # Two answers in one take could disagree, and a hang would hold the claims' lock twice as long.
+        self.devicectl(self.phone())
+        self.assertEqual(self.run_(BIN / "mac-device", "take", "example", "--owner", "x", "--minutes", "5").returncode, 0)
+        self.assertEqual(self.calls.read_text(), "x\n")
+
     def test_a_licence_to_accept_is_the_owners(self):
         self.devicectl(self.HUNG)
         self.xcode(first=69, licence=69)

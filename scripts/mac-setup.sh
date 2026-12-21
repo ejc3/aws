@@ -55,7 +55,7 @@ printf %s "$1" | /usr/bin/base64 -D | /usr/bin/gunzip > "$d/xcode-setup"
 /usr/bin/env -i SUDO_USER="$SUDO_USER" /usr/bin/perl "$d/xcode-setup" install --commit "$3"'
       ssh "$tty" -o ConnectTimeout=20 mini "$sudo /bin/sh -c '$remote' xcode-setup '$payload' $sum $4" ;;
     3:verify)    # as the login user: no password
-      ssh -o BatchMode=yes -o ConnectTimeout=20 mini "/usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify" </dev/null ;;
+      ssh -o BatchMode=yes -o ConnectTimeout=20 mini "/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify" </dev/null ;;
     3:uninstall | 3:licence)
       [ "$3" != licence ] || [ -t 0 ] || { echo "mac-setup: licence needs a terminal: a person reads it and answers" >&2; exit 2; }
       remote='exec /usr/bin/env -i TERM=xterm SUDO_USER="$SUDO_USER" /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup "$1"'

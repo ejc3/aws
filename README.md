@@ -2517,7 +2517,9 @@ user never holds a copy it could change. It creates only `/Library/com.ejc3.xcod
 cannot update it, and says when it is missing or not the same version.
 
 **The password crosses the login account's own shell**, as with any `sudo` over SSH: sshd starts that shell, and it reads
-`~/.zshenv`, which every agent working on the mini can write. Read that file before typing the password.
+`~/.zshenv`, which every agent working on the mini can write, and whatever that file sources. A process already running as
+that account could read the password, answer `licence`'s question, or fake `verify`'s output. `verify` is a report from the
+mini, not proof against its own login account.
 
 - **A swapped bundle is never run as root.** The login user can write `~/Applications`, so checking the bundle there and
   then running it would leave a gap. The daemon copies the bundle into a folder only root can open (APFS clones: no extra
@@ -2531,10 +2533,10 @@ cannot update it, and says when it is missing or not the same version.
   already accepted. Otherwise the state is `licence`, and the owner runs `--xcode-setup licence`, which shows it from the
   verified copy. `sudo xcodebuild -license` would run the login user's bundle as root.
 - **It waits** for running builds and claimed phones, for up to 55 minutes at a time, then again each hour. After an hour
-  of waiting, new `mac-build` jobs let it go first. While the components install (30 minutes at most), new `mac-build` jobs
+  of waiting, new `mac-build` jobs let it go first, each for an hour at most. While the components install (30 minutes at most), new `mac-build` jobs
   and `mac-device` commands wait, and say so. No phone can be claimed while components are missing.
-- **The states:** `ready`, `waiting`, `installing`, `licence`, `refused` and `failed` (both tried again after 6 hours, and a
-  refused bundle as soon as it changes), `unknown` (something did not answer) and `absent`. `mac-device --status` and
+- **The states:** `ready`, `waiting`, `installing`, `licence`, `refused` and `failed` (both tried again after 6 hours, when
+  the daemon is installed again, and a refused bundle also when Xcode is replaced), `unknown` (something did not answer) and `absent`. `mac-device --status` and
   `~/AGENTS.md` repeat it while components are missing.
 - **`verify`** needs no password. It checks the owner and mode of each file and parent folder and the loaded job, and shows
   the test the daemon ran on itself, under launchd, when it was installed: a dry run, two made-up unsigned bundles it must

@@ -246,32 +246,25 @@ class Licence(MadeUpMac):
         self.assertIn("this needs a terminal", r.stderr)
         self.assert_nothing_ran_as_root()
 
+    def at_a_terminal(self, *args):
+        ours, theirs = pty.openpty()
+        self.addCleanup(os.close, ours)
+        try:
+            return subprocess.run([str(TOOL), *args], env=self.env, stdin=theirs, stdout=theirs, stderr=theirs, timeout=GUARD).returncode
+        finally:
+            os.close(theirs)
+
     def test_a_person_accepts_it_from_the_verified_copy_only(self):
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.execve(TOOL, [str(TOOL), "licence"], self.env)
-        out = b""
-        while True:
-            try:
-                chunk = os.read(fd, 4096)
-            except OSError:  # Linux: the other end is closed
-                break
-            if not chunk:
-                break
-            out += chunk
-        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0, out)
+        self.script("bin/launchctl", "#!/bin/sh\nexit 0\n")
+        self.assertEqual(self.at_a_terminal("licence"), 0)
         self.assertEqual(self.calls()[0], "copy -license")
+        # Not accepted, or no clear answer: not a success.
+        for answer in (69, 1):
+            self.answer(licence=answer)
+            self.assertEqual(self.at_a_terminal("licence"), 1)
         self.make_xcode(signer=None)
         (self.t / "calls").unlink()
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.execve(TOOL, [str(TOOL), "licence"], self.env)
-        try:
-            while os.read(fd, 4096):
-                pass
-        except OSError:
-            pass
-        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 1)
+        self.assertEqual(self.at_a_terminal("licence"), 1)
         self.assertEqual(self.calls(), [], "an unsigned one is not run to show its licence")
 
 
@@ -387,13 +380,22 @@ class Busy(MadeUpMac):
         env = dict(self.env, MAC_XCODE_SETUP_STATE=str(state))
         now = int(time.time())
         state.write_text(f"state=waiting\ndetail=x\nsince={now - 4000}\nchecked={now}\n")
-        p = subprocess.Popen(build, env=env, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (p.kill(), p.wait(), p.stderr.close()))
-        self.assertIn("Xcode's components install next", p.stderr.readline())
+        said = self.t / "said"
+        with open(said, "w") as err:
+            p = subprocess.Popen(build, env=env, stderr=err)
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        deadline = time.monotonic() + GUARD
+        while "Xcode's components install next" not in said.read_text():
+            self.assertLess(time.monotonic(), deadline, "hang guard: the build never said it waits")
+            time.sleep(0.05)
         self.assertFalse((self.t / "built").exists())
         self.assertEqual(self.daemon()["state"], "ready", "nothing builds, so it installs")
         self.assertEqual(p.wait(GUARD), 0)
         self.assertTrue((self.t / "built").exists())
+        # Never for good: a build gives way for so long, then runs.
+        state.write_text(f"state=waiting\ndetail=x\nsince={now - 4000}\nchecked={now}\n")
+        r = subprocess.run(build, env=dict(env, MAC_BUILD_GIVE_WAY="1"), capture_output=True, text=True, timeout=GUARD)
+        self.assertEqual(r.returncode, 0)
         # Waiting for less than an hour, or a daemon that is gone, holds nothing up.
         for since, checked in ((now - 60, now), (now - 90000, now - 86400)):
             state.write_text(f"state=waiting\ndetail=x\nsince={since}\nchecked={checked}\n")
@@ -436,7 +438,7 @@ class Install(MadeUpMac):
         self.kickstart()
         r = self.tool("verify")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for line in (f"0644 {ME}:", f"installed from commit {COMMIT}", "now: ready:", "launchd has com.ejc3.xcode-setup loaded", "; nothing to do", "builds and phones: idle",
+        for line in ("TEST TREE", f"0644 {ME}:", f"installed from commit {COMMIT}", "now: ready:", "launchd has com.ejc3.xcode-setup loaded", "; nothing to do", "builds and phones: idle",
                      "its files root's: refused:", "TextEdit is not taken for Xcode",
                      "copied and verified in", "Xcode 99.1 as root, from the verified copy: ready", "the copy was removed",
                      "all checks passed"):
@@ -468,8 +470,7 @@ class Install(MadeUpMac):
 
     def test_neither_install_nor_uninstall_interrupts_an_install_of_components(self):
         self.install()
-        (self.dir / "state").write_text("state=installing\ndetail=x\n")
-        with open(self.dir / "lock") as lock:
+        with open(self.dir / "installing") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for args in (("uninstall",), ("install", "--commit", COMMIT)):
                 r = self.tool(*args)
@@ -632,7 +633,7 @@ class Route(unittest.TestCase):
         return (self.t / "args").read_text().split("\0")[-2]
 
     def test_verify_takes_no_password_and_uninstall_does(self):
-        self.assertEqual(self.remote("verify"), "/usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify")
+        self.assertEqual(self.remote("verify"), "/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify")
         self.assertEqual((self.t / "stdin").read_text(), "")
         remote = self.remote("uninstall")
         self.assertTrue(remote.startswith('/usr/bin/sudo -k -S -p "" /bin/sh -c ') and remote.endswith(" xcode-setup uninstall"), remote)

@@ -47,9 +47,11 @@ make_path($admission_dir, { mode => 0700 });
 sysopen(my $admission, "$admission_dir/admission.lock", O_RDWR | O_CREAT, 0600)
     or die "mac-build: open cleanup lock: $!\n";
 # That daemon needs a moment with no build at all. When it has waited an hour, new builds let it go first: overlapping
-# ones would otherwise keep it, and every phone, waiting for good. A state nobody refreshed for two hours holds nothing.
+# ones would otherwise keep it, and every phone, waiting for good. Each build gives way for an hour at most, and not at all
+# to a state nobody refreshed for two hours.
 my $told;
-while (1) {
+my $give_way = time + (($ENV{MAC_BUILD_GIVE_WAY} // '') =~ /^(\d+)$/ ? $1 : 3600);
+while (time < $give_way) {
     my %s;
     if (open(my $st, '<', $ENV{MAC_XCODE_SETUP_STATE} // '/Library/com.ejc3.xcode-setup/state')) {
         while (<$st>) { $s{$1} = $2 if /^(\w+)=(.*)$/ }
