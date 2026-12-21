@@ -9,6 +9,7 @@ alarm, for any other manual snapshot kept too long: a person made that one, so a
 from datetime import datetime, timedelta, timezone
 import re
 
+INSTANCE = "family-prod"
 # The release workflow's own names: its run and attempt. Anything else that starts the same is a person's.
 PREDEPLOY = re.compile(r"family-prod-predeploy-[0-9]+-[0-9]+")
 # The rollback window, and as far back as the database's own point-in-time recovery goes.
@@ -34,6 +35,9 @@ def clean(rds, now):
                 deleted.append(name)
             except Exception as error:  # The others still go. Said now, with weeks left to put it right.
                 problems.append(f"{name} was not deleted ({type(error).__name__})")
+        elif snapshot["DBInstanceIdentifier"] != INSTANCE:
+            # A restored copy: its rows can be far older than any date on it.
+            problems.append(f"{name} is of {snapshot['DBInstanceIdentifier']}, so nothing says how old its rows are")
         elif now - made > LONGEST:
             problems.append(f"{name} is older than {LONGEST.days} days")
     print(f"Deleted {len(deleted)} pre-deploy snapshots")

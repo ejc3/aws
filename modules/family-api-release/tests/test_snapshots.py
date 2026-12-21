@@ -14,6 +14,7 @@ class Rds:
         self.kept = {name: age for name, age in ages.items()}
         self.stuck = stuck
         self.copied = {}
+        self.of = {}
 
     def get_paginator(self, name):
         assert name == "describe_db_snapshots"
@@ -26,7 +27,8 @@ class Rds:
             made = {} if age is None else {"SnapshotCreateTime": NOW - timedelta(days=age)}
             if name in self.copied:
                 made["OriginalSnapshotCreateTime"] = NOW - timedelta(days=self.copied[name])
-            yield {"DBSnapshots": [{"DBSnapshotIdentifier": name, **made}]}
+            instance = self.of.get(name, "family-prod")
+            yield {"DBSnapshots": [{"DBSnapshotIdentifier": name, "DBInstanceIdentifier": instance, **made}]}
 
     def delete_db_snapshot(self, *, DBSnapshotIdentifier):
         if DBSnapshotIdentifier in self.stuck:
@@ -59,6 +61,12 @@ class SnapshotTests(unittest.TestCase):
         rds = Rds({"before-the-move": 1})
         rds.copied = {"before-the-move": 29}
         with self.assertRaisesRegex(RuntimeError, "older than 28 days"):
+            snapshots.clean(rds, NOW)
+
+    def test_a_snapshot_of_a_restored_copy_is_reported_at_once(self):
+        rds = Rds({"after-the-restore": 0})
+        rds.of = {"after-the-restore": "family-prod-restored"}
+        with self.assertRaisesRegex(RuntimeError, "after-the-restore is of family-prod-restored"):
             snapshots.clean(rds, NOW)
 
     def test_a_person_who_uses_the_prefix_keeps_their_snapshot(self):
