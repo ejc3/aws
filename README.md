@@ -2505,31 +2505,41 @@ asks Xcode two questions, as the login user, and logs nothing.
 ```bash
 scripts/mac-setup.sh mini --xcode-setup install "$(git rev-parse origin/main)"   # once; again to update it
 scripts/mac-setup.sh mini --xcode-setup verify                                   # proves it, without an Xcode update
+scripts/mac-setup.sh mini --xcode-setup licence                                  # only when it says a licence is waiting
 scripts/mac-setup.sh mini --xcode-setup uninstall
 ssh mini 'cat /Library/com.ejc3.xcode-setup/state /Library/com.ejc3.xcode-setup/log'
 ```
 
-The first three ask for the mini's administrator password, or read it from stdin when stdin is not a terminal. `install`
-sends the file as it is in that commit straight to root, so the login user never holds a copy it could change. It creates
-only `/Library/com.ejc3.xcode-setup` and `/Library/LaunchDaemons/com.ejc3.xcode-setup.plist`, and `uninstall` removes both.
-An ordinary `scripts/mac-setup.sh mini` cannot update it, and says when it is missing or not the same version.
+`install`, `licence` and `uninstall` ask for the mini's administrator password, or read it from stdin when stdin is not a
+terminal (`licence` needs a terminal). `install` sends the file as it is in that commit straight to root, so the login
+user never holds a copy it could change. It creates only `/Library/com.ejc3.xcode-setup` and
+`/Library/LaunchDaemons/com.ejc3.xcode-setup.plist`, and `uninstall` removes both. An ordinary `scripts/mac-setup.sh mini`
+cannot update it, and says when it is missing or not the same version.
+
+**The password crosses the login account's own shell**, as with any `sudo` over SSH: sshd starts that shell, and it reads
+`~/.zshenv`, which every agent working on the mini can write. Read that file before typing the password.
 
 - **A swapped bundle is never run as root.** The login user can write `~/Applications`, so checking the bundle there and
-  then running it would leave a gap. The daemon copies the bundle into its own folder first (APFS clones: seconds, no
+  then running it would leave a gap. The daemon copies the bundle into a folder only root can open (APFS clones: no extra
   space), and checks and runs only that copy: every file root's and writable by nobody else, and
   `codesign --verify --deep --strict` finding Apple's signature as `com.apple.dt.Xcode` over all of it. Moving Xcode to a
   root-owned folder instead would have broken the CI VM's mount, and `/Applications` is no better: administrators can write it.
   What is left: any genuine Apple Xcode passes, an older one included, and it installs only Apple's own packages. An
-  Xcode unpacked from a `.xip` by the login user is refused, because its files are not root's.
+  Xcode unpacked from a `.xip` by the login user is refused, because its files are not root's. The login user can always
+  keep the daemon waiting, by holding a build slot or a phone; that costs them only their own phones.
 - **It never accepts a licence.** `-runFirstLaunch` would, so it runs only when `-license check` says the current one is
-  already accepted. Otherwise the state is `licence` and the owner runs the command it names.
-- **It waits** for running builds and claimed phones, for up to 45 minutes at a time, then again each hour. While the
-  components install (30 minutes at most), new `mac-build` jobs and `mac-device` commands wait, and say so.
-- **The states:** `ready`, `waiting`, `installing`, `licence`, `refused`, `failed` (tried again after 6 hours), `unknown`
-  (Xcode did not answer) and `absent`. `mac-device --status` and `~/AGENTS.md` repeat it while components are missing.
-- **`verify`** checks the owner and mode of each file and parent folder and the loaded job, then has the daemon test itself
-  under launchd: a dry run, two made-up unsigned bundles it must refuse, and the real Xcode copied, verified and asked
-  as root. It stops short of `-runFirstLaunch`, which only a real update exercises.
+  already accepted. Otherwise the state is `licence`, and the owner runs `--xcode-setup licence`, which shows it from the
+  verified copy. `sudo xcodebuild -license` would run the login user's bundle as root.
+- **It waits** for running builds and claimed phones, for up to 55 minutes at a time, then again each hour. After an hour
+  of waiting, new `mac-build` jobs let it go first. While the components install (30 minutes at most), new `mac-build` jobs
+  and `mac-device` commands wait, and say so. No phone can be claimed while components are missing.
+- **The states:** `ready`, `waiting`, `installing`, `licence`, `refused` and `failed` (both tried again after 6 hours, and a
+  refused bundle as soon as it changes), `unknown` (something did not answer) and `absent`. `mac-device --status` and
+  `~/AGENTS.md` repeat it while components are missing.
+- **`verify`** needs no password. It checks the owner and mode of each file and parent folder and the loaded job, and shows
+  the test the daemon ran on itself, under launchd, when it was installed: a dry run, two made-up unsigned bundles it must
+  refuse, and the real Xcode copied, verified and asked as root. Install again to repeat it. It stops short of
+  `-runFirstLaunch`, which only a real update exercises.
 
 **Rebuilding it**, from a Mac on the mini's LAN that has `ssh mini-lan` (below),
 an Identity Center AdministratorAccess session (`aws sso login`) and `gh` signed in as an org admin of dolphin-labs-hq

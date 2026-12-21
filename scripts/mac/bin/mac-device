@@ -52,9 +52,9 @@ my $UDID = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}/;
 # Bounded like health's listing (Codex on #1370): --status and take run it under the claims' lock, and a hung
 # CoreDeviceService must not hold that lock, and with it health's restart, for as long as devicectl waits.
 # $no_list says why there is no list, when that is not because no phone is attached.
-my $no_list;
+my ($no_list, $unusable);
 sub devices {
-    if (my $missing = components_missing()) { $no_list = $missing->[1]; return }
+    if (my $missing = components_missing()) { $no_list = $unusable = $missing->[1]; return }
     my ($out, $timed, $rc, $err) = listing($ENV{MAC_DEVICE_LIST} // "xcrun devicectl list devices --columns 'UDID'", 1);
     my @d;
     for (split /\n/, $out) {
@@ -147,22 +147,24 @@ sub unlisted {
 # [state, why] when Xcode says its first-launch setup is incomplete; nothing when it is complete or cannot say.
 # Both answers Xcode gives for "incomplete" are exit 69; `-license check` tells the licence from the components.
 sub components_missing {
-    my $tool = $ENV{MAC_DEVICE_XCODEBUILD} // (length($ENV{DEVELOPER_DIR} // '') ? '"$DEVELOPER_DIR/usr/bin/xcodebuild"' : '/usr/bin/xcodebuild');
+    my $tool = $ENV{MAC_DEVICE_XCODEBUILD} // '/usr/bin/xcodebuild';    # follows DEVELOPER_DIR in either form, else xcode-select
     my (undef, $timed, $rc) = listing("$tool -checkFirstLaunchStatus");
     return if $timed || $rc != 69;
     (undef, $timed, $rc) = listing("$tool -license check");
     my $licence = !$timed && $rc == 69;
-    my $why = $timed || ($rc && !$licence)
-        ? "Xcode's setup is incomplete, and it did not say whether its licence is accepted (`xcodebuild -license check`)"
-        : $licence
-        ? "Xcode's new licence has not been accepted, so its components cannot be installed: the owner accepts it with `sudo xcodebuild -license`"
-        : "Xcode's components are not installed, as after an update: an administrator runs `sudo xcodebuild -runFirstLaunch`";
-    $why .= ' (with DEVELOPER_DIR=' . $ENV{DEVELOPER_DIR} . ')' if length($ENV{DEVELOPER_DIR} // '');
-    # The daemon's own word, where it is installed (world-readable, written by root).
+    my $unclear = $timed || ($rc && !$licence);
+    # The daemon's own word, where it is installed (world-readable, written by root). There nobody is sent to run sudo on
+    # the bundle themselves: it lies in a folder the login user can write.
+    my %d;
     if (open(my $fh, '<', $ENV{MAC_XCODE_SETUP_STATE} // '/Library/com.ejc3.xcode-setup/state')) {
-        my %s = map { /^(\w+)=(.*)$/ ? ($1 => $2) : () } <$fh>;
-        $why .= "; the setup daemon, which installs them by itself, says: $s{state}: $s{detail}" if $s{state} && $s{detail};
+        %d = map { /^(\w+)=(.*)$/ ? ($1 => $2) : () } <$fh>;
     }
+    my $why = $unclear ? "Xcode's setup is incomplete, and it did not say whether its licence is accepted (`xcodebuild -license check`)"
+        : $licence ? "Xcode's new licence has not been accepted, so its components cannot be installed: the owner accepts it with "
+            . (%d ? '`scripts/mac-setup.sh mini --xcode-setup licence`, from ejc3/aws' : '`sudo xcodebuild -license`')
+        : "Xcode's components are not installed, as after an update: "
+            . (%d ? 'the setup daemon com.ejc3.xcode-setup installs them by itself' : 'an administrator runs `sudo xcodebuild -runFirstLaunch`');
+    $why .= "; it last said: $d{state}: $d{detail}" if !$licence && $d{state} && $d{detail};
     return [$licence ? 'licence' : 'components', $why];
 }
 
@@ -357,6 +359,8 @@ if ($cmd eq 'status') {
     exit 0;
 }
 usage() unless ($cmd eq 'take' || $cmd eq 'release') && defined $dev && defined $owner && length $owner;
+# Nobody can use a phone until the components are there, and a claim would keep the daemon from installing them.
+if ($cmd eq 'take') { devices(); if ($unusable) { print STDERR "mac-device: not claimed: $unusable\n"; exit 1 } }
 my $id = eval { resolve($dev) } // do { print STDERR $@; exit 2 };
 $now = now();    # finding the phone can take a while; the claim starts here
 my $c = read_claim($id);

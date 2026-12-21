@@ -46,6 +46,18 @@ my $admission_dir = "$ENV{HOME}/.local/state/mac-build";
 make_path($admission_dir, { mode => 0700 });
 sysopen(my $admission, "$admission_dir/admission.lock", O_RDWR | O_CREAT, 0600)
     or die "mac-build: open cleanup lock: $!\n";
+# That daemon needs a moment with no build at all. When it has waited an hour, new builds let it go first: overlapping
+# ones would otherwise keep it, and every phone, waiting for good. A state nobody refreshed for two hours holds nothing.
+my $told;
+while (1) {
+    my %s;
+    if (open(my $st, '<', $ENV{MAC_XCODE_SETUP_STATE} // '/Library/com.ejc3.xcode-setup/state')) {
+        while (<$st>) { $s{$1} = $2 if /^(\w+)=(.*)$/ }
+    }
+    last unless ($s{state} // '') eq 'waiting' && time - ($s{since} // time) > 3600 && time - ($s{checked} // 0) < 7200;
+    print STDERR "mac-build: waiting: Xcode's components install next, when running builds end (xcode-setup)\n" unless $told++;
+    sleep 3;
+}
 unless (flock($admission, LOCK_SH | LOCK_NB)) {
     print STDERR "mac-build: waiting for the artifact cleaner's check, or for Xcode's components to install (xcode-setup)\n";
     flock($admission, LOCK_SH) or die "mac-build: lock cleanup admission: $!\n";

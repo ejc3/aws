@@ -6,10 +6,12 @@ log says, not what the code intends."""
 
 from pathlib import Path
 import base64
+import fcntl
 import gzip
 import hashlib
 import os
 import plistlib
+import pty
 import pwd
 import re
 import shutil
@@ -141,7 +143,7 @@ class MadeUpMac(unittest.TestCase):
     def daemon(self, **env):
         r = self.tool("run", "--user", ME, "--xcode", str(self.app), **env)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        self.assertFalse((self.dir / "copy").exists(), "no copy is left behind")
+        self.assertEqual(list(self.dir.glob("copy*")), [], "no copy is left behind")
         return self.state()
 
     def await_state(self, wanted, process):
@@ -176,7 +178,7 @@ class Decision(MadeUpMac):
         self.assertIn("installing: Xcode 99.1's components", self.log())
         args = (self.t / "codesign.args").read_text()
         self.assertIn("--verify --deep --strict=all -R =identifier \"com.apple.dt.Xcode\" and (anchor apple or", args)
-        self.assertTrue(args.rstrip().endswith(str(self.dir / "copy/Xcode.app")), "the copy is what is verified")
+        self.assertRegex(args.rstrip(), rf"{self.dir}/copy\.[\d.]+/Xcode\.app$", "the copy is what is verified")
 
     def test_only_xcodes_own_answer_starts_an_install(self):
         # 69 is "not installed"; a crash or an exec failure is not.
@@ -205,7 +207,13 @@ class Decision(MadeUpMac):
         self.daemon()
         self.assertEqual(self.calls().count("copy -runFirstLaunch"), 1)
         f = self.dir / "state"
-        f.write_text(re.sub(r"tried=\d+", f"tried={int(time.time()) - 6 * 3600 - 1}", f.read_text()))
+        # Something else in between does not forget it.
+        self.answer(licence=1)
+        self.assertEqual(self.daemon()["state"], "unknown")
+        self.answer(licence=0)
+        self.assertEqual(self.daemon()["state"], "failed")
+        self.assertEqual(self.calls().count("copy -runFirstLaunch"), 1)
+        f.write_text(re.sub(r"failed_at=\d+", f"failed_at={int(time.time()) - 6 * 3600 - 1}", f.read_text()))
         (self.answers / "install").unlink()
         self.assertEqual(self.daemon()["state"], "ready", "tried again after 6 hours")
 
@@ -216,6 +224,7 @@ class Licence(MadeUpMac):
         s = self.daemon()
         self.assertEqual(s["state"], "licence")
         self.assertIn("the owner's to do", s["detail"])
+        self.assertNotIn("sudo", s["detail"], "nobody is sent to run the login user's bundle as root")
         self.assertIn("licence:", self.log())
         self.assert_nothing_ran_as_root()
 
@@ -231,6 +240,41 @@ class Licence(MadeUpMac):
         self.assert_nothing_ran_as_root()
 
 
+    def test_accepting_one_takes_a_person_at_a_terminal(self):
+        r = self.tool("licence")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("this needs a terminal", r.stderr)
+        self.assert_nothing_ran_as_root()
+
+    def test_a_person_accepts_it_from_the_verified_copy_only(self):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(TOOL, [str(TOOL), "licence"], self.env)
+        out = b""
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:  # Linux: the other end is closed
+                break
+            if not chunk:
+                break
+            out += chunk
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0, out)
+        self.assertEqual(self.calls()[0], "copy -license")
+        self.make_xcode(signer=None)
+        (self.t / "calls").unlink()
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(TOOL, [str(TOOL), "licence"], self.env)
+        try:
+            while os.read(fd, 4096):
+                pass
+        except OSError:
+            pass
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 1)
+        self.assertEqual(self.calls(), [], "an unsigned one is not run to show its licence")
+
+
 class Refusal(MadeUpMac):
     def refused(self, why):
         s = self.daemon()
@@ -241,6 +285,21 @@ class Refusal(MadeUpMac):
     def test_an_unsigned_bundle(self):
         self.make_xcode(signer=None)
         self.refused("not signed at all")
+
+    def test_a_refused_bundle_is_not_copied_again_until_it_changes(self):
+        self.make_xcode(signer=None)
+        self.refused("not signed at all")
+        checks = (self.t / "codesign.args").read_text()
+        self.refused("not signed at all")
+        self.assertEqual((self.t / "codesign.args").read_text(), checks)
+        self.make_xcode()
+        self.assertEqual(self.daemon()["state"], "ready")
+
+    def test_a_signature_check_that_does_not_finish_is_not_a_refusal(self):
+        self.script("usr/bin/codesign", "#!/bin/sh\nexec sleep 600\n")
+        s = self.daemon(XCODE_SETUP_TEST_COPY="2")
+        self.assertEqual((s["state"], s["detail"]), ("unknown", "Xcode was not run as root: its signature check did not finish"))
+        self.assert_nothing_ran_as_root()
 
     def test_another_developers_bundle(self):
         self.make_xcode(signer="someone-else com.apple.dt.Xcode")
@@ -322,6 +381,24 @@ class Busy(MadeUpMac):
         self.assertEqual(self.daemon()["state"], "ready")
         self.assertEqual([c for c in self.calls() if c.startswith("free")], [])
 
+    def test_after_an_hour_of_waiting_new_builds_let_it_go_first(self):
+        state = self.dir / "state"
+        build = [str(BIN / "mac-build"), "sh", "-c", f"echo x > {self.t}/built"]
+        env = dict(self.env, MAC_XCODE_SETUP_STATE=str(state))
+        now = int(time.time())
+        state.write_text(f"state=waiting\ndetail=x\nsince={now - 4000}\nchecked={now}\n")
+        p = subprocess.Popen(build, env=env, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stderr.close()))
+        self.assertIn("Xcode's components install next", p.stderr.readline())
+        self.assertFalse((self.t / "built").exists())
+        self.assertEqual(self.daemon()["state"], "ready", "nothing builds, so it installs")
+        self.assertEqual(p.wait(GUARD), 0)
+        self.assertTrue((self.t / "built").exists())
+        # Waiting for less than an hour, or a daemon that is gone, holds nothing up.
+        for since, checked in ((now - 60, now), (now - 90000, now - 86400)):
+            state.write_text(f"state=waiting\ndetail=x\nsince={since}\nchecked={checked}\n")
+            self.assertEqual(subprocess.run(build, env=env, capture_output=True, text=True, timeout=GUARD).stderr, "")
+
     def test_an_expired_claim_does_not_hold_it(self):
         (self.home / "agent-work/devices/x").write_text("owner=gone\nsince=1\nuntil=2\n")
         self.assertEqual(self.daemon()["state"], "ready")
@@ -339,6 +416,10 @@ class Install(MadeUpMac):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+    def kickstart(self):
+        """launchd's part: the job runs when it is loaded."""
+        subprocess.run([str(self.t / "bin/launchctl"), "kickstart"], env=self.env, check=True, timeout=GUARD)
+
     def test_install_twice_verify_and_uninstall(self):
         before = sorted(p for p in self.t.rglob("*") if self.dir not in p.parents)
         out = self.install()
@@ -352,9 +433,10 @@ class Install(MadeUpMac):
         self.assertTrue(job["RunAtLoad"])
         self.assertEqual(job["StartInterval"], 3600)
         self.install()  # over itself: unloaded, replaced, loaded again
+        self.kickstart()
         r = self.tool("verify")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for line in (f"0644 {ME}:", "launchd has com.ejc3.xcode-setup loaded", "; nothing to do", "builds and phones: idle",
+        for line in (f"0644 {ME}:", f"installed from commit {COMMIT}", "now: ready:", "launchd has com.ejc3.xcode-setup loaded", "; nothing to do", "builds and phones: idle",
                      "its files root's: refused:", "TextEdit is not taken for Xcode",
                      "copied and verified in", "Xcode 99.1 as root, from the verified copy: ready", "the copy was removed",
                      "all checks passed"):
@@ -367,16 +449,38 @@ class Install(MadeUpMac):
         after = sorted(p for p in self.t.rglob("*") if p not in made_by_the_mac | locks)
         self.assertEqual(after, before, "everything it installed is gone, and nothing else")
 
-    def test_verify_with_components_missing_says_so_and_installs_nothing(self):
+    def test_verify_changes_nothing_and_fails_without_a_self_test(self):
         self.install()
-        self.answer(first=69)
+        r = self.tool("verify", XCODE_SETUP_TEST_VERIFY="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL  the daemon has not tested itself", r.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_lock_is_roots_alone(self):
+        # flock needs only a readable file: anybody who could open it could hold the daemon off for good.
+        self.install()
+        self.kickstart()
+        self.assertEqual((self.dir / "lock").stat().st_mode & 0o777, 0o600)
+        (self.dir / "lock").chmod(0o644)
         r = self.tool("verify")
         self.assertEqual(r.returncode, 1)
-        self.assertIn(f"FAIL  dry run as {ME}: needed", r.stdout)
-        self.assertNotIn("copy -runFirstLaunch", self.calls())
+        self.assertIn("lock: readable by others", r.stdout)
+
+    def test_neither_install_nor_uninstall_interrupts_an_install_of_components(self):
+        self.install()
+        (self.dir / "state").write_text("state=installing\ndetail=x\n")
+        with open(self.dir / "lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for args in (("uninstall",), ("install", "--commit", COMMIT)):
+                r = self.tool(*args)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("installing Xcode's components now", r.stderr)
+            self.assertTrue(self.plist.exists() and (self.t / "loaded").exists())
+        self.assertEqual(self.tool("uninstall").returncode, 0)
 
     def test_verify_fails_on_a_file_others_may_write(self):
         self.install()
+        self.kickstart()
         (self.dir / "xcode-setup").chmod(0o775)
         r = self.tool("verify")
         self.assertEqual(r.returncode, 1)
@@ -385,6 +489,7 @@ class Install(MadeUpMac):
     def test_verify_fails_when_an_unsigned_bundle_would_be_accepted(self):
         self.script("usr/bin/codesign", "#!/bin/sh\nexit 0\n")
         self.install()
+        self.kickstart()
         r = self.tool("verify")
         self.assertEqual(r.returncode, 1)
         self.assertIn("its files root's: ACCEPTED", r.stdout)
@@ -429,7 +534,7 @@ class RealRoot(unittest.TestCase):
             (self.root / n).mkdir(parents=True, exist_ok=True)
         for n, text in (("usr/bin/codesign", CODESIGN), ("bin/launchctl", LAUNCHCTL)):
             self.write(n, text)
-        self.write("cp-as-clones", "#!/usr/bin/python3 -I\nimport os, shutil, sys\n_, c, r, src, dst = sys.argv\n"
+        self.write("cp-as-clones", "#!/usr/bin/python3 -I\nimport os, shutil, sys\nsrc, dst = sys.argv[-2:]\n"
                    "shutil.copytree(src, dst, symlinks=True)\nfor d, ds, fs in os.walk(src):\n    for n in ['.'] + ds + fs:\n"
                    "        s = os.lstat(os.path.join(d, n))\n"
                    "        os.lchown(os.path.join(dst, os.path.relpath(os.path.join(d, n), src)), s.st_uid, s.st_gid)\n")
@@ -468,7 +573,7 @@ class RealRoot(unittest.TestCase):
         # The seam names another folder; root ignores it.
         out = self.chroot("/xcode-setup", "install", "--commit", COMMIT, SUDO_USER=self.USER, XCODE_SETUP_TEST_ROOT="/elsewhere")
         self.assertIn("0755 root:root /Library/com.ejc3.xcode-setup/xcode-setup", out)
-        self.chroot("/bin/launchctl", "kickstart")
+        self.chroot("/bin/launchctl", "kickstart")  # as launchd does on loading it: the self-test, then the install
         state = (self.root / "Library/com.ejc3.xcode-setup/state").read_text()
         self.assertIn("state=ready\ndetail=installed Xcode 99.1's components", state)
         calls = (self.root / "calls").read_text().splitlines()
@@ -477,7 +582,8 @@ class RealRoot(unittest.TestCase):
         self.assertEqual({c.split(" -")[0] for c in asked}, {f"user uid={self.user} groups={self.group}"},
                          "the user's bundle runs with the login user's uid and one group, never root's")
         self.assertFalse([c for c in calls if c.startswith("copy") and "uid=0 " not in c])
-        out = self.chroot("/xcode-setup", "verify")
+        # As the login user: checking needs no root.
+        out = self.chroot("setpriv", "--reuid", self.user, "--regid", self.group, "--clear-groups", "/xcode-setup", "verify")
         self.assertRegex(out, r"ok    a made-up unsigned Xcode, its files root's: refused: it does not carry Apple's signature")
         self.assertRegex(out, rf"ok    a made-up unsigned Xcode, its files partly {self.USER}'s: refused: root does not own every file")
         self.assertIn("all checks passed", out)
@@ -521,15 +627,22 @@ class Route(unittest.TestCase):
         self.assertNotIn("a-password", remote + r.stdout + r.stderr)
         subprocess.run(["sh", "-n", "-c", remote], check=True)
 
-    def test_verify_and_uninstall_run_the_installed_copy(self):
-        for what in ("verify", "uninstall"):
-            self.assertEqual(self.setup_("mini", "--xcode-setup", what).returncode, 0)
-            self.assertTrue((self.t / "args").read_text().split("\0")[-2].endswith(
-                f"/usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup {what}"))
+    def remote(self, *args):
+        self.assertEqual(self.setup_("mini", "--xcode-setup", *args).returncode, 0)
+        return (self.t / "args").read_text().split("\0")[-2]
+
+    def test_verify_takes_no_password_and_uninstall_does(self):
+        self.assertEqual(self.remote("verify"), "/usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify")
+        self.assertEqual((self.t / "stdin").read_text(), "")
+        remote = self.remote("uninstall")
+        self.assertTrue(remote.startswith('/usr/bin/sudo -k -S -p "" /bin/sh -c ') and remote.endswith(" xcode-setup uninstall"), remote)
+        self.assertEqual((self.t / "stdin").read_text(), "a-password\n")
+        subprocess.run(["sh", "-n", "-c", remote], check=True)
 
     def test_anything_else_is_refused(self):
         for args in (["mac", "--xcode-setup", "verify"], ["mini", "--xcode-setup"], ["mini", "--xcode-setup", "install"],
-                     ["mini", "--xcode-setup", "install", "main"], ["mini", "--xcode-setup", "verify", "x"]):
+                     ["mini", "--xcode-setup", "install", "main"], ["mini", "--xcode-setup", "verify", "x"],
+                     ["mini", "--xcode-setup", "licence"]):  # no terminal
             self.assertEqual(self.setup_(*args).returncode, 2, args)
         self.assertFalse((self.t / "args").exists())
 

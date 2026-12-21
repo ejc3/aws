@@ -59,7 +59,7 @@ mac-device release "<udid|name>" --owner "<project, agent, PR>"
   this file's devices section. "Xcode's components are not installed" is not a hang: Xcode was updated, and the root
   daemon `com.ejc3.xcode-setup` installs them once no build runs and no phone is claimed. `cat
   /Library/com.ejc3.xcode-setup/state` says what it is doing. Do not run `devicectl` or `xcodebuild -runFirstLaunch`
-  yourself meanwhile: they ask for an administrator. A phone flagged "needs a person" (unavailable for hours) needs a cable, an unlock or
+  yourself meanwhile: they ask for an administrator, and `take` refuses until it is done. A phone flagged "needs a person" (unavailable for hours) needs a cable, an unlock or
   Trust This Computer: report it once to the owner instead of retrying.
 - Claims are files under `~/agent-work/devices/`, one per UDID. Messages to another session are a
   courtesy, never the lock.
