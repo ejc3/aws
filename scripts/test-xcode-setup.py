@@ -555,6 +555,7 @@ class Install(MadeUpMac):
         self.kickstart()
         state, now = self.dir / "state", int(time.time())
         for text in (f"state=ready\ndetail=x\nchecked={now - 7300}\n", f"state=unknown\ndetail=x\nchecked={now}\n",
+                     f"state=installing\ndetail=x\nchecked={now - 5400}\n",
                      f"state=waiting\ndetail=to install: /x/admission.lock: Permission denied\nchecked={now}\n"):
             state.write_text(text)
             r = self.tool("verify")

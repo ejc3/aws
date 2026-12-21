@@ -550,9 +550,9 @@ sub verify {
     }
     my $s = read_state();
     my $now = ($s->{state} // 'no state') . ': ' . ($s->{detail} // '');
-    my $fresh = time - ($s->{checked} // 0) < 7200;
+    my $fresh = time - ($s->{checked} // 0) < 3600;    # longer than any wait between two answers, an install included
     $say->(scalar($fresh && $now =~ /^(?:ready|installing): |^waiting: .*: (?:a build is running|a phone is claimed|mac-device is in use)$/),
-        "now: $now" . ($fresh ? '' : ' (not refreshed for two hours: the daemon is not running)'));
+        "now: $now" . ($fresh ? '' : ' (an hour old: the daemon is stuck or not running, or this Mac has just woken; run this again in ten minutes)'));
     print $bad ? "xcode-setup: $bad FAILED\n" : "xcode-setup: all checks passed\n";
     exit($bad ? 1 : 0);
 }
