@@ -325,9 +325,10 @@ one slot, and AWS refuses that when the account's `UnreservedConcurrentExecution
 accounts can start with a quota that low: if so, raise "Concurrent executions" in Service Quotas first.
 
 **Database snapshots.** A release that changes the database script takes a snapshot first. `family-prod-snapshot-expiry`
-runs twice a day: it deletes those snapshots after 7 days, and raises its alarm for any other manual snapshot of the
-production database older than 28 days, since a copy kept longer would break the 37-day deletion promise. The alarm also
-goes off when a day passes without a clean run. It reaches the owner through `family-alerts`, so turn
+runs twice a day. It deletes those snapshots after 7 days. It raises its alarm when it cannot, and for any other manual
+snapshot in the production account whose data is older than 28 days, since a copy kept longer would break the 37-day
+deletion promise. The alarm also goes off when a day passes without a clean run. It watches `us-west-1` only: give a
+snapshot copied to another region a date to delete it by. It reaches the owner through `family-alerts`, so turn
 `family_prod_alerts_enabled` on before production holds real data.
 
 Before the first release, check:

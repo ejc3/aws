@@ -234,6 +234,21 @@ class ReleaseTests(unittest.TestCase):
             self.confirm_bootstrap()
         self.assertEqual(self.ecs.updated, [])
 
+    def test_status_says_who_owns_the_release_and_changes_nothing(self):
+        def status():
+            before = copy.deepcopy(self.journal.items)
+            told = Release(self.ecr, None, self.journal, self.tested, "family-prod/api", REPO, SERVICE).dispatch({"action": "status"})
+            self.assertEqual(self.journal.items, before)
+            return told
+
+        self.assertEqual(status(), {"run_number": 1, "phase": "confirmed", "last_good": BASE, "previous_good": None})
+        self.promote()
+        self.assertEqual(status(), {"run_number": 2, "phase": "submitted", "last_good": BASE, "previous_good": None})
+        self.dispatch("confirm")
+        self.assertEqual(status(), {"run_number": 2, "phase": "confirmed", "last_good": NEXT, "previous_good": BASE})
+        self.journal = Table()
+        self.assertEqual(status(), {"phase": "none"})
+
     def test_the_bootstrap_confirmed_is_the_one_that_was_checked(self):
         self.journal = Table()
         with self.assertRaisesRegex(ValueError, "not the release that was checked"):

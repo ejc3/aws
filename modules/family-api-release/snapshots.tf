@@ -26,7 +26,7 @@ resource "aws_iam_role_policy" "snapshots" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.snapshots.arn}:*" },
-      { Effect = "Allow", Action = "rds:DescribeDBSnapshots", Resource = ["${local.rds}:db:${local.prod}", "${local.rds}:snapshot:*"] },
+      { Effect = "Allow", Action = "rds:DescribeDBSnapshots", Resource = ["${local.rds}:db:*", "${local.rds}:snapshot:*"] },
       { Effect = "Allow", Action = "rds:DeleteDBSnapshot", Resource = "${local.rds}:snapshot:${local.prod}-predeploy-*" },
     ]
   })

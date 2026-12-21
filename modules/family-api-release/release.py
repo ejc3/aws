@@ -61,7 +61,19 @@ class Release:
         self.task_role = role_prefix
         self.execution_role = f"{role_prefix}-execution"
 
+    def status(self):
+        """Who owns the release and what was last confirmed, for a workflow deciding what to ask. Changes nothing."""
+        record = self.journal.get_item(Key={"service": FAMILY}, ConsistentRead=True).get("Item")
+        if not record:
+            return {"phase": "none"}
+        return {
+            "run_number": int(record["run_number"]), "phase": record["phase"],
+            "last_good": record["last_good"]["commit"], "previous_good": record.get("previous_good", {}).get("commit"),
+        }
+
     def dispatch(self, event):
+        if event == {"action": "status"}:
+            return self.status()
         check_event(event)
         # Invocation is serialized by the function's reserved concurrency. Persist
         # the task revision before any update that can change the running service.
