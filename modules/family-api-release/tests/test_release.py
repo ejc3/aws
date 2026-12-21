@@ -322,7 +322,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.ecs.current, TASK + "1")
         self.ecs.reported_revision = None
         self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
-        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+        self.assertEqual(self.ecs.deployment_id, 3)  # One deployment out and one back.
 
     def test_a_confirmed_release_that_breaks_later_can_be_replaced(self):
         self.promote()
@@ -373,6 +373,53 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ConditionFailed):
             self.journal.write(**self.journal.delayed)
         self.assertEqual(self.journal.items["family-prod"]["phase"], "rolled_back")
+
+    def test_replaying_the_promotion_after_a_rollback_does_not_repeat_an_old_answer(self):
+        self.ecs.lost_request = True
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.ecs.lost_request = False
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.ecs.deploy(TASK + "2")  # The original request takes effect late.
+        self.assertEqual(self.promote()["phase"], "rolled_back")
+        self.assertEqual(self.ecs.current, TASK + "1")
+
+    def test_a_candidate_landing_before_the_rollback_is_recorded_is_rolled_back_too(self):
+        self.ecs.lost_request = True
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.ecs.lost_request = False
+        self.journal.fail_on_phase = "rolled_back"
+        with self.assertRaises(TimeoutError):
+            self.dispatch("rollback")
+        self.journal.fail_on_phase = None
+        self.ecs.deploy(TASK + "2")
+        self.ecs.reported_revision = TASK + "1"  # Reads still show the original deployment.
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.assertEqual(self.ecs.current, TASK + "1")
+        self.ecs.reported_revision = None
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+
+    def test_an_old_deployment_of_the_previous_release_cannot_confirm_its_return(self):
+        for lost in (True, False):
+            with self.subTest(lost=lost):
+                self.setUp()
+                self.promote()
+                self.dispatch("confirm")
+                self.ecs.lost_request = lost
+                if lost:
+                    with self.assertRaises(TimeoutError):
+                        self.dispatch("promote_previous", 3)
+                else:
+                    self.dispatch("promote_previous", 3)
+                self.ecs.lost_request = False
+                self.ecs.reported_revision = TASK + "1"  # A stale read of its first deployment.
+                if lost:
+                    with self.assertRaisesRegex(ValueError, "Request rollback with this run number"):
+                        self.dispatch("promote_previous", 3)
+                with self.assertRaisesRegex(ValueError, "submitted release|not running and healthy"):
+                    self.dispatch("confirm", 3)
+                self.assertEqual(self.journal.items["family-prod"]["last_good"]["task_definition"], TASK + "2")
 
     def test_a_failed_check_before_the_ecs_request_can_be_retried(self):
         with patch.object(self.ecr, "batch_get_image", side_effect=[
@@ -426,7 +473,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(rollback["task_definition"], TASK + "1")
         self.assertEqual(rollback["digest"], IMAGES[BASE])
         self.assertEqual(self.dispatch("rollback"), rollback)
-        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+        self.assertEqual(self.ecs.deployment_id, 3)  # Asking again deployed nothing.
 
     def test_promote_previous_can_only_select_the_previous_confirmed_digest(self):
         previous = self.promote()

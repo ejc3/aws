@@ -92,6 +92,8 @@ class Release:
 
         if current["phase"] in ("prepared", "submitting"):
             return self.submit(current)
+        if current["phase"] in ("rolling_back", "rolled_back"):
+            return self.finish(current, "rollback")
         return self.result(current)
 
     def finished(self, record):
@@ -231,15 +233,18 @@ class Release:
     def submit(self, record):
         target = record["target"]
         if record["phase"] == "submitting":
-            # The earlier request got no answer. Seeing the candidate settles it. Seeing the
-            # baseline does not: the write may have been lost, still be landing, or have failed
-            # and been reverted. Never send it twice. This run's rollback is the way out.
-            if self.service()["taskDefinition"] != target:
+            # The earlier request got no answer. Seeing a revision that never ran before settles
+            # it. Seeing the baseline does not: the write may have been lost, still be landing, or
+            # have failed and been reverted. Nor does seeing a revision that ran in the past.
+            # Never send it twice. This run's rollback is the way out.
+            service = self.service()
+            if service["taskDefinition"] != target or record["request"]["action"] == "promote_previous":
                 raise ValueError("ECS submission is uncertain. Request rollback with this run number.")
+            record["deployment_id"] = self.primary_deployment(service, target).get("id")
         elif target != record["baseline"]:
             self.save(record, "submitting")
             try:
-                requested = self.service_in(record)["taskDefinition"] == target
+                self.service_in(record)
                 self.check_proof(record["commit"], record["digest"])
                 if record["request"]["action"] == "promote_settings":
                     self.check_target(record["request"], settings_approval=True)
@@ -247,34 +252,24 @@ class Release:
                 # ECS was not asked for anything, so this run may still try again.
                 self.save(record, "prepared")
                 raise
-            if not requested:
-                self.update(target)
+            record["deployment_id"] = self.request(target)
         return self.save(record, "submitted")
 
     def finish(self, record, action):
         if action == "rollback":
             if record["phase"] == "confirmed":
                 raise ValueError("Use a new promote_previous run for a confirmed release")
-            baseline = record["baseline"]
-            service = self.service_in(record)
-            if (record["phase"] == "rolled_back"
-                    and self.healthy(service, baseline, record["rollback_deployment_id"])):
-                return self.result(record)
+            self.service_in(record)
             if record["phase"] != "rolling_back":
                 self.save(record, "rolling_back")
 
             # Reading the baseline is not proof that it will stay: an unanswered candidate may
-            # still be landing. ECS has to acknowledge a request for the baseline, and only the
-            # deployment it names can finish the rollback. ECS answers a request for the revision
-            # it already runs with the existing deployment, so this restarts nothing. Ask again
-            # whenever another deployment has replaced the acknowledged one.
-            current = self.primary_deployment(service, baseline).get("id")
-            if not current or current != record.get("rollback_deployment_id"):
-                acknowledged = self.primary_deployment(self.update(baseline), baseline).get("id")
-                if not acknowledged:
-                    raise RuntimeError("ECS did not acknowledge the rollback deployment")
-                record["rollback_deployment_id"] = acknowledged
-                self.save(record, "rolling_back")
+            # still be landing. Every rollback request asks ECS for the baseline, and only the
+            # deployment ECS names in reply can finish it. ECS answers a request for the revision
+            # it already runs with the existing deployment, so asking again restarts nothing.
+            baseline = record["baseline"]
+            record["rollback_deployment_id"] = self.request(baseline)
+            self.save(record, "rolling_back")
             if self.healthy(self.service(), baseline, record["rollback_deployment_id"]):
                 return self.save(record, "rolled_back")
             return self.result(record)
@@ -284,7 +279,7 @@ class Release:
         if record["phase"] != "submitted":
             raise ValueError("Only a submitted release may be confirmed")
         service = self.service()
-        if not self.healthy(service, record["target"]):
+        if not self.healthy(service, record["target"], record.get("deployment_id")):
             raise ValueError("The selected task revision is not running and healthy")
         good = {"commit": record["commit"], "digest": record["digest"], "task_definition": record["target"]}
         last_good = record.get("last_good")
@@ -316,11 +311,13 @@ class Release:
             raise ValueError("Another deployment changed Family's service")
         return service
 
-    def update(self, target):
-        changed = self.ecs.update_service(cluster=FAMILY, service=FAMILY, taskDefinition=target)["service"]
-        if changed.get("taskDefinition") != target:
-            raise RuntimeError("ECS did not confirm the requested revision; reconcile or roll back this run")
-        return changed
+    def request(self, revision):
+        """Ask ECS to run a revision, and return the deployment it answers with."""
+        changed = self.ecs.update_service(cluster=FAMILY, service=FAMILY, taskDefinition=revision)["service"]
+        deployment = self.primary_deployment(changed, revision).get("id")
+        if not deployment:
+            raise RuntimeError("ECS did not acknowledge the requested revision. Request rollback with this run number.")
+        return deployment
 
     def save(self, record, phase):
         record["phase"] = phase

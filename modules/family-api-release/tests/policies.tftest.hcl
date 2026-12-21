@@ -274,10 +274,45 @@ run "each_role_is_granted_exactly_these_actions" {
   }
 
   assert {
-    condition = one([
-      for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s
-      if try(s.Action == "iam:PassRole", false)
-    ]).Condition == jsondecode(jsonencode({ StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }))
-    error_message = "The broker may pass Family's task roles only to ECS tasks."
+    condition = alltrue([
+      for role in [
+        { policy = aws_iam_role_policy.deploy.policy, conditions = {} },
+        { policy = aws_iam_role_policy.stage_pull.policy, conditions = {} },
+        {
+          policy = aws_iam_role_policy.stage_attest.policy
+          conditions = {
+            "dynamodb:PutItem" = {
+              "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["commit", "digest", "stage_run_id"] }
+              StringEqualsIfExists        = { "dynamodb:ReturnValues" = "NONE" }
+            }
+          }
+        },
+        {
+          policy = aws_iam_role_policy.release.policy
+          conditions = {
+            "dynamodb:GetItem dynamodb:PutItem" = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["family-prod"] } }
+            "ecs:UpdateService" = {
+              ArnLike              = { "ecs:task-definition" = "arn:aws:ecs:us-west-1:111122223333:task-definition/family-prod:*" }
+              StringEqualsIfExists = { "ecs:enable-execute-command" = "false" }
+            }
+            "ecs:DescribeTaskDefinition" = { StringEquals = { "aws:RequestedRegion" = "us-west-1" } }
+            "ecs:RegisterTaskDefinition" = {
+              StringEquals                = { "aws:RequestTag/ReleaseBroker" = "family-prod-api-release" }
+              "ForAllValues:StringEquals" = { "aws:TagKeys" = ["FamilyCommit", "ReleaseBroker"] }
+            }
+            "ecs:TagResource" = {
+              StringEquals                = { "ecs:CreateAction" = "RegisterTaskDefinition" }
+              "ForAllValues:StringEquals" = { "aws:TagKeys" = ["FamilyCommit", "ReleaseBroker"] }
+            }
+            "iam:PassRole" = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+          }
+        },
+      ] :
+      jsonencode(role.conditions) == jsonencode({
+        for statement in jsondecode(role.policy).Statement :
+        join(" ", flatten([statement.Action])) => statement.Condition if can(statement.Condition)
+      })
+    ])
+    error_message = "A condition on a release role's permissions changed."
   }
 }
