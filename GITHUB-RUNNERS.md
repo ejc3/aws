@@ -1431,6 +1431,14 @@ It is served exactly as Imagine is, and is separated from `ejc3/fcvm` and `ejc3/
 - **Must stay private** while these runners serve it, like every Pattern C repo (Threat model, below).
 - **macOS.** The `swift` job runs on GitHub's `macos-15`; these pools are x86 Linux only.
 
+### Unprivileged user namespaces
+
+Every app runner host (`runner-app/bootstrap.sh`, on each boot) and every autoscaled runner (`runner-autoscale.tf`)
+sets `kernel.apparmor_restrict_unprivileged_userns=0`, which Ubuntu 24.04 sets to 1. dolphin-labs' Buck2 checks run
+each test in a work tree with web's `node_modules` bind-mounted read-only inside a user namespace; refused one, each
+check copies the 1.3 GB tree instead. Measured on a check box without namespaces: 1,707 s for 100 Jest suites copied,
+67 s with the tree linked (dolphin-labs#7230). It is a kernel setting, so the boot sets it; an image cannot carry it.
+
 ### Prebuilt images
 
 Until 2026-10-17 Canonical's Ubuntu 24.04 was the only image this controller could launch. The owner widened that rule for

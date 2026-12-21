@@ -109,6 +109,14 @@ if [ "$PREPARE_ONLY" = 1 ]; then
   exit 0
 fi
 
+# Unprivileged user namespaces on every host, as the KVM hosts below already have them: Ubuntu 24.04's
+# AppArmor default (kernel.apparmor_restrict_unprivileged_userns=1) refuses them. dolphin-labs' Buck2 checks
+# bind-mount a shared tree (web's node_modules) read-only into each check's work tree inside one
+# (build/rules/defs.bzl); without it every Jest check copies 1.3 GB, about 25 times the time
+# (dolphin-labs#7230). A kernel setting, so it is set on each boot here, not baked into an image.
+sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+sysctl -w kernel.unprivileged_userns_clone=1 || true
+
 # Bare-metal KVM setup for dolphin-labs-hq/dolphin-labs fcvm snapshots and cgroup v2 bin-packing
 # (ejc3/aws#1380). Runs only on hosts launched with the `kvm` label, before reading any bootstrap
 # credential or registering with GitHub: a host without /dev/kvm, local NVMe Btrfs scratch, tmpfs,
