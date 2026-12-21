@@ -67,6 +67,7 @@ class Ecs:
         self.rollout = "COMPLETED"
         self.updated = []
         self.lost_response = False
+        self.lost_request = False
         self.reported_revision = None
         self.deployment_id = 1
 
@@ -100,12 +101,18 @@ class Ecs:
         self.definitions[revision] = {"taskDefinition": definition, "tags": tags}
         return {"taskDefinition": {"taskDefinitionArn": revision}}
 
+    def deploy(self, revision):
+        # Like ECS, naming the revision the service already runs starts no new deployment.
+        if self.current != revision:
+            self.deployment_id += 1
+        self.current = revision
+
     def update_service(self, *, cluster, service, taskDefinition):
         assert cluster == service == "family-prod"
         self.updated.append(taskDefinition)
-        if self.current != taskDefinition:
-            self.deployment_id += 1
-        self.current = taskDefinition
+        if self.lost_request:
+            raise TimeoutError("request lost before it reached ECS")
+        self.deploy(taskDefinition)
         if self.lost_response:
             raise TimeoutError("response lost after the service changed")
         return {"service": {
@@ -221,16 +228,68 @@ class ReleaseTests(unittest.TestCase):
         self.ecs.reported_revision = TASK + "1"
         self.assertEqual(self.ecs.current, TASK + "2")  # ECS accepted the request but reads lag.
 
-        with self.assertRaisesRegex(ValueError, "ECS submission is uncertain"):
-            self.dispatch("rollback")
-        self.assertEqual(self.journal.items["family-prod"]["phase"], "submitting")
+        # A baseline read alone proves nothing. The rollback is its own acknowledged write.
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+        self.assertEqual(self.ecs.current, TASK + "1")
         with self.assertRaisesRegex(ValueError, "previous workflow run first"):
             self.promote(THIRD, 3)
+        self.ecs.reported_revision = None
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+
+    def test_a_submission_that_never_reached_ecs_ends_rolled_back_and_frees_the_next_run(self):
+        self.ecs.lost_request = True
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.ecs.lost_request = False
+        self.assertEqual(self.ecs.current, TASK + "1")
+
+        # The candidate is never sent twice, reported as submitted, or confirmed.
+        with self.assertRaisesRegex(ValueError, "Request rollback with this run number"):
+            self.promote()
+        with self.assertRaisesRegex(ValueError, "Only a submitted release"):
+            self.dispatch("confirm")
+        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+            self.promote(NEXT, 3)
         self.assertEqual(self.ecs.updated, [TASK + "2"])
 
-        self.ecs.reported_revision = None  # The pending candidate is now visible.
+        restored = self.dispatch("rollback")
+        self.assertEqual((restored["phase"], restored["task_definition"]), ("rolled_back", TASK + "1"))
+        self.assertEqual(self.journal.items["family-prod"]["last_good"]["task_definition"], TASK + "1")
+        self.assertEqual(self.promote(NEXT, 3)["phase"], "submitted")
+        self.assertEqual(self.dispatch("confirm", 3)["phase"], "confirmed")
+
+    def test_a_lost_rollback_request_can_be_retried(self):
+        self.promote()
+        self.ecs.lost_request = True
+        with self.assertRaises(TimeoutError):
+            self.dispatch("rollback")
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "rolling_back")
+        self.ecs.lost_request = False
         self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
-        self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
+        self.assertEqual(self.ecs.current, TASK + "1")
+
+    def test_a_candidate_that_lands_after_the_rollback_can_be_rolled_back_again(self):
+        self.ecs.lost_request = True
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.ecs.lost_request = False
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.ecs.deploy(TASK + "2")  # The original request takes effect late.
+        with self.assertRaisesRegex(ValueError, "last confirmed Family release"):
+            self.promote(THIRD, 3)
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.assertEqual(self.ecs.current, TASK + "1")
+
+    def test_rollback_finishes_after_another_deployment_of_the_baseline_replaces_its_own(self):
+        self.promote()
+        self.ecs.rollout = "IN_PROGRESS"
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        # ECS falls back to the candidate, then the operator attaches the baseline.
+        self.ecs.deploy(TASK + "2")
+        self.ecs.deploy(TASK + "1")
+        self.ecs.rollout = "COMPLETED"
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
 
     def test_acknowledged_update_and_stale_baseline_must_request_rollback(self):
         self.promote()
@@ -353,10 +412,9 @@ class ReleaseTests(unittest.TestCase):
         self.ecs.lost_response = False
         with self.assertRaisesRegex(ValueError, "ECS submission is uncertain"):
             self.promote_settings(revision)
-        with self.assertRaisesRegex(ValueError, "ECS submission is uncertain"):
-            self.dispatch("rollback")
         self.assertEqual(self.ecs.updated, [revision])
-        self.assertEqual(self.journal.items["family-prod"]["phase"], "submitting")
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+        self.assertEqual(self.ecs.updated, [revision, TASK + "1"])
 
     def test_retry_rechecks_approval_before_the_first_ecs_update(self):
         revision = self.prepare_settings()

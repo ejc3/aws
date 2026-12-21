@@ -307,6 +307,51 @@ a Terraform change to quarantine, then reject once the reports show only
 the expected senders. The owner approves each change. The DMARC policy is
 shared by both senders, so verify both after each change.
 
+### Family production API releases
+
+`modules/family-api-release` (A2 of the Family production plan) lets CI/CD release Family's production API with no
+approval per release. Four things gate a release: the review gate and merge queue onto dolphin-labs' `main`; AWS trust
+limited to `main`, the `family-prod` environment and the exact file `family-deploy-api-prod.yml`; a receipt that the
+image passed staging's outside smoke; and the production smoke, with rollback to the exact last healthy revision.
+The workflow never updates ECS itself. It calls the `family-prod-api-release` function (the broker), which records each
+step in the `family-prod-api-release` table (the journal).
+
+**Turning it on.** `family_prod_api_release_enabled` defaults to off. After W2 is approved, set its default to `true` in
+a reviewed change, so every jumpbox plans the same thing, and apply. Both tables have deletion protection: leave the
+switch on afterwards. Before the first release, check:
+
+- GitHub shows `family-prod` and `family-stage-proof` with `main` as their only deployment branch and no reviewer.
+- The production workflow on `main` can assume `family-prod-api-ci`. A branch, and another workflow that names the
+  environment, are refused.
+- The function has one reserved slot, and a synchronous `{"action":"barrier"}` returns `{"phase":"drained"}`.
+- In the rollback drill, asking ECS for the revision it already runs returns the existing deployment's ID and restarts
+  nothing. The broker relies on that when it recovers an unanswered release.
+
+**When a release is interrupted.** The journal keeps the unfinished run, and later runs are refused until it ends. The
+way out is always the same: request `rollback` with that run's number, by re-running the workflow run or, when it can't
+be re-run, from the jumpbox with other dispatch paused:
+
+```bash
+aws lambda invoke --function-name family-prod-api-release --invocation-type RequestResponse \
+  --cli-binary-format raw-in-base64-out --payload '{"action":"rollback","run_number":N}' reply.json
+```
+
+Use the production account's operator role, and the journal's `run_number` for `N`. Require status 200 and no
+`FunctionError`.
+
+| Reply | Meaning | Next |
+| --- | --- | --- |
+| `rolling_back` | ECS accepted the last healthy revision, which is not steady yet | wait, then send the same request again |
+| `rolled_back` | ECS acknowledged the last healthy revision and it is running and healthy | smoke it from outside; then a new run may release |
+| "active with one desired task" | the service is stopped | PRODUCTION.md section 6, "Attaching a reviewed revision while stopped" |
+| "Another deployment changed" | ECS runs a revision this run did not submit | the same section: attach `last_good.task_definition` |
+
+This covers a release ECS never answered (`submitting` in the journal). If the candidate shows up in ECS, repeating the
+promotion carries on. If it never does, the broker refuses to send it twice and never reports it as released: the
+rollback asks ECS for the last healthy revision, waits for that acknowledged deployment, and ends at `rolled_back`. If
+the lost request takes effect even after that, the same rollback request works again. A new run can then promote the same
+commit. [Family production plan, section 6](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#6-the-deploy-path-for-users)
+
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)

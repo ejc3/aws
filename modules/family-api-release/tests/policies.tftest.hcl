@@ -8,9 +8,16 @@ mock_provider "aws" {
   mock_resource "aws_lambda_function" {
     defaults = { arn = "arn:aws:lambda:us-west-1:111122223333:function:family-prod-api-release" }
   }
-  mock_resource "aws_dynamodb_table" {
-    defaults = { arn = "arn:aws:dynamodb:us-west-1:111122223333:table/example-table" }
-  }
+}
+
+# Distinct ARNs, so a policy that names the wrong table fails.
+override_resource {
+  target = aws_dynamodb_table.stage_tested
+  values = { arn = "arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-stage-tested" }
+}
+override_resource {
+  target = aws_dynamodb_table.journal
+  values = { arn = "arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-release" }
 }
 
 mock_provider "aws" {
@@ -40,20 +47,6 @@ run "production_assumption_requires_exact_main_workflow_and_environment" {
   }
 
   assert {
-    condition = alltrue([
-      for bad_claim in [
-        { key = "token.actions.githubusercontent.com:aud", value = "example.com" },
-        { key = "token.actions.githubusercontent.com:sub", value = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-stage" },
-        { key = "token.actions.githubusercontent.com:sub", value = "repo:dolphin-labs-hq@316189183/other@111:environment:family-prod" },
-        { key = "token.actions.githubusercontent.com:ref", value = "refs/heads/preview" },
-        { key = "token.actions.githubusercontent.com:job_workflow_ref", value = "dolphin-labs-hq/dolphin-labs/.github/workflows/other.yml@refs/heads/main" },
-      ] :
-      one(jsondecode(aws_iam_role.deploy.assume_role_policy).Statement).Condition.StringEquals[bad_claim.key] != bad_claim.value
-    ])
-    error_message = "A wrong audience, repository, environment, branch or workflow can assume the role."
-  }
-
-  assert {
     condition = (
       length(github_repository_environment.production.reviewers) == 0 &&
       coalesce(github_repository_environment.production.wait_timer, 0) == 0 &&
@@ -62,6 +55,70 @@ run "production_assumption_requires_exact_main_workflow_and_environment" {
       github_repository_environment_deployment_policy.production_main.branch_pattern == "main"
     )
     error_message = "The production environment must allow only main with no required reviewer or wait timer."
+  }
+}
+
+# Reads each trust policy as STS does: a statement allows a token when every claim it lists
+# matches. A dropped claim, an extra value, a wildcard operator or a second statement lets at
+# least one of these tokens in.
+run "only_the_main_release_workflow_in_its_environment_can_assume_a_release_role" {
+  command = apply
+
+  assert {
+    condition = alltrue(flatten([
+      for role in [
+        { policy = aws_iam_role.deploy.assume_role_policy, workflow = "family-deploy-api-prod.yml", environment = "family-prod" },
+        { policy = aws_iam_role.stage_pull.assume_role_policy, workflow = "family-deploy-api-prod.yml", environment = "family-prod" },
+        { policy = aws_iam_role.stage_attest.assume_role_policy, workflow = "family-deploy-api.yml", environment = "family-stage-proof" },
+        ] : [
+        for token in [
+          { allowed = true, claims = {} },
+          # A pull request, with and without the environment, and one running main's copy of the workflow.
+          { allowed = false, claims = { sub = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:pull_request", ref = "refs/pull/7/merge", job_workflow_ref = "dolphin-labs-hq/dolphin-labs/.github/workflows/${role.workflow}@refs/pull/7/merge" } },
+          { allowed = false, claims = { ref = "refs/pull/7/merge", job_workflow_ref = "dolphin-labs-hq/dolphin-labs/.github/workflows/${role.workflow}@refs/pull/7/merge" } },
+          { allowed = false, claims = { ref = "refs/pull/7/merge" } },
+          # Another branch or a tag, with its own copy of the workflow and with main's.
+          { allowed = false, claims = { ref = "refs/heads/preview", job_workflow_ref = "dolphin-labs-hq/dolphin-labs/.github/workflows/${role.workflow}@refs/heads/preview" } },
+          { allowed = false, claims = { ref = "refs/heads/preview" } },
+          { allowed = false, claims = { ref = "refs/heads/main-2" } },
+          { allowed = false, claims = { ref = "refs/tags/main" } },
+          { allowed = false, claims = { job_workflow_ref = "dolphin-labs-hq/dolphin-labs/.github/workflows/${role.workflow}@refs/heads/preview" } },
+          # Another workflow on main that names the environment, and a job outside it.
+          { allowed = false, claims = { job_workflow_ref = "dolphin-labs-hq/dolphin-labs/.github/workflows/other.yml@refs/heads/main" } },
+          { allowed = false, claims = { job_workflow_ref = "dolphin-labs-hq/dolphin-labs/.github/workflows/family-deploy-web.yml@refs/heads/main" } },
+          { allowed = false, claims = { sub = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:ref:refs/heads/main" } },
+          { allowed = false, claims = { sub = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-stage" } },
+          # Another repository, including one that reuses the name, and another audience.
+          { allowed = false, claims = { sub = "repo:dolphin-labs-hq@316189183/other@111:environment:${role.environment}" } },
+          { allowed = false, claims = { sub = "repo:dolphin-labs-hq@316189183/dolphin-labs@111:environment:${role.environment}" } },
+          { allowed = false, claims = { aud = "example.com" } },
+          ] : token.allowed == anytrue([
+            for statement in jsondecode(role.policy).Statement : statement.Effect == "Allow" && alltrue([
+              for claim, wanted in try(statement.Condition.StringEquals, {}) : contains(flatten([wanted]), lookup(merge({
+                aud              = "sts.amazonaws.com"
+                sub              = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:${role.environment}"
+                ref              = "refs/heads/main"
+                job_workflow_ref = "dolphin-labs-hq/dolphin-labs/.github/workflows/${role.workflow}@refs/heads/main"
+              }, token.claims), trimprefix(claim, "token.actions.githubusercontent.com:"), ""))
+            ])
+        ])
+      ]
+    ]))
+    error_message = "A pull request, another branch, another workflow, another environment or another repository can assume a release role, or the release workflow cannot."
+  }
+
+  assert {
+    condition = alltrue([
+      for role, provider in {
+        (aws_iam_role.deploy.assume_role_policy)       = aws_iam_openid_connect_provider.github.arn
+        (aws_iam_role.stage_attest.assume_role_policy) = aws_iam_openid_connect_provider.github.arn
+        (aws_iam_role.stage_pull.assume_role_policy)   = var.staging_oidc_arn
+      } :
+      one(jsondecode(role).Statement).Action == "sts:AssumeRoleWithWebIdentity" &&
+      join(",", keys(one(jsondecode(role).Statement).Principal)) == "Federated" &&
+      one(jsondecode(role).Statement).Principal.Federated == provider
+    ])
+    error_message = "Only GitHub's OIDC provider may be trusted by a release role."
   }
 }
 
@@ -138,5 +195,12 @@ run "the_broker_can_only_roll_family_production_and_cannot_read_secrets" {
       if try(s.Action == "ecs:TagResource", false)
     ]).Condition.StringEquals["ecs:CreateAction"] == "RegisterTaskDefinition"
     error_message = "The broker cannot mint the owner approval tag or retag a registered revision."
+  }
+  assert {
+    condition = alltrue([
+      for table in [aws_dynamodb_table.journal, aws_dynamodb_table.stage_tested] :
+      table.deletion_protection_enabled && one(table.point_in_time_recovery).enabled
+    ])
+    error_message = "The release journal and staging receipts must survive the switch being turned off."
   }
 }

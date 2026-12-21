@@ -132,13 +132,15 @@ resource "aws_iam_role_policy" "stage_pull" {
 # The stage release journal records an ECS submission before the outside smoke.
 # Only the staging workflow can record a successful smoke in this separate table.
 resource "aws_dynamodb_table" "stage_tested" {
-  name         = "family-prod-api-stage-tested"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "commit"
+  name                        = "family-prod-api-stage-tested"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "commit"
+  deletion_protection_enabled = true
   attribute {
     name = "commit"
     type = "S"
   }
+  point_in_time_recovery { enabled = true }
 }
 
 # A separate GitHub job after the outside smoke gets this environment. The build
@@ -214,13 +216,15 @@ resource "github_actions_environment_variable" "production" {
 }
 
 resource "aws_dynamodb_table" "journal" {
-  name         = "family-prod-api-release"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "service"
+  name                        = "family-prod-api-release"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "service"
+  deletion_protection_enabled = true
   attribute {
     name = "service"
     type = "S"
   }
+  point_in_time_recovery { enabled = true }
 }
 
 resource "aws_cloudwatch_log_group" "release" {

@@ -215,39 +215,45 @@ class Release:
             raise ValueError("Production API task must pull from Family's production repository")
         return api[0]
 
-    def require_visible_submission(self, record):
-        if self.service()["taskDefinition"] != record["target"]:
-            # A baseline read cannot distinguish a lost reply from a write that never arrived.
-            raise ValueError("ECS submission is uncertain. The candidate revision is not visible.")
-
     def submit(self, record):
         target = record["target"]
         if record["phase"] == "submitting":
-            self.require_visible_submission(record)
-            return self.save(record, "submitted")
-        if target != record["baseline"]:
+            # The earlier request got no answer. Seeing the candidate settles it. Seeing the
+            # baseline does not: the write may have been lost, still be landing, or have failed
+            # and been reverted. Never send it twice. This run's rollback is the way out.
+            if self.service()["taskDefinition"] != target:
+                raise ValueError("ECS submission is uncertain. Request rollback with this run number.")
+        elif target != record["baseline"]:
             self.save(record, "submitting")
-            self.update(record, target)
+            if self.service_in(record)["taskDefinition"] != target:
+                self.check_proof(record["commit"], record["digest"])
+                if record["request"]["action"] == "promote_settings":
+                    self.check_target(record["request"], settings_approval=True)
+                self.update(target)
         return self.save(record, "submitted")
 
     def finish(self, record, action):
         if action == "rollback":
-            if record["phase"] == "rolled_back":
-                return self.result(record)
             if record["phase"] == "confirmed":
                 raise ValueError("Use a new promote_previous run for a confirmed release")
-            if record["phase"] == "submitting":
-                self.require_visible_submission(record)
+            baseline = record["baseline"]
+            service = self.service_in(record)
+            if record["phase"] == "rolled_back" and service["taskDefinition"] == baseline:
+                return self.result(record)
             if record["phase"] != "rolling_back":
                 self.save(record, "rolling_back")
 
-            baseline = record["baseline"]
-            changed = self.update(record, baseline, require_request="rollback_deployment_id" not in record)
-            if changed is not None:
-                deployment = self.primary_deployment(changed, baseline)
-                if not deployment.get("id"):
+            # Reading the baseline is not proof that it will stay: an unanswered candidate may
+            # still be landing. ECS has to acknowledge a request for the baseline, and only the
+            # deployment it names can finish the rollback. ECS answers a request for the revision
+            # it already runs with the existing deployment, so this restarts nothing. Ask again
+            # whenever another deployment has replaced the acknowledged one.
+            current = self.primary_deployment(service, baseline).get("id")
+            if not current or current != record.get("rollback_deployment_id"):
+                acknowledged = self.primary_deployment(self.update(baseline), baseline).get("id")
+                if not acknowledged:
                     raise RuntimeError("ECS did not acknowledge the rollback deployment")
-                record["rollback_deployment_id"] = deployment["id"]
+                record["rollback_deployment_id"] = acknowledged
                 self.save(record, "rolling_back")
             if self.healthy(self.service(), baseline, record["rollback_deployment_id"]):
                 return self.save(record, "rolled_back")
@@ -281,16 +287,13 @@ class Release:
         return (primary.get("rolloutState") == "COMPLETED" and service["runningCount"] == 1
                 and (deployment_id is None or primary.get("id") == deployment_id))
 
-    def update(self, record, target, *, require_request=False):
+    def service_in(self, record):
         service = self.service()
         if service["taskDefinition"] not in (record["baseline"], record["target"]):
             raise ValueError("Another deployment changed Family's service")
-        if service["taskDefinition"] == target and not require_request:
-            return None
-        if record["phase"] == "submitting":
-            self.check_proof(record["commit"], record["digest"])
-            if record["request"]["action"] == "promote_settings":
-                self.check_target(record["request"], settings_approval=True)
+        return service
+
+    def update(self, target):
         changed = self.ecs.update_service(cluster=FAMILY, service=FAMILY, taskDefinition=target)["service"]
         if changed.get("taskDefinition") != target:
             raise RuntimeError("ECS did not confirm the requested revision; reconcile or roll back this run")
