@@ -31,13 +31,13 @@ def check_event(event):
         raise ValueError("Expected a release action")
     action = event.get("action")
     fields = {"action", "run_number"}
-    if action in ("promote", "promote_settings"):
+    if action in ("promote", "promote_settings", "confirm_bootstrap"):
         fields |= {"commit", "digest"}
         if not is_commit(event.get("commit")) or not is_digest(event.get("digest")):
-            raise ValueError("Promotion requires a full commit and SHA-256 image digest")
+            raise ValueError("This action requires a full commit and SHA-256 image digest")
         if action == "promote_settings":
             fields.add("task_definition")
-    elif action not in ("promote_previous", "confirm_bootstrap", "confirm", "rollback"):
+    elif action not in ("promote_previous", "confirm", "rollback"):
         raise ValueError("Unknown Family production release action")
     if event.keys() != fields:
         raise ValueError("Unexpected fields for this release action")
@@ -114,6 +114,8 @@ class Release:
         _, image, tags = self.task_definition(revision)
         digest = image.removeprefix(f"{self.repository_uri}@")
         commit = tags.get("FamilyCommit")
+        if (commit, digest) != (event["commit"], event["digest"]):
+            raise ValueError("The running task is not the release that was checked")
         self.check_proof(commit, digest)
         return self.save({
             "service": FAMILY, "run_number": event["run_number"], "request": event,

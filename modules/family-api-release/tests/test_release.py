@@ -168,7 +168,10 @@ class ReleaseTests(unittest.TestCase):
             commit: {"commit": commit, "digest": digest, "stage_run_id": str(i)}
             for i, (commit, digest) in enumerate(IMAGES.items(), 1)
         })
-        self.dispatch("confirm_bootstrap", 1)
+        self.confirm_bootstrap()
+
+    def confirm_bootstrap(self, commit=BASE):
+        return self.dispatch("confirm_bootstrap", 1, commit=commit, digest=IMAGES[commit])
 
     def dispatch(self, action, run=2, **fields):
         # Create a fresh handler instance for every request. Only AWS state survives.
@@ -228,8 +231,16 @@ class ReleaseTests(unittest.TestCase):
             self.promote()
         del self.tested.items[BASE]
         with self.assertRaisesRegex(ValueError, "no successful staging smoke receipt"):
-            self.dispatch("confirm_bootstrap", 1)
+            self.confirm_bootstrap()
         self.assertEqual(self.ecs.updated, [])
+
+    def test_the_bootstrap_confirmed_is_the_one_that_was_checked(self):
+        self.journal = Table()
+        with self.assertRaisesRegex(ValueError, "not the release that was checked"):
+            self.confirm_bootstrap(NEXT)
+        self.assertEqual(self.journal.items, {})
+        # A lost answer can be asked for again.
+        self.assertEqual(self.confirm_bootstrap(), self.confirm_bootstrap())
 
     def test_a_wrong_tag_does_not_block_a_digest_uploaded_under_another_tag(self):
         self.ecr.images[NEXT] = IMAGES[THIRD]
