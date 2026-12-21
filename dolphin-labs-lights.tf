@@ -78,13 +78,12 @@ resource "github_actions_environment_secret" "dolphin_labs_lights_site" {
   ]
 }
 
-# Not credentials: the account the Workers live in and the pages the smokes walk.
+# Not credentials: the pages the smokes walk (the account id is dolphin-labs' repository variable already).
 resource "github_actions_environment_variable" "dolphin_labs_lights_site" {
   for_each = merge(
     {
-      LIGHTS_CLOUDFLARE_ACCOUNT_ID = var.cloudflare_account_id
-      LIGHTS_STAGE_URL             = "https://${local.lights_stage_hostname}/"
-      LIGHTS_PROD_ENABLED          = "true"
+      LIGHTS_STAGE_URL    = "https://${local.lights_stage_hostname}/"
+      LIGHTS_PROD_ENABLED = "true"
     },
     local.lights_prod_bypass ? { LIGHTS_PROD_URL = "https://${local.lights_prod_hostname}/" } : {},
   )
