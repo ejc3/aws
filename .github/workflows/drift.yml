@@ -40,6 +40,18 @@ jobs:
       - name: Verify Family production email and unchanged staging sender plans (mocked providers)
         run: bash scripts/test-family-production-email.sh
 
+      - name: Verify Family production CI/CD release policies (mocked providers)
+        run: |
+          fixture=$(mktemp -d)
+          trap 'rm -rf -- "$fixture"' EXIT
+          mkdir -p "$fixture/.terraform" "$fixture/tests"
+          cp modules/family-api-release/*.tf modules/family-api-release/release.py .terraform.lock.hcl "$fixture/"
+          cp modules/family-api-release/tests/policies.tftest.hcl "$fixture/tests/"
+          ln -s "$PWD/.terraform/providers" "$fixture/.terraform/providers"
+          env -i PATH="$PATH" TF_CLI_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+            AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null TF_IN_AUTOMATION=1 \
+            terraform -chdir="$fixture" test -no-color
+
       - name: Verify CI privilege boundaries
         run: python3 scripts/test-ci-security.py
 
