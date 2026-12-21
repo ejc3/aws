@@ -240,7 +240,8 @@ class Release:
             # have failed and been reverted. Nor does seeing any other revision, which can have
             # run before. Never send it twice. This run's rollback is the way out.
             service = self.service()
-            if service["taskDefinition"] != target or record["request"]["action"] != "promote":
+            registered = record["request"]["action"] == "promote" and target != record["baseline"]
+            if service["taskDefinition"] != target or not registered:
                 raise ValueError("ECS submission is uncertain. Request rollback with this run number.")
             record["deployment_id"] = self.primary_deployment(service, target).get("id")
         else:

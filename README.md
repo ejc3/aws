@@ -353,8 +353,8 @@ Use the production account's operator role, and the journal's `run_number` for `
 | "Another deployment changed" | ECS runs a revision this run did not submit | restore the recorded revision, below, then send the same request again |
 
 This covers a release ECS never answered (`submitting` in the journal). If the candidate shows up in ECS, repeating the
-promotion of an image carries on. (`promote_previous` and `promote_settings` go straight to rollback: their revision can
-have run before, so seeing it proves nothing.) If it never does, the broker refuses to send it twice and never reports it as released: the
+promotion of an image carries on. (`promote_previous`, `promote_settings` and a repeat of the live commit go straight to
+rollback: their revision can have run before, so seeing it proves nothing.) If it never does, the broker refuses to send it twice and never reports it as released: the
 rollback asks ECS for the last healthy revision, waits for that acknowledged deployment, and ends at `rolled_back`. If
 the lost request takes effect even after that, the same rollback request works again. A new run can then promote the same
 commit.

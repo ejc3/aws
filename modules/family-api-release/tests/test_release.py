@@ -454,6 +454,24 @@ class ReleaseTests(unittest.TestCase):
         self.ecs.rollout, self.ecs.running = "COMPLETED", 1
         self.assertEqual(self.dispatch("confirm")["phase"], "confirmed")
 
+    def test_a_lost_redeploy_of_the_live_commit_is_not_reported_submitted(self):
+        self.ecs.rollout, self.ecs.running = "FAILED", 0
+        update = self.ecs.update_service
+
+        def lose_the_redeploy(**request):
+            self.ecs.lost_request = request.get("forceNewDeployment", False)
+            return update(**request)
+
+        with patch.object(self.ecs, "update_service", side_effect=lose_the_redeploy):
+            with self.assertRaises(TimeoutError):
+                self.promote(BASE)
+        self.ecs.lost_request = False
+        with self.assertRaisesRegex(ValueError, "Request rollback with this run number"):
+            self.promote(BASE)
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
+        self.ecs.rollout, self.ecs.running = "COMPLETED", 1
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+
     def test_an_old_deployment_of_a_settings_revision_cannot_answer_for_a_lost_request(self):
         revision = self.prepare_settings()
         self.promote_settings(revision)
