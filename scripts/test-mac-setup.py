@@ -1136,6 +1136,31 @@ class DeviceHealth(Base):
         self.assertNotIn("-runFirstLaunch", r.stdout)
         self.assertIsNone(self.helper.poll())
 
+    def test_a_licence_check_that_fails_recommends_no_install(self):
+        self.devicectl(self.HUNG)
+        self.xcode(first=69, licence=1)
+        r = self.health()
+        self.assertIn("did not say whether its licence is accepted", r.stdout)
+        self.assertNotIn("-runFirstLaunch", r.stdout)
+
+    def test_a_plain_failure_after_the_restart_is_not_a_recovery(self):
+        fake = self.temp / "hung-then-broken"
+        fake.write_text(f"#!/bin/sh\n[ -e {self.calls} ] && {{ echo 'error: something else'; exit 1; }}\n"
+                        f"touch {self.calls}\necho '{self.HUNG}'\nexit 1\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+        r = self.health()
+        self.assertIn("devicectl failed (exit 1): error: something else", r.stdout)
+        self.assertNotIn("None physical", r.stdout)
+        self.assertNotIn("answering again", self.log.read_text())
+
+    def test_a_listing_that_closes_its_output_but_never_ends_is_ended(self):
+        fake = self.temp / "silent"
+        fake.write_text("#!/bin/sh\nexec sleep 600 >/dev/null 2>&1\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+        self.assertIn("not answering", self.health(MAC_DEVICE_HEALTH_TIMEOUT="1", MAC_DEVICE_PS="true").stdout)
+
     def test_a_real_hang_is_still_a_hang_when_xcode_is_ready_or_cannot_say(self):
         for first in (0, 1):
             with self.subTest(first=first):

@@ -178,6 +178,14 @@ class Decision(MadeUpMac):
         self.assertIn("--verify --deep --strict=all -R =identifier \"com.apple.dt.Xcode\" and (anchor apple or", args)
         self.assertTrue(args.rstrip().endswith(str(self.dir / "copy/Xcode.app")), "the copy is what is verified")
 
+    def test_only_xcodes_own_answer_starts_an_install(self):
+        # 69 is "not installed"; a crash or an exec failure is not.
+        for where, answers in (("user", dict(first=1)), ("copy", dict(first=69, first_copy=127))):
+            with self.subTest(where):
+                self.answer(**answers)
+                self.assertEqual(self.daemon()["state"], "unknown")
+                self.assertNotIn("copy -runFirstLaunch", self.calls())
+
     def test_no_xcode_is_not_an_error(self):
         shutil.rmtree(self.app)
         self.assertEqual(self.daemon()["state"], "absent")
@@ -308,6 +316,12 @@ class Busy(MadeUpMac):
         subprocess.run([device, "release", *phone], env=env, check=True, capture_output=True)
         self.assertEqual(self.daemon()["state"], "ready")
 
+    def test_new_work_is_held_off_on_an_account_that_never_built(self):
+        shutil.rmtree(self.home / ".local")
+        shutil.rmtree(self.home / "agent-work")
+        self.assertEqual(self.daemon()["state"], "ready")
+        self.assertEqual([c for c in self.calls() if c.startswith("free")], [])
+
     def test_an_expired_claim_does_not_hold_it(self):
         (self.home / "agent-work/devices/x").write_text("owner=gone\nsince=1\nuntil=2\n")
         self.assertEqual(self.daemon()["state"], "ready")
@@ -352,6 +366,14 @@ class Install(MadeUpMac):
         locks = {self.home / ".local/state/mac-build/admission.lock", self.home / "agent-work/devices/.lock"}
         after = sorted(p for p in self.t.rglob("*") if p not in made_by_the_mac | locks)
         self.assertEqual(after, before, "everything it installed is gone, and nothing else")
+
+    def test_verify_with_components_missing_says_so_and_installs_nothing(self):
+        self.install()
+        self.answer(first=69)
+        r = self.tool("verify")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"FAIL  dry run as {ME}: needed", r.stdout)
+        self.assertNotIn("copy -runFirstLaunch", self.calls())
 
     def test_verify_fails_on_a_file_others_may_write(self):
         self.install()

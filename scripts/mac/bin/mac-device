@@ -113,18 +113,20 @@ sub listing {
         exit 127;
     }
     close $w;
-    my ($out, $timed) = ('', 0);
+    my ($out, $timed, $status) = ('', 0);
     eval {
         local $SIG{ALRM} = sub { die "timeout\n" };
         alarm $limit;
         local $/;
         $out = <$r> // '';
+        waitpid($pid, 0);
+        $status = $?;
         alarm 0;
     };
-    if ($@ eq "timeout\n") { $timed = 1; kill 'KILL', -$pid }
+    alarm 0;
+    if (!defined $status) { $timed = 1; kill 'KILL', -$pid; waitpid($pid, 0); $status = $? }
     close $r;
-    waitpid($pid, 0);
-    my $rc = $? >> 8 || $? & 127;
+    my $rc = $status >> 8 || $status & 127;
     return ($out, $timed, $rc) unless $apart;
     seek($err, 0, 0);
     local $/;
@@ -150,7 +152,9 @@ sub components_missing {
     return if $timed || $rc != 69;
     (undef, $timed, $rc) = listing("$tool -license check");
     my $licence = !$timed && $rc == 69;
-    my $why = $licence
+    my $why = $timed || ($rc && !$licence)
+        ? "Xcode's setup is incomplete, and it did not say whether its licence is accepted (`xcodebuild -license check`)"
+        : $licence
         ? "Xcode's new licence has not been accepted, so its components cannot be installed: the owner accepts it with `sudo xcodebuild -license`"
         : "Xcode's components are not installed, as after an update: an administrator runs `sudo xcodebuild -runFirstLaunch`";
     $why .= ' (with DEVELOPER_DIR=' . $ENV{DEVELOPER_DIR} . ')' if length($ENV{DEVELOPER_DIR} // '');
@@ -214,7 +218,7 @@ sub health_notes {
     my ($h, $t) = @_;
     my @n;
     if ($h->{why}) {
-        push @n, "$h->{why}: the phone list is unknown, not empty (since " . when($h->{since} // $t) . "; the device service was not restarted)";
+        push @n, "$h->{why}: the phone list is unknown, not empty (since " . when($h->{since} // $t) . ($h->{restarted} ? '' : "; the device service was not restarted") . ")";
     } elsif (($h->{state} // '') eq 'hung') {
         my $why = $h->{restarted} ? "restarted at " . when($h->{restarted}) . ", still not answering"
             : $h->{skipped} ? "not restarted: a phone claim is held; the next hourly check retries"
@@ -283,11 +287,20 @@ if ($cmd eq 'health') {
             logline("CoreDeviceService not answering; killed pid @pids");
             $next{restarted} = $t;
             sleep(($ENV{MAC_DEVICE_HEALTH_SETTLE} // 2) =~ /^(\d+)$/ ? $1 : 2);
-            ($out, $timed) = listing();
+            ($out, $timed, $rc) = listing();
         } else {
             logline("CoreDeviceService not answering; no process of this user to restart");
         }
-        if (!hung($out, $timed)) { delete $next{since}; delete $next{skipped}; logline("device service answering again") }
+        if (!hung($out, $timed)) {
+            delete $next{since};
+            delete $next{skipped};
+            if ($rc && $out !~ /physical/) {
+                @next{qw(state why since)} = ('unlisted', unlisted($out, $rc), $t);
+                logline("after the restart: $next{why}");
+            } else {
+                logline("device service answering again");
+            }
+        }
     } else {
         $next{restarted} = $h->{restarted} if $h->{restarted};
     }
@@ -345,6 +358,7 @@ if ($cmd eq 'status') {
 }
 usage() unless ($cmd eq 'take' || $cmd eq 'release') && defined $dev && defined $owner && length $owner;
 my $id = eval { resolve($dev) } // do { print STDERR $@; exit 2 };
+$now = now();    # finding the phone can take a while; the claim starts here
 my $c = read_claim($id);
 my $live = $c && $c->{until} > $now;
 

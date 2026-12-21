@@ -37,7 +37,7 @@ my $COPY = "$DIR/copy/Xcode.app";
 my $LOG = "$DIR/log";
 sub limit { my ($name, $seconds) = @_; $T && ($ENV{"XCODE_SETUP_TEST_$name"} // '') =~ /^(\d+)$/ ? $1 : $seconds }
 my $ASK = limit(ASK => 60);                  # one question to xcodebuild
-my $COPY_LIMIT = limit(COPY => 900);         # the copy, its ownership check, its signature check: each
+my $COPY_LIMIT = limit(COPY => 300);         # the copy, its ownership check, its signature check: each
 my $INSTALL_LIMIT = limit(INSTALL => 1800);  # -runFirstLaunch
 my $WAIT = limit(WAIT => 2700);              # for builds and phones; the hourly run then tries again
 my $POLL = limit(POLL => 30);
@@ -172,6 +172,7 @@ sub ask {
     return (unknown => "xcodebuild -license check exited $rc") if $rc;
     $rc = xcodebuild($app, $user, $ASK, '-checkFirstLaunchStatus');
     return (unknown => 'xcodebuild -checkFirstLaunchStatus did not answer') unless defined $rc;
+    return (unknown => "xcodebuild -checkFirstLaunchStatus exited $rc") if $rc && $rc != 69;
     return $rc ? (needed => "Xcode's components are not installed") : (ready => "Xcode's components are installed");
 }
 
@@ -228,7 +229,9 @@ sub hold_idle {
         for (["$user->{home}/.local/state/mac-build", 'admission.lock', 'a build is running'],
              ["$user->{home}/agent-work/devices", '.lock', 'mac-device is in use']) {
             my ($dir, $file, $busy) = @$_;
-            next unless -d $dir;
+            # Made if missing, as those tools would: without it there is nothing to hold them off with.
+            my $path = $user->{home};
+            for (split m{/}, substr($dir, length $path)) { $path .= "/$_" if length; mkdir($path, 0700) }
             sysopen(my $fh, "$dir/$file", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or $say->("$dir/$file: $!");
             flock($fh, LOCK_EX | LOCK_NB) or $say->($busy);
             push @held, $fh;
@@ -310,9 +313,10 @@ sub run {
     if (!remove_copy()) { record(failed => "an earlier copy at $DIR/copy could not be removed"); exit 1 }
     if (-e "$DIR/self-test") {
         unlink "$DIR/self-test";
-        self_test($app, $user);
+        self_test($app, $user);    # and nothing else: a check never installs; the hourly run does
+    } else {
+        finish_setup($app, $user);
     }
-    finish_setup($app, $user);
     unlink "$DIR/output";
     if (!remove_copy()) { logline("the copy at $DIR/copy could not be removed"); exit 1 }
 }
@@ -458,7 +462,7 @@ sub verify {
             while (<$fh>) { $bad++ unless /^ok /; print }
         } else {
             unlink "$DIR/self-test";
-            $say->(0, "the daemon's self-test did not finish; it says: " . (read_state()->{detail} // 'nothing'));
+            $say->(0, "the daemon's self-test did not finish (it may be waiting or installing: run this again later); it says: " . (read_state()->{detail} // 'nothing'));
         }
     }
     print $bad ? "xcode-setup: $bad FAILED\n" : "xcode-setup: all checks passed\n";
