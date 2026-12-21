@@ -3,8 +3,9 @@
 #
 # An App Store update replaces Xcode.app but does not install the components it ships (CoreDevice, MobileDevice and
 # others): `xcodebuild -runFirstLaunch` does, as an administrator. Until then `devicectl` asks for one and waits
-# (ejc3/aws#1414). launchd runs this as root at boot, when Xcode's version.plist or Info.plist changes, and every
-# ten minutes: WatchPaths misses changes (on a macOS 26 runner a second one, minutes after the first, never arrived). Installed, checked and removed by ejc3/aws scripts/mac-setup.sh mini --xcode-setup.
+# (ejc3/aws#1414). launchd runs this as root at boot, when Xcode's version.plist or Info.plist changes, and every ten
+# minutes, because WatchPaths misses changes (on macOS 26, one made while a run was still ending). Installed, checked and
+# removed by ejc3/aws scripts/mac-setup.sh mini --xcode-setup.
 #
 #   xcode-setup run --user NAME --xcode PATH    the daemon's entry
 #   xcode-setup install --commit SHA            for the user sudo was run by (SUDO_USER)
