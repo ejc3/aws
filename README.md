@@ -2499,7 +2499,7 @@ runner label. Use the MacBook for work tied to its desktop, personal keychain, o
 The App Store updates `~/Applications/Xcode.app` by itself but does not install the components it ships. Until someone
 does (`xcodebuild -runFirstLaunch`, as an administrator), `devicectl` waits for a password and no phone can be used. On
 2026-12-14 that went unnoticed for a week (#1414). A root LaunchDaemon now does it, `scripts/mac/xcode-setup`: at boot, when
-Xcode's `version.plist` or `Info.plist` changes, and hourly in case launchd missed the change. With nothing to do it
+Xcode's `version.plist` or `Info.plist` changes, and every ten minutes, because launchd does miss changes. With nothing to do it
 asks Xcode two questions, as the login user, and logs nothing.
 
 ```bash
@@ -2532,7 +2532,7 @@ mini, not proof against its own login account.
 - **It never accepts a licence.** `-runFirstLaunch` would, so it runs only when `-license check` says the current one is
   already accepted. Otherwise the state is `licence`, and the owner runs `--xcode-setup licence`, which shows it from the
   verified copy. `sudo xcodebuild -license` would run the login user's bundle as root.
-- **It waits** for running builds and claimed phones, for up to 55 minutes at a time, then again each hour. After an hour
+- **It waits** for running builds and claimed phones, for up to 55 minutes at a time, then again ten minutes later at most. After an hour
   of waiting, new `mac-build` jobs let it go first, each for an hour at most. While the components install (30 minutes at most), new `mac-build` jobs
   and `mac-device` commands wait, and say so. No phone can be claimed while components are missing.
 - **The states:** `ready`, `waiting`, `installing`, `licence`, `refused` and `failed` (both tried again after 6 hours, when

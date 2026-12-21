@@ -199,7 +199,7 @@ class Decision(MadeUpMac):
         self.assertEqual((s["state"], s["detail"]), ("unknown", "xcodebuild -checkFirstLaunchStatus did not answer"))
         self.assert_nothing_ran_as_root()
 
-    def test_a_failed_install_says_why_and_is_not_repeated_every_hour(self):
+    def test_a_failed_install_says_why_and_is_not_repeated_every_run(self):
         self.answer(install=70)
         s = self.daemon()
         self.assertEqual(s["state"], "failed")
@@ -434,7 +434,7 @@ class Install(MadeUpMac):
         self.assertEqual(job["ProgramArguments"], [str(script), "run", "--user", ME, "--xcode", str(self.app)])
         self.assertEqual(job["WatchPaths"], [f"{self.app}/Contents/version.plist", f"{self.app}/Contents/Info.plist"])
         self.assertTrue(job["RunAtLoad"])
-        self.assertEqual(job["StartInterval"], 3600)
+        self.assertEqual(job["StartInterval"], 600)
         self.install()  # over itself: unloaded, replaced, loaded again
         self.kickstart()
         r = self.tool("verify")

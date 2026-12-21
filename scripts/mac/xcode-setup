@@ -3,8 +3,8 @@
 #
 # An App Store update replaces Xcode.app but does not install the components it ships (CoreDevice, MobileDevice and
 # others): `xcodebuild -runFirstLaunch` does, as an administrator. Until then `devicectl` asks for one and waits
-# (ejc3/aws#1414). launchd runs this as root at boot, when Xcode's version.plist or Info.plist changes, and hourly
-# (WatchPaths can miss a change). Installed, checked and removed by ejc3/aws scripts/mac-setup.sh mini --xcode-setup.
+# (ejc3/aws#1414). launchd runs this as root at boot, when Xcode's version.plist or Info.plist changes, and every
+# ten minutes: WatchPaths misses changes (on a macOS 26 runner a second one, minutes after the first, never arrived). Installed, checked and removed by ejc3/aws scripts/mac-setup.sh mini --xcode-setup.
 #
 #   xcode-setup run --user NAME --xcode PATH    the daemon's entry
 #   xcode-setup install --commit SHA            for the user sudo was run by (SUDO_USER)
@@ -42,10 +42,10 @@ sub limit { my ($name, $seconds) = @_; $T && ($ENV{"XCODE_SETUP_TEST_$name"} // 
 my $ASK = limit(ASK => 60);                  # one question to xcodebuild
 my $COPY_LIMIT = limit(COPY => 900);         # the copy, its ownership check, its signature check: each
 my $INSTALL_LIMIT = limit(INSTALL => 1800);  # -runFirstLaunch
-my $WAIT = limit(WAIT => 3300);              # for builds and phones; the hourly run then tries again
+my $WAIT = limit(WAIT => 3300);              # for builds and phones; the next run then tries again
 my $POLL = limit(POLL => 30);
 my $SELF_CHECKS = 8;                         # what a complete self-test answers; fewer is a failure
-my $RETRY = 21600;                           # after a failed install, or for a bundle already refused: 6 hours, not hourly
+my $RETRY = 21600;                           # after a failed install, or for a bundle already refused: 6 hours, not every run
 # Apple's own signature on Xcode: the App Store's certificate, or Apple's software signing.
 my $REQUIREMENT = '=identifier "com.apple.dt.Xcode" and (anchor apple or '
     . '(anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9] exists))';
@@ -479,7 +479,7 @@ sub licence {
     close $lock;
     exit 1 if $not || $state !~ /^(?:ready|needed)$/;
     system({ "$T/bin/launchctl" } "$T/bin/launchctl", 'kickstart', "system/$LABEL") == 0    # the components, now
-        or fail('accepted, but the daemon did not start; it will within the hour');
+        or fail('accepted, but the daemon did not start; it will within ten minutes');
 }
 
 sub install {
@@ -504,7 +504,7 @@ sub install {
         '  <key>ProgramArguments</key><array>' . join('', map { $x->($_) } $SCRIPT, 'run', '--user', $user->{name}, '--xcode', $app) . '</array>',
         '  <key>RunAtLoad</key><true/>',
         '  <key>WatchPaths</key><array>' . join('', map { $x->("$app/Contents/$_") } 'version.plist', 'Info.plist') . '</array>',
-        '  <key>StartInterval</key><integer>3600</integer>',
+        '  <key>StartInterval</key><integer>600</integer>',
         '  <key>Nice</key><integer>10</integer>',
         '  <key>StandardErrorPath</key>' . $x->($LOG),
         '</dict></plist>', '';

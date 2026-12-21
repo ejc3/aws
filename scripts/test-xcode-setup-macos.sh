@@ -19,8 +19,6 @@ await() {
   until grep -Eq "$1" "$dir/state" 2>/dev/null; do n=$((n + 1)); [ $n -lt 900 ] || die "the state never matched: $1"; sleep 1; done
   cat "$dir/state"
 }
-# What an App Store update does as far as launchd sees: version.plist changes.
-update() { sudo touch "$app/Contents/version.plist"; }
 # A hang guard: the command is ended, and the test with it, after so many seconds.
 bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die "$!\n"' "$@"; }
 ask() { "$app/Contents/Developer/usr/bin/xcodebuild" "$@"; }
@@ -31,11 +29,20 @@ printf '#!/bin/bash\nfor c; do :; done\nexec /bin/zsh -c "$c"\n' > "$work/bin/ss
 chmod 755 "$work/bin/ssh"
 setup() { PATH="$work/bin:$PATH" "$root/scripts/mac-setup.sh" mini --xcode-setup "$@" < /dev/null; }
 
-step "An Xcode as the App Store leaves it: in ~/Applications, every file root's"
+step "The mini before an update: an older Xcode in ~/Applications, every file root's, and its components"
 sw_vers
+new=$(readlink -f /Applications/Xcode.app)
+old=$(for x in /Applications/Xcode*.app; do readlink -f "$x"; done | sort -uV | head -1)
+[ "$old" != "$new" ] || die "this runner has only one Xcode"
 mkdir -p "$HOME/Applications"
-cp -c -R "$(readlink -f /Applications/Xcode.app)" "$app"
-sudo chown -h -R root:wheel "$app"
+cp -c -R "$old" "$app"
+cp -c -R "$new" "$work/new.app"
+sudo chown -h -R root:wheel "$app" "$work/new.app"
+sudo mv "$frameworks" "$work/frameworks"
+sudo installer -pkg "$app/Contents/Resources/Packages/XcodeSystemResources.pkg" -target /
+version() { /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$frameworks/CoreDevice.framework/Versions/A/Resources/Info.plist"; }
+before=$(version)
+echo "$old, CoreDevice $before"
 ask -license check
 ask -checkFirstLaunchStatus
 
@@ -51,23 +58,17 @@ grep -q "ok    Xcode .* as root, from the verified copy: ready" "$work/verify"
 grep -q "xcode-setup: all checks passed" "$work/verify"
 if grep -q FAIL "$work/verify"; then die "verify"; fi
 
-step "An update: components missing, a build running. It waits, then installs them from the copy"
-# The machine as the older Xcode left it: that one's components, not this one's.
-old=$(for x in /Applications/Xcode*.app; do readlink -f "$x"; done | sort -uV | head -1)
-[ "$old" != "$(readlink -f /Applications/Xcode.app)" ] || die "this runner has only one Xcode"
-sudo mv "$frameworks" "$work/frameworks"
-sudo installer -pkg "$old/Contents/Resources/Packages/XcodeSystemResources.pkg" -target /
-version() { /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$frameworks/CoreDevice.framework/Versions/A/Resources/Info.plist"; }
-before=$(version)
-rc=0; ask -checkFirstLaunchStatus || rc=$?
-echo "with $old's components (CoreDevice $before): -checkFirstLaunchStatus exits $rc"
-[ "$rc" = 69 ] || die "Xcode does not ask for its components"
+step "The update: the newer Xcode takes its place, while a build runs. It waits, then installs the components from the copy"
 mkfifo "$work/end"
 "$root/scripts/mac/bin/mac-build" /bin/sh -c "echo > '$work/building'; exec /bin/cat '$work/end'" &
 build=$!
 trap 'kill $build 2>/dev/null || true' EXIT
 until [ -e "$work/building" ]; do kill -0 $build || die "the build never started"; sleep 1; done
-update
+sudo mv "$app" "$work/old.app"
+sudo mv "$work/new.app" "$app"
+echo "$(date -u +%T) replaced; the daemon finds out by itself"
+rc=0; ask -checkFirstLaunchStatus || rc=$?
+[ $rc = 69 ] || die "-checkFirstLaunchStatus exits $rc: the newer Xcode does not ask for its components"
 await '^detail=to install Xcode.s components: a build is running$'
 "$root/scripts/mac/bin/mac-device" --status 2> "$work/err" | tee "$work/status"
 grep -q "com.ejc3.xcode-setup installs them by itself; it last said: waiting" "$work/status"
@@ -90,14 +91,14 @@ sudo defaults delete "$prefs"
 rc=0; ask -license check || rc=$?
 [ $rc = 69 ] || die "-license check exits $rc without an accepted licence"
 sudo mv "$frameworks/CoreDevice.framework" "$work/"
-update
+sudo touch "$app/Contents/version.plist"
 await '^state=licence$'
 if [ -e "$frameworks/CoreDevice.framework" ]; then die "it installed without a licence"; fi
 rc=0; ask -license check || rc=$?
 [ $rc = 69 ] || die "-license check now exits $rc: the licence must still be waiting"
 sudo defaults import "$prefs" "$work/prefs.plist"
 ask -license check
-update
+sudo launchctl kickstart system/com.ejc3.xcode-setup
 await '^state=ready$'
 version
 

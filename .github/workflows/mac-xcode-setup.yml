@@ -20,7 +20,7 @@ jobs:
   daemon:
     name: The daemon as root on macOS
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
