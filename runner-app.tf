@@ -1052,6 +1052,26 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   treat_missing_data  = "notBreaching"
 }
 
+# Deliveries hitting the capped decision-lock wait (app_runner.py LOCK_MAX_WAIT_SECONDS, #1404) across two consecutive
+# five-minute periods: sustained lock contention is shedding webhook launches onto the tick/reconcile.
+resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-decision-lock"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 1
+  alarm_description   = "App runner deliveries hit the decision-lock wait cap (LaunchRefusals Reason=decision-lock) across 10+ minutes (#1404)"
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LaunchRefusals"
+  dimensions          = { Reason = "decision-lock" }
+  statistic           = "Sum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
 # A runner region that refused a launch outright (an authorization, an image: Reason=fallback-refused), which the launch
 # fell back from, in two five-minute periods running. Jobs still run in the next region, so nothing queues and the
 # stall alarms stay quiet; but no later round fixes it, and every launch pays the refused call first. Read the
