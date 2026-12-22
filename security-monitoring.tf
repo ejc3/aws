@@ -281,6 +281,7 @@ resource "aws_kms_key" "security_cloudtrail" {
           # use security_account_ids separately for principal access.
           StringLike = { "kms:EncryptionContext:aws:cloudtrail:arn" = [for account in concat(local.security_account_ids, [
             aws_organizations_account.dolphin.id,
+            module.family_account.account_id,
             module.family_prod_account.account_id,
             module.family_backup_account.account_id,
           ]) : "arn:aws:cloudtrail:*:${account}:trail/*"] }

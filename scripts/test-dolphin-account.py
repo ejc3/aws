@@ -72,7 +72,9 @@ class DolphinAccountTests(unittest.TestCase):
             "module.family_prod_account.account_id",
             "module.family_backup_account.account_id",
         ]
-        self.assertCountEqual(additions, ["aws_organizations_account.dolphin.id", *family_accounts])
+        # staging's account, for the events on its lock tables (family-key-locks.tf)
+        staging = "module.family_account.account_id"
+        self.assertCountEqual(additions, ["aws_organizations_account.dolphin.id", staging, *family_accounts])
         # The other use: security-alerts-notify matches the Dolphin id in events this account's own rules forward
         # (an administrator's copy of a member finding). A pattern, not a grant.
         self.assertIn("event_pattern = jsonencode({ account = concat(local.security_account_ids, [aws_organizations_account.dolphin.id]) })", mon)

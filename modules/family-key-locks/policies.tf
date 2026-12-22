@@ -12,31 +12,27 @@ locals {
   # a lock keeps it from writing over a marker.
   service_actions = ["dynamodb:GetItem", "dynamodb:PutItem"]
 
-  # What would keep, copy or lose an item. DynamoDB takes streams, deletion protection and the table's replicas through
-  # UpdateTable, so refusing that call refuses them all. An expiry (time to live) would remove a wiped lock's marker.
-  history_actions = [
-    "dynamodb:CreateBackup",
-    "dynamodb:CreateGlobalTable",
-    "dynamodb:CreateTableReplica",
-    "dynamodb:DeleteTable",
-    "dynamodb:EnableKinesisStreamingDestination",
-    "dynamodb:ExportTableToPointInTime",
-    "dynamodb:StartAwsBackupJob",
-    "dynamodb:UpdateContinuousBackups",
-    "dynamodb:UpdateGlobalTable",
-    "dynamodb:UpdateKinesisStreamingDestination",
-    "dynamodb:UpdateTable",
-    "dynamodb:UpdateTimeToLive",
-  ]
-  # Reading or changing more than one item, or removing one. A restore knows the ids it needs.
+  # All that anyone may ever do to a table, and most of it only to make it and describe it. The guard refuses every other
+  # call, one AWS adds later included: reading or changing more than one item (a scan, a batch, a transaction's
+  # condition check, which can return an item), removing one, and whatever keeps, copies or reports items: a stream, a
+  # backup, recovery, an export, a replica, an expiry, contributor insights. UpdateTable is among the refused, and with it
+  # turning off deletion protection.
+  table_actions = concat(local.service_actions, local.policy_actions, [
+    "dynamodb:CreateTable",
+    "dynamodb:DescribeContinuousBackups",
+    "dynamodb:DescribeTable",
+    "dynamodb:DescribeTimeToLive",
+    "dynamodb:GetResourcePolicy",
+    "dynamodb:ListTagsOfResource",
+    "dynamodb:TagResource",
+    "dynamodb:UntagResource",
+  ])
+  # The same for items in each table's own policy, named one by one.
   bulk_actions = [
     "dynamodb:BatchGetItem",
     "dynamodb:BatchWriteItem",
+    "dynamodb:ConditionCheckItem",
     "dynamodb:DeleteItem",
-    "dynamodb:PartiQLDelete",
-    "dynamodb:PartiQLInsert",
-    "dynamodb:PartiQLSelect",
-    "dynamodb:PartiQLUpdate",
     "dynamodb:Query",
     "dynamodb:Scan",
     "dynamodb:UpdateItem",
@@ -51,7 +47,6 @@ locals {
     "iam:PutRolePolicy",
     "iam:TagRole",
     "iam:UntagRole",
-    "iam:UpdateAssumeRolePolicy",
     "iam:UpdateRole",
     "iam:UpdateRoleDescription",
   ]
@@ -114,7 +109,7 @@ locals {
         Sid       = "OneItemAtATime"
         Effect    = "Deny"
         Principal = "*"
-        Action    = [for a in local.bulk_actions : a if !startswith(a, "dynamodb:PartiQL")]
+        Action    = local.bulk_actions
         Resource  = arn
       },
     ]
@@ -128,10 +123,10 @@ locals {
     Statement = [
       {
         # No exception, the administering role included.
-        Sid      = "LocksKeepNoHistoryAndAreNeverListed"
-        Effect   = "Deny"
-        Action   = concat(local.history_actions, local.bulk_actions)
-        Resource = concat(local.table_arns, [for a in local.table_arns : "${a}/*"])
+        Sid       = "NothingElseIsDoneToALockTable"
+        Effect    = "Deny"
+        NotAction = local.table_actions
+        Resource  = concat(local.table_arns, [for a in local.table_arns : "${a}/*"])
       },
       {
         Sid       = "LocksReadAndWrittenOnlyByTheService"
@@ -148,9 +143,10 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
-        Sid      = "RoleNeverDeletedOrPassed"
+        # Its trust is set when it is made. Whoever could change it could become the service.
+        Sid      = "RoleNeverDeletedPassedOrTrustedToAnother"
         Effect   = "Deny"
-        Action   = ["iam:DeleteRole", "iam:PassRole"]
+        Action   = ["iam:DeleteRole", "iam:PassRole", "iam:UpdateAssumeRolePolicy"]
         Resource = local.role_arn
       },
       {

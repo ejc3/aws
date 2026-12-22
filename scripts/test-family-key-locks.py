@@ -27,11 +27,12 @@ KMS_ROLE = f"arn:aws:iam::{ACCOUNT}:role/family-stage-key-broker"
 TABLES = [f"arn:aws:dynamodb:{r}:{ACCOUNT}:table/family-stage-key-locks" for r in ("us-west-1", "us-west-2")]
 ONE = ("dynamodb:GetItem", "dynamodb:PutItem")
 MANY = ("dynamodb:Scan", "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:DeleteItem",
-        "dynamodb:UpdateItem")
+        "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem")
 PARTIQL = ("dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete")
 HISTORY = ("dynamodb:UpdateContinuousBackups", "dynamodb:CreateBackup", "dynamodb:StartAwsBackupJob",
            "dynamodb:ExportTableToPointInTime", "dynamodb:UpdateTable", "dynamodb:EnableKinesisStreamingDestination",
-           "dynamodb:CreateTableReplica", "dynamodb:UpdateTimeToLive", "dynamodb:DeleteTable")
+           "dynamodb:CreateTableReplica", "dynamodb:UpdateTimeToLive", "dynamodb:DeleteTable",
+           "dynamodb:UpdateContributorInsights", "dynamodb:BulkPutItems", "dynamodb:AnActionAwsAddsLater")
 EVERYONE = [ADMIN, ROLE, KMS_ROLE, *OTHERS]
 
 
@@ -107,9 +108,12 @@ class LockTableTests(unittest.TestCase):
         for who, want in [(ADMIN, "NoGrant"), *((w, "Deny") for w in [ROLE, KMS_ROLE, *IN_ACCOUNT])]:
             for action in ("dynamodb:PutResourcePolicy", "dynamodb:DeleteResourcePolicy"):
                 self.assertEqual(decide(guard, who, action, resource=TABLES[1]), want, (who, action))
-            for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:UpdateRole"):
+            for action in ("iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:UpdateRole"):
                 self.assertEqual(decide(guard, who, action, resource=ROLE), want, (who, action))
-            for action in ("iam:DeleteRole", "iam:PassRole"):
+            for action in ("dynamodb:CreateTable", "dynamodb:DescribeTable", "dynamodb:DescribeContinuousBackups"):
+                self.assertEqual(decide(guard, who, action, resource=TABLES[0]), "NoGrant", (who, action))
+            # its trust too: whoever could change it could become the service
+            for action in ("iam:DeleteRole", "iam:PassRole", "iam:UpdateAssumeRolePolicy"):
                 self.assertEqual(decide(guard, who, action, resource=ROLE), "Deny", (who, action))
         self.assertLessEqual(self.r["size"], 5120)
 
@@ -128,6 +132,9 @@ class LockTableTests(unittest.TestCase):
         self.assertIn(f":table/{name}", wiring)
         self.assertIn(f'second_region_tables = {{ region = local.family_recovery_region, names = ["{name}"] }}', account)
         self.assertIn("equals = local.family_key_lock_tables", trail)
+        # the trail's key takes this account's events, or they are never delivered
+        encryption = re.search(r'"kms:EncryptionContext:aws:cloudtrail:arn" = \[(.*?)\]\) :', trail, re.S)[1]
+        self.assertIn("module.family_account.account_id", encryption)
         self.assertIn("for_each = module.family_key_broker_stage", wiring)
 
 

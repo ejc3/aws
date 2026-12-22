@@ -2525,8 +2525,8 @@ set, in its own account:
 
 README "Family key locks" says what they are for, the order to apply them in and the checks after.
 
-- **A table's settings are fixed when it is made.** The guard refuses `UpdateTable` and `UpdateContinuousBackups` to
-  everyone. A plan that changes a table's stream, recovery, protection, class or billing plans cleanly and fails when
+- **A table's settings are fixed when it is made, and so is the role's trust.** The guard lists the few calls allowed on a
+  table and refuses every other to everyone, `UpdateTable` and `UpdateContinuousBackups` among them. A plan that changes a table's stream, recovery, protection, class or billing plans cleanly and fails when
   applied. Setting a `point_in_time_recovery` block at all, even to off, may be such a call.
 - **Never add a backup plan, an export, a stream, an expiry or a global table here,** and never restore one: a copy of
   a wiped lock brings a destroyed key back. A lost table is answered by new locks (KEY-COPIES.md "Replacing a lock").

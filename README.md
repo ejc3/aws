@@ -179,14 +179,19 @@ It is on wherever the environment's key broker is on, whose federation provider 
 file come with it: the staging account's guardrail admits DynamoDB in us-west-2 for this one table, and the
 organization's trail records every read and write of a lock (the lock's id, never the lock).
 
-1. Apply it with the key broker, or after. A new service control policy can take a few minutes to hold: if the
-   us-west-2 table is refused on the first apply, wait and apply again.
+1. Apply it with the key broker, or after, so its federation documents are already public. Apply the account's guardrail first
+   (`-target=module.family_account.aws_organizations_policy.guardrails`), and wait until it holds: as the administering
+   role, `aws dynamodb describe-table --region us-west-2 --table-name family-stage-key-locks` must answer
+   `ResourceNotFoundException`, several times in a row, and not `AccessDeniedException`. Then apply the rest. A table
+   made while the old guardrail still held in places can be saved as tainted, and `prevent_destroy` then stops every
+   plan. If that happens, check the table as in step 3, then run `terraform untaint` on it.
 2. Give the service the `family_key_locks` output: `AWS_LOCKS_ROLE_ARN`, `AWS_LOCKS_TABLE` and `AWS_LOCKS_REGIONS` in
    `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Its deploy refuses KMS settings without them.
 3. Check, in both Regions, that `aws dynamodb describe-table --table-name family-stage-key-locks` shows deletion
    protection and no stream, that `describe-continuous-backups` shows point-in-time recovery `DISABLED`, and that these
-   are refused to the administering role: `scan`, `get-item`, `update-table`, `update-continuous-backups` and
-   `create-backup`.
+   are refused to the administering role: `scan`, `get-item`, `update-table`, `update-continuous-backups`, `create-backup`,
+   a `transact-write-items` with a condition check, and `iam update-assume-role-policy` on the role. Then check that the
+   audit bucket has this account's events for the two tables.
 
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.
