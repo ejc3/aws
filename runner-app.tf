@@ -1211,7 +1211,7 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_kvm_runners" {
 # every runner's alarm (reconcile-silent covers a reconcile that stopped). local.mac_runners is the runners
 # scripts/simulator-listeners.sh manages labels for (scripts/test-app-runner.py keeps them equal).
 locals {
-  mac_runners = ["mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "air-1"]
+  mac_runners = ["mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "macrun-unit-17", "air-1"]
 }
 
 resource "aws_cloudwatch_metric_alarm" "mac_runner_down" {

@@ -14,6 +14,7 @@
 #
 # The holders:
 #   macrun-unit-06   a rented MacRun M6, the machine itself (no VM); registered by hand (simulator-listeners.sh).
+#   macrun-unit-17   a second rented MacRun M6, the machine itself (no VM); registered by hand (simulator-listeners.sh).
 # A runner that carries `tart-vm` (scripts/mac-vm-setup.sh gives it to every runner it registers) is refused as a holder.
 # A new bare-metal Mac joins HOLDERS here; a VM never does.
 #
@@ -23,7 +24,7 @@ set -euo pipefail
 
 CI_ORG=dolphin-labs-hq
 LABEL=bare-metal
-HOLDERS=(macrun-unit-06)
+HOLDERS=(macrun-unit-06 macrun-unit-17)
 
 DRY=""
 case "${1:-}" in

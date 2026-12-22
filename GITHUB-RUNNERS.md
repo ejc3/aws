@@ -1361,7 +1361,7 @@ aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRun
 
 WebKit's GPU process hangs at start in the Mac CI VMs (VideoToolbox's paravirtualization set-up), so a job that needs a
 live WebKit page asks for `[self-hosted, macOS, bare-metal]`. `bare-metal` is on the Mac runners that are not virtual
-machines and on nothing else: today `macrun-unit-06`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
+machines and on nothing else: today `macrun-unit-06` and `macrun-unit-17`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
 login; `--dry-run` shows what it would change), and refuses a holder that carries `tart-vm`, the label
 `scripts/mac-vm-setup.sh` gives every VM runner it registers. A new bare-metal Mac joins the script's `HOLDERS`.
 
