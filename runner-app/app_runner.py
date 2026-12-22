@@ -3155,7 +3155,11 @@ def handle(event, context):
             # Its wait starts when the front got the event: an approval may have held it for days after `created_at`, and
             # this delivery may have waited in Lambda's queue.
             entry = new_entry(repo, job['id'], size, (event.get('delivery') or {}).get('received_at'), sent=int(now().timestamp()))
-            save_entry(entry, new=True)
+            if not save_entry(entry, new=True):   # on the list already (this event was sent twice): that entry goes on
+                known = read_open(repos)['jobs'].get((repo, entry['id']))
+                if known:
+                    entry = {**known, 'sent': entry['sent']}
+                    save_entry(entry)
             return deliver_open(repo, cfg, subnets, entry, frozenset(), estimated=False)
         return deliver(repo, cfg, subnets, job, size)
     except OutOfTime as stop:
@@ -3190,7 +3194,7 @@ def deliver(repo, cfg, subnets, job, size, busy=frozenset()):
     outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size,
                                app_instances(repo) if size in (PROD_SIZE, KVM_SIZE) else [],   # else its listing has them
                                busy=busy, record=record)
-    return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome}
+    return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome, 'created_at': record.get('created_at')}
 
 
 # ---------------------------------------------------------------- the tick: launches without a webhook
@@ -3539,6 +3543,7 @@ SWITCH_KEY = 'switch/open-jobs'
 LISTENING = [None, True]        # this invocation's answer, and the last one read
 OPEN_SECONDS = 86400            # GitHub fails a job that has been queued for a day
 RAN_SECONDS = 10 * 60           # an ended machine's item is kept this long, and
+EXPIRED_SECONDS = 7 * 86400     # a job that left the list for its age stays off it, even if GitHub still calls it queued
 ENDED_SECONDS = 15 * 60         # a started job's this long: what was read of GitHub before its start cannot list it again
 SWEEP_PASSES, SWEEP_SECONDS = 6, 10
 SENT_SECONDS = 60               # a job handed to a delivery, or launched for, is not handed on again within this
@@ -3597,18 +3602,21 @@ def delete_open(key, condition=None):
         print(f'could not take {key} off the list of open jobs ({type(error).__name__})')
 
 
-ENTRY_NUMBERS = ('created', 'seen', 'sent', 'tries', 'failures', 'failed', 'asked', 'refused')
+ENTRY_NUMBERS = ('created', 'seen', 'sent', 'tries', 'failures', 'failed', 'asked', 'again', 'born')
 WAITS = 'attribute_exists(job) AND attribute_not_exists(ended)'   # the job is on the list and has not started
 
 
 def new_entry(repo, job_id, size, created=None, sent=0):
-    """A job for the list. `seen`: when GitHub last said that it is queued; `sent`: when it was last handed to a delivery
-    or launched for (0: it may be now); `tries`: the machines launched for it and not taken by another job; `failures`:
-    the launches that failed since the last that did not; `failed`: when the last of them did; `asked`: when GitHub last failed to answer for it; `refused`: when
-    decide() last found no room that the sweep had seen."""
+    """A job for the list.
+    `created`: when its wait began (GitHub may have made it long before it was queued: `born`, which orders a throttled
+    budget's reservations). `seen`: when GitHub last said that it is queued; `asked`: when it last failed to answer for it.
+    `sent`: when it was last handed to a delivery or launched for (0: nothing is under way); `again`: not to be tried before.
+    `tries`: the machines launched for it and not taken by another job. `failures`: the tries since the last launch that
+    ended without one, though not for lack of room; `failed`: when the last of them did."""
     t = int(now().timestamp())
-    return {'repo': repo, 'id': str(job_id), 'size': size, 'created': int(created or t), 'seen': t, 'sent': sent, 'tries': 0,
-            'failures': 0, 'failed': 0, 'asked': 0, 'refused': 0}
+    created = int(created or t)
+    return {'repo': repo, 'id': str(job_id), 'size': size, 'created': created, 'seen': t, 'sent': sent, 'tries': 0,
+            'failures': 0, 'failed': 0, 'asked': 0, 'again': 0, 'born': created}
 
 
 def save_entry(entry, new=False):
@@ -3637,8 +3645,10 @@ def read_open(repos):
             repo, _, job_id = key.rpartition('#')
             entry = {'repo': repo, 'id': job_id, 'size': item['size']['S'],
                      **{k: int(item[k]['S']) for k in ENTRY_NUMBERS}}
-            if repo not in repos or t - entry['created'] > OPEN_SECONDS:
+            if repo not in repos:
                 delete_open(key)
+            elif t - entry['created'] > OPEN_SECONDS:   # as one that has started: the reconcile does not list it again
+                put_open(key, EXPIRED_SECONDS, WAITS, ended=int(t) + EXPIRED_SECONDS)
             elif entry['size'] not in (repos[repo].get('vcpus') or {}):   # a lane that was turned off: nothing to launch
                 print(f"{repo}: job {job_id} waits for size {entry['size']!r}, which is no longer configured")
             else:
@@ -3739,7 +3749,7 @@ def ready(entry, book, hosts):
     """Whether the job may be launched for now: not too soon after its last try, and not while decide() would still
     answer 'host taken' for a machine it lost (HOST_SETTLED_SECONDS)."""
     t = now().timestamp()
-    return (t - entry['refused'] >= REFUSED_SECONDS and t - entry['failed'] >= FAILED_SECONDS and t - entry['sent'] >= RETRY_SECONDS[min(entry['tries'], len(RETRY_SECONDS) - 1)]
+    return (t >= entry['again'] and t - entry['sent'] >= RETRY_SECONDS[min(entry['tries'], len(RETRY_SECONDS) - 1)]
             and not any(tag(h, 'JobId') == entry['id'] and tag(h, 'Repo') == entry['repo']
                         and t - h['LaunchTime'].timestamp() < HOST_SETTLED_SECONDS for h in hosts))
 
@@ -3747,8 +3757,8 @@ def ready(entry, book, hosts):
 def with_room(repos, book, hosts, jobs, later=()):
     """The jobs of `jobs`, in order, that fit under the host and vCPU caps now, counting the launches under way. An
     estimate, so that few deliveries are sent in vain: decide() is what holds the caps. A lack of room is noted for the
-    alarms, for these jobs and for `later` (jobs that may not be tried yet), but only when machines, and launches under way
-    that have not failed before, are what fills it: not the jobs sent now, which may all fail.
+    alarms, for these jobs and for `later` (jobs that may not be tried yet), but only when machines and launches fill it: a
+    job whose tries have failed may fail again, and counts for the sending alone.
     Under a throttled budget the room reserved for the oldest job too large for it (waiting_for_group()) is not given to
     younger ones; that job itself comes last in the answer whenever its reservation needs decide() to make or renew it."""
     t = now().timestamp()
@@ -3790,8 +3800,7 @@ def with_room(repos, book, hosts, jobs, later=()):
             free = int(budget_groups()[group]['throttled_vcpus']) - counter[scope, 'vcpus']
             room = not counter[scope, 'hosts'] or need <= free
             first, owner, kept, _ = reserved.get(group, (None, None, 0, 0))
-            # `created` is a few seconds after GitHub's created_at, which decide() compares: it judges those as close as that.
-            if owner in book['jobs'] and owner != (repo, e['id']) and e['created'] >= first[0] + 10:
+            if owner in book['jobs'] and owner != (repo, e['id']) and (e['born'], int(e['id'])) >= first:
                 room = free - need >= kept
             budget_holds = not room
         full = counter[repo, 'hosts'] >= most and scope == f'repo:{repo}'
@@ -3807,12 +3816,14 @@ def with_room(repos, book, hosts, jobs, later=()):
     for e in jobs:
         room, _, budget_holds = room_for(e, used)
         if room:
-            count(used, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
+            for counter in (used,) if e['failures'] else (used, real):
+                count(counter, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
             fits.append(e)
         elif budget_holds:
-            group, age = repos[e['repo']]['budget_group'], (e['created'], int(e['id']))
+            group, age = repos[e['repo']]['budget_group'], (e['born'], int(e['id']))
             blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
-    for e in [*jobs, *later]:
+    sent = {id(e) for e in fits}
+    for e in [e for e in [*jobs, *later] if id(e) not in sent]:
         room, full, _ = room_for(e, real)
         if not room and e['size'] not in LANES:
             note_full(decision_scope(e['repo'], repos[e['repo']]) if full else f"{e['repo']}/{e['size']}", book)
@@ -3829,6 +3840,9 @@ def deliver_open(repo, cfg, subnets, entry, busy, estimated=True):
     try:
         result = deliver(repo, cfg, subnets, {'id': int(entry['id'])}, entry['size'], busy=busy)
         outcome = result.get('outcome') or ('not queued' if result.get('ignored') else 'skipped')
+        born = parse_time(result.pop('created_at', None))
+        if born:
+            entry = {**entry, 'born': int(born.timestamp())}
         return result
     except OutOfTime:
         outcome = 'out of time'
@@ -3839,14 +3853,16 @@ def deliver_open(repo, cfg, subnets, entry, busy, estimated=True):
             delete_open(f"{repo}#{entry['id']}", WAITS)
         elif outcome == 'launched':
             save_entry({**entry, 'sent': t, 'tries': entry['tries'] + 1, 'failures': 0})
-        elif outcome in ('failed', 'error'):
-            # Nothing is under way for it: it takes no room in the sweep's estimate until it is sent again.
-            save_entry({**entry, 'sent': 0, 'failures': entry['failures'] + 1, 'failed': t})
-        elif outcome in ('cap', 'host taken', 'out of time'):
+        elif outcome in ('cap', 'host taken'):
             # Not the job's doing: it may be tried again at once, unless the sweep's own estimate was what failed.
-            save_entry({**entry, 'sent': 0, 'refused': t if estimated and outcome != 'host taken' else 0})
+            save_entry({**entry, 'sent': 0, 'again': t + REFUSED_SECONDS if estimated and outcome == 'cap' else 0})
             if outcome == 'cap' and estimated and entry['size'] not in LANES:
                 put_open(f"{FULL}{repo}/{entry['size']}", OPEN_SECONDS, at=t)
+        elif outcome in ('failed', 'error', 'skipped', 'deferred', 'out of time'):
+            # Nothing is under way for it: it takes no room in the sweep's estimate until it is sent again. One that only
+            # waited too long for the decision lock may go sooner.
+            wait = FAILED_SECONDS if outcome != 'out of time' else REFUSED_SECONDS if estimated else 0
+            save_entry({**entry, 'sent': 0, 'failures': entry['failures'] + 1, 'failed': t, 'again': t + wait})
         # Any other answer (it has a machine or a launch under way, or waits its turn): after SENT_SECONDS.
 
 
@@ -4097,9 +4113,10 @@ def note_run(repo, cfg, book, runs, run, status, jobs, whole):
         if state == 'queued' and size:
             ours = True
             created = parse_time(job.get('created_at'))
-            created = created.timestamp() if created else t
-            # Queued now, so its day on the list starts now if it was held (an approval) for more than one before.
-            entry = new_entry(repo, job['id'], size, created if t - created < OPEN_SECONDS else t)
+            born = int(created.timestamp()) if created else t
+            # Its wait began after the run was last read, when it was not queued yet; and not a day ago, as it is queued now.
+            began = max(born, before[1]) if before else born
+            entry = {**new_entry(repo, job['id'], size, began if t - began < OPEN_SECONDS else t), 'born': born}
             if key not in book['jobs'] and save_entry(entry, new=True):
                 book['jobs'][key] = entry
                 if t - entry['created'] >= SENT_SECONDS:

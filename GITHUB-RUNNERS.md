@@ -1062,7 +1062,9 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   - **Where it is kept.** In the claims table, partition `__open__`: `<repo>#<job id>` for a job, `ran#<instance id>` for a
     machine that has started a job, `full#<scope>` or `full#<repo>/<size>` for when there was last no room in a pool, or for
     that repo's jobs of that size. A job that has started leaves a mark for 15 minutes, so that an answer GitHub gave before
-    its start cannot list it again.
+    its start cannot list it again. One that left the list for its age leaves one for a week.
+    A job's wait counts from when the front got its event, not from GitHub's `created_at`: a job that first waits for an
+    approval or for its turn in a concurrency group is made long before it is queued.
   - **Alarm.** `github-app-runner-waiting-with-room-dolphin` fires when a job has waited over 5 minutes, counted from when it
     was queued or, if later, the pool was last full (`WaitingWithRoomSeconds`, per label, every minute); a job that waits for
     the production or KVM lane does not count. The log names the job.

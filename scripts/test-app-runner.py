@@ -2839,7 +2839,7 @@ class OpenJobsTests(unittest.TestCase):
         self.assertEqual(jobs, ["5", "4"])
         self.assertEqual(events[0]["busy"], ["i-1"])
         self.assertEqual(self.sweep(app)[0], [], "both are under way")
-        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [900, 0], "there was room; now the pool is full")
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0, 0], "the pool is full")
 
     def test_a_retry_event_launches_through_the_same_checks(self):
         app, ec2 = self.app()
@@ -2876,7 +2876,7 @@ class OpenJobsTests(unittest.TestCase):
 
     def test_a_job_whose_launches_keep_failing_takes_no_room_from_the_others(self):
         app, ec2 = self.app(max_hosts=1)
-        self.entry(app, 7, age=900, failures=5, failed=self.T0 - 5), self.entry(app, 8)
+        self.entry(app, 7, age=900, failures=5, failed=self.T0 - 5, again=self.T0 + 45), self.entry(app, 8)
         self.assertEqual(self.sweep(app)[0], ["8"])
 
     def test_a_retry_under_way_takes_its_place_whatever_failed_before(self):
@@ -2963,6 +2963,68 @@ class OpenJobsTests(unittest.TestCase):
                                    "created_at": (NOW - timedelta(days=3)).isoformat()}])
         app.handler({"reconcile": True}, None)
         self.assertEqual(self.sweep(app)[0], ["9"])
+
+    def test_a_full_pool_that_frees_a_place_now_and_then_still_counts_as_full(self):
+        """Each pass finds one place and gives it away: the jobs left over wait because the pool is full."""
+        app, ec2 = self.app(max_hosts=2)
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        for n in range(7, 10):
+            self.entry(app, n, age=900)
+        self.assertEqual(len(self.sweep(app)[0]), 1)
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0])
+
+    def test_deliveries_that_run_out_of_time_or_have_no_token_do_not_look_like_launches(self):
+        for answer in (app_error := "out of time", {"skipped": "no controller token"}, {"outcome": "deferred"}):
+            app, ec2 = self.app(max_hosts=2)
+            for n in range(1, 5):
+                self.entry(app, n, age=600)
+            at, app.SWEEP_PASSES = [0], 1
+            app.now = lambda: NOW + timedelta(seconds=at[0])
+
+            def deliver(*a, **kw):
+                if answer == app_error:
+                    raise app.OutOfTime("the decision lock")
+                return dict(answer)
+            app.deliver, app.confirm_open = deliver, lambda *a: None
+            for at[0] in range(0, 300, 60):
+                for event in self.sweep(app)[1]:
+                    app.handler(event, None)
+            self.assertGreaterEqual(self.metric(app, "WaitingWithRoomSeconds")[-1], 240, answer)   # noted once, in the first pass
+            self.assertGreater(self.metric(app, "PollerQueuedUnlaunched")[-1], 0, answer)
+
+    def test_the_same_queued_event_later_does_not_make_the_job_young_again(self):
+        app, ec2 = self.app(max_hosts=0)
+        self.entry(app, 7, age=7200, tries=3)
+        self.queued(app, 7)
+        self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("created", "tries")}, {"created": str(self.T0 - 7200), "tries": "3"})
+
+    def test_a_job_that_left_the_list_for_its_age_is_not_listed_again(self):
+        """Should GitHub go on calling it queued: machines would start for it for ever."""
+        app, ec2 = self.app()
+        self.entry(app, 9, age=86401)
+        self.run_listed(app, 50, [{"id": 9, "status": "queued", "labels": ["self-hosted", "dolphin", "l"],
+                                   "created_at": (NOW - timedelta(days=1, seconds=1)).isoformat()}])
+        for days in (0, 0, 1, 2):
+            app.now = lambda: NOW + timedelta(days=days)
+            app.handler({"reconcile": True}, None)
+            self.assertEqual(self.sweep(app)[0], [])
+        self.assertEqual(self.jobs(app), {})
+
+    def test_a_job_queued_long_after_it_was_made_is_aged_from_the_last_read_without_it(self):
+        app, ec2 = self.app()
+        repos, runs = app.config()[0], {"5": ["x", self.T0 - 120, 0, []]}
+        jobs = [{"id": 7, "status": "queued", "labels": ["self-hosted", "dolphin", "l"], "created_at": (NOW - timedelta(hours=2)).isoformat()}]
+        app.note_run(DOLPHIN, repos[DOLPHIN], app.read_open(repos), runs, {"id": 5, "created_at": NOW.isoformat()}, "queued", jobs, True)
+        self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("created", "born")},
+                         {"created": str(self.T0 - 120), "born": str(self.T0 - 7200)})
+
+    def test_an_answer_stores_when_github_made_the_job_for_the_order_of_reservations(self):
+        app, ec2 = self.app(max_hosts=0)
+        app.github.created[7] = (NOW - timedelta(days=3)).isoformat()
+        self.queued(app, 7)
+        self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("created", "born")},
+                         {"created": str(self.T0), "born": str(self.T0 - 3 * 86400)})
 
     def test_an_outage_with_more_jobs_than_places_does_not_look_like_a_full_pool(self):
         """Every launch fails, so the pool is empty: the alarms must see the wait through all of it."""
@@ -3120,6 +3182,14 @@ class OpenJobsTests(unittest.TestCase):
         self.assertEqual(sent(), [], "which then holds")
         reserve(200)
         self.assertEqual(sent(), ["7"], "and is renewed in time")
+        older = self.entry(app, 6, age=1200)
+        small["born"] = large["born"] = self.T0 - 9000   # 7 was held for an approval; 8 was made in the same second
+        reserve(200)
+        app.fake_dynamo.waiting["waiting/g"]["created"] = {"N": str(self.T0 - 9000)}
+        self.assertEqual([e["id"] for e in app.with_room(repos, app.read_open(repos), ec2.instances, [older, small, large])], ["7"],
+                         "decide()'s order: 6 does not take over, and 8 is not sent in vain")
+        app.delete_open(f"{DOLPHIN}#6")
+        small["born"], large["born"] = self.T0 - 20, self.T0 - 900
         reserve(470, job="99")
         self.assertEqual(sent(), ["8", "7"], "one whose job has left the list holds nothing")
 
@@ -3292,8 +3362,8 @@ class OpenJobsTests(unittest.TestCase):
             app.now = lambda: NOW + timedelta(minutes=2 * n)
             app.github.calls.clear()
             app.handler({"reconcile": True}, None)
-            rounds += [int(m[1]) for c in app.github.calls if (m := re.search(r"labs/actions/runs/(\d+)/jobs", c[1]))]
-        self.assertEqual(rounds, [*range(100, 110), 100, 101])
+            rounds.append({int(m[1]) for c in app.github.calls if (m := re.search(r"labs/actions/runs/(\d+)/jobs", c[1]))})
+        self.assertEqual(rounds, [{100, 101, 102, 103}, {104, 105, 106, 107}, {108, 109, 100, 101}])   # read side by side
 
     def test_a_run_the_round_had_no_time_for_keeps_its_place_and_one_github_fails_gives_way(self):
         app, ec2 = self.app()

@@ -133,7 +133,7 @@ class LongGoneTests(Replay):
             key = f"{R.LABS}#{900 + n}"
             pool.dynamo.items["__open__", key] = {"repo": {"S": "__open__"}, "job": {"S": key}, "size": {"S": "lq"}, "created": {"S": at},
                                                   "ttl": {"N": at}, "seen": {"S": at},
-                                                  **{k: {"S": "0"} for k in ("sent", "tries", "failures", "failed", "asked", "refused")}}
+                                                  **{k: {"S": "0"} for k in ("sent", "tries", "failures", "failed", "asked", "again", "born")}}
         pool.schedule(300)
         pool.run(300)
         self.assertEqual(pool.ec2.launched, [])
