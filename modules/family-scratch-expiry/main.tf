@@ -130,7 +130,7 @@ resource "aws_cloudwatch_metric_alarm" "left" {
   alarm_actions       = [var.alarm_topic_arn]
 }
 
-# Half a day's notice before one is deleted, for whoever has begun to rely on it. It is said in one run for each database, and
+# Half a day's notice before one is deleted, for whoever has begun to rely on it. It is said in two runs for each database, and
 # a few minutes without word put the alarm back to OK, so the next database's notice is a new message.
 resource "aws_cloudwatch_metric_alarm" "ending" {
   for_each            = toset(var.regions)

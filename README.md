@@ -1423,14 +1423,14 @@ review access and external notifications. Record the date, commit and
 outcomes, then verify removal of scratch instances, snapshots and secrets.
 **Name every restored test database `family-scratch-<date>`,** with deletion protection off and automated backups kept for 0 days.
 In both accounts and both Regions, `family-scratch-expiry` marks one when it is 12 hours old, says so with
-`family-scratch-ending-<region>`, and deletes it 12 hours after that mark, for good and with no final snapshot. If the function
+`family-scratch-ending-<region>` then and an hour later, and deletes it 12 hours after that mark, for good and with no final snapshot. If the function
 was down, it still marks first and waits. `family-scratch-left-<region>` fires if one is still there.
 **If a test copy ever has to become production, turn on its deletion protection first.** The function never deletes a
 protected database, one with no date, or any other name: after a real disaster the restored database is production. It
 reports that one until `production` in `family-production-copies.tf` names it. It also reports automated backups kept from a deleted
 database. In the backup account it deletes those of a scratch database at once. In the production account it cannot tell them from
 production's own by permission, so a person deletes them. Until then they last as many days as the database's retention said. The same alarm
-fires if production's own automated backups, in either Region, go back more than 7 days. `family-scratch-left` speaks only when it starts, so a second database left in the same Region raises no new
+fires if production's own automated backups, in either Region, are set to go back more than 7 days, or really go back more than 9. `family-scratch-left` speaks only when it starts, so a second database left in the same Region raises no new
 one: look at the list. No snapshot can be shared, exported, or copied to another Region or to AWS Backup, and the backup account takes none.
 Delete a test database there with no final snapshot and without keeping its automated backups.
 The production service stays isolated from the drill.

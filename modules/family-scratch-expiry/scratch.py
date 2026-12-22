@@ -21,8 +21,13 @@ LIFE = timedelta(days=1)
 # Time for somebody who has begun to rely on one to turn on its deletion protection.
 NOTICE = timedelta(hours=12)
 MARK = "family-scratch-notice"
-# The longest that automated backups may go back, production's too: a deleted person's rows are in them that much longer.
+# Each notice is given again in the next hourly run. Two in one minute (a run that failed and was tried again) are one
+# message to the alarm, so the second would go unheard.
+AGAIN = timedelta(minutes=90)
+# The most days that automated backups may be kept, production's too: a deleted person's rows are in them that much longer.
 BACKUPS = 7
+# How far back they may really go. RDS drops the oldest once a day.
+OLDEST = timedelta(days=BACKUPS + 2)
 
 
 def marked(db, now):
@@ -78,6 +83,8 @@ def expiring(rds, db, now, say, notice):
         notice()
         rds.add_tags_to_resource(ResourceName=db["DBInstanceArn"], Tags=[{"Key": MARK, "Value": f"{now.isoformat()} {db['DbiResourceId']}"}])
         return None
+    if now - given <= AGAIN:
+        notice()
     if now - given < NOTICE or now - made < LIFE:
         return None
     if db.get("DBInstanceStatus") != "deleting":
@@ -85,11 +92,15 @@ def expiring(rds, db, now, say, notice):
     return "left"
 
 
-def kept(rds, backup, may_end, say):
+def kept(rds, backup, may_end, now, say):
     """What one automated backup counts as: "left" if it was kept after its database was deleted or goes back too far, or None."""
     of = backup["DBInstanceIdentifier"]
     if backup.get("Status") != "retained":
         # of a database that is there, or its copy in the other Region
+        oldest = (backup.get("RestoreWindow") or {}).get("EarliestTime")
+        if oldest and now - oldest > OLDEST:
+            say(f"{of}'s automated copy goes back to {oldest}, further than {BACKUPS} days: a person puts it right")
+            return "left"
         return "left" if too_long(f"{of}'s automated copy", backup.get("BackupRetentionPeriod"), say) else None
     if not (may_end and of.startswith(SCRATCH)):
         say(f"backups of {of} were kept after it was deleted: a person decides")
@@ -128,7 +139,7 @@ def expire(regions, production, now, report, say=print, may_end_kept=False):
             for page in rds.get_paginator("describe_db_instance_automated_backups").paginate():
                 for backup in page["DBInstanceAutomatedBackups"]:
                     try:
-                        what = kept(rds, backup, may_end_kept, lambda text: say(f"{region}: {text}"))
+                        what = kept(rds, backup, may_end_kept, now, lambda text: say(f"{region}: {text}"))
                     except Exception as error:
                         what = "left"
                         failures.append(f"backups of {backup['DBInstanceIdentifier']} in {region} were not deleted ({type(error).__name__})")

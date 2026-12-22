@@ -20,7 +20,8 @@ hours = lambda n: timedelta(hours=n)  # noqa: E731
 class Rds:
     """Databases by name, as RDS describes them, and backups kept after a deletion."""
 
-    def __init__(self, listed=True, stuck=(), retained=(), backups_listed=True, days=7, **made):
+    def __init__(self, listed=True, stuck=(), retained=(), backups_listed=True, days=7, oldest=0, **made):
+        self.oldest = START - timedelta(days=oldest)
         self.days = days  # how far automated backups go back
         self.listed, self.stuck, self.retained, self.backups_listed = listed, stuck, list(retained), backups_listed
         self.kept = {name.replace("_", "-"): {"InstanceCreateTime": START + hours(at)} for name, at in made.items()}
@@ -36,7 +37,7 @@ class Rds:
                 raise PermissionError("no")
             for of, status in list(self.retained):
                 yield {"DBInstanceAutomatedBackups": [{"DBInstanceIdentifier": of, "Status": status, "DBInstanceAutomatedBackupsArn": f"arn:ab-{of}",
-                                                       "BackupRetentionPeriod": self.days}]}
+                                                       "BackupRetentionPeriod": self.days, "RestoreWindow": {"EarliestTime": self.oldest}}]}
             return
         assert name == "describe_db_instances"
         for db, said in list(self.kept.items()):  # One to a page
@@ -79,7 +80,8 @@ class ScratchTests(unittest.TestCase):
         seen = [run(at, one, two)[0] for at in range(0, 26)]
         self.assertEqual(seen[11], {"r0": (0, 0), "r1": (0, 0)})
         self.assertEqual(seen[12], {"r0": (0, 1), "r1": (0, 1)})
-        self.assertEqual(seen[13:24], [{"r0": (0, 0), "r1": (0, 0)}] * 11)
+        self.assertEqual(seen[13], seen[12], "said once more")
+        self.assertEqual(seen[14:24], [{"r0": (0, 0), "r1": (0, 0)}] * 10)
         self.assertEqual(seen[24:], [{"r0": (1, 0), "r1": (1, 0)}, {"r0": (0, 0), "r1": (0, 0)}])
         self.assertEqual((one.kept, two.kept), ({}, {}))
 
@@ -103,6 +105,15 @@ class ScratchTests(unittest.TestCase):
         run(24, rds)
         self.assertEqual(set(rds.kept), {"family-scratch-a"}, "twelve hours from the notice that was marked")
 
+    def test_one_marked_by_a_second_try_gets_a_message_of_its_own_in_the_next_run(self):
+        rds = Rds(family_scratch_a=0, family_scratch_b=1 / 60)
+        self.assertEqual([run(at, rds)[0]["r0"][1] for at in (12, 12 + 1 / 60, 13, 14)], [1, 2, 2, 0])
+
+    def test_backups_that_really_go_back_further_than_they_should_are_reported(self):
+        for oldest, left in ((8, 0), (10, 1), (38, 1)):
+            rds = Rds(retained=[("family-prod", "active")], oldest=oldest)
+            self.assertEqual(run(0, rds)[0], {"r0": (left, 0)}, oldest)
+
     def test_productions_own_backups_may_go_back_seven_days_and_no_more(self):
         for days, left in ((0, 0), (7, 0), (8, 1), (35, 1), (None, 1)):
             here, there = Rds(family_prod=0), Rds(retained=[("family-prod", "replicating")], days=days)
@@ -123,7 +134,7 @@ class ScratchTests(unittest.TestCase):
     def test_two_drills_that_overlap_each_get_their_own_notice(self):
         rds = Rds(family_scratch_a=0, family_scratch_b=10)
         said = [at for at in range(0, 25) if run(at, rds)[0]["r0"][1]]
-        self.assertEqual(said, [12, 22], "each in an hour of its own, with hours of silence between")
+        self.assertEqual(said, [12, 13, 22, 23], "each in hours of its own")
         self.assertEqual(set(rds.kept), {"family-scratch-b"})
         for at in range(25, 35):
             run(at, rds)
