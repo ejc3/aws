@@ -1,0 +1,29 @@
+name: Mac mini Xcode setup daemon
+
+# The root daemon on a real Mac, as root, under launchd, with a real Xcode. Nothing here can be seen from Linux: how macOS
+# drops rights, clones, codesign, WatchPaths and -runFirstLaunch itself.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mac-xcode-setup.yml'
+      - 'scripts/mac/xcode-setup'
+      - 'scripts/mac/bin/mac-build'
+      - 'scripts/mac/bin/mac-device'
+      - 'scripts/mac-setup.sh'
+      - 'scripts/test-xcode-setup-macos.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  daemon:
+    name: The daemon as root on macOS
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Install, verify, update, licence, swapped bundle, uninstall
+        run: scripts/test-xcode-setup-macos.sh

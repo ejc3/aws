@@ -129,6 +129,10 @@ if [[ $mode = --build-only ]]; then
   else
     ln -sfn "$HOME/agent-tools/tmux/bin/tmux" "$bin/tmux"
   fi
+  # The root daemon that finishes Xcode's setup after an update needs an administrator to install, so this only says when
+  # it is missing or not this version.
+  cmp -s "$src/xcode-setup" /Library/com.ejc3.xcode-setup/xcode-setup \
+    || echo "mac-setup: WARNING: Xcode's setup daemon is missing or not this version; use a separate local administrator account at the mini. See README, 'Xcode updates on the mini'." >&2
   agents_md mini "$src/mini-AGENTS.md"
   runner_host_awake
   echo "mac-setup: ~/AGENTS.md written (and hourly); the iOS toolchain is in ~/agent-tools (source ~/agent-tools/env.zsh)"

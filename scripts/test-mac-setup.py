@@ -897,7 +897,7 @@ class Files(unittest.TestCase):
             member = desktop - {"mac-AGENTS.md"} | {"member-mac-AGENTS.md"}
             air = desktop - {"mac-AGENTS.md"} | {"air-AGENTS.md"}
             cleaner = {"install-artifact-cleaner.py", "bin/mac-artifact-clean"}
-            mini = {"ios-toolchain.zsh", "mini-AGENTS.md", "bin/mac-agents-md"}
+            mini = {"ios-toolchain.zsh", "mini-AGENTS.md", "bin/mac-agents-md", "xcode-setup"}
             for args, names, flag in [
                 (["mini"], build | mini | agy, "--build-only"),
                 ([], build | desktop | cleaner | agy, ""),
@@ -983,7 +983,9 @@ class DeviceHealth(Base):
         self.env["MAC_DEVICE_LIST"] = str(fake)
 
     def health(self, now=1000000, **env):
-        return self.run_(BIN / "mac-device", "health", env=dict(self.env, MAC_DEVICE_NOW=str(now), **env))
+        r = self.run_(BIN / "mac-device", "health", env=dict(self.env, MAC_DEVICE_NOW=str(now), **env))
+        self.assertEqual(r.stderr, "", "no Perl warnings")
+        return r
 
     def phone(self, state="connected"):
         return f"{self.LIST}\nexample-phone   example.local   {self.UDID}   {state}   iPhone (iPhone15,3)   physical"
@@ -1089,6 +1091,132 @@ class DeviceHealth(Base):
         self.devicectl(self.LIST)
         r = self.health()
         self.assertEqual(r.stdout, "- None physical right now.\n")
+
+    def xcode(self, first, licence=0):
+        """A stand-in xcodebuild: its exit status for -checkFirstLaunchStatus and for -license check."""
+        fake = self.temp / "xcodebuild"
+        fake.write_text(f'#!/bin/sh\n[ "$1" = -license ] && exit {licence}\nexit {first}\n')
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_XCODEBUILD"] = str(fake)
+
+    def test_missing_xcode_components_are_named_and_nothing_is_restarted(self):
+        # ejc3/aws#1414: after an update devicectl waits for an administrator, which reads as a hang; a restart every hour
+        # for a week could not fix it. The listing here would hang the same way: it must not even be asked.
+        self.devicectl(self.HUNG)
+        self.xcode(first=69)
+        state = self.temp / "setup-state"
+        state.write_text("state=waiting\ndetail=to install Xcode's components: a build is running\nsince=1\n")
+        self.env["MAC_XCODE_SETUP_STATE"] = str(state)
+        r = self.health()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Xcode's components are not installed", r.stdout)
+        self.assertIn("com.ejc3.xcode-setup installs them by itself", r.stdout)
+        self.assertNotIn("sudo", r.stdout, "nobody is sent to run the login user's bundle as root")
+        self.assertIn("last said: waiting: to install Xcode's components: a build is running", r.stdout)
+        self.assertIn("the phone list is unknown, not empty", r.stdout)
+        self.assertIn("the device service was not restarted", r.stdout)
+        self.assertNotIn("None physical", r.stdout)
+        self.assertNotIn("not answering", r.stdout)
+        self.assertIsNone(self.helper.poll(), "CoreDeviceService was left alone")
+        self.assertFalse(self.calls.exists(), "devicectl was not run, so it asked nobody for a password")
+        self.health(now=1000000 + 3600)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1, "logged once, not every hour")
+        status = self.run_(BIN / "mac-device", "--status")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("Xcode's components are not installed", status.stdout)
+        take = self.run_(BIN / "mac-device", "take", self.UDID, "--owner", "x", "--minutes", "240")
+        self.assertEqual(take.returncode, 1, "an unusable phone is not claimed, which would hold the install off")
+        self.assertIn("not claimed: Xcode's components are not installed", take.stderr)
+        self.assertFalse((self.devices / self.UDID).exists())
+        # Without the daemon, a person has to.
+        report = self.health(MAC_XCODE_SETUP_STATE="/nonexistent").stdout
+        self.assertIn("local administrator", report)
+        self.assertNotIn("sudo", report)
+        # Installed: back to the list, with no trace of it.
+        self.xcode(first=0)
+        self.devicectl(self.phone())
+        r = self.health(now=1000000 + 7200)
+        self.assertIn("example-phone", r.stdout)
+        self.assertNotIn("components", r.stdout)
+
+    def test_a_take_asks_xcode_and_lists_the_phones_once(self):
+        # Two answers in one take could disagree, and a hang would hold the claims' lock twice as long.
+        self.devicectl(self.phone())
+        self.assertEqual(self.run_(BIN / "mac-device", "take", "example", "--owner", "x", "--minutes", "5").returncode, 0)
+        self.assertEqual(self.calls.read_text(), "x\n")
+
+    def test_a_licence_to_accept_is_the_owners(self):
+        self.devicectl(self.HUNG)
+        self.xcode(first=69, licence=69)
+        r = self.health()
+        self.assertIn("local administrator", r.stdout)
+        self.assertNotIn("sudo", r.stdout)
+        self.assertNotIn("-runFirstLaunch", r.stdout)
+        self.assertIsNone(self.helper.poll())
+
+    def test_a_licence_check_that_fails_recommends_no_install(self):
+        self.devicectl(self.HUNG)
+        self.xcode(first=69, licence=1)
+        r = self.health()
+        self.assertIn("did not say whether its licence is accepted", r.stdout)
+        self.assertNotIn("-runFirstLaunch", r.stdout)
+
+    def test_a_plain_failure_after_the_restart_is_not_a_recovery(self):
+        fake = self.temp / "hung-then-broken"
+        fake.write_text(f"#!/bin/sh\n[ -e {self.calls} ] && {{ echo 'error: something else'; exit 1; }}\n"
+                        f"touch {self.calls}\necho '{self.HUNG}'\nexit 1\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+        r = self.health()
+        self.assertIn("devicectl failed (exit 1): error: something else", r.stdout)
+        self.assertNotIn("None physical", r.stdout)
+        self.assertNotIn("answering again", self.log.read_text())
+
+    def test_a_listing_that_closes_its_output_but_never_ends_is_ended(self):
+        fake = self.temp / "silent"
+        fake.write_text("#!/bin/sh\nexec sleep 600 >/dev/null 2>&1\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+        self.assertIn("not answering", self.health(MAC_DEVICE_HEALTH_TIMEOUT="1", MAC_DEVICE_PS="true").stdout)
+
+    def test_a_real_hang_is_still_a_hang_when_xcode_is_ready_or_cannot_say(self):
+        for first in (0, 1):
+            with self.subTest(first=first):
+                self.xcode(first=first)
+                self.devicectl(self.HUNG)
+                self.assertIn("device service not answering since", self.health(MAC_DEVICE_PS="true").stdout)
+
+    def toolchain_without_devicectl(self):
+        fake = self.temp / "no-devicectl"
+        fake.write_text("#!/bin/sh\necho 'xcrun: error: unable to find utility \"devicectl\", not a developer tool or in PATH' >&2\nexit 72\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+
+    def test_a_toolchain_without_devicectl_says_so(self):
+        self.toolchain_without_devicectl()
+        for r in (self.run_(BIN / "mac-device", "--status"), self.health()):
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("devicectl is not available", r.stdout)
+            self.assertIn("the phone list is unknown, not empty", r.stdout)
+            self.assertNotIn("None physical", r.stdout)
+        self.assertIsNone(self.helper.poll())
+        take = self.run_(BIN / "mac-device", "take", "example", "--owner", "x", "--minutes", "5")
+        self.assertEqual(take.returncode, 2)
+        self.assertIn("devicectl is not available", take.stderr)
+
+    def test_the_hosts_xcode_is_used_unless_the_caller_chose_a_toolchain(self):
+        # Over SSH the mini's default is the Command Line Tools, which have no devicectl.
+        fake = self.temp / "devicectl-by-toolchain"
+        fake.write_text(f"#!/bin/sh\necho \"$DEVELOPER_DIR\" >> {self.calls}\necho '{self.phone().splitlines()[1]}'\n")
+        fake.chmod(0o755)
+        self.env["MAC_DEVICE_LIST"] = str(fake)
+        self.env.pop("DEVELOPER_DIR", None)
+        host = self.temp / "Applications/Xcode.app/Contents/Developer"
+        self.run_(BIN / "mac-device", "--status")
+        host.mkdir(parents=True)
+        self.assertIn(f"{self.UDID} (example-phone): free", self.run_(BIN / "mac-device", "--status").stdout)
+        self.run_(BIN / "mac-device", "--status", env=dict(self.env, DEVELOPER_DIR="/chosen"))
+        self.assertEqual(self.calls.read_text().splitlines(), ["", str(host), "/chosen"])
 
 
 class AgentsMd(Base):
@@ -1247,7 +1375,7 @@ class IosToolchain(unittest.TestCase):
 
     def test_the_mini_setup_ships_and_runs_it(self):
         setup = (ROOT / "scripts" / "mac-setup.sh").read_text()
-        self.assertIn("files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md)", setup)
+        self.assertIn("files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md xcode-setup)", setup)
         install = (ROOT / "scripts" / "mac" / "install.zsh").read_text()
         self.assertIn('/bin/zsh "$src/ios-toolchain.zsh"', install)
         self.assertIn('"$bin/mac-agents-md"', install)

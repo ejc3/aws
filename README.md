@@ -1850,6 +1850,8 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   `CoreDeviceService` hangs ("Timed out waiting for CoreDeviceService"), it kills that helper's pid under the login user,
   never while a phone is claimed, and logs it to `~/Library/Logs/mac-device-health.log`. It reports a hung service, and
   a phone `unavailable` for 3 hours as needing a person, in `--status` and `~/AGENTS.md`, never as "no phone".
+  Xcode's components missing after an update, a licence to accept, and a toolchain without `devicectl` are each said as
+  such, and restart nothing (#1414). `DEVELOPER_DIR` defaults to `~/Applications/Xcode.app` when that is installed.
 - **`peekaboo`**: the Peekaboo CLI through the app's Bridge, with the lease check above. It runs
   `~/Library/Application Support/Peekaboo/cli-current/peekaboo`, the CLI matching the installed app.
 - **Peekaboo itself**, pinned by `scripts/mac/peekaboo-install.sh` (openclaw/Peekaboo 4.9.5): the app in
@@ -2299,7 +2301,8 @@ open vnc://localhost:5901   # sign in as admin
 ssh -o ProxyCommand='cloudflared access ssh --hostname %h' admin@skevh-mac-ssh.cc-games.dev
 ```
 
-**What runs on the mini**, all as `ejcampbell`'s LaunchAgents (no root service):
+**What runs on the mini**, all as `ejcampbell`'s LaunchAgents, except one root daemon, `com.ejc3.xcode-setup`
+("Xcode updates on the mini", below):
 
 - `com.ejcampbell.caffeinate` (`caffeinate -ims`): the mini's default is sleep after one minute, which would take every
   route down as soon as nobody watches its screen.
@@ -2566,11 +2569,85 @@ ssh mini "cd '$work' && swift build --jobs 2"
 Keep reusable work under that task directory, use its own DerivedData for Xcode, and return needed
 artifacts before removing your task directory. The mini account defaults to its full Xcode at
 `~/Applications/Xcode.app` for `swift test`, `xcodebuild`, and SDK selection. An explicit
-`DEVELOPER_DIR` takes precedence. After installing or upgrading Xcode, complete its license and
-first-launch setup and rerun `scripts/mac-setup.sh mini`. Until the new version passes those checks,
+`DEVELOPER_DIR` takes precedence. After installing or upgrading Xcode, rerun `scripts/mac-setup.sh mini` once its
+components are installed (next section) and the owner has accepted its licence, if it has a new one. Until the new version passes those checks,
 new SSH sessions use the system-selected Command Line Tools. Existing iOS CI and TestFlight workflows
 have provisioned Xcode and signing in the runners. Jobs that require the mini also need its `mini`
 runner label. Use the MacBook for work tied to its desktop, personal keychain, or attached device.
+
+#### Xcode updates on the mini: `com.ejc3.xcode-setup`
+
+The App Store updates `~/Applications/Xcode.app` by itself but does not install the components it ships. Until someone
+does (`xcodebuild -runFirstLaunch`, as an administrator), `devicectl` waits for a password and no phone can be used. On
+2026-12-14 that went unnoticed for a week (#1414). A root LaunchDaemon now does it, `scripts/mac/xcode-setup`: at boot, when
+Xcode's `version.plist` or `Info.plist` changes, and every ten minutes, because launchd does miss changes. With nothing to do it
+asks Xcode two questions, as the login user, and logs nothing.
+
+From fcvm-arm, run the verifier and read the daemon’s latest state.
+
+```bash
+scripts/mac-setup.sh mini --xcode-setup verify
+ssh mini 'cat /Library/com.ejc3.xcode-setup/state /Library/com.ejc3.xcode-setup/log'
+```
+
+**Install or update from a separate local administrator account at the mini's console.** Use an administrator account whose
+home, shell startup files and private checkout of `ejc3/aws` are inaccessible to the shared build account, `ejcampbell`.
+Both `ssh mini` and `ssh mini-lan` enter the shared account. The remote setup command refuses all privileged operations.
+In the separate administrator's Terminal, run these commands from that checkout using the system Command Line Tools.
+
+```bash
+(
+  set -e
+  export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+  /usr/bin/git fetch origin main
+  commit=$(/usr/bin/git rev-parse FETCH_HEAD)
+  stage=$(/usr/bin/mktemp -d "$HOME/.xcode-setup.XXXXXXXX")
+  trap '/bin/rm "$stage/xcode-setup"; /bin/rmdir "$stage"' EXIT
+  /usr/bin/git show "$commit:scripts/mac/xcode-setup" > "$stage/xcode-setup"
+  /usr/bin/sudo /usr/bin/env -i /usr/bin/perl "$stage/xcode-setup" install --commit "$commit" --user ejcampbell
+)
+```
+
+The daemon and its records live in `/Library/com.ejc3.xcode-setup`. Its job definition lives in
+`/Library/LaunchDaemons/com.ejc3.xcode-setup.plist`. Install the current daemon before using the licence command below. If it reports a pending licence,
+read it and answer from the separate administrator account at the console.
+
+```bash
+/usr/bin/sudo /usr/bin/env -i TERM=xterm /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup licence --user ejcampbell
+```
+
+To uninstall the daemon, run this only when removal is intended.
+
+```bash
+/usr/bin/sudo /usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup uninstall
+```
+
+Ordinary `scripts/mac-setup.sh mini` installs the user tools and reports when the daemon needs an administrator update.
+The remote verification output comes through the shared login. A local administrator can independently run
+`/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify` at the console.
+
+- **A swapped bundle is never run as root.** The login user can write `~/Applications`, so checking the bundle there and
+  then running it would leave a gap. The daemon copies the bundle into a folder only root can open (APFS clones: no extra
+  space), and checks and runs only that copy: every file root's and writable by nobody else, and
+  `codesign --verify --deep --strict` finding Apple's signature as `com.apple.dt.Xcode` over all of it. Moving Xcode to a
+  root-owned folder instead would have broken the CI VM's mount, and `/Applications` is no better: administrators can write it.
+  What is left: any genuine Apple Xcode passes, an older one included, and it installs only Apple's own packages. An
+  Xcode unpacked from a `.xip` by the login user is refused, because its files are not root's. The login user can always
+  keep the daemon waiting, by holding a build slot or a phone; that costs them only their own phones.
+- **It never accepts a licence.** `-runFirstLaunch` would, so it runs only when `-license check` says the current one is
+  already accepted. Otherwise the state is `licence`, and the owner uses the local licence command above to read it from the
+  verified copy. `sudo xcodebuild -license` would run the login user's bundle as root.
+- **It waits** for running builds and claimed phones, for up to 55 minutes at a time, then again ten minutes later at most. After an hour
+  of waiting, new `mac-build` jobs let it go first, each for an hour at most. While the components install (30 minutes at most), new `mac-build` jobs
+  and `mac-device` commands wait, and say so. No phone can be claimed while components are missing.
+- **The states:** `ready`, `waiting`, `installing`, `licence`, `refused` and `failed` (both tried again after 6 hours, when
+  the daemon is installed again, and a refused bundle also when Xcode is replaced), `unknown` (something did not answer) and `absent`. `mac-device --status` and
+  `~/AGENTS.md` repeat it while components are missing.
+- **`verify`** needs no password. It checks the owner and mode of each file and parent folder and the loaded job, and shows
+  the test the daemon ran on itself, under launchd, when it was installed: a dry run, two made-up unsigned bundles it must
+  refuse, and the real Xcode copied, verified and asked as root. Install again to repeat it. It stops short of
+  `-runFirstLaunch`, which only a real update exercises.
 
 **Rebuilding it**, from a Mac on the mini's LAN that has `ssh mini-lan` (below),
 an Identity Center AdministratorAccess session (`aws sso login`) and `gh` signed in as an org admin of dolphin-labs-hq
@@ -2596,7 +2673,8 @@ scripts/mac-vm-setup.sh ci --lan mini-lan --runners
 ```
 
 The host's keys-only Remote Login drop-in needs sudo, which needs the mini's password: the connector script stops
-and prints the one command to type at the mini. Everything else needs no password.
+and prints the one command to type at the mini. For the Xcode setup daemon, use the separate local administrator procedure above. Everything
+else needs no password.
 
 #### Mac mini: what bit during setup (2026-11-14)
 

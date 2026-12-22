@@ -18,6 +18,7 @@
 #   scripts/mac-setup.sh mac --artifact-cleaner-only     install only the MacBook Scratch cleaner
 #   scripts/mac-setup.sh mini      the mini: private workspaces, the shared build slots, the iOS app toolchain on the
 #                                  host (scripts/mac/ios-toolchain.zsh) and its ~/AGENTS.md (mac-agents-md, hourly)
+#   scripts/mac-setup.sh mini --xcode-setup verify   read the root daemon's status as the shared login
 #
 # Idempotent; it replaces files and never restarts, kills or relaunches anything, except that --update-peekaboo quits a
 # running Peekaboo of another version, installs the pinned one and reopens it. The macOS privacy grants Peekaboo needs
@@ -25,7 +26,22 @@
 # drive", has the routes and the rules these tools serve.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/mac" && pwd)
-usage() { echo "usage: scripts/mac-setup.sh [SSH_ALIAS] [--update-peekaboo | --artifact-cleaner-only]" >&2; exit 2; }
+usage() { echo "usage: scripts/mac-setup.sh [SSH_ALIAS] [--update-peekaboo | --artifact-cleaner-only]
+       scripts/mac-setup.sh mini --xcode-setup verify" >&2; exit 2; }
+
+if [[ ${2:-} = --xcode-setup ]]; then
+  [[ $1 = mini ]] || usage
+  case "${3:-}" in
+    verify)
+      [[ $# = 3 ]] || usage
+      exec ssh -T -o BatchMode=yes -o ConnectTimeout=20 mini \
+        '/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify' </dev/null ;;
+    install | licence | uninstall)
+      echo "mac-setup: use a separate local administrator account at the mini. See README, 'Xcode updates on the mini'." >&2
+      exit 2 ;;
+    *) usage ;;
+  esac
+fi
 alias_=mac
 update=""
 cleaner_only=""
@@ -48,7 +64,7 @@ if [[ -n $cleaner_only ]]; then
 elif [[ $alias_ = mini ]]; then
   [[ -z $update ]] || usage
   mode=--build-only
-  files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md)
+  files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md xcode-setup)
 else
   # The owner's Macs get their own instructions (the MacBook Pro `mac`, the MacBook Air `air`); every other alias is a
   # family member's Mac.

@@ -41,11 +41,29 @@ exec { $ARGV[0] } @ARGV or exit 127 if defined $ENV{$slot_env};
 $^F = 1023;    # COMMAND inherits both its slot and its shared cleanup lock.
 # The cleaner takes this lock exclusively during its final holder check and rename.
 # Builds may choose different slot directories or counts, but still share this per-login lock.
+# On the mini, Xcode's setup daemon (scripts/mac/xcode-setup) takes it the same way while it installs components.
 my $admission_dir = "$ENV{HOME}/.local/state/mac-build";
 make_path($admission_dir, { mode => 0700 });
 sysopen(my $admission, "$admission_dir/admission.lock", O_RDWR | O_CREAT, 0600)
     or die "mac-build: open cleanup lock: $!\n";
-flock($admission, LOCK_SH) or die "mac-build: lock cleanup admission: $!\n";
+# That daemon needs a moment with no build at all. When it has waited an hour, new builds let it go first: overlapping
+# ones would otherwise keep it, and every phone, waiting for good. Each build gives way for an hour at most, and not at all
+# to a state nobody refreshed for two hours.
+my $told;
+my $give_way = time + (($ENV{MAC_BUILD_GIVE_WAY} // '') =~ /^(\d+)$/ ? $1 : 3600);
+while (time < $give_way) {
+    my %s;
+    if (open(my $st, '<', $ENV{MAC_XCODE_SETUP_STATE} // '/Library/com.ejc3.xcode-setup/state')) {
+        while (<$st>) { $s{$1} = $2 if /^(\w+)=(.*)$/ }
+    }
+    last unless ($s{state} // '') eq 'waiting' && time - ($s{since} // time) > 3600 && time - ($s{checked} // 0) < 7200;
+    print STDERR "mac-build: waiting: Xcode's components install next, when running builds end (xcode-setup)\n" unless $told++;
+    sleep 3;
+}
+unless (flock($admission, LOCK_SH | LOCK_NB)) {
+    print STDERR "mac-build: waiting for the artifact cleaner's check, or for Xcode's components to install (xcode-setup)\n";
+    flock($admission, LOCK_SH) or die "mac-build: lock cleanup admission: $!\n";
+}
 my ($held, $said);
 until ($held) {
     for my $n (1 .. $slots) {
