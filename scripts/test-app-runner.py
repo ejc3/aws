@@ -3206,6 +3206,11 @@ class OpenJobsTests(unittest.TestCase):
         self.assertEqual([e["id"] for e in app.with_room(repos, app.read_open(repos), ec2.instances, [older, small, large])], ["7"],
                          "decide()'s order: 6 does not take over, and 8 is not sent in vain")
         app.delete_open(f"{DOLPHIN}#6")
+        second = self.entry(app, 9, age=20, size="s")
+        small["born"] = second["born"] = self.T0 - 9001   # queued after 7, made before it: both come first, and fit
+        self.assertEqual([e["id"] for e in app.with_room(repos, app.read_open(repos), ec2.instances, [small, second])], ["8", "9"],
+                         "a reservation holds back no job older than its own")
+        app.delete_open(f"{DOLPHIN}#9")
         small["born"], large["born"] = self.T0 - 20, self.T0 - 900
         reserve(470, job="99")
         self.assertEqual(sent(), ["8", "7"], "one whose job has left the list holds nothing")

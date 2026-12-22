@@ -322,7 +322,7 @@ jobs:
         run: python3 -S -B scripts/test-app-runner.py
       - name: App-repo runners replayed through the stopped merge queue of 2026-12-22 (offline)
         run: python3 -S -B scripts/test-app-runner-replay.py
-      - name: App-repo runners' list of open jobs, three stretches of 2026-12-22 replayed with GitHub's events lost, doubled and late (offline)
+      - name: App-repo runners' list of open jobs, four stretches of 2026-12-22 replayed with GitHub's events lost, doubled and late (offline)
         run: python3 -S -B scripts/test-app-runner-open-jobs.py
       - name: App runner bootstrap checks credentials and starts the correct listener (offline)
         run: python3 -S -B scripts/test-app-runner-bootstrap.py

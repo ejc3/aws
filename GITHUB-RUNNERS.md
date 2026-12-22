@@ -1057,7 +1057,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     an hour old with nothing of ours in it only every 5 minutes, behind the others; `runs/<repo>` in the budget table holds when each was read. It launches nothing:
     the next sweep does. Its log says how many runs it read and how many are left for the next round.
     A machine that has been up for 3 minutes and is not known to have started a job does not count as free.
-  - **Replays.** `scripts/test-app-runner-open-jobs.py` runs the controller through three stretches of 2026-12-22 at three
+  - **Replays.** `scripts/test-app-runner-open-jobs.py` runs the controller through four stretches of 2026-12-22 at three
     speeds of GitHub, and with one event in twenty lost, as many doubled and one in ten late.
   - **Where it is kept.** In the claims table, partition `__open__`: `<repo>#<job id>` for a job, `ran#<instance id>` for a
     machine that has started a job, `full#<scope>` or `full#<repo>/<size>` for when there was last no room in a pool, or for

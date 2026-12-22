@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""App runners: the list of open jobs (runner-app/app_runner.py, "open jobs"), replayed through three stretches of 2026-12-22.
+"""App runners: the list of open jobs (runner-app/app_runner.py, "open jobs"), replayed through four stretches of 2026-12-22.
 
 The simulator is scripts/test-app-runner-replay.py: the real controller among simulated GitHub, EC2, DynamoDB and Lambda. The jobs are
 that day's, with GitHub's times: `stolen` (13:20 to 14:50; from 13:57 other jobs took the machines of three that waited 17
-minutes), `burst` (10:50 to 11:50, 43 jobs within 85 s) and `quiet` (06:50 to 08:20). Each runs at three speeds of GitHub.
+minutes), `burst` (10:50 to 11:50, 43 jobs within 85 s), `quiet` (06:50 to 08:20) and `evening` (16:15 to 16:47: at 16:30 the full
+pool refused 41 jobs, and 28 of them were not tried again by 16:44, with places free; the 28 jobs that had not ended when it was
+recorded have their size's median length). Each runs at three speeds of GitHub.
 Nothing here touches AWS or GitHub.
 """
 import importlib.util
@@ -42,10 +44,10 @@ def faults(share, seed=7):
 
 
 class Replay(unittest.TestCase):
-    def replay(self, case, github_seconds, events=None, fair=True, after=900):
+    def replay(self, case, github_seconds, events=None, fair=True, after=900, open_jobs=True):
         held = json.loads((ROOT / "scripts" / "fixtures" / f"app-runner-2026-12-22-{case}.json").read_text())
         with mock.patch.dict(R.LATENCY, dynamodb=0.1), mock.patch.dict(R.__dict__, GITHUB_SECONDS=github_seconds, POWER_OFF_SECONDS=30):
-            pool = R.Pool(self, datetime.fromisoformat(held["start"].replace("Z", "+00:00")), open_jobs=True, events=events, fair=fair)
+            pool = R.Pool(self, datetime.fromisoformat(held["start"].replace("Z", "+00:00")), open_jobs=open_jobs, events=events, fair=fair)
             R.Fleet(pool, lambda hosts, live_only: 0.2 if live_only else 0.85)
             peak, launch = [0], pool.ec2.run_instances
 
@@ -57,16 +59,41 @@ class Replay(unittest.TestCase):
             pool.stale_runs([n * 60 - 86400 for n in range(60)])
             jobs = [pool.add(R.Job(job_id, size, created, seconds, repo="dolphin-labs-hq/" + repo, run=run))
                     for job_id, repo, run, size, created, seconds, *_ in held["jobs"]]
+            self.watch(pool, held["end"] + after)
             pool.schedule(held["end"] + after)
             pool.run(held["end"])
             pool.counted_calls = len(pool.calls)
             pool.run(held["end"] + after)
         self.assertEqual(pool.lines("FAILED"), [])
         self.assertLessEqual(peak[0], 31, "the pool's cap")
-        self.assertEqual([j.id for j in jobs if j.started is None], [])
-        pool.waits = [j.started - (j.created - pool.epoch) for j in jobs]
+        if open_jobs:
+            self.assertEqual([j.id for j in jobs if j.started is None], [])
+        pool.waits = [j.started - (j.created - pool.epoch) for j in jobs if j.started is not None]
         pool.idle = [i["InstanceId"] for i in pool.ec2.instances if i["InstanceId"] not in pool.used]
         return pool
+
+    def watch(self, pool, end):
+        """pool.forgotten: {job: the longest it went, in seconds, with no machine on its way and a place free for it}. Of the
+        jobs without a machine, as many as there are places free have one: `lq` first, then the oldest, as they are launched."""
+        pool.forgotten, since = {}, {}
+
+        def look():
+            live = pool.live()
+            coming = [pool.size(host) for host in live if host not in pool.used]   # GitHub will give each to the oldest
+            lacking = []
+            for job in sorted((j for j in pool.jobs.values() if j.status == "queued" and getattr(j, "size", None) in R.SIZES),
+                              key=lambda j: (j.size != "lq", j.created, j.id)):
+                if job.size in coming:
+                    coming.remove(job.size)
+                else:
+                    lacking.append(job.id)
+            lacking = lacking[:max(0, 31 - len(live))]
+            for job in set(since) - set(lacking):
+                del since[job]
+            for job in lacking:
+                pool.forgotten[job] = max(pool.forgotten.get(job, 0), pool.t() - since.setdefault(job, pool.t()))
+        for t in range(0, end, 5):
+            pool.clock.at(pool.epoch + t, look)
 
 
 class NineCasesTests(Replay):
@@ -90,6 +117,22 @@ class NineCasesTests(Replay):
 
     def test_the_quiet_hour(self):
         self.compare("quiet")
+
+
+class EveningTests(Replay):
+    def test_jobs_refused_by_a_full_pool_are_tried_again_when_a_place_is_free(self):
+        """With the switch off (the tick), jobs are left without a machine for over 3 minutes while there is a place for them,
+        as on that evening; with the list, none is. Over six runs at each speed of GitHub main at 0e7953b left 7 to 47 so,
+        and the tick 7 to 48; over 24 runs at each the longest with the list was 125 s."""
+        for speed in (0.5, 1.2, 2.5):
+            with self.subTest(github_seconds=speed):
+                tick, pool = (self.replay("evening", speed, open_jobs=on) for on in (False, True))
+                for each in (tick, pool):
+                    self.assertGreater(len({line[2].split("; job ")[1].split()[0] for line in each.lines("pool cap of 31 hosts; job")}), 20)
+                self.assertGreater(sum(s > 180 for s in tick.forgotten.values()), 5, "the case this is about")
+                self.assertEqual({job: s for job, s in pool.forgotten.items() if s > 180}, {})
+                self.assertLess(max(pool.waits), 750)
+                self.assertEqual(pool.idle, [])
 
 
 class LostEventsTests(Replay):
