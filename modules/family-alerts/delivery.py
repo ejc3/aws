@@ -17,7 +17,7 @@ CATEGORIES = {
     "family-prod-snapshot-held": "A database snapshot is still held",
     "family-prod-snapshot-unknown": "A database snapshot of unknown age",
     "family-prod-snapshot-expiry": "Old database snapshots are not being ended",
-    **{f"family-scratch-left-{region}": f"A test copy of the database was left behind ({region})"
+    **{f"family-scratch-left-{region}": f"A copy of the database needs a decision, and may be production ({region})"
        for region in ("us-west-1", "us-west-2")},
     **{f"family-scratch-ending-{region}": f"A test copy of the database will be deleted within 12 hours ({region})"
        for region in ("us-west-1", "us-west-2")},
