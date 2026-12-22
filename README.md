@@ -3186,21 +3186,24 @@ immediately. DNS needs nothing because each zone has a single wildcard record.
 finished linked Git worktrees of the host's `ubuntu` account and of every running account container, at
 most 20 per account per run, oldest first. It does this on every run (`--steady`), so the disk does not
 have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account as `fcvm-worktree-prune.timer`
-(`--host-only`), still only under disk pressure (10% or less, or under 20 GiB, free) and after 14 idle days.
+(`--host-only`), but retires only under disk pressure (10% or less, or under 20 GiB, free) and after 14 idle days.
 
 *What it takes.* A worktree goes only when all of this is true. Anything unknown, unreadable or changing keeps it.
 
 - **Published.** `HEAD` is reachable from a branch or pull request head that GitHub lists when asked
   (`git ls-remote`, which costs no API budget; never a local ref). A squash-merged or closed pull request
   counts, because GitHub keeps its head. No open pull request has its branch or its commit, so an agent
-  waiting on a merge queue keeps its worktree until the pull request closes. It is not on the default branch.
+  waiting on a merge queue keeps its worktree until the pull request closes. It is not on the default branch,
+  and its origin is not a fork, a shallow clone or a partial one.
 - **Nothing unsaved.** No staged, unstaged, untracked or hidden change; no stash made from it; no unfinished
-  merge, rebase or bisect; no lock, submodule or ref of its own.
+  merge, rebase or bisect; no lock, submodule, or ref or configuration of its own. `git status` says so, and so
+  does a comparison of every file with the commit that uses no Git setting or filter.
 - **Unused for 7 days.** Its reflog, its `HEAD` commit and every file in it are older than that. File change
   times count as well as modification times. The clock is compared with GitHub's first.
-- **Claimed by nobody.** No process of any user works in it, runs or maps a file from it, has one open, names
-  it on its command line, or sees it through another mount. No published site, cron job, user service or link
-  from another checkout leads to it. It is not marked interactive or in `agent-active-dirs`, and no Claude or
+- **Claimed by nobody.** No process works in it, runs or maps a file from it, has a file or socket of its open, sees
+  it through another mount, or names it on its command line or in its environment. No published site, cron job, user
+  service, shell setting, script in `~/.local/bin`, or link (in the home, in a tool's folder, or within four levels of
+  another checkout's top) leads to it. It is not marked interactive or in `agent-active-dirs`, and no Claude or
   Codex record from those 7 days names it, tool output aside. Other agents' conversation databases cannot be read by
   entry, so a name anywhere in one written in those 7 days keeps the worktree.
 - **What it claims to be.** A real directory on the home's disk, owned by the account, registered with its
@@ -3208,30 +3211,40 @@ have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account 
   or a repository's `.claude/worktrees` or `.codex/worktrees`. Never the main checkout. A folder that is not a
   worktree is never touched.
 
-*How it goes.* The worktree's ignored files are packed into
-`~/.local/share/worktree-archive/<repository>/<worktree>-<path hash>-<commit>-<time>.tar.gz` (mode 0600), with
-any commits only its reflog still names. The archive is read back and compared. Only provable build output is
-left out: an ignored `node_modules`, `.next` or `target` that holds its tool's own files. Then Git moves the
-worktree to `.removing/` beside the archives, where nobody can reach it by name, and every check runs again,
-with GitHub and `/proc` asked afresh. If anything differs, it goes straight back. Only then is it deleted, without
-`--force`. The next run undoes or finishes whatever an interrupted run left. Branches are never deleted.
+*How it goes.* In two steps, three days apart.
 
-*Undo.* Every removal is a line in `~/.local/share/worktree-archive/removals.jsonl`: path, commit, branch and
-archive. `~/.local/share/worktree-archive/restore` lists them, and `restore <worktree path>` puts one back with its
-branch, ignored files and reflog. Archives are kept for 90 days. One holds at most 1 GiB, and all of an account's
-at most 20 GiB; a worktree that would pass either limit stays, as it does when fewer than 4 GiB are free.
+1. What Git would not bring back is packed into
+   `~/.local/share/worktree-archive/<repository>/<worktree>-<path hash>-<commit>-<time>.tar.gz` (mode 0600) and read
+   back: ignored files, files whose bytes differ from the commit's, folders and their modes, and the worktree's own Git
+   files. Only a build tool's own entries in an ignored `node_modules`, `.next` or `target` are left out. Local refs
+   under `refs/worktree-archive/` keep every commit its reflog names, so nothing depends on GitHub keeping a branch.
+   Then the worktree is locked and renamed into `.removing/` beside the archives, and every check runs again
+   there, with GitHub and `/proc` asked afresh. If anything differs, it goes straight back.
+2. After three days every check runs once more, on the worktree and on the archive. If a file, a Git record, a process
+   or a pull request has changed, or any session has named it meanwhile, it goes back and is left alone for 7 days.
+   Otherwise Git deletes it, without `--force`. If a check cannot be made, it stays held.
+
+Each run first undoes or finishes whatever an interrupted one left. Branches are never deleted.
+
+*Undo.* `~/.local/share/worktree-archive/restore` lists what can come back, and `restore <worktree path>` puts one
+back: the very same folder during the three days, and afterwards its commit, branch, ignored files and
+reflog from the archive. Extended attributes, sockets and pipes are not kept; a file with a `user.` attribute keeps its
+worktree. Every step is a line in `removals.jsonl` there: path, commit, branch and archive. Archives and their refs
+are kept for 90 days. One archive holds at most 1 GiB, and all of an account's at most 20 GiB; a worktree that would
+pass either limit stays, as it does when fewer than 4 GiB are free.
 
 *Build output.* Under disk pressure only, the job also deletes ignored `node_modules`, `.next` and `target`
-directories, at most three levels down, from worktrees no process uses and in which Git and every other file have
-been idle for 7 days, even if the worktree itself must stay.
+directories, at most three levels down, from worktrees nobody uses or claims and in which Git and every file have
+been idle for 7 days, even if the worktree itself must stay. One that holds anything but its tool's own entries stays.
 
 *Looking.* `python3 scripts/nextjs-worktree-prune.py --explain`, run in an account, prints every worktree there
 with the reason it would go or stay, and removes nothing. `sudo nextjs-worktree-prune --steady` previews all accounts
-as counts, and each run's journal gives the same counts of what stays and why. When an account cannot be listed,
-it is left alone and the run ends as incomplete; `sudo journalctl -M <account> -t nextjs-worktree-prune-worker` on
-the host shows why (omit `-M <account>` for `ubuntu`). Any other cleaner of these worktrees should hold
-`flock ~/.cache/worktree-cleanup.lock` while it removes; this one does, and stops if it is taken. The dedicated SSM
-association installs the timer without rerunning Next.js setup or starting a cleanup.
+as counts, and each run's journal gives the same counts of what stays and why; `--only <account> --limit 1` narrows a
+run. When an account cannot be listed, it is left alone and the run ends as incomplete;
+`sudo journalctl -M <account> -t nextjs-worktree-prune-worker` on the host shows why (omit `-M <account>` for
+`ubuntu`). Any other cleaner of these worktrees should hold `flock ~/.cache/worktree-cleanup.lock` while it
+removes; this one does, and stops if it is taken. The dedicated SSM association installs the timer without rerunning
+Next.js setup or starting a cleanup.
 
 **Memory pressure history.** `nextjs-memory-history.timer` samples the shared host
 every 30 seconds. The recorder keeps bounded, root-only files in

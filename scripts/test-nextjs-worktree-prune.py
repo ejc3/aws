@@ -63,7 +63,9 @@ class Fixture(unittest.TestCase):
         self.push()
         self.origin_url = b"https://github.com/example/app.git\n"
         self.pulls = []  # open pull requests: (branch, sha)
-        self.crontab = b""
+        self.crontab = b"no crontab for me\n@failed\n"
+        self.containing = []  # states of the pull requests GitHub says contain a commit
+        self.fork = b"false\n"
         self.folders = []  # where a person has a session
         self.date = lambda: time.time()
         self.asked = 0
@@ -74,7 +76,7 @@ class Fixture(unittest.TestCase):
         def fixture_run(home, argv, timeout=WORKER.TIMEOUT, **options):
             if argv[0] == GIT and "get-url" in argv:
                 return self.origin_url
-            if argv[0] == WORKER.CRONTAB:
+            if WORKER.CRONTAB in argv:
                 return self.crontab
             if argv[0] == WORKER.ACTIVE_DIRS:
                 return "".join(f"{folder}\n" for folder in self.folders).encode()
@@ -85,6 +87,10 @@ class Fixture(unittest.TestCase):
                 self.assertIn("https://github.com/example/app.git", argv)
                 argv = [str(self.remote) if a.startswith("https:") else a for a in argv]
                 options["env"] = {**options["env"], "GIT_ALLOW_PROTOCOL": "file"}
+            if argv[-1] == ".fork":
+                return self.fork
+            if argv[-1] == ".[].state":
+                return "".join(f"{state}\n" for state in self.containing).encode()
             if argv[0] == "/usr/bin/gh":
                 self.assertEqual(argv[-1], "repos/example/app/pulls?state=open&per_page=100&page=1")
                 body = [{"head": {"ref": ref, "sha": sha}} for ref, sha in self.pulls]
@@ -133,11 +139,16 @@ class Fixture(unittest.TestCase):
         """Build output as its tool leaves it, with the file that proves whose it is."""
         for name in relative:
             (path / name).mkdir(parents=True, exist_ok=True)
-            (path / name / "artifact.bin").write_bytes(b"x" * 65536)
+            own = {"node_modules": ".artifact.bin", ".next": "trace", "target": ".rustc_info.json"}
+            (path / name / own.get(Path(name).name, "artifact.bin")).write_bytes(b"x" * 65536)
             for depth, part in enumerate(Path(name).parts):
                 if part in WORKER.BUILD_NAMES:
                     sign = {"node_modules": ".modules.yaml", ".next": "BUILD_ID", "target": "CACHEDIR.TAG"}[part]
                     (path / Path(*Path(name).parts[:depth + 1]) / sign).touch()
+                    # What sits directly in it is the tool's own too: a package, a Cargo profile.
+                    below = path / Path(*Path(name).parts[:depth + 2])
+                    if part != ".next" and depth + 1 < len(Path(name).parts):
+                        (below / {"node_modules": "package.json", "target": ".cargo-lock"}[part]).touch()
 
     def admin(self, path):
         return Path(self.git(path, "rev-parse", "--absolute-git-dir").decode().strip())
@@ -171,12 +182,26 @@ class Fixture(unittest.TestCase):
     def remove(self, token):
         return WORKER.retire(self.home, self.uid, token)
 
+    def tidy(self, days=0):
+        """What the next run does first, `days` later."""
+        self.later += days * DAY
+        done = WORKER.tidy(self.home, self.uid)
+        return {key: n for key, n in done.items() if n}
+
+    def gone(self, path):
+        """Retire it, let its time pass, delete it."""
+        [candidate] = self.list()
+        self.assertEqual(self.remove(candidate["token"]), {"status": "held"})
+        self.assertFalse(path.exists())
+        self.assertEqual(self.tidy(4), {"finished": 1})
+        self.assertEqual(self.held(), [])
+
     def archived(self):
         return sorted(self.archives.glob("*/*.tar.gz"))
 
     def journal(self):
         file = self.archives / "removals.jsonl"
-        return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
+        return [json.loads(line) for line in file.read_text().split("\n") if line] if file.exists() else []
 
     def held(self):
         folder = self.archives / ".removing"
@@ -192,14 +217,14 @@ class Fixture(unittest.TestCase):
 
 
 # One row per condition: a change to a finished worktree that must keep it, and the reason reported.
-# Each is made at three moments: before the listing, after it, and after the worktree has been
-# archived and renamed, a moment before it would be deleted.
+# Each is made at four moments: before the listing, after it, once the worktree has been archived
+# and renamed, and while it is held, before it would be deleted.
 CONDITIONS = {}
 
 
-def condition(*reasons, late=True):
+def condition(*reasons):
     def add(change):
-        CONDITIONS[change.__name__] = (change, reasons, late)
+        CONDITIONS[change.__name__] = (change, reasons)
         return change
     return add
 
@@ -272,7 +297,13 @@ def a_private_ref(t, path):
 
 @condition("locked", "identity")
 def a_worktree_lock(t, path):
-    t.git(t.repo, "worktree", "lock", str(path))
+    (t.admin(path) / "locked").write_text("somebody's reason\n")
+
+
+@condition("repository")
+def a_setting_of_its_own(t, path):
+    t.git(t.repo, "config", "extensions.worktreeConfig", "true")
+    t.git(path, "config", "--worktree", "user.email", "other@example.com")
 
 
 @condition("marker")
@@ -309,6 +340,29 @@ def a_process_given_its_path(t, path):
 
 
 @condition("busy")
+def a_process_started_by_a_relative_path(t, path):
+    (t.process(cwd=t.home) / "cmdline").write_bytes(b"python3\0" + os.fsencode(t.name) + b"/.scratch/serve.py\0")
+
+
+@condition("busy")
+def a_process_told_of_it_by_its_environment(t, path):
+    (t.process() / "environ").write_bytes(b"HOME=/x\0DATA_DIR=" + os.fsencode(t.home / t.name) + b"/data\0")
+
+
+@condition("busy")
+def a_socket_in_it(t, path):
+    (t.proc / "net").mkdir()
+    (t.proc / "net/unix").write_text("Num       RefCount Protocol Flags    Type St Inode Path\n"
+                                     f"0000: 00000002 00000000 00010000 0001 01 1 {path}/.scratch/s.sock\n")
+
+
+@condition("busy")
+def a_second_mount_of_it(t, path):
+    with t.mountinfo.open("a") as stream:
+        stream.write(f"3 1 8:1 /homes/me/{path.relative_to(t.home)} /mnt/x rw - ext4 /dev/test rw\n")
+
+
+@condition("busy")
 def a_container_that_mounts_it(t, path):
     proc = t.process(namespace="mnt:[2]", cwd="/")
     (proc / "mountinfo").write_text(f"9 1 0:9 / / rw - overlay overlay rw\n"
@@ -332,9 +386,15 @@ def a_published_site(t, path):
     (t.ndev / "web.env").write_text(f"DIR={path}/src\n")
 
 
-@condition("busy", late=False)
+@condition("busy")
 def a_link_into_it_from_another_checkout(t, path):
-    (t.repo / "node_modules").symlink_to(path / "node_modules")
+    (t.repo / "src/a/b").mkdir(parents=True)
+    (t.repo / "src/a/b/deps").symlink_to(path / "node_modules")
+
+
+@condition("busy")
+def a_link_into_it_from_the_home(t, path):
+    (t.home / "current").symlink_to(path)
 
 
 @condition("claimed")
@@ -342,6 +402,28 @@ def a_claude_command_naming_it(t, path):
     t.session({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": f"cd ~/{t.name} && git log"}}]}},
         when=t.later + 1)
+
+
+@condition("claimed")
+def a_brief_naming_it_on_a_line_of_its_own(t, path):
+    t.session({"type": "user", "message": {"content": f"Keep these two:\n{t.name}\nother"}}, when=t.later + 1)
+
+
+@condition("claimed")
+def an_answer_naming_it(t, path):
+    t.session({"type": "user", "message": {"content": [{"type": "tool_result", "content": "answered"}]},
+               "toolUseResult": {"answers": {"Which one stays?": f"\u201c{t.name}\u201d"}}}, when=t.later + 1)
+
+
+@condition("claimed")
+def a_shell_setting_naming_it(t, path):
+    (t.home / ".zshrc").write_text(f"alias go='cd ~/{t.name}'\n")
+
+
+@condition("claimed")
+def a_script_naming_it(t, path):
+    (t.home / ".local/bin").mkdir(parents=True, exist_ok=True)
+    (t.home / ".local/bin/go").write_text(f"exec ~/{t.name}/run.sh\n")
 
 
 @condition("claimed")
@@ -361,7 +443,7 @@ def a_conversation_database_naming_it(t, path):
     os.utime(file, (t.later + 1, t.later + 1))
 
 
-@condition("claimed", late=False)
+@condition("claimed")
 def a_session_folder_in_it(t, path):
     t.folders.append(path)
 
@@ -391,12 +473,17 @@ def a_repository_in_its_ignored_files(t, path):
     t.git(t.home, "init", "-q", str(path / ".scratch/clone"))
 
 
+@condition("nested")
+def a_bare_repository_in_its_ignored_files(t, path):
+    t.git(t.home, "init", "-q", "--bare", str(path / ".scratch/store"))
+
+
 @condition("nested", "archive")
 def a_repository_in_its_build_output(t, path):
     t.git(t.home, "init", "-q", str(path / "node_modules/pkg"))
 
 
-@condition("nested", "identity", late=False)
+@condition("nested", "identity")
 def another_worktree_inside_it(t, path):
     t.git(t.repo, "worktree", "add", "-q", "--detach", str(path / ".scratch/inner"), "main")
 
@@ -434,22 +521,24 @@ class ConditionTests(Fixture):
         self.commit_id = None
         return self.finished("candidate")
 
-    def assert_whole(self, path, name):
+    def assert_whole(self, path, name, archives=0):
         self.assertTrue((path / ".git").is_file(), f"{name}: the worktree is where it was")
         self.assertTrue((path / ".scratch/notes.md").exists(), name)
         self.assertEqual(self.held(), [], name)
-        self.assertEqual(self.archived(), [], f"{name}: no archive of a worktree that is still there")
+        self.assertEqual(len(self.archived()), archives, name)
         self.assertNotIn("removed", [row["outcome"] for row in self.journal()], name)
+        if name != "a_folder_that_cannot_be_read":
+            self.git(path, "status")  # Git knows it at its old place
+        if name != "a_worktree_lock":
+            self.assertNotIn(b"\nlocked", self.git(self.repo, "worktree", "list", "--porcelain"))
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
     def test_unchanged_it_goes(self):
         path = self.fresh()
-        [candidate] = self.list()
-        self.assertEqual(self.remove(candidate["token"]), {"status": "removed"})
-        self.assertFalse(path.exists())
+        self.gone(path)
 
     def test_a_change_before_the_listing_keeps_it(self):
-        for name, (_, reasons, _) in CONDITIONS.items():
+        for name, (_, reasons) in CONDITIONS.items():
             with self.subTest(name):
                 path = self.fresh()
                 self.change(name, path)
@@ -459,7 +548,7 @@ class ConditionTests(Fixture):
                 self.assertTrue(path.exists())
 
     def test_a_change_after_the_listing_keeps_it(self):
-        for name, (_, reasons, _) in CONDITIONS.items():
+        for name, (_, reasons) in CONDITIONS.items():
             with self.subTest(name):
                 path = self.fresh()
                 [candidate] = self.list()
@@ -469,39 +558,52 @@ class ConditionTests(Fixture):
                 self.assertIn(answer["reason"], (*reasons, "identity"))
                 self.assert_whole(path, name)
 
-    def test_a_change_in_the_last_moment_puts_it_back(self):
-        for name, (_, reasons, late) in CONDITIONS.items():
-            if not late:
-                continue  # needs the name the worktree no longer has
+    def test_a_change_once_it_is_moved_puts_it_back(self):
+        for name, (_, reasons) in CONDITIONS.items():
             with self.subTest(name):
                 path = self.fresh()
                 [candidate] = self.list()
                 real, seen = WORKER.recheck, []
 
-                def last(scan, tree, held, *rest, real=real, seen=seen, name=name, path=path):
-                    seen.append(held)
+                def last(scan, tree, state, *rest, real=real, seen=seen, name=name, path=path):
+                    seen.append(state["held"])
                     self.assertFalse(path.exists(), "already out of reach")
                     self.assertEqual(len(self.archived()), 1, "already archived")
-                    self.change(name, held)
-                    return real(scan, tree, held, *rest)
+                    self.change(name, Path(state["held"]))
+                    return real(scan, tree, state, *rest)
 
                 with mock.patch.object(WORKER, "recheck", last):
                     answer = self.remove(candidate["token"])
                 self.assertEqual(len(seen), 1)
                 self.assertEqual(answer["status"], "skipped")
-                self.assertIn(answer["reason"], (*reasons, "touched"))
+                self.assertIn(answer["reason"], (*reasons, "touched", "operation"))
                 self.assert_whole(path, name)
-                if name != "a_folder_that_cannot_be_read":
-                    self.git(path, "status")  # Git knows it at its old place
+
+    def test_a_change_while_it_is_held_puts_it_back(self):
+        for name in CONDITIONS:
+            with self.subTest(name):
+                path = self.fresh()
+                [candidate] = self.list()
+                self.assertEqual(self.remove(candidate["token"]), {"status": "held"})
+                self.assertEqual(self.tidy(2), {"held": 1}, "not yet")
+                [held] = [h for h in self.held() if "." not in h]
+                self.change(name, self.archives / ".removing" / held)
+                outcome = self.tidy(2)
+                if name in ("github_not_answering", "a_folder_that_cannot_be_read"):
+                    # That says nothing about the worktree, so it stays held.
+                    self.assertEqual(outcome, {"held": 1})
+                    self.assertTrue((self.archives / ".removing" / held / ".git").exists())
+                    continue
+                self.assertEqual(outcome, {"restored": 1})
+                self.assert_whole(path, name, archives=1)
+                self.assertEqual(self.list(), [], "and it is left alone for the idle time")
 
 
 class DecisionTests(Fixture):
     """What counts as finished, beyond one change at a time."""
 
     def goes(self, path):
-        [candidate] = self.list()
-        self.assertEqual(self.remove(candidate["token"]), {"status": "removed"})
-        self.assertFalse(path.exists())
+        self.gone(path)
 
     def test_a_branch_the_merge_queue_squashed_closed_and_deleted_goes(self):
         # The queue lands its own squash and closes the pull request, so GitHub never calls it merged.
@@ -578,7 +680,8 @@ class DecisionTests(Fixture):
         self.assertEqual(len(answer["candidates"]), len(known))
         self.assertEqual(answer["kept"], {"outside": len(unknown) + 1})
         for candidate in answer["candidates"]:
-            self.assertEqual(self.remove(candidate["token"]), {"status": "removed"})
+            self.assertEqual(self.remove(candidate["token"]), {"status": "held"})
+        self.assertEqual(self.tidy(4), {"finished": 4})
         self.assertTrue(all(p.exists() for p in (*unknown, outside, self.repo)))
         self.assertFalse(any(p.exists() for p in known))
 
@@ -706,9 +809,73 @@ class DecisionTests(Fixture):
         self.assertEqual(len(self.list()), 1)
         self.assertEqual(WORKER.listing(self.home, self.uid, inspect_all=True)["kept"], {"busy": 1})
 
+    def test_an_open_pull_request_this_clone_never_fetched(self):
+        path = self.finished("feature")
+        self.pulls.append(("upper", "f" * 40))
+        self.containing = ["closed", "open"]
+        [candidate] = self.list()
+        self.assertEqual(self.remove(candidate["token"]), {"status": "skipped", "reason": "open-pr"})
+        self.assertTrue(path.exists())
+        self.containing = ["closed"]
+        self.gone(path)
+
+    def test_a_fork_or_a_shallow_clone_is_left_alone(self):
+        self.finished("feature")
+        self.fork = b"true\n"
+        self.assertEqual(self.listing()["kept"], {"remote": 1})
+        self.fork = b"false\n"
+        (self.repo / ".git/shallow").write_text("")
+        self.assertEqual(self.listing()["kept"], {"repository": 1})
+
+    def test_a_file_that_differs_only_in_case(self):
+        path = self.finished("feature")
+        self.git(self.repo, "config", "core.ignorecase", "true")
+        (path / "src/CODE").write_text("a second file Git would call the first\n")
+        self.assertEqual(self.listing()["kept"], {"dirty": 1})
+
+    def test_the_comparison_with_the_commit_does_not_need_git_status(self):
+        path = self.finished("feature")
+        end = WORKER.clock() + 60
+
+        def compare():
+            return WORKER.against_commit(self.home, path, self.head(path), [".scratch", "node_modules"],
+                                         self.uid, self.device, end)
+
+        self.assertEqual(compare()[0], [])
+        for change in (lambda: (path / "new").write_text("x"), lambda: (path / "src/code").unlink(),
+                       lambda: os.mkfifo(path / "pipe"), lambda: os.symlink("code", path / "src/link")):
+            with self.subTest(change):
+                change()
+                with self.assertRaises(WORKER.NotIdle):
+                    compare()
+                self.git(path, "checkout", "-q", "--", ".")
+                self.git(path, "clean", "-qfd")
+                (path / "pipe").unlink(missing_ok=True)
+        (path / "src/code").write_text("edited\n")
+        self.assertEqual(compare()[0], ["src/code"])
+
+    def test_a_crontab_that_cannot_be_read_is_not_an_empty_one(self):
+        self.finished("feature")
+        self.crontab = b"crontabs/me/: fopen: Permission denied\n@failed\n"
+        with self.assertRaises(WORKER.Incomplete):
+            self.list()
+        with mock.patch.object(WORKER.os, "geteuid", return_value=0), \
+                mock.patch.object(WORKER, "CRON_SPOOL", self.base), \
+                mock.patch.object(WORKER.pwd, "getpwuid", return_value=mock.Mock(pw_name="me")):
+            self.assertEqual(WORKER.crontab(self.home, self.uid), b"")
+            (self.base / "me").write_text("0 * * * * x\n")
+            self.assertEqual(WORKER.crontab(self.home, self.uid), b"0 * * * * x")
+
+    def test_session_records_behind_a_link_stop_the_listing(self):
+        self.finished("feature")
+        (self.home / ".claude/projects").mkdir(parents=True)
+        (self.home / ".claude/projects/y").symlink_to(self.base)
+        with self.assertRaises(WORKER.Incomplete):
+            self.list()
+
     def test_the_time_budget_leaves_the_rest_for_later(self):
         self.finished("feature")
-        now = iter([0.0, 0.0])
+        now = iter([0.0, 0.0, 0.0])
         with mock.patch.object(WORKER, "clock", lambda: next(now, WORKER.RANK_SECONDS + 1)):
             self.assertEqual(self.listing(), {"candidates": [], "kept": {"unknown": 1}})
 
@@ -737,7 +904,7 @@ class ProcessTests(Fixture):
             (proc / "status").write_text("State:\tZ (zombie)\nThreads:\t1\n")
             [candidate] = WORKER.listing(self.home, self.uid, inspect_all=True)["candidates"]
             self.assertEqual(WORKER.retire(self.home, self.uid, candidate["token"], inspect_all=True),
-                             {"status": "removed"})
+                             {"status": "held"})
         self.assertFalse(tree.exists())
 
     def test_replaced_pid_with_zombie_status_cannot_excuse_inaccessible_fd(self):
@@ -829,7 +996,7 @@ class BuildOutputTests(Fixture):
                          {k: preview[k] for k in ("status", "worktrees", "dirs", "bytes", "failed")})
         for gone in ("node_modules", ".next", "target", "packages/web/node_modules"):
             self.assertFalse((path / gone).exists(), gone)
-        for kept in ("a/b/c/node_modules/artifact.bin", "packages/web/.next/artifact.bin",
+        for kept in ("a/b/c/node_modules/.artifact.bin", "packages/web/.next/trace",
                      "dist/artifact.bin", "notes.local", "src/code", ".gitignore", ".git"):
             self.assertTrue((path / kept).exists(), kept)
         self.assertEqual(self.git(path, "status", "--porcelain", "--untracked-files=no"), b"",
@@ -854,7 +1021,7 @@ class BuildOutputTests(Fixture):
         (path / "node_modules").symlink_to(store)
         (path / ".next").symlink_to(path / "src")
         self.output(path, "target/debug")
-        (path / "target/linked").symlink_to(shared)
+        (path / "target/debug/linked").symlink_to(shared)
         result = self.builds()
         self.assertEqual(result["dirs"], 1)
         self.assertFalse((path / "target").exists())
@@ -964,10 +1131,10 @@ class BuildOutputTests(Fixture):
                 self.output(self.home, victim.name)
                 measure, swapped = WORKER.measure, []
 
-                def swap(directory, device, end):
+                def swap(directory, *rest):
                     # Measuring the first directory is the last step before
                     # its recheck; swap it out then.
-                    size = measure(directory, device, end)
+                    size = measure(directory, *rest)
                     if not swapped:
                         swapped.append(directory)
                         directory.rename(path / "moved-away")
@@ -998,11 +1165,56 @@ class BuildOutputTests(Fixture):
         self.assertEqual((result["status"], result["failed"], result["worktrees"], result["dirs"]),
                          ("done", 1, 2, 7))
         # What rm cannot delete is out of the worktree, so no build finds half a target there.
-        self.assertEqual(len(list(self.archives.glob(".removing/build-*/debug/root-owned/file"))), 1)
+        self.assertEqual(len(list(self.archives.glob(".builds/*/debug/root-owned/file"))), 1)
         self.assertEqual(WORKER.tidy(self.home, self.uid)["stranded"], 1)
         for gone in ("node_modules", ".next", "target", "packages/web/node_modules"):
             self.assertFalse((stuck / gone).exists(), gone)
         self.assertFalse((other / "target").exists())
+
+    def test_a_file_that_is_not_the_tool_s_or_is_new_keeps_the_directory(self):
+        path = self.build_worktree("mixed")
+        (path / "target/results.csv").write_text("measured by hand\n")
+        new = path / "node_modules/pkg/new.js"
+        new.write_text("x")
+        os.utime(new, (self.later, self.later))
+        self.assertEqual(self.builds()["dirs"], 2)
+        self.assertTrue((path / "target/results.csv").exists() and new.exists())
+
+    def test_a_claimed_worktree_keeps_its_build_output(self):
+        path = self.build_worktree("claimed")
+        self.session({"type": "assistant", "message": "in claimed"})
+        self.assertEqual(self.builds()["dirs"], 0)
+        self.assertTrue(self.kept(path))
+
+    def test_a_build_directory_swapped_at_the_last_moment_goes_back(self):
+        path = self.build_worktree("swapped")
+        real = WORKER.remove_build
+
+        def swap(scan, tree, directory, *rest):
+            if directory.name == "target":
+                directory.rename(path / "old-target")
+                directory.mkdir()
+                (directory / "work.txt").write_text("not what was looked at\n")
+            return real(scan, tree, directory, *rest)
+
+        with mock.patch.object(WORKER, "remove_build", swap):
+            self.assertEqual(self.builds()["failed"], 1)
+        self.assertEqual((path / "target/work.txt").read_text(), "not what was looked at\n")
+
+    def test_killed_after_the_rename_a_build_directory_goes_back(self):
+        path = self.build_worktree("killed")
+        real = WORKER.measure
+
+        def dies(directory, *rest):
+            if ".builds" in str(directory):
+                raise KeyboardInterrupt
+            return real(directory, *rest)
+
+        with mock.patch.object(WORKER, "measure", dies), self.assertRaises(KeyboardInterrupt):
+            self.builds()
+        self.assertFalse(self.kept(path))
+        self.assertEqual(self.tidy(), {})
+        self.assertTrue(self.kept(path))
 
     def test_main_checkout_is_untouched(self):
         self.output(self.repo, "node_modules/pkg", "target/debug")
@@ -1039,7 +1251,8 @@ class BuildOutputTests(Fixture):
             now[0] = WORKER.BUILD_SECONDS + 1  # the budget runs out during the first worktree
             return found
 
-        with mock.patch.object(WORKER, "clock", lambda: now[0]), mock.patch.object(WORKER, "survey", slow):
+        with mock.patch.object(WORKER, "clock", lambda: now[0]), mock.patch.object(WORKER, "survey", slow), \
+                mock.patch.object(WORKER.Scan, "same_clock"):
             first = self.builds()
         self.assertEqual((first["status"], first["worktrees"]), ("more", 1))
         self.assertTrue(self.kept(newer))
@@ -1083,88 +1296,145 @@ class RetireTests(Fixture):
         answer = self.remove(candidate["token"])
         return answer
 
-    def test_it_is_archived_removed_logged_and_comes_back_with_one_command(self):
+    def test_it_goes_in_two_steps_and_comes_back_from_either_with_one_command(self):
         path = self.finished("feature")
         self.scratch(path)
+        (path / "empty/inside").mkdir(parents=True)
+        (path / "src").chmod(0o700)
         head = self.head(path)
-        self.assertEqual(self.go(path), {"status": "removed"})
+        inode = path.stat().st_ino
+
+        def assert_back():
+            self.assertEqual(self.head(path), head)
+            self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
+            self.assertEqual(self.git(path, "status", "--porcelain"), b"")
+            self.assertEqual((path / ".scratch/notes.md").read_text(), "keep me\n")
+            self.assertEqual(os.readlink(path / ".scratch/absolute"), "/nowhere/at all")
+            self.assertEqual((path / "app.local").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((path / "src").stat().st_mode & 0o777, 0o700)
+            self.assertTrue((path / "empty/inside").is_dir())
+            self.assertNotIn(b"\nlocked", self.git(self.repo, "worktree", "list", "--porcelain"))
+
+        self.assertEqual(self.go(path), {"status": "held"})
         self.assertFalse(path.exists())
-        self.assertEqual(self.held(), [])
-        self.assertNotIn(b"feature", self.git(self.repo, "worktree", "list"))
+        self.git(self.repo, "worktree", "prune", "--expire=now")
         [archive] = self.archived()
         self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
         members = self.members(archive)
         self.assertEqual(members["worktree/.scratch/notes.md"], b"keep me\n")
-        self.assertEqual(members["worktree/.scratch/link"], tarfile.SYMTYPE)
         # A build directory Git ignores whole is not kept; one inside kept files is.
         self.assertFalse([m for m in members if m.startswith("worktree/node_modules")])
-        self.assertIn("worktree/.scratch/node_modules/artifact.bin", members)
+        self.assertIn("worktree/.scratch/node_modules/.artifact.bin", members)
         manifest = json.loads(members["MANIFEST.json"])
         self.assertEqual((manifest["worktree"], manifest["head"], manifest["branch"]), (str(path), head, "feature"))
-        logged = self.journal()
-        self.assertEqual([row["outcome"] for row in logged], ["removing", "removed"])
-        self.assertEqual((logged[-1]["worktree"], logged[-1]["commit"], logged[-1]["archive"]),
-                         (str(path), head, str(archive)))
-
         self.assertIn(str(path), self.restore().stdout)
         back = self.restore(path)
         self.assertEqual(back.returncode, 0, back.stderr)
-        self.assertEqual(self.head(path), head)
-        self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
-        self.assertEqual(self.git(path, "status", "--porcelain"), b"")
-        self.assertEqual((path / ".scratch/notes.md").read_text(), "keep me\n")
-        self.assertEqual(os.readlink(path / ".scratch/absolute"), "/nowhere/at all")
-        self.assertEqual((path / "app.local").stat().st_mode & 0o777, 0o600)
-        self.assertNotEqual(self.restore(path).returncode, 0, "never over an existing folder")
+        self.assertEqual(path.stat().st_ino, inode, "the very same folder")
+        assert_back()
+        self.assertEqual(self.held(), [])
+        self.assertNotIn(str(path), self.restore().stdout)
 
-    def test_restore_when_the_branch_moved_and_the_commit_is_only_on_github(self):
-        path = self.finished("feature")
-        head = self.head(path)
-        self.git(self.remote, "update-ref", "refs/pull/7/head", head)
-        self.git(self.remote, "config", "uploadpack.allowAnySHA1InWant", "true")
-        self.assertEqual(self.go(path), {"status": "removed"})
-        self.git(self.repo, "branch", "-f", "feature", "main")
-        self.git(self.repo, "update-ref", "-d", "refs/remotes/origin/feature")
-        self.git(self.repo, "reflog", "expire", "--expire=now", "--all")
-        self.git(self.repo, "gc", "-q", "--prune=now")
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.git(self.repo, "cat-file", "-e", head)
+        self.later += 10 * DAY  # restoring counts as use
+        self.gone(path)
+        self.assertNotIn(b"feature", self.git(self.repo, "worktree", "list"))
+        logged = self.journal()
+        self.assertEqual([row["outcome"] for row in logged], ["held", "restored", "held", "deleting", "removed"])
+        self.assertEqual((logged[-1]["worktree"], logged[-1]["commit"]), (str(path), head))
         back = self.restore(path)
         self.assertEqual(back.returncode, 0, back.stderr)
-        self.assertEqual(self.head(path), head)
-        self.assertEqual((path / ".scratch/notes.md").read_text(), "keep me\n")
+        assert_back()
+        self.assertNotEqual(self.restore(path).returncode, 0, "never over an existing folder")
 
-    def test_commits_only_its_reflog_names_come_back_too(self):
+    def test_every_commit_it_knew_survives_github_and_gc(self):
         path = self.worktree("feature")
         lost = self.commit(path, "a first version, then amended away\n")
         (path / "src/code").write_text("the pushed version\n")
         self.git(path, "commit", "-qa", "--amend", "-m", "pushed")
-        self.git(path, "push", "-q", "origin", "feature")
-        self.assertEqual(self.go(path), {"status": "removed"})
-        self.assertIn("git/unpublished.pack", self.members(self.archived()[0]))
+        self.git(path, "checkout", "-q", "--detach")
+        self.git(path, "push", "-q", "origin", "HEAD:refs/heads/shared")
+        head = self.head(path)
+        saved = self.git(path, "commit-tree", "-m", "saved", "HEAD^{tree}").decode().strip()
+        (self.admin(path) / "SAVED_HEAD").write_text(saved + "\n")
+        self.gone(path)
+        # Its branch goes everywhere, GitHub included, and the clone is swept.
+        self.git(self.remote, "update-ref", "-d", "refs/heads/shared")
+        self.git(self.repo, "branch", "-D", "feature")
+        self.git(self.repo, "update-ref", "-d", "refs/remotes/origin/shared")
         self.git(self.repo, "reflog", "expire", "--expire=now", "--all")
         self.git(self.repo, "gc", "-q", "--prune=now")
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.git(self.repo, "cat-file", "-e", lost)
-        self.assertEqual(self.restore(path).returncode, 0)
+        back = self.restore(path)
+        self.assertEqual(back.returncode, 0, back.stderr)
+        self.assertEqual(self.head(path), head)
         self.assertEqual(self.git(path, "show", lost + ":src/code"), b"a first version, then amended away\n")
         self.assertIn(lost[:7].encode(), self.git(path, "reflog"), "and its reflog leads to them")
+        self.assertEqual(self.git(path, "log", "-1", "--format=%s", "SAVED_HEAD"), b"saved\n")
+
+    def test_the_kept_commits_go_with_the_archive(self):
+        path = self.finished("feature")
+        self.gone(path)
+        self.assertIn(b"refs/worktree-archive/", self.git(self.repo, "for-each-ref"))
+        os.utime(self.archived()[0], (1, 1))
+        self.assertEqual(self.tidy(), {"deleted": 1})
+        self.assertNotIn(b"refs/worktree-archive/", self.git(self.repo, "for-each-ref"))
+
+    def test_restore_when_the_branch_moved_or_went(self):
+        path = self.finished("feature")
+        head = self.head(path)
+        self.gone(path)
+        self.git(self.repo, "branch", "-f", "feature", "main")
+        self.assertEqual(self.restore(path).returncode, 0)
+        self.assertEqual((self.head(path), self.git(path, "branch", "--show-current")), (head, b""))
+        self.git(self.repo, "worktree", "remove", "--force", str(path))
+        self.git(self.repo, "branch", "-D", "feature")
+        self.assertEqual(self.restore(self.archived()[0]).returncode, 0, "by its archive, too")
+        self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
+
+    def test_bytes_a_filter_hides_from_git_come_back(self):
+        self.git(self.repo, "config", "filter.strip.clean", "sed /^note/d")
+        (self.repo / ".gitattributes").write_text("*.nb filter=strip\n")
+        self.git(self.repo, "add", ".gitattributes")
+        self.git(self.repo, "commit", "-qm", "filter")
+        self.push()
+        path = self.worktree("feature")
+        (path / "x.nb").write_text("code\nnote: hours of results\n")
+        self.git(path, "add", "x.nb")
+        self.git(path, "commit", "-qm", "notebook")
+        self.git(path, "push", "-q", "origin", "feature")
+        self.assertEqual(self.git(path, "status", "--porcelain"), b"", "Git sees no difference")
+        self.gone(path)
+        self.assertEqual(self.restore(path).returncode, 0)
+        self.assertEqual((path / "x.nb").read_text(), "code\nnote: hours of results\n")
+
+    def test_somebody_s_file_among_build_output_is_archived(self):
+        path = self.finished("feature")
+        self.output(path, "target/debug", ".next/cache")
+        (path / "target/checkouts").mkdir()
+        (path / "target/checkouts/results.csv").write_text("measured by hand\n")
+        (path / "node_modules/notes.txt").write_text("mine\n")
+        (path / ".next/trace.txt").write_text("mine\n")
+        self.gone(path)
+        members = self.members(self.archived()[0])
+        self.assertEqual(members["worktree/target/checkouts/results.csv"], b"measured by hand\n")
+        self.assertEqual(members["worktree/node_modules/notes.txt"], b"mine\n")
+        self.assertIn("worktree/.next/trace.txt", members)
+        self.assertFalse([m for m in members if "/debug" in m or "/pkg" in m or "cache" in m])
 
     def test_a_folder_named_like_build_output_without_its_tool_s_file_is_archived(self):
         path = self.finished("feature")
         (path / "target").mkdir()
         (path / "target/results.csv").write_text("measured by hand\n")
-        self.assertEqual(self.go(path), {"status": "removed"})
+        self.gone(path)
         self.assertEqual(self.members(self.archived()[0])["worktree/target/results.csv"], b"measured by hand\n")
 
     def test_over_a_size_bound_it_stays(self):
         path = self.finished("feature")
         (path / ".scratch/huge.bin").write_bytes(b"z" * 4096)
-        with mock.patch.object(WORKER, "ARCHIVE_LIMIT", 1024):
-            self.assertEqual(self.listing()["kept"], {"archive": 1})
-        for limit, value in (("ARCHIVE_TOTAL", 1024), ("ARCHIVE_SPACE", 1 << 60)):
+        [candidate] = self.list()
+        for limit, value in (("ARCHIVE_LIMIT", 1024), ("ARCHIVE_TOTAL", 1024), ("ARCHIVE_SPACE", 1 << 60)):
             with self.subTest(limit), mock.patch.object(WORKER, limit, value):
-                self.assertEqual(self.go(path), {"status": "skipped", "reason": "archive"})
+                self.assertEqual(self.listing()["kept"], {"archive": 1})
+                self.assertEqual(self.remove(candidate["token"]), {"status": "skipped", "reason": "archive"})
         self.assertTrue((path / ".scratch/huge.bin").exists())
         self.assertEqual(self.archived(), [])
 
@@ -1241,7 +1511,7 @@ class RetireTests(Fixture):
             candidates = self.list()
             self.assertEqual(len(candidates), 2)
             for candidate in candidates:
-                self.assertEqual(self.remove(candidate["token"]), {"status": "removed"})
+                self.assertEqual(self.remove(candidate["token"]), {"status": "held"})
         archives = self.archived()
         self.assertEqual(len(archives), 2)
         notes = {self.members(a)["worktree/.scratch/notes.md"] for a in archives}
@@ -1251,7 +1521,7 @@ class RetireTests(Fixture):
         path = self.finished("feature")
         (path / "target").write_text("user data, not a build directory\n")
         [candidate] = self.list()
-        self.assertEqual(self.remove(candidate["token"]), {"status": "removed"})
+        self.assertEqual(self.remove(candidate["token"]), {"status": "held"})
         [archive] = self.archived()
         self.assertEqual(self.members(archive)["worktree/target"], b"user data, not a build directory\n")
 
@@ -1347,8 +1617,8 @@ class RetireTests(Fixture):
         [candidate] = self.list()
         real = WORKER.seal
 
-        def starts(where, *rest):
-            answer = real(where, *rest)
+        def starts(where, *rest, **options):
+            answer = real(where, *rest, **options)
             if ".removing" in str(where):
                 self.process(cwd=where)
             return answer
@@ -1357,100 +1627,217 @@ class RetireTests(Fixture):
             self.assertEqual(self.remove(candidate["token"]), {"status": "skipped", "reason": "busy"})
         self.assertTrue((path / ".scratch/notes.md").exists())
 
-    def test_a_folder_made_in_its_place_is_never_overwritten(self):
+    def test_a_commit_made_and_dropped_at_the_last_moment(self):
+        # HEAD, the branch and the files are as they were; only its reflog knows.
         path = self.finished("feature")
         [candidate] = self.list()
         real = WORKER.recheck
 
-        def taken(*args):
-            path.mkdir()
-            (path / "new").write_text("somebody started again\n")
-            return real(*args)
+        def last(scan, tree, state, *rest):
+            held = Path(state["held"])
+            self.git(held, "commit", "-q", "--allow-empty", "-m", "a thought")
+            self.git(held, "reset", "-q", "--soft", tree.head)
+            return real(scan, tree, state, *rest)
 
-        with mock.patch.object(WORKER, "recheck", taken):
-            self.assertEqual(self.remove(candidate["token"])["status"], "declined")
+        with mock.patch.object(WORKER, "recheck", last):
+            self.assertEqual(self.remove(candidate["token"]), {"status": "skipped", "reason": "operation"})
+        self.assert_back(path)
+
+    def test_a_folder_made_in_its_place_is_never_overwritten(self):
+        path = self.finished("feature")
+        self.assertEqual(self.go(path), {"status": "held"})
+        path.mkdir()
+        (path / "new").write_text("somebody started again\n")
+        self.assertEqual(self.tidy(4), {"stranded": 1})
         self.assertEqual((path / "new").read_text(), "somebody started again\n")
-        self.assertEqual(len(self.held()), 2, "the old one is whole, beside its state")
-        self.assertEqual(self.tidy()["stranded"], 1)
+        self.assertNotEqual(self.restore(path).returncode, 0)
         shutil.rmtree(path)
-        self.assertEqual(self.tidy()["restored"], 1)
+        self.assertEqual(self.restore(path).returncode, 0)
         self.assertEqual((path / ".scratch/notes.md").read_text(), "keep me\n")
         self.assertEqual(self.git(path, "status", "--porcelain"), b"")
 
-    def tidy(self):
-        return WORKER.tidy(self.home, self.uid)
-
-    def interrupted(self, function):
-        """Retire a finished worktree and die inside `function`."""
-        path = self.finished("feature")
+    def dies(self, name, function, *calls, days=0):
+        """Retire a finished worktree and die inside `function`, on the given call of it."""
+        path = self.finished(name)
         [candidate] = self.list()
-        with mock.patch.object(WORKER, function, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+        real, count = getattr(WORKER, function), []
+
+        def fatal(*args, **options):
+            count.append(1)
+            if len(count) in (calls or (1,)):
+                raise KeyboardInterrupt
+            return real(*args, **options)
+
+        if days:
             self.remove(candidate["token"])
+        with mock.patch.object(WORKER, function, fatal), self.assertRaises(KeyboardInterrupt):
+            self.tidy(days) if days else self.remove(candidate["token"])
         return path
 
-    def test_killed_before_the_decision_it_is_put_back(self):
-        path = self.interrupted("recheck")
-        self.assertFalse(path.exists())
-        self.assertEqual(self.tidy()["restored"], 1)
+    def assert_back(self, path):
         self.assertEqual((path / ".scratch/notes.md").read_text(), "keep me\n")
         self.assertEqual(self.git(path, "status", "--porcelain"), b"")
-        self.assertEqual((self.held(), self.archived()), ([], []))
-        self.assertEqual(self.tidy()["restored"], 0)
+        self.assertNotIn(b"\nlocked", self.git(self.repo, "worktree", "list", "--porcelain"))
+        self.assertEqual(self.held(), [])
 
-    def test_killed_between_git_s_rename_and_its_note_of_it_it_is_put_back(self):
-        path = self.interrupted("recheck")
-        [held] = [h for h in self.held() if not h.endswith(".json")]
+    def test_killed_at_any_step_of_the_move_it_is_put_back(self):
+        # Whatever it is called: a folder of build output must not be confused with it.
+        for name in ("feature", "build-feature"):
+            for function, call in (("pin", 1), ("recheck", 1), ("journal", 1), ("write_state", 2)):
+                with self.subTest(name=name, function=function):
+                    path = self.dies(name, function, call)
+                    self.git(self.repo, "worktree", "prune", "--expire=now")
+                    self.assertEqual(self.tidy(), {"restored": 1})
+                    self.assert_back(path)
+                    self.assertEqual(self.tidy(), {})
+                    self.tearDown(), self.doCleanups(), self.setUp()
+
+    def test_killed_between_a_rename_and_git_s_note_of_it_it_is_put_back(self):
+        path = self.dies("feature", "recheck")
+        [held] = [h for h in self.held() if "." not in h]
         # Git renames first, then rewrites the worktree's address: undo the second step.
         (self.admin(self.archives / ".removing" / held) / "gitdir").write_text(f"{path}/.git\n")
-        self.assertEqual(self.tidy()["restored"], 1)
-        self.assertEqual(self.git(path, "status", "--porcelain"), b"")
+        self.git(self.repo, "worktree", "prune", "--expire=now")
+        self.assertEqual(self.tidy(), {"restored": 1})
+        self.assert_back(path)
 
-    def test_killed_while_deleting_the_next_run_finishes(self):
+    def test_killed_while_putting_it_back_the_next_run_repairs_it(self):
+        path = self.dies("feature", "recheck")
+        real = WORKER.git
+
+        def dies(home, repo, *args, **options):
+            if args[:2] == ("worktree", "repair"):
+                raise KeyboardInterrupt
+            return real(home, repo, *args, **options)
+
+        with mock.patch.object(WORKER, "git", dies), self.assertRaises(KeyboardInterrupt):
+            self.tidy()
+        self.assertTrue(path.exists())
+        self.git(self.repo, "worktree", "prune", "--expire=now")
+        self.assertEqual(self.tidy(), {"restored": 1})
+        self.assert_back(path)
+        self.assertEqual(len(self.archived()), 1)
+
+    def cut_short(self, change):
+        """Hold a finished worktree; its deletion does `change` to it and is then killed."""
         path = self.finished("feature")
         [candidate] = self.list()
+        self.remove(candidate["token"])
         real = WORKER.git
 
         def half(home, repo, *args, **options):
             if args[:2] == ("worktree", "remove"):
-                held = Path(args[-1])
-                shutil.rmtree(held / "src")
-                (held / ".git").unlink()
+                change(Path(args[-1]))
                 raise WORKER.Incomplete("command timed out")
             return real(home, repo, *args, **options)
 
         with mock.patch.object(WORKER, "git", half):
-            self.assertEqual(self.remove(candidate["token"])["status"], "declined")
-        self.assertEqual(self.tidy()["finished"], 1)
+            self.assertEqual(self.tidy(4), {"held": 1})
+        return path
+
+    @staticmethod
+    def partly(held):
+        shutil.rmtree(held / "src")
+        (held / ".git").unlink()
+
+    def test_a_deletion_cut_short_is_finished_by_the_next_run(self):
+        path = self.cut_short(self.partly)
+        self.assertEqual(self.tidy(), {"finished": 1})
         self.assertEqual(self.held(), [])
         self.assertNotIn(b"feature", self.git(self.repo, "worktree", "list"))
         self.assertEqual(self.restore(path).returncode, 0)
-        self.assertEqual((path / ".scratch/notes.md").read_text(), "keep me\n")
+        self.assert_back(path)
 
-    def test_a_half_deleted_worktree_somebody_wrote_to_is_left(self):
-        self.finished("feature")
-        [candidate] = self.list()
+    def test_a_deletion_cut_short_is_undone_by_restore(self):
+        for change in (self.partly, lambda held: shutil.rmtree(held)):
+            path = self.cut_short(change)
+            back = self.restore(path)
+            self.assertEqual(back.returncode, 0, back.stderr)
+            self.assert_back(path)
+            self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
+            self.tearDown(), self.doCleanups(), self.setUp()
+
+    def test_a_half_deleted_worktree_somebody_added_to_is_left(self):
+        def file(held):
+            (held / "late.txt").write_text("late\n")
+
+        def folder(held):
+            (self.home / "mine").mkdir()
+            (self.home / "mine/late.txt").write_text("old, moved in\n")
+            (self.home / "mine").rename(held / "mine")
+
+        for add in (file, folder):
+            self.cut_short(lambda held, add=add: (self.partly(held), add(held)))
+            self.assertEqual(self.tidy(), {"stranded": 1})
+            self.assertEqual(len(list(self.archives.glob(".removing/**/late.txt"))), 1)
+            self.tearDown(), self.doCleanups(), self.setUp()
+
+    def test_when_git_refuses_the_deletion_it_goes_back(self):
+        path = self.finished("feature")
+        self.go(path)
         real = WORKER.git
         with mock.patch.object(WORKER, "git", lambda home, repo, *a, **o: None if a[:2] == ("worktree", "remove")
                                else real(home, repo, *a, **o)):
-            self.remove(candidate["token"])
-        [held] = [h for h in self.held() if not h.endswith(".json")]
-        note = self.archives / ".removing" / held / "late.txt"
-        note.write_text("late\n")
-        os.utime(note, (time.time() + 60, time.time() + 60))
-        self.assertEqual(self.tidy()["stranded"], 1)
-        self.assertEqual(note.read_text(), "late\n")
+            self.assertEqual(self.tidy(4), {"restored": 1})
+        self.assert_back(path)
 
-    def test_a_wrong_clock_expires_no_archive(self):
+    def test_moved_back_by_hand_after_the_decision_it_is_live_again(self):
+        path = self.cut_short(lambda held: None)
+        [held] = [h for h in self.held() if "." not in h]
+        (self.archives / ".removing" / held).rename(path)
+        self.git(self.repo, "worktree", "repair", str(path))
+        (path / "src/code").write_text("new work\n")
+        self.git(path, "add", "src/code")
+        self.assertEqual(self.tidy(), {"restored": 1})
+        self.assertEqual(self.git(path, "status", "--porcelain"), b"M  src/code\n")
+
+    def test_a_damaged_or_missing_archive_stops_the_deletion(self):
+        for damage in (lambda a: a.write_bytes(a.read_bytes()[:-1] + b"x"), lambda a: a.unlink()):
+            path = self.finished("feature")
+            self.go(path)
+            damage(self.archived()[0])
+            outcome = self.tidy(4)
+            self.assertFalse(outcome.get("finished"))
+            self.assertTrue(path.exists() or self.held())
+            self.tearDown(), self.doCleanups(), self.setUp()
+
+    def test_an_archive_still_needed_never_expires(self):
         path = self.finished("feature")
         self.go(path)
-        [archive] = self.archived()
-        os.utime(archive, (1, 1))
-        with mock.patch.object(self, "date", lambda: time.time() - DAY):
-            self.assertEqual(self.tidy()["deleted"], 0)
-        self.assertTrue(archive.exists())
-        part = archive.with_name("." + archive.name + ".part")
-        archive.rename(part)
-        self.assertEqual(self.tidy()["deleted"], 1, "what a killed run half wrote goes")
+        os.utime(self.archived()[0], (1, 1))
+        self.assertEqual(self.tidy(1), {"held": 1})
+        self.assertEqual(len(self.archived()), 1)
+        self.assertFalse(path.exists())
+
+    def test_no_journal_no_removal_and_a_torn_line_spoils_only_itself(self):
+        path = self.finished("feature")
+        self.archives.mkdir(parents=True)
+        (self.archives / "removals.jsonl").touch(0o400)
+        self.assertEqual(self.go(path)["status"], "skipped")
+        self.assert_back(path)
+        (self.archives / "removals.jsonl").unlink()
+        self.assertEqual(self.go(path), {"status": "held"})
+        with (self.archives / "removals.jsonl").open("a") as log:
+            log.write('{"outcome": "remo')
+        self.assertEqual(self.tidy(4), {"finished": 1})
+        self.assertEqual(self.restore(path).returncode, 0)
+        self.assert_back(path)
+
+    def test_restoring_waits_for_the_cleaner(self):
+        path = self.finished("feature")
+        self.go(path)
+        with WORKER.cleanup_lock(self.home):
+            self.assertIn("cleaner is running", self.restore(path).stderr)
+        self.assertEqual(self.restore(path).returncode, 0)
+
+    def test_a_wrong_clock_expires_and_deletes_nothing(self):
+        path = self.finished("feature")
+        self.go(path)
+        os.utime(self.archived()[0], (1, 1))
+        with mock.patch.object(self, "date", lambda: time.time() - DAY), self.assertRaises(WORKER.Incomplete):
+            self.tidy(4)
+        self.assertEqual((len(self.archived()), len(self.held())), (1, 3))
+        self.assertFalse(path.exists())
 
     def test_tidy_leaves_what_it_does_not_know(self):
         folder = self.archives / ".removing"
@@ -1460,7 +1847,7 @@ class RetireTests(Fixture):
         victim.mkdir()
         (folder / "x.json").write_text(json.dumps({"state": "removing", "held": str(victim), "inode": 1,
                                                    "decided": 0, "repository": str(self.repo)}))
-        self.assertEqual(self.tidy()["stranded"], 2)
+        self.assertEqual(self.tidy(), {"stranded": 2})
         self.assertTrue(victim.exists() and (folder / "mystery").exists())
 
 

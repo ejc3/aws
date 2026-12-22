@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Retire finished linked worktrees of one account, reversibly.
 
-A worktree goes only when every check in Scan holds, first when it is listed
-and again at the moment of removal: its commits are on GitHub now (asked, not
-read from local refs), nothing in it is uncommitted, stashed or half done, no
-open pull request, process, session or marker uses it, and nothing in it was
-touched for the idle time. Its ignored files (all but provable build output)
-and any commits only its reflog knows go into an archive that is read back
-first. It is then renamed out of reach, checked once more, and only then
-deleted. Anything unknown keeps it. `restore` beside the archives undoes it.
+A worktree goes only when every check in Scan holds: its commits are on GitHub
+now (asked, not read from local refs), nothing in it is uncommitted, stashed or
+half done, no open pull request, process, session or marker uses it, and
+nothing in it was touched for the idle time. Anything unknown keeps it.
+
+It goes in steps, each undone by the next run if this one dies:
+  1. what Git would not bring back goes into an archive that is read back, and
+     local refs keep every commit it names;
+  2. it is locked, renamed out of reach and checked again (state "held");
+  3. three days later, if nothing has touched, named or needed it, it is checked
+     once more and deleted (state "deleting"). Otherwise it goes back.
+`restore` beside the archives undoes either step.
 
 --explain lists every worktree with the reason it would stay or go, and removes
 nothing. The build pass (--builds, --clean-builds) deletes only ignored
-node_modules, .next and target directories of idle worktrees.
+node_modules, .next and target directories of idle worktrees nobody claims.
 """
 import argparse
 import collections
@@ -54,7 +58,7 @@ PROC = Path("/proc")
 TIMEOUT = 10
 OUTPUT_LIMIT = 2 * 1024**2
 LIST_LIMIT = 512
-RANK_SECONDS = 240
+RANK_SECONDS = 420
 # The ranking budget's clock; Git and gh timeouts use time.monotonic directly.
 clock = time.monotonic
 COMMAND_OWNER = None
@@ -62,11 +66,21 @@ OPERATIONS = ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY
               "BISECT_START", "BISECT_LOG")
 # The build-output pass (--builds, --clean-builds). Only these directory names,
 # at most this many levels below a linked worktree's root, are ever removed.
-# Each must also hold something only its tool writes; a folder somebody named "target" is not build output.
+# What each tool itself writes at the top of its directory. A directory without any of `signs` is not
+# build output; an entry that is not the tool's own is somebody's file, and is kept like any other.
 BUILD_SIGNS = {
     "node_modules": {".modules.yaml", ".package-lock.json", ".yarn-integrity", ".yarn-state.yml", ".pnpm", ".bin"},
     ".next": {"BUILD_ID", "build-manifest.json", "cache", "server", "dev", "trace"},
     "target": {"CACHEDIR.TAG", ".rustc_info.json"},
+}
+BUILD_OWN = {
+    "node_modules": re.compile(r"[.@].*"),
+    ".next": re.compile(r"BUILD_ID|cache|server|static|dev|types|trace|trace-build|build|diagnostics|standalone|lock"
+                        r"|package\.json|export-marker\.json|images-manifest\.json|required-server-files\.(?:js|json)"
+                        r"|turbopack|[a-z-]+-manifest\.json|prerender-manifest\.js|next-[a-z-]+\.js\.nft\.json"
+                        r"|\.(?:tsbuildinfo|previewinfo|rscinfo)"),
+    "target": re.compile(r"CACHEDIR\.TAG|\.rustc_info\.json|\.rustdoc_fingerprint\.json|\.cargo-lock"
+                         r"|\.future-incompat-report\.json|doc|package|tmp"),
 }
 BUILD_NAMES = frozenset(BUILD_SIGNS)
 BUILD_DEPTH = 3
@@ -76,22 +90,28 @@ DELETE_SECONDS = 60
 WALK_LIMIT = 1_000_000
 CURSOR = re.compile(r"([0-9]{1,19}):([0-9a-f]{64})")
 # The time of a reflog line: "<old> <new> <name> <email> <seconds> <zone>\t<message>".
-REFLOG_TIME = re.compile(rb"> ([0-9]{1,12}) [+-][0-9]{4}\t")
+REFLOG_TIME = re.compile(rb"> ([0-9]{1,12}) [+-][0-9]{4}(?:\t|$)")
 # Retirement. A worktree unused for less than this is never retired; a caller may ask for longer.
 RETIRE_IDLE_SECONDS = 7 * 86400
 ARCHIVE_DIR = Path(".local/share/worktree-archive")
 ARCHIVE_LIMIT = 1024**3
 ARCHIVE_SPACE = 4 * 1024**3
 ARCHIVE_TOTAL = 20 * 1024**3
-PACK_LIMIT = 64 * 1024**2
+PIN_LIMIT = 2000
 ARCHIVE_KEEP_SECONDS = 90 * 86400
 ARCHIVE_NAME = re.compile(r"[A-Za-z0-9._-]{1,200}-[0-9a-f]{8}-[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.tar\.gz")
 ARCHIVE_SECONDS = 120
-REMOVE_SECONDS = 90
+REMOVE_SECONDS = 240
+HOLD_SECONDS = 3 * 86400
 REMOTE_LIMIT = 32 * 1024**2
 LOG_LIMIT = 4 * 1024**2
-# Below ARCHIVE_DIR: worktrees renamed out of reach, each with a <id>.json state file.
+# Below ARCHIVE_DIR: worktrees renamed out of reach, each with a <id>.json state file and a <id>.names
+# inventory; and build directories on their way out, with a state file each.
 HOLDING = ".removing"
+BUILDS = ".builds"
+LOCK_REASON = "worktree-prune: retired; undo with ~/.local/share/worktree-archive/restore"
+# Local refs that keep a retired worktree's commits for as long as its archive.
+PINS = "refs/worktree-archive/"
 # Any cleaner of this account's worktrees takes this lock (flock) while it removes.
 LOCK = Path(".cache/worktree-cleanup.lock")
 OTHER_CLEANER = (b"retire-worktrees.sh", b"--apply")
@@ -101,14 +121,20 @@ REPO_ROOTS = (".claude/worktrees", ".codex/worktrees")
 # Agents' records of what they did. JSON lines are read by entry, without tool output (a listing
 # prints every name). Any other store has no entries to date or tell apart, so while it is still
 # being written, a name anywhere in it keeps the worktree.
-SESSION_ROOTS = (".claude/projects", ".codex/sessions", ".gemini/antigravity-cli/conversations",
+SESSION_ROOTS = (".claude/projects", ".codex/sessions", ".codex/archived_sessions", ".gemini/antigravity-cli/conversations",
                  ".local/share/opencode")
-CLAIM_FILES = (".config/systemd/user", ".claude/settings.json", ".claude/hooks")
+# Settings and scripts: any mention keeps a worktree, whatever its date.
+CLAIM_FILES = (".config/systemd/user", ".claude/settings.json", ".claude/hooks", ".claude.json", ".codex/config.toml",
+               ".codex/hooks.json", ".gitconfig", ".ssh/config", ".profile", ".bashrc", ".bash_profile", ".bash_aliases",
+               ".zshrc", ".zshenv", ".zprofile", ".local/bin", "bin")
 LINK_DIRS = (".local/bin", "bin", ".claude/skills", ".claude/hooks", ".agents/skills", ".config/systemd/user")
+LINK_DEPTH = 4
 PRINTED = "tool-results"  # Claude Code saves long tool output in a folder of this name
 CRONTAB = "/usr/bin/crontab"
+CRON_SPOOL = Path("/var/spool/cron/crontabs")
 # Prints the folders a person prompted a session in, or marked, in the last 30 days: the ones boot reopens.
 ACTIVE_DIRS = "/usr/local/bin/agent-active-dirs"
+SETTING_LIMIT = 4 * 1024**2
 SESSION_FILES = 50_000
 STORE_LIMIT = 512 * 1024**2
 CLOCK_SKEW = 600
@@ -123,12 +149,12 @@ REASONS = {
     "busy": "used by a process, mount, link or published site",
     "claimed": "named by a session, cron job or service since the idle cutoff",
     "listed": "named in a conversation database still in use, where use and a mere listing look alike",
-    "recent": "Git used it since the idle cutoff",
+    "recent": "Git used it, or it was put back, since the idle cutoff",
     "touched": "a file in it was written since the idle cutoff",
     "operation": "a merge, rebase, bisect or Git lock is unfinished",
     "stashed": "a stash was made from it",
-    "repository": "a repository setting this job does not handle",
-    "remote": "GitHub could not be asked about its commits",
+    "repository": "a repository or worktree setting this job does not handle",
+    "remote": "GitHub could not be asked about its commits, or its origin is a fork",
     "open-pr": "part of an open pull request",
     "unpushed": "its commit is not on GitHub",
     "dirty": "uncommitted, untracked or hidden changes",
@@ -244,7 +270,8 @@ def git(home, repo, *args, timeout=TIMEOUT, **options):
     return run(home, ["/usr/bin/git", "-C", str(repo), "-c", "core.hooksPath=/dev/null",
                       "-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false", "-c", "core.fileMode=true",
                       "-c", "core.trustctime=true", "-c", "core.checkStat=default",
-                      "-c", "core.untrackedCache=false", *args], timeout, **options)
+                      "-c", "core.untrackedCache=false", "-c", "core.ignoreCase=false",
+                      "-c", "core.precomposeUnicode=false", "-c", "core.symlinks=true", *args], timeout, **options)
 
 
 def roots(home, uid, device):
@@ -299,6 +326,11 @@ class Remote:
         if self.default not in self.refs:
             raise NotIdle("remote")
         self.tips = frozenset(self.refs.values())
+        # A fork's pull requests are open in another repository, which this does not read.
+        info = run(home, ["/usr/bin/gh", "api", "--hostname", "github.com", "--method", "GET", f"repos/{origin}",
+                          "--jq", ".fork"])
+        if info != b"false\n":
+            raise NotIdle("remote")
         self.open = []
         for page in range(1, 11):
             raw = run(home, ["/usr/bin/gh", "api", "--hostname", "github.com", "--method", "GET", "--include",
@@ -324,6 +356,15 @@ def remote_url(origin):
     return f"https://github.com/{origin}.git"
 
 
+def clock_agrees(home):
+    """False when GitHub cannot be asked (then nothing goes); raises Incomplete when the clocks differ."""
+    headers = run(home, ["/usr/bin/gh", "api", "--hostname", "github.com", "--include", "rate_limit"], timeout=30)
+    if headers is None:
+        return False
+    check_clock(headers)
+    return True
+
+
 def check_clock(headers):
     """Every idle time rests on this machine's clock, so compare it with GitHub's before trusting it."""
     stamp = re.search(rb"(?im)^date: (.+)$", headers)
@@ -346,29 +387,78 @@ def reached(home, repo, commits, tips):
     return left == b""
 
 
-def reflog_commits(admin, uid, device):
-    """Every commit this worktree's HEAD has named."""
-    _, text = bounded_file(admin / "logs/HEAD", LOG_LIMIT, uid, device)
-    found = {sha for line in text.splitlines() for sha in line.split(" ", 2)[:2]}
-    if not all(SHA.fullmatch(sha) for sha in found):
+def present(home, repo, objects):
+    """Which of these objects the clone has."""
+    out = git(home, repo, "cat-file", "--batch-check=%(objectname) %(objecttype)", timeout=60, limit=REMOTE_LIMIT,
+              data="".join(f"{o}\n" for o in objects).encode())
+    if out is None:
         raise NotIdle("unknown")
-    return {sha for sha in found if sha.strip("0")}
+    return {row.split(" ")[0] for row in out.decode().splitlines() if not row.endswith(" missing")}
 
 
-def unpublished_pack(home, repo, commits, tips):
-    """A pack of what only this worktree's reflog still reaches (amended or dropped commits), or None."""
-    lines = "".join([f"{c}\n" for c in sorted(commits)] + [f"^{t}\n" for t in tips])
-    objects = git(home, repo, "rev-list", "--objects", "--ignore-missing", "--stdin", data=lines.encode(),
-                  timeout=30, limit=REMOTE_LIMIT)
-    if objects is None:
+def admin_state(admin, uid, device):
+    """({relative path: bytes}, digest) of the worktree's own Git directory.
+
+    The digest covers every entry but the two `git worktree` itself rewrites
+    when it moves or locks one. The index is in the digest and not in the files:
+    it equals HEAD, or the worktree would not be clean.
+    """
+    files, digest = {}, hashlib.sha256()
+
+    def fail(error):
+        raise NotIdle("unknown") from error
+
+    with as_owner():
+        for top, dirs, names in os.walk(admin, onerror=fail):
+            dirs.sort()
+            for name in sorted((*dirs, *names)):
+                path = Path(top, name)
+                relative = os.fspath(path.relative_to(admin))
+                info = path.lstat()
+                if relative in ("gitdir", "locked"):
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    digest.update(json.dumps([relative, info.st_mode]).encode())
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_dev != device:
+                    raise NotIdle("operation")
+                digest.update(json.dumps([relative, info.st_mode, info.st_size, info.st_ino, info.st_mtime_ns,
+                                          info.st_ctime_ns]).encode())
+                if relative != "index":
+                    files[relative] = os.fsencode(bounded_file(path, REMOTE_LIMIT, uid, device, raw=True)[1])
+    return files, digest.hexdigest()
+
+
+def named_objects(files):
+    """Every object the worktree's own Git files name: HEAD, its reflog, ORIG_HEAD, a saved ref of any name."""
+    return {word.decode() for name, data in files.items() if name != "FETCH_HEAD"
+            for word in re.findall(rb"(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40})(?![0-9a-f])", data) if word.strip(b"0")}
+
+
+def pin(home, repo, name, objects):
+    """Keep these objects in the clone, whatever happens to GitHub's branches, until the archive expires."""
+    objects = sorted(present(home, repo, objects))
+    if len(objects) > PIN_LIMIT:
         raise NotIdle("archive")
-    if not objects:
-        return None
-    pack = git(home, repo, "pack-objects", "--stdout", "-q", data=objects, timeout=60, limit=PACK_LIMIT)
-    # A pack ends in the SHA-1 (or SHA-256) of everything before it.
-    if not pack or not any(pack.endswith(h(pack[:-h().digest_size]).digest()) for h in (hashlib.sha1, hashlib.sha256)):
+    orders = "".join(f"create {PINS}{name}/{o} {o}\n" for o in objects)
+    if git(home, repo, "update-ref", "--stdin", data=orders.encode(), timeout=60) is None:
         raise NotIdle("archive")
-    return pack
+    if pins(home, repo, name) != set(objects):
+        raise NotIdle("archive")
+    return objects
+
+
+def pins(home, repo, name):
+    out = git(home, repo, "for-each-ref", "--format=%(objectname)", f"{PINS}{name}/")
+    if out is None:
+        raise NotIdle("unknown")
+    return set(out.decode().split())
+
+
+def unpin(home, repo, name):
+    orders = "".join(f"delete {PINS}{name}/{o}\n" for o in pins(home, repo, name))
+    if orders:
+        git(home, repo, "update-ref", "--stdin", data=orders.encode(), timeout=60)
 
 
 @contextlib.contextmanager
@@ -417,13 +507,14 @@ def archive_dir_fd(home, uid, device, *parts):
         raise
 
 
-def expire_archives(home, uid, device):
+def expire_archives(home, uid, device, needed=()):
     """Delete this cleaner's own archives older than ARCHIVE_KEEP_SECONDS; returns how many.
 
     Also half-written ones a killed run left (their worktree was never touched), after a day.
+    Never one in `needed`: its worktree is still held.
     """
     cutoff = wall() - ARCHIVE_KEEP_SECONDS
-    deleted = 0
+    gone = []
     with as_owner():
         try:
             root = archive_dir_fd(home, uid, device)
@@ -446,16 +537,19 @@ def expire_archives(home, uid, device):
                         info = entry.stat(follow_symlinks=False)
                         part = entry.name.startswith(".") and entry.name.endswith(".part")
                         name = entry.name[1:].removesuffix(".part") if part else entry.name
-                        if (ARCHIVE_NAME.fullmatch(name) and stat.S_ISREG(info.st_mode) and info.st_uid == uid
+                        if (ARCHIVE_NAME.fullmatch(name) and name not in needed and stat.S_ISREG(info.st_mode) and info.st_uid == uid
                                 and info.st_dev == device
                                 and info.st_mtime < (wall() - 86400 if part else cutoff)):
                             os.unlink(entry.name, dir_fd=sub)
-                            deleted += 1
+                            gone.append(name.removesuffix(".tar.gz"))
                 finally:
                     os.close(sub)
         finally:
             os.close(root)
-    return deleted
+    for repo in roots(home, uid, device) if gone else ():
+        for name in gone:
+            unpin(home, repo, name)
+    return len(gone)
 
 
 def open_below(root_fd, parts):
@@ -484,23 +578,45 @@ class Hashing:
         return data
 
 
-def is_build(name, parent_fd):
-    """A directory with a build tool's own name that also holds what that tool leaves there, or nothing."""
+def build_extras(name, parent_fd):
+    """None unless this is a build tool's own directory; else the entries in it that are not the tool's."""
     if name not in BUILD_NAMES:
-        return False
+        return None
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
     try:
-        held = set(os.listdir(fd))
+        held = sorted(os.listdir(fd))
+        if not held:
+            return []
+        if not BUILD_SIGNS[name] & set(held):
+            return None
+        return [entry for entry in held if not BUILD_OWN[name].fullmatch(entry) and not tool_folder(name, entry, fd)]
     finally:
         os.close(fd)
-    return not held or bool(held & BUILD_SIGNS[name])
+
+
+def tool_folder(name, entry, fd):
+    """An installed package (a folder with a package.json, or a link to one), or a Cargo profile or target triple."""
+    info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+    if name == "node_modules" and stat.S_ISLNK(info.st_mode):
+        return True
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+
+    def holds(path, *words):
+        return any(os.path.lexists(f"/proc/self/fd/{fd}/{path}/{word}") for word in words)
+
+    if name == "node_modules":
+        return holds(entry, "package.json")
+    return name == "target" and (holds(entry, ".cargo-lock", ".fingerprint") or any(
+        holds(f"{entry}/{profile}", ".cargo-lock", ".fingerprint") for profile in ("debug", "release")))
 
 
 def ignored_entries(root_fd, roots, uid, device, end):
     """Yield (relative path, stat, parent fd, name) for every entry the archive keeps.
 
-    A root is_build proves to be build output (Git ignores the whole directory)
-    is not kept, but it is still searched, bounded, for a repository inside. Raises NotIdle for a repository anywhere,
+    Of a root that is a build tool's own directory (Git ignores all of it) only the
+    entries that are not the tool's are kept, but all of it is still searched,
+    bounded, for a repository inside. Raises NotIdle for a repository anywhere,
     another filesystem, a file the account does not own, or a walk too large.
     """
     entries = 0
@@ -518,16 +634,15 @@ def ignored_entries(root_fd, roots, uid, device, end):
         if info.st_dev != device or info.st_uid != uid:
             raise NotIdle("archive")  # another filesystem, or a file this account does not own
 
-    for rel in roots:
+    def walk(rel, keep):
         pfd = open_below(root_fd, rel.parts[:-1])
         try:
             info = os.stat(rel.name, dir_fd=pfd, follow_symlinks=False)
             check(info)
-            build = stat.S_ISDIR(info.st_mode) and is_build(rel.name, pfd)
-            if not build:
+            if keep:
                 yield rel, info, pfd, rel.name
             if not stat.S_ISDIR(info.st_mode):
-                continue
+                return
             for top, dirs, files, dfd in os.fwalk(rel.name, dir_fd=pfd, follow_symlinks=False, onerror=fail):
                 if ".git" in dirs or ".git" in files:
                     raise NotIdle("archive")  # a repository inside is not ours to pack or delete
@@ -535,10 +650,21 @@ def ignored_entries(root_fd, roots, uid, device, end):
                 for name in dirs + files:
                     entry = os.stat(name, dir_fd=dfd, follow_symlinks=False)
                     check(entry)
-                    if not build:
+                    if keep:
                         yield here / name, entry, dfd, name
         finally:
             os.close(pfd)
+
+    for rel in roots:
+        pfd = open_below(root_fd, rel.parts[:-1])
+        try:
+            folder = stat.S_ISDIR(os.stat(rel.name, dir_fd=pfd, follow_symlinks=False).st_mode)
+            extras = build_extras(rel.name, pfd) if folder else None
+        finally:
+            os.close(pfd)
+        yield from walk(rel, extras is None)
+        for name in extras or ():
+            yield from walk(rel / name, True)
 
 
 def fingerprint(root_fd, roots, uid, device, end):
@@ -548,11 +674,12 @@ def fingerprint(root_fd, roots, uid, device, end):
             for rel, info, _, _ in ignored_entries(root_fd, roots, uid, device, end)}
 
 
-def archive_ignored(home, uid, device, repo, path, head, ignored, end, about=(), extras=()):
+def archive_ignored(home, uid, device, repo, path, head, ignored, end, about=(), extras=(), shape=()):
     """Pack the worktree's ignored files into a verified archive; build output is left out.
 
-    Returns (archive path, the fingerprint of the ignored files it holds).
-    `about` goes into the manifest and `extras` (name: bytes) beside it. Raises
+    Returns (archive path, its SHA-256). `about` goes into the manifest, `extras`
+    (name: bytes) beside it, and `shape` is every directory as (path, mode,
+    mtime): Git keeps neither an empty directory nor a directory's mode. Raises
     NotIdle (keep the worktree) for anything it cannot copy faithfully: a nested
     repository (also inside build output), another filesystem, a file the
     account does not own, more than ARCHIVE_LIMIT bytes, too little free space,
@@ -570,7 +697,7 @@ def archive_ignored(home, uid, device, repo, path, head, ignored, end, about=(),
     with as_owner():
         root_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            return _archive(home, uid, device, repo, path, head, roots, root_fd, end, dict(about), dict(extras))
+            return _archive(home, uid, device, repo, path, head, roots, root_fd, end, dict(about), dict(extras), shape)
         finally:
             os.close(root_fd)
 
@@ -579,14 +706,24 @@ def archive_bytes(home):
     return sum(f.lstat().st_size for f in (home / ARCHIVE_DIR).glob("*/*.tar.gz"))
 
 
-def _archive(home, uid, device, repo, path, head, roots, root_fd, end, about, extras):
-    before = fingerprint(root_fd, roots, uid, device, end)
-    size = sum(entry[1] for entry in before.values() if entry[0] == stat.S_IFREG)
-    if size > ARCHIVE_LIMIT or archive_bytes(home) + size > ARCHIVE_TOTAL:
-        raise NotIdle("archive")
+def room(home, size):
+    """There is space, by every bound, for an archive of this many bytes."""
     usage = os.statvfs(home)
-    if usage.f_bavail * usage.f_frsize < ARCHIVE_SPACE:
-        raise NotIdle("archive")  # too little room to write an archive safely
+    if (size > ARCHIVE_LIMIT or archive_bytes(home) + size > ARCHIVE_TOTAL
+            or usage.f_bavail * usage.f_frsize < ARCHIVE_SPACE):
+        raise NotIdle("archive")
+
+
+def file_sha256(stream):
+    digest = hashlib.sha256()
+    while block := stream.read(1 << 20):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def _archive(home, uid, device, repo, path, head, roots, root_fd, end, about, extras, shape):
+    before = fingerprint(root_fd, roots, uid, device, end)
+    room(home, sum(entry[1] for entry in before.values() if entry[0] == stat.S_IFREG))
     folder = re.sub(r"[^A-Za-z0-9._-]", "_", repo.name)[:200]
     dfd = archive_dir_fd(home, uid, device, folder)
     try:
@@ -604,6 +741,11 @@ def _archive(home, uid, device, repo, path, head, roots, root_fd, end, about, ex
                     top = tarfile.TarInfo("worktree")
                     top.type, top.mode = tarfile.DIRTYPE, stat.S_IMODE(os.fstat(root_fd).st_mode)
                     tar.addfile(top)
+                    for relative, mode, mtime in shape:
+                        member = tarfile.TarInfo(os.fspath(Path("worktree") / relative))
+                        member.type, member.mode, member.mtime = tarfile.DIRTYPE, mode, mtime
+                        tar.addfile(member)
+                        expected[member.name] = (member.type, 0, "", None)
                     for name_, content in extras.items():
                         member = tarfile.TarInfo(name_)
                         member.size, member.mode = len(content), 0o600
@@ -625,6 +767,8 @@ def _archive(home, uid, device, repo, path, head, roots, root_fd, end, about, ex
                                           dir_fd=dir_fd)
                             with os.fdopen(src, "rb") as stream:
                                 now = os.fstat(stream.fileno())
+                                if any(a.startswith("user.") for a in os.listxattr(stream.fileno())):
+                                    raise NotIdle("archive")  # the archive would not bring these back
                                 if (now.st_ino, now.st_size, now.st_mtime_ns) != (info.st_ino, info.st_size,
                                                                                   info.st_mtime_ns):
                                     raise NotIdle("archive")  # replaced or written since it was listed
@@ -649,10 +793,16 @@ def _archive(home, uid, device, repo, path, head, roots, root_fd, end, about, ex
                     tar.addfile(info, io.BytesIO(manifest))
                 raw.flush()
                 os.fsync(raw.fileno())
+                # What it came to, with its headers and Git files, not only what was estimated.
+                size = os.fstat(raw.fileno()).st_size
+                room(home, size)
             # Read it all back through gzip to its end (CRC and length trailer) and
             # compare every member's type, size, link target and content hash.
             check = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
             seen = {}
+            with os.fdopen(os.dup(check), "rb") as raw:
+                whole = file_sha256(raw)
+            os.lseek(check, 0, os.SEEK_SET)
             with os.fdopen(check, "rb") as raw, gzip.GzipFile(fileobj=raw, mode="rb") as unzipped:
                 with tarfile.open(fileobj=unzipped, mode="r|") as tar:
                     for member in tar:
@@ -683,7 +833,7 @@ def _archive(home, uid, device, repo, path, head, roots, root_fd, end, about, ex
             if isinstance(error, (gzip.BadGzipFile, EOFError, tarfile.TarError, FileExistsError)):
                 raise NotIdle("archive") from error
             raise
-        return home / ARCHIVE_DIR / folder / name, before
+        return home / ARCHIVE_DIR / folder / name, whole
     finally:
         os.close(dfd)
 
@@ -719,7 +869,7 @@ def on_disk(path, mounts):
 
 
 def seen_at(path, mounts, home, ours):
-    """Where this account sees a path another mount namespace names (a sandbox's /work, say), if under home."""
+    """Where this account sees a path that these mounts name (a sandbox's /work, say), if under home."""
     there, here = on_disk(path, mounts), on_disk(home, ours)
     if there and here and there[0] == here[0] and under(there[1], here[1]):
         return home / there[1].relative_to(here[1])
@@ -730,8 +880,8 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None):
     """(paths in use, reserved paths) from every process, mount and ndev registration.
 
     A process uses its working directory, root, executable, open files, mapped
-    files and any path its command line spells out. `names` are the worktrees to
-    look for there. Production inspects every UID and stops at a process it
+    files, sockets, any path its environment spells out and any worktree its
+    command line names. `names` are the worktrees to look for. Production inspects every UID and stops at a process it
     cannot read; --explain, which is not root, collects those in `unreadable`.
     """
     reserved = set()
@@ -748,6 +898,16 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None):
         namespace = None  # a fixture
     foreign = {}
     spelled = [(os.fsencode(name), name) for name in names]
+    words = {os.fsencode(name.name) for name in names}
+    # A second mount of something under home, outside it: a path through it is a path under home.
+    elsewhere = [seen for point, _, _ in ours if not overlaps(point, home)
+                 for seen in [seen_at(point, ours, home, ours)] if seen]
+    active.update(elsewhere)
+    with contextlib.suppress(FileNotFoundError):
+        for line in (PROC / "net/unix").read_bytes().splitlines():
+            path = Path(os.fsdecode(line.split(None, 7)[-1]))
+            if path.is_absolute() and under(path, home):
+                active.add(path)
 
     def use(target, mounts):
         target = Path(target.removesuffix(" (deleted)"))
@@ -781,7 +941,7 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None):
                         raise
                     unreadable.append(entry.name)
                     continue
-                mounts = None
+                mounts = ours if elsewhere else None
                 with contextlib.suppress(FileNotFoundError):
                     theirs = os.readlink(proc / "ns/mnt")
                     if theirs != namespace:
@@ -807,8 +967,12 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None):
                     argv = (proc / "cmdline").read_bytes()
                     if all(word in argv for word in OTHER_CLEANER):
                         raise Incomplete("another worktree cleaner is running")
+                    said_there = named_in(argv, words)
+                    active.update(name for name in names if os.fsencode(name.name) in said_there)
+                with contextlib.suppress(FileNotFoundError):
+                    environment = (proc / "environ").read_bytes()
                     for spelling, name in spelled:
-                        if re.search(re.escape(spelling) + rb"(?![A-Za-z0-9._-])", argv):
+                        if spelling in environment and re.search(re.escape(spelling) + rb"(?![A-Za-z0-9._-])", environment):
                             active.add(name)
             except (FileNotFoundError, ProcessLookupError):
                 continue  # The process or descriptor exited during inspection.
@@ -840,7 +1004,7 @@ def protected(path, paths):
     return any(under(p, path) for p in active) or any(overlaps(p, path) for p in reserved)
 
 
-def bounded_file(path, limit, uid=None, device=None):
+def bounded_file(path, limit, uid=None, device=None, raw=False):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -850,7 +1014,7 @@ def bounded_file(path, limit, uid=None, device=None):
         data = stream.read(limit + 1)
         if len(data) > limit:
             raise OSError("metadata exceeded limit")
-    return info, os.fsdecode(data).rstrip("\n")
+    return info, os.fsdecode(data) if raw else os.fsdecode(data).rstrip("\n")
 
 
 def identity(repo, path, head, uid, device):
@@ -887,12 +1051,14 @@ def identity(repo, path, head, uid, device):
         return None
 
 
-def clean(home, path, head, directory):
+def clean(home, path, head, directory, held=False):
     """The checkout's ignored paths, relative, as Git reports them; raises NotIdle if anything else is there."""
     actual = git(home, path, "rev-parse", "--verify", "HEAD")
     if actual is None or os.fsdecode(actual).strip() != head:
         raise NotIdle("unknown")
-    settled(directory)
+    settled(directory, held)
+    if git(home, path, "rev-parse", "--show-toplevel") != os.fsencode(path) + b"\n":
+        raise NotIdle("repository")
     status = git(home, path, "status", "--porcelain=v1", "-z", "--untracked-files=normal",
                  "--ignored=matching", "--ignore-submodules=none", timeout=30)
     if status is None:
@@ -911,12 +1077,22 @@ def clean(home, path, head, directory):
     return ignored
 
 
-def settled(admin):
-    """Nothing half done, locked or marked in the worktree's Git directory."""
+def ours(admin):
+    """The worktree is locked by this job."""
+    try:
+        return bounded_file(admin / "locked", 8192)[1] == LOCK_REASON
+    except OSError:
+        return False
+
+
+def settled(admin, held=False):
+    """Nothing half done, marked or locked (but by this job) in the worktree's Git directory."""
     if os.path.lexists(admin / "claude-interactive"):
         raise NotIdle("marker")
-    if os.path.lexists(admin / "locked"):
+    if os.path.lexists(admin / "locked") and not (held and ours(admin)):
         raise NotIdle("locked")
+    if os.path.lexists(admin / "config.worktree"):
+        raise NotIdle("repository")  # it can point Git at another folder or hide files (core.worktree, sparse checkout)
     # Submodules, and refs only this worktree has (refs/bisect, refs/worktree), would go with it.
     private = admin / "refs"
     if (not stat.S_ISREG((admin / "index").lstat().st_mode) or any(admin.glob("*.lock"))
@@ -929,8 +1105,8 @@ def local_repo_ok(home, repo):
     # Partial clones can lazily fetch missing objects under pressure.
     settings = git(home, repo, "config", "--null", "--list")
     return (settings is not None and not re.search(
-        rb"(?:^|\0)(?:extensions\.partialclone|remote\.[^\n]*\.promisor)\n", settings.lower())
-        and not (repo / ".git/info/grafts").exists())
+        rb"(?:^|\0)(?:extensions\.partialclone|core\.worktree|remote\.[^\n]*\.promisor)\n", settings.lower())
+        and not any(os.path.lexists(repo / ".git" / f) for f in ("info/grafts", "shallow")))
 
 
 def known_place(home, repo, path):
@@ -947,12 +1123,21 @@ def known_place(home, repo, path):
     return False
 
 
-def seal(path, uid, device, end, cutoff_ns=None):
+def entry_key(here, name, info):
+    """Eight bytes for one entry, unchanged while others beside or below it are deleted."""
+    row = [here, name, info.st_mode, info.st_ino]
+    if not stat.S_ISDIR(info.st_mode):
+        row += [info.st_size, info.st_mtime_ns]
+    return hashlib.blake2b(json.dumps(row).encode(), digest_size=8).digest()
+
+
+def seal(path, uid, device, end, cutoff_ns=None, names=None):
     """(digest, bytes) of everything in a worktree but its own .git file.
 
     The digest changes with any name, type, mode, size, inode, write or metadata
     change. Raises NotIdle for another checkout inside, another disk, another
     owner, an unreadable directory or, with a cutoff, anything written since.
+    `names`, a list, receives an entry_key for each entry.
     """
     digest, size, entries = hashlib.sha256(), 0, 0
 
@@ -962,7 +1147,11 @@ def seal(path, uid, device, end, cutoff_ns=None):
     for top, dirs, files, fd in os.fwalk(os.fspath(path), follow_symlinks=False, onerror=fail):
         dirs.sort()
         root = top == os.fspath(path)
-        here = os.fspath(Path(top).relative_to(path))
+        relative = Path(top).relative_to(path)
+        here = os.fspath(relative)
+        linked_store = bool(BUILD_NAMES & set(relative.parts))
+        if "HEAD" in files and "objects" in dirs and "refs" in dirs:
+            raise NotIdle("nested")  # a bare repository
         for name in sorted((*dirs, *files)):
             if name == ".git":
                 if root:
@@ -976,44 +1165,141 @@ def seal(path, uid, device, end, cutoff_ns=None):
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if info.st_dev != device or info.st_uid != uid:
                 raise NotIdle("identity")
-            # ctime catches a write whose mtime was set back, or a file moved in with an old one. A file
-            # with other hard links (a pnpm store's) gets a new ctime whenever any of them changes.
-            written = info.st_mtime_ns
-            if info.st_nlink == 1 and stat.S_ISREG(info.st_mode):
-                written = max(written, info.st_ctime_ns)
-            if cutoff_ns is not None and written >= cutoff_ns:
+            # ctime catches a write whose mtime was set back, or a file moved in with an old one. A package
+            # store's file, hard-linked into node_modules, gets a new one whenever any of its links changes.
+            changed = 0 if info.st_nlink > 1 and linked_store or stat.S_ISDIR(info.st_mode) else info.st_ctime_ns
+            if cutoff_ns is not None and max(info.st_mtime_ns, changed) >= cutoff_ns:
                 raise NotIdle("touched")
             if stat.S_ISDIR(info.st_mode) or info.st_nlink == 1:
                 size += info.st_blocks * 512
             digest.update(json.dumps([here, name, info.st_mode, info.st_size, info.st_ino, info.st_mtime_ns,
-                                      info.st_ctime_ns if info.st_nlink == 1 else 0]).encode())
+                                      changed]).encode())
+            if names is not None:
+                names.append(entry_key(here, name, info))
     return digest.hexdigest(), size
 
 
+def against_commit(home, path, head, ignored, uid, device, end):
+    """Compare the folder with the commit byte for byte, without git status or its filters and settings.
+
+    Returns (files whose raw bytes a fresh checkout would not give back, every
+    directory as (path, mode, mtime)). Raises NotIdle for a file the commit does
+    not have, one it has that is missing, or anything that is not a file or link.
+    """
+    listing = git(home, path, "ls-tree", "-r", "-z", "--full-tree", head, timeout=30, limit=REMOTE_LIMIT)
+    if listing is None:
+        raise NotIdle("unknown")
+    wanted = {}
+    for row in filter(None, listing.split(b"\0")):
+        about, _, name = row.partition(b"\t")
+        mode, kind, sha = about.split(b" ")
+        if kind != b"blob":
+            raise NotIdle("repository")  # a submodule
+        wanted[os.fsdecode(name)] = (mode, sha.decode())
+    skip, altered, folders = set(ignored), [], []
+
+    def fail(error):
+        raise NotIdle("unknown") from error
+
+    with as_owner():
+        for top, dirs, files, fd in os.fwalk(os.fspath(path), follow_symlinks=False, onerror=fail):
+            here = Path(top).relative_to(path)
+            descend = []
+            for name in (*dirs, *files):
+                relative = os.fspath(here / name)
+                if relative == ".git" or relative in skip:
+                    continue
+                if clock() >= end:
+                    raise Incomplete("comparing with the commit timed out")
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    folders.append((relative, stat.S_IMODE(info.st_mode), int(info.st_mtime)))
+                    descend.append(name)
+                    continue
+                mode, sha = wanted.pop(relative, (None, None))
+                if mode is None or stat.S_ISLNK(info.st_mode) != (mode == b"120000"):
+                    raise NotIdle("dirty")
+                if stat.S_ISLNK(info.st_mode):
+                    data = os.fsencode(os.readlink(name, dir_fd=fd))
+                elif stat.S_ISREG(info.st_mode):
+                    data = None
+                else:
+                    raise NotIdle("dirty")
+                digest = hashlib.sha1(usedforsecurity=False) if len(sha) == 40 else hashlib.sha256()
+                digest.update(b"blob %d\0" % info.st_size)
+                if data is None:
+                    source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+                    with os.fdopen(source, "rb") as stream:
+                        while block := stream.read(1 << 20):
+                            digest.update(block)
+                        extra = any(a.startswith("user.") for a in os.listxattr(stream.fileno()))
+                else:
+                    digest.update(data)
+                    extra = False
+                # A private file stays private when it comes back, so its mode is kept too.
+                if extra or digest.hexdigest() != sha or data is None and not info.st_mode & 0o077:
+                    altered.append(relative)
+            dirs[:] = descend
+    if wanted:
+        raise NotIdle("dirty")
+    return altered, folders
+
+
 def said(entry):
-    """A session record without what tools printed back."""
+    """Every string in a session record but what tools printed back; a person's answers count as said."""
     if isinstance(entry, dict):
         if str(entry.get("type", "")).endswith(("tool_result", "_output")):
-            return None
-        return {key: said(value) for key, value in entry.items() if key != "toolUseResult"}
-    if isinstance(entry, list):
-        return [said(value) for value in entry]
-    return entry
+            return
+        for key, value in entry.items():
+            if key == "toolUseResult":
+                value = value.get("answers") if isinstance(value, dict) else None
+            yield str(key)
+            yield from said(value)
+    elif isinstance(entry, list):
+        for value in entry:
+            yield from said(value)
+    elif isinstance(entry, str):
+        yield entry
+
+
+def spoken(entry):
+    return "\n".join(said(entry)).encode("utf-8", "surrogatepass")
 
 
 def tool_calls(entry):
     """{id: bytes} of the tool calls in one Claude Code record."""
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    return {block["id"]: json.dumps(block).encode() for block in content if isinstance(block, dict)
+    return {block["id"]: spoken(block) for block in content if isinstance(block, dict)
             and block.get("type") == "tool_use" and isinstance(block.get("id"), str)} if isinstance(content, list) else {}
 
 
+ESCAPES = re.compile(rb"\\+(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|.)|%[0-9A-Fa-f]{2}", re.DOTALL)
+
+
 def named_in(data, names):
+    """Which of these names stand as whole words in the data, as written or with its escapes taken out."""
     found = set()
-    for word in re.findall(rb"[A-Za-z0-9._-]+", data):
-        found |= {word, word.rstrip(b".")} & names
+    for text in {data, ESCAPES.sub(b" ", data)}:
+        for word in set(re.findall(rb"[A-Za-z0-9._-]+", text)):
+            found |= {word, word.strip(b"."), word.strip(b"-")} & names
     return found
+
+
+def crontab(home, uid):
+    """The account's cron jobs. Raises Incomplete unless they were read or there are positively none."""
+    if os.geteuid() == 0:
+        # crontab(1) is setgid, which the service's NoNewPrivileges takes away: it would fail as if there were none.
+        try:
+            return os.fsencode(bounded_file(CRON_SPOOL / pwd.getpwuid(uid).pw_name, OUTPUT_LIMIT)[1])
+        except FileNotFoundError:
+            return b""
+    if not os.path.exists(CRONTAB):
+        return b""
+    out = run(home, ["/bin/sh", "-c", 'exec 2>&1; "$0" -l || echo "@failed"', CRONTAB])
+    if out is None or out.endswith(b"@failed\n") and not out.startswith(b"no crontab for "):
+        raise Incomplete("the crontab could not be read")
+    return out
 
 
 def claims(home, uid, device, wanted, since):
@@ -1037,13 +1323,22 @@ def claims(home, uid, device, wanted, since):
             for place in places:
                 place = home / place
                 found = [place] if place.is_file() else (
-                    Path(top, name) for top, _, files in os.walk(place, onerror=fail) for name in files
+                    Path(top, name) for top, dirs, files in os.walk(place, onerror=fail) for name in (*dirs, *files)
                     if PRINTED not in Path(top).parts)
                 for file in found:
                     try:
-                        info = file.lstat()
-                    except FileNotFoundError:
+                        info = file.stat()
+                    except (FileNotFoundError, OSError) as error:
+                        if file.is_symlink():
+                            continue  # leads nowhere
+                        fail(error)
                         continue
+                    if stat.S_ISDIR(info.st_mode):
+                        if file.is_symlink() and group is recent:
+                            raise Incomplete("session records lie behind a symbolic link")
+                        continue
+                    if group is settings and info.st_size > SETTING_LIMIT and file.name != ".claude.json":
+                        continue  # a program, not a script
                     if stat.S_ISREG(info.st_mode) and (group is settings or info.st_mtime >= since):
                         group.append((file, info.st_mtime))
                     if len(group) > SESSION_FILES:
@@ -1062,20 +1357,20 @@ def claims(home, uid, device, wanted, since):
             raise Incomplete("session records could not be searched")
         return b""
 
-    found, listed = set(), set()
-    crontab = run(home, [CRONTAB, "-l"], ok=(0, 1)) if os.path.exists(CRONTAB) else b""
-    if crontab is None:
-        raise Incomplete("the crontab could not be read")
-    found |= named_in(crontab, names)
+    found, listed = named_in(crontab(home, uid), names), set()
     changed = dict(recent)
-    lists = [[os.fspath(f) for f, _ in group] for group in (recent, settings)]
     hits = []
-    for files in lists:
+    for group in (recent, settings):
+        files = [os.fspath(f) for f, _ in group]
         for start in range(0, len(files), 500):
             hits += grep(["-l", "-Z"], files[start:start + 500]).split(b"\0")[:-1]
     for hit in map(os.fsdecode, hits):
+        if Path(hit) not in changed:
+            found |= named_in(grep(["-h"], [hit], STORE_LIMIT), names)
+            continue
         if not hit.endswith(".jsonl"):
-            (found if Path(hit) not in changed else listed).update(set(grep(["-o", "-h"], [hit], REMOTE_LIMIT).split(b"\n")) & names)
+            # A database: no entry to date or tell apart, so any mention counts.
+            listed |= set(grep(["-o", "-h"], [hit], REMOTE_LIMIT).split(b"\n")) & names
             continue
         dated, copies = set(), {}
         for line in filter(None, grep(["-h"], [hit], STORE_LIMIT).split(b"\n")):
@@ -1092,9 +1387,8 @@ def claims(home, uid, device, wanted, since):
                 stamp = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
             except (ValueError, KeyError, TypeError, AttributeError):
                 stamp = changed.get(Path(hit), since)
-                entry = os.fsdecode(line) if entry is None else entry
             if stamp >= since:
-                found |= named_in(json.dumps(said(entry)).encode(), names)
+                found |= named_in(line if entry is None else spoken(entry), names)
         for call in copies.keys() - dated:
             found |= named_in(copies[call], names)
     return {os.fsdecode(n): "claimed" if n in found else "listed" for n in found | listed}
@@ -1110,20 +1404,24 @@ def session_folders(home):
 
 
 def links_into(home, places):
-    """[(place the link is in, where it leads)] for links in tool folders and near the top of each checkout."""
+    """[(place the link is in, where it leads)]: links in the home, in tool folders and near the top of checkouts."""
     found = []
+
+    def fail(error):
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            raise Incomplete("links could not be read") from error
+
     with as_owner():
-        for place in places:
-            for top, dirs, files in os.walk(place):
-                if len(Path(top).relative_to(place).parts) >= 2:
-                    dirs[:] = []
+        for place, depth in [(home, 1), *((home / d, 2) for d in LINK_DIRS), *((p, LINK_DEPTH) for p in places)]:
+            for top, dirs, files in os.walk(place, onerror=fail):
                 for name in (*dirs, *files):
                     link = Path(top, name)
                     if link.is_symlink():
                         target = Path(os.path.realpath(link))
-                        if under(target, home) and not under(target, place):
+                        if under(target, home):
                             found.append((place, target))
-                dirs[:] = [d for d in dirs if d not in BUILD_NAMES and d != ".git"]
+                below = len(Path(top).relative_to(place).parts) + 1 < depth
+                dirs[:] = [d for d in dirs if below and d not in BUILD_NAMES and d != ".git" and Path(top, d) not in places]
     return found
 
 
@@ -1134,8 +1432,8 @@ class Tree:
     head: str
     branch: str
     admin: Path
-    age: int
-    token: str
+    age: int = 0
+    token: str = ""
 
 
 class Scan:
@@ -1149,17 +1447,24 @@ class Scan:
         self.device = home.stat().st_dev
         if not owned(home, uid, self.device):
             raise OSError("unsafe home")
-        self.started = wall()
-        self.cutoff = self.started - max(idle, RETIRE_IDLE_SECONDS)
-        self.end = clock() + RANK_SECONDS
+        # The clock first: the cutoff, and so every idle time, is reckoned from it.
+        self.clock_ok = clock_agrees(home)
+        self.started, self.ticks = wall(), clock()
+        self.cutoff = self.started - max(idle, RETIRE_IDLE_SECONDS) - CLOCK_SKEW
+        self.end = self.ticks + RANK_SECONDS
         self.repos = list(dict.fromkeys(roots(home, uid, self.device)))
         self.trees, self.kept, self.places = [], [], set(self.repos)
         self.remotes, self.settings, self.origins = {}, {}, {}
+        self.returned = {row["worktree"] for row in journal_rows(home, uid, self.device)
+                         if row.get("outcome") == "restored" and row.get("at", 0) >= self.cutoff}
+        holding = home / ARCHIVE_DIR / HOLDING
         for repo in self.repos:
             if clock() >= self.end:
                 raise Incomplete("repository discovery timed out")
             for record in worktrees(home, repo):
                 path = Path(record["worktree"])
+                if path.parent == holding:
+                    continue  # tidy() has these
                 if len(self.places) > 4096:
                     raise Incomplete("worktree discovery exceeded limit")
                 self.places.add(Path(os.path.realpath(path)))
@@ -1167,8 +1472,13 @@ class Scan:
                     self.trees.append(self.tree(repo, path, record))
                 except NotIdle as kept:
                     self.kept.append((path, kept.reason()))
-        self.paths = self.in_use([tree.path for tree in self.trees])
-        self.links = links_into(home, [home / d for d in LINK_DIRS] + sorted(self.places))
+        self.look([tree.path for tree in self.trees])
+
+    def look(self, names, links=True):
+        """Read afresh what may be using a worktree."""
+        self.paths = protected_paths(self.home, self.uid, self.inspect_all, names, self.unreadable)
+        if links:
+            self.links = links_into(self.home, self.places)
 
     def tree(self, repo, path, record):
         head = record.get("HEAD", "")
@@ -1181,8 +1491,10 @@ class Scan:
             raise NotIdle("identity")
         return Tree(repo, path, head, record.get("branch", "").removeprefix("refs/heads/"), *info)
 
-    def in_use(self, names):
-        return protected_paths(self.home, self.uid, self.inspect_all, names, self.unreadable)
+    def same_clock(self):
+        """The clock has not been set since the scan began."""
+        if abs((wall() - self.started) - (clock() - self.ticks)) > 60:
+            raise Incomplete(CLOCK_WRONG)
 
     def remote(self, repo):
         if repo not in self.settings:
@@ -1193,7 +1505,7 @@ class Scan:
         if not self.settings[repo]:
             raise NotIdle("repository")
         origin = self.origins[repo]
-        if not origin:
+        if not origin or not self.clock_ok:
             raise NotIdle("remote")
         if origin not in self.remotes:
             try:
@@ -1206,19 +1518,25 @@ class Scan:
             raise NotIdle("remote")
         return self.remotes[origin]
 
+    def unused(self, tree, *also):
+        """No process, mount, published site or link of another checkout is in it, by any of its paths."""
+        for path in (tree.path, *also):
+            if (protected(path, self.paths)
+                    or any(under(target, path) and place not in (tree.path, *also) for place, target in self.links)):
+                raise NotIdle("busy")
+
     def check(self, tree):
         """Everything but the files: cheap, so it runs first and for every worktree."""
         if any(p != tree.path and under(p, tree.path) for p in self.places):
             raise NotIdle("nested")
-        if (protected(tree.path, self.paths)
-                or any(under(target, tree.path) and place != tree.path for place, target in self.links)):
-            raise NotIdle("busy")
+        self.unused(tree)
         settled(tree.admin)
-        if git_idle(self.home, tree.path, tree.admin, self.uid, self.device, int(self.cutoff * 1e9)) is None:
+        if (str(tree.path) in self.returned
+                or git_idle(self.home, tree.path, tree.admin, self.uid, self.device, int(self.cutoff * 1e9)) is None):
             raise NotIdle("recent")
         self.published(tree, tree.path)
 
-    def published(self, tree, path):
+    def published(self, tree, path, final=False):
         """HEAD is on GitHub, no open pull request has it, and no stash was made from it."""
         remote = self.remote(tree.repo)
         if "refs/heads/" + tree.branch == remote.default:
@@ -1230,16 +1548,28 @@ class Scan:
             raise NotIdle("unknown")
         names = (names | {os.fsdecode(upstream).strip()}) - {""}
         opened = {sha for _, sha in remote.open}
-        if (tree.head in opened or any(ref in names for ref, _ in remote.open)
-                or not reached(self.home, tree.repo, [tree.head], [remote.refs[remote.default]])
-                and reached(self.home, tree.repo, [tree.head], opened)):
+        if tree.head in opened or any(ref in names for ref, _ in remote.open):
             raise NotIdle("open-pr")
         if tree.head not in remote.tips and not reached(self.home, tree.repo, [tree.head], remote.tips):
             raise NotIdle("unpushed")
+        if not reached(self.home, tree.repo, [tree.head], [remote.refs[remote.default]]):
+            if reached(self.home, tree.repo, [tree.head], opened):
+                raise NotIdle("open-pr")
+            # An open pull request whose head this clone never fetched could still contain it. That is
+            # one API call for each worktree, so it is asked only about one that is about to go.
+            if final and opened - present(self.home, tree.repo, opened):
+                pulls = run(self.home, ["/usr/bin/gh", "api", "--hostname", "github.com", "--method", "GET",
+                                        f"repos/{self.origins[tree.repo]}/commits/{tree.head}/pulls?per_page=100",
+                                        "--jq", ".[].state"], timeout=30)
+                if pulls is None:
+                    raise NotIdle("remote")
+                if b"open" in pulls.split():
+                    raise NotIdle("open-pr")
         stashes = git(self.home, tree.repo, "stash", "list", "--format=%P%x09%gs")
         if stashes is None:
             raise NotIdle("unknown")
-        history = reflog_commits(tree.admin, self.uid, self.device) | {tree.head}
+        _, log = bounded_file(tree.admin / "logs/HEAD", LOG_LIMIT, self.uid, self.device)
+        history = {sha for line in log.splitlines() for sha in line.split(" ", 2)[:2]} | {tree.head}
         for line in os.fsdecode(stashes).splitlines():
             parents, _, subject = line.partition("\t")
             if parents.split(" ")[0] in history or tree.branch and f"n {tree.branch}: " in subject:
@@ -1255,9 +1585,16 @@ class Scan:
                 kept = fingerprint(root_fd, [Path(i) for i in ignored], self.uid, self.device, clock() + ARCHIVE_SECONDS)
             finally:
                 os.close(root_fd)
-        if sum(entry[1] for entry in kept.values() if entry[0] == stat.S_IFREG) > ARCHIVE_LIMIT:
-            raise NotIdle("archive")
+        room(self.home, sum(entry[1] for entry in kept.values() if entry[0] == stat.S_IFREG))
         return ignored, digest, size
+
+    def claimed(self, names, since):
+        """{name: reason}, counting folders where a person has a session."""
+        found = claims(self.home, self.uid, self.device, {path.name for path in names}, since)
+        if names:
+            folders = session_folders(self.home)
+            found |= {path.name: "claimed" for path in names if any(under(f, path) for f in folders)}
+        return found
 
     def finished(self, token=None):
         """Yield (tree, None, bytes) for each worktree that passes every check, (tree, reason, 0) for the others."""
@@ -1274,11 +1611,7 @@ class Scan:
                 if str(kept) == CLOCK_WRONG:
                     raise
                 yield tree, kept.reason() if isinstance(kept, NotIdle) else "unknown", 0
-        if not waiting:
-            return
-        folders = session_folders(self.home)
-        claimed = claims(self.home, self.uid, self.device, {t.path.name for t in waiting}, self.cutoff)
-        claimed |= {t.path.name: "claimed" for t in waiting if any(under(f, t.path) for f in folders)}
+        claimed = self.claimed([t.path for t in waiting], self.cutoff)
         for tree in waiting:
             try:
                 if tree.path.name in claimed:
@@ -1313,6 +1646,8 @@ def cleanup_lock(home):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Incomplete("another worktree cleaner is running") from None
+        if not os.path.samestat(os.fstat(fd), os.stat(home / LOCK, follow_symlinks=False)):
+            raise Incomplete("the cleaners' lock file was replaced")
         yield
     finally:
         os.close(fd)
@@ -1339,45 +1674,80 @@ def write_file(home, uid, device, name, data, mode, *parts):
 
 def journal(home, uid, device, state, outcome):
     """One line per step in removals.jsonl beside the archives: what `restore` reads."""
-    line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "outcome": outcome, **state})
+    line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall())), "at": wall(),
+                       "outcome": outcome, **{key: state[key] for key in JOURNALED}})
     with as_owner():
         fd = archive_dir_fd(home, uid, device)
         try:
             log = os.open("removals.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC,
                           0o600, dir_fd=fd)
             with os.fdopen(log, "wb") as stream:
-                stream.write(line.encode() + b"\n")
+                # A new line first: one a crash cut short spoils only itself.
+                stream.write(b"\n" + line.encode() + b"\n")
                 stream.flush()
                 os.fsync(stream.fileno())
         finally:
             os.close(fd)
 
 
-def forget(home, uid, device, name):
+JOURNALED = ("worktree", "repository", "branch", "commit", "github_ref", "archive", "archive_sha256", "held")
+
+
+def journal_rows(home, uid, device):
+    try:
+        with as_owner():
+            _, text = bounded_file(home / ARCHIVE_DIR / "removals.jsonl", REMOTE_LIMIT, uid, device)
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in text.splitlines():
+        with contextlib.suppress(ValueError):
+            row = json.loads(line)
+            if isinstance(row, dict) and isinstance(row.get("worktree"), str) and isinstance(row.get("at", 0), (int, float)):
+                rows.append(row)
+    return rows
+
+
+def write_state(home, uid, device, record, /, **changes):
+    record.update(changes)
+    write_file(home, uid, device, record["id"] + ".json", json.dumps(record).encode(), 0o600, HOLDING)
+
+
+def forget(home, uid, device, name, folder=HOLDING):
     with as_owner():
-        fd = archive_dir_fd(home, uid, device, HOLDING)
+        fd = archive_dir_fd(home, uid, device, folder)
         try:
-            os.unlink(name + ".json", dir_fd=fd)
+            for suffix in (".names", ".json"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(name + suffix, dir_fd=fd)
         finally:
             os.close(fd)
 
 
-def put_back(home, state):
-    """Undo the rename: the worktree is where it was, as it was. False when its place is taken."""
+def put_back(home, uid, device, state):
+    """Undo the rename. True once Git knows the worktree at its old place again; never over anything there."""
     held, path = Path(state["held"]), Path(state["worktree"])
-    with as_owner():
-        if os.path.lexists(path):
-            return False
-        try:
-            os.rename(held, path)
-        except OSError:
-            return False
+    if os.path.lexists(held):
+        with as_owner():
+            if os.path.lexists(path):
+                return False
+            try:
+                os.rename(held, path)
+            except OSError:
+                return False
+    if not os.path.lexists(path):
+        return False
     git(home, state["repository"], "worktree", "repair", "--", str(path))
-    return True
+    info = identity(Path(state["repository"]), path, state["commit"], uid, device)
+    if not info or str(info[0]) != state["admin"] or inode(path)[1] != state["inode"]:
+        return False
+    if ours(info[0]):
+        git(home, state["repository"], "worktree", "unlock", "--", str(path))
+    return not ours(info[0])
 
 
 def retire(home, uid, token, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
-    """Check one listed worktree again, archive it, move it out of reach, check once more, delete it."""
+    """Check one listed worktree again, archive it, move it out of reach, and check it there."""
     scan = Scan(home, uid, idle, inspect_all=inspect_all)
     device = scan.device
     answer = next(((tree, reason) for tree, reason, _ in scan.finished(token)), None)
@@ -1387,160 +1757,214 @@ def retire(home, uid, token, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
     if reason:
         return {"status": "skipped", "reason": reason}
     path, repo = tree.path, tree.repo
-    archive = held = None
+    archive = state = None
     try:
         remote = scan.remote(repo)
-        ignored, before, _ = scan.files(tree, path)
         root = inode(path)
-        # Commits only this worktree's reflog still names (amended, reset away) would go with it.
-        history = reflog_commits(tree.admin, uid, device)
-        extras = {"git/logs-HEAD": bounded_file(tree.admin / "logs/HEAD", LOG_LIMIT, uid, device)[1].encode() + b"\n"}
-        pack = unpublished_pack(home, repo, history, remote.tips)
-        if pack:
-            extras["git/unpublished.pack"] = pack
-        about = {"branch": tree.branch, "github_ref": remote.name(tree.head)}
-        archive, _ = archive_ignored(home, uid, device, repo, path, tree.head, ignored, clock() + ARCHIVE_SECONDS,
-                                     about, extras)
+        kept, admin_digest = admin_state(tree.admin, uid, device)
+        ignored, before, _ = scan.files(tree, path)
+        altered, shape = against_commit(home, path, tree.head, ignored, uid, device, clock() + ARCHIVE_SECONDS)
+        archive, whole = archive_ignored(
+            home, uid, device, repo, path, tree.head, [*ignored, *altered], clock() + ARCHIVE_SECONDS,
+            {"branch": tree.branch, "github_ref": remote.name(tree.head)},
+            {"git/" + name: data for name, data in kept.items()}, shape)
         name = archive.name.removesuffix(".tar.gz")
         held = home / ARCHIVE_DIR / HOLDING / name
-        state = {"worktree": str(path), "repository": str(repo), "branch": tree.branch, "commit": tree.head,
-                 "github_ref": about["github_ref"], "archive": str(archive), "held": str(held), "inode": root[1],
-                 "state": "moving"}
+        state = {"id": name, "state": "moving", "worktree": str(path), "repository": str(repo), "branch": tree.branch,
+                 "commit": tree.head, "github_ref": remote.name(tree.head), "archive": str(archive),
+                 "archive_sha256": whole, "held": str(held), "inode": root[1], "admin": str(tree.admin),
+                 "seal": before, "admin_digest": admin_digest, "idle": idle}
         write_file(home, uid, device, "restore", RESTORE.encode(), 0o700)
-        write_file(home, uid, device, name + ".json", json.dumps(state).encode(), 0o600, HOLDING)
-        if os.path.lexists(held) or git(home, repo, "worktree", "move", "--", str(path), str(held), timeout=30) is None:
+        write_state(home, uid, device, state)
+        pin(home, repo, name, named_objects(kept) | {tree.head})
+        scan.same_clock()
+        # Locked, so that no `git worktree prune` or other cleaner drops Git's record of it from here on.
+        # -f -f moves a locked worktree; Git still refuses one with submodules or a place that is taken.
+        if (os.path.lexists(held) or git(home, repo, "worktree", "lock", "--reason", LOCK_REASON, "--", str(path)) is None
+                or git(home, repo, "worktree", "move", "-f", "-f", "--", str(path), str(held), timeout=30) is None):
             raise NotIdle("unknown")
-        # Nobody can now reach it by the name they know, and whoever already had it open shows
-        # up in /proc. What is true here stays true, so this is the check that decides.
-        recheck(scan, tree, held, root, ignored, before)
-    except (NotIdle, Incomplete, OSError) as kept:
-        if held and os.path.lexists(held) and not put_back(home, state):
-            journal(home, uid, device, state, "stranded")
-            return {"status": "declined", "reason": "unknown"}
-        if held:
-            with contextlib.suppress(OSError):
-                forget(home, uid, device, name)
+        # Nobody can now reach it by the name they know, and whoever already had it open shows up in /proc.
+        names = recheck(scan, tree, state, scan.started)
+        write_file(home, uid, device, name + ".names", b"".join(names), 0o600, HOLDING)
+        journal(home, uid, device, state, "held")
+        write_state(home, uid, device, state, state="held", since=wall())
+        return {"status": "held"}
+    except (NotIdle, Incomplete, OSError, ValueError) as kept:
+        reason = kept.reason() if isinstance(kept, NotIdle) else "unknown"
+        if state and not put_back(home, uid, device, state):
+            return {"status": "declined", "reason": reason}  # tidy() tries again
+        if state:
+            with contextlib.suppress(NotIdle, Incomplete, OSError):
+                if state["state"] == "held" or (state["archive"] in {r.get("archive") for r in journal_rows(home, uid, device)}):
+                    journal(home, uid, device, state, "restored")
+                unpin(home, repo, state["id"])
+                forget(home, uid, device, state["id"])
         if archive:
             with as_owner(), contextlib.suppress(OSError):
                 archive.unlink()  # the worktree itself is still there
-        return {"status": "skipped", "reason": kept.reason() if isinstance(kept, NotIdle) else "unknown"}
-    state["state"], state["decided"] = "removing", time.time()
-    write_file(home, uid, device, name + ".json", json.dumps(state).encode(), 0o600, HOLDING)
-    journal(home, uid, device, state, "removing")
-    # Not forced: Git makes its own check that nothing is modified or untracked. If this is
-    # cut short, tidy() finishes it.
-    try:
-        done = git(home, repo, "worktree", "remove", "--", str(held), timeout=REMOVE_SECONDS) is not None
-    except Incomplete:
-        done = False
-    if not done or os.path.lexists(held):
-        return {"status": "declined", "reason": "unknown"}
-    journal(home, uid, device, state, "removed")
-    forget(home, uid, device, name)
-    return {"status": "removed"}
+        return {"status": "skipped", "reason": reason}
 
 
-def recheck(scan, tree, held, root, ignored, before):
-    """Every check again on the renamed worktree, against GitHub and /proc as they are now."""
-    home, uid, device = scan.home, scan.uid, scan.device
+def recheck(scan, tree, state, since):
+    """Every check again on the renamed worktree, against GitHub and /proc as they are now.
+
+    What decides, both when it is moved and when it is deleted. Returns the
+    inventory of its entries.
+    """
+    home, uid, device, held = scan.home, scan.uid, scan.device, Path(state["held"])
     records = {r["worktree"]: r for r in worktrees(home, tree.repo)}
     record = records.get(str(held), {})
     now = identity(tree.repo, held, tree.head, uid, device)
-    if (not now or now[0] != tree.admin or inode(held) != root or record.get("HEAD") != tree.head
+    if (not now or now[0] != tree.admin or inode(held)[1] != state["inode"] or record.get("HEAD") != tree.head
             or record.get("branch", "").removeprefix("refs/heads/") != tree.branch
-            or {"locked", "prunable"} & record.keys() or os.path.lexists(tree.path)):
+            or "prunable" in record or os.path.lexists(tree.path)):
         raise NotIdle("identity")
-
-    def unused():
-        paths = scan.in_use([tree.path, held])
-        if protected(held, paths) or protected(tree.path, paths):
-            raise NotIdle("busy")
-
-    unused()
+    scan.same_clock()
+    scan.look([tree.path, held])
+    scan.unused(tree, held)
     scan.remotes.clear()
-    scan.published(tree, held)
-    claimed = claims(home, uid, device, {tree.path.name}, scan.started)
+    scan.published(tree, held, final=True)
+    claimed = scan.claimed([tree.path, held], since)
     if claimed:
-        raise NotIdle(claimed[tree.path.name])
-    if clean(home, held, tree.head, tree.admin) != ignored:
-        raise NotIdle("dirty")
+        raise NotIdle(min(claimed.values()))
+    clean(home, held, tree.head, tree.admin, held=True)
+    names = []
     with as_owner():
-        after, _ = seal(held, uid, device, clock() + ARCHIVE_SECONDS)
-    if after != before:
+        after, _ = seal(held, uid, device, clock() + ARCHIVE_SECONDS, names=names)
+    if after != state["seal"]:
         raise NotIdle("touched")
+    if admin_state(tree.admin, uid, device)[1] != state["admin_digest"]:
+        raise NotIdle("operation")
     # A process that started another and left while the first look was under way shows up in a second.
-    unused()
+    scan.look([tree.path, held], links=False)
+    scan.unused(tree, held)
+    return names
+
+
+def states(folder, uid, device):
+    """(state files as dicts, how many things are in the folder that this job did not put there)."""
+    if not owned(folder, uid, device):
+        return [], 0
+    entries = [e for e in sorted(os.listdir(folder)) if not e.startswith(".")]
+    known, strange = [], 0
+    for entry in entries:
+        stem = entry.removesuffix(".json").removesuffix(".names")
+        if stem + ".json" not in entries:
+            strange += 1
+        if not entry.endswith(".json"):
+            continue
+        try:
+            state = json.loads(bounded_file(folder / entry, 65536, uid, device)[1])
+            if state["id"] != stem or Path(state["held"]) != folder / stem:
+                raise ValueError
+            known.append(state)
+        except (OSError, ValueError, KeyError, TypeError):
+            strange += 1
+    return known, strange
 
 
 def tidy(home, uid, *, inspect_all=False):
-    """Finish or undo what an interrupted run left, and delete archives past their time."""
+    """Delete what has been held long enough, put back what may not go, finish or undo an interrupted run."""
     device = home.stat().st_dev
     if not owned(home, uid, device):
         raise OSError("unsafe home")
-    done = {"deleted": 0, "restored": 0, "finished": 0, "stranded": 0}
-    # A clock that jumped ahead would make every archive look old.
-    with contextlib.suppress(Incomplete):
-        check_clock(run(home, ["/usr/bin/gh", "api", "--hostname", "github.com", "--include", "rate_limit"]) or b"")
-        done["deleted"] = expire_archives(home, uid, device)
-    folder = home / ARCHIVE_DIR / HOLDING
-    if not owned(folder, uid, device):
-        return done
-    entries = sorted(os.listdir(folder))
-    for entry in entries:
-        path = folder / entry
-        if entry.startswith("build-"):
-            if owned(path, uid, device) and not protected(path, protected_paths(home, uid, inspect_all, [path])):
-                done["stranded"] += not delete_tree(home, path)
-            continue
-        if not entry.endswith(".json") or entry.startswith("."):
-            if entry + ".json" not in entries:
-                done["stranded"] += not entry.startswith(".")
-            continue
+    done = dict.fromkeys(("deleted", "restored", "finished", "held", "stranded"), 0)
+    known, done["stranded"] = states(home / ARCHIVE_DIR / HOLDING, uid, device)
+    end = clock() + RANK_SECONDS
+    scan = None
+    for state in known:
         try:
-            _, text = bounded_file(path, 65536, uid, device)
-            state = json.loads(text)
-            held = Path(state["held"])
-            if held != folder / entry.removesuffix(".json"):
-                raise ValueError
-            there = os.path.lexists(held)
-            if state["state"] == "moving":
-                if there and not put_back(home, state):
-                    done["stranded"] += 1
-                    continue
-                archive = Path(state["archive"])
-                if (archive.parent.parent == home / ARCHIVE_DIR and ARCHIVE_NAME.fullmatch(archive.name)
-                        and owned(Path(state["worktree"]), uid, device)):
-                    with as_owner(), contextlib.suppress(FileNotFoundError):
-                        archive.unlink()  # a copy of what is back in its place
-                done["restored"] += there
-                journal(home, uid, device, state, "restored")
+            due = state["state"] == "held" and wall() - state["since"] >= HOLD_SECONDS
+            if clock() >= end:
+                outcome = "held"
+            elif state["state"] == "held" and not due and os.path.lexists(state["held"]):
+                outcome = "held"
+            elif due and os.path.lexists(state["held"]):
+                scan = scan or Scan(home, uid, state["idle"], inspect_all=inspect_all)
+                outcome = "held" if not scan.clock_ok else finish(scan, state)
+            elif state["state"] == "deleting":
+                outcome = resume(home, uid, device, state, inspect_all)
             else:
-                if there:
-                    if (not owned(held, uid, device) or inode(held)[1] != state["inode"]
-                            or protected(held, protected_paths(home, uid, inspect_all, [held]))
-                            or written_since(held, state["decided"])):
-                        done["stranded"] += 1
-                        continue
-                    if not delete_tree(home, held):
-                        continue  # the next run goes on
-                # The folder is gone; this drops Git's record of it.
-                git(home, state["repository"], "worktree", "remove", "--force", "--", str(held))
-                done["finished"] += 1
-                journal(home, uid, device, state, "removed")
-            forget(home, uid, device, entry.removesuffix(".json"))
-        except (OSError, ValueError, KeyError, TypeError):
-            done["stranded"] += 1
+                outcome = "restored" if put_back(home, uid, device, state) else "stranded"
+            if outcome in ("restored", "finished"):
+                journal(home, uid, device, state, "restored" if outcome == "restored" else "removed")
+                forget(home, uid, device, state["id"])
+        except (NotIdle, Incomplete, OSError, ValueError, KeyError, TypeError):
+            outcome = "stranded"
+        done[outcome] += 1
+    known, strange = states(home / ARCHIVE_DIR / BUILDS, uid, device)
+    done["stranded"] += strange + sum(not tidy_build(home, uid, device, state, inspect_all) for state in known)
+    if clock_agrees(home):
+        needed = {Path(s["archive"]).name for s in states(home / ARCHIVE_DIR / HOLDING, uid, device)[0]}
+        done["deleted"] = expire_archives(home, uid, device, needed)
     return done
 
 
-def written_since(path, moment):
-    """Any file (not directory: deleting changes those) written after a removal was decided."""
-    for _, _, files, fd in os.fwalk(os.fspath(path), follow_symlinks=False, onerror=reraise):
-        for name in files:
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if max(info.st_mtime, info.st_ctime if info.st_nlink == 1 else 0) > moment:
-                return True
-    return False
+def finish(scan, state):
+    """Delete a worktree held for its time, if every check still holds; otherwise put it back."""
+    home, uid, device = scan.home, scan.uid, scan.device
+    tree = Tree(Path(state["repository"]), Path(state["worktree"]), state["commit"], state["branch"], Path(state["admin"]))
+    held = Path(state["held"])
+    try:
+        verify_archive(home, uid, device, state)
+        recheck(scan, tree, state, state["since"])
+        # On record before it is true, so that `restore` can always find it.
+        journal(home, uid, device, state, "deleting")
+        write_state(home, uid, device, state, state="deleting")
+    except (NotIdle, Incomplete, OSError, ValueError) as kept:
+        # A check that could not be made says nothing about the worktree: it stays held, and is tried again.
+        if not isinstance(kept, NotIdle) or kept.reason() in ("remote", "unknown"):
+            return "held"
+        return "restored" if put_back(home, uid, device, state) else "stranded"
+    git(home, tree.repo, "worktree", "unlock", "--", str(held))
+    try:
+        # Not forced: Git makes its own check that nothing is modified or untracked.
+        git(home, tree.repo, "worktree", "remove", "--", str(held), timeout=REMOVE_SECONDS)
+    except Incomplete:
+        return "held"  # cut short; the next run goes on
+    return resume(home, uid, device, state, scan.inspect_all)
+
+
+def verify_archive(home, uid, device, state):
+    """The archive is there, unchanged, and the clone still has every object it was pinned for."""
+    with as_owner():
+        fd = os.open(state["archive"], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            whole = file_sha256(stream)
+    pinned = pins(home, state["repository"], state["id"])
+    if whole != state["archive_sha256"] or state["commit"] not in pinned or present(home, state["repository"], pinned) != pinned:
+        raise NotIdle("archive")
+
+
+def resume(home, uid, device, state, inspect_all):
+    """After a deletion was decided: done, refused by Git (then it goes back), or cut short (then it goes on)."""
+    held, path, admin = Path(state["held"]), Path(state["worktree"]), Path(state["admin"])
+    if os.path.lexists(held):
+        if not owned(held, uid, device) or inode(held)[1] != state["inode"]:
+            return "stranded"
+        names = []
+        with as_owner():
+            now, _ = seal(held, uid, device, clock() + ARCHIVE_SECONDS, names=names)
+            inventory = (home / ARCHIVE_DIR / HOLDING / (state["id"] + ".names")).read_bytes()
+        had = {inventory[i:i + 8] for i in range(0, len(inventory), 8)}
+        if now == state["seal"] and os.path.lexists(held / ".git"):
+            return "restored" if put_back(home, uid, device, state) else "stranded"
+        # Partly deleted. Go on only if what is left is what was there, and nobody is in it.
+        if not set(names) <= had or protected(held, protected_paths(home, uid, inspect_all, [held])):
+            return "stranded"
+        verify_archive(home, uid, device, state)
+        if not delete_tree(home, held):
+            return "held"
+    if admin.exists():
+        # Only Git's record of the folder just deleted: one moved back by hand is live again.
+        _, place = bounded_file(admin / "gitdir", 8192, uid, device)
+        if (admin / place).parent != held or os.path.lexists(path) and identity(
+                Path(state["repository"]), path, state["commit"], uid, device):
+            return "restored" if put_back(home, uid, device, state) else "stranded"
+        git(home, state["repository"], "worktree", "remove", "--force", "--force", "--", str(held))
+        if admin.exists():
+            return "stranded"
+    return "finished"
 
 
 def delete_tree(home, path):
@@ -1568,6 +1992,8 @@ def explain(home, uid, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
             freed += size
             ref = scan.remote(tree.repo).name(tree.head) or "inside a branch or pull request on GitHub"
             print(f"retire\t{tree.path}\t{size / 1024**2:.0f} MiB\t{tree.head}\t{ref}")
+    for state in states(home / ARCHIVE_DIR / HOLDING, uid, scan.device)[0]:
+        print(f"held\t{state['worktree']}\tretired; `restore` puts it back as it was")
     for folder in sorted({p.parent for p in scan.places} - {home, home / "src", home / "projects", home / ".cache"}):
         if not known_place(home, home, folder / "x"):
             continue
@@ -1582,57 +2008,125 @@ def explain(home, uid, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
 
 
 RESTORE = r'''#!/usr/bin/python3 -I
-"""restore WORKTREE-PATH | ARCHIVE: put back a worktree the cleaner retired, with its ignored files.
+"""restore WORKTREE-PATH | ARCHIVE: put back a worktree the cleaner retired, as it was.
 
-With no argument, list what can be restored. The archive stays.
+With no argument, list what can be restored. The archive stays until it expires.
 """
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
+import time
 
 here = Path(__file__).resolve().parent
-rows = [json.loads(line) for line in (here / "removals.jsonl").read_text().splitlines()]
-gone = {row["archive"]: row for row in rows if row["outcome"] in ("removing", "removed", "stranded")}
+(here.parents[2] / ".cache").mkdir(exist_ok=True)
+lock = open(here.parents[2] / ".cache/worktree-cleanup.lock", "a")
+gone = {}
+for line in (here / "removals.jsonl").read_text(errors="replace").splitlines():
+    try:
+        row = json.loads(line)
+        gone.pop(row["archive"], None)
+        if row["outcome"] != "restored":
+            gone[row["archive"]] = row
+    except (ValueError, KeyError, TypeError):
+        pass  # a line a crash cut short
 if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
     for row in gone.values():
-        if os.path.exists(row["archive"]):
-            print(row["time"], row["commit"][:12], row["worktree"], row["archive"], sep="  ")
+        kept = "whole" if os.path.lexists(row["held"]) else "archived"
+        if kept == "whole" or os.path.exists(row["archive"]):
+            print(row["time"], row["commit"][:12], kept, row["worktree"], row["archive"], sep="  ")
     sys.exit(0)
 wanted = os.path.abspath(os.path.expanduser(sys.argv[1]))
 row = next((r for r in reversed(gone.values()) if wanted in (r["worktree"], r["archive"])), None)
+if not row and wanted.endswith(".tar.gz") and os.path.exists(wanted):
+    with tarfile.open(wanted) as tar:
+        about = json.load(tar.extractfile("MANIFEST.json"))
+    row = {"worktree": about["worktree"], "repository": about["repository"], "commit": about["head"],
+           "branch": about["branch"], "archive": wanted, "archive_sha256": None,
+           "held": str(here / ".removing" / Path(wanted).name.removesuffix(".tar.gz"))}
 if not row:
     sys.exit("restore: nothing retired by that name")
-path, commit, branch = row["worktree"], row["commit"], row["branch"]
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("restore: the cleaner is running; try again in a few minutes")
+path, commit, branch, held = row["worktree"], row["commit"], row["branch"], Path(row["held"])
+note = held.with_name(held.name + ".json")
 if os.path.lexists(path):
     sys.exit(f"restore: {path} exists; move it aside first")
-if os.path.lexists(row["held"]):
-    sys.exit(f"restore: it was never deleted; it is at {row['held']}")
 
 
 def git(*args, **options):
     return subprocess.run(["git", "-C", row["repository"], *args], **options)
 
 
-if git("cat-file", "-e", commit + "^{commit}", stderr=subprocess.DEVNULL).returncode:
+def quiet(*args):
+    return git(*args, capture_output=True, text=True)
+
+
+def finish(message):
+    for file in (held.with_name(held.name + ".names"), note):
+        file.unlink(missing_ok=True)
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "at": time.time(), **row, "outcome": "restored"}
+    entry["at"] = time.time()
+    with open(here / "removals.jsonl", "a") as log:
+        log.write("\n" + json.dumps(entry) + "\n")
+    print(message)
+    sys.exit(0)
+
+
+state = json.loads(note.read_text())["state"] if note.exists() else None
+if os.path.lexists(held) and state in ("moving", "held"):
+    os.rename(held, path)
+    git("worktree", "repair", "--", path, check=True)
+    quiet("worktree", "unlock", "--", path)
+    subprocess.run(["git", "-C", path, "status", "--short"], check=True)
+    finish(f"restored {path}, whole")
+with open(row["archive"], "rb") as stream:
+    digest = hashlib.sha256()
+    while block := stream.read(1 << 20):
+        digest.update(block)
+if row["archive_sha256"] not in (None, digest.hexdigest()):
+    sys.exit("restore: the archive has changed since it was written; nothing was touched")
+if quiet("cat-file", "-e", commit + "^{commit}").returncode:
     git("fetch", "--no-tags", "origin", commit, check=True)
-tip = git("rev-parse", "-q", "--verify", "refs/heads/" + branch, capture_output=True, text=True).stdout.strip()
-if not (branch and tip == commit and git("worktree", "add", "--", path, branch).returncode == 0):
+if state == "deleting":
+    # The deletion was cut short. All of it is in the archive and the commit, both just checked.
+    if os.path.lexists(held):
+        shutil.rmtree(held)
+    quiet("worktree", "remove", "--force", "--force", "--", str(held))
+tip = quiet("rev-parse", "-q", "--verify", "refs/heads/" + branch).stdout.strip() if branch else None
+if branch and not tip:
+    added = git("worktree", "add", "-b", branch, "--", path, commit).returncode == 0
+else:
+    added = bool(branch) and tip == commit and git("worktree", "add", "--", path, branch).returncode == 0
+if not added:
     if branch:
         print(f"restore: branch {branch} has moved or is checked out elsewhere; HEAD is detached at the old commit")
     git("worktree", "add", "--detach", "--", path, commit, check=True)
-subprocess.run(["tar", "-xzpf", row["archive"], "-C", path, "--strip-components=1", "worktree"], check=True)
-with tarfile.open(row["archive"]) as tar:
-    kept = {m.name: tar.extractfile(m).read() for m in tar if m.name in ("git/unpublished.pack", "git/logs-HEAD")}
-if "git/unpublished.pack" in kept:
-    git("unpack-objects", "-q", input=kept["git/unpublished.pack"], check=True)
-log = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"],
-                     capture_output=True, text=True, check=True).stdout.rstrip("\n")
-now = Path(log).read_bytes()
-Path(log).write_bytes(kept["git/logs-HEAD"] + now)
-print(f"restored {path} at {commit[:12]}; build output (node_modules, .next, target) needs a fresh build")
+try:
+    subprocess.run(["tar", "-xzpf", row["archive"], "-C", path, "--strip-components=1", "worktree"], check=True)
+    admin = Path(subprocess.run(["git", "-C", path, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
+                                check=True).stdout.rstrip("\n"))
+    with tarfile.open(row["archive"]) as tar:
+        for member in tar:
+            name = member.name.removeprefix("git/")
+            if name == member.name or name in ("HEAD", "commondir"):
+                continue
+            data = tar.extractfile(member).read()
+            if name == "logs/HEAD":
+                data += (admin / name).read_bytes()
+            (admin / name).parent.mkdir(parents=True, exist_ok=True)
+            (admin / name).write_bytes(data)
+except BaseException:
+    git("worktree", "remove", "--force", "--", path)
+    raise
+finish(f"restored {path} at {commit[:12]}; build output (node_modules, .next, target) needs a fresh build")
 '''
 
 
@@ -1653,17 +2147,14 @@ def git_idle(home, path, admin, uid, device, cutoff):
             info = (admin / name).lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_dev != device:
                 return None
-        fd = os.open(admin / "logs/HEAD", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as log:
-            log.seek(max(0, os.fstat(log.fileno()).st_size - 4096))
-            last = log.read(4096).rstrip(b"\n").rpartition(b"\n")[2]
+        lines = os.fsencode(bounded_file(admin / "logs/HEAD", LOG_LIMIT, uid, device)[1]).splitlines()
     except OSError:
         return None
-    reflog = REFLOG_TIME.search(last)
+    used = [REFLOG_TIME.search(line) for line in lines]
     commit = git(home, path, "show", "-s", "--format=%ct", "HEAD")
-    if not reflog or commit is None or not commit.strip().isdigit():
+    if not used or not all(used) or commit is None or not commit.strip().isdigit():
         return None
-    newest = max(int(reflog[1]), int(commit)) * 10**9
+    newest = max(int(commit), *(int(entry[1]) for entry in used)) * 10**9
     return newest if newest < cutoff else None
 
 
@@ -1718,7 +2209,7 @@ def survey(home, path, uid, device, cutoff, end, verified=(), ask=None):
                     raise NotIdle  # replaced while listing
                 relative = Path(top, name).relative_to(path)
                 key = (relative, (info.st_dev, info.st_ino))
-                if (name in BUILD_NAMES and depth < BUILD_DEPTH and info.st_uid == uid and is_build(name, fd)
+                if (name in BUILD_NAMES and depth < BUILD_DEPTH and info.st_uid == uid and build_extras(name, fd) == []
                         and (key in verified and relative != ask or build_ignored(home, path, relative))):
                     found.append(key)
                 else:
@@ -1735,10 +2226,10 @@ def reraise(error):
     raise error
 
 
-def measure(directory, device, end):
+def measure(directory, device, end, cutoff):
     """Bytes removing a directory frees: entries with no other hard link.
 
-    None if unsure, including a .git entry anywhere inside (a repository).
+    None if unsure, including a .git entry anywhere inside (a repository) or a write since the cutoff.
     """
     try:
         info = directory.lstat()
@@ -1750,7 +2241,7 @@ def measure(directory, device, end):
                 if name == ".git":
                     return None
                 entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if entry.st_dev != device:
+                if entry.st_dev != device or entry.st_mtime_ns >= cutoff:
                     return None
                 # A pnpm store file is hard-linked into node_modules; removing the link frees nothing.
                 if stat.S_ISDIR(entry.st_mode) or entry.st_nlink == 1:
@@ -1765,31 +2256,58 @@ def inode(path):
     return info.st_dev, info.st_ino
 
 
-def remove_build(home, uid, device, directory, inspect_all):
-    """Rename a build directory away whole, look for a process in it once more, then delete it.
+def remove_build(scan, tree, directory, expected, cutoff):
+    """Rename a build directory away whole, look at it and for its users once more, then delete it.
 
-    The rename means a build never finds half a node_modules. What rm cannot
-    finish stays out of the worktree and tidy() tries again.
+    The rename means a build never finds half a node_modules. A run that dies
+    before the decision is undone by tidy(), one after it is finished.
     """
-    held = home / ARCHIVE_DIR / HOLDING / ("build-" + hashlib.sha256(os.fsencode(directory)).hexdigest()[:16]
-                                           + f"-{time.time_ns()}")
+    home, uid, device = scan.home, scan.uid, scan.device
+    name = hashlib.sha256(os.fsencode(directory)).hexdigest()[:16] + f"-{time.time_ns()}"
+    held = home / ARCHIVE_DIR / BUILDS / name
+    state = {"id": name, "state": "moving", "held": str(held), "place": str(directory), "inode": expected[1]}
+
+    def save():
+        write_file(home, uid, device, name + ".json", json.dumps(state).encode(), 0o600, BUILDS)
+
+    save()
     try:
         with as_owner():
-            os.close(archive_dir_fd(home, uid, device, HOLDING))
             os.rename(directory, held)
-        paths = protected_paths(home, uid, inspect_all, [directory])
-        if protected(held, paths) or protected(directory, paths):
-            with as_owner():
-                if not os.path.lexists(directory):
-                    os.rename(held, directory)
-            return False
     except OSError:
+        forget(home, uid, device, name, BUILDS)
         return False
-    return delete_tree(home, held)
+    try:
+        scan.look([directory, held])
+        scan.unused(dataclasses.replace(tree, path=directory), held)
+        if inode(held) != expected or measure(held, device, clock() + DELETE_SECONDS, cutoff) is None:
+            raise NotIdle("touched")
+    except (NotIdle, Incomplete, OSError):
+        tidy_build(home, uid, device, state, scan.inspect_all)
+        return False
+    state["state"] = "deleting"
+    save()
+    return tidy_build(home, uid, device, state, scan.inspect_all)
+
+
+def tidy_build(home, uid, device, state, inspect_all):
+    """Put an undecided build directory back; delete a decided one. False while it is still there."""
+    held, place = Path(state["held"]), Path(state["place"])
+    if os.path.lexists(held):
+        if state["state"] == "deleting":
+            if protected(held, protected_paths(home, uid, inspect_all, [held])) or not delete_tree(home, held):
+                return False
+        else:
+            with as_owner():
+                if os.path.lexists(place) or not place.parent.is_dir():
+                    return False
+                os.rename(held, place)
+    forget(home, uid, device, state["id"], BUILDS)
+    return True
 
 
 def builds(home, uid, apply, after=None, *, inspect_all=False):
-    """One time-boxed pass over idle linked worktrees, oldest first.
+    """One time-boxed pass over idle linked worktrees nobody claims, oldest first.
 
     Ranks worktrees by Git use (git_idle), then reports (or, with apply,
     removes) their ignored node_modules, .next and target directories.
@@ -1798,38 +2316,31 @@ def builds(home, uid, apply, after=None, *, inspect_all=False):
     result = {"status": "healthy", "worktrees": 0, "dirs": 0, "bytes": 0, "failed": 0, "next": None}
     if not pressure(home):
         return result
-    end = clock() + BUILD_SECONDS
-    device = home.stat().st_dev
-    if not owned(home, uid, device):
-        raise OSError("unsafe home")
-    cutoff = int((wall() - IDLE_SECONDS) * 1e9)
-    directories = list(dict.fromkeys(roots(home, uid, device)))
-    registered = set(directories)
-    candidates = []
-    for repo in directories:
-        if clock() >= end:
-            raise Incomplete("repository discovery timed out")
-        # The first record, the main checkout, is never a candidate.
-        for record in worktrees(home, repo):
-            path = Path(record["worktree"])
-            if path == home or not under(path, home):
-                continue
-            registered.add(path.resolve())
-            if len(registered) > 4096:
-                raise Incomplete("worktree discovery exceeded limit")
-            if {"bare", "locked", "prunable"} & record.keys():
-                continue
-            # identity() proves a linked worktree: a .git file naming this repository's admin directory.
-            info = identity(repo, path, record.get("HEAD", ""), uid, device)
-            age = git_idle(home, path, info[0], uid, device, cutoff) if info else None
-            if age is not None:
-                key = (age, hashlib.sha256(os.fsencode(path)).hexdigest())
-                if after is None or key > after:
-                    candidates.append((key, path, info[0]))
-    candidates.sort()
-    paths = protected_paths(home, uid, inspect_all, [path for _, path, _ in candidates])
+    scan = Scan(home, uid, inspect_all=inspect_all)
     result["status"] = "done"
-    for key, path, admin in candidates:
+    if not scan.clock_ok:
+        return result
+    device = scan.device
+    cutoff = int((scan.started - IDLE_SECONDS - CLOCK_SKEW) * 1e9)
+    candidates = []
+    for tree in scan.trees:
+        try:
+            if any(p != tree.path and under(p, tree.path) for p in scan.places):
+                continue
+            scan.unused(tree)
+        except NotIdle:
+            continue
+        age = git_idle(home, tree.path, tree.admin, uid, device, cutoff)
+        if age is not None:
+            key = (age, hashlib.sha256(os.fsencode(tree.path)).hexdigest())
+            if after is None or key > after:
+                candidates.append((key, tree))
+    candidates.sort(key=lambda row: row[0])
+    claimed = scan.claimed([tree.path for _, tree in candidates], cutoff / 1e9)
+    # The budget is for the surveys: the scan above takes as long as it takes.
+    end = clock() + BUILD_SECONDS
+    for key, tree in candidates:
+        path, admin = tree.path, tree.admin
         # Always take one candidate, so every pass advances the cursor.
         if result["next"] is not None and clock() >= end:
             result["status"] = "more"
@@ -1838,7 +2349,7 @@ def builds(home, uid, apply, after=None, *, inspect_all=False):
             result["status"] = "healthy"
             break
         result["next"] = "%d:%s" % key
-        if protected(path, paths) or any(p != path and under(p, path) for p in registered):
+        if path.name in claimed:
             continue
         try:
             found = survey(home, path, uid, device, cutoff, end)
@@ -1852,23 +2363,22 @@ def builds(home, uid, apply, after=None, *, inspect_all=False):
                 stop = True
                 break
             try:
-                size = measure(directory, device, end + DELETE_SECONDS)
+                size = measure(directory, device, end + DELETE_SECONDS, cutoff)
                 if size is None:
                     continue
-                # The recheck is the last step before removal: survey again (the
-                # same real, ignored, untracked directory by inode; every other
-                # file still idle; no nested clone), the worktree's Git use
-                # unchanged, and no process, mapping, mount or published site in it.
+                # Survey again just before: the same real, ignored, untracked directory by inode; every
+                # other file still idle; no nested clone; the worktree's Git use unchanged; nobody in it.
                 try:
                     current = survey(home, path, uid, device, cutoff, end + DELETE_SECONDS, found, relative)
-                    same = owned(directory, uid, device) and inode(directory) == expected
+                    if ((relative, expected) not in current or not owned(directory, uid, device)
+                            or git_idle(home, path, admin, uid, device, cutoff) != key[0]):
+                        break
+                    scan.look([path])
+                    scan.unused(tree)
+                    scan.same_clock()
                 except (NotIdle, OSError):
                     break
-                if not ((relative, expected) in current and same
-                        and git_idle(home, path, admin, uid, device, cutoff) == key[0]
-                        and not protected(path, protected_paths(home, uid, inspect_all, [path]))):
-                    break
-                if apply and not remove_build(home, uid, device, directory, inspect_all):
+                if apply and not remove_build(scan, tree, directory, expected, cutoff):
                     result["failed"] += 1
                     continue
             except Incomplete:
@@ -1895,14 +2405,15 @@ def main():
     mode.add_argument("--list", action="store_true", help="list worktrees that may go, without removing anything")
     mode.add_argument("--explain", action="store_true",
                       help="print every worktree and why it would go or stay, without removing anything")
-    mode.add_argument("--remove", metavar="TOKEN", help="check one listed worktree again and retire it")
+    mode.add_argument("--remove", metavar="TOKEN", help="check one listed worktree again and move it out of reach")
     mode.add_argument("--builds", action="store_true",
                       help="count idle worktrees' ignored build output without removing anything")
     mode.add_argument("--clean-builds", action="store_true",
                       help="remove idle worktrees' ignored build output while the disk is pressured")
     parser.add_argument("--after", metavar="CURSOR", help="continue a build pass after this cursor")
     mode.add_argument("--tidy", action="store_true",
-                      help="finish or undo what an interrupted run left; delete archives older than 90 days")
+                      help="delete what has been held for its time; put back or finish what a run left;"
+                           " delete archives older than 90 days")
     parser.add_argument("--idle-days", type=int, default=RETIRE_IDLE_SECONDS // 86400, metavar="N",
                         help="retire only worktrees unused for N days (default and least: 7)")
     args = parser.parse_args()
