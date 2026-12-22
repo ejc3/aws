@@ -62,8 +62,6 @@ ROWS = [
      "test_a_process_that_exits_during_the_look_does_not_stop_it"),
     ("what a group may open", [("info.st_mode & 0o070 and", "False and")],
      "test_what_is_closed_to_the_account_does_not_stop_the_listing"),
-    ("a record too long to read", [("lambda name: found.update({name} & names)", "lambda name: None")],
-     "test_a_record_larger_than_the_limit_is_read_line_by_line"),
     ("what an access list may open", [('or "system.posix_acl_access" in os.listxattr(path)', "")],
      "test_what_is_closed_to_the_account_does_not_stop_the_listing"),
     ("a snapshot's own date", [('own = entry["snapshot"] if entry["type"] == "file-history-snapshot" else entry', "own = entry")],

@@ -1466,11 +1466,7 @@ def claims(home, uid, device, wanted, since):
             if stamp >= since:
                 found.update(named_in(line if entry is None else spoken(entry), names))
 
-        try:
-            read(grep(["-h"], [hit], STORE_LIMIT, read))
-        except Incomplete:
-            # Too long to read entry by entry in time: every name in it counts, whatever its date.
-            grep(["-o", "-h"], [hit], STORE_LIMIT, lambda name: found.update({name} & names))
+        read(grep(["-h"], [hit], STORE_LIMIT, read))
         for call in copies.keys() - dated:
             found |= copies[call]
     return {os.fsdecode(n): "claimed" if n in found else "listed" for n in found | listed}
