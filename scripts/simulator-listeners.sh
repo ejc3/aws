@@ -31,7 +31,11 @@
 #                        for a merge-queue batch's UI part), both kept by MANAGED below; mac-vm-setup.sh gives mini-4
 #                        the same two.
 #   macrun-unit-17       a second rented MacRun M6 (owner, 2026-12-22; 12 cores, 16 GB, macOS 27.2.1, Xcode 27.3,
-#                        iOS 27.2 and 27.3 simulators), same Tailscale-shared setup and labels as macrun-unit-06.
+#                        iOS 27.2 and 27.3 simulators), same Tailscale-shared setup as macrun-unit-06. ios-pool alone
+#                        until it has python3.12 (the app's datasets) and the iOS 26.5 simulator, which dolphin-labs'
+#                        jobs name: without them it failed 8 jobs in its first hour, each within 40 seconds, and so
+#                        took the next one at once. It passes what asks for ios-pool alone: swift test and the engines'
+#                        test. Give it macrun-unit-06's other labels here once one job of each kind has passed on it.
 #   air-1                the MacBook Air's VM `air-ci` (mac-vm-setup.sh; 6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52,
 #                        iOS 26.5): carries both `ios-simulator` and `ios-pool` (owner, 2026-12-14, replacing
 #                        macbook-kidsports-1 in `ios-pool` after #1374/#1375). It replaced air-sign-1, the signing
@@ -52,10 +56,10 @@ CI_ORG=dolphin-labs-hq
 # with what scripts/mac-vm-setup.sh registers them with (scripts/test-simulator-listeners.py checks it).
 # Plain words, not an associative array: a Mac's /bin/bash is 3.2.
 MANAGED=(
-  "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 macrun-unit-17 air-1"
+  "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 air-1"
   "ios-pool:mini-4 macrun-unit-06 macrun-unit-17 air-1"
-  "ios-fast:mini-4 mini-3 macrun-unit-06 macrun-unit-17"
-  "ios-audio:mini-4 macrun-unit-06 macrun-unit-17"
+  "ios-fast:mini-4 mini-3 macrun-unit-06"
+  "ios-audio:mini-4 macrun-unit-06"
 )
 
 DRY=""

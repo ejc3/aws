@@ -45,14 +45,14 @@ class SimulatorListeners(unittest.TestCase):
             result = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True)
             return result, calls.read_text().splitlines() if calls.exists() else []
 
-    # As they are live on 2026-12-22, with macrun-unit-17 joining macrun-unit-06 in ios-pool, ios-fast and ios-audio.
+    # As they should be on 2026-12-22: macrun-unit-17 in ios-pool alone until it can run a simulator job.
     RIGHT = [
         runner(717, "mini-4", "gww-ios", "mini", "ios-pool", "mini-simulator", "ios-simulator", "ios-queue", "tart-vm",
                "ios-audio", "ios-fast"),
         runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast"),
         runner(318, "macbook-kidsports-1", "macbook", "ios-simulator"),
         runner(940, "macrun-unit-06", "ios-pool", "ios-simulator", "macrun-unit-06", "bare-metal", "ios-audio", "ios-fast"),
-        runner(941, "macrun-unit-17", "ios-pool", "ios-simulator", "macrun-unit-17", "bare-metal", "ios-audio", "ios-fast"),
+        runner(941, "macrun-unit-17", "ios-pool", "macrun-unit-17", "bare-metal"),
         runner(801, "air-1", "air", "tart-vm", "ios-pool", "ios-simulator"),
     ]
 
@@ -98,6 +98,15 @@ class SimulatorListeners(unittest.TestCase):
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/702/labels/ios-fast --silent",
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/331/labels/ios-audio --silent",
         ])
+
+    def test_a_mac_not_set_up_for_simulator_jobs_loses_their_labels(self):
+        runners = [dict(r) for r in self.RIGHT]
+        runners[4] = runner(941, "macrun-unit-17", "ios-pool", "ios-simulator", "bare-metal", "ios-audio", "ios-fast")
+        result, calls = self.run_script(runners)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            f"-X DELETE orgs/dolphin-labs-hq/actions/runners/941/labels/{label} --silent"
+            for label in ("ios-simulator", "ios-fast", "ios-audio")])
 
     def test_it_never_touches_a_label_it_does_not_manage(self):
         runners = [dict(r) for r in self.RIGHT]
@@ -159,7 +168,7 @@ class SimulatorListeners(unittest.TestCase):
         self.assertIn("macrun-unit-17: add ios-pool", result.stdout)
         self.assertIn("air-1: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-06: add ios-audio", result.stdout)
-        self.assertIn("macrun-unit-17: add ios-audio", result.stdout)
+        self.assertNotIn("macrun-unit-17: add ios-audio", result.stdout)
 
     def test_anything_else_is_refused(self):
         result, _ = self.run_script([], "--now")
