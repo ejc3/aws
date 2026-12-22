@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline acceptance tests for the host's account ordering and output boundary."""
+import ast
 import base64
 import contextlib
 import gzip
@@ -13,6 +14,7 @@ import subprocess
 import textwrap
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +35,12 @@ def tf_block(kind, name):
     return match[1]
 
 
+def installed(name):
+    """A script as it is installed: the retire pair without its comment lines, to fit the payload."""
+    data = (ROOT / "scripts" / name).read_bytes()
+    return re.sub(rb"(?m)^ *# .*\n", b"", data) if "retire" in name else data
+
+
 def render_installer(job):
     """Render the installer heredoc as Terraform would for one job (gzip bytes aside)."""
     jobs = dict(re.findall(r'^    (\w+) += (\{.*\})$', TF, re.M))
@@ -40,15 +48,12 @@ def render_installer(job):
     text = TF.split("key => <<-SH\n", 1)[1].split("\n    SH\n", 1)[0] + "\n"
     text = textwrap.dedent(text)
 
-    def script(name):
-        return ROOT / "scripts" / name
-
     text = re.sub(r"\$\{job\.(\w+)\}", lambda m: fields[m[1]], text)
     text = re.sub(r"\$\{local\.(\w+)\}", lambda m: re.search(rf'^  {m[1]} = "(.*)"$', TF, re.M)[1], text)
-    text = re.sub(r'\$\{base64gzip\(file\("\$\{path\.module\}/scripts/([^"]+)"\)\)\}',
-                  lambda m: base64.b64encode(gzip.compress(script(m[1]).read_bytes())).decode(), text)
-    text = re.sub(r'\$\{filesha256\("\$\{path\.module\}/scripts/([^"]+)"\)\}',
-                  lambda m: hashlib.sha256(script(m[1]).read_bytes()).hexdigest(), text)
+    code = r'local\.worktree_prune_code\["([^"]+)"\]'
+    text = re.sub(r"\$\{base64gzip\(" + code + r"\)\}",
+                  lambda m: base64.b64encode(gzip.compress(installed(m[1]))).decode(), text)
+    text = re.sub(r"\$\{sha256\(" + code + r"\)\}", lambda m: hashlib.sha256(installed(m[1])).hexdigest(), text)
     assert "${" not in text and "%{" not in text, "unrendered Terraform interpolation"
     return text
 
@@ -70,7 +75,7 @@ class HostCleanup(unittest.TestCase):
             text = render_installer(job)
             subprocess.run(["sh", "-n"], input=text, text=True, check=True)
             for name in ("nextjs-worktree-retire-host.py", "nextjs-worktree-retire.py"):
-                digest = hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
+                digest = hashlib.sha256(installed(name)).hexdigest()
                 # Once for the install check, once in the entry wrapper's check.
                 self.assertEqual(text.count(digest), 2, (job, name))
             # The installer touches only its own files and timer: no package
@@ -79,18 +84,33 @@ class HostCleanup(unittest.TestCase):
             self.assertEqual(re.findall(r"systemctl (\S+)", text),
                              ["daemon-reload", "enable", "is-enabled", "is-active", "show"])
 
+    def test_the_installed_copy_is_the_tested_program_and_fits(self):
+        self.assertIn(r'strcontains(file, "retire") ? "/(?m)^ *# .*\n/" : "/$^/"', TF)
+        for name in ("nextjs-worktree-retire-host.py", "nextjs-worktree-retire.py"):
+            # Without the comment lines, in the program and in the script it carries, nothing else differs.
+            trees = [ast.parse(data) for data in ((ROOT / "scripts" / name).read_bytes(), installed(name))]
+            for tree in trees:
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("#!"):
+                        node.value = ast.dump(ast.parse(node.value))
+            self.assertEqual(*map(ast.dump, trees))
+        # Terraform refuses 60,000. Its gzip is some hundreds larger than this one, so stay well clear.
+        self.assertLess(len(render_installer("nextjs")), 58000)
+
     def test_the_installed_job_removes_nothing_until_a_person_says_so(self):
         self.assertIn("ExecStart=/usr/local/sbin/nextjs-worktree-prune --apply --removals-approved no\n",
                       render_installer("nextjs"))
         nextjs = tf_block("resource", "nextjs_worktree_prune")
         self.assertEqual(re.findall(r"values += (.*)", nextjs), ["[local.nextjs_live_instance.id]"])
 
-    def run_main(self, *argv, pressure=False, busy=()):
+    def run_main(self, *argv, pressure=False, busy=(), fails=(), clock=None):
         """What one run of the driver asks of the accounts' workers, in order."""
         asked = []
 
         def query(account, mode, *rest):
             asked.append((account, mode))
+            if (account, mode) in fails:
+                raise host.AccountWorkerFailed("no")
             return {"--list": self.listed(("ab"[account == "ejc3"] * 64, 1)), "--tidy": dict.fromkeys(host.TIDY_KEYS, 0),
                     "--remove": {"status": "held"}}.get(mode) or ({} if "watch" in mode else self.build_answer("done"))
 
@@ -99,8 +119,11 @@ class HostCleanup(unittest.TestCase):
             host, "pressured", return_value=pressure
         ), patch.object(host, "managed_accounts", return_value=["ubuntu", "ejc3"]), patch.object(
             host, "host_busy_accounts", side_effect=lambda names: set(names) & set(busy)
-        ), patch.object(host, "query_worker", query), contextlib.redirect_stdout(self.said):
-            host.main()
+        ), patch.object(host, "query_worker", query), patch.object(
+            host.time, "monotonic", side_effect=clock or time.monotonic
+        ), contextlib.redirect_stdout(self.said), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) if fails else contextlib.suppress(SystemExit if clock else ()):
+                host.main()
         return asked
 
     def test_until_removals_are_approved_it_only_looks_and_lists(self):
@@ -119,7 +142,7 @@ class HostCleanup(unittest.TestCase):
     def test_once_approved_it_retires_on_a_healthy_disk_and_leaves_build_output(self):
         approved = ("--apply", "--removals-approved", "yes")
         self.assertEqual(self.run_main(*approved), [
-            ("ubuntu", "--watch"), ("ubuntu", "--tidy"), ("ejc3", "--watch"), ("ejc3", "--tidy"),
+            ("ubuntu", "--watch"), ("ejc3", "--watch"), ("ubuntu", "--tidy"), ("ejc3", "--tidy"),
             ("ubuntu", "--list"), ("ejc3", "--list"), ("ejc3", "--remove"), ("ubuntu", "--remove")])
         self.assertEqual(self.run_main(*approved, pressure=True)[-2:], [("ubuntu", "--clean-builds"), ("ejc3", "--clean-builds")])
 
@@ -128,6 +151,21 @@ class HostCleanup(unittest.TestCase):
         # What the host process did there is unknown, so its worktrees' quiet time starts again.
         self.assertEqual({mode for account, mode in asked if account == "ejc3"}, {"--unwatch"})
         self.assertNotIn(("ejc3", "--unwatch"), self.run_main(busy=("ejc3",)), "a preview changes nothing")
+
+    def test_one_account_s_failure_stops_only_that_account(self):
+        approved = ("--apply", "--removals-approved", "yes")
+        for fails, busy in (((("ejc3", "--unwatch"),), ("ejc3",)), ((("ejc3", "--watch"),), ())):
+            asked = self.run_main(*approved, pressure=True, busy=busy, fails=fails)
+            self.assertEqual([mode for account, mode in asked if account == "ubuntu"],
+                             ["--watch", "--tidy", "--list", "--remove", "--clean-builds"])
+            self.assertEqual({mode for account, mode in asked if account == "ejc3"}, {fails[0][1]})
+
+    def test_no_worker_starts_once_the_run_s_time_is_up(self):
+        for calls in range(1, 8):
+            now = iter([0] * calls)
+            asked = self.run_main("--apply", "--removals-approved", "yes", pressure=True,
+                                  clock=lambda now=now: next(now, host.RUN_SECONDS))
+            self.assertLess(len(asked), calls)
 
     def test_a_first_run_can_be_one_account(self):
         asked = self.run_main("--apply", "--removals-approved", "yes", "--only", "ejc3", "--limit", "1")

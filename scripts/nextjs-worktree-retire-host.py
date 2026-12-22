@@ -347,32 +347,40 @@ def main():
             accounts = [args.only]
         incomplete = set()
 
-        def busy_accounts(names):
-            """Host processes come and go unseen by the worker's hourly watch, so it starts again after one."""
-            found = host_busy_accounts(names)
-            if args.apply:
-                for account in sorted(found):
-                    query_worker(account, "--unwatch")
-            return found
-
-        for account in accounts if args.apply else ():
-            try:
-                if not busy_accounts([account]):
-                    # First, and on its own: an hour without this look starts the watch again.
-                    query_worker(account, "--watch")
-                    if removing:
-                        # Nothing may stay half done, or held past its time.
-                        tidy(account, query_worker)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                print(f"nextjs-worktree-prune: {account} not looked at or tidied ({type(error).__name__})")
-                incomplete.add(account)
-
         def proceed():
             return time.monotonic() < start + RUN_SECONDS
 
+        def query(account, *argv):
+            if not proceed():
+                raise TimeoutError("no time left in this run")
+            return query_worker(account, *argv)
+
+        def busy_accounts(names):
+            """Host processes come and go unseen by the worker's hourly watch, so it starts again after one."""
+            found = host_busy_accounts(names)
+            for account in sorted(found) if args.apply else ():
+                try:
+                    query(account, "--unwatch")
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    print(f"nextjs-worktree-prune: {account}'s watch not restarted ({type(error).__name__})")
+                    incomplete.add(account)
+            return found
+
+        # The looks first, for every account: an hour without one starts an account's watch again.
+        # Then nothing may stay half done, or held past its time.
+        for step in (("look", lambda account: query(account, "--watch")), *(
+                (("tidy", lambda account: tidy(account, query)),) if removing else ())) if args.apply else ():
+            for account in accounts:
+                try:
+                    if account not in incomplete and not busy_accounts([account]):
+                        step[1](account)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    print(f"nextjs-worktree-prune: {account} {step[0]} failed ({type(error).__name__})")
+                    incomplete.add(account)
+
         ready = [account for account in accounts if account not in incomplete]
         try:
-            clean(ready, query_worker, proceed, removing, busy_accounts, args.limit)
+            clean(ready, query, proceed, removing, busy_accounts, args.limit)
         except IncompleteAccounts as error:
             incomplete.update(error.args)
         if args.apply and not removing:
@@ -382,7 +390,7 @@ def main():
             if account in incomplete or not pressured() or busy_accounts([account]):
                 continue
             try:
-                clean_builds(account, query_worker, pressured, removing, start + RUN_SECONDS)
+                clean_builds(account, query, pressured, removing, start + RUN_SECONDS)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f"nextjs-worktree-prune: {account} build output not cleaned ({type(error).__name__})")
                 incomplete.add(account)

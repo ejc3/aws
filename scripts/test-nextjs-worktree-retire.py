@@ -2,6 +2,7 @@
 """Exercise the cleanup worker against real isolated Git repositories."""
 import contextlib
 import email.utils
+import errno
 import importlib.util
 import io
 import json
@@ -732,6 +733,33 @@ class DecisionTests(Fixture):
         WORKER.forget_watch(self.home)
         self.assertEqual(self.listing()["kept"], {"watched": 1})
 
+    def test_github_out_of_reach_does_not_start_the_watch_again(self):
+        self.watch_daily()
+        self.finished("feature")
+        for _ in range(8):
+            self.tidy(1)
+        self.later += DAY
+        with mock.patch.object(WORKER, "clock_agrees", return_value=False):
+            WORKER.watch(self.home, self.uid)
+        self.assertEqual(len(self.list()), 1)
+
+    def test_a_process_that_exits_during_the_look_does_not_stop_it(self):
+        proc = self.process(namespace="mnt:[2]")
+        (proc / "status").write_text(f"Uid:\t{self.uid}\t{self.uid}\t{self.uid}\t{self.uid}\nState:\tZ (zombie)\nThreads:\t1\n")
+        real = WORKER.mounts_of
+
+        def mounts_of(where):
+            if where == proc:
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return real(where)
+
+        with mock.patch.object(WORKER, "mounts_of", mounts_of):
+            WORKER.protected_paths(self.home, self.uid)
+            # One that is still running, and hides where it is, stops the look as before.
+            (proc / "status").write_text(f"Uid:\t{self.uid}\t{self.uid}\t{self.uid}\t{self.uid}\nState:\tS\nThreads:\t1\n")
+            with mock.patch.object(WORKER.time, "sleep"), self.assertRaises(OSError):
+                WORKER.protected_paths(self.home, self.uid)
+
     def test_a_watch_with_a_gap_or_a_wrong_clock_starts_again(self):
         self.watch_daily()
         self.finished("feature")
@@ -862,6 +890,35 @@ class DecisionTests(Fixture):
                 {"type": "tool_use", "id": "t2", "input": {"command": "cd feature"}}]}}) + "\n")
         os.utime(file, (self.later, self.later))
         self.assertEqual(self.listing()["kept"], {"claimed": 1})
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_what_is_closed_to_the_account_does_not_stop_the_listing(self):
+        self.finished("feature")
+        database = self.repo / "pgdata"
+        tool = self.home / ".local/bin/tool"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("feature\n")
+        database.mkdir()
+        for closed in (database, tool):
+            closed.chmod(0)
+            self.addCleanup(closed.chmod, 0o700)
+        self.assertEqual(len(self.list()), 1)
+        tool.chmod(0o700)
+        self.assertEqual(self.listing()["kept"], {"claimed": 1})
+
+    def test_a_record_larger_than_the_limit_is_read_line_by_line(self):
+        self.finished("feature")
+        self.finished("other")
+        for _ in range(40):
+            self.session({"type": "user", "message": {"content": [{"type": "tool_result", "content": "feature " * 50}]}})
+        with mock.patch.object(WORKER, "STORE_LIMIT", 2000):
+            self.assertEqual(len(self.list()), 2)
+            self.session({"type": "assistant", "message": {"content": "in feature"}})
+            self.assertEqual(self.listing()["kept"], {"claimed": 1})
+            # One line past the limit is not skipped.
+            self.session({"type": "assistant", "message": {"content": "x" * 300_000 + " other"}})
+            with self.assertRaises(WORKER.Incomplete):
+                self.listing()
 
     def test_an_unreadable_record_stops_the_listing(self):
         if not self.uid:
@@ -2029,8 +2086,8 @@ class RetireTests(Fixture):
             self.go(path)
             damage(self.archived()[0])
             outcome = self.tidy(4)
-            self.assertFalse(outcome.get("finished"))
-            self.assertTrue(path.exists() or self.held())
+            self.assertEqual(outcome, {"restored": 1})
+            self.assertTrue(path.exists())
             self.tearDown(), self.doCleanups(), self.setUp()
 
     def test_an_archive_still_needed_never_expires(self):

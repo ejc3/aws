@@ -24,6 +24,7 @@ import contextlib
 import dataclasses
 import datetime
 import email.utils
+import errno
 import fcntl
 import fnmatch
 import gzip
@@ -207,7 +208,8 @@ def owned(path, uid, device):
         return False
 
 
-def run(home, argv, timeout=TIMEOUT, *, limit=None, data=None, ok=(0,), env=None):
+def run(home, argv, timeout=TIMEOUT, *, limit=None, data=None, ok=(0,), env=None, each=None):
+    """Its output, or None if it failed. With `each`, that gets the output line by line, and the limit is one line's."""
     # Git and gh may use the account's own credentials, never inherited AWS or Git
     # routing variables. Do not put repository stderr, URLs or API bodies in logs.
     env = {
@@ -249,12 +251,17 @@ def run(home, argv, timeout=TIMEOUT, *, limit=None, data=None, ok=(0,), env=None
                 remaining = end - time.monotonic()
                 if remaining <= 0 or not poll.select(remaining):
                     raise Incomplete("command timed out")
-                block = os.read(p.stdout.fileno(), min(65536, limit - len(out) + 1))
+                block = os.read(p.stdout.fileno(), 65536)
                 if not block:
                     break
-                if len(block) + len(out) > limit:
-                    raise Incomplete("command output exceeded limit")
                 out.extend(block)
+                if each and b"\n" in block:
+                    *lines, rest = bytes(out).split(b"\n")
+                    out = bytearray(rest)
+                    for line in lines:
+                        each(line)
+                if len(out) > limit:
+                    raise Incomplete("command output exceeded limit")
         try:
             status = p.wait(timeout=max(0, end - time.monotonic()))
         except subprocess.TimeoutExpired:
@@ -882,6 +889,15 @@ def lone_zombie(proc, inode):
         return False
 
 
+def exited(proc, inode):
+    """It has gone, or goes within a second: its mounts are given up a moment before it counts as a zombie."""
+    for _ in range(50):
+        if lone_zombie(proc, inode) or not proc.exists():
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def mounts_of(proc):
     """[(mountpoint, major:minor, path inside that filesystem)] of a process, deepest mountpoint first."""
     rows = []
@@ -978,7 +994,12 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None, alo
                     theirs = os.readlink(proc / "ns/mnt")
                     if theirs != namespace:
                         if theirs not in foreign:
-                            foreign[theirs] = mounts_of(proc)
+                            try:
+                                foreign[theirs] = mounts_of(proc)
+                            except OSError as error:
+                                if error.errno == errno.EINVAL and exited(proc, entry.inode()):
+                                    continue
+                                raise
                             # A directory bound into a container is in use even before anything opens it.
                             for point, _, _ in foreign[theirs]:
                                 seen = seen_at(point, foreign[theirs], home, ours)
@@ -1349,7 +1370,7 @@ def claims(home, uid, device, wanted, since):
     recent, settings = [], []
 
     def fail(error):
-        if not isinstance(error, FileNotFoundError):
+        if not isinstance(error, FileNotFoundError) and not (group is settings and isinstance(error, PermissionError)):
             raise Incomplete("session records could not be read") from error
 
     with as_owner():
@@ -1373,15 +1394,17 @@ def claims(home, uid, device, wanted, since):
                         continue
                     if group is settings and info.st_size > SETTING_LIMIT and file.name != ".claude.json":
                         continue  # a program, not a script
+                    if group is settings and not os.access(file, os.R_OK, effective_ids=True):
+                        continue  # closed to the account, so nothing it runs can use it
                     if stat.S_ISREG(info.st_mode) and (group is settings or info.st_mtime >= since):
                         group.append((file, info.st_mtime))
                     if len(group) > SESSION_FILES:
                         raise Incomplete("too many session records")
     needles = [word for name in sorted(names) for word in ("-e", os.fsdecode(name))]
 
-    def grep(options, files, limit=None):
+    def grep(options, files, limit=None, each=None):
         out = run(home, ["/usr/bin/grep", "-a", "-F", *options, *needles, "--", *files],
-                  timeout=RANK_SECONDS / 2, limit=limit, ok=(0, 1))
+                  timeout=RANK_SECONDS / 2, limit=limit, ok=(0, 1), each=each)
         if out is not None:
             return out
         # A record may be deleted or replaced while this runs; one that is still there must be readable.
@@ -1407,7 +1430,11 @@ def claims(home, uid, device, wanted, since):
             listed |= set(grep(["-o", "-h"], [hit], REMOTE_LIMIT).split(b"\n")) & names
             continue
         dated, copies = set(), {}
-        for line in filter(None, grep(["-h"], [hit], STORE_LIMIT).split(b"\n")):
+
+        def read(line):
+            # Line by line: one session's record can be gigabytes.
+            if not any(name in line for name in names - found):
+                return
             entry = None
             try:
                 entry = json.loads(line)
@@ -1415,16 +1442,18 @@ def claims(home, uid, device, wanted, since):
                 if entry["type"] == "api-request-blob":
                     # Claude Code's undated second copy of a message. What an agent did is also in a dated
                     # entry of the same file, which holds the same name; a call that is not counts below.
-                    copies.update(calls)
-                    continue
-                dated |= calls.keys()
+                    copies.update((call, named_in(said_there, names)) for call, said_there in calls.items())
+                    return
+                dated.update(calls)
                 stamp = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
             except (ValueError, KeyError, TypeError, AttributeError):
                 stamp = changed.get(Path(hit), since)
             if stamp >= since:
-                found |= named_in(line if entry is None else spoken(entry), names)
+                found.update(named_in(line if entry is None else spoken(entry), names))
+
+        read(grep(["-h"], [hit], STORE_LIMIT, read))
         for call in copies.keys() - dated:
-            found |= named_in(copies[call], names)
+            found |= copies[call]
     return {os.fsdecode(n): "claimed" if n in found else "listed" for n in found | listed}
 
 
@@ -1442,7 +1471,8 @@ def links_into(home, places):
     found = []
 
     def fail(error):
-        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+        # A folder closed to the account, such as a container's database, holds no link it could follow either.
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError, PermissionError)):
             raise Incomplete("links could not be read") from error
 
     with as_owner():
@@ -1979,8 +2009,7 @@ def watch(home, uid, *, inspect_all=False):
     forget_watch(home)  # a look that fails may have missed somebody
     paths = [Path(record["worktree"]) for repo in roots(home, uid, device) for record in worktrees(home, repo)]
     in_use = protected_paths(home, uid, inspect_all, paths, alone=False)
-    if not clock_agrees(home):
-        raise Incomplete(CLOCK_WRONG)
+    clock_agrees(home)  # raises if they disagree; GitHub out of reach says nothing about who is here
     now = wall()
     note_watch(home, uid, device, now, {str(p): quiet.get(str(p), now) for p in paths if not protected(p, in_use)})
 
@@ -2068,7 +2097,10 @@ def finish(scan, state):
 def verify_archive(home, uid, device, state):
     """The archive is there, unchanged, and the clone still has every object it was pinned for."""
     with as_owner():
-        fd = os.open(state["archive"], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fd = os.open(state["archive"], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            raise NotIdle("archive") from None
         with os.fdopen(fd, "rb") as stream:
             whole = file_sha256(stream)
     pinned = pins(home, state["repository"], state["id"])
