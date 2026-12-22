@@ -193,7 +193,11 @@ resource "aws_lambda_function" "runner_webhook_front" {
   # 9 of them within 0.32 seconds at 14:10:04Z. With 20 executions a burst of 20 arriving
   # together runs at once even if every execution starts cold. It also bounds how fast a
   # flood of signed deliveries can fill the webhook's queue.
-  reserved_concurrent_executions = 20
+  # 100 since 2026-12-22: one dolphin-labs merge queue run now creates 51 jobs in the same second. At 20 the front
+  # throttled 13 deliveries of 10:01 that day; GitHub does not send one again, so 13 jobs of that run had no host launched
+  # for them, took their siblings', and nine others waited six to ten minutes. 47 were lost by 10:30 that day and 70 the
+  # day before. 100 takes two such runs at once; an execution lasts about 0.3 s.
+  reserved_concurrent_executions = 100
 
   environment {
     variables = {
@@ -211,6 +215,24 @@ resource "aws_lambda_function" "runner_webhook_front" {
   }
 
   depends_on = [aws_iam_role_policy.runner_webhook_front]
+}
+
+# Every throttled delivery is lost (GitHub does not send it again), and its job then waits for the poll to find it.
+resource "aws_cloudwatch_metric_alarm" "runner_webhook_front_throttles" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-runner-webhook-front-throttles"
+  alarm_description   = "github-runner-webhook-front throttled GitHub deliveries: each is a job no runner was launched for. Raise its reserved concurrency (runner-webhook-front.tf)."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Throttles"
+  dimensions          = { FunctionName = aws_lambda_function.runner_webhook_front[0].function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
 }
 
 resource "aws_lambda_permission" "runner_webhook_front" {
