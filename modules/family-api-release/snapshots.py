@@ -55,6 +55,11 @@ def mark(name, now):
     return {"Key": NOTICE, "Value": f"{now.isoformat()} {sha256(name.encode()).hexdigest()}"}
 
 
+def checked_tag(key, value):
+    # RDS accepts a key-only tag for an absent value; a supplied value must have at least one character.
+    return {"Key": key, "Value": value} if value else {"Key": key}
+
+
 def noticed(tags, name, taken, now):
     """When this gave notice of this very snapshot, or None. Copying one can copy its tags, and a time that
     cannot be is no notice either."""
@@ -125,8 +130,8 @@ def clean(rds, now, report=lambda *_: None):
             if end:
                 # RDS checks the live hold tags against this decision when authorizing the deletion.
                 rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[
-                    {"Key": CHECKED_HOLD, "Value": tags.get(HOLD, "")},
-                    {"Key": CHECKED_UNTIL, "Value": tags.get(OWNER_UNTIL, "absent")},
+                    checked_tag(CHECKED_HOLD, tags.get(HOLD)),
+                    checked_tag(CHECKED_UNTIL, tags.get(OWNER_UNTIL, "absent")),
                 ])
                 rds.delete_db_snapshot(DBSnapshotIdentifier=name)
                 deleted.append(name)

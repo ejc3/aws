@@ -39,11 +39,11 @@ class Rds:
             yield {"DBSnapshots": [{"DBSnapshotIdentifier": name, "DBSnapshotArn": f"arn:{name}", **said}]}
 
     def add_tags_to_resource(self, *, ResourceName, Tags):
-        assert all(len(tag["Value"]) <= 256 for tag in Tags), "RDS's own limit"
+        assert all("Value" not in tag or 1 <= len(tag["Value"]) <= 256 for tag in Tags), "RDS's own limit"
         name = ResourceName.removeprefix("arn:")
         self.kept[name].setdefault("TagList", [])
         for tag in Tags:
-            self.tag(name, tag["Key"], tag["Value"])
+            self.tag(name, tag["Key"], tag.get("Value", ""))
 
     def delete_db_snapshot(self, *, DBSnapshotIdentifier):
         if DBSnapshotIdentifier in self.stuck:
@@ -99,6 +99,23 @@ class SnapshotTests(unittest.TestCase):
         rds.list_tags_for_resource.return_value = {"TagList": []}
         self.assertEqual(run(rds, 7)[1], "")
         self.assertNotIn(RELEASE, rds.kept)
+
+    def test_retry_overwrites_old_checked_tags_after_a_hold_changes_or_is_removed(self):
+        rds = Rds({RELEASE: 0}, stuck=[RELEASE])
+        rds.tag(RELEASE, snapshots.HOLD, "old incident")
+        rds.tag(RELEASE, snapshots.OWNER_UNTIL, "2026-01-02")
+        self.assertIn(RELEASE, run(rds, 8)[1])  # old markers persist after deletion fails
+        rds.tag(RELEASE, snapshots.HOLD, "new incident")
+        rds.tag(RELEASE, snapshots.OWNER_UNTIL, "2026-02-15")
+        self.assertEqual(run(rds, 9)[0]["SnapshotsHeld"], 1)
+        rds.tag(RELEASE, snapshots.HOLD, None)
+        rds.tag(RELEASE, snapshots.OWNER_UNTIL, None)
+        with mock.patch.object(rds, "add_tags_to_resource", wraps=rds.add_tags_to_resource) as write:
+            self.assertIn(RELEASE, run(rds, 10)[1])
+            write.assert_called_once_with(ResourceName=f"arn:{RELEASE}", Tags=[
+                {"Key": snapshots.CHECKED_HOLD}, {"Key": snapshots.CHECKED_UNTIL, "Value": "absent"}])
+        tags = {tag["Key"]: tag.get("Value") for tag in rds.kept[RELEASE]["TagList"]}
+        self.assertEqual((tags[snapshots.CHECKED_HOLD], tags[snapshots.CHECKED_UNTIL]), ("", "absent"))
 
     def test_a_releases_snapshot_goes_at_seven_days_without_notice(self):
         rds = Rds({RELEASE: 0, "family-prod-predeploy-2-1": 32, "family-prod-predeploy-3-1": 34, "family-prod-predeploy-4-1": None})

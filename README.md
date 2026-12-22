@@ -354,7 +354,7 @@ runs twice a day and ends every manual snapshot:
 - **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
   `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
   date keeps the snapshot and fails every run until it is put right.
-- **A snapshot of another database, or one with no original date,** can contain older restored rows. It expires on the normal
+- **A snapshot of another database with a known original date** can contain older restored rows. It expires on the original
   seven-day schedule unless the owner supplies both the incident reason and an explicit end date based on the restore point.
   `family-prod-snapshot-unknown` reports it twice a day. If a restored database takes over the `family-prod` name, reconcile pending
   deletions against the restore point before resuming releases.
