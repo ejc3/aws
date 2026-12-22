@@ -1277,8 +1277,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
   treat_missing_data  = "notBreaching"
 }
 
-# What people feel: a job of any size still queued after 5 minutes, not counting time when its repo was at a cap or the job
-# waited for the production or KVM lane. The tick measures it (WaitingWithRoomSeconds) from GitHub's own record of the job,
+# What people feel: a job of any size still queued after 5 minutes, not counting time when its repo or the pool was at a cap or
+# the job waited for the production or KVM lane. The tick measures it (WaitingWithRoomSeconds) from GitHub's own record of the job,
 # also when a host is said to be on its way, because another job may have taken that host. By the logs of 2026-12-22, 11:22
 # to 12:42, 4 to 9 of 422 jobs waited so long (the pool's size is known only every two minutes); the longest took 421 s.
 resource "aws_cloudwatch_metric_alarm" "app_runner_waiting_with_room" {

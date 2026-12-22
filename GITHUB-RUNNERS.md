@@ -1045,9 +1045,11 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     Before this it started again at the oldest run every minute: none of 71 ticks read the queue to the end from 11:20 to
     12:41 on 2026-12-22, and a job whose host was taken waited 338 s with room in the pool.
     A run that cannot be read goes behind the others; after three in one tick the repo's find fails.
-  - **Waiting with room.** `WaitingWithRoomSeconds` (per label, every tick) is the longest wait of a job this tick read as
-    queued, counted from when it was queued or, if later, when its repo was last refused at a cap or it last waited for
-    the production or KVM lane. A job with a host on its way counts too, since another job may have taken that host.
+  - **Waiting with room.** `WaitingWithRoomSeconds` (per label, every tick) is the longest wait of a queued job, counted
+    from when it was queued or, if later, when its repo or the pool was last refused at a cap, or it last waited for the
+    production or KVM lane. A job with a host on its way counts too, since another job may have taken that host; a KVM
+    job's metal host may boot in peace. A wait over 4 minutes counts only once GitHub's own record of the job confirms
+    it, at up to 3 calls a label and tick.
     `github-app-runner-waiting-with-room-dolphin` fires over 5 minutes; the log line names the job.
   - **Quiet runs (#1435).** Since #1445 the tick also reads the in-progress runs, up to 30 calls a repo, which is how it
     sees that a job's host was taken by a sibling. It reads the queued runs first, oldest first, and on 2026-12-22 at least

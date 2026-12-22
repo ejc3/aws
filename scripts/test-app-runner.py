@@ -2364,7 +2364,9 @@ class TickTests(unittest.TestCase):
         self.assertEqual(self.metric(app, "PollerQueuedUnlaunched", "dolphin"), 0)
         self.assertIn(f"{DOLPHIN}: tick {{'exists': 10, 'launched': 1}}", log)
         job_reads = [c for c in fake.calls if re.search(r"/actions/jobs/(5[1-9]|60)$", c[1])]
-        self.assertEqual(job_reads, [], "a job with a live host is settled from one listing, not a call per job")
+        self.assertEqual(len(job_reads), 1, "settled from one listing, not a call per job; one call confirms the longest wait")
+        self.assertGreater(fake.calls.index(job_reads[0]), max(i for i, c in enumerate(fake.calls) if c[1].endswith("/jobs/61")),
+                           "after the launches")
 
     def test_a_job_whose_host_has_gone_is_still_launched_for(self):
         # Only a live host covers a job: one that has terminated (its job cancelled, AWS took it) does not.
@@ -2649,13 +2651,91 @@ class TickTests(unittest.TestCase):
             found = app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False])
         self.assertEqual(set(found), {"61"}, "51 started, and run 7 is in neither list")
 
-    def test_a_job_not_seen_queued_in_this_tick_is_not_said_to_wait(self):
+    def covered_jobs(self, app, records, size="l", repo=DOLPHIN):
+        """Remembered jobs {id: (seconds queued, its own record)}, each with a host said to be on its way."""
+        self.queued_run(app, run=5, jobs=(), repo=repo)
+        self.remember(app, repo=repo, runs={5: 30}, jobs={j: (size, ago, 5) for j, (ago, _) in records.items()})
+        self.asked = []
+        def record(j, answer):
+            def read():
+                self.asked.append(j)
+                if isinstance(answer, Exception):
+                    raise answer
+                return {"id": j, "status": answer, "runner_name": None if answer == "queued" else "i-1"}
+            return read
+        self.answering(app, {f"/actions/jobs/{j}": record(j, answer) for j, (_, answer) in records.items()})
+        return mock.patch.object(app, "tick_covered", return_value={(repo, str(j)) for j in records})
+
+    def test_a_long_wait_counts_only_when_the_jobs_own_record_still_says_queued(self):
+        """The lists can call a job queued long after its host took it (#531)."""
+        gone = urllib.error.HTTPError("u", 404, "gone", {}, None)
+        for records, waited, asked, kept in (
+                ({51: (360, "queued")}, 360, [51], ["51"]),
+                ({51: (360, "in_progress"), 52: (330, "queued")}, 330, [51, 52], ["52"]),
+                ({51: (360, gone), 52: (100, "queued")}, 100, [51], ["52"]),
+                ({51: (360, urllib.error.URLError("down")), 52: (100, "queued")}, 100, [51], ["51", "52"]),
+                ({n: (400 - n, "completed") for n in range(51, 56)}, 0, [51, 52, 53], ["54", "55"])):
+            with self.subTest(records):
+                app, *_ = load_app()
+                with self.covered_jobs(app, records):
+                    self.tick(app)
+                self.assertEqual((self.waited(app), self.asked), (waited, asked))
+                self.assertEqual(sorted(self.remembered(app)["jobs"]), kept, "one that has started is forgotten")
+
+    def test_a_wait_that_ends_with_the_pools_last_place_still_counts(self):
         app, *_ = load_app()
-        self.queued_run(app, run=5, jobs=())
-        self.remember(app, runs={5: 60}, jobs={51: ("l", 360, 5)})
-        with self.outcome(app, {"51": None}):
+        self.waiting_job(app)
+        self.queued_run(app, run=6, jobs=(61,))
+        with self.outcome(app, {"51": "launched", "61": "cap"}):
             self.tick(app)
-        self.assertEqual(self.waited(app), 0, "it may have started since")
+        self.assertEqual(self.waited(app), 1200)
+
+    def test_a_kvm_job_whose_metal_host_boots_is_not_said_to_wait(self):
+        app, *_ = load_app()
+        with self.covered_jobs(app, {51: (480, "queued")}, size=app.KVM_SIZE):
+            self.tick(app)
+        self.assertEqual((self.waited(app), self.asked), (0, []))
+        self.assertIn("51", self.remembered(app)["held"], "and if it loses the host, the wait counts from now")
+
+    def test_a_full_pool_holds_for_all_its_repos_and_a_repos_own_cap_for_that_repo(self):
+        films = "dolphin-labs-hq/dolphin-films"
+        for group_cap, waited in ((True, 0), (False, 360)):
+            with self.subTest(group_cap):
+                app, *_ = load_app()
+                with mock.patch.dict(os.environ, {"REPOS": json.dumps({
+                        DOLPHIN: dict(REPOS[DOLPHIN], budget_group="dolphin"), films: dict(REPOS[DOLPHIN], budget_group="dolphin")})}):
+                    self.queued_run(app, run=6, jobs=(61,))
+                    app.GROUP_CAP[0] = True   # left by an earlier job
+                    def full(*args, **kw):
+                        app.GROUP_CAP[0] |= group_cap
+                        return {"outcome": "cap"}
+                    with self.covered_jobs(app, {51: (360, "queued")}, repo=films), mock.patch.object(app, "deliver", side_effect=full):
+                        self.tick(app)
+                self.assertEqual(self.waited(app), waited)
+
+    def test_a_repo_whose_find_failed_stops_at_its_first_failed_launch(self):
+        app, *_ = load_app()
+        self.remember(app, runs={5: 30}, jobs={j: ("l", 90, 5) for j in range(51, 60)})
+        asked = []
+        def down():
+            asked.append(1)
+            raise urllib.error.URLError("timed out")
+        self.answering(app, {f"/repos/{DOLPHIN}/": down})
+        with self.assertRaises(RuntimeError):
+            self.tick(app)
+        self.assertEqual(len(asked), 2, "one list of runs, then one job")
+        self.assertEqual(len(self.remembered(app)["jobs"]), 9)
+
+    def test_a_quiet_run_read_only_in_part_leaves_the_queue_unread(self):
+        app, *_ = load_app()
+        self.quiet_run(app, 4, read_ago=600)
+        ours = [{"id": 1000 + n, "status": "queued", "labels": self.LABELS} for n in range(100)]
+        self.answering(app, {"/runs/4/jobs?filter=latest&per_page=100&page=1": lambda: {"jobs": ours},
+                             "/runs/4/jobs?filter=latest&per_page=100&page=2": self.raising(urllib.error.URLError("down"))})
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertFalse(complete[0])
 
     def test_a_queue_with_a_quiet_run_long_unread_was_not_read_to_the_end(self):
         app, *_ = load_app()
@@ -3920,6 +4000,7 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
                     token.assert_not_called()
                 # #1250: each backstop refusal is counted under its own reason.
                 self.assertEqual(app.REFUSALS, {"pool-hosts" if sizes[0] == "s" else "pool-vcpus": 1})
+                self.assertTrue(app.GROUP_CAP[0], "the pool's cap, not the repo's")
 
     def test_cross_repo_spot_attribution_and_cleanup_remain_inside_the_group(self):
         app, ec2 = self.load()
