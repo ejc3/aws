@@ -2217,8 +2217,8 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   the renders pointer's build record shows a boot line without `numa=off`, which came with the role. The publisher moves
   both templates in one transaction and refuses an image without the role's proof (`starts_unit`). A new Purpose must join
   the budget (`fcvm_fleet_budget_purposes`) and the guard associations (`linux-ip-options.tf`, whose five values per target
-  are now all used). `scripts/test-fcvm-fleet-starts.py` renders the coordinator's policies and decides launches (needs
-  `terraform`), and `terraform -chdir=modules/fcvm-fleet-region test` checks when each class exists; neither runs in CI.
+  are now all used). `scripts/test-fcvm-fleet-starts.py` renders the coordinator's policies and decides launches, and
+  `terraform -chdir=modules/fcvm-fleet-region test` checks when each class exists (`drift.yml`'s `validate` job runs both).
 - The coordinator's task role may launch EC2 only from the tile and host templates (hosts through `ec2:CreateFleet`),
   referencing only their AMIs and the fleet's subnets and group (by exact ARN), only as each template's own types and
   tagged `Purpose=fcvm-fleet-tile` or `fcvm-fleet-host`; terminate only instances so tagged; pass only the host and tile
