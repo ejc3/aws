@@ -863,7 +863,7 @@ locals {
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
       aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
       aws_cloudwatch_metric_alarm.app_runner_tick_silent, aws_cloudwatch_metric_alarm.app_runner_lq_starved,
-    aws_cloudwatch_metric_alarm.app_runner_decision_lock, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
+    aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
     [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
     [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
     aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
@@ -1053,25 +1053,11 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   treat_missing_data  = "notBreaching"
 }
 
-# Deliveries hitting the capped decision-lock wait (app_runner.py LOCK_MAX_WAIT_SECONDS, #1404) across two consecutive
-# five-minute periods: sustained lock contention is shedding webhook launches onto the tick/reconcile.
-resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" {
-  count               = var.enable_github_runner ? 1 : 0
-  alarm_name          = "github-app-runner-decision-lock"
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  evaluation_periods  = 2
-  datapoints_to_alarm = 2
-  threshold           = 1
-  alarm_description   = "App runner deliveries hit the decision-lock wait cap (LaunchRefusals Reason=decision-lock) across 10+ minutes (#1404)"
-  alarm_actions       = local.runner_stall_actions
-  ok_actions          = local.runner_stall_actions
-  namespace           = "GitHubAppRunner"
-  metric_name         = "LaunchRefusals"
-  dimensions          = { Reason = "decision-lock" }
-  statistic           = "Sum"
-  period              = 300
-  treat_missing_data  = "notBreaching"
-}
+# LaunchRefusals Reason=decision-lock has no alarm on purpose. It counts decisions of the deliveries, the reconcile and the
+# tick that waited out the lock (app_runner.py LOCK_MAX_WAIT_SECONDS, #1404); the tick looks at the job again. From
+# 2026-12-21 00:00Z to 12-22 11:00Z it was above 0 in 16 of 35 hours, and no count told harm from habit: 3 in five minutes
+# came with refused jobs waiting 5 to 10 minutes while the pool mostly had room (09:40, 10:50), 5 with one that waited
+# 35 s (04:05). The harm itself has an alarm, app_runner_lq_starved. Read this metric to explain that one.
 
 # A runner region that refused a launch outright (an authorization, an image: Reason=fallback-refused), which the launch
 # fell back from, in two five-minute periods running. Jobs still run in the next region, so nothing queues and the

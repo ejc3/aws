@@ -1234,9 +1234,8 @@ class ParallelDeliveryTests(unittest.TestCase):
         self.assertGreaterEqual(waited, app.LOCK_MAX_WAIT_SECONDS, "waits up to the decision-lock cap")
         self.assertLess(waited, app.LOCK_MAX_WAIT_SECONDS + 2, "caps the wait well below the invocation deadline so slots recycle (#1404)")
         self.assertEqual(self.lock_refusals(app), [1])
-        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" \{.*?\n\}', APP_TF, re.S)
-        self.assertIsNotNone(alarm)
-        self.assertIn('dimensions          = { Reason = "decision-lock" }', alarm.group())
+        # The metric has no alarm: no count of it told a harmful hour from a normal one (runner-app.tf).
+        self.assertNotIn('{ Reason = "decision-lock" }', APP_TF)
 
     def test_a_stale_job_record_is_reread_under_the_lock_after_a_long_lock_wait(self):
         # #1404: a delivery that waited > LOCK_STALE_RECORD_SECONDS for the lock re-checks GitHub under the lock
