@@ -2874,6 +2874,44 @@ class OpenJobsTests(unittest.TestCase):
         self.assertLess(max(tries), 86400)
         self.assertEqual(self.jobs(app), {}, "GitHub fails a job queued for a day")
 
+    def test_a_job_whose_launches_keep_failing_takes_no_room_from_the_others(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.entry(app, 7, age=900, failures=5, sent=self.T0 - 5), self.entry(app, 8)
+        self.assertEqual(self.sweep(app)[0], ["8"])
+        self.assertEqual([k for _, k in app.fake_dynamo.items if k.startswith("full#")], [])
+
+    def test_two_readers_of_one_start_deal_with_the_machine_once(self):
+        """The same event twice at the same moment: neither sees the other's mark in what it read."""
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.entry(app, 7)
+        app.note_start(DOLPHIN, 8, "i-1")
+        books = [app.read_open(app.config()[0]) for _ in range(2)]
+        self.assertEqual([app.note_taken(book, ec2.instances) for book in books], [["i-1"], []])
+
+    def test_a_job_is_not_sent_while_its_lost_machine_still_settles(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7, age_min=0.5)
+        self.entry(app, 7)
+        self.started(app, 8, "i-1")
+        self.assertEqual((ec2.launched, self.sweep(app)[0]), ([], []), "decide() would answer 'host taken'")
+        app.now = lambda: NOW + timedelta(seconds=31)
+        self.assertEqual(self.sweep(app)[0], ["7"])
+
+    def test_an_update_brings_back_no_job_that_has_left_the_list(self):
+        app, _ = self.app()
+        started, gone = self.entry(app, 7), self.entry(app, 8)
+        app.note_start(DOLPHIN, 7, "i-1")
+        app.delete_open(f"{DOLPHIN}#8")
+        self.assertEqual([app.save_entry(started), app.save_entry(gone), self.jobs(app)], [False, False, {}])
+
+    def test_a_machine_long_up_does_not_count_as_free(self):
+        for age_min, sent in ((2, []), (4, ["7"])):
+            app, ec2 = self.app()
+            self.host(ec2, "i-1", 9, age_min=age_min)   # no event said that it started a job
+            self.entry(app, 7)
+            self.assertEqual(self.sweep(app)[0], sent)
+
     def test_an_outage_does_not_count_against_the_jobs_that_waited_through_it(self):
         app, ec2 = self.app(max_hosts=9)
         for n in range(1, 6):

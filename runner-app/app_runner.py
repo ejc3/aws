@@ -3760,7 +3760,7 @@ def with_room(repos, book, hosts, jobs):
             count(tag(host, 'Repo'), tag(host, 'Size'), host_vcpus(host, repos[tag(host, 'Repo')]))
     up = {(tag(h, 'Repo'), tag(h, 'JobId')) for h in hosts}
     for key, e in book['jobs'].items():
-        if key not in up and t - e['sent'] < SENT_SECONDS:
+        if key not in up and t - e['sent'] < SENT_SECONDS and not e['failures']:   # one that keeps failing takes no room
             count(e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
     fits, throttled, reserved, blocked = [], {}, {}, {}
     for e in jobs:
