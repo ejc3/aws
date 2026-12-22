@@ -9,7 +9,8 @@
 # request, log or chat:
 #   - family-stage/check, administration only: what README.md ("Family staging's checking account") pipes into the
 #     Family account, where the staging API reads it, and into the script that makes its household;
-#   - FAMILY_STAGE_CHECK in dolphin-labs' `cloudflare-deploy` environment, which admits `main` only. Both checks that sign in
+#   - FAMILY_STAGE_CHECK_ADDRESS and FAMILY_STAGE_CHECK_CODE in dolphin-labs' `cloudflare-deploy` environment, which admits
+#     `main` only. They are two secrets because GitHub masks a whole secret and not a part of one in a log. Both checks that sign in
 #     run there (the web deploy's and the smoke test), and a job has one environment. Other deploys use that environment too,
 #     and it holds the review address already (family-stage-check.tf).
 #
@@ -29,7 +30,8 @@ resource "random_password" "family_stage_check_code" {
 }
 
 locals {
-  family_stage_check_account = "check-${random_password.family_stage_check_name.result}@family-smoke.invalid ${random_password.family_stage_check_code.result}"
+  family_stage_check_address = "check-${random_password.family_stage_check_name.result}@family-smoke.invalid"
+  family_stage_check_code    = random_password.family_stage_check_code.result
 }
 
 resource "aws_secretsmanager_secret" "family_stage_check" {
@@ -57,18 +59,29 @@ resource "aws_secretsmanager_secret_policy" "family_stage_check" {
 
 resource "aws_secretsmanager_secret_version" "family_stage_check" {
   secret_id     = aws_secretsmanager_secret.family_stage_check.id
-  secret_string = jsonencode({ FAMILY_CHECK = local.family_stage_check_account })
+  secret_string = jsonencode({ FAMILY_CHECK = "${local.family_stage_check_address} ${local.family_stage_check_code}" })
 
   # Never in the container before it is closed to everyone but administration.
   depends_on = [aws_secretsmanager_secret_policy.family_stage_check]
 }
 
-resource "github_actions_environment_secret" "family_stage_check_account" {
+resource "github_actions_environment_secret" "family_stage_check_address" {
   provider        = github.dolphin_labs_ci
   repository      = local.dolphin_labs_ci_repository
   environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
-  secret_name     = "FAMILY_STAGE_CHECK"
-  plaintext_value = local.family_stage_check_account
+  secret_name     = "FAMILY_STAGE_CHECK_ADDRESS"
+  plaintext_value = local.family_stage_check_address
+
+  # The environment only runs jobs from main; nothing goes in it before that rule holds.
+  depends_on = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
+}
+
+resource "github_actions_environment_secret" "family_stage_check_code" {
+  provider        = github.dolphin_labs_ci
+  repository      = local.dolphin_labs_ci_repository
+  environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  secret_name     = "FAMILY_STAGE_CHECK_CODE"
+  plaintext_value = local.family_stage_check_code
 
   # The environment only runs jobs from main; nothing goes in it before that rule holds.
   depends_on = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
