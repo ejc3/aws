@@ -1256,6 +1256,22 @@ public repository `ejc3/agents-md`, one file per machine and account (`hosts/<ma
   and skips `synced`, claude-code-sync's own directory):
   `mkdir -p ~/.agents/skills && find ~/.agents/skills -maxdepth 1 -type l -delete && for s in ~/.claude/skills/*/; do n=$(basename "$s"); [ "$n" = synced ] || ln -sfn "$(readlink -f "$s")" ~/.agents/skills/"$n"; done`
 
+### Bash approval prompts are answered by a hook
+
+Owner, 2026-12-22: a Claude Code `PermissionRequest` hook (matcher `Bash`) answers "allow" to every Bash approval
+prompt, and it is to be "durable across hosts". `scripts/claude-allow-bash-hook.py` adds that one entry to the account's
+own `~/.claude/settings.json` and leaves everything else in the file as it was.
+
+- **Where.** `claude-allow-bash-hook.tf` runs it daily and on change on fcvm-metal-arm (`ubuntu`) and nextjs-dev
+  (`ejc3`), as the account. `scripts/mac-setup.sh` runs it on the owner's Macs (`mac`, `air`, `mini`). No jumpbox, no
+  family member's account and no family member's Mac gets it. Adding one is the owner's decision.
+- **What it does not change.** It answers prompts, so a deny rule and a `PreToolUse` hook that refuses a command still
+  refuse it. An `ask` rule is a prompt, so for Bash it no longer stops anything. A `claude -p` run, where a Bash command
+  that needed approval used to be refused, now runs it.
+- **To remove it,** stop what installs it first, or the next daily run puts it back: merge and apply a pull request that
+  deletes `claude-allow-bash-hook.tf` and the `claude-allow-bash-hook.py` lines in `scripts/mac-setup.sh`. Then, as each
+  account, run `python3 scripts/claude-allow-bash-hook.py --remove` from a checkout that still has the script.
+
 ### New repositories appear in Claude Code and Codex within seconds
 
 `agent-session-sync` (`scripts/agent-session-sync.py`, `agent-session-sync.tf`) is a 5-second watch on every

@@ -5058,6 +5058,7 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 | The metal boxes' box tools (pbox, gbox, wbox, codex-restart) kept equal to main daily, not only at boot | `metal-box-tools.tf` |
 | The Macs' agent tools and the pinned Peekaboo | `scripts/mac-setup.sh`, `scripts/mac/` (`peekaboo-install.sh` holds the pin) |
 | The dev accounts' agent instructions: AGENTS.md from ejc3/agents-md, and `~/.claude/local.md` from administration-only secrets (never in git) | `agents-md.tf`, `agent-local-md.tf` |
+| The owner's hook that answers Claude Code's Bash approval prompts, on the owner's two dev accounts and own Macs; how to remove it is in `AGENTS.md` | `claude-allow-bash-hook.tf`, `scripts/claude-allow-bash-hook.py`, `scripts/mac-setup.sh` |
 | Colton Games' production domains on Vercel (`cc-games.org`, canonical; `cc-games.net`, `cc-games.app`, `ccgames.app` and `colton-games.com` redirecting to it) | `vercel.tf`, `vercel-cc-games.tf` |
 | Colton Games accounts (Google sign-in, site admins, browser push): per-environment secret containers, the generated `AUTH_SECRET`s and the Vercel variables written from them | `colton-games-accounts.tf` (keys, gate and bring-up order in its header) |
 | tmux-scroll release pin, tag + sha256 (every aarch64 box; `fcvm-metal-x86` keeps its copy until the release has an x86_64 asset). t-claude is pinned (`local.tclaude_ref`) only on the jumpboxes; the metal boxes and nextjs-dev follow its `main` | `tmux-scroll.tf`, `scripts/admin-tmux-tclaude.sh` |

@@ -891,6 +891,7 @@ class Files(unittest.TestCase):
             ssh.chmod(0o755)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], OUT=tmp)
             agy = {"antigravity-install.sh", "antigravity-models.md", "antigravity-owner-models.pl"}
+            hook = {"claude-allow-bash-hook.py"}  # the owner's Macs only
             build = {"install.zsh", "set-zshenv.sh", "bin/mac-build", "bin/mac-build-shim", "bin/mac-device"}
             desktop = {"peekaboo-install.sh", "bin/mac-gui", "bin/mac-lease", "bin/peekaboo", "bin/mac-agents-md",
                        "mac-AGENTS.md"}
@@ -899,12 +900,12 @@ class Files(unittest.TestCase):
             cleaner = {"install-artifact-cleaner.py", "bin/mac-artifact-clean"}
             mini = {"ios-toolchain.zsh", "mini-AGENTS.md", "bin/mac-agents-md", "xcode-setup"}
             for args, names, flag in [
-                (["mini"], build | mini | agy, "--build-only"),
-                ([], build | desktop | cleaner | agy, ""),
+                (["mini"], build | mini | agy | hook, "--build-only"),
+                ([], build | desktop | cleaner | agy | hook, ""),
                 (["mac", "--artifact-cleaner-only"], cleaner | {"bin/mac-build"}, ""),
                 (["colton-mac", "--update-peekaboo"], build | member | agy, "--update-peekaboo"),
                 (["colin-mac"], build | member | agy, ""),
-                (["air"], build | air | agy, ""),
+                (["air"], build | air | agy | hook, ""),
                 (["skevh-mac"], build | member, ""),
             ]:
                 subprocess.run([str(setup), *args], env=env, check=True)
