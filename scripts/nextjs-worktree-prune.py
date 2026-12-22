@@ -85,7 +85,7 @@ BUILD_OWN = {
 }
 PROFILE_SIGNS = (".cargo-lock", ".fingerprint")
 TRIPLE = re.compile(r"[a-z0-9_]+-[a-z0-9_.-]+")
-CARGO_FILE = re.compile(r"\.cargo-lock|\.cargo-.*|.*\.(?:d|rlib|rmeta|a|so|dylib|dll|lib|pdb|exe|wasm|dwp)")
+CARGO_FILE = re.compile(r"CACHEDIR\.TAG|\.cargo-lock|\.cargo-.*|.*\.(?:d|rlib|rmeta|a|so|dylib|dll|lib|pdb|exe|wasm|dwp)")
 BUILD_NAMES = frozenset(BUILD_SIGNS)
 BUILD_DEPTH = 3
 IDLE_SECONDS = 7 * 86400
@@ -606,8 +606,11 @@ def build_extras(name, parent_fd):
         extras = [entry for entry in held if not BUILD_OWN[name].fullmatch(entry) and not tool_folder(name, entry, fd)]
         if name == "target":
             # A file loose among a profile's programs and libraries that is neither.
-            for profile in held:
-                if holds(fd, profile, *PROFILE_SIGNS):
+            triples = [entry for entry in held if TRIPLE.fullmatch(entry) and entry not in extras]
+            for profile in (*held, *triples, *(f"{t}/{p}" for t in triples for p in ("debug", "release"))):
+                if profile in triples or holds(fd, profile, *PROFILE_SIGNS):
+                    if not os.path.isdir(f"/proc/self/fd/{fd}/{profile}"):
+                        continue
                     for entry in sorted(os.listdir(f"/proc/self/fd/{fd}/{profile}")):
                         info = os.stat(f"{profile}/{entry}", dir_fd=fd, follow_symlinks=False)
                         if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o111 and not CARGO_FILE.fullmatch(entry):
@@ -925,7 +928,7 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None):
         namespace = None  # a fixture
     foreign = {}
     spelled = [(os.fsencode(name), name) for name in names]
-    words = {os.fsencode(name.name) for name in names} - {os.fsencode(name) for name in BUILD_NAMES}
+    words = {os.fsencode(name.name) for name in names}
     # A second mount of something under home, wherever it is: a path through it is a path under home.
     elsewhere = [seen for point, _, _ in ours if not under(home, point)
                  for seen in [seen_at(point, ours, home, ours)] if seen and seen != point]
@@ -1918,8 +1921,9 @@ def tidy(home, uid, *, inspect_all=False):
             elif due and os.path.lexists(state["held"]):
                 scan = scan or Scan(home, uid, state["idle"], inspect_all=inspect_all)
                 outcome = "held" if not scan.clock_ok else finish(scan, state)
-            elif state["state"] == "deleting" or not any(map(os.path.lexists, (state["held"], state["worktree"]))):
-                # Decided, or somebody has removed it since: all that is left is Git's record of it.
+            elif not any(map(os.path.lexists, (state["held"], state["worktree"], state["admin"]))):
+                outcome = "finished"  # somebody has removed it, and Git's record of it, since
+            elif state["state"] == "deleting":
                 outcome = resume(home, uid, device, state, inspect_all)
             else:
                 outcome = "restored" if put_back(home, uid, device, state) else "stranded"
@@ -2082,6 +2086,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -2145,6 +2150,12 @@ def set_aside(folder):
         aside.parent.mkdir(mode=0o700, exist_ok=True)
         os.rename(folder, aside)
         print(f"restore: what an interrupted run left is in {aside}; delete it when you have looked")
+    # Commits made there stay too, for as long as the archive.
+    for record in Path(row["repository"], ".git/worktrees").glob("*/gitdir"):
+        if Path(record.read_text().rstrip("\n")).parent == folder:
+            for file in (record.with_name("HEAD"), record.with_name("logs") / "HEAD"):
+                for word in set(re.findall(r"\b[0-9a-f]{40,64}\b", file.read_text()) if file.exists() else ()):
+                    quiet("update-ref", f"refs/worktree-archive/{held.name}/{word}", word)
     quiet("worktree", "remove", "--force", "--force", "--", str(folder))
 
 
@@ -2174,7 +2185,8 @@ if row["archive_sha256"] not in (None, digest.hexdigest()):
     sys.exit("restore: the archive has changed since it was written; nothing was touched")
 if quiet("cat-file", "-e", commit + "^{commit}").returncode:
     git("fetch", "--no-tags", "origin", commit, check=True)
-if state == "deleting":
+if state:
+    # Its deletion was cut short, or somebody has removed the folder.
     set_aside(held)
     drop_state()
 # Built out of sight and moved into place whole, so that a restore cut short is never taken for a finished one.
@@ -2190,6 +2202,7 @@ if not added:
     if branch:
         print(f"restore: branch {branch} has moved or is checked out elsewhere; HEAD is detached at the old commit")
     git("worktree", "add", "--detach", "--", str(building), commit, check=True)
+git("worktree", "lock", "--reason", "being restored", "--", str(building), check=True)
 subprocess.run(["tar", "-xzpf", row["archive"], "-C", building, "--strip-components=1", "worktree"], check=True)
 admin = Path(subprocess.run(["git", "-C", building, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
                             check=True).stdout.rstrip("\n"))
@@ -2204,7 +2217,8 @@ with tarfile.open(row["archive"]) as tar:
         (admin / name).parent.mkdir(parents=True, exist_ok=True)
         (admin / name).write_bytes(data)
 Path(path).parent.mkdir(parents=True, exist_ok=True)
-git("worktree", "move", "--", str(building), path, check=True)
+git("worktree", "move", "-f", "-f", "--", str(building), path, check=True)
+git("worktree", "unlock", "--", path, check=True)
 finish(f"restored {path} at {commit[:12]}; build output (node_modules, .next, target) needs a fresh build")
 '''
 
@@ -2361,8 +2375,8 @@ def remove_build(scan, tree, directory, expected, cutoff):
         forget(home, uid, device, name, BUILDS)
         return False
     try:
-        scan.look([tree.path, directory, held])
-        scan.unused(tree, directory, held)
+        scan.look([tree.path, held])
+        scan.unused(tree, held)
         if inode(held) != expected or measure(held, device, clock() + DELETE_SECONDS, cutoff) is None:
             raise NotIdle("touched")
     except (NotIdle, Incomplete, OSError):

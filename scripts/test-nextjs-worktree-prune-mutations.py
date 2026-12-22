@@ -180,6 +180,8 @@ ROWS = [
      "test_a_folder_its_owner_cannot_empty_is_left_alone"),
     ("what is said during the move", [("since=scan.started)\n        return", "since=wall() + 2)\n        return")],
      "test_a_mention_while_it_is_being_moved_counts"),
+    ("a folder moved by hand", [('(state["held"], state["worktree"], state["admin"])', '(state["held"], state["worktree"])')],
+     "test_moved_by_hand_to_another_name_it_keeps_git_s_record"),
     ("the last look", [('if now != state["seal"] or admin_state(tree.admin, uid, device)[1] != state["admin_digest"]:', "if False:")],
      "test_a_write_as_it_is_about_to_go_puts_it_back"),
     ("a refused deletion goes back", [('if now == state["seal"] and os.path.lexists(held / ".git"):', "if False:")],

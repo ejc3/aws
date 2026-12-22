@@ -1439,14 +1439,14 @@ class RetireTests(Fixture):
         (path / "node_modules/notes.txt").write_text("mine\n")
         (path / ".next/trace.txt").write_text("mine\n")
         mine = ["node_modules/.data/dev.sqlite", "node_modules/@me/notes.md", "target/debug/results.csv",
-                "target/tmp/bench.csv", "target/runs/results.csv"]
+                "target/tmp/bench.csv", "target/runs/results.csv", "target/aarch64-apple-ios/a.csv",
+                "target/aarch64-apple-ios/debug/b.csv"]
         for name in mine:
             (path / name).parent.mkdir(parents=True, exist_ok=True)
             (path / name).write_text("mine\n")
         (path / "target/runs/release").mkdir()
         (path / "target/runs/release/.cargo-lock").touch()
         (path / "target/debug/libapp.rlib").write_text("built\n")
-        (path / "target/aarch64-apple-ios/debug").mkdir(parents=True)
         (path / "target/aarch64-apple-ios/debug/.cargo-lock").touch()
         self.gone(path)
         members = self.members(self.archived()[0])
@@ -1455,7 +1455,7 @@ class RetireTests(Fixture):
         self.assertIn("worktree/.next/trace.txt", members)
         for name in mine:
             self.assertEqual(members["worktree/" + name], b"mine\n")
-        self.assertFalse([m for m in members if "libapp" in m or "/pkg" in m or "cache" in m or "apple-ios" in m])
+        self.assertFalse([m for m in members if "libapp" in m or "/pkg" in m or "cache" in m or "apple-ios/debug/.cargo" in m])
 
     def test_a_folder_named_like_build_output_without_its_tool_s_file_is_archived(self):
         path = self.finished("feature")
@@ -1814,8 +1814,15 @@ class RetireTests(Fixture):
     def test_a_commit_made_in_a_half_deleted_worktree_is_kept(self):
         self.cut_short(lambda held: shutil.rmtree(held / "src"))
         [held] = [h for h in self.held() if "." not in h]
-        self.git(self.archives / ".removing" / held, "commit", "-q", "--allow-empty", "-m", "a thought")
+        folder = self.archives / ".removing" / held
+        self.git(folder, "checkout", "-q", "--detach")
+        self.git(folder, "commit", "-q", "--allow-empty", "-m", "a thought")
+        thought = self.head(folder)
         self.assertEqual(self.tidy(), {"stranded": 1})
+        self.assertEqual(self.restore(self.home / "feature").returncode, 0)
+        self.git(self.repo, "reflog", "expire", "--expire=now", "--all")
+        self.git(self.repo, "gc", "-q", "--prune=now")
+        self.assertEqual(self.git(self.repo, "log", "-1", "--format=%s", thought), b"a thought\n")
 
     def test_a_write_as_it_is_about_to_go_puts_it_back(self):
         path = self.finished("feature")
@@ -1933,11 +1940,22 @@ class RetireTests(Fixture):
             self.go(path)
             [held] = [h for h in self.held() if "." not in h]
             remove(self.archives / ".removing" / held)
-            self.assertEqual(self.tidy(), {"finished": 1})
-            self.assertEqual(self.held(), [])
+            # With Git's record gone too it is done with; without, somebody may only have moved the folder.
+            self.assertEqual(self.tidy(), {"stranded": 1} if remove is shutil.rmtree else {"finished": 1})
             self.assertEqual(self.restore(path).returncode, 0)
             self.assert_back(path)
+            self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
             self.tearDown(), self.doCleanups(), self.setUp()
+
+    def test_moved_by_hand_to_another_name_it_keeps_git_s_record(self):
+        path = self.finished("feature")
+        self.go(path)
+        [held] = [h for h in self.held() if "." not in h]
+        elsewhere = self.home / "elsewhere"
+        (self.archives / ".removing" / held).rename(elsewhere)
+        for days in (0, 4):
+            self.assertEqual(self.tidy(days), {"stranded": 1})
+            self.assertEqual(self.git(elsewhere, "status", "--porcelain"), b"")
 
     def test_put_back_or_moved_it_rests_for_the_idle_time(self):
         path = self.finished("feature")
@@ -1969,6 +1987,12 @@ class RetireTests(Fixture):
             self.later = int(self.later) + 1  # these records are dated to the second
             self.assertEqual(self.remove(candidate["token"]), {"status": "held"})
         self.assertEqual(self.tidy(4), {"restored": 1})
+        self.assertTrue(path.exists())
+
+    def test_a_worktree_named_like_a_build_folder_is_in_use_like_any_other(self):
+        path = self.finished("target")
+        (self.process() / "cmdline").write_bytes(b"python3\0target/serve.py\0")
+        self.assertEqual(self.listing()["kept"], {"busy": 1})
         self.assertTrue(path.exists())
 
     def test_the_final_question_about_pull_requests_comes_before_the_move(self):
