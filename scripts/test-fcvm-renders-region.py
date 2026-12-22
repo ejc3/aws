@@ -117,7 +117,7 @@ locals {{
         # Built from ejc3/fcvm 3cf74b665, which has the frame socket's admission checks (#2903).
         fleet = (ROOT / "fcvm-fleet.tf").read_text()
         self.assertEqual(
-            assignment(fleet, "fcvm_fleet_renders_first_open_generation"), "2"
+            assignment(fleet, "fcvm_fleet_renders_first_open_generation"), "3"
         )
 
     def test_the_group_opens_443_from_the_first_open_generation_on(self):

@@ -2405,7 +2405,7 @@ class RendersHostTests(unittest.TestCase):
         # its empty list is what removes a rule, where a group without any ingress block keeps the rules it already has.
         sg = block('resource "aws_security_group" "renders"', MOD)
         self.assertRegex(sg, r"\n  count\s+= length\(local\.renders_archs\) > 0 \? 1 : 0\n")
-        self.assertIn("depends_on  = [data.aws_ami.guarded]", sg)
+        self.assertIn("depends_on  = [data.aws_ami.guarded, var.renders_release_parameter_version]", sg)
         self.assertEqual(re.findall(r"^  (?:dynamic \")?ingress\b.*$", sg, re.M), ["  ingress = [for port in(var.renders_ingress_open ? [443] : []) : {"])
         self.assertNotIn("aws_security_group.renders", "".join(re.findall(
             r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))

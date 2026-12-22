@@ -690,7 +690,7 @@ resource "aws_launch_template" "host" {
 # argument for both states: its empty list is what removes a rule, where a group with no ingress leaves the rules a live
 # group has. As an argument it takes every attribute of a rule. The description stays: changing it replaces the group.
 resource "aws_security_group" "renders" {
-  depends_on  = [data.aws_ami.guarded]
+  depends_on  = [data.aws_ami.guarded, var.renders_release_parameter_version]
   count       = length(local.renders_archs) > 0 ? 1 : 0
   name        = "${var.name_prefix}-renders"
   description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"
