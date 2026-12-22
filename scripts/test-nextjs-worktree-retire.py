@@ -951,10 +951,9 @@ class DecisionTests(Fixture):
             self.assertEqual(len(self.list()), 2)
             self.session({"type": "assistant", "message": {"content": "in feature"}})
             self.assertEqual(self.listing()["kept"], {"claimed": 1})
-            # One line past the limit is not skipped.
+            # One line past the limit is not skipped: every name in the file then counts.
             self.session({"type": "assistant", "message": {"content": "x" * 300_000 + " other"}})
-            with self.assertRaises(WORKER.Incomplete):
-                self.listing()
+            self.assertEqual(self.listing()["kept"], {"claimed": 2})
 
     def test_an_unreadable_record_stops_the_listing(self):
         if not self.uid:

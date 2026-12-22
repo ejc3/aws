@@ -199,6 +199,11 @@ class HostCleanup(unittest.TestCase):
         self.assertEqual(main([], ["--unwatch"]), ["--unwatch"])
         self.assertEqual(main([])[0], "--unwatch")
         self.assertEqual(main([]), whole)
+        # A disk too full to note it does not stop the restart.
+        with patch.object(host.Path, "touch", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(main([True])[0], "--unwatch")
+            # If that fails too, nothing of the account goes in this run.
+            self.assertEqual(main([False, False, False, True], ["--unwatch"]), ["--watch", "--tidy", "--list", "--unwatch"])
         # Seen once the run's time is up: no worker starts, and the next run owes it.
         now = iter([0])
         self.assertEqual(main([True], clock=lambda: next(now, host.RUN_SECONDS)), [])

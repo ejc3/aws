@@ -362,18 +362,21 @@ def main():
             found = host_busy_accounts(names)
             if not args.apply:
                 return found
-            OWED.mkdir(mode=0o700, parents=True, exist_ok=True)
-            for account in found:
-                (OWED / account).touch()  # first, so that neither a failure nor the end of this run forgets it
+            for account in sorted(found):
+                try:  # first, so that neither a failure nor the end of this run forgets it
+                    OWED.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    (OWED / account).touch()
+                except OSError as error:  # a full disk, say: the restart itself needs no room
+                    print(f"nextjs-worktree-prune: {account}'s restart not noted ({type(error).__name__})")
             found |= {account for account in names if (OWED / account).exists()}
             for account in sorted(found - incomplete):
                 try:
                     query(account, "--unwatch")
-                    (OWED / account).unlink()
+                    (OWED / account).unlink(missing_ok=True)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"nextjs-worktree-prune: {account}'s watch not restarted ({type(error).__name__})")
                     incomplete.add(account)
-            return found
+            return found | incomplete & set(names)
 
         # The looks first, for every account: an hour without one starts an account's watch again.
         # Then nothing may stay half done, or held past its time.
