@@ -35,9 +35,10 @@ locals {
   ]
   lattice_stage_bypass_regex = "^/lattice/(live$|v1/)"
   # Costume Party moves to its own account (issue #1212; dolphin-costume.tf). true from the day of the move on: the
-  # connector itself answers 503 on Costume Party's paths here, so no app is told that something is saved after the copy
-  # is taken. The API behind it, and everything else it serves, is not touched and does not restart. Its health page
-  # stays open: it says when the last room has closed and everything is saved, and there is no other way to ask the task.
+  # connector itself answers 503 on Costume Party's paths here. That stops new requests only: a phone already in a party
+  # keeps its connection, and goes on being told that its changes are saved. So the task behind it is replaced after
+  # this and before the copy ends (the order is in ejc3/constellation, infra/aws/costume-move.tf). Its health page stays
+  # open: there is no other way to ask the task what still waits to be saved.
   costume_moved_out = false
   lattice_stage_pointer = {
     hostname           = local.lattice_stage_hostname
