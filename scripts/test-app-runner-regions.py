@@ -63,7 +63,7 @@ def load(networks=NETWORKS):
             return T.Hooked(ec2s[region_name])
         if name == "ssm":
             return T.Hooked(ssms[region_name])
-        return T.Hooked({"secretsmanager": secrets, "dynamodb": dynamo, "cloudwatch": cw}[name])
+        return T.Hooked({"secretsmanager": secrets, "dynamodb": dynamo, "cloudwatch": cw, "lambda": T.FakeLambda()}[name])
 
     fake_boto3 = types.ModuleType("boto3")
     fake_boto3.client = client
@@ -295,7 +295,7 @@ class FleetReadTests(Base):
 class ControlPlaneTests(Base):
     def test_the_control_plane_clients_are_us_west_1_and_ec2_is_every_runner_region(self):
         mod, _, _, _, made = load()
-        for service in ("secretsmanager", "dynamodb", "cloudwatch"):
+        for service in ("secretsmanager", "dynamodb", "cloudwatch", "lambda"):
             self.assertEqual({r for n, r in made if n == service}, {WEST}, service)
         self.assertEqual({r for n, r in made if n == "ec2"}, {OHIO, WEST})
         # SSM outside us-west-1 only for Canonical's public image parameter.

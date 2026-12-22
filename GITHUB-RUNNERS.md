@@ -804,7 +804,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 - **Routing.** The same front (`github-runner-webhook-front`) routes by `repository.full_name`
   after the signature check. `ejc3/fcvm`, and deliveries naming no repository, take Pattern B's
   path unchanged. The served repos go to Lambda `github-app-runner`: `queued` jobs, and `completed` ones only when
-  they failed or were cancelled on one of its hosts (`runner_name` `i-...`), for spot reruns (below).
+  they failed or were cancelled on one of its hosts (`runner_name` `i-...`), for spot reruns (below), and the start of a
+  job (`in_progress`) on one of its hosts, for the list of open jobs (below).
   Anything else is answered and dropped.
 - **Labels.** A job is served only if every label it asks for is one these runners carry:
   `self-hosted`, `linux`, `x64`, the repo label (`cc-games`, `dolphin`, `imagine` or `constellation`) and one size
@@ -1021,7 +1022,48 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   After its launches it stores the jobs it found and left waiting (not reached, deferred at its share, at a cap, or
   refused by every pool; the oldest 100) as `queue/<repo>` in the budget table, for the tick. A job whose launch raised
   is left out: it would raise again at the head of every tick.
-- **Tick (#1250).** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
+- **Open jobs: how a waiting job gets its machine.** GitHub sends an event when a job is queued and another when it
+  starts, which names the machine. The controller keeps a list from them: a queued job goes on, and comes off when it starts. Every
+  minute the sweep (`{"sweep": true}`, in the deliveries' function `github-app-runner`) counts, for each pool and size, the
+  open jobs, less the machines that have not started a job, less the launches under way. For what is missing it hands the
+  first jobs in line (production, `lp`, `lq`, then the oldest) to deliveries of their own, as many as there is room for, and they launch side by
+  side. While jobs are short of a machine it looks again every 10 seconds.
+  - **Switching it off, without a deploy.** This brings back the tick and the reconcile's own launches, as described
+    below, from the next minute:
+
+    ```sh
+    aws dynamodb put-item --region us-west-1 --table-name github-app-runner-budget \
+      --item '{"group": {"S": "switch/open-jobs"}, "state": {"S": "off"}}'
+    ```
+
+    The same with `"on"` turns the list on again; it is on when there is no such item. Only a person writes it. While it
+    is off nothing reads or writes the list, and what is on it is checked with GitHub once it is on again.
+  - **Why.** The tick looks for waiting jobs by reading GitHub's runs one at a time, and on 2026-12-22, with 60 to 80 runs
+    listed, it did not get through them. From 13:57 three `lq` jobs waited 17 minutes while 4 to 11 of the pool's 31 places
+    stood empty: other jobs had taken 11 of their machines, and the tick saw that late or not at all and launched one job after another.
+  - **A machine that another job took.** GitHub gives a machine to any job of its size. The started event says so, within
+    seconds. Often the taker's own machine is still coming and serves the other job, so only a shortage in the count above
+    launches: at most one machine there and then for each one taken, and none for an event that comes twice.
+  - **It launches no more than before.** Each launch goes through `deliver()`: GitHub's record of the job must still say
+    queued, and the job's claim, the caps, the budget and the decision lock hold as for any other. A job for which
+    machines come up in vain, or which every pool refuses, is tried after 1, 1, 1, 2, 4, 10 and then every 30 minutes, and leaves
+    the list after a day, when GitHub fails it.
+  - **Lost events.** A queued or started event that never comes puts the count off on both sides at once, or is made up for: the sweep
+    asks GitHub about each job it has not heard of for 4 minutes (10 a minute at most), and the reconcile reads the runs for jobs and
+    starts that no event told of. It reads eight runs at once, the one unread the longest first, at most 45 calls a repo and round, and a queued run over
+    an hour old with nothing of ours in it only every 5 minutes, behind the others; `runs/<repo>` in the budget table holds when each was read. It launches nothing:
+    the next sweep does. Its log says how many runs it read and how many are left for the next round.
+    A machine that has been up for 3 minutes and is not known to have started a job does not count as free.
+  - **Replays.** `scripts/test-app-runner-open-jobs.py` runs the controller through three stretches of 2026-12-22 at three
+    speeds of GitHub, and with one event in twenty lost, as many doubled and one in ten late.
+  - **Where it is kept.** In the claims table, partition `__open__`: `<repo>#<job id>` for a job, `ran#<instance id>` for a
+    machine that has started a job, `full#<scope>` for when a pool last had no room.
+  - **Alarm.** `github-app-runner-waiting-with-room-dolphin` fires when a job has waited over 5 minutes, counted from when it
+    was queued or, if later, the pool was last full (`WaitingWithRoomSeconds`, per label, every minute); a job that waits for
+    the production or KVM lane does not count. The log names the job.
+    `OpenJobs` (per label) is the list's length, and `HostsWithoutJob` (per repo) the machines the reconcile ended for being
+    idle or not registered after 10 minutes: 41 of about 6,000 launches in the day before this.
+- **Tick (#1250), when the list is switched off.** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
   Every minute EventBridge rule `github-app-runner-tick` invokes the same function with `{"tick": true}`. For each
   served repo it lists the queued runs oldest first (`GET /actions/runs?status=queued`, walked back from the last page as
   the reconcile does) and the jobs of each (`jobs?filter=latest`), at most 20 GitHub calls a repo, and adds what the last reconcile left waiting (`queue/<repo>`,

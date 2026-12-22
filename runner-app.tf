@@ -583,6 +583,14 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Resource = aws_dynamodb_table.runner_app_claims[0].arn
       },
       {
+        # The sweep hands each open job to a delivery of its own (app_runner.py, "open jobs"): the deliveries' function
+        # invokes itself, one level deep, and nothing else. By name: a reference would be a cycle.
+        Sid      = "HandJobsToDeliveries"
+        Effect   = "Allow"
+        Action   = "lambda:InvokeFunction"
+        Resource = "arn:aws:lambda:us-west-1:${data.aws_caller_identity.current.account_id}:function:github-app-runner"
+      },
+      {
         # Jobs lost with a reclaimed spot host (app_runner.py, "spot reruns"): one record per logical job, created and
         # moved between states only by conditional writes, so a job is rerun at most once.
         Sid      = "SpotReruns"
@@ -594,7 +602,8 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         # The budget buckets (app_runner.py update_bucket): a consistent read, then a write conditional on the version.
         # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>), the pools that
         # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>),
-        # and the runs the tick need not read again (quiet/<repo>).
+        # and the runs the tick need not read again (quiet/<repo>), when the reconcile last read each run (runs/<repo>), and the
+        # switch between the list of open jobs and the tick (switch/open-jobs), which only a person writes.
         Sid      = "BudgetBuckets"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
@@ -848,6 +857,25 @@ resource "aws_lambda_permission" "runner_app_tick" {
   source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn
 }
 
+# The sweep (app_runner.py, "open jobs"): every minute, a machine for each open job that is short of one. It runs among the
+# deliveries, so that a long reconcile cannot hold it up. The list of open jobs decides unless its switch is off, and then
+# the tick above does: whichever is not in charge returns at once.
+resource "aws_cloudwatch_event_target" "runner_app_sweep" {
+  count = var.enable_github_runner ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.runner_app_tick[0].name
+  arn   = aws_lambda_function.runner_app[0].arn
+  input = jsonencode({ sweep = true })
+}
+
+resource "aws_lambda_permission" "runner_app_sweep" {
+  count         = var.enable_github_runner ? 1 : 0
+  statement_id  = "AllowEventBridgeSweep"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.runner_app[0].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn
+}
+
 # ============================================ alarms
 # The alarms that mean a pool's jobs are waiting or its launcher has stopped also go to the Dolphin account's
 # dolphin-alerts topic (#1261): dolphin-aws's router (alerts-github.tf) opens one GitHub issue per alarm in
@@ -865,6 +893,7 @@ locals {
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
       aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
       aws_cloudwatch_metric_alarm.app_runner_tick_silent, aws_cloudwatch_metric_alarm.app_runner_lq_starved,
+      aws_cloudwatch_metric_alarm.app_runner_waiting_with_room,
     aws_cloudwatch_metric_alarm.app_runner_decision_lock, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
     [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
     [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
@@ -1270,6 +1299,28 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
   ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestUncappedLqQueuedSeconds"
+  dimensions          = { Label = "dolphin" }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# Any job of the Dolphin pool, not only `lq`, that has waited more than 5 minutes, counted from when it was queued or, if
+# later, the pool was last full. The sweep measures it (WaitingWithRoomSeconds) every minute from the list of open jobs, for
+# jobs that GitHub said are queued within the last 5 minutes, and not for those that wait for the production or KVM lane. A
+# job with a machine on its way counts too: another job may take that machine.
+resource "aws_cloudwatch_metric_alarm" "app_runner_waiting_with_room" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-waiting-with-room-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 5 * 60
+  alarm_description   = "A [self-hosted, dolphin, ...] job has been queued for more than 5 minutes with room in the pool. Read the github-app-runner log for 'with room in the pool', which names the job."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "WaitingWithRoomSeconds"
   dimensions          = { Label = "dolphin" }
   statistic           = "Maximum"
   period              = 300
