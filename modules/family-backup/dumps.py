@@ -42,7 +42,9 @@ def purge(buckets, now, report=lambda *_: None):
             problems.append(f"{bucket} was not listed ({type(error).__name__})")
             continue
         # said before they go: a late purge must not remove the evidence between two of the watcher's looks
-        report(bucket, "OverdueDumps", sum(now - v["LastModified"] >= OVERDUE for v in due))
+        overdue = sum(now - v["LastModified"] >= OVERDUE for v in due)
+        if overdue:
+            report(bucket, "OverdueDumps", overdue)
         for version in due:
             try:
                 s3.delete_object(Bucket=bucket, Key=version["Key"], VersionId=version["VersionId"])

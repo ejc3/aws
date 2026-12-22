@@ -3,7 +3,7 @@
 A release that changes the database script takes a manual snapshot first, and a person may take one for a
 change in progress. RDS never expires either, and each holds everything people have since deleted. Family
 promises that is unreadable within 37 days, and a connected calendar's events within 14. So every one is
-deleted at 7 days, and a person's gets notice at 5.
+deleted at 7 days. A late copy inherits the original deadline, even with less notice.
 
 RDS has no deletion protection for a snapshot. The way to hold one, for a real incident, is the tag HOLD on
 it with the reason as its value. An alarm says so in every run. A snapshot of production with a known original
@@ -31,7 +31,7 @@ UNEVEN = timedelta(hours=1)
 NOTICE_AT = timedelta(days=4) - 2 * UNEVEN
 # Each notice is given again in the next run. Two in one minute (a run that failed and was tried again) are one message
 # to the alarm, so the second would go unheard.
-AGAIN = EACH_RUN + 2 * UNEVEN
+REPEAT_AFTER = EACH_RUN - 2 * UNEVEN
 # The least notice anyone has, when this comes late.
 LEAST_NOTICE = timedelta(days=2)
 # A held one taken just before a deletion is gone on day 35 of the 37.
@@ -58,7 +58,7 @@ def mark(name, now):
 def noticed(tags, name, taken, now):
     """When this gave notice of this very snapshot, or None. Copying one can copy its tags, and a time that
     cannot be is no notice either."""
-    when, _, whose = tags.get(NOTICE, "").partition(" ")
+    when, _, whose = tags.get(NOTICE, "").removesuffix(" repeated").partition(" ")
     try:
         at = datetime.fromisoformat(when)
     except ValueError:
@@ -76,7 +76,18 @@ def clean(rds, now, report=lambda *_: None):
         # Copying a snapshot gives it a new date. The rows in it are as old as the first one.
         created = snapshot.get("SnapshotCreateTime")
         original = snapshot.get("OriginalSnapshotCreateTime")
-        if created is None:  # Still being taken.
+        if created is None:
+            if snapshot.get("Status") == "available":
+                count["SnapshotsUnknown"] += 1
+                problems.append(f"{name} has no creation time; inspect its source before deciding its deadline")
+            continue
+        if original is None and snapshot.get("SourceDBSnapshotIdentifier"):
+            count["SnapshotsUnknown"] += 1
+            problems.append(f"{name} is a copy with no original time; verify its source deadline immediately")
+            continue
+        if original is not None and original > created:
+            count["SnapshotsUnknown"] += 1
+            problems.append(f"{name} has an original time later than its creation; verify its source deadline immediately")
             continue
         ours = snapshot["DBInstanceIdentifier"] == INSTANCE and original is not None
         if not ours:
@@ -86,6 +97,7 @@ def clean(rds, now, report=lambda *_: None):
         # RDS exposes the source ARN on cross-account/region copies. A local copy
         # gets a new creation time but retains its original snapshot's time.
         direct = not snapshot.get("SourceDBSnapshotIdentifier") and created == original
+        copy_with_deadline = original is not None and not direct
         try:
             tag_list = snapshot.get("TagList")
             if tag_list is None:
@@ -93,8 +105,11 @@ def clean(rds, now, report=lambda *_: None):
             tags = {tag["Key"]: tag.get("Value") or "" for tag in tag_list}
             notice = noticed(tags, name, created, now)
             release = ours and direct and PREDEPLOY.fullmatch(name)
-            if notice and now - notice <= AGAIN:
+            if notice and not tags[NOTICE].endswith(" repeated"):
                 report("SnapshotsGivenNotice", 1)
+                if now - notice >= REPEAT_AFTER:
+                    rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"],
+                                             Tags=[{"Key": NOTICE, "Value": tags[NOTICE] + " repeated"}])
             if not release and notice is None and age >= NOTICE_AT:
                 # a held one too, so that the end of its hold is no surprise and needs no more days
                 # Said first, and marked as said after: a run that ends between the two says it again.
@@ -106,7 +121,7 @@ def clean(rds, now, report=lambda *_: None):
             if held(tags, age, now, ours):
                 count["SnapshotsHeld"] += 1
                 continue
-            end = age >= LONGEST - EACH_RUN - 2 * UNEVEN and (release or now - notice >= LEAST_NOTICE)
+            end = age >= LONGEST - EACH_RUN - 2 * UNEVEN and (release or copy_with_deadline or now - notice >= LEAST_NOTICE)
             if end:
                 # RDS checks the live hold tags against this decision when authorizing the deletion.
                 rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[

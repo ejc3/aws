@@ -340,8 +340,13 @@ accounts can start with a quota that low: if so, raise "Concurrent executions" i
 runs twice a day and ends every manual snapshot:
 
 - **A release's own** (`family-prod-predeploy-<run>-<attempt>`) is gone when it is 7 days old.
-- **Any other** too. `family-prod-snapshot-notice` says so as its fifth day begins, and again 12 hours later. If the function was down, it still gives two days. Take
+- **A direct manual snapshot** gets notice as its fifth day begins and again in the next scheduled run. If the function was down, it still gives two days. Take
   one only for a change in progress: point-in-time recovery covers the last 7 days.
+- **Same-region manual copies** expire with their original snapshot, including copies of copies. A late copy gets only the
+  notice time left. A copy already due gets notice and is deleted in the same run unless held. RDS preserves
+  `OriginalSnapshotCreateTime` across copies. If that time is missing and RDS identifies a copy, cleanup reports an error
+  for immediate source verification. If neither the original time nor a source is available, the unknown-age alarm calls
+  for the same verification and the ordinary manual cleanup remains a backstop based on the local timestamp.
 - **To hold one for a real incident,** tag it `family-snapshot-hold` with the reason as the value. A tag with no reason holds nothing.
   RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires twice a day.
   **The hold ends by itself when the snapshot is 28 days old,** and it is deleted: past that, it would keep what people deleted beyond
