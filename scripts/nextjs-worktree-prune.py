@@ -74,14 +74,18 @@ BUILD_SIGNS = {
     "target": {"CACHEDIR.TAG", ".rustc_info.json"},
 }
 BUILD_OWN = {
-    "node_modules": re.compile(r"[.@].*"),
+    "node_modules": re.compile(r"\.(?:bin|pnpm|modules\.yaml|package-lock\.json|yarn-integrity|yarn-state\.yml|cache|vite"
+                               r"|vite-temp|package-map\.json|pnpm-workspace-state(?:-v[0-9]+)?\.json)"),
     ".next": re.compile(r"BUILD_ID|cache|server|static|dev|types|trace|trace-build|build|diagnostics|standalone|lock"
                         r"|package\.json|export-marker\.json|images-manifest\.json|required-server-files\.(?:js|json)"
                         r"|turbopack|[a-z-]+-manifest\.json|prerender-manifest\.js|next-[a-z-]+\.js\.nft\.json"
                         r"|\.(?:tsbuildinfo|previewinfo|rscinfo)"),
     "target": re.compile(r"CACHEDIR\.TAG|\.rustc_info\.json|\.rustdoc_fingerprint\.json|\.cargo-lock"
-                         r"|\.future-incompat-report\.json|doc|package|tmp"),
+                         r"|\.future-incompat-report\.json|doc|package"),
 }
+PROFILE_SIGNS = (".cargo-lock", ".fingerprint")
+TRIPLE = re.compile(r"[a-z0-9_]+-[a-z0-9_.-]+")
+CARGO_FILE = re.compile(r"\.cargo-lock|\.cargo-.*|.*\.(?:d|rlib|rmeta|a|so|dylib|dll|lib|pdb|exe|wasm|dwp)")
 BUILD_NAMES = frozenset(BUILD_SIGNS)
 BUILD_DEPTH = 3
 IDLE_SECONDS = 7 * 86400
@@ -377,14 +381,17 @@ def check_clock(headers):
 
 
 def reached(home, repo, commits, tips):
-    """True when every commit reachable from `commits` is reachable from `tips` (objects missing here prove nothing)."""
+    """Whether every commit reachable from `commits` is reachable from `tips`; None when Git could not tell.
+
+    A commit missing here is not reached, and a missing tip reaches nothing.
+    """
     for commit in commits:
         # --ignore-missing would also drop an unknown starting commit and prove it reached.
         if git(home, repo, "cat-file", "-e", commit + "^{commit}") is None:
             return False
     lines = "".join([f"{c}\n" for c in commits] + [f"^{t}\n" for t in tips])
     left = git(home, repo, "rev-list", "--max-count=1", "--ignore-missing", "--stdin", data=lines.encode(), timeout=30)
-    return left == b""
+    return None if left is None else left == b""
 
 
 def present(home, repo, objects):
@@ -443,7 +450,7 @@ def pin(home, repo, name, objects):
     orders = "".join(f"create {PINS}{name}/{o} {o}\n" for o in objects)
     if git(home, repo, "update-ref", "--stdin", data=orders.encode(), timeout=60) is None:
         raise NotIdle("archive")
-    if pins(home, repo, name) != set(objects):
+    if not set(objects) <= pins(home, repo, name):
         raise NotIdle("archive")
     return objects
 
@@ -540,15 +547,22 @@ def expire_archives(home, uid, device, needed=()):
                         if (ARCHIVE_NAME.fullmatch(name) and name not in needed and stat.S_ISREG(info.st_mode) and info.st_uid == uid
                                 and info.st_dev == device
                                 and info.st_mtime < (wall() - 86400 if part else cutoff)):
-                            os.unlink(entry.name, dir_fd=sub)
-                            gone.append(name.removesuffix(".tar.gz"))
+                            gone.append((Path(repo_dir.name, entry.name), name.removesuffix(".tar.gz")))
                 finally:
                     os.close(sub)
         finally:
             os.close(root)
+    # The refs first: an archive left without them expires again, refs left without one would stay for good.
     for repo in roots(home, uid, device) if gone else ():
-        for name in gone:
+        for _, name in gone:
             unpin(home, repo, name)
+    with as_owner():
+        for file, _ in gone:
+            fd = archive_dir_fd(home, uid, device, file.parent.name)
+            try:
+                os.unlink(file.name, dir_fd=fd)
+            finally:
+                os.close(fd)
     return len(gone)
 
 
@@ -589,7 +603,16 @@ def build_extras(name, parent_fd):
             return []
         if not BUILD_SIGNS[name] & set(held):
             return None
-        return [entry for entry in held if not BUILD_OWN[name].fullmatch(entry) and not tool_folder(name, entry, fd)]
+        extras = [entry for entry in held if not BUILD_OWN[name].fullmatch(entry) and not tool_folder(name, entry, fd)]
+        if name == "target":
+            # A file loose among a profile's programs and libraries that is neither.
+            for profile in held:
+                if holds(fd, profile, *PROFILE_SIGNS):
+                    for entry in sorted(os.listdir(f"/proc/self/fd/{fd}/{profile}")):
+                        info = os.stat(f"{profile}/{entry}", dir_fd=fd, follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o111 and not CARGO_FILE.fullmatch(entry):
+                            extras.append(f"{profile}/{entry}")
+        return extras
     finally:
         os.close(fd)
 
@@ -602,13 +625,17 @@ def tool_folder(name, entry, fd):
     if not stat.S_ISDIR(info.st_mode):
         return False
 
-    def holds(path, *words):
-        return any(os.path.lexists(f"/proc/self/fd/{fd}/{path}/{word}") for word in words)
-
+    if name == "node_modules" and entry.startswith("@"):
+        scope = os.listdir(f"/proc/self/fd/{fd}/{entry}")
+        return all(os.path.islink(f"/proc/self/fd/{fd}/{entry}/{p}") or holds(fd, f"{entry}/{p}", "package.json") for p in scope)
     if name == "node_modules":
-        return holds(entry, "package.json")
-    return name == "target" and (holds(entry, ".cargo-lock", ".fingerprint") or any(
-        holds(f"{entry}/{profile}", ".cargo-lock", ".fingerprint") for profile in ("debug", "release")))
+        return holds(fd, entry, "package.json")
+    return name == "target" and (holds(fd, entry, *PROFILE_SIGNS) or bool(TRIPLE.fullmatch(entry)) and any(
+        holds(fd, f"{entry}/{profile}", *PROFILE_SIGNS) for profile in ("debug", "release")))
+
+
+def holds(fd, path, *words):
+    return any(os.path.lexists(f"/proc/self/fd/{fd}/{path}/{word}") for word in words)
 
 
 def ignored_entries(root_fd, roots, uid, device, end):
@@ -898,10 +925,10 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None):
         namespace = None  # a fixture
     foreign = {}
     spelled = [(os.fsencode(name), name) for name in names]
-    words = {os.fsencode(name.name) for name in names}
-    # A second mount of something under home, outside it: a path through it is a path under home.
-    elsewhere = [seen for point, _, _ in ours if not overlaps(point, home)
-                 for seen in [seen_at(point, ours, home, ours)] if seen]
+    words = {os.fsencode(name.name) for name in names} - {os.fsencode(name) for name in BUILD_NAMES}
+    # A second mount of something under home, wherever it is: a path through it is a path under home.
+    elsewhere = [seen for point, _, _ in ours if not under(home, point)
+                 for seen in [seen_at(point, ours, home, ours)] if seen and seen != point]
     active.update(elsewhere)
     with contextlib.suppress(FileNotFoundError):
         for line in (PROC / "net/unix").read_bytes().splitlines():
@@ -1106,7 +1133,7 @@ def local_repo_ok(home, repo):
     settings = git(home, repo, "config", "--null", "--list")
     return (settings is not None and not re.search(
         rb"(?:^|\0)(?:extensions\.partialclone|core\.worktree|remote\.[^\n]*\.promisor)\n", settings.lower())
-        and not any(os.path.lexists(repo / ".git" / f) for f in ("info/grafts", "shallow")))
+        and not any(os.path.lexists(repo / ".git" / f) for f in ("info/grafts", "shallow", "objects/info/alternates")))
 
 
 def known_place(home, repo, path):
@@ -1165,6 +1192,8 @@ def seal(path, uid, device, end, cutoff_ns=None, names=None):
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if info.st_dev != device or info.st_uid != uid:
                 raise NotIdle("identity")
+            if stat.S_ISDIR(info.st_mode) and info.st_mode & 0o700 != 0o700:
+                raise NotIdle("archive")  # its owner could not delete what is in it, and would be left with half
             # ctime catches a write whose mtime was set back, or a file moved in with an old one. A package
             # store's file, hard-linked into node_modules, gets a new one whenever any of its links changes.
             changed = 0 if info.st_nlink > 1 and linked_store or stat.S_ISDIR(info.st_mode) else info.st_ctime_ns
@@ -1552,9 +1581,13 @@ class Scan:
             raise NotIdle("open-pr")
         if tree.head not in remote.tips and not reached(self.home, tree.repo, [tree.head], remote.tips):
             raise NotIdle("unpushed")
-        if not reached(self.home, tree.repo, [tree.head], [remote.refs[remote.default]]):
-            if reached(self.home, tree.repo, [tree.head], opened):
-                raise NotIdle("open-pr")
+        landed = reached(self.home, tree.repo, [tree.head], [remote.refs[remote.default]])
+        waiting = False if landed else reached(self.home, tree.repo, [tree.head], opened)
+        if landed is None or waiting is None:
+            raise NotIdle("unknown")
+        if waiting:
+            raise NotIdle("open-pr")
+        if not landed:
             # An open pull request whose head this clone never fetched could still contain it. That is
             # one API call for each worktree, so it is asked only about one that is about to go.
             if final and opened - present(self.home, tree.repo, opened):
@@ -1759,6 +1792,7 @@ def retire(home, uid, token, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
     path, repo = tree.path, tree.repo
     archive = state = None
     try:
+        scan.published(tree, path, final=True)
         remote = scan.remote(repo)
         root = inode(path)
         kept, admin_digest = admin_state(tree.admin, uid, device)
@@ -1787,7 +1821,8 @@ def retire(home, uid, token, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
         names = recheck(scan, tree, state, scan.started)
         write_file(home, uid, device, name + ".names", b"".join(names), 0o600, HOLDING)
         journal(home, uid, device, state, "held")
-        write_state(home, uid, device, state, state="held", since=wall())
+        # From when the records were last read, so that nothing said since is missed.
+        write_state(home, uid, device, state, state="held", since=scan.started)
         return {"status": "held"}
     except (NotIdle, Incomplete, OSError, ValueError) as kept:
         reason = kept.reason() if isinstance(kept, NotIdle) else "unknown"
@@ -1795,8 +1830,9 @@ def retire(home, uid, token, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
             return {"status": "declined", "reason": reason}  # tidy() tries again
         if state:
             with contextlib.suppress(NotIdle, Incomplete, OSError):
-                if state["state"] == "held" or (state["archive"] in {r.get("archive") for r in journal_rows(home, uid, device)}):
-                    journal(home, uid, device, state, "restored")
+                # It rests for the idle time now, instead of being moved away and back every hour.
+                journal(home, uid, device, state, "restored")
+            with contextlib.suppress(NotIdle, Incomplete, OSError):
                 unpin(home, repo, state["id"])
                 forget(home, uid, device, state["id"])
         if archive:
@@ -1882,7 +1918,8 @@ def tidy(home, uid, *, inspect_all=False):
             elif due and os.path.lexists(state["held"]):
                 scan = scan or Scan(home, uid, state["idle"], inspect_all=inspect_all)
                 outcome = "held" if not scan.clock_ok else finish(scan, state)
-            elif state["state"] == "deleting":
+            elif state["state"] == "deleting" or not any(map(os.path.lexists, (state["held"], state["worktree"]))):
+                # Decided, or somebody has removed it since: all that is left is Git's record of it.
                 outcome = resume(home, uid, device, state, inspect_all)
             else:
                 outcome = "restored" if put_back(home, uid, device, state) else "stranded"
@@ -1893,9 +1930,16 @@ def tidy(home, uid, *, inspect_all=False):
             outcome = "stranded"
         done[outcome] += 1
     known, strange = states(home / ARCHIVE_DIR / BUILDS, uid, device)
-    done["stranded"] += strange + sum(not tidy_build(home, uid, device, state, inspect_all) for state in known)
+    done["stranded"] += strange
+    for state in known:
+        try:
+            done["stranded"] += not tidy_build(home, uid, device, state, inspect_all)
+        except (Incomplete, OSError, KeyError, TypeError):
+            done["stranded"] += 1
     if clock_agrees(home):
-        needed = {Path(s["archive"]).name for s in states(home / ARCHIVE_DIR / HOLDING, uid, device)[0]}
+        # By name, so that an unreadable state file keeps its archive too.
+        holding = home / ARCHIVE_DIR / HOLDING
+        needed = {re.sub(r"\.(?:json|names)$", "", e) + ".tar.gz" for e in (os.listdir(holding) if holding.is_dir() else ())}
         done["deleted"] = expire_archives(home, uid, device, needed)
     return done
 
@@ -1918,8 +1962,15 @@ def finish(scan, state):
         return "restored" if put_back(home, uid, device, state) else "stranded"
     git(home, tree.repo, "worktree", "unlock", "--", str(held))
     try:
+        # The last thing before it goes: nothing in it, or in Git's record of it, has changed since it was sealed.
+        with as_owner():
+            now, _ = seal(held, uid, device, clock() + ARCHIVE_SECONDS)
+        if now != state["seal"] or admin_state(tree.admin, uid, device)[1] != state["admin_digest"]:
+            raise NotIdle("touched")
         # Not forced: Git makes its own check that nothing is modified or untracked.
         git(home, tree.repo, "worktree", "remove", "--", str(held), timeout=REMOVE_SECONDS)
+    except (NotIdle, OSError):
+        return "restored" if put_back(home, uid, device, state) else "stranded"
     except Incomplete:
         return "held"  # cut short; the next run goes on
     return resume(home, uid, device, state, scan.inspect_all)
@@ -1949,19 +2000,33 @@ def resume(home, uid, device, state, inspect_all):
         had = {inventory[i:i + 8] for i in range(0, len(inventory), 8)}
         if now == state["seal"] and os.path.lexists(held / ".git"):
             return "restored" if put_back(home, uid, device, state) else "stranded"
-        # Partly deleted. Go on only if what is left is what was there, and nobody is in it.
-        if not set(names) <= had or protected(held, protected_paths(home, uid, inspect_all, [held])):
+        # Partly deleted. Go on only if what is left is what was there, Git's record of it too, and nobody is
+        # in it. (Git deletes the folder first and its record last.)
+        if (not set(names) <= had or admin_state(admin, uid, device)[1] != state["admin_digest"]
+                or protected(held, protected_paths(home, uid, inspect_all, [held]))):
             return "stranded"
         verify_archive(home, uid, device, state)
         if not delete_tree(home, held):
             return "held"
     if admin.exists():
         # Only Git's record of the folder just deleted: one moved back by hand is live again.
-        _, place = bounded_file(admin / "gitdir", 8192, uid, device)
-        if (admin / place).parent != held or os.path.lexists(path) and identity(
-                Path(state["repository"]), path, state["commit"], uid, device):
-            return "restored" if put_back(home, uid, device, state) else "stranded"
-        git(home, state["repository"], "worktree", "remove", "--force", "--force", "--", str(held))
+        with contextlib.suppress(FileNotFoundError):
+            _, link = bounded_file(path / ".git", 8192, uid, device)
+            if link == f"gitdir: {admin}":
+                return "restored" if put_back(home, uid, device, state) else "stranded"
+        if admin.parent != Path(state["repository"]) / ".git/worktrees" or not owned(admin, uid, device):
+            return "stranded"
+        # Whatever else that record has come to name is kept as well.
+        known = present(home, state["repository"], named_objects(admin_state(admin, uid, device)[0]))
+        extra = known - pins(home, state["repository"], state["id"])
+        if extra:
+            pin(home, state["repository"], state["id"], extra)
+        if (admin / "gitdir").exists():
+            if (admin / bounded_file(admin / "gitdir", 8192, uid, device)[1]).parent != held:
+                return "stranded"
+            git(home, state["repository"], "worktree", "remove", "--force", "--force", "--", str(held))
+        else:
+            delete_tree(home, admin)  # Git was cut short in deleting this record itself
         if admin.exists():
             return "stranded"
     return "finished"
@@ -2017,7 +2082,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -2069,13 +2133,28 @@ def quiet(*args):
     return git(*args, capture_output=True, text=True)
 
 
-def finish(message):
+def drop_state():
     for file in (held.with_name(held.name + ".names"), note):
         file.unlink(missing_ok=True)
-    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "at": time.time(), **row, "outcome": "restored"}
-    entry["at"] = time.time()
+
+
+def set_aside(folder):
+    """What an interrupted run left goes aside, not away: somebody may have added to it."""
+    if os.path.lexists(folder):
+        aside = here / ".left" / f"{folder.name}-{time.time_ns()}"
+        aside.parent.mkdir(mode=0o700, exist_ok=True)
+        os.rename(folder, aside)
+        print(f"restore: what an interrupted run left is in {aside}; delete it when you have looked")
+    quiet("worktree", "remove", "--force", "--force", "--", str(folder))
+
+
+def finish(message):
+    entry = {**row, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "at": time.time(), "outcome": "restored"}
     with open(here / "removals.jsonl", "a") as log:
         log.write("\n" + json.dumps(entry) + "\n")
+        log.flush()
+        os.fsync(log.fileno())
+    drop_state()
     print(message)
     sys.exit(0)
 
@@ -2096,36 +2175,36 @@ if row["archive_sha256"] not in (None, digest.hexdigest()):
 if quiet("cat-file", "-e", commit + "^{commit}").returncode:
     git("fetch", "--no-tags", "origin", commit, check=True)
 if state == "deleting":
-    # The deletion was cut short. All of it is in the archive and the commit, both just checked.
-    if os.path.lexists(held):
-        shutil.rmtree(held)
-    quiet("worktree", "remove", "--force", "--force", "--", str(held))
+    set_aside(held)
+    drop_state()
+# Built out of sight and moved into place whole, so that a restore cut short is never taken for a finished one.
+building = here / ".restoring" / held.name
+building.parent.mkdir(mode=0o700, exist_ok=True)
+set_aside(building)
 tip = quiet("rev-parse", "-q", "--verify", "refs/heads/" + branch).stdout.strip() if branch else None
 if branch and not tip:
-    added = git("worktree", "add", "-b", branch, "--", path, commit).returncode == 0
+    added = git("worktree", "add", "-b", branch, "--", str(building), commit).returncode == 0
 else:
-    added = bool(branch) and tip == commit and git("worktree", "add", "--", path, branch).returncode == 0
+    added = bool(branch) and tip == commit and git("worktree", "add", "--", str(building), branch).returncode == 0
 if not added:
     if branch:
         print(f"restore: branch {branch} has moved or is checked out elsewhere; HEAD is detached at the old commit")
-    git("worktree", "add", "--detach", "--", path, commit, check=True)
-try:
-    subprocess.run(["tar", "-xzpf", row["archive"], "-C", path, "--strip-components=1", "worktree"], check=True)
-    admin = Path(subprocess.run(["git", "-C", path, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
-                                check=True).stdout.rstrip("\n"))
-    with tarfile.open(row["archive"]) as tar:
-        for member in tar:
-            name = member.name.removeprefix("git/")
-            if name == member.name or name in ("HEAD", "commondir"):
-                continue
-            data = tar.extractfile(member).read()
-            if name == "logs/HEAD":
-                data += (admin / name).read_bytes()
-            (admin / name).parent.mkdir(parents=True, exist_ok=True)
-            (admin / name).write_bytes(data)
-except BaseException:
-    git("worktree", "remove", "--force", "--", path)
-    raise
+    git("worktree", "add", "--detach", "--", str(building), commit, check=True)
+subprocess.run(["tar", "-xzpf", row["archive"], "-C", building, "--strip-components=1", "worktree"], check=True)
+admin = Path(subprocess.run(["git", "-C", building, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
+                            check=True).stdout.rstrip("\n"))
+with tarfile.open(row["archive"]) as tar:
+    for member in tar:
+        name = member.name.removeprefix("git/")
+        if name == member.name or name in ("HEAD", "commondir"):
+            continue
+        data = tar.extractfile(member).read()
+        if name == "logs/HEAD":
+            data += (admin / name).read_bytes()
+        (admin / name).parent.mkdir(parents=True, exist_ok=True)
+        (admin / name).write_bytes(data)
+Path(path).parent.mkdir(parents=True, exist_ok=True)
+git("worktree", "move", "--", str(building), path, check=True)
 finish(f"restored {path} at {commit[:12]}; build output (node_modules, .next, target) needs a fresh build")
 '''
 
@@ -2154,7 +2233,8 @@ def git_idle(home, path, admin, uid, device, cutoff):
     commit = git(home, path, "show", "-s", "--format=%ct", "HEAD")
     if not used or not all(used) or commit is None or not commit.strip().isdigit():
         return None
-    newest = max(int(commit), *(int(entry[1]) for entry in used)) * 10**9
+    # Git rewrites `gitdir` when a worktree is moved, or repaired after a move.
+    newest = max((admin / "gitdir").lstat().st_mtime_ns, *(int(t) * 10**9 for t in (commit, *(e[1] for e in used))))
     return newest if newest < cutoff else None
 
 
@@ -2235,13 +2315,16 @@ def measure(directory, device, end, cutoff):
         info = directory.lstat()
         total = info.st_blocks * 512
         for _, directories, files, fd in os.fwalk(os.fspath(directory), follow_symlinks=False, onerror=reraise):
+            if "HEAD" in files and "objects" in directories and "refs" in directories:
+                return None  # a bare repository
             for name in itertools.chain(directories, files):
                 if clock() >= end:
                     raise Incomplete("build measurement timed out")
                 if name == ".git":
                     return None
                 entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if entry.st_dev != device or entry.st_mtime_ns >= cutoff:
+                if (entry.st_dev != device or entry.st_mtime_ns >= cutoff
+                        or stat.S_ISDIR(entry.st_mode) and entry.st_mode & 0o700 != 0o700):
                     return None
                 # A pnpm store file is hard-linked into node_modules; removing the link frees nothing.
                 if stat.S_ISDIR(entry.st_mode) or entry.st_nlink == 1:
@@ -2278,8 +2361,8 @@ def remove_build(scan, tree, directory, expected, cutoff):
         forget(home, uid, device, name, BUILDS)
         return False
     try:
-        scan.look([directory, held])
-        scan.unused(dataclasses.replace(tree, path=directory), held)
+        scan.look([tree.path, directory, held])
+        scan.unused(tree, directory, held)
         if inode(held) != expected or measure(held, device, clock() + DELETE_SECONDS, cutoff) is None:
             raise NotIdle("touched")
     except (NotIdle, Incomplete, OSError):

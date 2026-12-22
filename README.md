@@ -3216,7 +3216,9 @@ have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account 
 1. What Git would not bring back is packed into
    `~/.local/share/worktree-archive/<repository>/<worktree>-<path hash>-<commit>-<time>.tar.gz` (mode 0600) and read
    back: ignored files, files whose bytes differ from the commit's, folders and their modes, and the worktree's own Git
-   files. Only a build tool's own entries in an ignored `node_modules`, `.next` or `target` are left out. Local refs
+   files. Only a build tool's own entries in an ignored `node_modules`, `.next` or `target` are left out: installed
+   packages, caches, Cargo profiles. A file somebody put beside them is archived; one put deeper inside, such as an
+   edit to an installed package, is not. Local refs
    under `refs/worktree-archive/` keep every commit its reflog names, so nothing depends on GitHub keeping a branch.
    Then the worktree is locked and renamed into `.removing/` beside the archives, and every check runs again
    there, with GitHub and `/proc` asked afresh. If anything differs, it goes straight back.
@@ -3229,7 +3231,7 @@ Each run first undoes or finishes whatever an interrupted one left. Branches are
 *Undo.* `~/.local/share/worktree-archive/restore` lists what can come back, and `restore <worktree path>` puts one
 back: the very same folder during the three days, and afterwards its commit, branch, ignored files and
 reflog from the archive. Extended attributes, sockets and pipes are not kept; a file with a `user.` attribute keeps its
-worktree. Every step is a line in `removals.jsonl` there: path, commit, branch and archive. Archives and their refs
+worktree, and so does a folder its owner may not write to. Every step is a line in `removals.jsonl` there: path, commit, branch and archive. Archives and their refs
 are kept for 90 days. One archive holds at most 1 GiB, and all of an account's at most 20 GiB; a worktree that would
 pass either limit stays, as it does when fewer than 4 GiB are free.
 
