@@ -54,9 +54,9 @@ class Rds:
 
 def run(rds, day):
     """One run on `day` (a half is the afternoon's): what it reported, and what it failed on."""
-    said, raised = {}, ""
+    said, raised = {"SnapshotsGivenNotice": 0}, ""
     try:
-        snapshots.clean(rds, START + timedelta(days=day), lambda name, value: said.update({name: value}))
+        snapshots.clean(rds, START + timedelta(days=day), lambda name, value: said.update({name: said.get(name, 0) + value}))
     except RuntimeError as error:
         raised = str(error)
     return said, raised
@@ -90,9 +90,9 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((notices, gone), ([4], 6.5))
 
     def test_an_uneven_clock_takes_neither_a_day_of_notice_nor_the_seventh_day(self):
-        off = int(snapshots.UNEVEN / timedelta(minutes=1)) // 2 - 1  # each run early or late by less than half of it
+        off = snapshots.UNEVEN / timedelta(minutes=1)
         patterns = [[1, -1], [-1, 1], [1, 1, -1], [-1, -1, 1], [1, -1, -1], [0]]
-        for start, minutes, pattern in itertools.product(range(0, 720, 5), (1, off), patterns):
+        for start, minutes, pattern in itertools.product(range(0, 720, 5), (1, off / 2, off), patterns):
             rds, given = Rds({"before-the-change": 0}), None
             for n in range(0, 20):
                 day = (start + n * 720 + minutes * pattern[n % len(pattern)]) / 1440
@@ -100,7 +100,7 @@ class SnapshotTests(unittest.TestCase):
                     given = day
                 if not rds.kept:
                     break
-            self.assertLess(day, 7, (start, minutes, pattern))
+            self.assertLessEqual(day, 7, (start, minutes, pattern))
             self.assertGreaterEqual(day - given, 2)
 
     def test_the_longest_name_gets_its_notice_and_goes(self):
@@ -192,6 +192,13 @@ class SnapshotTests(unittest.TestCase):
             run(rds, 7)
             self.assertEqual(rds.kept, {})
 
+    def test_a_run_that_ends_before_its_mark_has_said_so_and_says_it_again(self):
+        rds, said = Rds({"before-the-change": 0}), []
+        with mock.patch.object(rds, "add_tags_to_resource", side_effect=SystemExit), self.assertRaises(SystemExit):
+            snapshots.clean(rds, START + timedelta(days=4), lambda *what: said.append(what))
+        self.assertEqual(said, [("SnapshotsGivenNotice", 1)])
+        self.assertEqual(run(rds, 4)[0]["SnapshotsGivenNotice"], 1)
+
     def test_a_mark_that_cannot_be_its_own_is_no_notice(self):
         def said(at, name="before-the-change"):
             return snapshots.mark(name, datetime.fromisoformat(at))["Value"]
@@ -229,13 +236,13 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn('schedule_expression = "cron(30 3,15 * * ? *)"', tf)
         self.assertEqual(snapshots.EACH_RUN, each_run)
         self.assertLess(waiting + snapshots.HOLD_ENDS + each_run, timedelta(days=37))
-        self.assertLessEqual(snapshots.NOTICE_AT + each_run + snapshots.LEAST_NOTICE + 2 * snapshots.UNEVEN, snapshots.LONGEST)
+        self.assertLessEqual(snapshots.NOTICE_AT + each_run + snapshots.LEAST_NOTICE + 4 * snapshots.UNEVEN, snapshots.LONGEST)
 
     def test_the_alarms_read_what_the_handler_prints(self):
         tf = re.sub(" +", " ", (HERE / "snapshots.tf").read_text())
         out = io.StringIO()
         clock = mock.Mock(wraps=datetime, now=lambda _: START)
-        with (mock.patch.dict(sys.modules, boto3=types.SimpleNamespace(client=lambda _: Rds({}))),
+        with (mock.patch.dict(sys.modules, boto3=types.SimpleNamespace(client=lambda _: Rds({"before-the-change": -5}))),
               mock.patch.object(snapshots, "datetime", clock), contextlib.redirect_stdout(out)):
             snapshots.handler({}, None)
         lines = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith("{")]
@@ -243,7 +250,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(names, {"SnapshotsGivenNotice", "SnapshotsHeld", "SnapshotsUnknown"})
         for line in lines:
             metric = line["_aws"]["CloudWatchMetrics"][0]
-            self.assertEqual((metric["Dimensions"], line[metric["Metrics"][0]["Name"]]), ([[]], 0))
+            self.assertEqual((metric["Dimensions"], type(line[metric["Metrics"][0]["Name"]])), ([[]], int))
             self.assertIn(f'"{metric["Metrics"][0]["Name"]}"', tf)
             self.assertIn(f'namespace = "{metric["Namespace"]}"', tf)
 

@@ -19,13 +19,24 @@ LOCK = timedelta(days=21)
 class S3:
     """One bucket's versions, by id: the age in days, and whether it is current. A locked one is refused, as S3 does."""
 
-    def __init__(self, name, ages, stuck=(), listed=True, elsewhere=None):
+    def __init__(self, name, ages, stuck=(), listed=True, elsewhere=None, begun=()):
+        self.begun = begun  # unfinished uploads, by age in days. None: they cannot be listed
         self.name, self.kept, self.stuck, self.listed = name, dict(ages), stuck, listed
         self.elsewhere = elsewhere or {}
 
     def get_paginator(self, name):
+        if name == "list_multipart_uploads":
+            return mock.Mock(paginate=self.uploads)
         assert name == "list_object_versions"
         return self
+
+    def uploads(self, *, Bucket):
+        assert Bucket == self.name
+        if self.begun is None:
+            raise PermissionError("no")
+        for age in self.begun:
+            yield {"Uploads": [{"Key": "dumps/begun", "UploadId": "u", "Initiated": NOW - timedelta(days=age)}]}
+        yield {}  # a page with none has no such list
 
     def paginate(self, *, Bucket, Prefix):
         assert Bucket == self.name
@@ -84,6 +95,10 @@ class WatchTests(unittest.TestCase):
         said, raised = reports(dumps.watch, S3("one", {"a": 25, "old-b": 22, "c": 21.9}), S3("two", {}))
         self.assertEqual(said, [("one", "OverdueDumps", 2), ("one", "Looked", 1), ("two", "OverdueDumps", 0), ("two", "Looked", 1)])
         self.assertIsNone(raised)
+
+    def test_it_counts_an_upload_that_never_finished_and_that_lifecycle_left(self):
+        said, _ = reports(dumps.watch, S3("one", {"a": 25}, begun=[40, 3, 2.9]), S3("two", {}, begun=None))
+        self.assertEqual(said, [("one", "OverdueDumps", 3), ("one", "Looked", 1)])
 
     def test_it_sees_a_copy_that_somebody_put_outside_the_dumps(self):
         bucket = S3("one", {"a": 25}, elsewhere={"a": "drill/family.dump"})

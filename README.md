@@ -1376,7 +1376,8 @@ every 6 hours and deletes each version, in both Regions, by its id once its 21 d
 `family-backup-dump-watch` can only list. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
 old, `family-backup-dump-unwatched-<region>` when nothing has looked for a day, and `family-backup-dump-purge-failed`
 when no run of the purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the
-dump is gone about 29 days after they asked, and an alarm leaves about a week.
+dump is gone about 29 days after they asked, and an alarm leaves about a week. An upload that never finished is no version, and
+only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
 with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. Before anything real is

@@ -259,7 +259,7 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
   assert {
     condition = [
       for s in jsondecode(aws_iam_role_policy.dump_expiry["watch"].policy).Statement : s.Action
-    ] == ["s3:ListBucketVersions", ["logs:CreateLogStream", "logs:PutLogEvents"]]
+    ] == [["s3:ListBucketMultipartUploads", "s3:ListBucketVersions"], ["logs:CreateLogStream", "logs:PutLogEvents"]]
     error_message = "The watcher only lists."
   }
 

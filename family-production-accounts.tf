@@ -123,6 +123,7 @@ locals {
     "s3:GetObjectRetention",
     "s3:GetObjectVersion",
     "s3:ListBucket",
+    "s3:ListBucketMultipartUploads",
     "s3:ListBucketVersions",
     "s3:PutBucketObjectLockConfiguration",
     "s3:PutBucketOwnershipControls",

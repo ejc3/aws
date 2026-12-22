@@ -16,12 +16,20 @@ PREFIX = "dumps/"
 LOCKED = timedelta(days=21)
 # Past its date, with the purge's four runs a day behind it.
 OVERDUE = timedelta(days=22)
+# An upload that never finished is no version. Lifecycle ends one after a day (modules/dump-bucket), with no deadline.
+UNFINISHED = timedelta(days=3)
 
 
 def versions(s3, bucket, prefix):
     """Every version, current or not. A delete marker holds a name and a time only: lifecycle removes it."""
     for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
         yield from page.get("Versions", [])
+
+
+def unfinished(s3, bucket):
+    """Every upload that was begun and not finished: its parts are kept, though nobody can read them as they are."""
+    for page in s3.get_paginator("list_multipart_uploads").paginate(Bucket=bucket):
+        yield from page.get("Uploads", [])
 
 
 def purge(buckets, now, report=lambda *_: None):
@@ -48,12 +56,13 @@ def purge(buckets, now, report=lambda *_: None):
 
 
 def watch(buckets, now, report):
-    """Reports how many versions are past their date in each bucket, and that it looked."""
+    """Reports how many versions and unfinished uploads are past their date in each bucket, and that it looked."""
     problems = []
     for s3, bucket in buckets:
         try:
             # the whole bucket: a copy put anywhere else in it is one that nothing deletes
             overdue = sum(now - v["LastModified"] >= OVERDUE for v in versions(s3, bucket, ""))
+            overdue += sum(now - upload["Initiated"] >= UNFINISHED for upload in unfinished(s3, bucket))
         except Exception as error:  # the other bucket is still reported
             problems.append(f"{bucket} was not listed ({type(error).__name__})")
             continue

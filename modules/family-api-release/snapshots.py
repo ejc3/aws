@@ -24,10 +24,11 @@ PREDEPLOY = re.compile(r"family-prod-predeploy-[0-9]+-[0-9]+")
 LONGEST = timedelta(days=7)
 # How often this runs (snapshots.tf). It acts in the last run before a limit and not in the first after it.
 EACH_RUN = timedelta(hours=12)
-# How far a run may be from its time. Every limit below is met this much sooner, so a run a little early still acts.
+# How far a run may be from its time, early or late. So two runs may be twice this nearer or further apart, and every
+# limit below is met that much sooner.
 UNEVEN = timedelta(hours=1)
 # As its fifth day begins: a full run more than two days before the end.
-NOTICE_AT = timedelta(days=4) - UNEVEN
+NOTICE_AT = timedelta(days=4) - 2 * UNEVEN
 # The least notice anyone has, when this comes late.
 LEAST_NOTICE = timedelta(days=2)
 # A held one taken just before a deletion is gone on day 35 of the 37.
@@ -65,7 +66,7 @@ def clean(rds, now, report=lambda *_: None):
     # Every manual snapshot in this account and Region: a restored copy of the database goes by another
     # name and holds the same rows.
     pages = rds.get_paginator("describe_db_snapshots").paginate(SnapshotType="manual")
-    deleted, problems, count = [], [], {"SnapshotsGivenNotice": 0, "SnapshotsHeld": 0, "SnapshotsUnknown": 0}
+    deleted, problems, count = [], [], {"SnapshotsHeld": 0, "SnapshotsUnknown": 0}
     for snapshot in [snapshot for page in pages for snapshot in page["DBSnapshots"]]:
         name = snapshot["DBSnapshotIdentifier"]
         # Copying a snapshot gives it a new date. The rows in it are as old as the first one.
@@ -87,21 +88,21 @@ def clean(rds, now, report=lambda *_: None):
             release = ours and direct and PREDEPLOY.fullmatch(name)
             if not release and notice is None and age >= NOTICE_AT:
                 # a held one too, so that the end of its hold is no surprise and needs no more days
-                rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[mark(name, now)])
+                # Said first, and marked as said after: a run that ends between the two says it again.
                 print(f"{name} will be deleted when it is {LONGEST.days} days old, unless it is tagged {HOLD} with a reason")
-                count["SnapshotsGivenNotice"] += 1
+                report("SnapshotsGivenNotice", 1)
+                rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[mark(name, now)])
                 notice = now
             if held(tags, age, now):
                 count["SnapshotsHeld"] += 1
                 continue
-            end = age >= LONGEST - EACH_RUN - UNEVEN and (release or now - notice >= LEAST_NOTICE)
+            end = age >= LONGEST - EACH_RUN - 2 * UNEVEN and (release or now - notice >= LEAST_NOTICE)
             if end:
                 rds.delete_db_snapshot(DBSnapshotIdentifier=name)
                 deleted.append(name)
         except Exception as error:  # The others still go. Said now, with days left to put it right.
             problems.append(f"{name} was not deleted, held or given notice ({type(error).__name__})")
     print(f"Deleted {len(deleted)} snapshots")
-    report("SnapshotsGivenNotice", count["SnapshotsGivenNotice"])
     if now.hour < 12:  # it runs in one morning hour and one afternoon hour, and says these once a day
         report("SnapshotsHeld", count["SnapshotsHeld"])
         report("SnapshotsUnknown", count["SnapshotsUnknown"])
@@ -120,6 +121,6 @@ def handler(event, context):
         print(json.dumps({
             "_aws": {"Timestamp": int(now.timestamp() * 1000), "CloudWatchMetrics": [{
                 "Namespace": "Family/Snapshots", "Dimensions": [[]], "Metrics": [{"Name": name}]}]},
-            name: value}))
+            name: value}), flush=True)
 
     return clean(boto3.client("rds"), now, report)

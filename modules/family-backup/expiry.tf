@@ -24,7 +24,7 @@ locals {
     watch = {
       schedule   = "rate(6 hours)"
       timeout    = 60
-      statements = [{ Effect = "Allow", Action = "s3:ListBucketVersions", Resource = local.dump_arns }]
+      statements = [{ Effect = "Allow", Action = ["s3:ListBucketMultipartUploads", "s3:ListBucketVersions"], Resource = local.dump_arns }]
     }
   }
   dump_purge_role_arn = "arn:aws:iam::${var.backup_account_id}:role/family-backup-dump-purge"
