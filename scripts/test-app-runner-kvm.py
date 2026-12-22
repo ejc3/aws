@@ -197,6 +197,17 @@ class KvmLaunchAndIsolationTests(KvmEnvCleanup):
         self.assertEqual(app.REFUSALS.get("kvm-hosts"), 1)
         self.assertEqual([kw["InstanceType"] for kw in ec2.launched], ["c7gd.metal", "c7gd.metal", "c7a.8xlarge"])
 
+    def test_an_ended_kvm_hosts_claim_does_not_hold_its_place(self):
+        app, ec2 = load_kvm_app(kvm_max="1", org_group=False)
+        repos, networks = app.config()
+        launch = lambda job: app.ensure_runner(DOLPHIN, repos[DOLPHIN], networks, "PAT", job, app.KVM_SIZE, [])[0]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(launch("101"), "launched")
+            self.assertEqual(launch("102"), "kvm cap")
+            ec2.instances[-1]["State"]["Name"] = "terminated"
+            self.assertIn("101", app.active_claims(DOLPHIN), "the claim outlives its host (#1465)")
+            self.assertEqual(launch("102"), "launched")
+
     def test_reconcile_continues_launching_non_kvm_jobs_behind_capped_kvm_job_and_publishes_kvm_metric(self):
         app, ec2 = load_kvm_app(kvm_max="1", org_group=False)
         repos, networks = app.config()

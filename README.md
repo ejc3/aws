@@ -188,6 +188,54 @@ The workflow stops before deploying if a required input is missing. The browser 
 the Worker with its existing hostname-scoped Access service token. It then signs in to Family
 with the synthetic review account, verifies household membership and cleans up the changes it makes.
 
+### Family staging's checking account
+
+`family-stage-check-account.tf` makes one synthetic account that checks of Family's staging sign in with, the way a person
+does (dolphin-labs `docs/family/PRODUCTION.md`, "Staging's checking account"). Its address and its code are made by
+Terraform, here. **They are never typed, shown, or put in a file, a pull request, a log or a chat:** every step below moves
+them through a pipe. No address is opened by any of this, and none of it concerns the remote MCP server.
+
+Do these in order, from a jumpbox except where it says otherwise. Step 1 can be done at any time: the account has no use until staging runs a release with
+dolphin-labs #7813. Steps 2 to 4 need that release, since the container's setting and the script are part of it.
+
+1. Apply this repository. It makes the account: `family-stage/check` (administration only), and the secrets
+   `FAMILY_STAGE_CHECK_ADDRESS` and `FAMILY_STAGE_CHECK_CODE` in dolphin-labs' main-only `cloudflare-deploy` environment, where both
+   checks run.
+2. **Not from a jumpbox:** Family's stack is applied from the owner's nextjs container or the Arm metal box, and no other machine
+   may. In a dolphin-labs checkout there, add `check_account = true` to `apps/family/.private/family.tfvars` and run
+   `apps/family/scripts/apply.sh family`. It makes the container `constellation/nonprod/family-check` in the Family account,
+   lets the API's task read it, and restarts the API. Until step 3, `/healthz` says `"checkAccount":"misconfigured"`, and
+   everything else works as before.
+3. Give the API the account:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+       --role-session-name family-check --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   account() { aws secretsmanager get-secret-value --region us-west-1 --secret-id family-stage/check --query SecretString --output text; }
+   account | jq -ce 'select(.FAMILY_CHECK)' | tr -d '\n' | family secretsmanager put-secret-value --region us-west-1 \
+     --secret-id constellation/nonprod/family-check --secret-string file:///dev/stdin --query Name --output text
+   ```
+
+   Within 30 seconds, `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .checkAccount` says `"on"`.
+4. Make its household, once. From the same shell, with the dolphin-labs checkout's path in `DOLPHIN`:
+
+   ```bash
+   account | jq -r .FAMILY_CHECK | python3 "$DOLPHIN/apps/family/scripts/family-check-household.py"
+   ```
+
+   It says `made`. Run again, it says `already there, left as it is`, and changes nothing.
+
+**To change its code** (someone learned it, say), run `terraform apply -replace='random_password.family_stage_check_code'`, then
+step 3. The old code stops within 30 seconds, and whoever is
+signed in with it is out within three hours. **What they paired stays:** in the checks' household, remove any screen, home bridge or
+publish token that no check made. The address is of no use
+without the code, so leave it: the household is that address's.
+
 ### Family's calendar connections (production)
 
 `family-connect.tf` prepares `family-connect.dolphin-labs.dev`, the host of Family's connection Worker (dolphin-labs
@@ -256,7 +304,7 @@ two switches. Both are false, so merging and applying creates nothing. Flip them
 
    ```bash
    FAMILY=$(terraform output -json family_terraform | jq -r .account_id)
-   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::$FAMILY:role/OrganizationAccountAccessRole" \
+   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::${FAMILY}:role/OrganizationAccountAccessRole" \
      --role-session-name family-service --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
    aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/family-mcp \
      --query SecretString --output text | jq -c '{FAMILY_SERVICE_SECRET}' |
