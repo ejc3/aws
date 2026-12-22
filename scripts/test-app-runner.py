@@ -3019,6 +3019,23 @@ class OpenJobsTests(unittest.TestCase):
         self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("created", "born")},
                          {"created": str(self.T0 - 120), "born": str(self.T0 - 7200)})
 
+    def test_a_job_whose_run_was_held_as_a_whole_is_aged_from_its_release(self):
+        """The merge queue's runs wait in a concurrency group, in neither of the lists that the reconcile reads."""
+        app, ec2 = self.app()
+        repos, run = app.config()[0], {"id": 5, "created_at": (NOW - timedelta(hours=2)).isoformat(), "updated_at": (NOW - timedelta(seconds=9)).isoformat()}
+        jobs = [{"id": 7, "status": "queued", "labels": ["self-hosted", "dolphin", "l"], "created_at": (NOW - timedelta(hours=2)).isoformat()}]
+        app.note_run(DOLPHIN, repos[DOLPHIN], app.read_open(repos), {}, run, "queued", jobs, True)
+        self.assertEqual(self.jobs(app)["7"]["created"], {"S": str(self.T0 - 9)})
+
+    def test_github_s_time_is_stored_also_when_a_delivery_runs_out_of_time_or_only_a_confirmation_reads_it(self):
+        app, ec2 = self.app(max_hosts=0)
+        app.github.created[7] = app.github.created[8] = (NOW - timedelta(days=3)).isoformat()
+        app.ensure_runner = mock.Mock(side_effect=app.OutOfTime("the decision lock"))
+        self.queued(app, 7)
+        self.entry(app, 8, age=600, seen=self.T0 - 600)
+        self.sweep(app)
+        self.assertEqual({j: self.jobs(app)[j]["born"]["S"] for j in ("7", "8")}, dict.fromkeys(("7", "8"), str(self.T0 - 3 * 86400)))
+
     def test_an_answer_stores_when_github_made_the_job_for_the_order_of_reservations(self):
         app, ec2 = self.app(max_hosts=0)
         app.github.created[7] = (NOW - timedelta(days=3)).isoformat()

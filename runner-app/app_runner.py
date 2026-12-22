@@ -3178,6 +3178,7 @@ def deliver(repo, cfg, subnets, job, size, busy=frozenset()):
     try:
         record = github('GET', f"/repos/{repo}/actions/jobs/{job['id']}", pat)
         status = record.get('status')
+        job['created_at'] = record.get('created_at')   # for deliver_open(), however this ends
     except urllib.error.HTTPError as e:
         if e.code not in (404, 410):   # as queued_waiter: the job is gone
             raise
@@ -3194,7 +3195,7 @@ def deliver(repo, cfg, subnets, job, size, busy=frozenset()):
     outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size,
                                app_instances(repo) if size in (PROD_SIZE, KVM_SIZE) else [],   # else its listing has them
                                busy=busy, record=record)
-    return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome, 'created_at': record.get('created_at')}
+    return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome}
 
 
 # ---------------------------------------------------------------- the tick: launches without a webhook
@@ -3716,8 +3717,8 @@ def taken_by_others(book, job_id):
 
 
 def short_of_hosts(repos, book, hosts):
-    """[entry], in tick_order: the open jobs that a machine must be launched for, by the count described above. Among the
-    jobs without a machine of their own; there are always at least as many of those as are needed."""
+    """[entry], in tick_order: the open jobs that a machine must be launched for, by the count described above. Only
+    jobs without a machine of their own are among them."""
     t = now().timestamp()
     pool = lambda repo, size: ((repos[repo].get('org_group') if size != KVM_SIZE else None) or repo, size)
     free, own = collections.Counter(), set()
@@ -3836,19 +3837,18 @@ def with_room(repos, book, hosts, jobs, later=()):
 
 def deliver_open(repo, cfg, subnets, entry, busy, estimated=True):
     """deliver() for a job on the list, and what its answer means for the job's next try. `estimated`: with_room() saw room."""
-    outcome = 'error'
+    outcome, job = 'error', {'id': int(entry['id'])}
     try:
-        result = deliver(repo, cfg, subnets, {'id': int(entry['id'])}, entry['size'], busy=busy)
+        result = deliver(repo, cfg, subnets, job, entry['size'], busy=busy)
         outcome = result.get('outcome') or ('not queued' if result.get('ignored') else 'skipped')
-        born = parse_time(result.pop('created_at', None))
-        if born:
-            entry = {**entry, 'born': int(born.timestamp())}
         return result
     except OutOfTime:
         outcome = 'out of time'
         raise
     finally:
-        t = int(now().timestamp())
+        t, born = int(now().timestamp()), parse_time(job.get('created_at'))
+        if born:
+            entry = {**entry, 'born': int(born.timestamp())}
         if outcome in OPEN_GONE:
             delete_open(f"{repo}#{entry['id']}", WAITS)
         elif outcome == 'launched':
@@ -3927,7 +3927,8 @@ def confirm_open(repos, book, calls):
             entry['asked'] = t   # the others come first next time
             save_entry(entry)
         elif record.get('status') == 'queued':
-            entry['seen'] = t
+            born = parse_time(record.get('created_at'))
+            entry.update(seen=t, born=int(born.timestamp()) if born else entry['born'])
             save_entry(entry)
         else:
             print(f"{repo}: job {entry['id']} is {record.get('status') or 'gone'}, which no event said; it leaves the list")
@@ -3993,8 +3994,8 @@ def publish_open(repos, book, short, sent, calls):
         seconds = t - max(e['created'], last_full(book, e['repo'], cfg, e['size']))
         if e['size'] not in LANES and t - e['seen'] < CONFIRM_SECONDS + 60:
             waits[cfg['label']] = max(waits.get(cfg['label'], (0, '')), (seconds, f"{e['repo']} job {e['id']}"))
-    # More than one launch lately that every pool refused or that raised, or more than one machine that found no job. Not a job
-    # that only waits for room.
+    # More than one try lately that ended without a launch (every pool refused, it raised, it ran out of time at the decision
+    # lock, the budget's bucket was busy, no token), or more than one machine that found no job. Not a job that only waits for room.
     unlaunched = [e for e in book['jobs'].values() if (e['failures'] > 1 and t - e['failed'] < CONFIRM_SECONDS) or (
         e['tries'] > 1 and e in short and t - last_full(book, e['repo'], repos[e['repo']], e['size']) >= 90)]
     data = [{'MetricName': 'PollerTicks', 'Value': 1, 'Unit': 'Count'}]
@@ -4114,8 +4115,11 @@ def note_run(repo, cfg, book, runs, run, status, jobs, whole):
             ours = True
             created = parse_time(job.get('created_at'))
             born = int(created.timestamp()) if created else t
-            # Its wait began after the run was last read, when it was not queued yet; and not a day ago, as it is queued now.
-            began = max(born, before[1]) if before else born
+            # Its wait began after the run was last read, when it was not queued yet. A run not read before may have been held
+            # as a whole (an approval, its concurrency group) and is in no list until its release, which `updated_at` tells.
+            # And not a day ago, as it is queued now.
+            moved = parse_time(run.get('updated_at'))
+            began = max(born, before[1] if before else int(moved.timestamp()) if moved else 0)
             entry = {**new_entry(repo, job['id'], size, began if t - began < OPEN_SECONDS else t), 'born': born}
             if key not in book['jobs'] and save_entry(entry, new=True):
                 book['jobs'][key] = entry
