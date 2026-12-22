@@ -4019,6 +4019,22 @@ class BudgetLaunchTests(unittest.TestCase):
         self.assertIn("of $240.00", message)
         self.assertEqual(ec2.terminated, [])
 
+    def test_a_listing_from_before_the_buckets_last_step_does_not_move_it_back(self):
+        # Another decision stepped the bucket after this one listed the fleet: charging from this listing would refill and
+        # drain the same seconds twice. Only a change of mode is stored.
+        app, ec2 = load_budget_app()
+        bucket(app, "imagine", 50.0, at=NOW, version=4)
+        repos, held = app.config()[0], dict(app.fake_dynamo.buckets["imagine"])
+        earlier = NOW.timestamp() - 10
+        state = app.update_bucket("imagine", repos, [], 1.0, at=earlier)
+        self.assertEqual((state["level_usd"], state["throttled"]), (50.0, False))
+        self.assertEqual(app.fake_dynamo.buckets["imagine"], held)
+        state = app.update_bucket("imagine", repos, [], 1000.0, at=earlier)
+        self.assertTrue(state["throttled"])
+        after = app.fake_dynamo.buckets["imagine"]
+        self.assertTrue(after["throttled"]["BOOL"])
+        self.assertEqual([after[k] for k in ("level_usd", "updated_at")], [held[k] for k in ("level_usd", "updated_at")])
+
     def test_launches_ec2_does_not_list_yet_count_in_the_mode_decision(self):
         # Five xl launches EC2 has not listed yet: the sixth decision counts their claims as burn ($10.46/h with its own),
         # which empties the $16 bucket within the 2-hour lookahead, so it throttles; counting only listed hosts, every

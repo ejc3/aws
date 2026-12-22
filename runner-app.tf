@@ -684,9 +684,9 @@ resource "aws_lambda_function" "runner_app" {
   # 99th-percentile minute with every delivery a launch (65 x 6 s / 60 s = 6.5). A job's claim stops two deliveries
   # launching for one job, and the decision lock (app_runner.py, decision_lock) serializes each cap scope's decisions,
   # so the caps hold as they did at one; the launches, and the scopes, overlap. The dolphin budget group is one scope,
-  # so its decisions (claims, the EC2 listing, the bucket: no GitHub call) still go one at a time, and its waiters hold
-  # slots: each delivery logs its wait and hold ("decision lock"), and a wait that runs out of time is counted as
-  # LaunchRefusals Reason=decision-lock. Ten also bounds the EC2 and GitHub calls in flight.
+  # so its decisions (claims, the caps, the bucket: no GitHub call, no EC2 listing) still go one at a time, and its
+  # waiters hold slots: each delivery logs its wait and hold ("decision lock"), and a wait that runs out of time is
+  # counted as LaunchRefusals Reason=decision-lock. Ten also bounds the EC2 and GitHub calls in flight.
   reserved_concurrent_executions = 10
 
   environment {

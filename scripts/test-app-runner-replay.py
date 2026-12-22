@@ -508,7 +508,7 @@ class Fleet:
     seconds before (EC2 can take a while to list a launch), and taking `seconds(hosts, live only)` to answer."""
 
     def __init__(self, pool, seconds, lag=lambda: 0.0):
-        self.pool, self.seconds, self.lag, self.lags, self.base = pool, seconds, lag, {}, 0
+        self.seconds, self.lag, self.lags = seconds, lag, {}
         inner = pool.ec2.get_paginator
         fleet = self
 
@@ -520,9 +520,42 @@ class Fleet:
                     for r in page["Reservations"]:
                         seen += [dict(i, State=dict(i["State"])) for i in r["Instances"]
                                  if at - i["LaunchTime"].timestamp() >= fleet.lags.setdefault(i["InstanceId"], fleet.lag())]
-                pool.clock.sleep(fleet.seconds(fleet.base + len(seen), live_only))
+                pool.clock.sleep(fleet.seconds(len(seen), live_only))
                 yield {"Reservations": [{"Instances": seen}]}
         pool.ec2.get_paginator = lambda name: Pages()
+
+
+class BurstTests(unittest.TestCase):
+    def test_a_burst_of_43_jobs_is_not_turned_away_at_the_lock(self):
+        """2026-12-22 11:20 (#1465): 43 `lq` jobs were queued within 85 s, 21 decisions gave up on the lock, held 2.9 s each
+        for the listing of 400 hosts, and 24 of the jobs waited over 5 minutes.
+
+        The fixture's jobs of 11:15 to 11:27 have GitHub's times; the others are taken from the launches logged, each queued
+        6 s before and running as long as a job of its size did. `burst` has the real wait of each of the 43. The listing's
+        time is set so that the code of that time holds the lock 2.7 s: it then gives up 20 times, and 24 jobs wait."""
+        case = json.loads((FIXTURE.parent / "app-runner-2026-12-22-burst.json").read_text())
+        pool = Pool(self, datetime.fromisoformat(case["start"].replace("Z", "+00:00")))
+        Fleet(pool, lambda hosts, live_only: 0.2 if live_only else 0.85)
+        pool.stale_runs([n * 60 - 86400 for n in range(60)])
+        peak, launch = [0], pool.ec2.run_instances
+
+        def counted(**kw):
+            answer = launch(**kw)
+            peak[0] = max(peak[0], len(pool.live()))
+            return answer
+        pool.ec2.run_instances = counted
+        for job_id, repo, run, size, created, seconds in case["jobs"]:
+            pool.add(Job(job_id, size, created, seconds, repo="dolphin-labs-hq/" + repo, run=run))
+        pool.schedule(case["end"])
+        with mock.patch.dict(LATENCY, dynamodb=0.1):
+            pool.run(case["end"])
+        self.assertEqual(pool.lines("FAILED"), [])
+        self.assertLessEqual(peak[0], 31, "the pool's cap")
+        gave_up = [line for line in pool.lines("before the decision lock") if 1800 <= line[0] <= 2100]
+        self.assertLessEqual(len(gave_up), 5)
+        jobs = [pool.jobs[int(n)] for n in case["burst"]]
+        self.assertTrue(all(job.started is not None for job in jobs))
+        self.assertLessEqual(sum(job.started - (job.created - pool.epoch) > 300 for job in jobs), 13)
 
 
 class RaceTests(unittest.TestCase):

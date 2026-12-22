@@ -895,12 +895,16 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   listing has not caught up with still cannot pass it. `github-app-runner` takes up to 10 deliveries at once (#1401;
   at one at a time it throttled thousands an hour and dropped dozens at the 300-second event age). What keeps two of
   them, or a delivery and the reconcile or tick, from both finding the last place under a cap is the **decision
-  lock** (`decision_lock` in `app_runner.py`): reading the claims and the fleet, every cap, the budget bucket and the
+  lock** (`decision_lock` in `app_runner.py`): reading the claims, every cap, the budget bucket and the
   group's reservation, and taking the job's claim happen under one lock per cap scope (a budget group, or a repo in
   none), a conditional write in the claims table (`repo` = `__decide__`). The launch runs outside it: the claim
-  already counts the host. For an org-pool job the delivery's own GitHub record of the job, read just before, stands
-  in for asking again, so on that path the lock is held for no GitHub call; hosts that ended while a decision waited
-  are judged by the fresh listing. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
+  already counts the host. So does the listing of the fleet, just before it (#1465): EC2 lists ended hosts for about an
+  hour, and reading them under the lock held it 3 s a decision in busy hours. A listing counts for at most 20 s
+  (`LISTING_SECONDS`), and a claim stays until its host has ended or is 60 s old (`HOST_SETTLED_SECONDS`), so a host a
+  listing is too old to show always has its claim. The production and KVM lanes still list under the lock. For an
+  org-pool job the delivery's own GitHub record of the job, read just before, stands
+  in for asking again, so on that path the lock is held for no GitHub call; a refusal at a cap with a listing over 5 s
+  old is checked once more against a new one. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
   holder. A decision waits for the lock while its invocation has time for a launch, then stops as at its deadline
   (`LaunchRefusals`, `Reason=decision-lock`); each delivery logs its wait and hold (`decision lock`). Claims and locks
   are released only by the nonce that took them.
@@ -948,8 +952,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   The controller checks whether the reserved job is still queued before holding another job back. A reservation
   expires after eight minutes without renewal. Running jobs finish normally and the group's vCPU cap still applies.
   A repo without `max_vcpus` is capped by hosts alone, as before.
-  Each check takes the claims first, then a fresh listing, and counts a host by its state in that
-  listing. A claim is dropped once ITS OWN launch is listed, in any state, found by the claim's
+  Each check counts a host by its state in its listing. A claim stops counting once ITS OWN launch
+  is listed, in any state, found by the claim's
   nonce in the host's `ClientToken`: a finished host frees its slot at once, and an older dead host
   of the same job never releases the claim of its relaunch. A live host covers the job it is tagged
   for, registered or not, idle or busy, unless it is known to be running ANOTHER job: busy and named

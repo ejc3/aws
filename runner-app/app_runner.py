@@ -2049,8 +2049,10 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
         held = time.monotonic() - got
         if age > LISTING_SECONDS:
             continue
-        # A host that ended since the listing still counts in it: look once more before leaving the job to wait.
-        if outcome in ('cap', 'exists') and age > LISTING_FRESH_SECONDS and attempt == 0:
+        # A host that ended since the listing still counts in it: look once more before leaving the job to wait, if the
+        # wait for the lock still has time for it (else this answer stands; giving up on the lock would lose it).
+        if (outcome in ('cap', 'exists') and age > LISTING_FRESH_SECONDS and attempt == 0
+                and wait_until - time.monotonic() > LOCK_MAX_WAIT_SECONDS / 2):
             continue
         break
     else:
