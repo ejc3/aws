@@ -3178,10 +3178,13 @@ TICK_PRUNE_OUTCOMES = ('not queued', 'ineligible production job', 'ineligible kv
 # Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
 # PollerQueuedUnlaunched (a burst at its cap is the cap working); LaunchRefusals and Throttled say when these bind.
 TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
+# Not waiting for want of attention (WaitingWithRoomSeconds): it has a host, is gone, or waits a bounded time by design.
+TICK_NOT_WAITING = ('exists', 'claimed', 'host taken', 'not queued', 'ineligible production job', 'production lane busy',
+                    'ineligible kvm job')
 
 
 # Quiet runs, one item per repo in the budget table (quiet/<repo>): {run id: [updated_at, read at, tried at]} of the runs the tick
-# read to the end and found no unfinished job of ours in. The tick reads oldest first and starts over each minute, so
+# read to the end and found no unfinished job of ours in. The tick read oldest first and started over each minute, so
 # without this the old runs at the head of GitHub's queued list took all its calls: on 2026-12-22 at least 71 stood there
 # (Mac jobs waiting for a Mac, and runs weeks old with no job in them), and the tick reached neither the newer queued
 # runs nor the in-progress ones that show which hosts were taken. A quiet run can still get a job of ours later, and
@@ -3227,56 +3230,116 @@ def save_quiet(repo, quiet):
         print(f'{repo}: could not store which runs are quiet ({type(error).__name__})')
 
 
-def tick_jobs(repo, cfg, pat, complete, running_on=None):
-    """{job id: (size, created epoch)}: queued jobs with our labels in this repo's queued and in-progress runs, plus
-    the jobs its last reconcile left waiting. Queued runs are read oldest first, then in-progress runs oldest first
-    within the remaining call budget and time share. When `running_on` (dict: runner_name -> job_id) is given, any
-    in-progress job's assigned runner is recorded at zero extra API cost so tick_covered() and deliver() know when a
-    host tagged for one queued job was taken by another (#1435, #1438, #1433). Quiet runs do not take their place in
-    that order: a few are read each tick. `complete[0]` is set True only when every other queued and in-progress run was
-    read, and every quiet one within QUIET_SECONDS."""
-    found, stored = dict(read_waiting(repo)), read_quiet(repo)
-    quiet = {run: list(entry) for run, entry in (stored or {}).items()}
+# What the tick remembers from one minute to the next, one item per repo in the budget table (tick/<repo>). It has 15 s
+# to find jobs in five repos, so it seldom reads all of dolphin-labs' runs in one tick (0 of 71 from 11:20 to 12:41 on
+# 2026-12-22). It started again at the oldest run each time and forgot what it had read, so the in-progress runs, which
+# show that a job's host was taken, were seldom reached, and a job could wait over 5 minutes with room in the pool. Now:
+#   runs  {run id: when it was read}: the run unread the longest is read next (a new one counts from its creation), and
+#         one read under TICK_REREAD_SECONDS ago waits, so the calls go to what has not been seen;
+#   jobs  {job id: [size, created, run id]}: queued jobs found and not known to have started or gone. A run read again
+#         without the job drops it;
+#   on    {host: [job id, when seen]}: the job each host runs. A runner takes one job in its life, so this stays true;
+#   full  when a job of the repo was last refused at a cap: time before it does not count in WaitingWithRoomSeconds.
+TICK_PREFIX = 'tick/'
+TICK_REREAD_SECONDS = 100    # under two ticks: with few runs, each is read every second minute
+TICK_FRESH_SECONDS = 4 * 60  # a queue with every run read since then counts as read (PollerQueuedUnlaunched)
+TICK_ON_SECONDS = 30 * 60    # renewed whenever the host's run is read again
+TICK_BEHIND = {}             # repo -> whether its last tick left runs unread: it then goes after the others, whose
+                             # unused time it gets. Lost with the container, which costs one tick
+
+
+def read_tick(repo):
+    """{'runs', 'jobs', 'on', 'full'} as the last tick stored them; empty when there is none, or it could not be read."""
+    empty = {'runs': {}, 'jobs': {}, 'on': {}, 'full': 0}
+    if not BUDGET_TABLE or out_of_time():
+        return empty
     try:
-        find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet)
+        item = dynamodb.get_item(TableName=BUDGET_TABLE, Key={'group': {'S': TICK_PREFIX + repo}},
+                                 ConsistentRead=True).get('Item')
+        return {**empty, **json.loads(item['state']['S'])} if item else empty
+    except OutOfTime:
+        raise
+    except Exception as error:
+        print(f'{repo}: could not read what the last tick saw ({type(error).__name__})')
+        return empty
+
+
+def save_tick(repo, state):
+    """Store it, also when the time to find jobs has run out: the next tick goes on from there. One bounded write."""
+    if not BUDGET_TABLE:
+        return
+    t = now().timestamp()
+    jobs = dict(sorted(state['jobs'].items(), key=lambda kv: tick_order((repo, kv[0], kv[1][0], kv[1][1])))[:WAITING_MAX_JOBS])
+    kept = {**state, 'jobs': jobs, 'on': {h: v for h, v in state['on'].items() if t - v[1] < TICK_ON_SECONDS}}
+    try:
+        with handoff():
+            dynamodb.put_item(TableName=BUDGET_TABLE, Item={'group': {'S': TICK_PREFIX + repo},
+                                                            'state': {'S': json.dumps(kept, separators=(',', ':'))}})
+    except Exception as error:
+        print(f'{repo}: could not store what this tick saw ({type(error).__name__})')
+
+
+def tick_jobs(repo, cfg, pat, complete, running_on=None, states=None):
+    """{job id: (size, created epoch)}: queued jobs with our labels in this repo's queued and in-progress runs, those the
+    last ticks found and did not see start, and those the last reconcile left waiting. Of the runs, the one unread the
+    longest is read first (TICK_PREFIX). When `running_on` (dict: runner_name -> job_id) is given, any in-progress job's
+    assigned runner is recorded at zero extra API cost so tick_covered() and deliver() know when a host tagged for one
+    queued job was taken by another (#1435, #1438, #1433). Quiet runs do not take their place in that order: a few are
+    read each tick. `complete[0]` is set True only when every other queued and in-progress run was read within
+    TICK_FRESH_SECONDS, and every quiet one within QUIET_SECONDS. `states[repo]` gets what is remembered."""
+    state, stored = read_tick(repo), read_quiet(repo)
+    quiet = {run: list(entry) for run, entry in (stored or {}).items()}
+    if states is not None:
+        states[repo] = state
+    if running_on is not None:
+        running_on.update({host: job for host, (job, _) in state['on'].items()})
+    try:
+        find_tick_jobs(repo, cfg, pat, complete, running_on, state, quiet)
     except OutOfTime as stop:
-        print(f'{repo}: tick stopped finding jobs at its time, before {stop}; keeping the {len(found)} found')
+        print(f'{repo}: tick stopped finding jobs at its time, before {stop}; keeping the {len(state["jobs"])} found')
     finally:
         if stored is not None and quiet != stored:
             save_quiet(repo, quiet)
-    return found
+        save_tick(repo, state)
+    return {**read_waiting(repo), **{job: (size, created) for job, (size, created, _) in state['jobs'].items()}}
 
 
-def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
-    """tick_jobs()'s reads: adds to `found`, `running_on` and `quiet`."""
-    budget = [TICK_CALL_BUDGET]
+def find_tick_jobs(repo, cfg, pat, complete, running_on, state, quiet):
+    """tick_jobs()'s reads: they update `running_on`, `state` and `quiet`."""
+    budget, TICK_BEHIND[repo] = [TICK_CALL_BUDGET], True   # until the last run that is due has been read
 
     def read_run(run, status):
         """True when the run's whole job list was read."""
-        jobs_read, ours = [False], False
+        jobs_read, ours, queued, run_id = [False], False, set(), str(run['id'])
         for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget,
                          complete=jobs_read):
             size = job_size(cfg, job.get('labels')) if job.get('status') != 'completed' else None
             on_host = job.get('runner_name') if job.get('status') == 'in_progress' else None
-            if running_on is not None and on_host:
-                running_on[on_host] = str(job['id'])
+            if on_host:
+                state['on'][on_host] = [str(job['id']), int(now().timestamp())]
+                if running_on is not None:
+                    running_on[on_host] = str(job['id'])
             # A host of ours may run a job whose labels name no size; it must be seen every tick all the same.
             if size or (on_host and str(on_host).startswith('i-')):
                 ours = True
-                quiet.pop(str(run['id']), None)   # at once: the rest of the list may not be read this tick
+                quiet.pop(run_id, None)   # at once: the rest of the list may not be read this tick
             if size and job.get('status') == 'queued' and job.get('id') is not None:
                 created = parse_time(job.get('created_at'))
-                found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
+                queued.add(str(job['id']))
+                state['jobs'][str(job['id'])] = [size, int(created.timestamp()) if created else int(now().timestamp()), run_id]
+        t = int(now().timestamp())
+        if jobs_read[0]:
+            state['runs'][run_id] = t
+            state['jobs'] = {job: v for job, v in state['jobs'].items() if v[2] != run_id or job in queued}
         # A re-run keeps its first attempt's created_at.
         age = queued_age({'created_at': run.get('run_started_at') or run.get('created_at')})
         if status != 'queued' or age < QUIET_AGE:
-            quiet.pop(str(run['id']), None)
+            quiet.pop(run_id, None)
         elif jobs_read[0] and not ours:
-            t = int(now().timestamp())
-            quiet[str(run['id'])] = [run.get('updated_at'), t, t]
+            quiet[run_id] = [run.get('updated_at'), t, t]
         return jobs_read[0]
 
-    all_read, seen, others, resting = True, set(), 0, {}   # resting: {run id: run}, quiet and not tried this tick
+    others, resting = 0, {}   # resting: {run id: run}, quiet and not tried this tick
     untried = lambda run_id: quiet[run_id][2]
 
     def read_resting(count, overdue=False):
@@ -3291,34 +3354,41 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
             except Exception as error:   # the repo's other runs are still read
                 print(f'{repo}: tick could not read quiet run {run_id} again ({type(error).__name__})')
 
-    for status in ('queued', 'in_progress'):
-        if budget[0] <= 0 or out_of_time():
+    runs = {}   # run id -> (status, run): both lists before any run, so that the longest unread is known
+    for status in ('in_progress', 'queued'):
+        listed = [False]
+        for run in runs_oldest_first(repo, status, pat, budget, complete=listed):
+            runs.setdefault(str(run['id']), (status, run))
+        if not listed[0]:
             print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
             return
-        listed, reading = [False], []
-        for run in runs_oldest_first(repo, status, pat, budget, complete=listed):
-            run_id = str(run['id'])
-            if run_id in seen:
-                continue
-            seen.add(run_id)
-            if status == 'queued' and run_id in quiet and quiet[run_id][0] == run.get('updated_at'):
-                resting[run_id] = run
-            else:
-                reading.append(run)
-        for run in reading:   # after the whole list, so that every quiet run in it can be the overdue one
-            if others == QUIET_AFTER:
-                read_resting(1, overdue=True)
-            others += 1
-            if budget[0] <= 0 or out_of_time():
-                print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
-                return
-            if not read_run(run, status):   # its job list stopped part way: the queue was not read to the end
-                return
-        all_read = all_read and listed[0]
-    read_resting(QUIET_CALLS)
+    # A run in neither list has ended, and its jobs with it.
+    state['runs'] = {run: t for run, t in state['runs'].items() if run in runs}
+    state['jobs'] = {job: v for job, v in state['jobs'].items() if v[2] in runs}
+    for run_id, (status, run) in runs.items():
+        if status == 'queued' and run_id in quiet and quiet[run_id][0] == run.get('updated_at'):
+            resting[run_id] = run
+    unread_since = lambda run_id: state['runs'].get(run_id) or (parse_time(runs[run_id][1].get('created_at')) or now()).timestamp()
+    due = [run_id for run_id in runs if run_id not in resting   # in `quiet` all the same: it changed since it was read
+           and (run_id not in state['runs'] or run_id in quiet
+                or now().timestamp() - state['runs'][run_id] >= TICK_REREAD_SECONDS)]
+    for run_id in sorted(due, key=unread_since):
+        if others == QUIET_AFTER:
+            read_resting(1, overdue=True)
+        others += 1
+        if budget[0] <= 0 or out_of_time():
+            break
+        read_run(runs[run_id][1], runs[run_id][0])
+    else:
+        TICK_BEHIND[repo] = False
+        read_resting(QUIET_CALLS)
     t = now().timestamp()
-    complete[0] = (all_read and not out_of_time()
-                   and all(t - quiet[run_id][1] < QUIET_SECONDS for run_id in seen if run_id in quiet))
+    behind = [t - unread_since(run_id) for run_id in runs
+              if run_id not in quiet and (run_id not in state['runs'] or t - state['runs'][run_id] >= TICK_FRESH_SECONDS)]
+    if behind:
+        print(f'{repo}: tick has {len(behind)} of {len(runs)} runs still to read, the longest unread for {max(behind):.0f} s; '
+              'the next one goes on with it')
+    complete[0] = not behind and all(t - quiet[run_id][1] < QUIET_SECONDS for run_id in runs if run_id in quiet)
 
 
 def tick_covered(pending, running_on=None):
@@ -3361,7 +3431,7 @@ def tick_order(item):
 
 
 def tick(repos, subnets, context):
-    started = time.monotonic()
+    started, clock = time.monotonic(), now().timestamp()
     seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
     hard_end = started + max(0.0, seconds - RESERVE_SECONDS)
     find_end = min(hard_end, started + TICK_FIND_SECONDS)
@@ -3370,7 +3440,10 @@ def tick(repos, subnets, context):
     found = collections.Counter()
     labels = {cfg['label'] for cfg in repos.values()}
     unscanned = set()   # labels with a repo whose queue this tick did not read to the end
-    order = rotated(list(repos.items()), int(time.time() // 60))
+    # A repo behind with its runs goes last: each share is what is left over the repos to come, so it gets what the others
+    # do not use.
+    order = sorted(rotated(list(repos.items()), int(time.time() // 60)), key=lambda item: TICK_BEHIND.get(item[0], False))
+    states = {}
     # Find first, each repo in its share of TICK_FIND_SECONDS (as the reconcile shares its time), so a slow repo
     # cannot leave the later ones nothing; then launch across all of them in one order, so the time goes to the oldest
     # waiting jobs wherever they are rather than to an equal share of each repo.
@@ -3383,7 +3456,7 @@ def tick(repos, subnets, context):
             pat = repo_pat(cfg)
             if pat:
                 pending += [(repo, job_id, size, created)
-                            for job_id, (size, created) in tick_jobs(repo, cfg, pat, complete, running_on=running_on).items()]
+                            for job_id, (size, created) in tick_jobs(repo, cfg, pat, complete, running_on=running_on, states=states).items()]
             else:
                 complete[0] = True   # not served: nothing of its to find
         except OutOfTime as stop:
@@ -3397,9 +3470,9 @@ def tick(repos, subnets, context):
     work_end = min(hard_end, time.monotonic() + TICK_LAUNCH_SECONDS + LAUNCH_ATTEMPT_SECONDS)
     RECONCILE_END[0] = DEADLINE[0] = work_end
     launched, unlaunched, outcomes, stopped = collections.Counter(), collections.Counter(), {}, {}
-    handled = collections.defaultdict(set)
+    handled, waiting = collections.defaultdict(set), []
     covered = tick_covered(pending, running_on)
-    for repo, job_id, size, _ in sorted(pending, key=tick_order):
+    for repo, job_id, size, created in sorted(pending, key=tick_order):
         cfg = repos[repo]
         # A job behind its repo's cap waits at that cap too; behind an EC2 refusal or the time, it is not reached.
         outcome = stopped.get(repo) if stopped.get(repo) in TICK_AT_LIMIT else None
@@ -3436,11 +3509,19 @@ def tick(repos, subnets, context):
         elif outcome not in TICK_HANDLED + TICK_AT_LIMIT:
             unlaunched[cfg['label']] += 1
         found[cfg['label']] += 1
+        if outcome in TICK_AT_LIMIT and repo in states:
+            states[repo]['full'] = int(now().timestamp())
+        elif outcome not in TICK_NOT_WAITING:
+            waiting.append((cfg['label'], repo, job_id, created))
     for repo, counts in outcomes.items():
         print(f'{repo}: tick {dict(counts)}; {calls.get(repo, 0)} GitHub calls')
     DEADLINE[0] = started + max(0.0, seconds - RESERVE_SECONDS)   # the pruning may use the reserve-free remainder
     for repo, jobs in handled.items():
         prune_waiting(repo, jobs)
+    for repo, state in states.items():
+        kept = {job: v for job, v in state['jobs'].items() if job not in handled.get(repo, ())}
+        if len(kept) < len(state['jobs']) or state['full'] >= int(clock):
+            save_tick(repo, {**state, 'jobs': kept})
     RECONCILE_END[0] = None
     DEADLINE[0] = float('inf')
     # Every label every tick, 0 when nothing waits: the alarm on PollerQueuedUnlaunched treats a missing tick as failing.
@@ -3452,6 +3533,19 @@ def tick(repos, subnets, context):
         data.append({'MetricName': 'PollerLaunched', 'Dimensions': dims, 'Value': launched[label], 'Unit': 'Count'})
         if label not in unscanned or unlaunched[label]:
             data.append({'MetricName': 'PollerQueuedUnlaunched', 'Dimensions': dims, 'Value': unlaunched[label], 'Unit': 'Count'})
+    # How long people have waited with room in the pool: a job with no host of its own, launched for just now or not, since
+    # it was queued or since a job of its label was last refused at a cap, whichever is later.
+    full, longest = {}, {}
+    for repo, state in states.items():
+        full[repos[repo]['label']] = max(full.get(repos[repo]['label'], 0), state['full'])
+    for label, repo, job_id, created in waiting:
+        longest[label] = max(longest.get(label, (0, '')), (int(now().timestamp() - max(created, full.get(label, 0))), f'{repo} job {job_id}'))
+    for label in sorted(labels):
+        seconds, job = longest.get(label, (0, ''))
+        if seconds > 120:
+            print(f'{job} has waited {seconds} s with room in the pool')
+        data.append({'MetricName': 'WaitingWithRoomSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}],
+                     'Value': max(0, seconds), 'Unit': 'Seconds'})
     if unscanned:
         print(f"tick did not finish reading the queues of {', '.join(sorted(unscanned))}")
     data += [{'MetricName': 'PollerGitHubCalls', 'Dimensions': [{'Name': 'Repo', 'Value': repo}], 'Value': n, 'Unit': 'Count'}

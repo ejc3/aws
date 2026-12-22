@@ -193,7 +193,7 @@ class FakeDynamo:
         if Key["group"]["S"].startswith("waiting/"):
             item = self.waiting.get(Key["group"]["S"])
             return {"Item": dict(item)} if item else {}
-        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/")):
+        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/", "tick/")):
             item = self.state.get(Key["group"]["S"])
             return {"Item": json.loads(json.dumps(item))} if item else {}
         self.bucket_reads.append(Key["group"]["S"])
@@ -210,7 +210,7 @@ class FakeDynamo:
                 assert ConditionExpression is None
                 self.waiting[group] = dict(Item)
                 return
-            if group.startswith(("scan/", "pools/", "queue/", "quiet/")):
+            if group.startswith(("scan/", "pools/", "queue/", "quiet/", "tick/")):
                 assert ConditionExpression is None
                 self.state[group] = json.loads(json.dumps(Item))
                 return
@@ -2304,9 +2304,9 @@ class TickTests(unittest.TestCase):
         app.github = counted
         result, log = self.tick(app)
         listing = [c for c in fake.calls if c[1].startswith(f"/repos/{DOLPHIN}/actions/runs")]
-        self.assertEqual(len(listing), app.TICK_CALL_BUDGET, "one list of queued runs, then one call per run until the budget")
+        self.assertEqual(len(listing), app.TICK_CALL_BUDGET, "the two lists of runs, then one call per run until the budget")
         self.assertEqual(result["calls"][DOLPHIN], len([c for c in fake.calls if f"/repos/{DOLPHIN}/" in c[1]]))
-        self.assertIn(f"{DOLPHIN}: tick stopped listing queued runs at its budget", log)
+        self.assertIn(f"{DOLPHIN}: tick has 22 of 50 runs still to read", log)
         published = [d for _, data in app.fake_cloudwatch.metrics for d in data if d["MetricName"] == "PollerGitHubCalls"
                      and d["Dimensions"] == [{"Name": "Repo", "Value": DOLPHIN}]]
         self.assertEqual([d["Value"] for d in published], [app.TICK_CALL_BUDGET])
@@ -2330,7 +2330,7 @@ class TickTests(unittest.TestCase):
         app.github = slow
         with mock.patch.object(app.time, "monotonic", side_effect=lambda: clock[0]):
             result, log = self.tick(app)
-        self.assertIn(f"{DOLPHIN}: tick stopped", log, "its find ran out of time with runs left to read")
+        self.assertRegex(log, f"{DOLPHIN}: tick has [0-9]+ of 41 runs still to read")
         self.assertEqual(self.launched_jobs(ec2), ["51"])
 
     def test_jobs_whose_hosts_are_still_booting_take_none_of_the_launch_window(self):

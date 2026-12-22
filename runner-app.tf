@@ -865,6 +865,7 @@ locals {
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
       aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
       aws_cloudwatch_metric_alarm.app_runner_tick_silent, aws_cloudwatch_metric_alarm.app_runner_lq_starved,
+      aws_cloudwatch_metric_alarm.app_runner_waiting_with_room,
     aws_cloudwatch_metric_alarm.app_runner_decision_lock, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
     [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
     [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
@@ -1270,6 +1271,28 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
   ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestUncappedLqQueuedSeconds"
+  dimensions          = { Label = "dolphin" }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# What people feel: a job of any size without a host for over 5 minutes, not counting time when the pool was full. The
+# tick measures it (WaitingWithRoomSeconds) from the jobs it remembers, so it sees jobs whose host another job took,
+# which the reconcile's scan behind lq-starved often did not reach. From 11:22 to 12:42 on 2026-12-22 one job was left so
+# for 338 s, and perhaps a second one.
+resource "aws_cloudwatch_metric_alarm" "app_runner_waiting_with_room" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-waiting-with-room-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 5 * 60
+  alarm_description   = "A queued [self-hosted, dolphin, ...] job has had no host for more than 5 minutes while the pool had free places. Read the github-app-runner-reconcile log for 'with room in the pool', which names the job."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "WaitingWithRoomSeconds"
   dimensions          = { Label = "dolphin" }
   statistic           = "Maximum"
   period              = 300

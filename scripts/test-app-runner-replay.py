@@ -390,7 +390,7 @@ class OldRunTests(unittest.TestCase):
         pool = self.pool()
         pool.schedule(420, reconcile=0)
         pool.run(50)
-        self.assertTrue(pool.lines("tick stopped listing queued runs at its budget"))
+        self.assertTrue(pool.lines("runs still to read"))
         first = len(self.quiet(pool))
         self.assertGreater(first, 0, "stored although the time to find jobs had run out")
         pool.run(420)
@@ -440,8 +440,8 @@ class OldRunTests(unittest.TestCase):
         pool.run(900)
         pool.calls.clear()
         pool.run(1500)
-        reads = [c for c in pool.calls if "/actions/runs/1000/jobs" in c[2]]
-        self.assertGreaterEqual(len(reads), 9, "every tick of the ten minutes, give or take the one under way")
+        reads = [900] + [c[0] for c in pool.calls if "/actions/runs/1000/jobs" in c[2]] + [1500]
+        self.assertLess(max(b - a for a, b in zip(reads, reads[1:])), 240, "it takes its turn: no run goes unread for 4 minutes")
 
     def new_job_in_an_old_run(self, pool, seconds):
         """A job in run 1030, whose updated_at stays as it was; whether it got a host within `seconds`."""
@@ -501,6 +501,66 @@ class OldRunTests(unittest.TestCase):
         pool.schedule(900, reconcile=0)
         pool.run(900)
         self.assertNotIn("quiet/" + LABS, pool.dynamo.state)
+
+
+class TakenHostTests(unittest.TestCase):
+    def test_no_job_waits_five_minutes_with_room_in_the_pool(self):
+        """2026-12-22, 11:22 to 12:42: no tick of 71 read dolphin-labs' queue to the end. Each started again at the oldest
+        run and had 3 to 15 s for it, so most never came to the in-progress runs, which show whose host was taken. Job
+        157647505689 lost its host at 12:32 and got the next one at 12:37:56, with 20 to 23 of the pool's 31 hosts up.
+
+        The queue is as GitHub listed it at 12:43: 38 queued runs (10 with no job in them, 15 old and 13 young ones that wait
+        for a Mac) and in-progress runs with jobs of ours. Every 90 s a job whose webhook was lost takes a newer job's host."""
+        pool = Pool(self)
+        pool.stale_runs([-20000 * 60 + n for n in range(10)] + [-(60 + 30 * n) * 60 for n in range(15)])
+        for n in range(13):
+            pool.add(Job(5000 + n, "mac", 60 * n - 700, 0, labels=MAC), webhook=False)
+        for n in range(12):   # runs with one long job of ours each
+            pool.add(Job(3000 + n, "s", 5 * n, 3000))
+        taken = []
+        for n in range(16):
+            at = 700 + 90 * n
+            pool.add(Job(2 * n + 1, "lq", at, 240), webhook=False)
+            taken.append(pool.add(Job(2 * n + 2, "lq", at + 1, 60)))
+        with mock.patch.dict(globals(), GITHUB_SECONDS=0.5):
+            pool.schedule(3000)
+            pool.run(3000)
+        self.assertEqual(pool.lines("cap of"), [], "the pool had room")
+        waits = sorted(round((job.started if job.started is not None else pool.t()) - (job.created - pool.epoch))
+                       for job in pool.jobs.values() if isinstance(job, Job) and job.size == "lq")
+        ticks = [int(line[2].rsplit("; ", 1)[1].split()[0]) for line in pool.lines(f"{LABS}: tick {{")]
+        if os.environ.get("SHOW"):
+            print("waits", waits, "calls", sum(ticks) / len(ticks), max(ticks), "all calls", len(pool.calls), file=sys.stderr)
+        self.assertLess(waits[-1], 300)
+        self.assertLess(max(self.with_room(pool)), 300, "the alarm's metric")
+
+    def with_room(self, pool):
+        """What the ticks published as WaitingWithRoomSeconds for the Dolphin pool."""
+        return [d["Value"] for _, data in pool.cloudwatch.metrics for d in data if d["MetricName"] == "WaitingWithRoomSeconds"
+                and d["Dimensions"] == [{"Name": "Label", "Value": "dolphin"}]]
+
+    def test_the_wait_with_room_counts_from_the_last_time_the_pool_was_full(self):
+        pool = Pool(self, cap=6)
+        for n in range(6):   # the pool, full until about 900
+            pool.add(Job(100 + n, "lq", 10, 850))
+        late = pool.add(Job(1, "lq", 100, 60))
+        pool.schedule(1300)
+        pool.run(1300)
+        self.assertGreater(late.started, 800)
+        self.assertLess(max(self.with_room(pool)), 200, "it waited for a full pool, which is not a fault")
+
+    def test_a_job_nothing_launches_for_raises_the_wait_with_room(self):
+        pool = Pool(self)
+        broken = type("Refused", (Exception,), {})()
+        broken.response = {"Error": {"Code": "InsufficientInstanceCapacity"}}
+
+        def refuse(**kw):
+            raise broken
+        pool.ec2.run_instances = refuse
+        pool.add(Job(1, "lq", 10, 60))
+        pool.schedule(600)
+        pool.run(600)
+        self.assertGreater(max(self.with_room(pool)), 300)
 
 
 class Fleet:

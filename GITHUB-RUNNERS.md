@@ -1038,6 +1038,15 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
   of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
   `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
+  - **What a tick remembers.** It has 15 s to find jobs in five repos and seldom reads all of `dolphin-labs`' runs, so each
+    repo's `tick/<repo>` item in the budget table keeps when each run was read, the queued jobs found, and which job each
+    host runs. The next tick reads the run unread the longest first, and skips one read under 100 s ago. A repo with runs
+    left goes last in the next tick, and so gets the time the others do not use. Nothing here raises the tick's limits.
+    Before this it started again at the oldest run every minute: none of 71 ticks read the queue to the end from 11:20 to
+    12:41 on 2026-12-22, and a job whose host was taken waited 338 s with room in the pool.
+  - **Waiting with room.** `WaitingWithRoomSeconds` (per label, every tick) is the longest wait of a job without a host of
+    its own, counted from when it was queued or, if later, when a job of its label was last refused at a cap.
+    `github-app-runner-waiting-with-room-dolphin` fires over 5 minutes; the log line names the job.
   - **Quiet runs (#1435).** Since #1445 the tick also reads the in-progress runs, up to 30 calls a repo, which is how it
     sees that a job's host was taken by a sibling. It reads the queued runs first, oldest first, and on 2026-12-22 at least
     71 old ones stood there (Mac jobs waiting for a Mac, and runs weeks old with no job in them), so replaying that
