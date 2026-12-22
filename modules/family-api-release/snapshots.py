@@ -26,19 +26,26 @@ def clean(rds, now):
     for snapshot in [snapshot for page in pages for snapshot in page["DBSnapshots"]]:
         name = snapshot["DBSnapshotIdentifier"]
         # Copying a snapshot gives it a new date. The rows in it are as old as the first one.
-        made = snapshot.get("OriginalSnapshotCreateTime") or snapshot.get("SnapshotCreateTime")
-        if made is None:  # Still being taken.
+        created = snapshot.get("SnapshotCreateTime")
+        original = snapshot.get("OriginalSnapshotCreateTime")
+        if created is None:  # Still being taken.
             continue
-        if PREDEPLOY.fullmatch(name) and now - made > ROLLBACK_WINDOW:
+        if snapshot["DBInstanceIdentifier"] != INSTANCE:
+            problems.append(f"{name} is of {snapshot['DBInstanceIdentifier']}, so nothing says how old its rows are")
+            continue
+        if original is None:
+            problems.append(f"{name} has no original snapshot creation time")
+            continue
+        # RDS exposes the source ARN on cross-account/region copies. A local copy
+        # gets a new creation time but retains its original snapshot's time.
+        direct = not snapshot.get("SourceDBSnapshotIdentifier") and created == original
+        if direct and PREDEPLOY.fullmatch(name) and now - original > ROLLBACK_WINDOW:
             try:
                 rds.delete_db_snapshot(DBSnapshotIdentifier=name)
                 deleted.append(name)
             except Exception as error:  # The others still go. Said now, with weeks left to put it right.
                 problems.append(f"{name} was not deleted ({type(error).__name__})")
-        elif snapshot["DBInstanceIdentifier"] != INSTANCE:
-            # A restored copy: its rows can be far older than any date on it.
-            problems.append(f"{name} is of {snapshot['DBInstanceIdentifier']}, so nothing says how old its rows are")
-        elif now - made > LONGEST:
+        elif now - original > LONGEST:
             problems.append(f"{name} is older than {LONGEST.days} days")
     print(f"Deleted {len(deleted)} pre-deploy snapshots")
     if problems:

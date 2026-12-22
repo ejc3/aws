@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import snapshots
+import snapshots  # noqa: E402 - load the Lambda module from its deployment directory
 
 NOW = datetime(2026, 1, 31, tzinfo=timezone.utc)
 
@@ -13,7 +13,8 @@ class Rds:
     def __init__(self, ages, stuck=()):
         self.kept = {name: age for name, age in ages.items()}
         self.stuck = stuck
-        self.copied = {}
+        self.original_age = {}
+        self.source = {}
         self.of = {}
 
     def get_paginator(self, name):
@@ -25,8 +26,11 @@ class Rds:
         # One to a page, so a reader of the first page alone fails.
         for name, age in list(self.kept.items()):
             made = {} if age is None else {"SnapshotCreateTime": NOW - timedelta(days=age)}
-            if name in self.copied:
-                made["OriginalSnapshotCreateTime"] = NOW - timedelta(days=self.copied[name])
+            original = self.original_age.get(name, age)
+            if original is not None:
+                made["OriginalSnapshotCreateTime"] = NOW - timedelta(days=original)
+            if name in self.source:
+                made["SourceDBSnapshotIdentifier"] = self.source[name]
             instance = self.of.get(name, "family-prod")
             yield {"DBSnapshots": [{"DBSnapshotIdentifier": name, "DBInstanceIdentifier": instance, **made}]}
 
@@ -59,7 +63,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_a_copy_is_as_old_as_what_it_was_copied_from(self):
         rds = Rds({"before-the-move": 1})
-        rds.copied = {"before-the-move": 29}
+        rds.original_age = {"before-the-move": 29}
         with self.assertRaisesRegex(RuntimeError, "older than 28 days"):
             snapshots.clean(rds, NOW)
 
@@ -68,6 +72,37 @@ class SnapshotTests(unittest.TestCase):
         rds.of = {"after-the-restore": "family-prod-restored"}
         with self.assertRaisesRegex(RuntimeError, "after-the-restore is of family-prod-restored"):
             snapshots.clean(rds, NOW)
+
+    def test_restored_instance_with_a_release_name_is_reported_and_retained(self):
+        name = "family-prod-predeploy-1-1"
+        rds = Rds({name: 8})
+        rds.of[name] = "family-prod-restored"
+        with self.assertRaisesRegex(RuntimeError, "family-prod-restored"):
+            snapshots.clean(rds, NOW)
+        self.assertIn(name, rds.kept)
+
+    def test_copies_with_release_names_are_retained_and_reported_at_original_age(self):
+        name = "family-prod-predeploy-1-1"
+        for cross_region in (False, True):
+            with self.subTest(cross_region=cross_region):
+                rds = Rds({name: 1})
+                rds.original_age[name] = 10
+                if cross_region:
+                    rds.source[name] = "arn:aws:rds:us-east-1:example:snapshot:source"
+                    rds.kept[name] = 10
+                self.assertEqual(snapshots.clean(rds, NOW)["deleted"], [])
+                rds.original_age[name] = 29
+                with self.assertRaisesRegex(RuntimeError, "older than 28 days"):
+                    snapshots.clean(rds, NOW)
+                self.assertIn(name, rds.kept)
+
+    def test_missing_original_creation_time_is_reported_and_retained(self):
+        name = "family-prod-predeploy-1-1"
+        rds = Rds({name: 10})
+        rds.original_age[name] = None
+        with self.assertRaisesRegex(RuntimeError, "no original snapshot creation time"):
+            snapshots.clean(rds, NOW)
+        self.assertIn(name, rds.kept)
 
     def test_a_person_who_uses_the_prefix_keeps_their_snapshot(self):
         rds = Rds({"family-prod-predeploy-emergency": 20})
