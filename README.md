@@ -143,7 +143,7 @@ holds, per environment, in that environment's own account: the KMS key that encr
 Family's identity instance, the federation provider and the one role allowed to use the key, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
-Production adds a replica in the recovery Region and an alarm in both Regions. Staging is wired and off; production is
+Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is
 a second call of the same module, added after A1 (the file's header shows it).
 
 An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
