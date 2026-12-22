@@ -166,15 +166,14 @@ class Pool:
         if job.cancelled is not None:
             self.clock.at(job.cancelled, lambda: job.status == "queued" and setattr(job, "status", "completed"))
 
-    def stale_runs(self, count, empty=10):
-        """What stood in GitHub's queued list ahead of every new run on 2026-12-22: runs whose Mac jobs wait for a Mac,
-        and runs of weeks before that hold no job at all."""
-        for n in range(count):
-            run, created = 1000 + n, self.epoch - 86400 + n * 60
-            if n < empty:
-                self.jobs[-run] = types.SimpleNamespace(repo=LABS, run=run, created=created, empty=True, status="queued")
-            else:
-                self.jobs[-run] = Job(run, "mac", created, 0, run=run, labels=MAC)
+    def stale_runs(self, created, empty=10):
+        """What stood in GitHub's queued list ahead of new runs: runs whose Mac jobs wait for a Mac, and (the oldest)
+        runs that hold no job at all. `created`: seconds from the start, for each."""
+        for n, at in enumerate(created):
+            run, at = 1000 + n, self.epoch + at
+            job = (types.SimpleNamespace(repo=LABS, run=run, created=at, empty=True, status="queued") if n < empty
+                   else Job(run, "mac", at, 0, run=run, labels=MAC))
+            self.clock.at(at, lambda run=run, job=job: self.jobs.__setitem__(-run, job))
 
     def size(self, host):
         return next(t["Value"] for t in self.instance(host)["Tags"] if t["Key"] == "Size")
@@ -344,7 +343,7 @@ class ReplayTests(unittest.TestCase):
         the controllers before and after #1445 lose the tick as it was lost; at 5 s they do not."""
         case = json.loads(FIXTURE.read_text())
         pool = Pool(self, datetime.fromisoformat(case["start"].replace("Z", "+00:00")))
-        pool.stale_runs(case["stale_queued_runs"])
+        pool.stale_runs(case["old_runs"])
         for job_id, repo, run, size, created, seconds, cancelled in case["jobs"]:
             pool.add(Job(job_id, size, created, seconds or 60, repo="dolphin-labs-hq/" + repo, run=run, cancelled=cancelled))
         pool.schedule(case["end"])
@@ -363,11 +362,29 @@ class OldRunTests(unittest.TestCase):
 
     def pool(self, old=71):
         pool = Pool(self)
-        pool.stale_runs(old)
+        pool.stale_runs([n * 60 - 86400 for n in range(old)])
         return pool
 
     def quiet(self, pool):
         return json.loads(pool.dynamo.state["quiet/" + LABS]["runs"]["S"])
+
+    def test_a_slow_github_does_not_keep_new_jobs_behind_the_old_runs(self):
+        with mock.patch.dict(globals(), GITHUB_SECONDS=1.2):
+            pool = self.pool()
+            pool.schedule(9000, reconcile=0)
+            pool.run(6000)
+            self.assertGreater(len(self.quiet(pool)), 60)
+            job = pool.add(Job(1, "lq", 6010, 60), webhook=False)
+            pool.run(6010 + 240)
+            self.assertIsNotNone(job.started)
+
+    def test_a_new_run_between_two_stages_does_not_rest(self):
+        """Its next job of ours may take another job's host, which only reading the run shows."""
+        pool = self.pool(old=0)
+        pool.stale_runs([0], empty=0)
+        pool.schedule(900, reconcile=0)
+        pool.run(900)
+        self.assertNotIn("quiet/" + LABS, pool.dynamo.state)
 
     def test_a_tick_goes_on_from_where_the_last_one_stopped(self):
         pool = self.pool()
@@ -417,10 +434,10 @@ class OldRunTests(unittest.TestCase):
         for n in range(40):
             pool.add(Job(200 + n, "l", pool.t() + 5, 60))
         pool.run(1200)
-        before = {run: read for run, (_, read) in self.quiet(pool).items()}
-        pool.run(1200 + 20 * 60)
-        after = self.quiet(pool)
-        self.assertEqual([run for run in before if after[run][1] == before[run]], [])
+        before = {run: read for run, (_, read, _) in self.quiet(pool).items()}
+        self.assertEqual(len(before), 20)
+        pool.run(1200 + 30 * 60 + 25 * 60)
+        self.assertEqual([run for run, (_, read, _) in self.quiet(pool).items() if read == before.get(run)], [])
 
     def test_the_old_runs_cost_a_bounded_number_of_calls(self):
         pool = self.pool()

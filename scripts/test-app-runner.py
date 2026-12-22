@@ -2252,7 +2252,7 @@ class TickTests(unittest.TestCase):
         app.github.runs.setdefault((DOLPHIN, "queued"), []).append(run)
         app.github.jobs[run] = [{"id": run * 10, "status": "queued", "labels": ["self-hosted", "macOS"]}]
         stored = app.fake_dynamo.state.get(f"quiet/{DOLPHIN}", {"runs": {"S": "{}"}})
-        runs = {**json.loads(stored["runs"]["S"]), str(run): [None, int(NOW.timestamp()) - read_ago]}
+        runs = {**json.loads(stored["runs"]["S"]), str(run): [None, *[int(NOW.timestamp()) - read_ago] * 2]}
         app.fake_dynamo.state[f"quiet/{DOLPHIN}"] = {"group": {"S": f"quiet/{DOLPHIN}"}, "runs": {"S": json.dumps(runs)}}
 
     def test_a_quiet_run_that_cannot_be_read_again_costs_the_repo_nothing(self):
@@ -2267,6 +2267,12 @@ class TickTests(unittest.TestCase):
         app.github = failing
         self.tick(app)
         self.assertEqual(self.launched_jobs(ec2), ["51"])
+        _, read, tried = json.loads(app.fake_dynamo.state[f"quiet/{DOLPHIN}"]["runs"]["S"])["4"]
+        self.assertEqual((read, tried), (int(NOW.timestamp()) - 3600, int(NOW.timestamp())), "to the back of the line")
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertFalse(complete[0], "it is still unread")
 
     def test_a_queue_with_a_quiet_run_long_unread_was_not_read_to_the_end(self):
         app, *_ = load_app()

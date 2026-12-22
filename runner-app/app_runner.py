@@ -3060,17 +3060,19 @@ TICK_PRUNE_OUTCOMES = ('not queued', 'ineligible production job', 'ineligible kv
 TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
 
 
-# Quiet runs, one item per repo in the budget table (quiet/<repo>): {run id: [updated_at, read at]} of the runs the tick
+# Quiet runs, one item per repo in the budget table (quiet/<repo>): {run id: [updated_at, read at, tried at]} of the runs the tick
 # read to the end and found no unfinished job of ours in. The tick reads oldest first and starts over each minute, so
 # without this the old runs at the head of GitHub's queued list took all its calls: on 2026-12-22 at least 71 stood there
 # (Mac jobs waiting for a Mac, and runs weeks old with no job in them), and the tick reached neither the newer queued
 # runs nor the in-progress ones that show which hosts were taken. A quiet run can still get a job of ours later, and
-# GitHub does not always move its updated_at then, so quiet runs are read again in turn, the longest unread first: up to
-# QUIET_FIRST a tick before the other runs, so that a long backlog cannot keep them waiting, and up to QUIET_CALLS in all.
+# GitHub does not always move its updated_at then. So only runs older than QUIET_AGE rest (a newer one is likely between
+# two stages), and up to QUIET_CALLS a tick are read again, the longest untried first, after every other run; one of them
+# goes ahead, after QUIET_AFTER other runs, once it is overdue, so that a long backlog cannot keep them waiting for ever.
 QUIET_PREFIX = 'quiet/'
-QUIET_FIRST = 2
+QUIET_AGE = 3600
 QUIET_CALLS = 6
-QUIET_SECONDS = 30 * 60  # a quiet run unread for longer leaves the queue "not read to the end" (PollerQueuedUnlaunched)
+QUIET_AFTER = 3
+QUIET_SECONDS = 30 * 60  # overdue; a queue with a run unread for longer was not read to the end (PollerQueuedUnlaunched)
 QUIET_KEPT = 86400       # a run not read for a day has left the lists
 QUIET_MAX_RUNS = 2000    # bounds the item (DynamoDB's 400 KB)
 
@@ -3084,7 +3086,7 @@ def read_quiet(repo):
         item = dynamodb.get_item(TableName=BUDGET_TABLE, Key={'group': {'S': QUIET_PREFIX + repo}},
                                  ConsistentRead=True).get('Item')
         t = now().timestamp()
-        return {run: [changed, int(read)] for run, (changed, read) in
+        return {run: [changed, int(read), int(tried)] for run, (changed, read, tried) in
                 (json.loads(item['runs']['S']) if item else {}).items() if t - read < QUIET_KEPT}
     except Exception as error:   # out of time too: the jobs already in hand are kept
         print(f'{repo}: could not read which runs are quiet ({type(error).__name__}); reading them all')
@@ -3112,7 +3114,7 @@ def tick_jobs(repo, cfg, pat, complete, running_on=None):
     that order: a few are read each tick. `complete[0]` is set True only when every other queued and in-progress run was
     read, and every quiet one within QUIET_SECONDS."""
     found, stored = dict(read_waiting(repo)), read_quiet(repo)
-    quiet = dict(stored or {})
+    quiet = {run: list(entry) for run, entry in (stored or {}).items()}
     try:
         find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet)
     except OutOfTime as stop:
@@ -3144,46 +3146,52 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
         if jobs_read[0]:
             if ours:
                 quiet.pop(str(run['id']), None)
-            else:
-                quiet[str(run['id'])] = [run.get('updated_at'), int(now().timestamp())]
+            elif str(run['id']) in quiet or queued_age(run) >= QUIET_AGE:
+                t = int(now().timestamp())
+                quiet[str(run['id'])] = [run.get('updated_at'), t, t]
         return jobs_read[0]
 
-    all_read, seen, runs, resting = True, set(), [], []
-    for status in ('queued', 'in_progress'):
-        listed = [False]
-        for run in runs_oldest_first(repo, status, pat, budget, complete=listed):
-            if run['id'] in seen:
-                continue
-            seen.add(run['id'])
-            known = quiet.get(str(run['id']))
-            if known and known[0] == run.get('updated_at'):
-                resting.append(run)
-            else:
-                runs.append((status, run))
-        all_read = all_read and listed[0]
-    resting.sort(key=lambda run: quiet[str(run['id'])][1])
+    all_read, seen, others, resting = True, set(), 0, {}   # resting: {run id: run}, quiet and not tried this tick
+    untried = lambda run_id: quiet[run_id][2]
 
-    def read_resting(count):
-        while resting and count > 0 and budget[0] > 0 and not out_of_time():
-            count -= 1
-            run = resting.pop(0)
+    def read_resting(count, overdue=False):
+        for run_id in sorted(resting, key=untried)[:count]:
+            if budget[0] <= 0 or out_of_time() or (overdue and now().timestamp() - untried(run_id) < QUIET_SECONDS):
+                return
+            quiet[run_id][2] = int(now().timestamp())   # first: one that fails or hangs goes to the back of the line
             try:
-                read_run(run)
+                read_run(resting.pop(run_id))
             except OutOfTime:
                 raise
-            except Exception as error:   # its turn comes again; the repo's other runs are still read
-                print(f"{repo}: tick could not read quiet run {run['id']} again ({type(error).__name__})")
+            except Exception as error:   # the repo's other runs are still read
+                print(f'{repo}: tick could not read quiet run {run_id} again ({type(error).__name__})')
 
-    read_resting(QUIET_FIRST)
-    for status, run in runs:
+    for status in ('queued', 'in_progress'):
         if budget[0] <= 0 or out_of_time():
             print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
             return
-        if not read_run(run):   # its job list stopped part way: the queue was not read to the end
-            return
-    read_resting(QUIET_CALLS - QUIET_FIRST)
-    oldest = min((read for _, read in (quiet.get(str(run['id']), (None, 0)) for run in resting)), default=None)
-    complete[0] = all_read and not out_of_time() and (oldest is None or now().timestamp() - oldest < QUIET_SECONDS)
+        listed = [False]
+        for run in runs_oldest_first(repo, status, pat, budget, complete=listed):
+            run_id = str(run['id'])
+            if run_id in seen:
+                continue
+            seen.add(run_id)
+            if run_id in quiet and quiet[run_id][0] == run.get('updated_at'):
+                resting[run_id] = run
+                continue
+            if others == QUIET_AFTER:
+                read_resting(1, overdue=True)
+            others += 1
+            if budget[0] <= 0 or out_of_time():
+                print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
+                return
+            if not read_run(run):   # its job list stopped part way: the queue was not read to the end
+                return
+        all_read = all_read and listed[0]
+    read_resting(QUIET_CALLS)
+    t = now().timestamp()
+    complete[0] = (all_read and not out_of_time()
+                   and all(t - quiet[run_id][1] < QUIET_SECONDS for run_id in seen if run_id in quiet))
 
 
 def tick_covered(pending, running_on=None):
