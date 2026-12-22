@@ -92,6 +92,14 @@ resource "github_actions_environment_variable" "dolphin_labs_lights_site" {
   environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   variable_name = each.key
   value         = each.value
+
+  # The deploy workflow may consume these flags as soon as GitHub publishes them.
+  depends_on = [
+    cloudflare_r2_bucket.lights_prod,
+    cloudflare_r2_bucket_lifecycle.lights_prod_backups,
+    aws_secretsmanager_secret_version.lights_prod,
+    cloudflare_zero_trust_access_application.lights_prod_open_paths,
+  ]
 }
 
 # --------------------------------------------------------------------------------------------------------- the hub

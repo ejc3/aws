@@ -62,6 +62,17 @@ class Environments(unittest.TestCase):
         self.assertIn("tls_private_key.lights_hub_release.public_key_pem", public)
         self.assertNotIn("private_key_pem", public)
 
+    def test_site_readiness_waits_for_production_storage_settings_and_access(self):
+        site = block(TF, "github_actions_environment_variable", "dolphin_labs_lights_site")
+        dependencies = re.search(r"depends_on\s*=\s*\[([^\]]*)\]", site)
+        self.assertIsNotNone(dependencies)
+        self.assertTrue({
+            "cloudflare_r2_bucket.lights_prod",
+            "cloudflare_r2_bucket_lifecycle.lights_prod_backups",
+            "aws_secretsmanager_secret_version.lights_prod",
+            "cloudflare_zero_trust_access_application.lights_prod_open_paths",
+        }.issubset(item.strip() for item in dependencies.group(1).split(",")))
+
 
 class Roles(unittest.TestCase):
     def test_each_role_trusts_one_workflow_on_main_in_one_environment(self):
@@ -84,6 +95,10 @@ class Roles(unittest.TestCase):
     def test_the_testflight_role_reads_the_app_store_connect_key_alone(self):
         self.assertIn("aws_iam_policy.app_store_connect_read.arn", block(TF, "aws_iam_role_policy_attachment", "dolphin_labs_lights_testflight_read"))
         self.assertEqual(TF.count('resource "aws_iam_role_policy_attachment"'), 1)
+        policy = block((ROOT / "dev-ai-services.tf").read_text(), "aws_secretsmanager_secret_policy", "app_store_connect")
+        exceptions = re.search(r'ArnNotLike\s*=\s*\{\s*"aws:PrincipalArn"\s*=\s*concat\([^,]+,\s*\[([^\]]*)\]', policy)
+        self.assertIsNotNone(exceptions)
+        self.assertIn("aws_iam_role.dolphin_labs_lights_testflight.arn", [line.strip().rstrip(",") for line in exceptions.group(1).splitlines()])
 
 
 if __name__ == "__main__":
