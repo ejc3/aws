@@ -116,7 +116,7 @@ resource "aws_cloudwatch_metric_alarm" "snapshots" {
 # word put the alarm back to OK, so the next run's word is a new message.
 resource "aws_cloudwatch_metric_alarm" "snapshot_word" {
   for_each = {
-    notice  = { metric = "SnapshotsGivenNotice", says = "A manual snapshot of Family's database will be deleted in 2 days, when it is 7 days old. To hold it for a real incident, tag it family-snapshot-hold with the reason." }
+    notice  = { metric = "SnapshotsGivenNotice", says = "A manual snapshot of Family's database will soon be deleted, before it is 7 days old. To hold it for a real incident, tag it now: family-snapshot-hold with the reason." }
     held    = { metric = "SnapshotsHeld", says = "A snapshot of Family's database is held for an incident. It keeps what people deleted. Take the tag off when the incident is over. The hold ends by itself at 28 days, before Family's 37-day promise would break, unless the owner decides otherwise." }
     unknown = { metric = "SnapshotsUnknown", says = "A manual snapshot is of a restored database, or has no first date, so nothing says how old its rows are." }
   }
