@@ -200,6 +200,45 @@ encryption in place. Then check from outside, signed out, that:
 2. `/google/callback` with a made-up `state`, and `/google/notifications` with a made-up token, are refused by the Worker, not by a login page;
 3. `/`, and any path under those three, never reach anything: a login page or the Worker's 404.
 
+### Family staging identity
+
+`family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,
+`https://family-identity-stage.dolphin-labs.dev`. All of it is behind Access except the two documents AWS reads to verify
+the key broker's tokens. dolphin-labs deploys the Worker's code from `main`, closed: it has no account, sign-in or key
+route, so it holds nobody's data.
+
+Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identity` run has made the Worker:
+
+1. Apply as usual. The plan imports the Worker's URL switches (off), and adds the hostname, two Access applications, two
+   policies, a service token, the secret container `workers-stage/family-identity`, and two secrets and a variable in
+   dolphin-labs' `cloudflare-deploy` environment. It changes nothing that serves. If the Worker does not exist yet, the
+   import fails: wait for the deploy and plan again.
+2. Make the signing key and load it into the Worker. The key is never shown:
+
+   ```bash
+   node scripts/family-identity-stage-key.mjs
+   scripts/workers-stage-secrets.sh family-identity
+   ```
+
+3. Check it from outside, with no credential. The two documents answer 200, and everything else goes to the sign-in:
+
+   ```bash
+   H=https://family-identity-stage.dolphin-labs.dev
+   for p in /aws-federation/.well-known/openid-configuration /aws-federation/.well-known/jwks.json / /health /v1/me; do
+     curl -sS -o /dev/null -w "%{http_code} $p\n" "$H$p"
+   done
+   # Paths that climb out of a public one. None may answer 200 or 503:
+   for up in '\..' '/..' '/%2e%2e'; do
+     curl -sS --path-as-is -o /dev/null -w "%{http_code} $up\n" "$H/aws-federation/.well-known/jwks.json$up$up$up/health"
+   done
+   ```
+
+4. Run dolphin-labs' `deploy-family-identity` workflow again. Its check now runs against the hostname and fails closed.
+
+Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
+the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
+alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
+
 ### Family staging MCP
 
 `family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind

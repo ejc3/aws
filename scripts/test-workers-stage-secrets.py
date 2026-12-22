@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "workers-stage-secrets.tf").read_text()
 SCRIPT = ROOT / "scripts" / "workers-stage-secrets.sh"
-SITES = ["colton-games", "imagine", "nest-step", "remote-claw"]
+SITES = ["colton-games", "family-identity", "imagine", "nest-step", "remote-claw"]
 # Kept in the Dolphin account (dolphin-labs-hq/dolphin-aws) and read there through OrganizationAccountAccessRole.
 DOLPHIN_SITES = ["dolphin-films", "dolphin-labs", "dolphin-maps"]
 DOLPHIN_ROLE = "arn:aws:iam::484888470752:role/OrganizationAccountAccessRole"
@@ -219,6 +219,27 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("has no value yet", out)
         self.assertIn("ResourceNotFoundException", out)  # AWS's own reason is shown
         self.assertFalse(self.log.exists())
+
+    def test_family_identity_takes_its_signing_key_and_nothing_else(self):
+        key = {"kid": "example", "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}
+        whole = {"AWS_FEDERATION_SIGNING_KEYS": json.dumps([key])}
+        for bad, why in (
+            ({**whole, "SERVICE": "on"}, "nothing else"),
+            ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
+            ({"SERVICE": "on"}, "nothing else"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
+        ):
+            r, out = self.run_loader("family-identity", stage_json=json.dumps(bad))
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn(why, out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+        r, out = self.run_loader("family-identity", stage_json=json.dumps(whole))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), whole)
+        self.assertIn("secret bulk --name family-identity-stage", self.log.read_text())
+        self.assertNotIn("private-part-0123456789", out)
 
     def test_the_site_argument_is_validated(self):
         for bad in ("../x", "Imagine", "a b", "x;rm", ""):
