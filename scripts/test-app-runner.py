@@ -2876,9 +2876,74 @@ class OpenJobsTests(unittest.TestCase):
 
     def test_a_job_whose_launches_keep_failing_takes_no_room_from_the_others(self):
         app, ec2 = self.app(max_hosts=1)
-        self.entry(app, 7, age=900, failures=5, sent=self.T0 - 5), self.entry(app, 8)
+        self.entry(app, 7, age=900, failures=5, failed=self.T0 - 5), self.entry(app, 8)
         self.assertEqual(self.sweep(app)[0], ["8"])
-        self.assertEqual([k for _, k in app.fake_dynamo.items if k.startswith("full#")], [])
+
+    def test_a_retry_under_way_takes_its_place_whatever_failed_before(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.entry(app, 7, age=900, failures=5, failed=self.T0 - 60), self.entry(app, 8)
+        self.assertEqual(self.sweep(app)[0], ["7"], "one place, and the next pass gives it to no other")
+
+    def test_the_alarm_sees_a_job_whose_every_launch_fails(self):
+        """A failure comes seconds after the sweep that sent the job, and the retry with the next minute's."""
+        app, ec2 = self.app()
+        self.entry(app, 7)
+        at, tried = [0], []
+        app.now = lambda: NOW + timedelta(seconds=at[0])
+        app.deliver = lambda *a, **kw: tried.append(at[0]) or {"outcome": "failed"}
+        app.SWEEP_PASSES = 1
+        for minute in range(8):
+            at[0] = minute * 60
+            _, events = self.sweep(app)
+            at[0] += 5
+            for event in events:
+                app.handler(event, None)
+        self.assertEqual(tried, [n * 60 + 5 for n in range(8)])
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [0, 0] + [1] * 6)
+
+    def test_the_alarm_sees_failing_launches_also_when_more_jobs_wait_than_there_are_places(self):
+        app, ec2 = self.app(max_hosts=1)
+        for n in range(1, 4):
+            self.entry(app, n, failures=3, failed=self.T0 - 55)
+        self.sweep(app)
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [3])
+
+    def test_a_full_pool_is_noted_for_a_job_that_waits_for_its_next_try_too(self):
+        app, ec2 = self.app()
+        repos = app.config()[0]
+        repos[DOLPHIN]["max_vcpus"] = 32
+        app.config = lambda: (repos, [])
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        self.entry(app, 7, age=900, tries=5, sent=self.T0 - 300)
+        self.assertEqual(self.sweep(app)[0], [])
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0])
+
+    def test_room_reserved_for_a_job_that_was_cancelled_is_given_back_within_a_minute(self):
+        app, ec2 = self.app()
+        repos = app.config()[0]
+        repos[DOLPHIN].update(budget_group="g", max=64, throttled_max=8, max_vcpus=None)
+        app.config = lambda: (repos, [])
+        app.budget_groups = lambda: {"g": {"burst_max": 64, "burst_max_vcpus": 1024, "throttled_vcpus": 68}}
+        app.read_bucket = lambda group: {"throttled": True}
+        self.host(ec2, "i-1", 1), self.host(ec2, "i-2", 2, size="s")
+        for job, host in ((1, "i-1"), (2, "i-2")):
+            app.note_start(DOLPHIN, job, host)
+        self.entry(app, 7, age=900, seen=self.T0 - 60), self.entry(app, 8, age=20, size="s")
+        for n in range(20, 40):
+            self.entry(app, n, age=600, seen=self.T0 - 600, size="s", sent=self.T0 - 5)
+        app.fake_dynamo.waiting["waiting/g"] = {
+            "group": {"S": "waiting/g"}, "repo": {"S": DOLPHIN}, "job": {"S": "7"}, "created": {"N": str(self.T0 - 900)},
+            "vcpus": {"N": "32"}, "expires": {"N": str(self.T0 + 400)}}
+        app.github.job_status[7] = "completed"
+        self.sweep(app)
+        self.assertNotIn("7", self.jobs(app))
+
+    def test_a_job_s_age_is_github_s_not_its_event_s(self):
+        app, ec2 = self.app(max_hosts=0)
+        app.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {
+            "id": 7, "run_id": 5, "labels": ["self-hosted", "dolphin", "l"], "created_at": (NOW - timedelta(seconds=90)).isoformat()}}, None)
+        self.assertEqual(self.jobs(app)["7"]["created"], {"S": str(self.T0 - 90)})
 
     def test_two_readers_of_one_start_deal_with_the_machine_once(self):
         """The same event twice at the same moment: neither sees the other's mark in what it read."""
@@ -3378,6 +3443,9 @@ class FrontTests(unittest.TestCase):
         event = json.loads(call["Payload"])
         self.assertEqual((event["repo"], event["action"]), (COLTON, "queued"))
         self.assertEqual(event["workflow_job"], {"id": 9, "run_id": 5, "labels": ["self-hosted", "cc-games", "xl"]})
+        handler(signed({"action": "queued", "workflow_job": {**self.JOB, "created_at": "2026-12-22T13:57:00Z"},
+                        "repository": {"full_name": COLTON}}), None)
+        self.assertEqual(json.loads(client.calls.pop()["Payload"])["workflow_job"]["created_at"], "2026-12-22T13:57:00Z")
         done = handler(signed({"action": "completed", "workflow_job": self.JOB, "repository": {"full_name": COLTON}}), None)
         self.assertEqual(done["statusCode"], 200)
         self.assertEqual(len(client.calls), 1)
