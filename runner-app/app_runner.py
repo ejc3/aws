@@ -3152,8 +3152,9 @@ def handle(event, context):
             job = event['job']
             return deliver_open(repo, cfg, subnets, job, frozenset(event['busy']))
         if listening():
-            created = parse_time(job.get('created_at'))
-            entry = new_entry(repo, job['id'], size, created and created.timestamp(), sent=int(now().timestamp()))
+            # Its wait starts when the front got the event: an approval may have held it for days after `created_at`, and
+            # this delivery may have waited in Lambda's queue.
+            entry = new_entry(repo, job['id'], size, (event.get('delivery') or {}).get('received_at'), sent=int(now().timestamp()))
             save_entry(entry, new=True)
             return deliver_open(repo, cfg, subnets, entry, frozenset(), estimated=False)
         return deliver(repo, cfg, subnets, job, size)
@@ -3744,29 +3745,34 @@ def ready(entry, book, hosts):
 
 
 def with_room(repos, book, hosts, jobs, later=()):
-    """The jobs of `jobs`, in order, that fit under the host and vCPU caps now, counting the launches under way; a scope
-    without room is noted. An estimate, so that few deliveries are sent in vain: decide() is what holds the caps.
+    """The jobs of `jobs`, in order, that fit under the host and vCPU caps now, counting the launches under way. An
+    estimate, so that few deliveries are sent in vain: decide() is what holds the caps. A lack of room is noted for the
+    alarms, for these jobs and for `later` (jobs that may not be tried yet), but only when machines, and launches under way
+    that have not failed before, are what fills it: not the jobs sent now, which may all fail.
     Under a throttled budget the room reserved for the oldest job too large for it (waiting_for_group()) is not given to
-    younger ones; that job itself comes last in the answer whenever its reservation needs decide() to make or renew it.
-    `later`: jobs that may not be tried yet, of which only a lack of room is noted, after the others."""
+    younger ones; that job itself comes last in the answer whenever its reservation needs decide() to make or renew it."""
     t = now().timestamp()
-    used = collections.Counter()
+    used, real = collections.Counter(), collections.Counter()
 
-    def count(repo, size, vcpus):
+    def count(counter, repo, size, vcpus):
         for scope in (repo, decision_scope(repo, repos[repo])):
-            used[scope, 'hosts'] += 1
-            used[scope, 'vcpus'] += vcpus
-            used[scope, size] += 1
+            counter[scope, 'hosts'] += 1
+            counter[scope, 'vcpus'] += vcpus
+            counter[scope, size] += 1
 
-    for host in hosts:
-        if tag(host, 'Repo') in repos:
-            count(tag(host, 'Repo'), tag(host, 'Size'), host_vcpus(host, repos[tag(host, 'Repo')]))
     up = {(tag(h, 'Repo'), tag(h, 'JobId')) for h in hosts}
-    for key, e in book['jobs'].items():
-        if key not in up and t - e['sent'] < SENT_SECONDS:
-            count(e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
-    fits, throttled, reserved, blocked = [], {}, {}, {}
-    for e, may_go in [(e, True) for e in jobs] + [(e, False) for e in later]:
+    taken = [(tag(h, 'Repo'), tag(h, 'Size'), host_vcpus(h, repos[tag(h, 'Repo')]), True) for h in hosts if tag(h, 'Repo') in repos]
+    taken += [(e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']), not e['failures'])
+              for key, e in book['jobs'].items() if key not in up and t - e['sent'] < SENT_SECONDS]
+    for repo, size, vcpus, sure in taken:
+        count(used, repo, size, vcpus)
+        if sure:
+            count(real, repo, size, vcpus)
+    throttled, reserved, blocked = {}, {}, {}
+
+    def room_for(e, counter):
+        """(whether the job fits, whether its scope has no host left for a job of any size, whether a throttled budget
+        is what holds it back)."""
         repo, size, cfg = e['repo'], e['size'], repos[e['repo']]
         scope, need, group = decision_scope(repo, cfg), size_vcpus(cfg, size), cfg.get('budget_group')
         if group and group not in throttled:
@@ -3777,30 +3783,39 @@ def with_room(repos, book, hosts, jobs, later=()):
                                    int(held['vcpus']['N']), int(held['expires']['N']))
         slow = bool(group and throttled[group] and size != PROD_SIZE)   # production does not wait for the budget
         most, vcpus = limits(cfg, slow) if group else (int(cfg['max']), cfg.get('max_vcpus'))
-        room = (used[repo, 'hosts'] < most and (vcpus is None or used[repo, 'vcpus'] + need <= int(vcpus))
-                and (size != KVM_SIZE or used[repo, KVM_SIZE] < int(cfg.get('kvm_max') or 0)))
+        room = (counter[repo, 'hosts'] < most and (vcpus is None or counter[repo, 'vcpus'] + need <= int(vcpus))
+                and (size != KVM_SIZE or counter[repo, KVM_SIZE] < int(cfg.get('kvm_max') or 0)))
+        budget_holds = False
         if room and slow:   # one host of any size may run alone, as in group_capacity_check()
-            free, age = int(budget_groups()[group]['throttled_vcpus']) - used[scope, 'vcpus'], (e['created'], int(e['id']))
-            room = not used[scope, 'hosts'] or need <= free
-            first, owner, vcpus, _ = reserved.get(group, (None, None, 0, 0))
-            if owner in book['jobs'] and owner != (repo, e['id']) and age >= first:
-                room = free - need >= vcpus
-            if not room and may_go:
-                blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
-        full = used[repo, 'hosts'] >= most and scope == f'repo:{repo}'   # for every size, or only for this one
+            free = int(budget_groups()[group]['throttled_vcpus']) - counter[scope, 'vcpus']
+            room = not counter[scope, 'hosts'] or need <= free
+            first, owner, kept, _ = reserved.get(group, (None, None, 0, 0))
+            # `created` is a few seconds after GitHub's created_at, which decide() compares: it judges those as close as that.
+            if owner in book['jobs'] and owner != (repo, e['id']) and e['created'] >= first[0] + 10:
+                room = free - need >= kept
+            budget_holds = not room
+        full = counter[repo, 'hosts'] >= most and scope == f'repo:{repo}'
         if cfg.get('org_group'):
             # As group_capacity_check(): one place is kept for a production job while none runs.
-            keep = int(bool(repos.get(PROD_REPO, {}).get('prod_group')) and size != PROD_SIZE and not used[scope, PROD_SIZE])
-            full = used[scope, 'hosts'] >= DOLPHIN_GROUP_MAX_HOSTS - keep
-            room = (room and not full and used[scope, 'vcpus'] + need
+            keep = int(bool(repos.get(PROD_REPO, {}).get('prod_group')) and size != PROD_SIZE and not counter[scope, PROD_SIZE])
+            full = counter[scope, 'hosts'] >= DOLPHIN_GROUP_MAX_HOSTS - keep
+            room = (room and not full and counter[scope, 'vcpus'] + need
                     <= DOLPHIN_GROUP_MAX_VCPUS - keep * (size_vcpus(repos[PROD_REPO], PROD_SIZE) if keep else 0))
-        if not room:
-            if size not in LANES:
-                note_full(scope if full else f'{repo}/{size}', book)
-            continue
-        count(repo, size, need)
-        if may_go:
+        return room, full, budget_holds
+
+    fits = []
+    for e in jobs:
+        room, _, budget_holds = room_for(e, used)
+        if room:
+            count(used, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
             fits.append(e)
+        elif budget_holds:
+            group, age = repos[e['repo']]['budget_group'], (e['created'], int(e['id']))
+            blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
+    for e in [*jobs, *later]:
+        room, full, _ = room_for(e, real)
+        if not room and e['size'] not in LANES:
+            note_full(decision_scope(e['repo'], repos[e['repo']]) if full else f"{e['repo']}/{e['size']}", book)
     for group, (age, e) in blocked.items():
         first, owner, _, expires = reserved.get(group, (None, None, 0, 0))
         if owner not in book['jobs'] or age < first or (owner == (e['repo'], e['id']) and expires - t < GROUP_WAIT_SECONDS / 2):
@@ -4082,8 +4097,10 @@ def note_run(repo, cfg, book, runs, run, status, jobs, whole):
         if state == 'queued' and size:
             ours = True
             created = parse_time(job.get('created_at'))
-            entry = new_entry(repo, job['id'], size, created and created.timestamp())
-            if key not in book['jobs'] and t - entry['created'] < OPEN_SECONDS and save_entry(entry, new=True):
+            created = created.timestamp() if created else t
+            # Queued now, so its day on the list starts now if it was held (an approval) for more than one before.
+            entry = new_entry(repo, job['id'], size, created if t - created < OPEN_SECONDS else t)
+            if key not in book['jobs'] and save_entry(entry, new=True):
                 book['jobs'][key] = entry
                 if t - entry['created'] >= SENT_SECONDS:
                     print(f"{repo}: job {job['id']}, queued for {t - entry['created']} s, was not on the list")

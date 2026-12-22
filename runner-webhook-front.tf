@@ -47,7 +47,7 @@ data "archive_file" "runner_webhook_front" {
       JOB_FIELDS = ('id', 'run_id', 'labels', 'created_at', 'runner_id', 'runner_name',
                     'conclusion', 'completed_at')
       # What github-app-runner reads of a queued job.
-      APP_JOB_FIELDS = ('id', 'run_id', 'labels', 'created_at')
+      APP_JOB_FIELDS = ('id', 'run_id', 'labels')
       # And of one that started on one of its hosts (named i-...): which host, because GitHub may have given it one that was
       # launched for another job (app_runner.py, "open jobs").
       APP_STARTED_FIELDS = ('id', 'run_id', 'runner_name')

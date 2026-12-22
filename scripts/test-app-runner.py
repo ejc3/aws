@@ -2839,7 +2839,7 @@ class OpenJobsTests(unittest.TestCase):
         self.assertEqual(jobs, ["5", "4"])
         self.assertEqual(events[0]["busy"], ["i-1"])
         self.assertEqual(self.sweep(app)[0], [], "both are under way")
-        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0, 0], "the pool is full")
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [900, 0], "there was room; now the pool is full")
 
     def test_a_retry_event_launches_through_the_same_checks(self):
         app, ec2 = self.app()
@@ -2901,6 +2901,16 @@ class OpenJobsTests(unittest.TestCase):
         self.assertEqual(tried, [n * 60 + 5 for n in range(8)])
         self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [0, 0] + [1] * 6)
 
+    def test_a_job_that_failed_before_the_pool_filled_is_not_counted_as_failing_for_ever(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        self.entry(app, 7, failures=4, failed=self.T0 - 60)
+        self.sweep(app)
+        app.now = lambda: NOW + timedelta(minutes=4)
+        self.sweep(app)
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [1, 0])
+
     def test_the_alarm_sees_failing_launches_also_when_more_jobs_wait_than_there_are_places(self):
         app, ec2 = self.app(max_hosts=1)
         for n in range(1, 4):
@@ -2939,11 +2949,48 @@ class OpenJobsTests(unittest.TestCase):
         self.sweep(app)
         self.assertNotIn("7", self.jobs(app))
 
-    def test_a_job_s_age_is_github_s_not_its_event_s(self):
+    def test_a_job_s_wait_starts_when_the_front_got_its_event(self):
+        """Neither when a delivery held in Lambda's queue ran, nor when GitHub made a job that then waited for an approval."""
         app, ec2 = self.app(max_hosts=0)
-        app.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {
-            "id": 7, "run_id": 5, "labels": ["self-hosted", "dolphin", "l"], "created_at": (NOW - timedelta(seconds=90)).isoformat()}}, None)
-        self.assertEqual(self.jobs(app)["7"]["created"], {"S": str(self.T0 - 90)})
+        app.github.created[7] = (NOW - timedelta(days=3)).isoformat()
+        app.handler({"repo": DOLPHIN, "action": "queued", "delivery": {"id": "d", "received_at": self.T0 - 90.5}, "workflow_job": {
+            "id": 7, "run_id": 5, "labels": ["self-hosted", "dolphin", "l"]}}, None)
+        self.assertEqual(self.jobs(app)["7"]["created"], {"S": str(self.T0 - 91)})
+
+    def test_a_job_held_for_days_before_it_was_queued_is_listed_when_its_event_is_lost(self):
+        app, ec2 = self.app()
+        self.run_listed(app, 50, [{"id": 9, "status": "queued", "labels": ["self-hosted", "dolphin", "l"],
+                                   "created_at": (NOW - timedelta(days=3)).isoformat()}])
+        app.handler({"reconcile": True}, None)
+        self.assertEqual(self.sweep(app)[0], ["9"])
+
+    def test_an_outage_with_more_jobs_than_places_does_not_look_like_a_full_pool(self):
+        """Every launch fails, so the pool is empty: the alarms must see the wait through all of it."""
+        app, ec2 = self.app(max_hosts=3)
+        for n in range(1, 8):
+            self.entry(app, n, age=600, size="lq")
+        at = [0]
+        app.now = lambda: NOW + timedelta(seconds=at[0])
+        app.deliver = lambda *a, **kw: {"outcome": "failed"}
+        app.SWEEP_PASSES, app.confirm_open = 1, lambda *a: None
+        for at[0] in range(0, 240, 10):   # a delivery answers after the next pass has looked
+            _, events = self.sweep(app)
+            self.assertLessEqual(len(events), 3)
+            if at[0]:
+                for event in under_way:
+                    app.handler(event, None)
+            under_way = events
+        self.assertEqual([k for _, k in app.fake_dynamo.items if k.startswith("full#") and at[0] > 90
+                          and int(app.fake_dynamo.items["__open__", k]["at"]["S"]) > self.T0 + 60], [])
+        self.assertGreater(self.metric(app, "WaitingWithRoomSeconds")[-1], 150)
+
+    def test_jobs_that_wait_for_their_next_try_do_not_fill_the_pool_on_paper(self):
+        app, ec2 = self.app(max_hosts=2)
+        for n in range(1, 4):
+            self.entry(app, n, age=900, tries=5, sent=self.T0 - 300)
+        self.assertEqual(self.sweep(app)[0], [])
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [900])
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [3])
 
     def test_two_readers_of_one_start_deal_with_the_machine_once(self):
         """The same event twice at the same moment: neither sees the other's mark in what it read."""
@@ -2993,6 +3040,8 @@ class OpenJobsTests(unittest.TestCase):
                     app.handler(event, None)
             if at[0] == 600:
                 self.assertEqual(self.metric(app, "PollerQueuedUnlaunched")[-1], 5, "the alarm still sees them")
+            if at[0] == 840:
+                self.assertEqual({j["tries"]["S"] for j in self.jobs(app).values()}, {"0"}, "nor against the tries after it")
             if at[0] == 960:
                 self.assertEqual(len(ec2.launched), 5)
 
@@ -3443,9 +3492,7 @@ class FrontTests(unittest.TestCase):
         event = json.loads(call["Payload"])
         self.assertEqual((event["repo"], event["action"]), (COLTON, "queued"))
         self.assertEqual(event["workflow_job"], {"id": 9, "run_id": 5, "labels": ["self-hosted", "cc-games", "xl"]})
-        handler(signed({"action": "queued", "workflow_job": {**self.JOB, "created_at": "2026-12-22T13:57:00Z"},
-                        "repository": {"full_name": COLTON}}), None)
-        self.assertEqual(json.loads(client.calls.pop()["Payload"])["workflow_job"]["created_at"], "2026-12-22T13:57:00Z")
+        self.assertAlmostEqual(event["delivery"]["received_at"], time.time(), delta=60)
         done = handler(signed({"action": "completed", "workflow_job": self.JOB, "repository": {"full_name": COLTON}}), None)
         self.assertEqual(done["statusCode"], 200)
         self.assertEqual(len(client.calls), 1)

@@ -169,7 +169,8 @@ class Pool:
         self.assign()
         if webhook:
             event = {"repo": job.repo, "action": "queued",
-                     "workflow_job": {"id": job.id, "run_id": job.run, "labels": job.labels, "created_at": iso(job.created)}}
+                     "workflow_job": {"id": job.id, "run_id": job.run, "labels": job.labels},
+                     "delivery": {"id": "d", "received_at": job.created + 1}}
             self.send(event)
         if job.cancelled is not None:
             self.clock.at(job.cancelled, lambda: job.status == "queued" and setattr(job, "status", "completed"))
