@@ -1446,7 +1446,8 @@ Record these results before public traffic:
    and Zero smoke. Keep traffic off if the key or coverage is unavailable.
 4. Record actual permanent version removal in both dump buckets. Keep the
    [privacy release](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3589)
-   held until this has been seen. Upload a synthetic dump and measure from its upload to the
+   on hold until the owner verifies the results below and approves the backup account's deletion control.
+   Upload a synthetic dump and measure from its upload to the
    permanent removal of that version by ID in each Region. A delete marker is no proof. Then
    check that the purge is refused a version that is still locked, and that another
    role is refused one that is not. Then test each alarm by itself, on synthetic data, and let
