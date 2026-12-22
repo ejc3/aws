@@ -593,7 +593,8 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
       {
         # The budget buckets (app_runner.py update_bucket): a consistent read, then a write conditional on the version.
         # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>), the pools that
-        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>).
+        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>),
+        # and the runs the tick need not read again (quiet/<repo>).
         Sid      = "BudgetBuckets"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]

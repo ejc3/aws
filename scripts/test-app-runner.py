@@ -163,7 +163,7 @@ class FakeDynamo:
         self.buckets, self.bucket_reads, self.bucket_writes, self.conflicts, self.rival = {}, [], [], 0, None
         self.reruns = {}
         self.waiting = {}
-        # The controller's other items in the budget table: scan/<repo> (queue scan cursors), pools/refused and queue/<repo>
+        # The controller's other items in the budget table: scan/<repo> (queue scan cursors), pools/refused, quiet/<repo> and queue/<repo>
         # (what the last reconcile left waiting, for the tick).
         self.state = {}
 
@@ -193,7 +193,7 @@ class FakeDynamo:
         if Key["group"]["S"].startswith("waiting/"):
             item = self.waiting.get(Key["group"]["S"])
             return {"Item": dict(item)} if item else {}
-        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/")):
+        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/")):
             item = self.state.get(Key["group"]["S"])
             return {"Item": json.loads(json.dumps(item))} if item else {}
         self.bucket_reads.append(Key["group"]["S"])
@@ -210,7 +210,7 @@ class FakeDynamo:
                 assert ConditionExpression is None
                 self.waiting[group] = dict(Item)
                 return
-            if group.startswith(("scan/", "pools/", "queue/")):
+            if group.startswith(("scan/", "pools/", "queue/", "quiet/")):
                 assert ConditionExpression is None
                 self.state[group] = json.loads(json.dumps(Item))
                 return
