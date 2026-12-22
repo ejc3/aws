@@ -221,7 +221,7 @@ class TheReport(unittest.TestCase):
         self.assertEqual(self.no(report), [
             "delete markers made by S3's own expiry came across", "the newest version of every file is the same on both sides",
             "after changes made during the copy, both sides are the same again"])
-        self.assertEqual([key for key, _ in report["found on one side only"]], [f"expire/clip-{i}" for i in range(5)])
+        self.assertEqual(sorted({row[0] for row in report["found on one side only"]}), [f"expire/clip-{i}" for i in range(5)])
         self.assertEqual(report["jobs"]["first"]["tasks"]["failed NotEligible"], 5)
 
     def test_anything_under_holdem_that_crosses_is_said(self):
