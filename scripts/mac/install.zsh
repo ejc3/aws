@@ -80,6 +80,17 @@ PLIST
   fi
 }
 
+# The owner's Claude Code hook that answers Bash approval prompts. mac-setup.sh sends the script to the owner's Macs only.
+# The Command Line Tools' own python3 first: /usr/bin/python3 is a stub that fails while the selected Xcode's licence is
+# not accepted (the Air).
+allow_bash_hook() {
+  [[ -f $src/claude-allow-bash-hook.py ]] || return 0
+  local python=/Library/Developer/CommandLineTools/usr/bin/python3
+  [[ -x $python ]] || python=/usr/bin/python3
+  "$python" -I "$src/claude-allow-bash-hook.py" \
+    || { echo "mac-setup: the Bash approval hook is not installed (see above); everything else is" >&2; return 1; }
+}
+
 tools=(mac-build mac-build-shim mac-device)
 if [[ $mode = --build-only ]]; then
   mkdir -p -m 700 "$HOME/agent-work"
@@ -141,6 +152,7 @@ if [[ $mode = --build-only ]]; then
   echo "mac-setup: ~/AGENTS.md written (and hourly); the iOS toolchain is in ~/agent-tools (source ~/agent-tools/env.zsh)"
   echo "mac-setup: build tools ready in $bin; create each workspace with mktemp -d ~/agent-work/task.XXXXXXXX"
   "$bin/mac-build" --status
+  allow_bash_hook
   exit 0
 fi
 
@@ -196,3 +208,4 @@ fi
 echo "mac-setup: installed mac-gui, mac-lease, mac-build (+ swift/xcodebuild/xcrun shims), peekaboo, mac-agents-md into $bin; ~/AGENTS.md written (and hourly)"
 "$bin/mac-lease" status | sed 's/^/mac-setup: desktop lease: /'
 "$bin/mac-build" --status | sed 's/^/mac-setup: build /'
+allow_bash_hook

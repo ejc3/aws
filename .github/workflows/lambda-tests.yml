@@ -99,6 +99,9 @@ jobs:
       - name: Machine-local agent instructions from administration-only secrets, and the Codex skills mirror
         run: python3 -S -B scripts/test-agent-local-md.py
 
+      - name: The owner's Bash approval hook, on exactly the owner's accounts and Macs
+        run: python3 -S -B scripts/test-claude-allow-bash-hook.py
+
       - name: Dolphin relay deploy credentials stay in a main-only environment
         run: python3 -S -B scripts/test-dolphin-relay.py
       - name: dolphin-family (deploy token in a main-only environment, runners behind a closed gate)
