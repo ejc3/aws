@@ -39,7 +39,10 @@ def clean(rds, now):
         # RDS exposes the source ARN on cross-account/region copies. A local copy
         # gets a new creation time but retains its original snapshot's time.
         direct = not snapshot.get("SourceDBSnapshotIdentifier") and created == original
-        if direct and PREDEPLOY.fullmatch(name) and now - original > ROLLBACK_WINDOW:
+        if PREDEPLOY.fullmatch(name) and now - original > ROLLBACK_WINDOW:
+            if not direct:
+                problems.append(f"{name} passed the rollback window but RDS metadata cannot verify a direct snapshot")
+                continue
             try:
                 rds.delete_db_snapshot(DBSnapshotIdentifier=name)
                 deleted.append(name)

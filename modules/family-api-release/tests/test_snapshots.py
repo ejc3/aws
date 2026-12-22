@@ -81,7 +81,7 @@ class SnapshotTests(unittest.TestCase):
             snapshots.clean(rds, NOW)
         self.assertIn(name, rds.kept)
 
-    def test_copies_with_release_names_are_retained_and_reported_at_original_age(self):
+    def test_copies_with_release_names_are_reported_after_seven_days_and_retained(self):
         name = "family-prod-predeploy-1-1"
         for cross_region in (False, True):
             with self.subTest(cross_region=cross_region):
@@ -90,9 +90,7 @@ class SnapshotTests(unittest.TestCase):
                 if cross_region:
                     rds.source[name] = "arn:aws:rds:us-east-1:example:snapshot:source"
                     rds.kept[name] = 10
-                self.assertEqual(snapshots.clean(rds, NOW)["deleted"], [])
-                rds.original_age[name] = 29
-                with self.assertRaisesRegex(RuntimeError, "older than 28 days"):
+                with self.assertRaisesRegex(RuntimeError, "cannot verify a direct snapshot"):
                     snapshots.clean(rds, NOW)
                 self.assertIn(name, rds.kept)
 

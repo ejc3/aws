@@ -13,6 +13,12 @@ mock_provider "aws" {
   }
 }
 
+# The schedule must invoke expiry and the release workflow must invoke the broker.
+override_resource {
+  target = aws_lambda_function.snapshots
+  values = { arn = "arn:aws:lambda:us-west-1:111122223333:function:family-prod-snapshot-expiry" }
+}
+
 # Distinct ARNs, so a policy that names the wrong table fails.
 override_resource {
   target = aws_dynamodb_table.stage_tested

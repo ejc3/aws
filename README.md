@@ -328,11 +328,13 @@ accounts can start with a quota that low: if so, raise "Concurrent executions" i
 runs twice a day. It deletes direct snapshots of `family-prod` with the workflow's reserved
 `family-prod-predeploy-<run>-<attempt>` names after 7 days. Use a different name for a manual backup.
 The cleanup retains copies and snapshots of other instances for operator review. A day without a clean run
-raises its alarm. A run fails if it cannot delete a release snapshot, if a snapshot lacks its original creation
-time, if any other manual snapshot holds data older than 28 days, or if a snapshot came from a restored
-database whose rows may predate the restore. A copy kept longer
-would break the 37-day deletion promise. It watches `us-west-1` only: give a
-snapshot copied to another region a date to delete it by. It reaches the owner through `family-alerts`, so turn
+raises its alarm. A run fails if a release-named snapshot passes seven days and RDS metadata cannot confirm
+its origin or deletion fails. It also fails if a snapshot lacks its original creation time, if another manual
+snapshot holds data older than 28 days, or if a snapshot came from a restored
+database whose rows may predate the restore. If a restored database takes over the `family-prod` name,
+reconcile pending deletions against the restore point before resuming releases. RDS snapshot times
+alone cannot establish the age of restored rows. Give snapshots copied outside `us-west-1` their
+own deletion deadline to meet the 37-day promise. It reaches the owner through `family-alerts`, so turn
 `family_prod_alerts_enabled` on before production holds real data.
 
 Before the first release, check:
