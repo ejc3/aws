@@ -73,6 +73,9 @@ jobs:
       - name: Organization policies reach only the accounts they were reviewed for
         run: python3 -S -B scripts/test-dolphin-region-scp.py
 
+      - name: Verify regional Fleet renders image selection
+        run: python3 -S -B scripts/test-fcvm-renders-region.py
+
       - name: Verify the Browser Run worker credential boundary
         run: python3 -S -B scripts/test-browser-run-worker.py
 

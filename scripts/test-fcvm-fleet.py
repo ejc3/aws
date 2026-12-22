@@ -2478,7 +2478,7 @@ class RendersHostTests(unittest.TestCase):
     # ------------------------------------------------------------------------------------------- staging
     def test_staging_alone_has_the_class_and_only_in_us_east_1(self):
         east = block('module "fcvm_fleet_east1"')
-        self.assertRegex(east, r'\n  renders_amis\s+= lookup\(local\.fcvm_active_renders_amis, "us-east-1", \{\}\)\n')
+        self.assertRegex(east, r'\n  renders_amis\s+= local\.fcvm_fleet_renders_east1_amis\n')
         self.assertRegex(east, r"\n  renders_agent_args\s+= local\.fcvm_fleet_renders_agent_args\n")
         self.assertRegex(east, r"\n  renders_instance_type\s+= local\.fcvm_fleet_renders_type\n")
         self.assertRegex(east, r"\n  renders_profile_name\s+= one\(aws_iam_instance_profile\.fcvm_fleet_renders\[\*\]\.name\)\n")
@@ -2672,7 +2672,7 @@ class RendersHostTests(unittest.TestCase):
 
     def test_its_role_reads_the_certificate_the_agent_token_and_its_store_and_nothing_else(self):
         gated = "local.fcvm_fleet_renders_enabled ? 1 : 0"
-        self.assertIn('fcvm_fleet_renders_enabled = length(lookup(local.fcvm_active_renders_amis, "us-east-1", {})) > 0', TF)
+        self.assertRegex(TF, r"fcvm_fleet_renders_enabled\s+= length\(local\.fcvm_fleet_renders_east1_amis\) > 0")
         role = block('resource "aws_iam_role" "fcvm_fleet_renders"')
         self.assertIn("count    = " + gated, role)
         self.assertIn('name     = "fcvm-fleet-renders"', role)
