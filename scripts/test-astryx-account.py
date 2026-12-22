@@ -200,7 +200,7 @@ class StageTests(unittest.TestCase):
         self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.astryx_stage_login.aud]", login)
         self.assertIn("path     = local.astryx_stage_api_regex", api)
         self.assertIn('service  = "http://localhost:${local.astryx_stage_api_port}"', api)
-        self.assertNotIn("path", zero)
+        self.assertIn("path     = local.astryx_stage_sync_regex", zero)
         self.assertIn('service  = "http://localhost:${local.astryx_stage_zero_port}"', zero)
         self.assertIn('{ service = "http_status:404" }', config)
         self.assertEqual(set(re.findall(r'service  = "([^"]+)"', config)),
@@ -219,6 +219,11 @@ class StageTests(unittest.TestCase):
             self.assertTrue(api.search(path), path)
         for path in ("/", "/sync/v49/connect", "/keepalive", "/healthzx", "/api", "/native", "/x/api/zero/query"):
             self.assertFalse(api.search(path), path)
+        # The sync server gets the connection every Zero client opens, and no other path.
+        sync = re.compile(re.search(r'astryx_stage_sync_regex  = "([^"]+)"', STAGE).group(1))
+        self.assertTrue(sync.search("/sync/v53/connect"))
+        for path in ("/", "/unknown", "/sync/v53", "/sync/v53/connect/unknown", "/unknown/sync/v53/connect", "/healthz"):
+            self.assertFalse(sync.search(path), path)
 
     def test_the_hostname_appears_only_after_access_and_the_rules(self):
         dns = block('resource "cloudflare_dns_record" "astryx_stage"', STAGE)

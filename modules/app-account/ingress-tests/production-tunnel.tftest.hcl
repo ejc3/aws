@@ -45,6 +45,31 @@ run "staging_keeps_its_existing_login_and_connector" {
   }
 }
 
+run "staging_routes_the_apps_paths_and_refuses_the_rest" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for request in [
+        { path = "/family/native/login", service = "http://localhost:8081" },
+        { path = "/family/v1/households", service = "http://localhost:8081" },
+        { path = "/healthz", service = "http://localhost:8081" },
+        { path = "/sync/v53/connect", service = "http://localhost:4848" },
+        { path = "/", service = "http_status:404" },
+        { path = "/unknown", service = "http_status:404" },
+        { path = "/sync/v53", service = "http_status:404" },
+        { path = "/sync/v53/connect/unknown", service = "http_status:404" },
+        { path = "/unknown/sync/v53/connect", service = "http_status:404" },
+        { path = "/family/zero/query", service = "http_status:404" },
+        ] : [
+        for rule in cloudflare_zero_trust_tunnel_cloudflared_config.stage[0].config.ingress : rule.service
+        if(rule.hostname == null || rule.hostname == "family-sync-stage.example.com") && (rule.path == null || can(regex(rule.path, request.path)))
+      ][0] == request.service
+    ])
+    error_message = "The API's paths reach the API, the sync connection reaches zero-cache, and every other path is a 404."
+  }
+}
+
 run "dormant_production_routes_and_pointer" {
   command = plan
 
@@ -68,7 +93,14 @@ run "dormant_production_routes_and_pointer" {
         { host = "family-api.example.com", path = "/family/v1/native/email/start", service = "http://localhost:8081" },
         { host = "family-api.example.com", path = "/family/native/login", service = "http_status:404" },
         { host = "family-api.example.com", path = "/family/zero/query", service = "http_status:404" },
-        { host = "family-api.example.com", path = "/", service = "http://localhost:4848" },
+        { host = "family-api.example.com", path = "/sync/v53/connect", service = "http://localhost:4848" },
+        # Only that connection reaches the sync server: any other path is refused, whoever serves it.
+        { host = "family-api.example.com", path = "/", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/unknown", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/sync/v53", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/sync/v53/connect/unknown", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/unknown/sync/v53/connect", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/family/unknown", service = "http_status:404" },
         { host = "unrouted.example.com", path = "/healthz", service = "http_status:404" },
         ] : [
         for rule in cloudflare_zero_trust_tunnel_cloudflared_config.production[0].config.ingress : rule.service

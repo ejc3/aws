@@ -5,7 +5,8 @@
 # is built here, because Cloudflare credentials stay on the jumpboxes:
 #
 #   astryx-stage.dolphin-labs.dev -> tunnel astryx-stage -> cloudflared in the task -> /api/*, /native/*, /healthz: localhost:8080
-#                                                                                    everything else: localhost:4848
+#                                                                                    /sync/v<N>/connect: localhost:4848
+#                                                                                    everything else: 404
 #
 # The tunnel dials OUT from the task, so nothing in either account takes an inbound connection. Its connector token is
 # written into the astryx account (astryx/nonprod/tunnel, key TUNNEL_TOKEN) for the task to read; this account holds no
@@ -30,10 +31,11 @@ locals {
   astryx_stage_zero_port  = 4848
   astryx_stage_login_path = "${local.astryx_stage_hostname}/native/login"
   # The connector's rules. The login regex is a superset of the Access application's path (prefix match), so the connector
-  # never lets through less protected what Access covers. The API regex sends the API's paths to the API; zero-cache gets
-  # the rest (its sync socket and keepalive).
+  # never lets through less protected what Access covers. The API regex sends the API's paths to the API; the sync regex
+  # sends zero-cache the connection every Zero client opens. Every other path is a 404.
   astryx_stage_login_regex = "^/native/login"
   astryx_stage_api_regex   = "^/(api/|native/|healthz$)"
+  astryx_stage_sync_regex  = "^/sync/v[0-9]+/connect$"
   astryx_stage_pointer = {
     hostname           = local.astryx_stage_hostname
     access_team_domain = local.browser_manager_issuer
@@ -133,6 +135,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "astryx_stage" {
       },
       {
         hostname = local.astryx_stage_hostname
+        path     = local.astryx_stage_sync_regex
         service  = "http://localhost:${local.astryx_stage_zero_port}"
       },
       { service = "http_status:404" },
