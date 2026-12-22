@@ -474,6 +474,16 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.calls_list(), [])
 
+    def test_retired_route_row_is_removed_even_with_a_live_checkout(self):
+        d = self.homes / "ejc3" / "board"
+        d.mkdir(parents=True, exist_ok=True)
+        reg = self.ndev / f"registry-{GAMES}"
+        reg.write_text(f"retired.{GAMES}\t3722\tejc3\t{d}\nkeep.{GAMES}\t3000\tcolton\t{d}\n")
+        self.run_setup_stretch()
+        text = reg.read_text()
+        self.assertNotIn(f"retired.{GAMES}", text)
+        self.assertIn(f"keep.{GAMES}", text)
+
     def test_pin_route_drops_a_stale_alias_even_without_an_env(self):
         (self.ndev / f"registry-{GAMES}").write_text(f"board.{GAMES}\t3722\tejc3\t{self.homes}/ejc3/board\n")
         self.run_setup_stretch()
@@ -715,6 +725,7 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         rebuild = "\n".join(template.replace("${z}", z) for z in (GAMES, DOLPHIN))
         pinned = f"pin_route {GAMES} board.{GAMES} 3722 ejc3 /home/ejc3/board"
         body = (body.replace("${local.nextjs_zone_rebuild}", rebuild)
+                .replace("${local.nextjs_retired_rows}", f"retire_route {GAMES} retired.{GAMES}")
                 .replace("${local.nextjs_pinned_rows}", pinned))
         body = self.localize(render(body))
         self.assertNotRegex(body, r"\$\{(local|var|join)")

@@ -59,6 +59,16 @@ locals {
       zone = local.nextjs_domain, port = local.opencode_web.proxy_port, user = local.opencode_web.user, dir = "/home/${local.opencode_web.user}"
     }
   }
+  # Hostnames that used to be pinned and are retired. Dropping an entry above stops writing its row but does not
+  # remove a row already in the zone registry (a live checkout keeps it), so each is removed explicitly at boot.
+  # Keep an entry here until every box has been through a setup run without it; it may stay indefinitely.
+  nextjs_retired_routes = {
+    "family.cc-games.dev" = { zone = local.nextjs_domain } # the retired family dashboard
+  }
+  nextjs_retired_rows = join("\n", [
+    for h, r in local.nextjs_retired_routes :
+    "retire_route ${r.zone} ${h}" if contains(keys(local.nextjs_zone_tunnel), r.zone)
+  ])
   nextjs_pinned_rows = join("\n", [
     for h, r in local.nextjs_pinned_routes :
     "pin_route ${r.zone} ${h} ${r.port} ${r.user} ${r.dir}" if contains(keys(local.nextjs_zone_tunnel), r.zone)
@@ -1650,6 +1660,13 @@ pin_route() {
   fi
   sort -u "$reg.new" > "$reg" && rm -f "$reg.new"
 }
+retire_route() {
+  local reg="/var/lib/ndev/registry-$1"
+  [ -f "$reg" ] || return 0
+  grep -v -P "^\Q$2\E\t" "$reg" > "$reg.new" || true
+  sort -u "$reg.new" > "$reg" && rm -f "$reg.new"
+}
+${local.nextjs_retired_rows}
 ${local.nextjs_pinned_rows}
 
 ${local.nextjs_zone_rebuild}

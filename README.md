@@ -3266,7 +3266,7 @@ One host there is public on purpose: `maps.dolphin-labs.dev` is Dolphin Maps pro
 Terraform rather than published with `ndev`, for a site whose audience is on the other zone. Each entry is a registry
 row (hostname to local port) written into the zone registry at boot, so the zone-follows-account rule above still holds
 for everything anyone can type. Today it holds one entry, the opencode web hostname. Add to the list only for the same
-reason. Every `cc-games.dev` hostname is behind the Google allowlist. The WARP device-enrollment application stays
+reason. `local.nextjs_retired_routes` names hostnames that were pinned and are removed from the registry at boot. The WARP device-enrollment application stays
 configured in `cloudflare.tf`.
 
 Once credentials exist and their units have been enabled, services and remote-control
