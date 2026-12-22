@@ -25,7 +25,8 @@
 #                       workers-stage/dolphin-maps. A Worker cannot present a Vercel OIDC token, hence keys.
 #
 # Each container holds MODERATION_AWS_ACCESS_KEY_ID, MODERATION_AWS_SECRET_ACCESS_KEY, MODERATION_AWS_REGION (Rekognition's)
-# and MODERATION_TEXT_REGION (Comprehend's). The keys are in Terraform state, as colton-games' Worker keys are.
+# and MODERATION_TEXT_REGION (Comprehend's), and the planner's four PLANNER_* names (dolphin-maps-planner.tf). The keys are in
+# Terraform state, as colton-games' Worker keys are.
 #   Rotate: terraform apply -replace='aws_iam_access_key.dolphin_maps_moderation_worker["prod"]' (or "stage"), then
 #   scripts/workers-prod-secrets.sh dolphin-maps (or scripts/workers-stage-secrets.sh dolphin-maps), after a deploy has
 #   finished.
@@ -133,12 +134,13 @@ resource "aws_secretsmanager_secret_version" "dolphin_maps_moderation_worker" {
   provider  = aws.dolphin
   for_each  = local.dolphin_maps_moderation_workers
   secret_id = aws_secretsmanager_secret.dolphin_maps_moderation_worker[each.key].id
-  secret_string = jsonencode({
+  # The planner's key too (dolphin-maps-planner.tf): one container a Worker, so one resource writes its value.
+  secret_string = jsonencode(merge(local.dolphin_maps_planner_worker_env[each.key], {
     MODERATION_AWS_ACCESS_KEY_ID     = aws_iam_access_key.dolphin_maps_moderation_worker[each.key].id
     MODERATION_AWS_SECRET_ACCESS_KEY = aws_iam_access_key.dolphin_maps_moderation_worker[each.key].secret
     MODERATION_AWS_REGION            = local.dolphin_maps_moderation_region
     MODERATION_TEXT_REGION           = local.dolphin_maps_moderation_text_region
-  })
+  }))
 
   lifecycle {
     # Production's key only in production's container, staging's only in staging's.

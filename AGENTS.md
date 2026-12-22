@@ -1913,6 +1913,28 @@ covers what is sent.
 - **Rotation:** `terraform apply -replace='aws_iam_access_key.dolphin_maps_moderation_worker["prod"]'` (or `["stage"]`) from
   a jumpbox, then the matching loader. The keys are in this repository's state, as Colton's Worker keys are.
 
+### Dolphin Maps' planner
+
+`dolphin-maps-planner.tf`: dolphin-maps' own engine, native, with the whole Bay Area's map in memory, in Lambda. It works out
+when a person must leave to be on time while their phone is asleep; the map does not fit in a Worker's 128 MB. Two functions
+in the Dolphin account (`aws.dolphin`, us-west-1), arm64, 2048 MB, 90 s: `dolphin-maps-planner-stage` and
+`dolphin-maps-planner-prod`.
+
+- **Nothing reaches them but their own Worker.** No function URL, schedule or event source. Each Worker has an IAM user
+  (`dolphin-maps-planner-worker-prod`, `dolphin-maps-planner-worker-stage`) whose one action is `lambda:InvokeFunction` on its own
+  environment's function. Terraform writes the keys into the containers the moderation keys are in, as `PLANNER_AWS_ACCESS_KEY_ID`,
+  `PLANNER_AWS_SECRET_ACCESS_KEY`, `PLANNER_AWS_REGION` and `PLANNER_FUNCTION`; `dolphin-maps-moderation.tf` owns that one value.
+- **They reach nothing.** The role writes its own log. A question holds two positions and a time, so neither it nor its answer is
+  ever logged: keep X-Ray, dead-letter queues, payload logging and a function URL off.
+- **Cost** at an assumed 6 to 42 s an answer: under $0.02 a month for 10, $0.16 to $1.12 for 1,000, $16 to $112 for 100,000.
+  Reserved concurrency (4 and 1) is the cap: about $280 and $70 a month if every slot were busy all month. Alarms on
+  `dolphin-alerts`: `-cost` (over an hour of computing in an hour) and `-errors` (three failures in an hour). A refused question is
+  an answer, not an error.
+- **Code** comes from dolphin-maps' `deploy-planner.yml` on main, staging first, through the role `dolphin-maps-planner-deploy`
+  (replace these two functions' code; ask staging's). Its repository variables are the output `dolphin_maps_planner`.
+- **Rotation:** `terraform apply -replace='aws_iam_access_key.dolphin_maps_planner_worker["prod"]'` (or `["stage"]`), then the
+  matching loader (`scripts/workers-prod-secrets.sh dolphin-maps`, `scripts/workers-stage-secrets.sh dolphin-maps`) after a deploy has finished.
+
 ### The Dolphin account
 
 Dolphin (the dolphin-labs-hq sites) gets an AWS member account of its own, `dolphin`, in OU `Dolphin` at the org root
