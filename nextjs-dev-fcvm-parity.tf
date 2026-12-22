@@ -96,6 +96,18 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         ]
       },
       {
+        # The GitHub App runner's two functions (runner-app.tf): why a delivery waited, was refused or launched late
+        # (the "decision lock" wait and hold lines, cap decisions). The owner, 2026-12-22, after a dev box could not
+        # read why dolphin jobs queued 5 to 9 minutes (#1463): "Not by design. Get yourself access".
+        Sid    = "ReadTheRunnerAppLogs"
+        Effect = "Allow"
+        Action = ["logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams", "logs:StartQuery", "logs:StopQuery"]
+        Resource = flatten([for g in ["github-app-runner", "github-app-runner-reconcile"] : [
+          "arn:aws:logs:us-west-1:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${g}",
+          "arn:aws:logs:us-west-1:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${g}:*",
+        ]])
+      },
+      {
         # Logs Insights results are fetched by query id; the action has no resource to scope to.
         Sid      = "ReadInsightsResults"
         Effect   = "Allow"

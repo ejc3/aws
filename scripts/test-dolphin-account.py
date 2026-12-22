@@ -251,8 +251,9 @@ class DolphinAlertEmailTests(unittest.TestCase):
 
     @staticmethod
     def passes(policy, message):
-        """SNS's MessageBody matching for the shapes this policy uses ($or of single-key rules); a body that is not JSON
-        never matches a body policy."""
+        """SNS's MessageBody matching for the shapes this policy uses ($or of rules, each key of a rule required, as SNS
+        ANDs the keys of one object); a body that is not JSON never matches a body policy, and anything-but never
+        matches a key the body lacks."""
         try:
             body = json.loads(message)
         except ValueError:
@@ -260,22 +261,24 @@ class DolphinAlertEmailTests(unittest.TestCase):
         if not isinstance(body, dict):
             return False
 
-        def matches(rule):
-            ((key, conditions),) = rule.items()
+        def key_matches(key, conditions):
             for condition in conditions:
                 if "anything-but" in condition and key in body and body[key] != condition["anything-but"]:
                     return True
                 if "exists" in condition and (key in body) == condition["exists"]:
                     return True
             return False
-        return any(matches(rule) for rule in policy["$or"])
+        return any(all(key_matches(k, c) for k, c in rule.items()) for rule in policy["$or"])
 
     def policy(self):
         subscription = block(self.ALERTS, 'resource "aws_sns_topic_subscription" "dolphin_alerts_owner"')
         self.assertRegex(subscription, r'filter_policy_scope\s*=\s*"MessageBody"')
         rules = []
-        for key, how, value in re.findall(r'\{ (\w+) = \[\{ ("?[\w-]+"?) = ("?\w+"?) \}\] \}', subscription):
-            rules.append({key: [{how.strip('"'): json.loads(value) if value in ("true", "false") else value.strip('"')}]})
+        for line in re.findall(r'(?m)^\s*(\{ \w+ = \[\{.*\}\] \}),$', subscription):
+            rule = {}
+            for key, how, value in re.findall(r'(\w+) = \[\{ ("?[\w-]+"?) = ("?[\w-]+"?) \}\]', line):
+                rule[key] = [{how.strip('"'): json.loads(value) if value in ("true", "false") else value.strip('"')}]
+            rules.append(rule)
         self.assertEqual(len(rules), 3, subscription)
         return {"$or": rules}
 
@@ -293,6 +296,26 @@ class DolphinAlertEmailTests(unittest.TestCase):
             with self.subTest(old=old, new=new):
                 self.assertTrue(self.passes(policy, self.alarm(old, new)))
         self.assertTrue(self.passes(policy, json.dumps({"detail-type": "an event"})))  # JSON that is not an alarm
+
+    def test_the_hourly_alert_router_canary_is_not_mailed(self):
+        # dolphin-aws supervisor.tf publishes it as an ALARM every hour once the supervisor runs (dolphin-labs#7252).
+        policy = self.policy()
+        for old, new in (("OK", "ALARM"), ("ALARM", "OK")):
+            with self.subTest(old=old, new=new):
+                self.assertFalse(self.passes(policy, self.alarm(old, new, name="dolphin-alerts-github-canary")))
+        self.assertTrue(self.passes(policy, self.alarm("OK", "ALARM", name="dolphin-alerts-github-canary-x")))
+
+    def test_the_supervisor_email_topic_mails_the_owner_unfiltered(self):
+        # Its alert-router fallback is plain text (dolphin-aws lambda/supervisor.py _publish_direct_email).
+        self.assertFalse(self.passes(self.policy(), "Resource alert-router entered INCIDENT"))
+        topic = block(self.ALERTS, 'data "aws_sns_topic" "dolphin_supervisor_email"')
+        self.assertRegex(topic, r'name\s*=\s*"dolphin-supervisor-email"')
+        self.assertRegex(topic, r'provider\s*=\s*aws\.dolphin')
+        subscription = block(self.ALERTS, 'resource "aws_sns_topic_subscription" "dolphin_supervisor_email_owner"')
+        self.assertRegex(subscription, r'topic_arn\s*=\s*data\.aws_sns_topic\.dolphin_supervisor_email\.arn')
+        self.assertRegex(subscription, r'protocol\s*=\s*"email"')
+        self.assertRegex(subscription, r'endpoint\s*=\s*local\.browser_manager_owner')
+        self.assertNotIn("filter_policy", subscription)
 
     def test_a_plain_text_notice_would_not_pass_the_filter_so_its_publishers_use_the_unfiltered_topic(self):
         self.assertFalse(self.passes(self.policy(), "AWS Budget Notification December 13, 2026"))
