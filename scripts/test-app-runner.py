@@ -3166,6 +3166,7 @@ class VcpuCapTests(unittest.TestCase):
     host-count backstop; a repo without `max_vcpus` is capped by hosts alone, exactly as before."""
 
     def ensure(self, app, cfg, job, size, live=None):
+        app.LISTINGS.clear()   # as an invocation of its own
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             outcome, _ = app.ensure_runner(IMAGINE, cfg, SUBNETS, "PAT", str(job), size, list(live or []))
@@ -3902,6 +3903,7 @@ class BudgetLaunchTests(unittest.TestCase):
     """The bucket deciding launches through ensure_runner() and the reconcile."""
 
     def ensure(self, app, repo, job, size, live=None):
+        app.LISTINGS.clear()   # as an invocation of its own
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             outcome, _ = app.ensure_runner(repo, BUDGET_REPOS[repo], SUBNETS, "PAT", str(job), size, list(live or []))
@@ -4152,13 +4154,13 @@ class BudgetLaunchTests(unittest.TestCase):
                     app.SCAN_CALL_BUDGET = 3
                 app.github.jobs[101] = [{"id": 50, "status": "queued", "labels": labels}]
                 app.github.jobs[103] = [{"id": 90, "status": "queued", "labels": labels}]
+                app.LISTINGS.clear()   # an invocation of its own
                 with mock.patch.object(app.time, "time", return_value=0):
                     result = app.reconcile(DOLPHIN, BUDGET_REPOS[DOLPHIN], SUBNETS)
                 self.assertEqual(any("/runs/103/jobs?" in path for _, path, _ in app.github.calls), listed)
                 self.assertEqual(result["outcomes"], {"launched": 1, "cap": 1})
                 self.assertEqual([app.tag(h, "JobId") for h in ec2.instances if app.tag(h, "Repo") == DOLPHIN], ["90"])
-                self.assertEqual(app.fake_dynamo.deleted, [(DOLPHIN, "90")])
-                self.assertFalse(app.fake_dynamo.items)
+                self.assertEqual(list(app.fake_dynamo.items), [(DOLPHIN, "90")], "kept until every listing in use shows its host")
 
     def test_queue_scan_only_prioritizes_a_live_matching_reservation_for_its_repo(self):
         for problem in ("expired", "sibling", "malformed", "assigned", "completed", "missing", "labels", "size"):
