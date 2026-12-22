@@ -4,7 +4,8 @@
 #
 # At most MAC_BUILD_SLOTS (default 2) heavy builds at once on this Mac. COMMAND runs once it
 # holds a slot (an flock on ~/.local/state/mac-build/slot.N, held by COMMAND and its children and
-# released when they exit, however they exit). Waiting is reported once on stderr. Nested builds
+# released when they exit, however they exit). Waiting is reported on stderr: why, and who holds each slot and for how
+# long, again when another holder takes over. Nested builds
 # (MAC_BUILD_SLOT already set) run at once in their parent's slot. A waiting build is this script; it becomes COMMAND
 # under the same pid, so ps counts the wait in COMMAND's elapsed time.
 #
@@ -97,13 +98,20 @@ sub booted_by {
     return;
 }
 
+# Who holds a slot: its number, for how long, and what the holder wrote ("pid 123 since ...: xcodebuild test (in /dir)").
+sub holder {
+    my ($n, $fh) = @_;
+    seek($fh, 0, 0);
+    my $who = <$fh> // "busy\n";
+    my $min = int((time - ((stat $fh)[9] // time)) / 60);
+    return "slot $n, held for " . ($min < 1 ? 'under a minute' : $min < 120 ? "$min min" : int($min / 60) . ' h') . ": $who";
+}
+
 if (@ARGV && $ARGV[0] eq '--status') {
     for my $n (1 .. $slots) {
         sysopen(my $fh, "$dir/slot.$n", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/slot.$n: $!\n";
         if (flock($fh, LOCK_EX | LOCK_NB)) { print "slot $n: free\n"; flock($fh, LOCK_UN); next }
-        seek($fh, 0, 0);
-        my $who = <$fh> // "busy\n";
-        print "slot $n: $who";
+        print holder($n, $fh);
     }
     print "one build at a time while CI runs in the $ci_vm VM; now: " . ci() . "\n" if defined $ci_vm;
     exit 0;
@@ -166,6 +174,7 @@ unless (flock($admission, LOCK_SH | LOCK_NB)) {
     flock($admission, LOCK_SH) or die "mac-build: lock cleanup admission: $!\n";
 }
 my ($held, $slot, $said);
+my %told_of;    # the holders a waiting build has been told of: a new one is news
 until ($held) {
     join_own() if $said && @callers;
     my $why = "one of $slots build slots";
@@ -175,10 +184,10 @@ until ($held) {
         sysopen($gate, "$dir/gate", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/gate: $!\n";
         flock($gate, LOCK_EX) or die "mac-build: lock $dir/gate: $!\n";
     }
-    my ($free, $taken) = (undef, 0);
+    my ($free, $taken, @holders) = (undef, 0);
     for my $n (1 .. $slots) {
         sysopen(my $fh, "$dir/slot.$n", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/slot.$n: $!\n";
-        if (!flock($fh, LOCK_EX | LOCK_NB)) { $taken++ }
+        if (!flock($fh, LOCK_EX | LOCK_NB)) { $taken++; push @holders, holder($n, $fh) }
         elsif (!$free) { ($free, $slot) = ($fh, $n) }
         last if $free && !defined $ci_vm;
     }
@@ -198,8 +207,9 @@ until ($held) {
     close $gate if $gate;
     last if $held;
     unless ($said++) {
-        print STDERR "mac-build: waiting for $why (mac-build --status shows who holds them)\n";
+        print STDERR "mac-build: waiting for $why. This starts by itself when it can; there is nothing to do.\n";
     }
+    print STDERR "mac-build:   $_" for grep { /(pid .*)/ && !$told_of{$1}++ } @holders;
     sleep 3;
 }
 hold_simulator() if defined $boot && @callers;

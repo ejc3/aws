@@ -105,7 +105,7 @@ class Build(Base):
                                   stderr=subprocess.PIPE, text=True, env=self.env) for i in range(3)]
         time.sleep(0.8)
         status = self.run_(BIN / "mac-build", "--status").stdout
-        self.assertEqual(len(re.findall(r"^slot \d: pid \d+", status, re.M)), 2, status)
+        self.assertEqual(len(re.findall(r"^slot \d, held for under a minute: pid \d+", status, re.M)), 2, status)
         results = [p.communicate(timeout=30) for p in procs]
         starts = sorted(float(o.split()[2]) for o, _ in results)
         self.assertLess(starts[1] - starts[0], 1.0)
@@ -117,7 +117,7 @@ class Build(Base):
         # exec keeps the descriptor: while the build runs, the slot reads as taken by it.
         p = subprocess.Popen([str(BIN / "mac-build"), "sleep", "2"], env=self.env)
         time.sleep(0.5)
-        self.assertRegex(self.run_(BIN / "mac-build", "--status").stdout, r"slot 1: pid %d " % p.pid)
+        self.assertRegex(self.run_(BIN / "mac-build", "--status").stdout, r"slot 1, held for under a minute: pid %d " % p.pid)
         p.wait(timeout=10)
 
     def test_exit_status_is_the_commands(self):
@@ -143,7 +143,7 @@ class Slots(Base):
             if p.poll() is None:
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
-        for pid in re.findall(r"^slot \d+: pid (\d+)", self.status(), re.M):
+        for pid in re.findall(r"^slot \d+, held for .*?: pid (\d+)", self.status(), re.M):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(int(pid), signal.SIGKILL)
 
@@ -241,6 +241,27 @@ class CiVm(Slots):
         self.touch("b.end")
         self.there("b.done")
 
+    def test_whoever_waits_is_told_who_holds_the_slot_and_for_how_long(self):
+        self.ci(self.LISTENERS + self.WORKER)
+        a = self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        slot = self.state / "mac-build/slot.1"
+        os.utime(slot, (time.time() - 25 * 60,) * 2)
+        said = lambda p: re.findall(r"^mac-build:   slot 1, held for (.*?): pid (\d+) since (.+?): sh -c", self.err(p), re.M)
+        holder = re.search(r"pid (\d+) since (.+?): sh", slot.read_text()).groups()
+        b = self.job(self.BUILD.format("b"))
+        self.until("b to be told", lambda: said(b))
+        self.assertEqual(said(b), [("25 min", *holder)])
+        self.assertIn("there is nothing to do", self.err(b))
+        c = self.job(self.BUILD.format("c"))
+        self.until("c to be told", lambda: said(c))
+        self.touch("a.end")  # b or c takes the slot, and the other hears of it, once
+        self.until("the next build", lambda: (self.temp / "b.on").exists() or (self.temp / "c.on").exists())
+        last = c if (self.temp / "b.on").exists() else b
+        self.until("the other to be told", lambda: len(said(last)) == 2)
+        self.assertNotEqual(said(last)[0][1], said(last)[1][1])
+        self.assertEqual(self.err(last).count("waiting for"), 1)
+
     def test_no_clear_answer_means_one_build(self):
         for name, lists, then in (("the VM refuses", "", "exit 1"),
                                   ("a list without the runners", "/sbin/launchd\n", "exit 0"),
@@ -307,7 +328,7 @@ esac
 
     def looked(self):
         """The holder has looked at the processes more often from now than it takes to let go."""
-        holder = re.search(r"^slot 1: pid (\d+)", self.status(), re.M)[1]
+        holder = re.search(r"^slot 1, held for .*?: pid (\d+)", self.status(), re.M)[1]
         looks = lambda: (self.temp / "looks").read_text().split().count(holder)
         enough = looks() + 5
         self.until("the holder's next looks", lambda: looks() >= enough)
@@ -388,12 +409,12 @@ esac
     def test_a_killed_holder_leaves_no_slot_to_join(self):
         self.job(f"xcrun simctl boot {self.A}; touch $T/up; {self.WAIT.format('go')} {self.BUILD.format('b')}")
         self.there("up")
-        holder = int(re.search(r"^slot 1: pid (\d+)", self.status(), re.M)[1])
+        holder = int(re.search(r"^slot 1, held for .*?: pid (\d+)", self.status(), re.M)[1])
         os.kill(holder, signal.SIGKILL)
         self.free()
         self.touch("go")
         self.there("b.on")
-        self.assertRegex(self.status(), r"slot 1: pid \d+ since .*: sh -c")
+        self.assertRegex(self.status(), r"slot 1, held for .*?: pid \d+ since .*: sh -c")
 
     def test_a_simulator_named_not_numbered(self):
         self.job(f"xcrun simctl boot 'iPhone 17 (example)'; touch $T/up; {self.WAIT.format('go')} xcrun simctl shutdown {self.A}; {self.WAIT.format('end')}")
@@ -404,7 +425,7 @@ esac
         self.free()
 
     def test_which_simctl_commands_take_a_slot(self):
-        held = lambda: "slot 1: pid" in self.status()
+        held = lambda: "slot 1, held" in self.status()
         for args in ("list devices", f"bootstatus {self.A}", f"bootstatus {self.A} -d", f"shutdown {self.A}", f"install {self.A} boot",
                      f"launch {self.A} dev.example.app -b", "--set /example list", "help boot", "boot"):
             self.assertEqual(self.job(f"xcrun simctl {args}").wait(60), 0)

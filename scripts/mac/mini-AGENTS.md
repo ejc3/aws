@@ -18,6 +18,9 @@ file by hand: change `scripts/mac/mini-AGENTS.md` in ejc3/aws.
   shut down or your script ends; your script's builds run in it. Best is the whole script in one slot, simulator
   included: `mac-build ./my-ui-test.sh`. Shut down what you boot. After 30 minutes with no build the slot
   goes to others.
+- **Usually there is one slot, because CI is busy most of the day.** A build that waits says who holds it and for
+  how long, and starts by itself. Do not go round it (a full path, `MAC_BUILD_SLOT`, `MAC_BUILD_SLOTS`): on
+  2026-12-22 that load kept a merge batch's simulator from starting, with ten pull requests in it.
 - **A waiting build looks like a running one in `ps`:** its elapsed time includes the wait. `mac-build --status`
   says who really holds a slot.
 - **The CI runners come first.** They are VMs on this machine's cores, so everything you start over
