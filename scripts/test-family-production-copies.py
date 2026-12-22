@@ -46,7 +46,7 @@ class CopyTests(unittest.TestCase):
         policy = re.search(r'"aws_organizations_policy" "family_backup_takes_no_snapshot" \{(.*?)^\}', COPIES, re.M | re.S)[1]
         self.assertRegex(policy, r'Effect\s+= "Deny"')
         denied = set(re.search(r'Action\s+= \[(.*?)\]', policy)[1].replace('"', "").split(", "))
-        self.assertEqual(denied, {"rds:CreateDBSnapshot", "rds:CopyDBSnapshot"})
+        self.assertEqual(denied, {"rds:CreateDBSnapshot", "rds:CopyDBSnapshot", "rds:StartDBInstanceAutomatedBackupsReplication"})
         self.assertNotIn("Condition", policy)
         attached = re.search(r'"aws_organizations_policy_attachment" "family_backup_takes_no_snapshot" \{(.*?)^\}', COPIES, re.M | re.S)[1]
         self.assertIn("module.family_backup_account.account_id", attached)

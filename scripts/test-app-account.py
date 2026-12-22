@@ -198,7 +198,7 @@ class ProductionAccountTests(unittest.TestCase):
         prod = block('module "family_prod_account"', PRODUCTION)
         backup = block('module "family_backup_account"', PRODUCTION)
         self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
-        self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance", "rds:DescribeDBInstanceAutomatedBackups"])', backup)
+        self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance", "rds:DeleteDBInstanceAutomatedBackup", "rds:DescribeDBInstanceAutomatedBackups"])', backup)
         self.assertNotIn('"rds:CreateDBInstance"', prod)
         self.assertRegex(backup, r"\ballow_buckets\s*=\s*true\b")
         self.assertNotIn("allow_buckets", prod)

@@ -17,7 +17,7 @@ variable "regions" {
 variable "production" {
   type        = map(string)
   default     = {}
-  description = "The one database that belongs in this account, by its Region. The same name in the other Region is a copy, and is reported."
+  description = "The one database that belongs in this account, by its Region. The same name in the other Region is a copy, and is reported. With none, it may also delete backups that were kept of a scratch database."
 }
 
 variable "alarm_topic_arn" {
@@ -51,7 +51,7 @@ resource "aws_iam_role_policy" "this" {
   role = aws_iam_role.this.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Effect = "Allow", Action = "rds:DescribeDBInstances", Resource = [for r in var.regions : "arn:aws:rds:${r}:${var.account_id}:db:*"] },
       { Effect = "Allow", Action = "rds:DescribeDBInstanceAutomatedBackups", Resource = [for r in var.regions : "arn:aws:rds:${r}:${var.account_id}:auto-backup:*"] },
       {
@@ -63,7 +63,10 @@ resource "aws_iam_role_policy" "this" {
       },
       { Effect = "Allow", Action = "rds:DeleteDBInstance", Resource = [for r in var.regions : "arn:aws:rds:${r}:${var.account_id}:db:family-scratch-*"] },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:${var.regions[0]}:${var.account_id}:log-group:/aws/lambda/${local.name}:*" },
-    ]
+      ], length(var.production) > 0 ? [] : [
+      # Backups kept of a deleted database. A backup's ARN does not say whose it is, so only where no production database is.
+      { Effect = "Allow", Action = "rds:DeleteDBInstanceAutomatedBackup", Resource = [for r in var.regions : "arn:aws:rds:${r}:${var.account_id}:auto-backup:*"] },
+    ])
   })
 }
 

@@ -5,6 +5,11 @@ drill deletes its copy itself; this is for the one it forgot. It deletes only wh
 not protected from deletion, is a day old, and was marked by this function twelve hours before, when an
 alarm said so. A run that comes late marks first and deletes later. After a real disaster a restored database
 IS production, under some other name or in the other Region, so anything else is reported and never touched.
+
+RDS's automated backups are copies too, and may be kept when their database is deleted. No policy can forbid
+that: RDS gives IAM nothing to check an instance's backup retention by. So where no production database lives,
+this deletes what was kept of a scratch database as soon as it sees it. IAM cannot tell whose a backup is
+either, so in the production account it has no permission to, and a person is told.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -66,8 +71,22 @@ def expiring(rds, db, now, say):
     return "left"
 
 
-def expire(regions, production, now, report, say=print):
-    """`regions`: (RDS client, Region). `production`: the one known database, by Region.
+def kept(rds, backup, may_end, say):
+    """What one automated backup counts as: "left" if it was kept after its database was deleted, or None."""
+    if backup.get("Status") != "retained":
+        return None  # of a database that is there, which is counted by itself
+    of = backup["DBInstanceIdentifier"]
+    if not (may_end and of.startswith(SCRATCH)):
+        say(f"backups of {of} were kept after it was deleted: a person decides")
+        return "left"
+    rds.delete_db_instance_automated_backup(DBInstanceAutomatedBackupsArn=backup["DBInstanceAutomatedBackupsArn"])
+    say(f"backups of {of} were kept after it was deleted, and are deleted now")
+    return "left"  # until a run no longer finds them
+
+
+def expire(regions, production, now, report, say=print, may_end_kept=False):
+    """`regions`: (RDS client, Region). `production`: the one known database, by Region. `may_end_kept`: whether
+    it may delete the backups that were kept of a scratch database.
 
     What is left is a number, for an alarm of its own. An error means that this could not do its work, so
     the alarm on errors stays able to say that while a database somebody has to decide about is still there.
@@ -95,9 +114,13 @@ def expire(regions, production, now, report, say=print):
             # Backups that somebody chose to keep when they deleted the database they were of.
             for page in rds.get_paginator("describe_db_instance_automated_backups").paginate():
                 for backup in page["DBInstanceAutomatedBackups"]:
-                    if backup.get("Status") == "retained":
-                        say(f"{region}: backups of {backup['DBInstanceIdentifier']} were kept after it was deleted: a person decides")
-                        count["left"] += 1
+                    try:
+                        what = kept(rds, backup, may_end_kept, lambda text: say(f"{region}: {text}"))
+                    except Exception as error:
+                        what = "left"
+                        failures.append(f"backups of {backup['DBInstanceIdentifier']} in {region} were not deleted ({type(error).__name__})")
+                    if what:
+                        count[what] += 1
         except Exception as error:
             seen = False
             failures.append(f"backups in {region} were not listed ({type(error).__name__})")
@@ -125,4 +148,5 @@ def handler(event, context):
                 "Namespace": "Family/Scratch", "Dimensions": [["Region"]], "Metrics": [{"Name": name}]}]},
             "Region": region, name: value}))
 
-    expire(clients(), json.loads(os.environ["PRODUCTION"]), now, report)
+    production = json.loads(os.environ["PRODUCTION"])
+    expire(clients(), production, now, report, may_end_kept=not production)

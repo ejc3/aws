@@ -20,7 +20,7 @@ class Rds:
     """Databases by name, as RDS describes them, and backups kept after a deletion."""
 
     def __init__(self, listed=True, stuck=(), retained=(), backups_listed=True, **made):
-        self.listed, self.stuck, self.retained, self.backups_listed = listed, stuck, retained, backups_listed
+        self.listed, self.stuck, self.retained, self.backups_listed = listed, stuck, list(retained), backups_listed
         self.kept = {name.replace("_", "-"): {"InstanceCreateTime": START + hours(at)} for name, at in made.items()}
 
     def get_paginator(self, name):
@@ -32,8 +32,8 @@ class Rds:
         if name == "describe_db_instance_automated_backups":
             if not self.backups_listed:
                 raise PermissionError("no")
-            for of, status in self.retained:
-                yield {"DBInstanceAutomatedBackups": [{"DBInstanceIdentifier": of, "Status": status}]}
+            for of, status in list(self.retained):
+                yield {"DBInstanceAutomatedBackups": [{"DBInstanceIdentifier": of, "Status": status, "DBInstanceAutomatedBackupsArn": f"arn:ab-{of}"}]}
             return
         assert name == "describe_db_instances"
         for db, said in list(self.kept.items()):  # One to a page
@@ -51,12 +51,19 @@ class Rds:
         del self.kept[DBInstanceIdentifier]
 
 
-def run(at, *regions):
+    def delete_db_instance_automated_backup(self, *, DBInstanceAutomatedBackupsArn):
+        name = DBInstanceAutomatedBackupsArn.removeprefix("arn:ab-")
+        if name in self.stuck:
+            raise PermissionError("no")
+        self.retained = [(of, status) for of, status in self.retained if of != name]
+
+
+def run(at, *regions, **may):
     """At hour `at`: what it reported by Region (left, ending), what it said, and what it failed on."""
     numbers, said, raised = {}, [], ""
     try:
         scratch.expire([(rds, f"r{n}") for n, rds in enumerate(regions)], {"r0": "family-prod"}, START + hours(at),
-                       lambda region, name, value: numbers.setdefault(region, {}).update({name: value}), said.append)
+                       lambda region, name, value: numbers.setdefault(region, {}).update({name: value}), said.append, **may)
     except RuntimeError as error:
         raised = str(error)
     looked = {r: n for r, n in numbers.items() if n.pop("Looked", 0) == 1}
@@ -156,10 +163,34 @@ class ScratchTests(unittest.TestCase):
             self.assertEqual(run(at, rds)[0], {"r0": (1, 0)})
         self.assertEqual(len(rds.kept), 2)
 
-    def test_backups_kept_after_a_deletion_are_reported(self):
-        numbers, said, raised = run(0, Rds(retained=[("family-scratch-a", "retained"), ("family-prod", "active")]))
-        self.assertEqual((numbers, raised), ({"r0": (1, 0)}, ""))
+    def test_backups_kept_after_a_deletion_are_reported_and_kept_beside_production(self):
+        rds = Rds(retained=[("family-scratch-a", "retained"), ("family-prod", "active")])
+        numbers, said, raised = run(0, rds)
+        self.assertEqual((numbers, raised, len(rds.retained)), ({"r0": (1, 0)}, "", 2))
         self.assertIn("backups of family-scratch-a", said)
+
+    def test_elsewhere_those_of_a_scratch_database_go_at_once_and_no_others(self):
+        rds = Rds(retained=[("family-scratch-a", "retained"), ("family-scratch-b", "active"), ("family-restored", "retained")])
+        self.assertEqual(run(0, rds, may_end_kept=True)[0], {"r0": (2, 0)})
+        self.assertEqual([of for of, _ in rds.retained], ["family-scratch-b", "family-restored"])
+        self.assertEqual(run(1, rds, may_end_kept=True)[0], {"r0": (1, 0)})
+
+    def test_kept_backups_that_will_not_go_are_an_error_and_keep_no_others(self):
+        rds = Rds(stuck=["family-scratch-a"], retained=[("family-scratch-a", "retained"), ("family-scratch-b", "retained")])
+        numbers, _, raised = run(0, rds, may_end_kept=True)
+        self.assertEqual((numbers, [of for of, _ in rds.retained]), ({"r0": (2, 0)}, ["family-scratch-a"]))
+        self.assertIn("backups of family-scratch-a in r0 were not deleted", raised)
+
+    def test_only_an_account_with_no_production_database_may_end_kept_backups(self):
+        tf = re.sub(r"\s+", " ", (HERE / "main.tf").read_text())
+        self.assertRegex(tf, r'length\(var\.production\) > 0 \? \[\] : \[[^\]]*rds:DeleteDBInstanceAutomatedBackup')
+        self.assertEqual(tf.count("rds:DeleteDBInstanceAutomatedBackup"), 1)
+        for production, left in (("{}", 0), ('{"us-west-1": "family-prod"}', 1)):
+            rds = Rds(retained=[("family-scratch-a", "retained")])
+            with (mock.patch.object(scratch, "clients", return_value=[(rds, "us-west-1")]), contextlib.redirect_stdout(io.StringIO()),
+                  mock.patch.dict("os.environ", {"PRODUCTION": production})):
+                scratch.handler({}, None)
+            self.assertEqual(len(rds.retained), left)
 
     def test_one_that_will_not_go_or_a_region_that_will_not_answer_keeps_nothing_else(self):
         one, two = Rds(listed=False), Rds(stuck=["family-scratch-a"], family_scratch_a=0, family_scratch_b=0)

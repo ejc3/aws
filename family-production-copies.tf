@@ -62,14 +62,14 @@ resource "aws_organizations_policy_attachment" "family_snapshots_stay" {
 
 resource "aws_organizations_policy" "family_backup_takes_no_snapshot" {
   name        = "family-backup-takes-no-snapshot"
-  description = "Family backup account: a restore drill's database is deleted, never snapshotted. Its source is the dump."
+  description = "Family backup account: a restore drill's database is deleted, never snapshotted or backed up to another Region. Its source is the dump."
   type        = "SERVICE_CONTROL_POLICY"
   content = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid      = "NoDatabaseSnapshot"
       Effect   = "Deny"
-      Action   = ["rds:CopyDBSnapshot", "rds:CreateDBSnapshot"]
+      Action   = ["rds:CopyDBSnapshot", "rds:CreateDBSnapshot", "rds:StartDBInstanceAutomatedBackupsReplication"]
       Resource = "*"
     }]
   })
