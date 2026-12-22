@@ -264,10 +264,41 @@ class SnapshotTests(unittest.TestCase):
     def test_a_copy_that_took_its_tags_along_gets_a_notice_of_its_own(self):
         rds = Rds({"before-the-change": 0})
         run(rds, 4)
+        run(rds, 4.5)
         rds.kept["a-copy"] = {**rds.kept["before-the-change"], "TagList": list(rds.kept["before-the-change"]["TagList"]),
                               "SnapshotCreateTime": START + timedelta(days=6.4)}
         self.assertEqual(run(rds, 6.5)[0]["SnapshotsGivenNotice"], 1)
-        self.assertEqual(set(rds.kept), {"a-copy"})
+        self.assertEqual(rds.kept, {})
+
+    def test_late_copies_and_recopies_expire_on_the_original_clock(self):
+        rds = Rds({"first-copy": 6})
+        rds.kept["first-copy"]["OriginalSnapshotCreateTime"] = START
+        self.assertEqual(run(rds, 6)[0]["SnapshotsGivenNotice"], 1)
+        rds.kept["second-copy"] = {**rds.kept["first-copy"], "SnapshotCreateTime": START + timedelta(days=6.4),
+                                   "TagList": []}
+        run(rds, 6.5)
+        self.assertEqual(rds.kept, {})
+        rds = Rds({"overdue-copy": 9}, OriginalSnapshotCreateTime=START)
+        self.assertEqual(run(rds, 9)[0]["SnapshotsGivenNotice"], 1)
+        self.assertEqual(rds.kept, {})
+
+    def test_late_copies_respect_holds_and_report_a_missing_source_deadline(self):
+        rds = Rds({"held-copy": 9, "unknown-copy": 10}, OriginalSnapshotCreateTime=START)
+        rds.tag("held-copy", snapshots.HOLD, "restore")
+        rds.kept["unknown-copy"].update(OriginalSnapshotCreateTime=None, SourceDBSnapshotIdentifier="arn:source")
+        said, raised = run(rds, 11)
+        self.assertEqual((said["SnapshotsHeld"], said["SnapshotsUnknown"]), (1, 1))
+        self.assertIn("verify its source deadline", raised)
+        self.assertEqual(set(rds.kept), {"held-copy", "unknown-copy"})
+        rds.kept["unknown-copy"]["OriginalSnapshotCreateTime"] = START
+        rds.tag("held-copy", snapshots.HOLD, None)
+        self.assertEqual(run(rds, 11.5)[1], "")
+        self.assertEqual(rds.kept, {})
+
+    def test_a_missed_second_notice_is_retried_without_resetting_the_first(self):
+        rds = Rds({"ordinary": 0})
+        self.assertEqual([run(rds, day)[0]["SnapshotsGivenNotice"] for day in (4, 5.5, 6, 6.5)], [1, 1, 0, 0])
+        self.assertEqual(rds.kept, {})
 
     def test_one_that_will_not_go_is_reported_at_once_and_does_not_keep_the_others(self):
         rds = Rds({RELEASE: 0, "family-prod-predeploy-2-1": 0}, stuck=[RELEASE])

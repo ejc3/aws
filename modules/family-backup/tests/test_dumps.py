@@ -86,7 +86,7 @@ class PurgeTests(unittest.TestCase):
     def test_a_late_purge_says_what_was_overdue_before_it_deletes_it(self):
         one, two = S3("one", {"a": 22, "b": 21.9}), S3("two", {"a": 21.1})
         said, _ = reports(dumps.purge, one, two)
-        self.assertEqual(said, [("one", "OverdueDumps", 1), ("two", "OverdueDumps", 0)])
+        self.assertEqual(said, [("one", "OverdueDumps", 1)])
         self.assertEqual((one.kept, two.kept), ({}, {}))
 
 
@@ -115,7 +115,9 @@ class WatchTests(unittest.TestCase):
         alarm = (HERE / "expiry.tf").read_text()
         for handler, names in ((dumps.purge_handler, ["OverdueDumps"]), (dumps.watch_handler, ["OverdueDumps", "Looked"])):
             out = io.StringIO()
-            with mock.patch.object(dumps, "_buckets", return_value=[(S3("one", {}), "one")]), contextlib.redirect_stdout(out):
+            clock = mock.Mock(wraps=datetime)
+            clock.now.return_value = NOW
+            with mock.patch.object(dumps, "datetime", clock), mock.patch.object(dumps, "_buckets", return_value=[(S3("one", {"old": 22}), "one")]), contextlib.redirect_stdout(out):
                 handler({}, None)
             lines = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith("{")]
             metrics = [line["_aws"]["CloudWatchMetrics"][0] for line in lines]
