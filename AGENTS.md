@@ -2048,9 +2048,9 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
 - **What fcvm-arm reads: `/infra/constellation`** (an SSM String, the same grant and pin): account id, region, state bucket,
   apply role, and Lattice staging's hostname, API port, Access team domain and audience tag. No credentials; it exists
   because a dev box cannot read this repository's state.
-- **Undoing a data deletion for a person** (`constellation-costume-undo.tf`): the role `costume-deletion-undo` lists, reads and
-  writes Costume Party's deletion requests and nothing else, for 15 minutes at a time, from a jumpbox. Take it only with the
-  owner's yes for that person, then run the command in ejc3/constellation (`apps/api/src/costume/data-undo-run.ts`): first
+- **Undoing a data deletion for a person** (`constellation-costume-undo.tf`): the role `costume-deletion-undo` lists and
+  reads Costume Party's deletion requests on the constellation server and changes one that exists, nothing else, from a
+  jumpbox, for an hour at most (ask for 15 minutes). Take it only with the owner's yes for that person, then run the command in ejc3/constellation (`apps/api/src/costume/data-undo-run.ts`): first
   without a request id, which changes nothing.
 - **Lattice staging** (`constellation-lattice-stage.tf`): `lattice-stage.dolphin-labs.dev` through tunnel `lattice-stage`
   to a cloudflared sidecar in constellation's ECS task (`http://localhost:8080`). The connector token is written into the
