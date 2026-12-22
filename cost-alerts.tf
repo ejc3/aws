@@ -218,6 +218,18 @@ resource "aws_sns_topic_policy" "cost_alerts" {
         }
       },
       {
+        # A scheduled check in the owner's container (ct-ejc3) must be able to raise an alarm here. In the topic's own
+        # policy, as family/telegram-bot is in the secret's: nextjs-dev-role's policies are near IAM's size limits. Every
+        # member container is another session of the same role and is not admitted. A check sends plain text, never a
+        # body shaped like a CloudWatch alarm: alert-telegram.py would take it for that alarm.
+        Sid       = "OwnerContainerRaisesAnAlarm"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.nextjs_dev.arn }
+        Action    = "SNS:Publish"
+        Resource  = aws_sns_topic.cost_alerts.arn
+        Condition = { StringEquals = { "aws:userid" = local.family_apple_owner_session } }
+      },
+      {
         Sid       = "AllowBudgetsPublish"
         Effect    = "Allow"
         Principal = { Service = "budgets.amazonaws.com" }

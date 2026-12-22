@@ -1836,10 +1836,11 @@ Available if a task needs them; neither needs a key on disk.
   values from `get-secret-value` in the environment, never on a command line or in a file. Readable by dev-server-role,
   nextjs-dev-role (the owner's container; members are denied it) and admins. Rotate with `terraform apply -replace=cloudflare_zero_trust_access_service_token.claw_master_dashboard_agents`,
   then set the Worker secret `DASHBOARD_SERVICE_TOKEN_CLIENT_ID` from output `claw_master_dashboard`.
-- **Raising an alarm from a scheduled check**, the owner's nextjs-ct container only (`nextjs-dev.tf`,
-  `owner-container-raise-alarm`): `aws sns publish` to the topic `cost-alerts` in us-west-1, which reaches the owner's
+- **Raising an alarm from a scheduled check**, the owner's nextjs-ct container only (`cost-alerts.tf`,
+  `OwnerContainerRaisesAnAlarm`): `aws sns publish` to the topic `cost-alerts` in us-west-1, which reaches the owner's
   inbox and phone. The phone shows the subject and the start of the body, so say first what a person has to do. Send one
-  message when something needs doing and at most one a day while it lasts. No personal data and no private address in it.
+  message when something needs doing and at most one a day while it lasts. Plain text, never a body shaped like a
+  CloudWatch alarm (`alert-telegram.py` would take it for that alarm). No personal data and no private address in it.
 - **The staging Workers, as an agent**, metal boxes and the owner's nextjs-ct container. `workers-stage-agents/access`
   (us-west-1) holds a Cloudflare Access service token (`client_id`, `client_secret`) admitted by the staging-Workers
   Access application (`workers-stage.tf`), the staging check applications that list its policy, and fcvm.dev's staging

@@ -154,25 +154,6 @@ resource "aws_iam_role_policy" "nextjs_dev_metrics" {
   })
 }
 
-# A scheduled check in the owner's container must be able to raise an alarm on the channel the owner already reads:
-# cost-alerts reaches the inbox and, through alert-telegram.tf, the phone. One action on one topic, for the ct-ejc3
-# session alone: every member container is another session of this same role, and is not admitted. Publishing only:
-# it cannot read, subscribe to or change the topic.
-resource "aws_iam_role_policy" "nextjs_dev_raise_alarm" {
-  name = "owner-container-raise-alarm"
-  role = aws_iam_role.nextjs_dev.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Sid       = "OwnerContainerPublishesToCostAlerts"
-      Effect    = "Allow"
-      Action    = "sns:Publish"
-      Resource  = aws_sns_topic.cost_alerts.arn
-      Condition = { StringEquals = { "aws:userid" = local.family_apple_owner_session } }
-    }]
-  })
-}
-
 resource "aws_iam_role_policy" "nextjs_dev" {
   name = "nextjs-dev-policy"
   role = aws_iam_role.nextjs_dev.id

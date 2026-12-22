@@ -25,14 +25,16 @@ def block(text, kind, name):
 class OnlyTheOwnersContainerRaisesAnAlarm(unittest.TestCase):
     """A scheduled check there publishes to cost-alerts: one action, one topic, one session."""
 
-    def test_the_grant_is_publish_on_one_topic_for_one_session(self):
-        policy = block(NEXTJS, "aws_iam_role_policy", "nextjs_dev_raise_alarm")
-        self.assertEqual(re.findall(r"^\s*Action\s*= (.*)$", policy, re.M), ['"sns:Publish"'])
-        self.assertEqual(re.findall(r"^\s*Resource\s*= (.*)$", policy, re.M), ["aws_sns_topic.cost_alerts.arn"])
-        self.assertEqual(
-            re.findall(r"^\s*Condition\s*= (.*)$", policy, re.M),
-            ['{ StringEquals = { "aws:userid" = local.family_apple_owner_session } }'],
+    def test_the_topic_admits_publish_by_that_session_and_nothing_else_of_the_role(self):
+        policy = block((ROOT / "cost-alerts.tf").read_text(), "aws_sns_topic_policy", "cost_alerts")
+        code = re.sub(r"(?m)^\s*#.*\n", "", policy)
+        # The whole statement, so that neither a wider one nor a second one passes.
+        self.assertIn(
+            '{Sid="OwnerContainerRaisesAnAlarm"Effect="Allow"Principal={AWS=aws_iam_role.nextjs_dev.arn}Action="SNS:Publish"'
+            'Resource=aws_sns_topic.cost_alerts.arnCondition={StringEquals={"aws:userid"=local.family_apple_owner_session}}},',
+            re.sub(r"\s+", "", code),
         )
+        self.assertEqual(code.count("nextjs_dev"), 1)
 
     def test_that_session_is_the_owners_container(self):
         signing = (ROOT / "family-apple-signing.tf").read_text()
