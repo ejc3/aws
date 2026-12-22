@@ -52,6 +52,16 @@ jobs:
             AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null TF_IN_AUTOMATION=1 \
             terraform -chdir="$fixture" test -no-color
 
+      - name: Verify who may send, read and receive Family's alerts (mocked providers)
+        run: |
+          terraform -chdir=modules/family-alerts init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-alerts test -no-color
+
+      - name: Verify what the scratch database expiry may delete, and its alarms (mocked providers)
+        run: |
+          terraform -chdir=modules/family-scratch-expiry init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-scratch-expiry test -no-color
+
       - name: Verify CI privilege boundaries
         run: python3 scripts/test-ci-security.py
 
@@ -69,6 +79,12 @@ jobs:
 
       - name: Evaluate runner budget alarm selection with mixed group policies
         run: python3 -S -B scripts/test-runner-budget-alarms.py
+
+      - name: Organization policies reach only the accounts they were reviewed for
+        run: python3 -S -B scripts/test-dolphin-region-scp.py
+
+      - name: Verify regional Fleet renders image selection
+        run: python3 -S -B scripts/test-fcvm-renders-region.py
 
       - name: Verify the Browser Run worker credential boundary
         run: python3 -S -B scripts/test-browser-run-worker.py

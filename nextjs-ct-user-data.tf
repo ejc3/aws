@@ -157,12 +157,14 @@ locals {
       Resource = "*"
     },
     {
-      # claw-master's log group and the dolphin-maps loop's bucket.
+      # claw-master's log group, the GitHub App runner's (one wildcard: this policy is near IAM's 6,144 characters, and
+      # a deny may be broader) and the dolphin-maps loop's bucket.
       Sid    = "OwnerOnlyFcvmData"
       Effect = "Deny"
       Action = ["logs:*", "s3:*"]
       Resource = [
         aws_cloudwatch_log_group.claw_master_server.arn, "${trimsuffix(aws_cloudwatch_log_group.claw_master_server.arn, ":*")}:*",
+        "arn:aws:logs:*:*:log-group:/aws/lambda/github-app-runner*",
         aws_s3_bucket.dolphin_maps_loop.arn, "${aws_s3_bucket.dolphin_maps_loop.arn}/*",
       ]
     },

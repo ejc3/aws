@@ -2735,6 +2735,9 @@ def gate_handler(event, context):
     except Refused as refusal:
         # Refusals are fixed sentences in this file; a caller needs the reason to act on it.
         return {"status": "refused", "reason": str(refusal)}
+    except Busy:
+        # Terraform or another publisher holds the backend lock; nothing ran (#1411).
+        return {"status": "busy"}
     except Exception:
         raise RuntimeError("release gate failed; inspect the bounded publication journal") from None
 

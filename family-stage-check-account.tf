@@ -9,7 +9,9 @@
 # request, log or chat:
 #   - family-stage/check, administration only: what README.md ("Family staging's checking account") pipes into the
 #     Family account, where the staging API reads it, and into the script that makes its household;
-#   - FAMILY_STAGE_CHECK in dolphin-labs' main-only `family-stage` environment, for the checks a release runs.
+#   - FAMILY_STAGE_CHECK in dolphin-labs' `cloudflare-deploy` environment, which admits `main` only. Both checks that sign in
+#     run there (the web deploy's and the smoke test), and a job has one environment. Other deploys use that environment too,
+#     and it holds the review address already (family-stage-check.tf).
 #
 # Nothing about the remote MCP server is here, and nothing gets an address.
 
@@ -64,10 +66,10 @@ resource "aws_secretsmanager_secret_version" "family_stage_check" {
 resource "github_actions_environment_secret" "family_stage_check_account" {
   provider        = github.dolphin_labs_ci
   repository      = local.dolphin_labs_ci_repository
-  environment     = github_repository_environment.dolphin_labs_family_stage_api.environment
+  environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   secret_name     = "FAMILY_STAGE_CHECK"
   plaintext_value = local.family_stage_check_account
 
   # The environment only runs jobs from main; nothing goes in it before that rule holds.
-  depends_on = [github_repository_environment_deployment_policy.dolphin_labs_family_stage_api_main]
+  depends_on = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
 }

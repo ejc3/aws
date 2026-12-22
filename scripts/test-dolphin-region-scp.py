@@ -18,9 +18,26 @@ def block(kind, name, text=SCP):
 
 
 class DolphinRegionScpTests(unittest.TestCase):
-    def test_the_scp_policy_type_is_enabled_alongside_the_ai_opt_out(self):
+    def test_the_policy_types_are_the_three_and_none_is_lost(self):
         types = re.search(r"enabled_policy_types\s*=\s*\[(.*?)\]", ORG).group(1)
-        self.assertEqual(re.findall(r'"([A-Z_]+)"', types), ["AISERVICES_OPT_OUT_POLICY", "SERVICE_CONTROL_POLICY"])
+        self.assertEqual(re.findall(r'"([A-Z_]+)"', types), ["AISERVICES_OPT_OUT_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"])
+
+    def test_resource_control_policies_are_only_where_they_have_been_reviewed(self):
+        # One on the root or on an OU would reach every project. This does not try to read Terraform: the words, or a
+        # policy whose type is not written out, may be in these files alone. A file is added here in the change that
+        # brings its policy, with a test of its own that it names one account and only that account's resources.
+        reviewed = {"security-organization.tf"}
+        texts = {str(p.relative_to(ROOT)): p.read_text() for pattern in ("*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json")
+                 for p in ROOT.rglob(pattern) if ".terraform" not in p.parts}
+        self.assertEqual({name for name, text in texts.items() if re.search("resource_control_policy", text, re.I)}, reviewed)
+        # and that file only turns the kind on
+        code = re.sub(r"#.*", "", texts["security-organization.tf"])
+        self.assertEqual(len(re.findall("resource_control_policy", code, re.I)), 1)
+        self.assertRegex(code, r'enabled_policy_types\s*=\s*\[[^\]]*"RESOURCE_CONTROL_POLICY"')
+        for name, text in texts.items():
+            policies = len(re.findall(r"\baws_organizations_policy\b(?!\s*\.)[\"\s]+[\w\"-]+\s*\{", text))
+            written = len(re.findall(r"^\s*type\s*=\s*\"[A-Z_]+_POLICY\"\s*$", text, re.M))
+            self.assertEqual(policies, written, f"{name}: each organization policy has its type written out, on a line of its own")
 
     def test_attached_to_the_dolphin_ou_and_nowhere_else(self):
         att = block("aws_organizations_policy_attachment", "dolphin_region_deny")

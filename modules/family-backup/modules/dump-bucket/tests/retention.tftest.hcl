@@ -15,9 +15,9 @@ run "retention_preserves_locked_versions_and_cleans_markers" {
       one(aws_s3_bucket_ownership_controls.this.rule).object_ownership == "BucketOwnerEnforced" &&
       one(aws_s3_bucket_versioning.this.versioning_configuration).status == "Enabled" &&
       one(aws_s3_bucket_object_lock_configuration.this.rule).default_retention[0].mode == "COMPLIANCE" &&
-      one(aws_s3_bucket_object_lock_configuration.this.rule).default_retention[0].days == 28
+      one(aws_s3_bucket_object_lock_configuration.this.rule).default_retention[0].days == 21
     )
-    error_message = "Each dump bucket is bucket-owned, versioned and compliance-locked for 28 days."
+    error_message = "Each dump bucket is bucket-owned, versioned and compliance-locked for 21 days."
   }
 
   assert {
@@ -36,8 +36,9 @@ run "retention_preserves_locked_versions_and_cleans_markers" {
   assert {
     condition = (
       alltrue([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule.status == "Enabled" && rule.filter[0].prefix == "dumps/"]) &&
-      one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-retention"]).expiration[0].days == 28 &&
+      one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-retention"]).expiration[0].days == 21 &&
       one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-retention"]).noncurrent_version_expiration[0].noncurrent_days == 1 &&
+      one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-retention"]).abort_incomplete_multipart_upload[0].days_after_initiation == 1 &&
       one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-expired-markers"]).expiration[0].expired_object_delete_marker
     )
     error_message = "There are separate current, noncurrent and expired-delete-marker lifecycle rules. Mock tests do not measure deletion latency."

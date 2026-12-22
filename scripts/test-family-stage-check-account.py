@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """family-stage-check-account.tf: the account Family's staging is checked with is made by Terraform, read by administration
-only, given to dolphin-labs' main-only `family-stage` environment, and in no file, output or public address."""
+only, given to dolphin-labs' main-only `cloudflare-deploy` environment, and in no file, output or public address."""
 import json
 import re
 import subprocess
@@ -39,9 +39,9 @@ class Account(unittest.TestCase):
 
     def test_dolphin_labs_gets_it_in_the_main_only_environment(self):
         given = block("github_actions_environment_secret", "family_stage_check_account")
-        self.assertIn("github_repository_environment.dolphin_labs_family_stage_api.environment", given)
-        self.assertIn("github_repository_environment_deployment_policy.dolphin_labs_family_stage_api_main", given)
-        self.assertRegex(OTHERS["family-stage-github.tf"], r'dolphin_labs_family_stage_api_main" \{(?s:.)*?branch_pattern = "main"')
+        self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", given)
+        self.assertIn("github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main", given)
+        self.assertRegex(OTHERS["dolphin-labs-ci-logs.tf"], r'dolphin_labs_cloudflare_deploy_main" \{(?s:.)*?branch_pattern = "main"')
 
     def test_nowhere_else_and_no_address_of_its_own(self):
         for name, text in OTHERS.items():

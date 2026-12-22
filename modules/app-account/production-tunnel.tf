@@ -49,6 +49,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "production" {
       },
       {
         hostname = var.production_tunnel.hostname
+        path     = local.sync_path_regex
         service  = "http://localhost:${var.production_tunnel.sync_port}"
       },
       { service = "http_status:404" },

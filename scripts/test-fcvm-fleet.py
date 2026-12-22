@@ -2400,19 +2400,17 @@ class RendersHostTests(unittest.TestCase):
         self.assertNotIn("block_device_mappings", lt)
         self.assertIn("length(local.renders_user_data) * 3 / 4 - length(regex(\"=*$\", local.renders_user_data)) <= 16384", lt)
 
-    def test_its_group_admits_443_over_both_families_and_nothing_else(self):
-        # Viewers reach the frame socket on 443 over IPv6 (<prefix>::1) and IPv4 (the agent's front). The GPU slots'
-        # per-place IPv4 ports, which the fleet's group admits, and the frame socket's own port behind the front stay
-        # closed on this class.
+    def test_its_group_admits_nothing_and_says_so_explicitly(self):
+        # Closed until the frame socket requires the coordinator's admission (#1412). `ingress = []` is what removes a
+        # rule: with no ingress argument at all the provider leaves the rules a live group already has.
         sg = block('resource "aws_security_group" "renders"', MOD)
         self.assertRegex(sg, r"\n  count\s+= length\(local\.renders_archs\) > 0 \? 1 : 0\n")
         self.assertIn("depends_on  = [data.aws_ami.guarded]", sg)
-        rules = re.findall(r"  ingress \{\n(.*?)\n  \}", sg, re.S)
-        self.assertEqual(len(rules), 1, rules)
-        for line in ("from_port        = 443", "to_port          = 443", 'protocol         = "tcp"',
-                     'cidr_blocks      = ["0.0.0.0/0"]', 'ipv6_cidr_blocks = ["::/0"]'):
-            self.assertIn(line, rules[0])
-        self.assertNotIn("slot_tls_ports", sg)
+        self.assertEqual(re.findall(r"^  ingress\b.*$", sg, re.M), ["  ingress = []"])
+        self.assertNotIn("aws_security_group.renders", "".join(re.findall(
+            r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))
+        # The description cannot be changed in place: a new one would replace the group.
+        self.assertIn('description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"', sg)
         self.assertIn("value = [for g in aws_security_group.renders : g.id]", block('output "renders_security_group_ids"', MOD))
 
     def test_its_instances_carry_their_own_purpose_and_the_stacks_fleet_tag(self):
@@ -2478,7 +2476,7 @@ class RendersHostTests(unittest.TestCase):
     # ------------------------------------------------------------------------------------------- staging
     def test_staging_alone_has_the_class_and_only_in_us_east_1(self):
         east = block('module "fcvm_fleet_east1"')
-        self.assertRegex(east, r'\n  renders_amis\s+= lookup\(local\.fcvm_active_renders_amis, "us-east-1", \{\}\)\n')
+        self.assertRegex(east, r'\n  renders_amis\s+= local\.fcvm_fleet_renders_east1_amis\n')
         self.assertRegex(east, r"\n  renders_agent_args\s+= local\.fcvm_fleet_renders_agent_args\n")
         self.assertRegex(east, r"\n  renders_instance_type\s+= local\.fcvm_fleet_renders_type\n")
         self.assertRegex(east, r"\n  renders_profile_name\s+= one\(aws_iam_instance_profile\.fcvm_fleet_renders\[\*\]\.name\)\n")
@@ -2672,7 +2670,7 @@ class RendersHostTests(unittest.TestCase):
 
     def test_its_role_reads_the_certificate_the_agent_token_and_its_store_and_nothing_else(self):
         gated = "local.fcvm_fleet_renders_enabled ? 1 : 0"
-        self.assertIn('fcvm_fleet_renders_enabled = length(lookup(local.fcvm_active_renders_amis, "us-east-1", {})) > 0', TF)
+        self.assertRegex(TF, r"fcvm_fleet_renders_enabled\s+= length\(local\.fcvm_fleet_renders_east1_amis\) > 0")
         role = block('resource "aws_iam_role" "fcvm_fleet_renders"')
         self.assertIn("count    = " + gated, role)
         self.assertIn('name     = "fcvm-fleet-renders"', role)

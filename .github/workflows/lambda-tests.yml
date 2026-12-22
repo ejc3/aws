@@ -99,6 +99,9 @@ jobs:
       - name: Machine-local agent instructions from administration-only secrets, and the Codex skills mirror
         run: python3 -S -B scripts/test-agent-local-md.py
 
+      - name: The owner's Bash approval hook, on exactly the owner's accounts and Macs
+        run: python3 -S -B scripts/test-claude-allow-bash-hook.py
+
       - name: Dolphin relay deploy credentials stay in a main-only environment
         run: python3 -S -B scripts/test-dolphin-relay.py
       - name: dolphin-family (deploy token in a main-only environment, runners behind a closed gate)
@@ -124,6 +127,10 @@ jobs:
         run: python3 -S -B scripts/test-family-stage-check.py
       - name: "Family staging's checking account: administration only, main-only in dolphin-labs, its values in no file or output (family-stage-check-account.tf)"
         run: python3 -S -B scripts/test-family-stage-check-account.py
+      - name: "Family staging identity: all of its hostname behind Access but the two federation documents AWS reads, and a signing key made once and never shown (family-identity-stage.tf)"
+        run: |
+          python3 -S -B scripts/test-family-identity-stage.py
+          node --test scripts/test-family-identity-stage-key.mjs
       - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
         run: python3 -S -B scripts/test-family-mcp-stage.py
       - name: the Lights phone's sign-in skips Access only on /api/v1/*, and its key stays in the Lights container
@@ -262,6 +269,9 @@ jobs:
         run: |
           python3 -S -B scripts/test-nextjs-worktree-prune-host.py
           python3 -S -B scripts/test-nextjs-worktree-prune.py
+          python3 -S -B scripts/test-nextjs-worktree-retire-host.py
+          python3 -S -B scripts/test-nextjs-worktree-retire.py
+          python3 -S -B scripts/test-nextjs-worktree-retire-mutations.py
       - name: Boot-time Codex thread seeding
         run: python3 -S -B scripts/test-codex-seed.py
       - name: ssh mac and ssh colton-mac client installer, their Cloudflare routes and the Mac connector setup (offline)
@@ -291,6 +301,8 @@ jobs:
         run: python3 -S -B scripts/test-simulator-listeners.py
       - name: The bare-metal label on exactly the non-VM Macs (offline)
         run: python3 -S -B scripts/test-bare-metal-runners.py
+      - name: MacRun bare-metal runner provisioning, preflight verification and staged registration (offline)
+        run: python3 -S -B scripts/test-macrun-setup.py
       - name: Mac mini CI VM disk cleaner (stale simulators erased, old caches aged out, never during a mac-build job; offline)
         run: python3 -S -B scripts/test-ci-disk-clean.py
       - name: Mac mini CI VM coreaudiod check (a hung coreaudiod restarted once no job runs or after 30 minutes, at most every 15; offline)
@@ -308,6 +320,8 @@ jobs:
         run: python3 -S -B scripts/test-metal-box-tools.py
       - name: App-repo runners route, launch, cap and reap (offline)
         run: python3 -S -B scripts/test-app-runner.py
+      - name: App-repo runners replayed through the stopped merge queue of 2026-12-22 (offline)
+        run: python3 -S -B scripts/test-app-runner-replay.py
       - name: App runner bootstrap checks credentials and starts the correct listener (offline)
         run: python3 -S -B scripts/test-app-runner-bootstrap.py
       - name: App-repo runner images build weekly, from Canonical's image, and retire only their own (offline)
@@ -397,6 +411,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-maps-planner.py
       - name: Lights photos of gear (private R2, versioned archive in the constellation account, one user with Rekognition and the archive prefix)
         run: python3 -S -B scripts/test-lights-gear-photos.py
+      - name: "Lights deletions: only the job and administration remove an archive's versions, the site's key adds a record and nothing more, and the job's code is the reviewed file"
+        run: python3 -S -B scripts/test-lights-erasure.py
       - name: Lights nightly backups (private R2, 31-day lifecycle inside the 30-day deletion bound, admin-only operator secret)
         run: python3 -S -B scripts/test-lights-backups.py
       - name: dolphin-films credentials (production for administration only, non-production for the metal dev role)
@@ -512,6 +528,9 @@ jobs:
         run: |
           python3 -S -B modules/family-api-release/tests/test_release.py
           python3 -S -B modules/family-api-release/tests/test_snapshots.py
+          python3 -S -B modules/family-backup/tests/test_dumps.py
+          python3 -S -B modules/family-scratch-expiry/tests/test_scratch.py
+          python3 -S -B scripts/test-family-production-copies.py
       - name: "Costume Party's staging host: Access on the sign-in path only, the server's paths exactly, the token to the Dolphin account (dolphin-costume.tf)"
         run: python3 -S -B scripts/test-dolphin-costume.py
 

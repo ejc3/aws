@@ -17,6 +17,7 @@
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
+# family-identity (Worker family-identity-stage) holds one name, the federation signing key; the load refuses any other.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need.
 set -euo pipefail
@@ -178,6 +179,18 @@ if sys.argv[1] == "family-mcp":
         sys.exit("workers-stage/family-mcp is missing required names: " + ", ".join(sorted(missing)))
     if "FAMILY_SITE_URL" in merged:
         sys.exit("FAMILY_SITE_URL is a var in the wrangler.jsonc of family-mcp-stage, not a secret")
+if sys.argv[1] == "family-identity":
+    # The federation signing key and nothing else (family-identity-stage.tf). The deploy of the service refuses any other
+    # name, and one here could open the service (SERVICE) or give it a wrapping key outside KMS (KEY_WRAP_KEY).
+    if set(merged) != {"AWS_FEDERATION_SIGNING_KEYS"}:
+        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS and nothing else")
+    try:
+        keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
+        whole = bool(keys) and all(k["kid"] and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
+    except (ValueError, TypeError, KeyError):
+        whole = False
+    if not whole:
+        sys.exit("AWS_FEDERATION_SIGNING_KEYS is not a list of P-256 signing keys (scripts/family-identity-stage-key.mjs makes it)")
 tracking = os.environ.get("TRACKING", "").strip()
 if sys.argv[1] == "lights" and tracking:
     if "LIGHTS_TRACKING_API_KEY" in merged:

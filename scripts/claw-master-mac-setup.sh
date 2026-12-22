@@ -47,8 +47,8 @@ KEY=${FCVM_KEY:-$HOME/.ssh/fcvm-ec2}
 
 # Pins. Keep CM_TAG equal to claw_master_tag in claw-master-server.tf (a test enforces it) and
 # bump the sha256 values together with it.
-CM_TAG=claw-master-8475dd3
-CM_SHA256_DARWIN_ARM64=23db268b8a514f9802e853abd7214181c31f5fdd683410871e7c0ef7aa1e4f71
+CM_TAG=claw-master-448fd28
+CM_SHA256_DARWIN_ARM64=85136929fcd7e28d3f568dea1cd9c6e31c5d1db185e2eecb18079bf5b7ac0946
 CFD_VERSION=2026.9.3
 CFD_SHA256_DARWIN_ARM64_TGZ=587c2cfb1c230fe36c7fa7727da78be459dae028cabe8c001291999350f07095
 # The executable inside that tarball: an installed cloudflared is judged by this, not by its version string.
