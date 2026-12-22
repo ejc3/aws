@@ -4,6 +4,7 @@ reach the trial's buckets only, and its report says no when S3 leaves something 
 
 from datetime import datetime, timedelta, timezone
 import csv
+import hashlib
 import importlib.util
 import io
 from pathlib import Path
@@ -25,6 +26,44 @@ CONF = {
     "replication": {"not": "replication-not", "deny": "replication-deny"},
 }
 
+# What each statement in the file allows (or, for the two on s3:*, denies) and on what, with the spaces taken out.
+EXPECTED = [
+    ('"iam:PassRole"',
+     'concat([aws_iam_role.costume_copy_trial_batch.arn],[forrinaws_iam_role.costume_copy_trial_replication:r.arn])'),
+    ('"s3:*"',
+     '"arn:aws:s3:::${local.costume_copy_trial.source.deny}/holdem/*"'),
+    ('"s3:*"',
+     '[forbin[local.costume_copy_trial.source.deny,local.costume_copy_trial.copy.deny]:"arn:aws:s3:::${b}/holdem/*"]'),
+    ('"s3:InitiateReplication"',
+     '[forainlocal.costume_copy_trial_source_arns:"${a}/*"]'),
+    ('"s3:ListBucket"',
+     '"arn:aws:s3:::${local.costume_copy_trial.work}"'),
+    ('"s3:PutObject"',
+     '"arn:aws:s3:::${local.costume_copy_trial.work}/reports/*"'),
+    ('["s3:CreateJob","s3:DescribeJob"]',
+     '"*"'),
+    ('["s3:GetObject","s3:GetObjectVersion","s3:PutObject","s3:DeleteObject","s3:DeleteObjectVersion"]',
+     '[forainlocal.costume_copy_trial_source_arns:"${a}/*"]'),
+    ('["s3:GetObject","s3:GetObjectVersion"]',
+     '"arn:aws:s3:::${local.costume_copy_trial.work}/lists/*"'),
+    ('["s3:GetObject","s3:GetObjectVersion"]',
+     '[forainlocal.costume_copy_trial_copy_arns:"${a}/*"]'),
+    ('["s3:GetObject","s3:PutObject"]',
+     '"arn:aws:s3:::${local.costume_copy_trial.work}/*"'),
+    ('["s3:GetObjectVersionForReplication","s3:GetObjectVersionAcl","s3:GetObjectVersionTagging"]',
+     '"arn:aws:s3:::${local.costume_copy_trial.source[each.key]}/*"'),
+    ('["s3:GetReplicationConfiguration","s3:ListBucket"]',
+     '"arn:aws:s3:::${local.costume_copy_trial.source[each.key]}"'),
+    ('["s3:ListBucket","s3:ListBucketVersions","s3:GetBucketVersioning","s3:PutBucketVersioning","s3:GetReplicationConfiguration","s3:PutReplicationConfiguration"]',
+     'local.costume_copy_trial_source_arns'),
+    ('["s3:ListBucket","s3:ListBucketVersions"]',
+     'local.costume_copy_trial_copy_arns'),
+    ('["s3:ReplicateObject","s3:ReplicateDelete","s3:ReplicateTags"]',
+     '"${each.value.arn}/*"'),
+    ('["s3:ReplicateObject","s3:ReplicateDelete","s3:ReplicateTags"]',
+     '"arn:aws:s3:::${local.costume_copy_trial.copy[each.key]}/*"'),
+]
+
 
 class S3:
     """Versioned buckets, live replication and the batch job, as far as the script uses them. `faults` are what the
@@ -32,7 +71,7 @@ class S3:
 
     def __init__(self, faults=()):
         self.buckets, self.versioning, self.rules, self.faults, self.n = {}, {}, {}, faults, 0
-        self.work, self.status, self.reports = {}, {}, {}
+        self.work, self.status, self.reports, self.jobs = {}, {}, {}, 0
 
     # The three clients in one, and the paginators.
     def get(self, _name):
@@ -51,16 +90,18 @@ class S3:
         rows.append(row)
         return row
 
-    def _live(self, bucket, row):
+    def _live(self, bucket, row, listed=False):
         config = self.rules.get(bucket)
         if not config:
             return
         way = "not" if "Not" in config["Rules"][0]["Filter"] else "deny"
-        if row["key"].startswith("holdem/") and "holdem" not in self.faults:
+        crosses = "listed" in self.faults if listed else "markers" in self.faults if row["marker"] else "holdem" in self.faults
+        if row["key"].startswith("holdem/") and not crosses:
             self.status[(bucket, row["key"])] = "none" if way == "not" else "FAILED"
             return
         target = config["Rules"][0]["Destination"]["Bucket"].split(":::")[1]
-        at = row["at"] + timedelta(days=1) if "dates" in self.faults else row["at"]
+        late = "dates" in self.faults if listed else "late" in self.faults and row["body"] == b"late"
+        at = row["at"] + timedelta(days=1) if late else row["at"]
         self._add(target, row["key"], row["body"], row["marker"], row["id"], at)
         # Newest by date, as S3 orders versions, whatever order they came in.
         self.buckets[target].sort(key=lambda r: r["at"])
@@ -68,7 +109,7 @@ class S3:
     def put_object(self, Bucket, Key, Body):
         if Bucket == CONF["work"]:
             self.work[Key] = Body
-            return {"ETag": '"e"'}
+            return {"ETag": f'"{hashlib.md5(Body).hexdigest()}"'}
         row = self._add(Bucket, Key, Body, False)
         self._live(Bucket, row)
         return {} if row["id"] == "null" else {"VersionId": row["id"]}
@@ -115,16 +156,23 @@ class S3:
         return {"Body": type("Body", (), {"iter_chunks": lambda _s, _n: [body], "read": lambda _s: body})()}
 
     def create_job(self, Manifest, Report, **_):
-        lines = []
-        for bucket, key, vid in csv.reader(io.StringIO(self.work[Manifest["Location"]["ObjectArn"].split("/", 1)[1]].decode())):
+        lines, listed = [], self.work[Manifest["Location"]["ObjectArn"].split("/", 1)[1]]
+        if Manifest["Location"]["ETag"] != hashlib.md5(listed).hexdigest():
+            raise RuntimeError("the list's ETag does not match")
+        self.jobs += 1
+        for bucket, key, vid in csv.reader(io.StringIO(listed.decode())):
             row = next(r for r in self.buckets[bucket] if (r["key"], r["id"]) == (urllib.parse.unquote(key), vid))
             left_out = "expiry" in self.faults and row["marker"] and row["key"].startswith("expire/")
+            left_out |= row["key"].startswith("holdem/") and "listed" not in self.faults
             if not left_out:
-                self._live(bucket, row)
+                self._live(bucket, row, listed=True)
             lines.append([bucket, key, vid, "failed" if left_out else "succeeded", "NotEligible" if left_out else "", "200", ""])
         out = io.StringIO()
         csv.writer(out).writerows(lines)
         self.reports[f"{Report['Prefix']}/job-J/results/1.csv"] = out.getvalue().encode()
+        if self.jobs == 2 and "retry" in self.faults:  # the retry makes an older version the newest
+            rows = self.buckets[self.rules[bucket]["Rules"][0]["Destination"]["Bucket"].split(":::")[1]]
+            rows.append(rows.pop(next(i for i, r in enumerate(rows) if r["key"] == "rooms/BACK.json")))
         return {"JobId": "J"}
 
     def describe_job(self, **_):
@@ -161,19 +209,55 @@ class TheReport(unittest.TestCase):
 
     def test_an_expired_clip_that_shows_up_again_is_said(self):
         report = run("not", "expiry")
-        self.assertEqual(self.no(report), ["delete markers made by S3's own expiry came across", "a plain read finds the same files on both sides"])
+        self.assertEqual(self.no(report), [
+            "delete markers made by S3's own expiry came across", "a plain read finds the same files on both sides",
+            "after changes made during the copy, both sides are the same again"])
         self.assertEqual([key for key, _ in report["found on one side only"]], [f"expire/clip-{i}" for i in range(5)])
         self.assertEqual(report["jobs"]["first"]["tasks"]["failed NotEligible"], 5)
 
-    def test_a_file_under_holdem_that_crosses_is_said(self):
-        self.assertIn("nothing under holdem/ crossed", self.no(run("not", "holdem")))
+    def test_anything_under_holdem_that_crosses_is_said(self):
+        question = "nothing under holdem/ crossed, whether changed, deleted or named in a list"
+        for fault in ("holdem", "markers", "listed"):
+            with self.subTest(fault):
+                self.assertEqual(self.no(run("not", fault)), [question])
+
+    def test_a_retry_that_makes_another_version_the_newest_is_said(self):
+        self.assertIn("running the copy again changed nothing", self.no(run("deny", "retry")))
+
+    def test_a_late_change_that_arrives_wrong_is_said(self):
+        self.assertEqual(self.no(run("deny", "late")), ["after changes made during the copy, both sides are the same again"])
+
+    def test_a_mark_that_never_comes_loses_no_answer(self):
+        s3, wait = S3(), trial.wait
+        s3.versioning[CONF["copy"]["deny"]] = "Enabled"
+        trial.fill(s3, CONF["source"]["deny"], many=501, large=2)
+        s3.expire(CONF["source"]["deny"])
+
+        def never(what, look, every=10, guard=0):
+            if what.startswith("what S3 says"):
+                raise TimeoutError(what)
+            return wait(what, look, every)
+        trial.wait = never
+        try:
+            report = trial.copy(s3, CONF, "deny")
+        finally:
+            trial.wait = wait
+        self.assertEqual(self.no(report), [])
+        self.assertIn("PENDING", report["a new file under holdem/ is marked"])
+        self.assertIn(b'"answers"', s3.work["trial-deny.json"])
+
+    def test_the_clients_are_made_on_a_machine_that_just_started(self):
+        source = (ROOT / "scripts/costume-copy-trial.py").read_text()
+        self.assertIn('self.made, self.at = boto3, conf, {}, float("-inf")', source)
 
     def test_a_copy_with_a_new_date_is_said(self):
         self.assertIn("every file kept its version id, date and content", self.no(run("deny", "dates")))
 
     def test_a_kind_that_was_never_there_is_not_a_yes(self):
-        none = trial.compare([], [])
-        said = trial.answers(none, none, {"source": [], "copy": [], "changes_arrived": True, "excluded_later": []}, True)
+        none, same = trial.compare([], []), {"source": [], "copy": []}
+        said = trial.answers(none, none, {"first": same, "last": same, "holdem_job": {}, "retry_changed_nothing": True,
+                                          "late_arrived": True, "deleted_for_good": []})
+        self.assertFalse(said["nothing under holdem/ crossed, whether changed, deleted or named in a list"])
         self.assertFalse(said["files with the id null came across"])
 
     def test_the_list_names_every_key_and_nothing_under_holdem(self):
@@ -197,14 +281,14 @@ class TheRoles(unittest.TestCase):
         # Nothing here names a bucket another file owns.
         self.assertNotRegex(TF, r"aws_s3_bucket\.(?!costume_copy_trial)")
 
-    def test_no_role_reaches_past_the_trials_buckets(self):
-        resources = re.findall(r"Resource\s*= (.+)", TF)
-        self.assertGreaterEqual(len(resources), 14)
-        for r in resources:
-            self.assertRegex(r, r"costume_copy_trial|each\.value\.arn|^\"\*\" \}")
-        # "*" only where S3 takes nothing narrower: making a job, which acts as the batch role.
-        self.assertEqual(re.findall(r"Action = (\[[^\]]*\]), Resource = \"\*\"", TF), ['["s3:CreateJob", "s3:DescribeJob"]'])
-        self.assertNotRegex(TF, r'aws_iam_role_policy_attachment|managed_policy_arns|"s3:\*"\s*\n\s*Resource\s*=\s*"\*"')
+    def test_every_statement_is_one_of_these(self):
+        # All of them, as they are written: a wider one, or one more, fails here.
+        text = re.sub(r"\s+", "", TF)
+        found = sorted(re.findall(r'(?:Action|NotAction)=((?:\[[^\]]*\])|"[^"]*"),?(?:Not)?Resource=(\[.*?\](?=[,}])|concat\(.*?\]\)|"[^"]*"|[\w.]+)', text))
+        self.assertEqual(found, sorted(EXPECTED))
+        # Every statement that allows or denies anything is in that list, or is who may take a role.
+        self.assertEqual(len(re.findall(r'Effect="', text)), len(EXPECTED) + text.count('"sts:AssumeRole"'))
+        self.assertNotRegex(text, r"NotAction|NotResource|NotPrincipal|aws_iam_role_policy_attachment|managed_policy_arns")
 
     def test_only_administration_and_s3_take_the_roles(self):
         self.assertEqual(sorted(re.findall(r"Principal = (\{.+\})", TF)), sorted([

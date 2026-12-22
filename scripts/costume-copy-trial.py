@@ -10,8 +10,9 @@ costume-copy-trial.tf only. Administration runs it on a jumpbox. It needs a boto
   uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json copy deny
 
 `copy` sets the replication rule, copies what is there with a batch job, compares, runs the same job again (a retry must
-change nothing), then changes files on the older side with replication on and compares once more. It prints a report and
-keeps it in the trial's work bucket. Exit codes: 0 done and every question answered yes; 1 failed; 2 wrong use; 3 not
+change nothing), runs one that names holdem/ (S3 must refuse it), then changes files on the older side with replication
+on and compares once more. It prints a report and keeps it in the trial's work bucket after each part. Run it once for
+each way: it changes the older side. Exit codes: 0 done and every question answered yes; 1 failed; 2 wrong use; 3 not
 ready yet; 4 done, and at least one answer is no (that is a result, not a fault).
 """
 import csv
@@ -72,33 +73,41 @@ def visible(rows):
     return sorted([r["key"], r["id"]] for r in rows if r["latest"] and not r["marker"] and included(r["key"]))
 
 
-def answers(first, again, seen, gone):
-    """The questions of issue #1212, each yes or no, from the comparisons after the copy, the retry and the changes."""
-    def whole(result, name):
-        t = result["kinds"].get(name)
-        return bool(t) and t["missing"] == 0 and t["different"] == 0
+def whole(result, name=None):
+    """True when versions of that kind (every kind, without a name) were there, and all came across unchanged."""
+    kinds = [result["kinds"][name]] if name in result["kinds"] else [] if name else list(result["kinds"].values())
+    return bool(kinds) and all(t["missing"] == 0 and t["different"] == 0 for t in kinds)
 
+
+def refused(outcomes):
+    """A job that named only holdem/ copied none of it, and really tried."""
+    return bool(outcomes) and not any(name.startswith("succeeded") for name in outcomes)
+
+
+def answers(first, last, seen):
+    """The questions of issue #1212, each yes or no. `first`: the comparison after the copy. `last`: after the changes."""
     return {
         "every file kept its version id, date and content": whole(first, "file"),
         "files with the id null came across": whole(first, "file with the id null"),
         "delete markers came across": whole(first, "marker made by a delete"),
         "delete markers with the id null came across": whole(first, "marker with the id null"),
         "delete markers made by S3's own expiry came across": whole(first, "marker made by S3's own expiry"),
-        "a plain read finds the same files on both sides": seen["source"] == seen["copy"],
-        "nothing under holdem/ crossed": not (first["excluded_that_crossed"] or again["excluded_that_crossed"] or seen["excluded_later"]),
+        "a plain read finds the same files on both sides": seen["first"]["source"] == seen["first"]["copy"],
+        "nothing under holdem/ crossed, whether changed, deleted or named in a list":
+            not first["excluded_that_crossed"] and not last["excluded_that_crossed"] and refused(seen["holdem_job"]),
         "nothing is on the newer side that was not on the older": not first["extra"],
-        "running the copy again changed nothing": first == again,
-        "changes made during the copy came across": seen["changes_arrived"],
-        "a version deleted for good on the older side is found by the comparison": gone,
+        "running the copy again changed nothing": seen["retry_changed_nothing"],
+        "after changes made during the copy, both sides are the same again": seen["late_arrived"] and whole(last) and seen["last"]["source"] == seen["last"]["copy"],
+        "a version deleted for good on the older side is found by the comparison": last["extra"] == [seen["deleted_for_good"]],
     }
 
 
-def manifest(bucket, rows):
+def manifest(bucket, rows, wanted=included):
     """The list of what to copy, as S3 Batch reads it: bucket, key (URL-encoded), version id."""
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
     for r in rows:
-        if included(r["key"]):
+        if wanted(r["key"]):
             w.writerow([bucket, urllib.parse.quote(r["key"], safe="/"), r["id"]])
     return out.getvalue().encode()
 
@@ -131,7 +140,7 @@ class Aws:
     def __init__(self, conf):
         import boto3
         from botocore.config import Config
-        self.boto3, self.conf, self.made, self.at = boto3, conf, {}, 0
+        self.boto3, self.conf, self.made, self.at = boto3, conf, {}, float("-inf")
         self.config = Config(retries={"max_attempts": 10, "mode": "standard"}, max_pool_connections=40)
 
     def _as(self, session, role):
@@ -149,9 +158,9 @@ class Aws:
         return self.made[name]
 
 
-def wait(what, look, every=10):
+def wait(what, look, every=10, guard=HANG):
     """Asks S3 until `look` answers: there is no event to wait on in an account with nothing else in it."""
-    end = time.monotonic() + HANG
+    end = time.monotonic() + guard
     while True:
         got = look()
         if got:
@@ -240,10 +249,10 @@ def expired(rows):
     return {(r["key"], r["id"]) for r in rows if r["marker"] and r["key"].startswith("expire/")}
 
 
-def batch(aws, conf, way, rows, step):
+def batch(aws, conf, way, rows, step, wanted=included):
     s3, bucket, work = aws.get("source"), conf["source"][way], conf["work"]
     name = f"lists/{way}-{step}-{uuid.uuid4().hex[:8]}.csv"
-    etag = s3.put_object(Bucket=work, Key=name, Body=manifest(bucket, rows))["ETag"]
+    etag = s3.put_object(Bucket=work, Key=name, Body=manifest(bucket, rows, wanted))["ETag"].strip('"')
     start = time.monotonic()
     job = aws.get("jobs").create_job(
         AccountId=conf["account"], ConfirmationRequired=False, Priority=1, RoleArn=conf["batch"], ClientRequestToken=uuid.uuid4().hex,
@@ -259,14 +268,15 @@ def batch(aws, conf, way, rows, step):
 
     j = wait(f"the end of the batch job ({way}, {step})", ended)
     seconds = round(time.monotonic() - start)
-    if j["Status"] != "Complete":
+    # A job whose every task is refused may end as Failed: for holdem/ that is the answer hoped for.
+    if j["Status"] != "Complete" and not (j["Status"] == "Failed" and wanted is not included):
         raise RuntimeError(f"the batch job {j['Status']}: {json.dumps(j.get('FailureReasons', []))}")
     lines = []
     for page in aws.get("source").get_paginator("list_objects_v2").paginate(Bucket=work, Prefix=f"reports/{way}-{step}/job-{job}/results/"):
         for o in page.get("Contents", []):
             body = aws.get("source").get_object(Bucket=work, Key=o["Key"])["Body"].read().decode()
             lines += [r for r in csv.reader(io.StringIO(body)) if r]
-    return {"seconds": seconds, "asked": sum(included(r["key"]) for r in rows), "tasks": tasks(lines)}
+    return {"seconds": seconds, "asked": sum(wanted(r["key"]) for r in rows), "tasks": tasks(lines)}
 
 
 def copy(aws, conf, way):
@@ -285,23 +295,43 @@ def copy(aws, conf, way):
         return any(r["key"].startswith("probe/") for r in stored(aws.get("copy"), target, contents=False))
     wait("a new file on the newer side", crossed)
 
-    seconds, known_source, known_copy = {}, {}, {}
+    seconds, seen = {}, {}
+    known = {"source": {}, "copy": {}}
+    report = {"way": way, "seconds": seconds}
 
-    def both(step):
+    def save():
+        """Kept after each part, so that a run cut short still leaves what it found."""
+        aws.get("source").put_object(Bucket=conf["work"], Key=f"trial-{way}.json",
+                                     Body=json.dumps(report, indent=2, ensure_ascii=False).encode())
+
+    def both(step, again=False):
         start = time.monotonic()
-        a = stored(aws.get("source"), source, known=known_source)
-        b = stored(aws.get("copy"), target, known=known_copy)
+        if again:
+            known["copy"] = {}  # read every byte of the newer side once more
+        a = stored(aws.get("source"), source, known=known["source"])
+        b = stored(aws.get("copy"), target, known=known["copy"])
         seconds[f"compare, {step}"] = round(time.monotonic() - start)
+        report[step] = compare(a, b, gone_by_expiry)
+        seen[step] = {"source": visible(a), "copy": visible(b)}
         return a, b
 
     before = stored(aws.get("source"), source, contents=False)
-    first_job = batch(aws, conf, way, before, "first")
-    a, b = both("first (every byte read)")
-    first = compare(a, b, gone_by_expiry)
-    seen = {"source": visible(a), "copy": visible(b)}
-    again_job = batch(aws, conf, way, before, "again")
-    a, b = both("again (contents known)")
-    again = compare(a, b, gone_by_expiry)
+    report.update({"versions": len(before), "bytes": sum(r["size"] for r in before if included(r["key"]))})
+    report["jobs"] = {"first": batch(aws, conf, way, before, "first")}
+    a, copied = both("first")
+    report["found on one side only"] = [x for x in seen["first"]["source"] + seen["first"]["copy"]
+                                      if (x in seen["first"]["source"]) != (x in seen["first"]["copy"])][:40]
+    save()
+    report["jobs"]["again"] = batch(aws, conf, way, before, "again")
+    _, copied_again = both("again", again=True)
+    order = lambda rows: sorted(rows, key=lambda r: (r["key"], r["id"]))
+    seen["retry_changed_nothing"] = order(copied) == order(copied_again)
+    save()
+
+    # A list that names holdem/ all the same.
+    report["jobs"]["holdem"] = batch(aws, conf, way, before, "holdem", wanted=lambda key: not included(key))
+    seen["holdem_job"] = report["jobs"]["holdem"]["tasks"]
+    save()
 
     # Now as if people were still using the older side.
     s3 = aws.get("source")
@@ -309,34 +339,33 @@ def copy(aws, conf, way):
     late = s3.put_object(Bucket=source, Key="rooms/ROOM.json", Body=b"late")["VersionId"]
     marker = s3.delete_object(Bucket=source, Key="rooms/BACK.json")["VersionId"]
     s3.put_object(Bucket=source, Key="holdem/rooms/LATE.json", Body=b"late")
+    s3.delete_object(Bucket=source, Key="holdem/rooms/A.json")
     doomed = next(r for r in a if r["key"] == "many/0" and not r["latest"] and not r["marker"])
     s3.delete_object(Bucket=source, Key=doomed["key"], VersionId=doomed["id"])
+    seen["deleted_for_good"] = [doomed["key"], doomed["id"]]
+
+    def arrived():
+        return {late, marker} <= {r["id"] for r in stored(aws.get("copy"), target, contents=False)}
 
     def status():
         said = aws.get("source").head_object(Bucket=source, Key="holdem/rooms/LATE.json").get("ReplicationStatus", "none")
         return said if said != "PENDING" else None
 
-    def arrived():
-        return {late, marker} <= {r["id"] for r in stored(aws.get("copy"), target, contents=False)}
-
     try:
         wait("the late changes on the newer side", arrived)
-        seen["changes_arrived"] = True
+        seen["late_arrived"] = True
         seconds["changes to arrive"] = round(time.monotonic() - start)
     except TimeoutError:
-        seen["changes_arrived"] = False
-    held = wait("what S3 says of a new file under holdem/", status)
-    a, b = both("last (only what changed read)")
-    last = compare(a, b, gone_by_expiry)
-    seen["excluded_later"] = last["excluded_that_crossed"]
-    said = answers(first, again, seen, [doomed["key"], doomed["id"]] in last["extra"])
-    return {
-        "way": way, "answers": said, "seconds": seconds, "jobs": {"first": first_job, "again": again_job},
-        "versions": len(before), "bytes": sum(r["size"] for r in before if included(r["key"])),
-        "a new file under holdem/ is marked": held,
-        "first": first, "again": again, "last": last,
-        "found on one side only": [x for x in seen["source"] + seen["copy"] if (x in seen["source"]) != (x in seen["copy"])][:40],
-    }
+        seen["late_arrived"] = False
+    # Put after the other two, so what would cross has had as long as they took; its own mark is only noted.
+    try:
+        report["a new file under holdem/ is marked"] = wait("what S3 says of a new file under holdem/", status, guard=1800)
+    except TimeoutError:
+        report["a new file under holdem/ is marked"] = "still PENDING after half an hour"
+    both("last")
+    report["answers"] = answers(report["first"], report["last"], seen)
+    save()
+    return report
 
 
 def main(argv):
@@ -367,9 +396,7 @@ def main(argv):
     if report is None:
         print("not yet: S3 has not expired expire/")
         return 3
-    text = json.dumps(report, indent=2, ensure_ascii=False)
-    aws.get("source").put_object(Bucket=conf["work"], Key=f"trial-{argv[2]}.json", Body=text.encode())
-    print(text)
+    print(json.dumps(report, indent=2, ensure_ascii=False))
     for question, yes in report["answers"].items():
         print(("yes  " if yes else "NO   ") + question)
     return 0 if all(report["answers"].values()) else 4
