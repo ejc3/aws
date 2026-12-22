@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import contextlib
 import io
+import itertools
 import json
 import re
 import sys
@@ -38,6 +39,7 @@ class Rds:
             yield {"DBSnapshots": [{"DBSnapshotIdentifier": name, "DBSnapshotArn": f"arn:{name}", **said}]}
 
     def add_tags_to_resource(self, *, ResourceName, Tags):
+        assert all(len(tag["Value"]) <= 256 for tag in Tags), "RDS's own limit"
         self.kept[ResourceName.removeprefix("arn:")]["TagList"] += Tags
 
     def delete_db_snapshot(self, *, DBSnapshotIdentifier):
@@ -88,16 +90,24 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((notices, gone), ([4], 6.5))
 
     def test_an_uneven_clock_takes_neither_a_day_of_notice_nor_the_seventh_day(self):
-        for start in range(0, 720, 7):  # minutes past a snapshot at which the runs fall, each a minute early or late
+        off = int(snapshots.UNEVEN / timedelta(minutes=1)) // 2 - 1  # each run early or late by less than half of it
+        patterns = [[1, -1], [-1, 1], [1, 1, -1], [-1, -1, 1], [1, -1, -1], [0]]
+        for start, minutes, pattern in itertools.product(range(0, 720, 5), (1, off), patterns):
             rds, given = Rds({"before-the-change": 0}), None
             for n in range(0, 20):
-                day = (start + n * 720 + (1 if n % 2 else -1)) / 1440
+                day = (start + n * 720 + minutes * pattern[n % len(pattern)]) / 1440
                 if day > 0 and run(rds, day)[0]["SnapshotsGivenNotice"]:
                     given = day
                 if not rds.kept:
                     break
-            self.assertLessEqual(day, 7.001)
+            self.assertLess(day, 7, (start, minutes, pattern))
             self.assertGreaterEqual(day - given, 2)
+
+    def test_the_longest_name_gets_its_notice_and_goes(self):
+        rds = Rds({"a" * 255: 0})
+        self.assertEqual(run(rds, 4), ({"SnapshotsGivenNotice": 1, "SnapshotsHeld": 0, "SnapshotsUnknown": 0}, ""))
+        run(rds, 6.5)
+        self.assertEqual(rds.kept, {})
 
     def test_nobody_loses_one_without_two_days_notice_however_late_it_looks(self):
         rds = Rds({"before-the-change": 0})
@@ -183,8 +193,12 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(rds.kept, {})
 
     def test_a_mark_that_cannot_be_its_own_is_no_notice(self):
-        for mark in ("yes", "2026-01-05T00:00:00+00:00", "2026-01-05T00:00:00+00:00 another", "2026-01-05T00:00:00 before-the-change",
-                     "2027-01-01T00:00:00+00:00 before-the-change", "2025-12-01T00:00:00+00:00 before-the-change"):
+        def said(at, name="before-the-change"):
+            return snapshots.mark(name, datetime.fromisoformat(at))["Value"]
+
+        self.assertIsNotNone(snapshots.noticed({snapshots.NOTICE: said("2026-01-05T00:00:00+00:00")}, "before-the-change", START, START + timedelta(days=60)))
+        for mark in ("yes", "2026-01-05T00:00:00+00:00", "2026-01-05T00:00:00+00:00 before-the-change", said("2026-01-05T00:00:00+00:00", "another"),
+                     said("2026-01-05T00:00:00"), said("2027-01-01T00:00:00+00:00"), said("2025-12-01T00:00:00+00:00")):
             rds = Rds({"before-the-change": 0})
             rds.tag("before-the-change", snapshots.NOTICE, mark)
             self.assertEqual(run(rds, 60), ({"SnapshotsGivenNotice": 1, "SnapshotsHeld": 0, "SnapshotsUnknown": 0}, ""), mark)
@@ -211,10 +225,11 @@ class SnapshotTests(unittest.TestCase):
         waiting, each_run = timedelta(days=7), timedelta(hours=12)
         self.assertLessEqual(waiting + snapshots.LONGEST, timedelta(days=14))  # a connected calendar's events
         tf = (HERE / "snapshots.tf").read_text()
-        self.assertIn(f'schedule_expression = "rate({int(each_run / timedelta(hours=1))} hours)"', tf)
+        # one run before noon and one after, never near either, for what is said once a day
+        self.assertIn('schedule_expression = "cron(30 3,15 * * ? *)"', tf)
         self.assertEqual(snapshots.EACH_RUN, each_run)
         self.assertLess(waiting + snapshots.HOLD_ENDS + each_run, timedelta(days=37))
-        self.assertLessEqual(snapshots.NOTICE_AT + snapshots.LEAST_NOTICE, snapshots.LONGEST)
+        self.assertLessEqual(snapshots.NOTICE_AT + each_run + snapshots.LEAST_NOTICE + 2 * snapshots.UNEVEN, snapshots.LONGEST)
 
     def test_the_alarms_read_what_the_handler_prints(self):
         tf = re.sub(" +", " ", (HERE / "snapshots.tf").read_text())

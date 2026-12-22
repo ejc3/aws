@@ -66,7 +66,7 @@ resource "aws_lambda_function" "snapshots" {
 resource "aws_cloudwatch_event_rule" "snapshots" {
   name                = "family-prod-snapshot-expiry"
   description         = "Delete Family's old manual database snapshots, with notice for any that a person took."
-  schedule_expression = "rate(12 hours)"
+  schedule_expression = "cron(30 3,15 * * ? *)"
 }
 
 resource "aws_cloudwatch_event_target" "snapshots" {

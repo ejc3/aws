@@ -12,6 +12,7 @@ then has the date it may be kept to.
 """
 
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import re
 
@@ -21,10 +22,12 @@ PREDEPLOY = re.compile(r"family-prod-predeploy-[0-9]+-[0-9]+")
 # The rollback window, and as far back as the database's own point-in-time recovery goes. A deletion runs up to
 # 7 days after it was asked for, so a snapshot taken just before it is gone on day 14.
 LONGEST = timedelta(days=7)
-# On its fifth day: a full run more than two days before the end, so that no uneven clock takes a day from anyone.
-NOTICE_AT = timedelta(days=4)
 # How often this runs (snapshots.tf). It acts in the last run before a limit and not in the first after it.
 EACH_RUN = timedelta(hours=12)
+# How far a run may be from its time. Every limit below is met this much sooner, so a run a little early still acts.
+UNEVEN = timedelta(hours=1)
+# As its fifth day begins: a full run more than two days before the end.
+NOTICE_AT = timedelta(days=4) - UNEVEN
 # The least notice anyone has, when this comes late.
 LEAST_NOTICE = timedelta(days=2)
 # A held one taken just before a deletion is gone on day 35 of the 37.
@@ -42,6 +45,11 @@ def held(tags, age, now):
     return age < HOLD_ENDS
 
 
+def mark(name, now):
+    """The notice's tag. A name can be 255 characters and a tag's value 256, so it has the name's hash."""
+    return {"Key": NOTICE, "Value": f"{now.isoformat()} {sha256(name.encode()).hexdigest()}"}
+
+
 def noticed(tags, name, taken, now):
     """When this gave notice of this very snapshot, or None. Copying one can copy its tags, and a time that
     cannot be is no notice either."""
@@ -50,7 +58,7 @@ def noticed(tags, name, taken, now):
         at = datetime.fromisoformat(when)
     except ValueError:
         return None
-    return at if whose == name and at.tzinfo and taken <= at <= now else None
+    return at if whose == sha256(name.encode()).hexdigest() and at.tzinfo and taken <= at <= now else None
 
 
 def clean(rds, now, report=lambda *_: None):
@@ -79,14 +87,14 @@ def clean(rds, now, report=lambda *_: None):
             release = ours and direct and PREDEPLOY.fullmatch(name)
             if not release and notice is None and age >= NOTICE_AT:
                 # a held one too, so that the end of its hold is no surprise and needs no more days
-                rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[{"Key": NOTICE, "Value": f"{now.isoformat()} {name}"}])
+                rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[mark(name, now)])
                 print(f"{name} will be deleted when it is {LONGEST.days} days old, unless it is tagged {HOLD} with a reason")
                 count["SnapshotsGivenNotice"] += 1
                 notice = now
             if held(tags, age, now):
                 count["SnapshotsHeld"] += 1
                 continue
-            end = age >= LONGEST - EACH_RUN and (release or now - notice >= LEAST_NOTICE)
+            end = age >= LONGEST - EACH_RUN - UNEVEN and (release or now - notice >= LEAST_NOTICE)
             if end:
                 rds.delete_db_snapshot(DBSnapshotIdentifier=name)
                 deleted.append(name)
@@ -94,7 +102,7 @@ def clean(rds, now, report=lambda *_: None):
             problems.append(f"{name} was not deleted, held or given notice ({type(error).__name__})")
     print(f"Deleted {len(deleted)} snapshots")
     report("SnapshotsGivenNotice", count["SnapshotsGivenNotice"])
-    if now.hour < 12:  # it runs every 12 hours, and says these once a day
+    if now.hour < 12:  # it runs in one morning hour and one afternoon hour, and says these once a day
         report("SnapshotsHeld", count["SnapshotsHeld"])
         report("SnapshotsUnknown", count["SnapshotsUnknown"])
     if problems:
