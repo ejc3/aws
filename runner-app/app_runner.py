@@ -257,7 +257,7 @@ image_ssm = {region: ssm if region == CONTROL_REGION else boto3.client('ssm', re
 # may not see the new host by its JobId tag yet. The claim is a conditional write, strongly
 # consistent, so exactly one invocation launches. Each claim carries a random nonce that
 # prefixes the ClientToken of every RunInstances attempt it makes, so the claim is released only
-# when THAT launch is listed -- never by an older host of the same job. A definite failure
+# when THAT launch is listed, and settled (HOST_SETTLED_SECONDS) -- never by an older host of the same job. A definite failure
 # releases it so the next round retries at once; an ambiguous one keeps it until CLAIM_SECONDS
 # pass, by which time the host is listed if one did start.
 CLAIM_SECONDS = 15 * 60
@@ -809,10 +809,13 @@ def bucket_step(item, now_s, listed, cfg_of, policy, extra_h=0.0):
     live = [(i, r, t) for i, r, t in rates if i.get('State', {}).get('Name') in LIVE_STATES]
     live_ids = {i['InstanceId'] for i, _, _ in live}
     burn_h = sum(r for _, r, _ in live)
+    # A listing read while EC2 launched can show a host from after `now_s`. The next step charges it from its launch, so
+    # it is not part of the rate stored for `now_s`: it would then be charged as one gone from the listing as well.
+    rate_h = sum(r for _, r, launched in live if launched <= now_s)
     if item is None:
         # The launch allowance is earned over time, including if this is the group's first observation.
         level = capacity_usd(policy)
-        return {'level_usd': level, 'updated_at': now_s, 'rate_usd_h': burn_h, 'spend': {}, 'drained': 0.0,
+        return {'level_usd': level, 'updated_at': now_s, 'rate_usd_h': rate_h, 'spend': {}, 'drained': 0.0,
                 'elapsed': 0.0, 'burn_h': burn_h, 'version': 0, 'new': True,
                 'window_start': window['start'] if window else None,
                 'throttled': would_throttle(level, False, burn_h + extra_h, g)}
@@ -842,7 +845,7 @@ def bucket_step(item, now_s, listed, cfg_of, policy, extra_h=0.0):
     if drained:
         spend[hour] = spend.get(hour, 0.0) + drained
     # now_s even when time moved backwards: at most that skew (milliseconds on Lambda) is then counted twice.
-    return {'level_usd': level, 'updated_at': now_s, 'rate_usd_h': burn_h, 'spend': spend,
+    return {'level_usd': level, 'updated_at': now_s, 'rate_usd_h': rate_h, 'spend': spend,
             'drained': drained, 'elapsed': elapsed, 'burn_h': burn_h, 'version': item['version'], 'new': False,
             'window_start': window['start'] if window else None,
             'throttled': would_throttle(level, item['throttled'], burn_h + extra_h, g)}
@@ -1312,7 +1315,7 @@ def save_scan_cursor(repo, cursor):
 # waiting: not reached (None), deferred, at a cap, or every pool refused ('failed'). Not one whose launch raised
 # ('error'): it raises again, first in the tick's oldest-first order every minute; the reconcile keeps retrying it.
 WAITING_PREFIX = 'queue/'
-WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'failed')
+WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'failed', 'host taken')
 WAITING_MAX_AGE = 5 * 60   # two and a half reconciles: an older list is stale and the next reconcile writes a new one
 WAITING_MAX_JOBS = 100     # bounds the item (DynamoDB's 400 KB) and the tick's work; the oldest are kept
 
@@ -1460,7 +1463,7 @@ def tag(instance, key):
 
 def listed_instances(repo):
     """Every app runner EC2 still lists for this repo, in ANY state (terminated hosts stay listed
-    for about an hour). Once a claim's own launch is listed, its claim has done its job."""
+    for about an hour). Once a claim's own launch is listed, its claim no longer counts."""
     listed = ec2.get_paginator('describe_instances').paginate(Filters=[
         {'Name': 'tag:Role', 'Values': [ROLE]},
         {'Name': 'tag:Repo', 'Values': [repo]},
@@ -1858,15 +1861,17 @@ def release(repo, job_id, nonce):
 # in an hour). In a burst of 43 jobs that day 16 deliveries gave up on it (#1465). So the listing is now read before the
 # lock, and only counting and claiming happen under it. That is safe because of two rules:
 #   * a listing is used for at most LISTING_SECONDS;
-#   * a claim is dropped, or replaced for the same job, only once its host is listed AND has ended (it then takes no place)
-#     or was launched HOST_SETTLED_SECONDS ago. Every listing still in use was then started at least HOST_SETTLED_SECONDS -
-#     LISTING_SECONDS after that launch, and shows the host (EC2 can take some seconds to list a launch).
+#   * a claim is replaced for the same job only once its host is listed AND has ended (it then takes no place) or was
+#     launched HOST_SETTLED_SECONDS ago. Every listing still in use was then started at least 40 s (HOST_SETTLED_SECONDS -
+#     LISTING_SECONDS) after that launch, and this ASSUMES that EC2 lists a launch within those 40 s. Any other claim,
+#     which costs no place once its host is listed, is dropped only CLAIM_DROP_SECONDS after a launch still live.
 # So each host launched is in the listing a decision counts with, or has a claim it reads under the lock, or both (a
 # claim whose host is listed is not counted twice).
 LISTING_SECONDS = 20
-LISTING_REUSE_SECONDS = 10    # an invocation that decides for several jobs (the reconcile, the tick) reads it once for them
+LISTING_REUSE_SECONDS = 5     # by an invocation that decides for several jobs; a full wait for the lock still fits after it
 LISTING_FRESH_SECONDS = 5     # a refusal with an older one is checked against a new one, once
 HOST_SETTLED_SECONDS = 60
+CLAIM_DROP_SECONDS = 5 * 60
 CLAIMS_DROPPED = 3            # settled claims a decision drops after its launch: more than one, so that they cannot pile up
 LISTINGS = {}                 # scope -> (monotonic, epoch, hosts): both clocks from before the listing began
 DECISION_LOCKS = '__decide__'   # the locks' partition in the claims table; no repository has that name
@@ -1902,11 +1907,11 @@ def fleet_listing(repo, cfg, fresh=False):
     return held
 
 
-def settled(host, at):
+def settled(host, at, seconds):
     """Whether no decision needs the claim of this listed host any more at epoch `at`: it has ended, so it takes no place
-    under a cap, or it was launched long enough ago that every listing still in use shows it."""
+    under a cap, or it was launched `seconds` ago, long enough that every listing still in use shows it."""
     return (host.get('State', {}).get('Name') not in LIVE_STATES
-            or at - host['LaunchTime'].timestamp() >= HOST_SETTLED_SECONDS)
+            or at - host['LaunchTime'].timestamp() >= seconds)
 
 
 def claim_host(nonce, listed):
@@ -1920,9 +1925,11 @@ def drop_settled_claims(repo, listing):
     try:
         at, dropped = now().timestamp(), 0
         for item in claim_items(repo):
+            if dropped == CLAIMS_DROPPED or out_of_time():
+                break
             nonce = item.get('nonce', {}).get('S', '')
             host = claim_host(nonce, listing[2])
-            if nonce and dropped < CLAIMS_DROPPED and (int(item['expires_at']['N']) < at or host and settled(host, at)):
+            if nonce and (int(item['expires_at']['N']) < at or host and settled(host, at, CLAIM_DROP_SECONDS)):
                 release(repo, item['job']['S'], nonce)
                 dropped += 1
     except Exception as error:   # out of time too: the launch is made, and its answer matters more
@@ -1964,15 +1971,18 @@ def drop_lock(scope, nonce):
 
 
 @contextlib.contextmanager
-def decision_lock(scope, wait_until):
-    """Hold `scope`'s lock for the block. Waits until `wait_until` while the invocation still has time for
-    a launch after it, then raises OutOfTime so webhook slots recycle instead of sitting full (#1404)."""
+def decision_lock(scope, seconds, counted=True):
+    """Hold `scope`'s lock for the block. Waits up to `seconds` while the invocation still has time for
+    a launch after it, then raises OutOfTime so webhook slots recycle instead of sitting full (#1404); `counted` as a
+    refusal, unless the caller has an answer already."""
+    wait_until = time.monotonic() + seconds
     while True:
         nonce = take_lock(scope)
         if nonce:
             break
         if time.monotonic() >= wait_until or out_of_time(LAUNCH_ATTEMPT_SECONDS):
-            count_refusal('decision-lock')
+            if counted:
+                count_refusal('decision-lock')
             raise OutOfTime(f'the decision lock {scope}')
         time.sleep(random.uniform(*LOCK_POLL_SECONDS))
     try:
@@ -1994,9 +2004,9 @@ def production_job(repo, cfg, job, pat):
 
 
 def current(live, listed):
-    """The live hosts: `live` (taken earlier in the invocation, and its own launches EC2 does not list yet) as the fresh
-    listing now has them, plus the listing's live hosts. A decision can wait for its lock (#1401), and a host that ended
-    meanwhile must not count against a cap or cover a job."""
+    """The live hosts: `live` (taken earlier in the invocation, and its own launches EC2 does not list yet) as the
+    decision's listing has them, plus the listing's live hosts. A host that ended since that listing (LISTING_SECONDS at
+    most) still counts; ensure_runner() looks once more before a refusal rests on an older one."""
     fresh = {i['InstanceId']: i for i in listed}
     return [i for i in [fresh.get(h['InstanceId'], h) for h in live] + list(listed)
             if i.get('State', {}).get('Name') in LIVE_STATES]
@@ -2033,29 +2043,40 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     The fleet is listed BEFORE the lock (#1465; fleet_listing()), except for the production and KVM lanes. What another
     decision launched since that listing is counted by its claim, which stays until every listing still in use must show
     its host (HOST_SETTLED_SECONDS)."""
-    scope, asked, wait_until = decision_scope(repo, cfg), time.monotonic(), None
+    scope, asked = decision_scope(repo, cfg), time.monotonic()
     lanes = size in (PROD_SIZE, KVM_SIZE)
+    answer, counted = None, dict(REFUSALS)   # a refusal that is being looked at once more, and what it counted
     for attempt in range(3):
-        listing = None if lanes else fleet_listing(repo, cfg, fresh=attempt > 0)
-        wait_until = wait_until or time.monotonic() + LOCK_MAX_WAIT_SECONDS
-        started = time.monotonic()
-        with decision_lock(scope, wait_until):
-            got = time.monotonic()
-            age = 0.0 if lanes else got - listing[0]
-            if age <= LISTING_SECONDS:   # else too old to count with: read it again, outside the lock
-                stale_record = record is not None and (got - asked) > LOCK_STALE_RECORD_SECONDS
-                outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy,
-                                              None if stale_record else record, recheck=stale_record, listing=listing)
+        try:
+            listing = None if lanes else fleet_listing(repo, cfg, fresh=attempt > 0)
+            started = time.monotonic()
+            with decision_lock(scope, LISTING_FRESH_SECONDS if answer else LOCK_MAX_WAIT_SECONDS, counted=not answer):
+                got = time.monotonic()
+                too_old = not lanes and got - listing[0] > LISTING_SECONDS
+                if not too_old:   # else read it again, outside the lock
+                    stale_record = record is not None and (got - asked) > LOCK_STALE_RECORD_SECONDS
+                    outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy,
+                                                  None if stale_record else record, recheck=stale_record, listing=listing)
+        except OutOfTime:
+            if not answer:
+                raise
+            REFUSALS.update(counted)
+            return answer, token   # no second look: the first answer stands
         held = time.monotonic() - got
-        if age > LISTING_SECONDS:
+        if too_old:
             continue
-        # A host that ended since the listing still counts in it: look once more before leaving the job to wait, if the
-        # wait for the lock still has time for it (else this answer stands; giving up on the lock would lose it).
-        if (outcome in ('cap', 'exists') and age > LISTING_FRESH_SECONDS and attempt == 0
-                and wait_until - time.monotonic() > LOCK_MAX_WAIT_SECONDS / 2):
+        # A host that ended since the listing still counts in it: look once more before leaving the job to wait.
+        if outcome in ('cap', 'exists') and not lanes and got - listing[0] > LISTING_FRESH_SECONDS and not answer:
+            answer = outcome
+            before, counted = counted, dict(REFUSALS)
+            REFUSALS.clear()
+            REFUSALS.update(before)   # one refusal, counted by the look that settles it
             continue
         break
     else:
+        if answer:
+            REFUSALS.update(counted)
+            return answer, token
         count_refusal('decision-lock')
         raise OutOfTime(f'a fleet listing fresh enough for the decision lock {scope}')
     if got - started >= 1 or held >= 1:   # how the lock is doing, where it costs anything (#1401)
@@ -2115,8 +2136,10 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
     if job_id in claimed:
         nonce = claimed[job_id][0]
         host = claim_host(nonce, listed)
-        if host is None or not settled(host, now().timestamp()):
+        if host is None:
             return 'claimed', None, None
+        if not settled(host, now().timestamp(), HOST_SETTLED_SECONDS):
+            return 'host taken', None, None   # by another job (else 'exists', above): it still waits, for the next round
         release(repo, job_id, nonce)
     tokens = {i.get('ClientToken') or '' for i in listed}
     for job, (nonce, _) in list(claimed.items()):
@@ -2585,11 +2608,11 @@ def reconcile_repo(repo, cfg, subnets, result):
 
 def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     """After the launches, even ones cut short by the time share or an error: store the scan cursor and the round's
-    OldestQueuedSeconds. A job found but not reached (no outcome), or waiting at a cap or deferred, holds the cursor
+    OldestQueuedSeconds. A job found but not reached (no outcome), or waiting at a cap, for its taken host's claim or deferred, holds the cursor
     (next_cursor); one that failed or raised does not, so a job no pool can ever serve cannot stop the scan for good.
     The cursor write is skipped once the repo's turn is over (save_scan_cursor), and the next round then re-reads from
     where this one started."""
-    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'deferred')})
+    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'deferred', 'host taken')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
     save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
@@ -3146,7 +3169,7 @@ def deliver(repo, cfg, subnets, job, size, busy=frozenset()):
 TICK_FIND_SECONDS = 15
 TICK_LAUNCH_SECONDS = 25
 TICK_CALL_BUDGET = 30       # GitHub calls per repo per tick to find jobs: queued + in_progress runs and their job lists
-TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy', 'ineligible kvm job')
+TICK_HANDLED = ('launched', 'exists', 'claimed', 'host taken', 'not queued', 'ineligible production job', 'production lane busy', 'ineligible kvm job')
 # Only remove a job from the waiting handoff list once GitHub confirms it is no longer queued or eligible (#1435):
 # a job whose host was launched or booting may lose that host to a sibling job in a shared pool (#1438, #1433); while
 # its host is still booting unbusy, tick_covered() skips deliver() at zero GitHub call cost.

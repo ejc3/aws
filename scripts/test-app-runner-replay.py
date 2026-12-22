@@ -551,7 +551,7 @@ class BurstTests(unittest.TestCase):
             pool.run(case["end"])
         self.assertEqual(pool.lines("FAILED"), [])
         self.assertLessEqual(peak[0], 31, "the pool's cap")
-        gave_up = [line for line in pool.lines("before the decision lock") if 1800 <= line[0] <= 2100]
+        gave_up = [line for line in pool.lines("before the decision lock") + pool.lines("before a fleet listing fresh") if 1800 <= line[0] <= 2100]
         self.assertLessEqual(len(gave_up), 5)
         jobs = [pool.jobs[int(n)] for n in case["burst"]]
         self.assertTrue(all(job.started is not None for job in jobs))

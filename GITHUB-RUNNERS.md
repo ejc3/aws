@@ -900,10 +900,11 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   none), a conditional write in the claims table (`repo` = `__decide__`). The launch runs outside it: the claim
   already counts the host. So does the listing of the fleet, just before it (#1465): EC2 lists ended hosts for about an
   hour, and reading them under the lock held it 3 s a decision in busy hours. A listing counts for at most 20 s
-  (`LISTING_SECONDS`), and a claim stays until its host has ended or is 60 s old (`HOST_SETTLED_SECONDS`), so a host a
-  listing is too old to show always has its claim. The production and KVM lanes still list under the lock. For an
+  (`LISTING_SECONDS`), and a job's claim is replaced only once its host is listed and has ended or is 60 s old
+  (`HOST_SETTLED_SECONDS`), so a host a listing is too old to show always has its claim, as long as EC2 lists a launch
+  within 40 s. The production and KVM lanes still list under the lock. For an
   org-pool job the delivery's own GitHub record of the job, read just before, stands
-  in for asking again, so on that path the lock is held for no GitHub call; a refusal at a cap with a listing over 5 s
+  in for asking again, so on that path the lock is held for no GitHub call; a refusal at a cap, or for a job that has a host, with a listing over 5 s
   old is checked once more against a new one. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
   holder. A decision waits for the lock while its invocation has time for a launch, then stops as at its deadline
   (`LaunchRefusals`, `Reason=decision-lock`); each delivery logs its wait and hold (`decision lock`). Claims and locks
