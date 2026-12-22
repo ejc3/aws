@@ -679,6 +679,10 @@ resource "aws_launch_template" "host" {
 # on the host's own address, IPv6 at <prefix>::1, ejc3/fcvm fleet/PROTOCOL.md, "The frame socket"). Nothing else in:
 # not the GPU slots' per-place IPv4 ports the fleet group admits, and not the renders frame socket's own IPv4 port
 # behind the front. Only where the class exists.
+#
+# CLOSED for now (#1412): no rule in, until a released renders image's frame socket requires the coordinator's admission.
+# Reopening is 443 over both families, as the description says (changing a description replaces the group). The empty
+# list is needed: with no ingress argument the provider leaves the rules a live group has.
 resource "aws_security_group" "renders" {
   depends_on  = [data.aws_ami.guarded]
   count       = length(local.renders_archs) > 0 ? 1 : 0
@@ -686,14 +690,7 @@ resource "aws_security_group" "renders" {
   description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"
   vpc_id      = aws_vpc.this.id
 
-  ingress {
-    description      = "HTTPS"
-    from_port        = 443
-    to_port          = 443
-    protocol         = "tcp"
-    cidr_blocks      = ["0.0.0.0/0"]
-    ipv6_cidr_blocks = ["::/0"]
-  }
+  ingress = []
 
   egress {
     description      = "All outbound"
