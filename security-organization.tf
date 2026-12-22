@@ -11,7 +11,10 @@ resource "aws_organizations_organization" "security" {
   aws_service_access_principals = ["sso.amazonaws.com", "cloudtrail.amazonaws.com", "backup.amazonaws.com"]
   # SERVICE_CONTROL_POLICY: dolphin-region-scp.tf. Enabling it attaches AWS's FullAWSAccess everywhere, so only the
   # Dolphin OU's own SCP restricts anything.
-  enabled_policy_types = ["AISERVICES_OPT_OUT_POLICY", "SERVICE_CONTROL_POLICY"]
+  # RESOURCE_CONTROL_POLICY: the same, with AWS's RCPFullAWSAccess, so by itself it changes nothing in any account.
+  # README, "Organization policy types", has the checks and how to turn one off. Taking SERVICE_CONTROL_POLICY out of
+  # this list would detach every account's guard at once.
+  enabled_policy_types = ["AISERVICES_OPT_OUT_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"]
   lifecycle { prevent_destroy = true }
 }
 

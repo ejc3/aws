@@ -4538,6 +4538,52 @@ usage statistics after the first complete week; initial Config inventory, rapid 
 churn or unusually noisy network activity can raise the bill. The existing account-wide
 cost alerts remain useful, but do not enforce a monitoring-only budget limit.
 
+## Organization policy types
+
+`security-organization.tf` lists the kinds of policy that the organization may use. Each kind is turned on for the whole
+organization, so turning one on is a change of its own, before anything uses it.
+
+**`RESOURCE_CONTROL_POLICY`** lets a policy on one account say who may reach that account's resources, whatever the
+resources' own policies say. Its first use is Family's lock tables (`modules/family-key-locks`).
+
+- **By itself it changes nothing in any account.** AWS attaches one policy of its own, `RCPFullAWSAccess`, to the root, every OU
+  and every account. It lets everything through and grants nothing, and it can't be detached. AWS: until you attach policies of
+  your own, ["all your existing IAM permissions continue to operate as they did"](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps_evaluation.html).
+- **It never reaches** the management account's own resources, or calls that a service-linked role makes
+  ([AWS](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html)).
+- **Each policy of this kind is for one account,** never the root or an OU. A test lists the files that may have one, and each
+  comes with a test of its own.
+
+**Apply it by itself.** The plan must show one change, `aws_organizations_organization.security` updated in place, with
+`RESOURCE_CONTROL_POLICY` added and nothing taken away. The provider then makes one call, `EnablePolicyType`.
+
+**Check an account that has nothing to do with it, before and after,** for example Dolphin's, with its own role. Name things that the
+role can really reach today. Each call has to succeed before the change, and give the same answer after it:
+
+```bash
+aws s3api get-bucket-location --bucket <one of its buckets>
+aws dynamodb describe-table --region <region> --table-name <one of its tables> --query Table.TableArn
+aws secretsmanager describe-secret --region <region> --secret-id <one of its secrets> --query ARN    # never its value
+aws kms describe-key --region <region> --key-id <a key it manages itself, not one of AWS's> --query KeyMetadata.Arn
+```
+
+Then see that something which crosses accounts still works, since that is what this kind of policy could stop: the next
+scheduled backup copy to the recovery account, and one deploy by a role that GitHub signs in to. From the management account:
+
+```bash
+aws organizations list-roots --query 'Roots[].PolicyTypes'                  # the three kinds, each ENABLED
+aws organizations list-policies --filter RESOURCE_CONTROL_POLICY            # only RCPFullAWSAccess, until something uses it
+aws organizations list-policies-for-target --filter RESOURCE_CONTROL_POLICY --target-id <the other account>   # the same
+```
+
+**To turn it off,** first take away whatever uses it, then take `RESOURCE_CONTROL_POLICY` out of the list and apply. AWS [detaches every
+policy of that kind and does not delete them](https://docs.aws.amazon.com/organizations/latest/userguide/disable-policy-type.html), so after turning it on again, apply
+to attach them again. In an emergency, one call from the management
+account does it: `aws organizations disable-policy-type --root-id <root> --policy-type RESOURCE_CONTROL_POLICY`. AWS does that in the background: it is
+done when `aws organizations list-roots` no longer lists the kind, and only then does the call that was refused get tried again. Once Family's lock
+tables rely on it, that opens them to a mistake in their own policies, so put it back the same day.
+**Never take out `SERVICE_CONTROL_POLICY`:** it would detach every account's guard at once.
+
 ## Account-wide S3 public-access blocking
 
 `security-s3-account.tf` manages two global account controls, one each for main
