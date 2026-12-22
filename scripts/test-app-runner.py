@@ -4033,7 +4033,7 @@ class BudgetLaunchTests(unittest.TestCase):
         self.assertTrue(state["throttled"])
         after = app.fake_dynamo.buckets["imagine"]
         self.assertTrue(after["throttled"]["BOOL"])
-        self.assertEqual([after[k] for k in ("level_usd", "updated_at")], [held[k] for k in ("level_usd", "updated_at")])
+        self.assertEqual([float(after[k]["N"]) for k in ("level_usd", "updated_at")], [50.0, NOW.timestamp()])
 
     def test_launches_ec2_does_not_list_yet_count_in_the_mode_decision(self):
         # Five xl launches EC2 has not listed yet: the sixth decision counts their claims as burn ($10.46/h with its own),
