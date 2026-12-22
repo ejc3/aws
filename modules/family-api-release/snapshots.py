@@ -6,7 +6,7 @@ promises that is unreadable within 37 days, and a connected calendar's events wi
 deleted at 7 days, and a person's gets notice at 5.
 
 RDS has no deletion protection for a snapshot. The way to hold one, for a real incident, is the tag HOLD on
-it with the reason as its value. An alarm says so every day. The hold ends by itself at 28 days, before the
+it with the reason as its value. An alarm says so in every run. The hold ends by itself at 28 days, before the
 37-day promise would break. Only the owner may decide otherwise, during the incident: the tag OWNER_UNTIL
 then has the date it may be kept to.
 """
@@ -29,6 +29,9 @@ EACH_RUN = timedelta(hours=12)
 UNEVEN = timedelta(hours=1)
 # As its fifth day begins: a full run more than two days before the end.
 NOTICE_AT = timedelta(days=4) - 2 * UNEVEN
+# Each notice is given again in the next run. Two in one minute (a run that failed and was tried again) are one message
+# to the alarm, so the second would go unheard.
+AGAIN = EACH_RUN + 2 * UNEVEN
 # The least notice anyone has, when this comes late.
 LEAST_NOTICE = timedelta(days=2)
 # A held one taken just before a deletion is gone on day 35 of the 37.
@@ -86,6 +89,8 @@ def clean(rds, now, report=lambda *_: None):
         notice = noticed(tags, name, created, now)
         try:
             release = ours and direct and PREDEPLOY.fullmatch(name)
+            if notice and now - notice <= AGAIN:
+                report("SnapshotsGivenNotice", 1)
             if not release and notice is None and age >= NOTICE_AT:
                 # a held one too, so that the end of its hold is no surprise and needs no more days
                 # Said first, and marked as said after: a run that ends between the two says it again.
@@ -103,9 +108,9 @@ def clean(rds, now, report=lambda *_: None):
         except Exception as error:  # The others still go. Said now, with days left to put it right.
             problems.append(f"{name} was not deleted, held or given notice ({type(error).__name__})")
     print(f"Deleted {len(deleted)} snapshots")
-    if now.hour < 12:  # it runs in one morning hour and one afternoon hour, and says these once a day
-        report("SnapshotsHeld", count["SnapshotsHeld"])
-        report("SnapshotsUnknown", count["SnapshotsUnknown"])
+    # in both of the day's runs, so that one that keeps failing hides nothing that the other sees
+    for name, number in count.items():
+        report(name, number)
     if problems:
         raise RuntimeError("; ".join(sorted(problems)))
     return {"deleted": deleted}

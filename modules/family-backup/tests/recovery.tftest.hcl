@@ -235,9 +235,10 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
   assert {
     condition = jsondecode(aws_iam_role_policy.dump_expiry["purge"].policy).Statement == jsondecode(jsonencode([
       {
-        Effect   = "Allow"
-        Action   = "s3:ListBucketVersions"
-        Resource = ["arn:aws:s3:::family-backup-dumps-444455556666-us-west-1", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2"]
+        Effect    = "Allow"
+        Action    = "s3:ListBucketVersions"
+        Resource  = ["arn:aws:s3:::family-backup-dumps-444455556666-us-west-1", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2"]
+        Condition = { StringEquals = { "s3:prefix" = "dumps/" } }
       },
       {
         Effect = "Allow"

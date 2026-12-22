@@ -112,8 +112,8 @@ resource "aws_cloudwatch_metric_alarm" "snapshots" {
   }
 }
 
-# What the function says once a day, or once a snapshot. A few minutes without word put the alarm back to OK, so
-# the next day's word, or the next snapshot's, is a new message.
+# What the function says in each of the day's two runs, and of a deletion to come in two of them. A few minutes without
+# word put the alarm back to OK, so the next run's word is a new message.
 resource "aws_cloudwatch_metric_alarm" "snapshot_word" {
   for_each = {
     notice  = { metric = "SnapshotsGivenNotice", says = "A manual snapshot of Family's database will be deleted in 2 days, when it is 7 days old. To hold it for a real incident, tag it family-snapshot-hold with the reason." }

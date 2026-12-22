@@ -17,7 +17,7 @@ locals {
       schedule = "rate(6 hours)"
       timeout  = 300
       statements = [
-        { Effect = "Allow", Action = "s3:ListBucketVersions", Resource = local.dump_arns },
+        { Effect = "Allow", Action = "s3:ListBucketVersions", Resource = local.dump_arns, Condition = { StringEquals = { "s3:prefix" = "dumps/" } } },
         { Effect = "Allow", Action = "s3:DeleteObjectVersion", Resource = [local.dump_primary_path, local.dump_recovery_path] },
       ]
     }

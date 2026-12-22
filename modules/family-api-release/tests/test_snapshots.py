@@ -77,7 +77,7 @@ class SnapshotTests(unittest.TestCase):
         run(rds, 40)
         self.assertEqual(set(rds.kept), {"family-prod-predeploy-3-1", "family-prod-predeploy-4-1"})
 
-    def test_a_persons_snapshot_gets_one_notice_on_its_fifth_day_and_is_gone_before_its_seventh_ends(self):
+    def test_a_persons_snapshot_gets_notice_twice_as_its_fifth_day_begins_and_is_gone_before_its_seventh_ends(self):
         rds = Rds({"before-the-change": 0})
         notices, gone = [], None
         for day in halves(0, 20):
@@ -87,7 +87,7 @@ class SnapshotTests(unittest.TestCase):
                 notices.append(day)
             if gone is None and not rds.kept:
                 gone = day
-        self.assertEqual((notices, gone), ([4], 6.5))
+        self.assertEqual((notices, gone), ([4, 4.5], 6.5))
 
     def test_an_uneven_clock_takes_neither_a_day_of_notice_nor_the_seventh_day(self):
         off = snapshots.UNEVEN / timedelta(minutes=1)
@@ -97,7 +97,7 @@ class SnapshotTests(unittest.TestCase):
             for n in range(0, 20):
                 day = (start + n * 720 + minutes * pattern[n % len(pattern)]) / 1440
                 if day > 0 and run(rds, day)[0]["SnapshotsGivenNotice"]:
-                    given = day
+                    given = given or day
                 if not rds.kept:
                     break
             self.assertLessEqual(day, 7, (start, minutes, pattern))
@@ -117,13 +117,19 @@ class SnapshotTests(unittest.TestCase):
         run(rds, 62)
         self.assertEqual(rds.kept, {})
 
-    def test_a_held_one_is_said_once_a_day_and_is_let_go_before_the_promise_would_break(self):
+    def test_one_marked_by_a_second_try_gets_a_message_of_its_own_in_the_next_run(self):
+        rds, minute = Rds({"a": 0, "b": 1 / 1440}), 1 / 1440
+        first = 4 - 2 * snapshots.UNEVEN / timedelta(days=1)
+        self.assertEqual([run(rds, first + n * minute)[0]["SnapshotsGivenNotice"] for n in (0, 1)], [1, 2])
+        self.assertEqual(run(rds, first + 0.5)[0]["SnapshotsGivenNotice"], 2)
+        self.assertEqual(run(rds, first + 1)[0]["SnapshotsGivenNotice"], 0)
+
+    def test_a_held_one_is_said_in_every_run_and_is_let_go_before_the_promise_would_break(self):
         rds = Rds({"incident": 0, RELEASE: 0})
         for name in rds.kept:
             rds.tag(name, snapshots.HOLD, "example incident")
         said = {day: run(rds, day)[0].get("SnapshotsHeld") for day in halves(0, 28)}
-        self.assertEqual([said[day] for day in range(0, 28)], [2] * 28)
-        self.assertEqual({said[day + 0.5] for day in range(0, 28)}, {None})
+        self.assertEqual(set(said.values()), {2})
         self.assertEqual(len(rds.kept), 2)
         run(rds, 28)
         self.assertEqual(rds.kept, {}, "it had its notice while it was held")
@@ -154,7 +160,7 @@ class SnapshotTests(unittest.TestCase):
         for day in halves(5, 41):
             said, raised = run(rds, day)
             self.assertEqual((len(rds.kept), raised), (1, ""), day)
-        self.assertIsNone(said.get("SnapshotsHeld"))
+        self.assertEqual(said["SnapshotsHeld"], 1)
         self.assertEqual(run(rds, 40)[0]["SnapshotsHeld"], 1)
         run(rds, 41)
         self.assertEqual(rds.kept, {})
@@ -184,10 +190,10 @@ class SnapshotTests(unittest.TestCase):
             run(rds, 7)
             self.assertEqual(rds.kept, {}, name)
 
-    def test_one_whose_rows_have_no_known_age_is_said_every_day_and_ends_too(self):
+    def test_one_whose_rows_have_no_known_age_is_said_in_every_run_and_ends_too(self):
         for change in ({"DBInstanceIdentifier": "family-prod-restored"}, {"OriginalSnapshotCreateTime": None}):
             rds = Rds({RELEASE: 0}, **change)
-            self.assertEqual([run(rds, day)[0].get("SnapshotsUnknown") for day in (0, 1, 1.5, 3)], [1, 1, None, 1])
+            self.assertEqual([run(rds, day)[0].get("SnapshotsUnknown") for day in (0, 1, 1.5, 3)], [1] * 4)
             self.assertEqual(run(rds, 5)[0]["SnapshotsGivenNotice"], 1, "not taken for a release's own")
             run(rds, 7)
             self.assertEqual(rds.kept, {})
@@ -232,7 +238,6 @@ class SnapshotTests(unittest.TestCase):
         waiting, each_run = timedelta(days=7), timedelta(hours=12)
         self.assertLessEqual(waiting + snapshots.LONGEST, timedelta(days=14))  # a connected calendar's events
         tf = (HERE / "snapshots.tf").read_text()
-        # one run before noon and one after, never near either, for what is said once a day
         self.assertIn('schedule_expression = "cron(30 3,15 * * ? *)"', tf)
         self.assertEqual(snapshots.EACH_RUN, each_run)
         self.assertLess(waiting + snapshots.HOLD_ENDS + each_run, timedelta(days=37))

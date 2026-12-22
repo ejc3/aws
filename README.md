@@ -340,16 +340,16 @@ accounts can start with a quota that low: if so, raise "Concurrent executions" i
 runs twice a day and ends every manual snapshot:
 
 - **A release's own** (`family-prod-predeploy-<run>-<attempt>`) is gone when it is 7 days old.
-- **Any other** too. `family-prod-snapshot-notice` says so on its fifth day. If the function was down, it still gives two days. Take
+- **Any other** too. `family-prod-snapshot-notice` says so as its fifth day begins, and again 12 hours later. If the function was down, it still gives two days. Take
   one only for a change in progress: point-in-time recovery covers the last 7 days.
 - **To hold one for a real incident,** tag it `family-snapshot-hold` with the reason as the value. A tag with no reason holds nothing.
-  RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires every day.
+  RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires twice a day.
   **The hold ends by itself when the snapshot is 28 days old,** and it is deleted: past that, it would keep what people deleted beyond
   the 37 days Family promises. While one is held it already keeps a connected calendar's events past their 14.
 - **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
   `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
   date keeps the snapshot and fails every run until it is put right.
-- **One of a restored database, or with no first date,** ends the same way, and `family-prod-snapshot-unknown` says so every day:
+- **One of a restored database, or with no first date,** ends the same way, and `family-prod-snapshot-unknown` says so twice a day:
   its rows may be older than it is. If a restored database takes over the `family-prod` name, reconcile pending
   deletions against the restore point before resuming releases.
 
