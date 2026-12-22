@@ -906,6 +906,23 @@ class DecisionTests(Fixture):
         tool.chmod(0o700)
         self.assertEqual(self.listing()["kept"], {"claimed": 1})
 
+    def test_an_old_entry_is_passed_over_by_its_date_only_if_every_date_in_it_is_old(self):
+        self.finished("feature")
+        file = self.home / ".claude/projects/x/s.jsonl"
+        self.session({"type": "assistant", "message": {"content": "in feature"}}, when=self.later - 20 * DAY)
+        old = file.read_text()
+        os.utime(file, (self.later, self.later))
+        with mock.patch.object(WORKER, "said", side_effect=AssertionError("parsed an old entry")):
+            self.assertEqual(len(self.list()), 1)
+        # Dated in another way, or also with a recent date, it is read, and what cannot be dated counts.
+        for line in (re.sub(r'"timestamp": "[^"]*"', '"timestamp": 17', old),
+                     old.replace("{", '{"snapshot": {"timestamp": "%s"}, ' % time.strftime(
+                         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.later)), 1).replace('"assistant"', '"assistant", "x": 1')
+                     .replace('"timestamp": "20', '"timestamp": "x20', 2).replace('"timestamp": "x20', '"timestamp": "20', 1)):
+            file.write_text(line)
+            os.utime(file, (self.later, self.later))
+            self.assertEqual(self.listing()["kept"], {"claimed": 1}, line)
+
     def test_a_record_larger_than_the_limit_is_read_line_by_line(self):
         self.finished("feature")
         self.finished("other")

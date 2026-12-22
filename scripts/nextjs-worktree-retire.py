@@ -1317,6 +1317,11 @@ def said(entry):
         yield entry
 
 
+# The day of each "timestamp" in a JSON line, empty for one written in another way; the ids of its tool calls.
+STAMP_DAY = re.compile(rb'"timestamp"(?: ?: ?"([0-9]{4}-[0-9]{2}-[0-9]{2})T)?')
+CALL_ID = re.compile(rb'"id" ?: ?"([^"\\]+)"')
+
+
 def spoken(entry):
     return "\n".join(said(entry)).encode("utf-8", "surrogatepass")
 
@@ -1421,6 +1426,8 @@ def claims(home, uid, device, wanted, since):
         files = [os.fspath(f) for f, _ in group]
         for start in range(0, len(files), 500):
             hits += grep(["-l", "-Z"], files[start:start + 500]).split(b"\0")[:-1]
+    # The day before the cutoff's, whatever the time zone of an entry.
+    oldest = time.strftime("%Y-%m-%d", time.gmtime(since - 86400)).encode()
     for hit in map(os.fsdecode, hits):
         if Path(hit) not in changed:
             found |= named_in(grep(["-h"], [hit], STORE_LIMIT), names)
@@ -1433,8 +1440,12 @@ def claims(home, uid, device, wanted, since):
 
         def read(line):
             # Line by line: one session's record can be gigabytes.
-            if not any(name in line for name in names - found):
+            if not names - found:
                 return
+            days = STAMP_DAY.findall(line)
+            if days and max(days) < oldest and min(days):
+                dated.update(map(os.fsdecode, CALL_ID.findall(line)))
+                return  # too old whatever it says: most of a long record, and parsing it all takes minutes
             entry = None
             try:
                 entry = json.loads(line)
