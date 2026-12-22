@@ -40,7 +40,10 @@ class Rds:
 
     def add_tags_to_resource(self, *, ResourceName, Tags):
         assert all(len(tag["Value"]) <= 256 for tag in Tags), "RDS's own limit"
-        self.kept[ResourceName.removeprefix("arn:")]["TagList"] += Tags
+        name = ResourceName.removeprefix("arn:")
+        self.kept[name].setdefault("TagList", [])
+        for tag in Tags:
+            self.tag(name, tag["Key"], tag["Value"])
 
     def delete_db_snapshot(self, *, DBSnapshotIdentifier):
         if DBSnapshotIdentifier in self.stuck:
@@ -68,6 +71,19 @@ def halves(first, last):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_it_records_the_hold_it_checked_and_accepts_a_key_only_tag(self):
+        rds = Rds({RELEASE: 0}, stuck=[RELEASE])
+        rds.kept[RELEASE]["TagList"] = [{"Key": "unrelated"}]
+        rds.tag(RELEASE, snapshots.HOLD, "incident")
+        rds.tag(RELEASE, snapshots.OWNER_UNTIL, "2026-01-21")
+        self.assertIn(RELEASE, run(rds, 29)[1])
+        tags = {tag["Key"]: tag.get("Value") for tag in rds.kept[RELEASE]["TagList"]}
+        self.assertEqual(tags[snapshots.CHECKED_HOLD], "incident")
+        self.assertEqual(tags[snapshots.CHECKED_UNTIL], "2026-01-21")
+        rds.stuck = []
+        self.assertEqual(run(rds, 30)[1], "")
+        self.assertNotIn(RELEASE, rds.kept)
+
     def test_missing_inline_tags_require_a_successful_hold_check_before_deletion(self):
         rds = Rds({RELEASE: 0})
         del rds.kept[RELEASE]["TagList"]
