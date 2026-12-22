@@ -20,8 +20,11 @@
 # what people keep. lights-gear-photos.tf's hourly alarm counts the whole constellation account's picture checks, so
 # production's are in it already.
 #
-# Apply, then scripts/workers-prod-secrets.sh lights after a deploy has finished. Then /api/health says photos: on and
-# sequences: on. Rotate: terraform apply -replace='aws_iam_access_key.lights_prod_archives', then the same script.
+# First activation: wait 15 minutes after versioning is enabled on both buckets for S3 propagation. After the apply
+# succeeds and the site deploy finishes, run scripts/workers-prod-secrets.sh lights. Check /api/health for photos and sequences.
+# To rotate without interrupting uploads, add a second access key in Terraform and switch the map below to that key in
+# the same change. Apply and reload the Worker. Verify a photo upload and a sequence upload on the new key before a
+# second Terraform change removes the previous key.
 locals {
   lights_prod_archives = {
     gear-photos = { bucket = "lights-gear-photos-archive-prod-${local.constellation_account_id}", prefix = local.lights_gear_photos_prefix }

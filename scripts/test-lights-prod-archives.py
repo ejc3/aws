@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "lights-prod-archives.tf").read_text()
 PROD = (ROOT / "lights-prod.tf").read_text()
-WRITERS = {p.name: p.read_text() for p in ROOT.glob("lights-*.tf")}
+WRITERS = {p.name: p.read_text() for p in ROOT.glob("*.tf")}
 NAMES = [
     "LIGHTS_OWN_ARCHIVE",
     "LIGHTS_PHOTOS_ARCHIVE",
@@ -96,12 +96,21 @@ class ArchiveTests(unittest.TestCase):
 
     def test_only_administration_removes_versions_or_changes_the_rules(self):
         pol = block('resource "aws_s3_bucket_policy"')
+        for statement in (
+            "DenyInsecureTransport",
+            "OnlyAdministrationRemovesVersionsOrChangesTheRules",
+        ):
+            self.assertRegex(
+                pol, rf'Sid\s+= "{statement}"\s+Effect\s+= "Deny"\s+Principal\s+= "\*"'
+            )
         for action in (
             "s3:DeleteObjectVersion",
             "s3:PutBucketVersioning",
             "s3:PutLifecycleConfiguration",
             "s3:PutBucketPolicy",
+            "s3:DeleteBucketPolicy",
             "s3:DeleteBucket",
+            "s3:PutBucketObjectLockConfiguration",
         ):
             self.assertIn('"%s"' % action, pol)
         self.assertIn(
@@ -146,6 +155,31 @@ class KeyTests(unittest.TestCase):
                 body, r"(?m)^  provider\s+= aws\.constellation$", "%s.%s" % (kind, name)
             )
         self.assertNotRegex(TF, r"\b\d{12}\b")
+
+    def test_container_publishes_only_after_the_archives_and_writer_are_ready(self):
+        version = block(
+            'resource "aws_secretsmanager_secret_version"', "lights_prod", PROD
+        )
+        dependencies = re.search(r"depends_on = \[(.*?)\]", version, re.S)
+        self.assertIsNotNone(dependencies)
+        for protection in (
+            "aws_iam_user_policy",
+            "aws_s3_bucket_lifecycle_configuration",
+            "aws_s3_bucket_ownership_controls",
+            "aws_s3_bucket_policy",
+            "aws_s3_bucket_server_side_encryption_configuration",
+        ):
+            self.assertIn(f"{protection}.lights_prod_archives,", dependencies.group(1))
+        # The lifecycle and bucket policy wait for these protections in turn.
+        lifecycle = block('resource "aws_s3_bucket_lifecycle_configuration"')
+        policy = block('resource "aws_s3_bucket_policy"')
+        self.assertIn(
+            "depends_on = [aws_s3_bucket_versioning.lights_prod_archives]", lifecycle
+        )
+        self.assertIn(
+            "depends_on = [aws_s3_bucket_public_access_block.lights_prod_archives]",
+            policy,
+        )
 
     def test_the_key_goes_only_to_productions_container(self):
         secrets = re.search(

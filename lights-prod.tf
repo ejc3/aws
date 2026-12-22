@@ -161,6 +161,15 @@ resource "aws_secretsmanager_secret_version" "lights_prod" {
   secret_id     = aws_secretsmanager_secret.workers_prod["lights/terraform"].id
   secret_string = jsonencode(local.lights_prod_worker_env)
 
+  # A loader can read the new secret version as soon as it exists, even during a partial apply.
+  depends_on = [
+    aws_iam_user_policy.lights_prod_archives,
+    aws_s3_bucket_lifecycle_configuration.lights_prod_archives,
+    aws_s3_bucket_ownership_controls.lights_prod_archives,
+    aws_s3_bucket_policy.lights_prod_archives,
+    aws_s3_bucket_server_side_encryption_configuration.lights_prod_archives,
+  ]
+
   lifecycle {
     precondition {
       condition     = alltrue([for k, v in local.lights_prod_worker_env : can(regex("^[A-Z][A-Z0-9_]*$", k)) && trimspace(v) != ""])
