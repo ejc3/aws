@@ -31,13 +31,33 @@ resource "aws_iam_role_policy" "snapshots" {
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.snapshots.arn}:*" },
       { Effect = "Allow", Action = "rds:DescribeDBSnapshots", Resource = ["${local.rds}:db:*", "${local.rds}:snapshot:*"] },
       { Effect = "Allow", Action = "rds:ListTagsForResource", Resource = "${local.rds}:snapshot:*" },
-      { Effect = "Allow", Action = "rds:DeleteDBSnapshot", Resource = "${local.rds}:snapshot:*" },
       {
-        # its own mark, that it gave notice: never a tag that holds one
+        # A new or changed hold blocks deletion even if it arrived after the Lambda listed this snapshot.
+        Effect   = "Allow"
+        Action   = "rds:DeleteDBSnapshot"
+        Resource = "${local.rds}:snapshot:*"
+        Condition = {
+          Null                 = { "aws:ResourceTag/family-snapshot-owner-until" = "true" }
+          StringEquals         = { "aws:ResourceTag/family-snapshot-checked-until" = "absent" }
+          StringEqualsIfExists = { "aws:ResourceTag/family-snapshot-hold" = "$${aws:ResourceTag/family-snapshot-checked-hold}" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = "rds:DeleteDBSnapshot"
+        Resource = "${local.rds}:snapshot:*"
+        Condition = {
+          StringEquals         = { "aws:ResourceTag/family-snapshot-owner-until" = "$${aws:ResourceTag/family-snapshot-checked-until}" }
+          StringNotEquals      = { "aws:ResourceTag/family-snapshot-checked-until" = "absent" }
+          StringEqualsIfExists = { "aws:ResourceTag/family-snapshot-hold" = "$${aws:ResourceTag/family-snapshot-checked-hold}" }
+        }
+      },
+      {
+        # The cleanup can record its decision but cannot alter either incident hold tag.
         Effect    = "Allow"
         Action    = "rds:AddTagsToResource"
         Resource  = "${local.rds}:snapshot:*"
-        Condition = { "ForAllValues:StringEquals" = { "aws:TagKeys" = ["family-snapshot-notice"] } }
+        Condition = { "ForAllValues:StringEquals" = { "aws:TagKeys" = ["family-snapshot-notice", "family-snapshot-checked-hold", "family-snapshot-checked-until"] } }
       },
     ]
   })

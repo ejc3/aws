@@ -37,6 +37,7 @@ LEAST_NOTICE = timedelta(days=2)
 # A held one taken just before a deletion is gone on day 35 of the 37.
 HOLD_ENDS = timedelta(days=28)
 NOTICE, HOLD, OWNER_UNTIL = "family-snapshot-notice", "family-snapshot-hold", "family-snapshot-owner-until"
+CHECKED_HOLD, CHECKED_UNTIL = "family-snapshot-checked-hold", "family-snapshot-checked-until"
 
 
 def held(tags, age, now, known_origin):
@@ -89,7 +90,7 @@ def clean(rds, now, report=lambda *_: None):
             tag_list = snapshot.get("TagList")
             if tag_list is None:
                 tag_list = rds.list_tags_for_resource(ResourceName=snapshot["DBSnapshotArn"])["TagList"]
-            tags = {tag["Key"]: tag["Value"] for tag in tag_list}
+            tags = {tag["Key"]: tag.get("Value") or "" for tag in tag_list}
             notice = noticed(tags, name, created, now)
             release = ours and direct and PREDEPLOY.fullmatch(name)
             if notice and now - notice <= AGAIN:
@@ -107,6 +108,11 @@ def clean(rds, now, report=lambda *_: None):
                 continue
             end = age >= LONGEST - EACH_RUN - 2 * UNEVEN and (release or now - notice >= LEAST_NOTICE)
             if end:
+                # RDS checks the live hold tags against this decision when authorizing the deletion.
+                rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[
+                    {"Key": CHECKED_HOLD, "Value": tags.get(HOLD, "")},
+                    {"Key": CHECKED_UNTIL, "Value": tags.get(OWNER_UNTIL, "absent")},
+                ])
                 rds.delete_db_snapshot(DBSnapshotIdentifier=name)
                 deleted.append(name)
         except Exception as error:  # The others still go. Said now, with days left to put it right.
