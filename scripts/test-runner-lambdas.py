@@ -2452,7 +2452,7 @@ def case_the_front_is_wired_to_the_webhook_delivery_alias():
     function = tf_block(front_tf, "aws_lambda_function", "runner_webhook_front")
     for pattern in (r'function_name\s*=\s*"github-runner-webhook-front"',
                     r'filename\s*=\s*data\.archive_file\.runner_webhook_front\.output_path',
-                    r'reserved_concurrent_executions = 20\n',
+                    r'reserved_concurrent_executions = 100\n',
                     r'WEBHOOK_SECRET\s*=\s*random_password\.github_webhook\[0\]\.result',
                     r'DELIVERY_TARGET\s*=\s*aws_lambda_alias\.runner_webhook_delivery\[0\]\.arn'):
         assert re.search(pattern, function), (pattern, function)

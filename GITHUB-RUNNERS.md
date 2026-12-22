@@ -185,8 +185,9 @@ and a `completed` delivery is answered 202 at once and checked for reuse in
 `github-runner-reuse`, so reuse never holds the webhook's execution.
 
 **The front.** `github-runner-webhook-front` (`runner-webhook-front.tf`) takes the deliveries,
-with 20 reserved executions: one CI run delivered about 20 events in 10 seconds, 9 of them
-within 0.32 seconds at 14:10:04Z on 2026-09-13. It verifies, strips and invokes the webhook's
+with 100 reserved executions: one merge queue run creates about 50 jobs in the same second. It had 20 until
+2026-12-22, when it throttled 13 deliveries of one such run; GitHub does not send a delivery again, so those jobs had no
+host launched for them. `github-runner-webhook-front-throttles` alarms on any throttle. It verifies, strips and invokes the webhook's
 `delivery` alias with `InvocationType=Event`, so a burst waits in Lambda's asynchronous queue
 instead of being dropped, and the webhook still decides every launch one execution at a time.
 The alias and the unqualified function both have 0 retries and a 300-second maximum event

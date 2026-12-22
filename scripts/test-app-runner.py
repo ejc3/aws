@@ -1912,6 +1912,12 @@ class Issue991Tests(unittest.TestCase):
         for name in ("app_runner_queued_too_long", "app_runner_queue_unread", "app_runner_poller_unlaunched"):
             block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
             self.assertIn('alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]', block, name)
+        # An alarm outside the list cannot publish to dolphin-alerts: app_runner_lq_starved's first five notifications
+        # there failed on 2026-12-22.
+        listed = APP_TF.split("runner_stall_alarm_arns = ")[1].split(") : []")[0]
+        alarms = re.findall(r'resource "aws_cloudwatch_metric_alarm" "(\w+)" \{(.*?)\n\}', APP_TF + FRONT_TF, re.S)
+        for name in [name for name, block in alarms if "local.runner_stall_actions" in block]:
+            self.assertIn(f"aws_cloudwatch_metric_alarm.{name}", listed)
         errors = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "runner_app_errors"')[1].split("\n}\n")[0]
         self.assertNotIn("runner_stall_actions", errors, "the errors alarm stays on email")
         self.assertIn("runner_stall_actions = [aws_sns_topic.cost_alerts.arn, data.aws_sns_topic.dolphin_alerts.arn]", APP_TF)
@@ -1923,6 +1929,14 @@ class Issue991Tests(unittest.TestCase):
                      "if length(local.runner_stall_alarm_arns) > 0"):
             self.assertIn(line, stmt)
         self.assertIn("], local.dolphin_alerts_runner_statement)", sec)
+
+    def test_the_front_takes_two_merge_queue_runs_at_once_and_a_throttle_alarms(self):
+        front = FRONT_TF.split('resource "aws_lambda_function" "runner_webhook_front" {')[1].split("\n}\n")[0]
+        reserved = int(re.search(r"reserved_concurrent_executions = (\d+)", front).group(1))
+        self.assertGreaterEqual(reserved, 2 * 50)
+        alarm = FRONT_TF.split('resource "aws_cloudwatch_metric_alarm" "runner_webhook_front_throttles" {')[1].split("\n}\n")[0]
+        for line in ('metric_name         = "Throttles"', "threshold           = 0", "evaluation_periods  = 1"):
+            self.assertIn(line, alarm)
 
     def test_each_mac_runner_down_half_an_hour_alarms(self):
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "mac_runner_down" \{.*?\n\}', APP_TF, re.S).group()
