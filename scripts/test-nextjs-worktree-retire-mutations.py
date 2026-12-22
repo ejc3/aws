@@ -62,6 +62,8 @@ ROWS = [
      "test_a_process_that_exits_during_the_look_does_not_stop_it"),
     ("what a group may open", [("info.st_mode & 0o070 and", "False and")],
      "test_what_is_closed_to_the_account_does_not_stop_the_listing"),
+    ("what an access list may open", [('or "system.posix_acl_access" in os.listxattr(path)', "")],
+     "test_what_is_closed_to_the_account_does_not_stop_the_listing"),
     ("a snapshot's own date", [('own = entry["snapshot"] if entry["type"] == "file-history-snapshot" else entry', "own = entry")],
      "test_a_snapshot_has_the_date_inside_it"),
     ("one line past the limit", [("                if len(out) > limit:", "                if len(out) > limit and not each:")],

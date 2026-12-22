@@ -1345,10 +1345,11 @@ def named_in(data, names):
 
 
 def closed(path):
-    """The account cannot use it, not even through a group: as_owner() leaves those out, so they are asked for here."""
+    """The account cannot use it, not even through a group or an access list, which as_owner() leaves out."""
     try:
         info, user = os.stat(path), pwd.getpwuid(os.geteuid())
         return not (info.st_mode & 0o070 and info.st_gid in os.getgrouplist(user.pw_name, user.pw_gid)
+                    or "system.posix_acl_access" in os.listxattr(path)
                     or any(os.access(path, way, effective_ids=True) for way in (os.R_OK, os.X_OK)))
     except (OSError, KeyError):
         return False
@@ -1416,10 +1417,8 @@ def claims(home, uid, device, wanted, since):
     needles = [word for name in sorted(names) for word in ("-e", os.fsdecode(name))]
 
     def grep(options, files, limit=None, each=None):
-        # A busy machine still gets through 16 MiB of a long record in a second.
-        longest = max((os.path.getsize(f) for f in files if os.path.exists(f)), default=0) if each else 0
         out = run(home, ["/usr/bin/grep", "-a", "-F", *options, *needles, "--", *files],
-                  timeout=RANK_SECONDS / 2 + longest / 2**24, limit=limit, ok=(0, 1), each=each)
+                  timeout=RANK_SECONDS / 2, limit=limit, ok=(0, 1), each=each)
         if out is not None:
             return out
         # A record may be deleted or replaced while this runs; one that is still there must be readable.

@@ -59,6 +59,13 @@ def render_installer(job):
 
 
 class HostCleanup(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        owed = patch.object(host, "OWED", Path(folder.name) / "owed")
+        owed.start()
+        self.addCleanup(owed.stop)
+
     def test_installed_calendar_checks_on_consecutive_hours_across_midnight(self):
         installer = (Path(__file__).resolve().parents[1] / "nextjs-worktree-prune.tf").read_text()
         calendar = next(line.strip().removeprefix("OnCalendar=") for line in installer.splitlines()
@@ -159,15 +166,15 @@ class HostCleanup(unittest.TestCase):
             self.assertEqual([mode for account, mode in asked if account == "ubuntu"],
                              ["--watch", "--tidy", "--list", "--remove", "--clean-builds"])
             self.assertEqual({mode for account, mode in asked if account == "ejc3"}, {fails[0][1]})
+            (host.OWED / "ejc3").unlink(missing_ok=True)
 
-    def test_a_watch_that_could_not_be_restarted_keeps_the_account(self):
-        # A host process is there at the look before the first removal only, and the restart fails.
-        def main(looks, clock=None):
+    def test_a_watch_still_to_be_restarted_is_not_forgotten(self):
+        def main(looks, fails=(), clock=None):
             asked = []
 
-            def query(account, mode, *rest, seconds=None):
-                asked.append(mode if seconds is None else (mode, seconds))
-                if mode == "--unwatch":
+            def query(account, mode, *rest):
+                asked.append(mode)
+                if mode in fails:
                     raise host.AccountWorkerFailed("no")
                 return {"--list": self.listed(("a" * 64, 1), ("b" * 64, 2)), "--remove": {"status": "held"},
                         "--tidy": dict.fromkeys(host.TIDY_KEYS, 0)}.get(mode, {})
@@ -180,18 +187,22 @@ class HostCleanup(unittest.TestCase):
             ), patch.object(host, "query_worker", query), patch.object(
                 host.time, "monotonic", side_effect=clock or time.monotonic
             ), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
-                    self.assertRaises(SystemExit):
+                    contextlib.suppress(SystemExit):
                 host.main()
             return asked
 
-        self.assertEqual(main([False, False, False, True]), ["--watch", "--tidy", "--list", "--unwatch"])
-        # It is asked for even once the run's time is up.
+        whole = ["--watch", "--tidy", "--list", "--remove", "--remove"]
+        self.assertEqual(main([]), whole)
+        # A host process is there only at the look before the first removal, and the restart fails.
+        self.assertEqual(main([False, False, False, True], ["--unwatch"]), ["--watch", "--tidy", "--list", "--unwatch"])
+        # The process has gone by the next run, which owes the restart before anything else.
+        self.assertEqual(main([], ["--unwatch"]), ["--unwatch"])
+        self.assertEqual(main([])[0], "--unwatch")
+        self.assertEqual(main([]), whole)
+        # Seen once the run's time is up: no worker starts, and the next run owes it.
         now = iter([0])
-        self.assertEqual(main([True], lambda: next(now, host.RUN_SECONDS)), [("--unwatch", host.LATE_SECONDS)])
-        now = iter([0])
-        self.assertEqual(main([True], lambda: next(now, host.LAST_SECONDS + 1)), [])
-        self.assertLess(host.RUN_SECONDS + host.COMMAND_SECONDS + 10, host.LAST_SECONDS)
-        self.assertLess(host.LAST_SECONDS + host.LATE_SECONDS + 5, 45 * 60)
+        self.assertEqual(main([True], clock=lambda: next(now, host.RUN_SECONDS)), [])
+        self.assertEqual(main([])[0], "--unwatch")
 
     def test_no_worker_starts_once_the_run_s_time_is_up(self):
         for calls in range(1, 8):

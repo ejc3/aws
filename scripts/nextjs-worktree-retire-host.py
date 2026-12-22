@@ -25,11 +25,10 @@ MAX_HOST_PIDS = 8192
 MAX_HOST_LINKS = 65536
 # No worker call starts after this many seconds of the run; one call takes at
 # most COMMAND_SECONDS + 10, which keeps the whole run inside the unit's
-# 45-minute TimeoutStartSec. Only a watch may still be restarted after it, which
-# deletes one file: LATE_SECONDS each, and none after LAST_SECONDS.
+# 45-minute TimeoutStartSec.
 RUN_SECONDS = 30 * 60
-LATE_SECONDS = 30
-LAST_SECONDS = 43 * 60
+# A file named for each account whose watch has yet to be started again. Until it is, that account counts as busy.
+OWED = Path("/var/lib/nextjs-worktree-prune/watch-to-restart")
 # At most this many worktrees of one account go in one run, whatever the scan says:
 # a wrong clock or a wrong check stays small, and each removal can be undone.
 MAX_REMOVALS = 20
@@ -103,9 +102,9 @@ def worker_command(account, args):
             f"--setenv=HOME=/home/{account}", f"--setenv=PATH={USER_PATH}", *python]
 
 
-def query_worker(account, *args, seconds=COMMAND_SECONDS + 10):
+def query_worker(account, *args):
     """Bound stdout from the account; do not treat it as trusted host commands."""
-    end = time.monotonic() + seconds
+    end = time.monotonic() + COMMAND_SECONDS + 10
     data = bytearray()
     with WORKER.open("rb") as script, subprocess.Popen(
         worker_command(account, args), stdin=script, stdout=subprocess.PIPE,
@@ -361,15 +360,20 @@ def main():
         def busy_accounts(names):
             """Host processes come and go unseen by the worker's hourly watch, so it starts again after one."""
             found = host_busy_accounts(names)
-            for account in sorted(found) if args.apply else ():
+            if not args.apply:
+                return found
+            OWED.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for account in found:
+                (OWED / account).touch()  # first, so that neither a failure nor the end of this run forgets it
+            found |= {account for account in names if (OWED / account).exists()}
+            for account in sorted(found - incomplete):
                 try:
-                    if time.monotonic() > start + LAST_SECONDS:
-                        raise TimeoutError("no time left in this run")
-                    query_worker(account, "--unwatch", **({} if proceed() else {"seconds": LATE_SECONDS}))
+                    query(account, "--unwatch")
+                    (OWED / account).unlink()
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"nextjs-worktree-prune: {account}'s watch not restarted ({type(error).__name__})")
                     incomplete.add(account)
-            return found | incomplete & set(names)  # its watch still counts, wrongly: nothing of it may go
+            return found
 
         # The looks first, for every account: an hour without one starts an account's watch again.
         # Then nothing may stay half done, or held past its time.

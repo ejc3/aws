@@ -915,6 +915,9 @@ class DecisionTests(Fixture):
                 self.listing()
             with mock.patch.object(WORKER.os, "getgrouplist", return_value=[]):
                 self.assertEqual(len(self.list()), 1)
+                with mock.patch.object(WORKER.os, "listxattr", return_value=["system.posix_acl_access"]), \
+                        self.assertRaises(WORKER.Incomplete):
+                    self.listing()
             grouped.chmod(0)
         tool.chmod(0o700)
         self.assertEqual(self.listing()["kept"], {"claimed": 1})
