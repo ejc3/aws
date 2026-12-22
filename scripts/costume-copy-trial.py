@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""The trial copy for Costume Party's move between accounts (issue #1212), on the made-up buckets of
+costume-copy-trial.tf only. Administration runs it on a jumpbox. It needs a boto3 that knows the exclusion filter
+(1.45.6 does):
+
+  terraform output -json costume_copy_trial > trial.json
+  uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json fill       # once: the made-up files
+  uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json ready      # daily: has S3 expired expire/ yet?
+  uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json copy not   # then once for each way
+  uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json copy deny
+
+`copy` sets the replication rule, copies what is there with a batch job, compares, runs the same job again (a retry must
+change nothing), then changes files on the older side with replication on and compares once more. It prints a report and
+keeps it in the trial's work bucket. Exit codes: 0 done and every question answered yes; 1 failed; 2 wrong use; 3 not
+ready yet; 4 done, and at least one answer is no (that is a result, not a fault).
+"""
+import csv
+import hashlib
+import io
+import json
+import sys
+import time
+import urllib.parse
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+EXCLUDED = "holdem/"
+HANG = 6 * 3600  # one guard for each wait: it names what never came
+MANY, MANY_BYTES = 3000, 20_000
+LARGE, LARGE_BYTES = 20, 13_000_000
+
+
+# ---------------------------------------------------------------------------------------------- plain parts (tested)
+def included(key):
+    return not key.startswith(EXCLUDED)
+
+
+def kind(row, expired=()):
+    """What a stored version is, for the report: each kind is a question of its own."""
+    if row["marker"]:
+        if row["id"] == "null":
+            return "marker with the id null"
+        return "marker made by S3's own expiry" if (row["key"], row["id"]) in expired else "marker made by a delete"
+    return "file with the id null" if row["id"] == "null" else "file"
+
+
+def compare(source, copy, expired=()):
+    """Every version by key and id, on both sides. Which one is the newest is a question of its own (`visible`): one
+    marker left out changes it for a file that came across whole."""
+    a = {(r["key"], r["id"]): r for r in source if included(r["key"])}
+    b = {(r["key"], r["id"]): r for r in copy}
+    kinds = {}
+    samples = []
+    for at in sorted(a):
+        row = a[at]
+        tally = kinds.setdefault(kind(row, expired), {"same": 0, "missing": 0, "different": 0})
+        other = b.get(at)
+        wrong = ["missing"] if other is None else [f for f in ("marker", "at", "size", "sha256") if row[f] != other[f]]
+        tally["same" if not wrong else "missing" if other is None else "different"] += 1
+        if wrong and len(samples) < 40:
+            samples.append({"key": at[0], "id": at[1], "kind": kind(row, expired), "wrong": wrong})
+    return {
+        "kinds": kinds,
+        "extra": sorted([list(at) for at in b if at not in a and included(at[0])])[:40],
+        "excluded_that_crossed": sorted([list(at) for at in b if not included(at[0])])[:40],
+        "samples": samples,
+    }
+
+
+def visible(rows):
+    """What a plain read finds: each key whose newest version is a file, and which version that is."""
+    return sorted([r["key"], r["id"]] for r in rows if r["latest"] and not r["marker"] and included(r["key"]))
+
+
+def answers(first, again, seen, gone):
+    """The questions of issue #1212, each yes or no, from the comparisons after the copy, the retry and the changes."""
+    def whole(result, name):
+        t = result["kinds"].get(name)
+        return bool(t) and t["missing"] == 0 and t["different"] == 0
+
+    return {
+        "every file kept its version id, date and content": whole(first, "file"),
+        "files with the id null came across": whole(first, "file with the id null"),
+        "delete markers came across": whole(first, "marker made by a delete"),
+        "delete markers with the id null came across": whole(first, "marker with the id null"),
+        "delete markers made by S3's own expiry came across": whole(first, "marker made by S3's own expiry"),
+        "a plain read finds the same files on both sides": seen["source"] == seen["copy"],
+        "nothing under holdem/ crossed": not (first["excluded_that_crossed"] or again["excluded_that_crossed"] or seen["excluded_later"]),
+        "nothing is on the newer side that was not on the older": not first["extra"],
+        "running the copy again changed nothing": first == again,
+        "changes made during the copy came across": seen["changes_arrived"],
+        "a version deleted for good on the older side is found by the comparison": gone,
+    }
+
+
+def manifest(bucket, rows):
+    """The list of what to copy, as S3 Batch reads it: bucket, key (URL-encoded), version id."""
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    for r in rows:
+        if included(r["key"]):
+            w.writerow([bucket, urllib.parse.quote(r["key"], safe="/"), r["id"]])
+    return out.getvalue().encode()
+
+
+def rule(way, copy, copy_account, role):
+    where = {"Not": {"Prefix": EXCLUDED}} if way == "not" else {"Prefix": ""}
+    return {
+        "Role": role,
+        "Rules": [{
+            "ID": "trial", "Priority": 1, "Status": "Enabled", "Filter": where,
+            "DeleteMarkerReplication": {"Status": "Enabled"},
+            "Destination": {"Bucket": f"arn:aws:s3:::{copy}", "Account": copy_account},
+        }],
+    }
+
+
+def tasks(report_rows):
+    """A completion report's outcomes, counted. Its columns: bucket, key, version, status, error, http, result."""
+    out = {}
+    for r in report_rows:
+        name = " ".join(x for x in (r[3], r[4]) if x)
+        out[name] = out.get(name, 0) + 1
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------- AWS
+class Aws:
+    """Clients as the trial's own roles, never as administration; made again before their hour is over."""
+
+    def __init__(self, conf):
+        import boto3
+        from botocore.config import Config
+        self.boto3, self.conf, self.made, self.at = boto3, conf, {}, 0
+        self.config = Config(retries={"max_attempts": 10, "mode": "standard"}, max_pool_connections=40)
+
+    def _as(self, session, role):
+        c = session.client("sts").assume_role(RoleArn=role, RoleSessionName="costume-copy-trial")["Credentials"]
+        return self.boto3.Session(c["AccessKeyId"], c["SecretAccessKey"], c["SessionToken"], region_name=self.conf["region"])
+
+    def get(self, name):
+        if time.monotonic() - self.at > 40 * 60:
+            here = self.boto3.Session(region_name=self.conf["region"])
+            older = self._as(self._as(here, self.conf["admin"]["source"]), self.conf["operator"])
+            newer = self._as(self._as(here, self.conf["admin"]["copy"]), self.conf["reader"])
+            self.made = {"source": older.client("s3", config=self.config), "jobs": older.client("s3control", config=self.config),
+                         "copy": newer.client("s3", config=self.config)}
+            self.at = time.monotonic()
+        return self.made[name]
+
+
+def wait(what, look, every=10):
+    """Asks S3 until `look` answers: there is no event to wait on in an account with nothing else in it."""
+    end = time.monotonic() + HANG
+    while True:
+        got = look()
+        if got:
+            return got
+        if time.monotonic() > end:
+            raise TimeoutError(f"never came: {what}")
+        time.sleep(every)
+
+
+def stored(client, bucket, contents=True, known=None):
+    """Every version in the bucket. `known`: contents already read, by key, id and size (a version never changes)."""
+    rows = []
+    for page in client.get_paginator("list_object_versions").paginate(Bucket=bucket):
+        for v in page.get("Versions", []):
+            rows.append({"key": v["Key"], "id": v["VersionId"], "latest": v["IsLatest"], "marker": False,
+                         "size": v["Size"], "at": v["LastModified"].isoformat(), "sha256": None})
+        for m in page.get("DeleteMarkers", []):
+            rows.append({"key": m["Key"], "id": m["VersionId"], "latest": m["IsLatest"], "marker": True,
+                         "size": 0, "at": m["LastModified"].isoformat(), "sha256": None})
+    known = {} if known is None else known
+
+    def read(r):
+        at = (r["key"], r["id"], r["size"])
+        if at not in known:
+            h = hashlib.sha256()
+            for part in client.get_object(Bucket=bucket, Key=r["key"], VersionId=r["id"])["Body"].iter_chunks(1 << 20):
+                h.update(part)
+            known[at] = h.hexdigest()
+        r["sha256"] = known[at]
+
+    if contents:
+        with ThreadPoolExecutor(32) as pool:
+            list(pool.map(read, [r for r in rows if not r["marker"] and included(r["key"])]))
+    return rows
+
+
+def content(name, size=200):
+    return (hashlib.sha256(name.encode()).digest() * (size // 32 + 1))[:size]
+
+
+def fill(s3, bucket, many=MANY, large=LARGE):
+    put = lambda key, body=None: s3.put_object(Bucket=bucket, Key=key, Body=content(key) if body is None else body)
+    delete = lambda key: s3.delete_object(Bucket=bucket, Key=key)
+    versioning = lambda status: s3.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": status})
+    if s3.list_object_versions(Bucket=bucket, MaxKeys=1).get("Versions"):
+        raise SystemExit(f"{bucket} is not empty: it is filled once")
+    # Before versioning: the id "null".
+    put("null-id/kept")
+    put("null-id/written-again")
+    put("null-id/deleted")
+    versioning("Enabled")
+    wait("versioning on", lambda: s3.get_bucket_versioning(Bucket=bucket).get("Status") == "Enabled")
+    probe = lambda: put("null-id/written-again", b"second").get("VersionId", "null") != "null"
+    wait("a version id on a new file", probe)
+    delete("null-id/deleted")
+    # A marker with the id "null": a delete while versioning is suspended.
+    versioning("Suspended")
+    wait("versioning suspended", lambda: put("null-id/marker").get("VersionId", "null") == "null")
+    delete("null-id/marker")
+    versioning("Enabled")
+    wait("versioning on again", lambda: put("null-id/after", b"x").get("VersionId", "null") != "null")
+    for body in (b"one", b"two", b"two", b"three"):  # two versions with the same content
+        put("rooms/ROOM.json", body)
+    put("rooms/DELETED.json")
+    delete("rooms/DELETED.json")
+    put("rooms/BACK.json", b"before")
+    delete("rooms/BACK.json")
+    put("rooms/BACK.json", b"after")
+    delete("rooms/ONLY-A-MARKER.json")
+    for key in ("top-level", "unknown/deep/er", "holdem", "holdem-other/x", "other/holdem/x", "HOLDEM/x",
+                "odd names/a b+c%20d&é,\"q\".json", "empty"):
+        put(key, b"" if key == "empty" else None)
+    for key in ("holdem/rooms/A.json", "holdem/x"):
+        put(key)
+    put("holdem/x", b"second")
+    delete("holdem/x")
+    for i in range(5):
+        put(f"expire/clip-{i}")
+    with ThreadPoolExecutor(32) as pool:
+        list(pool.map(lambda i: put(f"many/{i % 500}", content(f"many {i}", MANY_BYTES)), range(many)))
+        list(pool.map(lambda i: put("rooms/LARGE.json", content(f"large {i}", LARGE_BYTES)), range(large)))
+
+
+def expired(rows):
+    """The markers S3 made itself: only it deletes anything under expire/."""
+    return {(r["key"], r["id"]) for r in rows if r["marker"] and r["key"].startswith("expire/")}
+
+
+def batch(aws, conf, way, rows, step):
+    s3, bucket, work = aws.get("source"), conf["source"][way], conf["work"]
+    name = f"lists/{way}-{step}-{uuid.uuid4().hex[:8]}.csv"
+    etag = s3.put_object(Bucket=work, Key=name, Body=manifest(bucket, rows))["ETag"]
+    start = time.monotonic()
+    job = aws.get("jobs").create_job(
+        AccountId=conf["account"], ConfirmationRequired=False, Priority=1, RoleArn=conf["batch"], ClientRequestToken=uuid.uuid4().hex,
+        Operation={"S3ReplicateObject": {}},
+        Manifest={"Spec": {"Format": "S3BatchOperations_CSV_20180820", "Fields": ["Bucket", "Key", "VersionId"]},
+                  "Location": {"ObjectArn": f"arn:aws:s3:::{work}/{name}", "ETag": etag}},
+        Report={"Bucket": f"arn:aws:s3:::{work}", "Format": "Report_CSV_20180820", "Enabled": True,
+                "Prefix": f"reports/{way}-{step}", "ReportScope": "AllTasks"})["JobId"]
+
+    def ended():
+        j = aws.get("jobs").describe_job(AccountId=conf["account"], JobId=job)["Job"]
+        return j if j["Status"] in ("Complete", "Failed", "Cancelled") else None
+
+    j = wait(f"the end of the batch job ({way}, {step})", ended)
+    seconds = round(time.monotonic() - start)
+    if j["Status"] != "Complete":
+        raise RuntimeError(f"the batch job {j['Status']}: {json.dumps(j.get('FailureReasons', []))}")
+    lines = []
+    for page in aws.get("source").get_paginator("list_objects_v2").paginate(Bucket=work, Prefix=f"reports/{way}-{step}/job-{job}/results/"):
+        for o in page.get("Contents", []):
+            body = aws.get("source").get_object(Bucket=work, Key=o["Key"])["Body"].read().decode()
+            lines += [r for r in csv.reader(io.StringIO(body)) if r]
+    return {"seconds": seconds, "asked": sum(included(r["key"]) for r in rows), "tasks": tasks(lines)}
+
+
+def copy(aws, conf, way):
+    source, target = conf["source"][way], conf["copy"][way]
+    s3 = aws.get("source")
+    gone_by_expiry = expired(stored(s3, source, contents=False))
+    if len({k for k, _ in gone_by_expiry}) < 5:
+        return None
+    s3.put_bucket_replication(Bucket=source, ReplicationConfiguration=rule(
+        way, target, conf["admin"]["copy"].split(":")[4], conf["replication"][way]))
+
+    # The rule is on once a new file crosses.
+    def crossed():
+        # A file put before the rule had spread is never copied, so each look puts one more.
+        s3.put_object(Bucket=source, Key=f"probe/{uuid.uuid4().hex}", Body=b"probe")
+        return any(r["key"].startswith("probe/") for r in stored(aws.get("copy"), target, contents=False))
+    wait("a new file on the newer side", crossed)
+
+    seconds, known_source, known_copy = {}, {}, {}
+
+    def both(step):
+        start = time.monotonic()
+        a = stored(aws.get("source"), source, known=known_source)
+        b = stored(aws.get("copy"), target, known=known_copy)
+        seconds[f"compare, {step}"] = round(time.monotonic() - start)
+        return a, b
+
+    before = stored(aws.get("source"), source, contents=False)
+    first_job = batch(aws, conf, way, before, "first")
+    a, b = both("first (every byte read)")
+    first = compare(a, b, gone_by_expiry)
+    seen = {"source": visible(a), "copy": visible(b)}
+    again_job = batch(aws, conf, way, before, "again")
+    a, b = both("again (contents known)")
+    again = compare(a, b, gone_by_expiry)
+
+    # Now as if people were still using the older side.
+    s3 = aws.get("source")
+    start = time.monotonic()
+    late = s3.put_object(Bucket=source, Key="rooms/ROOM.json", Body=b"late")["VersionId"]
+    marker = s3.delete_object(Bucket=source, Key="rooms/BACK.json")["VersionId"]
+    s3.put_object(Bucket=source, Key="holdem/rooms/LATE.json", Body=b"late")
+    doomed = next(r for r in a if r["key"] == "many/0" and not r["latest"] and not r["marker"])
+    s3.delete_object(Bucket=source, Key=doomed["key"], VersionId=doomed["id"])
+
+    def status():
+        said = aws.get("source").head_object(Bucket=source, Key="holdem/rooms/LATE.json").get("ReplicationStatus", "none")
+        return said if said != "PENDING" else None
+
+    def arrived():
+        return {late, marker} <= {r["id"] for r in stored(aws.get("copy"), target, contents=False)}
+
+    try:
+        wait("the late changes on the newer side", arrived)
+        seen["changes_arrived"] = True
+        seconds["changes to arrive"] = round(time.monotonic() - start)
+    except TimeoutError:
+        seen["changes_arrived"] = False
+    held = wait("what S3 says of a new file under holdem/", status)
+    a, b = both("last (only what changed read)")
+    last = compare(a, b, gone_by_expiry)
+    seen["excluded_later"] = last["excluded_that_crossed"]
+    said = answers(first, again, seen, [doomed["key"], doomed["id"]] in last["extra"])
+    return {
+        "way": way, "answers": said, "seconds": seconds, "jobs": {"first": first_job, "again": again_job},
+        "versions": len(before), "bytes": sum(r["size"] for r in before if included(r["key"])),
+        "a new file under holdem/ is marked": held,
+        "first": first, "again": again, "last": last,
+        "found on one side only": [x for x in seen["source"] + seen["copy"] if (x in seen["source"]) != (x in seen["copy"])][:40],
+    }
+
+
+def main(argv):
+    if len(argv) not in (2, 3) or argv[1] not in ("fill", "ready", "copy") or (argv[1] == "copy") != (len(argv) == 3):
+        print(__doc__, file=sys.stderr)
+        return 2
+    with open(argv[0]) as f:
+        conf = json.load(f)
+    names = [*conf["source"].values(), *conf["copy"].values(), conf["work"]]
+    if not all(n.startswith("costume-copy-trial-") for n in names):
+        print("refused: these are not the trial's buckets", file=sys.stderr)
+        return 2
+    aws = Aws(conf)
+    if argv[1] == "fill":
+        for way, bucket in conf["source"].items():
+            fill(aws.get("source"), bucket)
+            print(f"{way}: filled")
+        print("Now S3 has to expire expire/ by itself, which takes a day or two: `ready` says when.")
+        return 0
+    if argv[1] == "ready":
+        waiting = [w for w, b in conf["source"].items() if len({k for k, _ in expired(stored(aws.get("source"), b, contents=False))}) < 5]
+        print("not yet: " + ", ".join(waiting) if waiting else "ready")
+        return 3 if waiting else 0
+    if argv[2] not in conf["source"]:
+        print("the way is one of: " + ", ".join(sorted(conf["source"])), file=sys.stderr)
+        return 2
+    report = copy(aws, conf, argv[2])
+    if report is None:
+        print("not yet: S3 has not expired expire/")
+        return 3
+    text = json.dumps(report, indent=2, ensure_ascii=False)
+    aws.get("source").put_object(Bucket=conf["work"], Key=f"trial-{argv[2]}.json", Body=text.encode())
+    print(text)
+    for question, yes in report["answers"].items():
+        print(("yes  " if yes else "NO   ") + question)
+    return 0 if all(report["answers"].values()) else 4
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

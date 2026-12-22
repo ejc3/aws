@@ -534,6 +534,9 @@ jobs:
       - name: "Costume Party's staging host: Access on the sign-in path only, the server's paths exactly, the token to the Dolphin account (dolphin-costume.tf)"
         run: python3 -S -B scripts/test-dolphin-costume.py
 
+      - name: "The trial copy for Costume's move: its own buckets only, and a report that says no (costume-copy-trial.tf)"
+        run: python3 -S -B scripts/test-costume-copy-trial.py
+
       - name: "fcvm.dev: DNSSEC, DNS-only token, coordinator tunnel behind Access, staging only (fcvm-dev.tf)"
         run: python3 -S -B scripts/test-fcvm-dev.py
 
