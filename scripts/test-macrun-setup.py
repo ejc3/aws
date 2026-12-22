@@ -98,6 +98,23 @@ class MacRunSetupTests(unittest.TestCase):
         self.assertIn("0 valid identities found", ssh_calls[1]["stdin"])
         self.assertEqual(gh_calls, [])
 
+    def test_verify_passes_only_the_xcode_the_jobs_are_pinned_to(self):
+        # The part of the remote check that reads Xcode, run here with a stand-in xcodebuild.
+        _, ssh_calls, _ = self.run_script(["macrun-unit-17", "runner@100.79.165.111", "--verify"])
+        check = ssh_calls[0]["stdin"]
+        part = check[check.index("fail() {"):].splitlines()[0] + "\n" + check[check.index("xcode=$("):check.index("read -r runtime_id")]
+        for version, build, status, passes in (
+            ("27.2", "27B52", 0, True),
+            ("27.3", "27C47", 0, False),  # macrun-unit-17 on 2026-12-22
+            ("27.2", "27B40", 0, False),
+            ("27.2", "27B52", 1, False),
+        ):
+            fake = f"xcodebuild() {{ printf 'Xcode {version}\\nBuild version {build}\\n'; return {status}; }}\n"
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", fake + part], capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, passes, (version, build, status, result.stderr))
+            if not passes:
+                self.assertIn("FAIL: ", result.stderr)
+
     def test_register_verifies_first_and_stages_with_unit_label_only(self):
         result, ssh_calls, gh_calls = self.run_script(["macrun-unit-17", "runner@100.79.165.111", "--register"])
         self.assertEqual(result.returncode, 0, result.stderr)

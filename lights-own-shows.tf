@@ -153,12 +153,20 @@ resource "aws_s3_bucket_policy" "lights_own_shows_archive" {
         Condition = { Bool = { "aws:SecureTransport" = "false" } }
       },
       {
-        # Delete protection: a version leaves only by the lifecycle above or by administration.
-        Sid       = "OnlyAdministrationRemovesVersionsOrChangesTheRules"
+        # Delete protection: a version leaves only by the lifecycle above, by administration, or by the erasure job for
+        # an account that asked to be deleted (lights-erasure.tf).
+        Sid       = "OnlyAdministrationAndTheErasureJobRemoveVersions"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:DeleteObjectVersion"
+        Resource  = "${aws_s3_bucket.lights_own_shows_archive.arn}/*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure["stage"].arn]) } }
+      },
+      {
+        Sid       = "OnlyAdministrationChangesTheRules"
         Effect    = "Deny"
         Principal = "*"
         Action = [
-          "s3:DeleteObjectVersion",
           "s3:PutBucketVersioning",
           "s3:PutLifecycleConfiguration",
           "s3:PutBucketPolicy",

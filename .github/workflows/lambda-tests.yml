@@ -409,6 +409,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-maps-planner.py
       - name: Lights photos of gear (private R2, versioned archive in the constellation account, one user with Rekognition and the archive prefix)
         run: python3 -S -B scripts/test-lights-gear-photos.py
+      - name: "Lights deletions: only the job and administration remove an archive's versions, the site's key adds a record and nothing more, and the job's code is the reviewed file"
+        run: python3 -S -B scripts/test-lights-erasure.py
       - name: Lights nightly backups (private R2, 31-day lifecycle inside the 30-day deletion bound, admin-only operator secret)
         run: python3 -S -B scripts/test-lights-backups.py
       - name: dolphin-films credentials (production for administration only, non-production for the metal dev role)
