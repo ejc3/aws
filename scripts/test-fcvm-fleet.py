@@ -2848,7 +2848,7 @@ class StartsHostTests(unittest.TestCase):
         for part in ('.build.boot_params), "numa=off")', ".generation >= local.fcvm_fleet_starts_first_generation, false) : false"):
             self.assertIn(part, gate)
         self.assertEqual(set(re.findall(r"data\.[\w.\[\]]+", gate)), {"data.aws_ssm_parameter.fcvm_ami_renders_release[0].value"})
-        self.assertRegex(TF, r"\n  fcvm_fleet_starts_first_generation = 2\n")
+        self.assertRegex(TF, r"\n  fcvm_fleet_starts_first_generation = 3\n")
 
     def test_the_coordinator_gets_the_class_in_its_environment_only_once_it_exists(self):
         self.assertIn('fcvm_fleet_starts_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.starts_template_names : "${r}:${t}"]])', TF)
