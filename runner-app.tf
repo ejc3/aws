@@ -1277,10 +1277,10 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
   treat_missing_data  = "notBreaching"
 }
 
-# What people feel: a job of any size without a host for over 5 minutes, not counting time when the pool was full. The
-# tick measures it (WaitingWithRoomSeconds) from the jobs it remembers, so it sees jobs whose host another job took,
-# which the reconcile's scan behind lq-starved often did not reach. From 11:22 to 12:42 on 2026-12-22 one job was left so
-# for 338 s, and perhaps a second one.
+# What people feel: a job of any size still queued after 5 minutes, not counting time when its repo was at a cap or the job
+# waited for the production or KVM lane. The tick measures it (WaitingWithRoomSeconds) from GitHub's own record of the job,
+# also when a host is said to be on its way, because another job may have taken that host. By the logs of 2026-12-22, 11:22
+# to 12:42, 4 to 9 of 422 jobs waited so long (the pool's size is known only every two minutes); the longest took 421 s.
 resource "aws_cloudwatch_metric_alarm" "app_runner_waiting_with_room" {
   count               = var.enable_github_runner ? 1 : 0
   alarm_name          = "github-app-runner-waiting-with-room-dolphin"
@@ -1288,7 +1288,7 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_waiting_with_room" {
   evaluation_periods  = 1
   datapoints_to_alarm = 1
   threshold           = 5 * 60
-  alarm_description   = "A queued [self-hosted, dolphin, ...] job has had no host for more than 5 minutes while the pool had free places. Read the github-app-runner-reconcile log for 'with room in the pool', which names the job."
+  alarm_description   = "A [self-hosted, dolphin, ...] job has been queued for more than 5 minutes with room in the pool. Read the github-app-runner-reconcile log for 'with room in the pool', which names the job."
   alarm_actions       = local.runner_stall_actions
   ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"

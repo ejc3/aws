@@ -2452,6 +2452,211 @@ class TickTests(unittest.TestCase):
             app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
         self.assertFalse(complete[0], "it is still unread")
 
+    def remember(self, app, repo=DOLPHIN, **state):
+        """What the last tick stored: runs {id: seconds since it was read}, jobs {id: (size, seconds old, run)}."""
+        t = int(NOW.timestamp())
+        kept = {"runs": {str(r): t - ago for r, ago in state.pop("runs", {}).items()},
+                "jobs": {str(j): [size, t - ago, str(run)] for j, (size, ago, run) in state.pop("jobs", {}).items()},
+                "on": {}, **state}
+        app.fake_dynamo.state[f"tick/{repo}"] = {"group": {"S": f"tick/{repo}"}, "state": {"S": json.dumps(kept)}}
+
+    def remembered(self, app, repo=DOLPHIN):
+        return json.loads(app.fake_dynamo.state[f"tick/{repo}"]["state"]["S"])
+
+    def answering(self, app, answers):
+        """GitHub, where a path that holds a key of `answers` gets that function's answer instead."""
+        fake = app.github
+        def github(method, path, pat, body=None):
+            for part, answer in answers.items():
+                if part in path:
+                    return answer()
+            return fake(method, path, pat, body)
+        app.github = github
+
+    def waited(self, app):
+        return self.metric(app, "WaitingWithRoomSeconds", "dolphin")
+
+    @staticmethod
+    def raising(error):
+        def answer():
+            raise error
+        return answer
+
+    def test_what_the_reconcile_left_waiting_is_kept_when_the_find_runs_out_of_time(self):
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        app.fake_dynamo.state[f"queue/{DOLPHIN}"] = {"group": {"S": f"queue/{DOLPHIN}"},
+            "at": {"N": str(int(NOW.timestamp()))}, "jobs": {"S": json.dumps({"77": ["lq", int(NOW.timestamp()) - 60]})}}
+        def late():
+            app.DEADLINE[0] = 0.0
+            raise app.OutOfTime("GitHub")
+        self.answering(app, {"/runs/5/jobs": late})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(set(app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False])), {"77"})
+
+    def test_a_failed_read_of_what_the_last_tick_saw_does_not_erase_it(self):
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        self.remember(app, runs={5: 200}, full=int(NOW.timestamp()) - 60)
+        before = app.fake_dynamo.state[f"tick/{DOLPHIN}"]["state"]["S"]
+        get = app.fake_dynamo.get_item
+        def failing(**kw):
+            if kw["Key"].get("group", {}).get("S", "").startswith("tick/"):
+                raise RuntimeError("throttled")
+            return get(**kw)
+        with mock.patch.object(app.fake_dynamo, "get_item", side_effect=failing):
+            self.tick(app)
+        self.assertEqual(app.fake_dynamo.state[f"tick/{DOLPHIN}"]["state"]["S"], before)
+        self.assertEqual(self.waited(app), 0, "when the pool was last full is not known, so nothing is claimed")
+
+    def test_a_run_that_cannot_be_read_does_not_stop_the_others(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=4, jobs=(41,))
+        self.queued_run(app, run=5, jobs=(51,))
+        self.remember(app, jobs={61: ("l", 90, 6)}, runs={6: 30})
+        self.queued_run(app, run=6, jobs=(61,))
+        self.answering(app, {"/runs/4/jobs": self.raising(urllib.error.HTTPError("u", 502, "bad gateway", {}, None))})
+        self.tick(app)
+        self.assertEqual(sorted(self.launched_jobs(ec2)), ["51", "61"])
+        state = self.remembered(app)
+        self.assertNotIn("4", state["runs"], "it was not read")
+        self.assertEqual(state["tried"]["4"], int(NOW.timestamp()), "and goes to the back of the line")
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertFalse(complete[0])
+
+    def test_when_github_refuses_every_run_the_tick_stops_asking_and_fails(self):
+        app, ec2, *_ = load_app()
+        for run in range(10, 30):
+            self.queued_run(app, run=run, jobs=(run * 10,))
+        asked = []
+        def refuse():
+            asked.append(1)
+            raise urllib.error.HTTPError("u", 403, "rate limited", {}, None)
+        self.answering(app, {"/jobs?filter=latest": refuse})
+        with self.assertRaises(RuntimeError):
+            self.tick(app)
+        self.assertEqual(len(asked), app.TICK_RUN_FAILURES)
+
+    def test_a_quiet_run_that_changed_and_was_not_read_leaves_the_queue_unread(self):
+        app, *_ = load_app()
+        self.quiet_run(app, 4, read_ago=600)
+        old = (NOW - timedelta(days=1)).isoformat()
+        listed = {"total_count": 1, "workflow_runs": [{"id": 4, "created_at": old, "updated_at": NOW.isoformat()}]}
+        self.answering(app, {"/runs?status=queued": lambda: listed})
+        complete = [None]
+        with mock.patch.object(app, "TICK_CALL_BUDGET", 2), contextlib.redirect_stdout(io.StringIO()):   # the two lists
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertFalse(complete[0])
+
+    def test_a_run_that_starts_while_the_tick_lists_is_not_taken_for_ended(self):
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51, 52))
+        self.remember(app, runs={5: 30}, jobs={51: ("l", 90, 5)})
+        first = [True]
+        def listing(status):
+            def answer():
+                here = status == ("queued" if first[0] else "in_progress")   # it moves after the first of the two lists
+                first[0] = False
+                runs = [{"id": 5, "created_at": (NOW - timedelta(minutes=2)).isoformat()}] if here else []
+                return {"total_count": len(runs), "workflow_runs": runs}
+            return answer
+        self.answering(app, {"/runs?status=queued": listing("queued"), "/runs?status=in_progress": listing("in_progress")})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("51", app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False]))
+
+    def test_slow_writes_of_what_the_tick_saw_leave_time_to_publish(self):
+        app, *_ = load_app()
+        for repo in (DOLPHIN, COLTON):
+            self.queued_run(app, run=5, jobs=(51,), repo=repo)
+        clock, start = [1000.0], 1000.0
+        put = app.fake_dynamo.put_item
+        def slow(**kw):
+            if kw["Item"].get("group", {}).get("S", "").startswith(("tick/", "quiet/")):
+                clock[0] += 11
+            return put(**kw)
+        class Context:
+            def get_remaining_time_in_millis(self):
+                return 60_000   # of which RESERVE_SECONDS are kept back
+        with mock.patch.object(app.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(app.fake_dynamo, "put_item", side_effect=slow), contextlib.redirect_stdout(io.StringIO()):
+            app.handler({"tick": True}, Context())
+        self.assertEqual(clock[0] - start, 11, "one write fits before the reserve, a second would not")
+
+    def waiting_job(self, app, minutes=20, size="l"):
+        """Job 51, queued for `minutes`, in a run the tick reads."""
+        self.queued_run(app, run=5, jobs=(51,), labels=["self-hosted", "dolphin", size])
+        app.github.jobs[5][0]["created_at"] = (NOW - timedelta(minutes=minutes)).isoformat()
+
+    def outcome(self, app, outcomes):
+        """deliver() answers this for each job."""
+        return mock.patch.object(app, "deliver", side_effect=lambda repo, cfg, subnets, job, size, **kw: {"outcome": outcomes[str(job["id"])]})
+
+    def test_a_job_at_the_kvm_cap_does_not_hide_another_that_waits(self):
+        app, *_ = load_app()
+        self.waiting_job(app)
+        self.queued_run(app, run=6, jobs=(61,))
+        with self.outcome(app, {"51": "launched", "61": "kvm cap"}):
+            self.tick(app)
+        self.assertEqual(self.waited(app), 1200)
+        with self.outcome(app, {"51": "cap", "61": "cap"}):
+            self.tick(app)
+        self.assertEqual(self.waited(app), 0, "the pool is full")
+
+    def test_a_wait_for_the_production_lane_is_not_a_wait_with_room(self):
+        app, *_ = load_app()
+        self.waiting_job(app)
+        for outcome in ("production lane busy", "launched"):   # the lane frees, and it launches
+            self.remember(app, **{k: v for k, v in (self.remembered(app) if f"tick/{DOLPHIN}" in app.fake_dynamo.state else {}).items()
+                                  if k in ("held", "full")})
+            with self.outcome(app, {"51": outcome}):
+                self.tick(app)
+            self.assertEqual(self.waited(app), 0, outcome)
+
+    def test_a_job_whose_host_seems_to_be_on_its_way_still_waits(self):
+        app, *_ = load_app()
+        self.waiting_job(app, minutes=6)
+        with mock.patch.object(app, "tick_covered", return_value={(DOLPHIN, "51")}):
+            _, log = self.tick(app)
+        self.assertEqual(self.waited(app), 360, "GitHub still lists it as queued: its host may have been taken")
+        self.assertIn("job 51 has waited 360 s with room in the pool", log)
+
+    def test_the_wait_counts_from_when_the_pool_was_last_full(self):
+        app, *_ = load_app()
+        self.waiting_job(app)
+        self.remember(app, full=int(NOW.timestamp()) - 90)
+        with self.outcome(app, {"51": "launched"}):
+            self.tick(app)
+        self.assertEqual(self.waited(app), 90)
+
+    def test_the_run_unread_the_longest_is_read_first_and_one_just_read_is_left(self):
+        app, *_ = load_app()
+        for run in (5, 6, 7, 8):
+            self.queued_run(app, run=run, jobs=(run * 10,))
+        self.remember(app, runs={5: 150, 6: 30, 7: 200, 8: 170})
+        self.tick(app)
+        read = [c[1].split("/")[-2] for c in app.github.calls if re.search(rf"/repos/{DOLPHIN}/actions/runs/\d+/jobs", c[1])]
+        self.assertEqual(read, ["7", "8", "5"])
+
+    def test_a_remembered_job_is_dropped_once_its_run_is_read_without_it_or_has_ended(self):
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        self.queued_run(app, run=6, jobs=(61,))
+        app.github.jobs[5][0]["status"] = "in_progress"
+        self.remember(app, runs={5: 200, 6: 30, 7: 30}, jobs={51: ("l", 90, 5), 61: ("l", 90, 6), 71: ("l", 90, 7)})
+        with contextlib.redirect_stdout(io.StringIO()):
+            found = app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False])
+        self.assertEqual(set(found), {"61"}, "51 started, and run 7 is in neither list")
+
+    def test_a_job_not_seen_queued_in_this_tick_is_not_said_to_wait(self):
+        app, *_ = load_app()
+        self.queued_run(app, run=5, jobs=())
+        self.remember(app, runs={5: 60}, jobs={51: ("l", 360, 5)})
+        with self.outcome(app, {"51": None}):
+            self.tick(app)
+        self.assertEqual(self.waited(app), 0, "it may have started since")
+
     def test_a_queue_with_a_quiet_run_long_unread_was_not_read_to_the_end(self):
         app, *_ = load_app()
         for run in range(1, 10):
