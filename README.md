@@ -349,8 +349,9 @@ runs twice a day and ends every manual snapshot:
 - **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
   `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
   date keeps the snapshot and fails every run until it is put right.
-- **One of a restored database, or with no first date,** ends the same way, and `family-prod-snapshot-unknown` says so twice a day:
-  its rows may be older than it is. If a restored database takes over the `family-prod` name, reconcile pending
+- **A snapshot of another database, or one with no original date,** can contain older restored rows. It expires on the normal
+  seven-day schedule unless the owner supplies both the incident reason and an explicit end date based on the restore point.
+  `family-prod-snapshot-unknown` reports it twice a day. If a restored database takes over the `family-prod` name, reconcile pending
   deletions against the restore point before resuming releases.
 
 A day without a clean run raises `family-prod-snapshot-expiry`. The alarms go to `family-alerts`, and the function cannot be
@@ -363,8 +364,8 @@ Before the first release, check:
   environment, are refused.
 - `family-prod-snapshot-expiry` runs clean when invoked by hand, and its alarm names the `family-alerts` topic.
 - **A hold is seen.** On synthetic data, take a snapshot named `family-prod-predeploy-<run>-<attempt>`, tag it
-  `family-snapshot-hold` with a reason, invoke the function, and see `family-prod-snapshot-held` arrive. If it does not, the
-  function cannot read the tags, and a held snapshot would be deleted.
+  `family-snapshot-hold` with a reason, invoke the function, and see `family-prod-snapshot-held` arrive. If it does not,
+  verify tag access and alarm delivery before enabling releases. A failed tag lookup leaves the snapshot in place and fails the run.
 - The function has one reserved slot, and a synchronous `{"action":"barrier"}` returns `{"phase":"drained"}`.
 - In the rollback drill, asking ECS for the revision it already runs returns the existing deployment's ID and restarts
   nothing. The broker relies on that when it recovers an unanswered release.

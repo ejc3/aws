@@ -30,6 +30,7 @@ resource "aws_iam_role_policy" "snapshots" {
     Statement = [
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.snapshots.arn}:*" },
       { Effect = "Allow", Action = "rds:DescribeDBSnapshots", Resource = ["${local.rds}:db:*", "${local.rds}:snapshot:*"] },
+      { Effect = "Allow", Action = "rds:ListTagsForResource", Resource = "${local.rds}:snapshot:*" },
       { Effect = "Allow", Action = "rds:DeleteDBSnapshot", Resource = "${local.rds}:snapshot:*" },
       {
         # its own mark, that it gave notice: never a tag that holds one
