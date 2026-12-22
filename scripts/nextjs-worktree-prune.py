@@ -1993,8 +1993,8 @@ def watch_note(home, uid, device):
     try:
         record = json.loads(bounded_file(home / ARCHIVE_DIR / WATCH, LOG_LIMIT, uid, device)[1])
         if 0 <= wall() - record["at"] <= WATCH_GAP:
-            return record["at"], dict(record["quiet"])
-    except (OSError, ValueError, KeyError, TypeError):
+            return record["at"], {path: float(since) for path, since in record["quiet"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return 0, {}
 
@@ -2110,8 +2110,9 @@ def resume(home, uid, device, state, inspect_all):
                 return "stranded"
             if not ours_to_drop:
                 # The folder was already gone: deleted by the last run, or moved by somebody, and then this is
-                # its record. It lets go of the branch; `git worktree prune` drops it if it leads nowhere.
+                # its record: it lets go of the branch, and stays, locked against a prune.
                 git(home, state["repository"], f"--git-dir={admin}", "update-ref", "--no-deref", "HEAD", state["commit"])
+                git(home, state["repository"], "worktree", "lock", "--", str(held))
                 return "finished"
             git(home, state["repository"], "worktree", "remove", "--force", "--force", "--", str(held))
         else:
@@ -2216,7 +2217,7 @@ note = held.with_name(held.name + ".json")
 if os.path.lexists(path):
     sys.exit(f"restore: {path} exists; move it aside first")
 listed = subprocess.run(["git", "-C", row["repository"], "worktree", "list", "--porcelain", "-z"], capture_output=True,
-                        text=True, check=True).stdout
+                        text=True, errors="surrogateescape", check=True).stdout
 if f"worktree {path}" in listed.split("\0"):
     sys.exit(f"restore: Git still has another worktree at {path}; if you moved it, run `git worktree repair` where it is")
 
@@ -2241,7 +2242,7 @@ def set_aside(folder):
     Git's record of it stays locked: a prune would take what is only staged there.
     """
     for link in Path(row["repository"], ".git/worktrees").glob("*/gitdir"):
-        if Path(link.read_text().rstrip("\n")).parent != folder:
+        if Path(os.fsdecode(link.read_bytes()).rstrip("\n")).parent != folder:
             continue
         record = link.parent
         head = quiet(f"--git-dir={record}", "rev-parse", "-q", "--verify", "HEAD^{commit}").stdout.strip()
@@ -2295,9 +2296,10 @@ if quiet("cat-file", "-e", commit + "^{commit}").returncode:
 set_aside(held)
 drop_state()
 # Built out of sight and moved into place whole, so that a restore cut short is never taken for a finished one.
-building = here / ".restoring" / held.name
+building = here / ".restoring" / f"{held.name}-{time.time_ns()}"
 building.parent.mkdir(mode=0o700, exist_ok=True)
-set_aside(building)
+for old in building.parent.glob(held.name + "-*"):
+    set_aside(old)
 tip = quiet("rev-parse", "-q", "--verify", "refs/heads/" + branch).stdout.strip() if branch else None
 if branch and not tip:
     added = git("worktree", "add", "-b", branch, "--", str(building), commit).returncode == 0

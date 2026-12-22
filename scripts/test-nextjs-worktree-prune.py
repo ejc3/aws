@@ -744,7 +744,8 @@ class DecisionTests(Fixture):
         self.tidy()
         self.assertEqual(self.listing()["kept"], {"watched": 1})
         # A note from the future, or one that makes no sense, is no watch either.
-        for text in (note.replace(b'"at": ', b'"at": 9'), b"{}", b"[", b'{"at": 1, "quiet": []}'):
+        for text in (note.replace(b'"at": ', b'"at": 9'), b"{}", b"[", b'{"at": 1, "quiet": []}',
+                     json.dumps({"at": self.later, "quiet": {str(self.home / "feature"): "x"}}).encode()):
             (self.archives / ".quiet.json").write_bytes(text)
             self.assertEqual(self.listing()["kept"], {"watched": 1})
         # While the clock is wrong nothing is noted.
@@ -2072,6 +2073,22 @@ class RetireTests(Fixture):
             self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
             self.tearDown(), self.doCleanups(), self.setUp()
 
+    def test_a_restore_cut_short_and_cleared_away_by_hand_can_be_run_again(self):
+        path = self.finished("feature")
+        self.gone(path)
+        # A name that is not text, elsewhere in the repository, is no obstacle either.
+        self.git(self.repo, "worktree", "add", "-q", "--detach", os.fsdecode(bytes(self.home) + b"/caf\xe9"))
+        tools = self.base / "tools"
+        tools.mkdir()
+        (tools / "tar").write_text("#!/bin/sh\nkill -9 $PPID\n")
+        (tools / "tar").chmod(0o755)
+        with mock.patch.dict(self.environment, PATH=f"{tools}:/usr/bin:/bin"):
+            self.assertEqual(self.restore(path).returncode, -9)
+        shutil.rmtree(self.archives / ".restoring")
+        back = self.restore(path)
+        self.assertEqual(back.returncode, 0, back.stderr)
+        self.assert_back(path)
+
     def test_a_restore_killed_after_its_move_is_unlocked_by_the_next_run(self):
         # Before the unlock, or already before Git has written down the new place.
         for noted in (True, False):
@@ -2141,8 +2158,14 @@ class RetireTests(Fixture):
         [held] = [h for h in self.held() if "." not in h]
         elsewhere = self.home / "elsewhere"
         (self.archives / ".removing" / held).rename(elsewhere)
+        (elsewhere / "plan").write_text("staged only\n")
+        self.git(elsewhere, "add", "plan")
+        (elsewhere / "plan").write_text("then overwritten\n")
+        (self.admin(elsewhere) / "gitdir").write_text(f"{self.archives}/.removing/{held}/.git\n")
         self.assertEqual(self.tidy(), {"finished": 1})
-        self.assertEqual(self.git(elsewhere, "status", "--porcelain"), b"")
+        self.git(self.repo, "worktree", "prune", "--expire=now")
+        self.git(self.repo, "gc", "-q", "--prune=now")
+        self.assertEqual(self.git(elsewhere, "show", ":plan"), b"staged only\n")
 
     def test_restoring_never_takes_another_worktree_s_place(self):
         path = self.finished("feature")
@@ -2183,7 +2206,8 @@ class RetireTests(Fixture):
         with mock.patch.dict(self.environment, PATH=f"{tools}:/usr/bin:/bin"):
             self.assertNotEqual(self.restore(path).returncode, 0)
         self.assertFalse(folder.exists())
-        self.tidy()  # the hourly run comes first
+        self.git(self.repo, "worktree", "prune", "--expire=now")
+        self.tidy()  # the hourly run comes before the next try
         self.git(self.repo, "worktree", "prune", "--expire=now")
         self.git(self.repo, "gc", "-q", "--prune=now")
         self.assertEqual(self.restore(path).returncode, 0)
