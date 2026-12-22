@@ -1,4 +1,4 @@
-"""Produce a fixed operational alert from a production CloudWatch SNS event."""
+"""Produce a fixed operational alert from a CloudWatch SNS event of Family's production or backup account."""
 
 import datetime
 import json
@@ -9,6 +9,11 @@ import urllib.request
 CATEGORIES = {
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
+    **{f"family-backup-dump-overdue-{region}": f"Database dump past its deletion date ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-backup-dump-unwatched-{region}": f"Nobody is checking old database dumps ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",

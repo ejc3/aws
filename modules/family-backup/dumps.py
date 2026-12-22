@@ -3,7 +3,8 @@
 Each dump holds everything people have since deleted, which Family promises is unreadable within 37 days
 of their asking. S3's lifecycle rules give no deadline, so they are the second line. `purge` deletes each
 version by its id once its 21-day lock is over. `watch` is another function, with a role that can only
-list: it reports the age of the oldest version left, and an alarm fires on that age or on its silence.
+list: it counts those past their date. An alarm fires on one overdue dump, whichever of the two saw it, and
+another on the watcher's silence.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,8 @@ import os
 PREFIX = "dumps/"
 # The lock's length (modules/dump-bucket), counted from the upload. S3 refuses an earlier deletion.
 LOCKED = timedelta(days=21)
+# Past its date, with the purge's four runs a day behind it.
+OVERDUE = timedelta(days=22)
 
 
 def versions(s3, bucket):
@@ -21,7 +24,7 @@ def versions(s3, bucket):
         yield from page.get("Versions", [])
 
 
-def purge(buckets, now):
+def purge(buckets, now, report=lambda *_: None):
     """`buckets`: (S3 client of its Region, name). One that fails does not keep the others."""
     deleted, problems = 0, []
     for s3, bucket in buckets:
@@ -30,6 +33,8 @@ def purge(buckets, now):
         except Exception as error:
             problems.append(f"{bucket} was not listed ({type(error).__name__})")
             continue
+        # said before they go: a late purge must not remove the evidence between two of the watcher's looks
+        report(bucket, "OverdueDumps", sum(now - v["LastModified"] >= OVERDUE for v in due))
         for version in due:
             try:
                 s3.delete_object(Bucket=bucket, Key=version["Key"], VersionId=version["VersionId"])
@@ -42,13 +47,19 @@ def purge(buckets, now):
     return {"deleted": deleted}
 
 
-def watch(buckets, now):
-    """The age in days of the oldest version in each bucket, 0 for an empty one."""
-    ages = {}
+def watch(buckets, now, report):
+    """Reports how many versions are past their date in each bucket, and that it looked."""
+    problems = []
     for s3, bucket in buckets:
-        oldest = min((v["LastModified"] for v in versions(s3, bucket)), default=now)
-        ages[bucket] = (now - oldest) / timedelta(days=1)
-    return ages
+        try:
+            overdue = sum(now - v["LastModified"] >= OVERDUE for v in versions(s3, bucket))
+        except Exception as error:  # the other bucket is still reported
+            problems.append(f"{bucket} was not listed ({type(error).__name__})")
+            continue
+        report(bucket, "OverdueDumps", overdue)
+        report(bucket, "Looked", 1)
+    if problems:
+        raise RuntimeError("; ".join(sorted(problems)))
 
 
 def _buckets():
@@ -58,16 +69,21 @@ def _buckets():
     return [(boto3.client("s3", region_name=region), bucket) for region, bucket in named.items()]
 
 
+def _report(now):
+    """CloudWatch reads the metric from the printed line (embedded metric format)."""
+    def report(bucket, name, value):
+        print(json.dumps({
+            "_aws": {"Timestamp": int(now.timestamp() * 1000), "CloudWatchMetrics": [{
+                "Namespace": "Family/Backup", "Dimensions": [["Bucket"]], "Metrics": [{"Name": name}]}]},
+            "Bucket": bucket, name: value}))
+    return report
+
+
 def purge_handler(event, context):
-    return purge(_buckets(), datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    return purge(_buckets(), now, _report(now))
 
 
 def watch_handler(event, context):
     now = datetime.now(timezone.utc)
-    for bucket, age in watch(_buckets(), now).items():
-        # CloudWatch reads the metric from this line (embedded metric format)
-        print(json.dumps({
-            "_aws": {"Timestamp": int(now.timestamp() * 1000), "CloudWatchMetrics": [{
-                "Namespace": "Family/Backup", "Dimensions": [["Bucket"]],
-                "Metrics": [{"Name": "OldestDumpDays"}]}]},
-            "Bucket": bucket, "OldestDumpDays": age}))
+    watch(_buckets(), now, _report(now))

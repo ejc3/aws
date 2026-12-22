@@ -2,8 +2,11 @@
 # no deadline. Two functions, so that a purge that lists wrongly, or not at all, is not also the one that says all is well.
 variable "alarm_topic_arn" {
   type        = string
-  default     = null
-  description = "Where the dump alarms go. Needed before the dumps hold anyone's data."
+  description = "Where the dump alarms go: a topic in this account and Region that reaches the owner. There is no dump storage without one."
+  validation {
+    condition     = can(regex("^arn:aws:sns:${var.primary_region}:${var.backup_account_id}:[A-Za-z0-9_-]+$", var.alarm_topic_arn))
+    error_message = "Dump storage needs an alarm topic in the backup account and the primary Region: nobody would be told of an overdue dump."
+  }
 }
 
 locals {
@@ -116,21 +119,49 @@ resource "aws_lambda_permission" "dump_expiry" {
   source_arn    = aws_cloudwatch_event_rule.dump_expiry[each.key].arn
 }
 
-# A version past its date in either Region, or nothing said about that bucket for a day.
-resource "aws_cloudwatch_metric_alarm" "dump_too_old" {
+# A version past its date in either Region, seen by the watcher or by a purge that came late.
+resource "aws_cloudwatch_metric_alarm" "dump_overdue" {
   for_each            = local.dump_buckets
-  alarm_name          = "family-backup-dump-too-old-${each.key}"
-  alarm_description   = "A dump in ${each.value} is past the day it had to be gone, or nothing is checking. It may hold what people deleted: Family's 37-day promise."
+  alarm_name          = "family-backup-dump-overdue-${each.key}"
+  alarm_description   = "A dump in ${each.value} was still there past the day it had to be gone. It may hold what people deleted: Family's 37-day promise."
   namespace           = "Family/Backup"
-  metric_name         = "OldestDumpDays"
+  metric_name         = "OverdueDumps"
   dimensions          = { Bucket = each.value }
   statistic           = "Maximum"
-  period              = 86400
+  period              = 3600
   evaluation_periods  = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  threshold           = 22
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  # it runs every 6 hours, and its silence has an alarm of its own
+  treat_missing_data = "ignore"
+  alarm_actions      = [var.alarm_topic_arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "dump_unwatched" {
+  for_each            = local.dump_buckets
+  alarm_name          = "family-backup-dump-unwatched-${each.key}"
+  alarm_description   = "Nothing has looked for overdue dumps in ${each.value} for a day. It also fires when it is first switched on, until the first look."
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  evaluation_periods  = 1
   treat_missing_data  = "breaching"
-  alarm_actions       = var.alarm_topic_arn[*]
+  alarm_actions       = [var.alarm_topic_arn]
+  metric_query {
+    id          = "looks"
+    expression  = "FILL(looked, 0)"
+    label       = "Looks"
+    return_data = true
+  }
+  metric_query {
+    id = "looked"
+    metric {
+      namespace   = "Family/Backup"
+      metric_name = "Looked"
+      dimensions  = { Bucket = each.value }
+      period      = 86400
+      stat        = "Sum"
+    }
+  }
 }
 
 # The purge's own failures, days before a dump is too old.
@@ -141,7 +172,7 @@ resource "aws_cloudwatch_metric_alarm" "dump_purge_failed" {
   threshold           = 1
   evaluation_periods  = 1
   treat_missing_data  = "breaching"
-  alarm_actions       = var.alarm_topic_arn[*]
+  alarm_actions       = [var.alarm_topic_arn]
   metric_query {
     id          = "clean"
     expression  = "FILL(runs, 0) - FILL(errors, 0)"

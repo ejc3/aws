@@ -1366,11 +1366,14 @@ excludes delete markers.
 
 **How a dump ends.** S3 gives lifecycle rules no deadline, so they are the second line. `family-backup-dump-purge` runs
 every 6 hours and deletes each version, in both Regions, by its id once its 21 days are over. No other role may delete one.
-`family-backup-dump-watch` can only list, and reports the oldest version's age. `family-backup-dump-too-old-<region>`
-fires at 22 days, or when nothing was reported for a day, and `family-backup-dump-purge-failed` fires when no run of the
-purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the dump is gone
-about 29 days after they asked, and an alarm leaves about a week. Set `family_backup_alarm_topic_arn` before the dumps
-hold anyone's data: without it the alarms reach nobody.
+`family-backup-dump-watch` can only list. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
+old, `family-backup-dump-unwatched-<region>` when nothing has looked for a day, and `family-backup-dump-purge-failed`
+when no run of the purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the
+dump is gone about 29 days after they asked, and an alarm leaves about a week.
+
+**Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
+with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. Before anything real is
+stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
 
 The RDS storage key decision remains open on
 [Family A7](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585).
@@ -1435,8 +1438,11 @@ Record these results before public traffic:
    held until this has been seen. Upload a synthetic dump and measure from its upload to the
    permanent removal of that version by ID in each Region. A delete marker is no proof. Then
    check that the purge is refused a version that is still locked, and that another
-   role is refused one that is not. Stop the purge and see both of its alarms
-   arrive, and stop the watcher and see its own.
+   role is refused one that is not. Then test each alarm by itself, on synthetic data, and let
+   it return to OK before the next: `aws cloudwatch set-alarm-state` shows that each one
+   reaches the owner on both channels; a purge without its permission raises
+   `dump-purge-failed`; a watcher whose schedule is off raises both `dump-unwatched`; and a
+   test copy of the functions with a one-day limit raises `dump-overdue` in each Region.
 
 [AWS RDS cross-region backup support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.RDS_Fea_Regions_DB-eng.Feature.CrossRegionAutomatedBackups.html)
 and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/how-to-set-lifecycle-configuration-intro.html)

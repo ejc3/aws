@@ -38,6 +38,7 @@ run "retention_preserves_locked_versions_and_cleans_markers" {
       alltrue([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule.status == "Enabled" && rule.filter[0].prefix == "dumps/"]) &&
       one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-retention"]).expiration[0].days == 21 &&
       one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-retention"]).noncurrent_version_expiration[0].noncurrent_days == 1 &&
+      one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-retention"]).abort_incomplete_multipart_upload[0].days_after_initiation == 1 &&
       one([for rule in aws_s3_bucket_lifecycle_configuration.this.rule : rule if rule.id == "family-dump-expired-markers"]).expiration[0].expired_object_delete_marker
     )
     error_message = "There are separate current, noncurrent and expired-delete-marker lifecycle rules. Mock tests do not measure deletion latency."

@@ -44,6 +44,7 @@ override_resource {
 }
 
 variables {
+  alarm_topic_arn       = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   production_account_id = "111122223333"
   backup_account_id     = "444455556666"
   bootstrap_role_name   = "ExampleBootstrap"
@@ -265,8 +266,14 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
   assert {
     condition = alltrue([
       for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
-      one([for s in jsondecode(policy).Statement : s if s.Sid == "OnlyThePurgeDeletesAVersion"]).Condition.ArnNotEquals["aws:PrincipalArn"] == "arn:aws:iam::444455556666:role/family-backup-dump-purge"
-    ])
+      [for s in jsondecode(policy).Statement : [s.Effect, s.Principal, s.Action, s.Condition.ArnNotEquals["aws:PrincipalArn"]] if s.Sid == "OnlyThePurgeDeletesAVersion"]
+      == [["Deny", "*", "s3:DeleteObjectVersion", "arn:aws:iam::444455556666:role/family-backup-dump-purge"]]
+      ]) && [
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      one([for s in jsondecode(policy).Statement : s.Resource if s.Sid == "OnlyThePurgeDeletesAVersion"])
+      ] == [
+      "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/*", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/*",
+    ]
     error_message = "In both Regions no other role deletes a version."
   }
 
@@ -278,12 +285,26 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
         "us-west-1" = "family-backup-dumps-444455556666-us-west-1"
         "us-west-2" = "family-backup-dumps-444455556666-us-west-2"
       } &&
-      alltrue([for a in values(aws_cloudwatch_metric_alarm.dump_too_old) : a.threshold == 22 && a.treat_missing_data == "breaching"]) &&
-      toset([for a in values(aws_cloudwatch_metric_alarm.dump_too_old) : a.dimensions.Bucket]) == toset([
+      aws_lambda_function.dump_expiry["purge"].environment[0].variables.BUCKETS == aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS &&
+      toset([for a in values(aws_cloudwatch_metric_alarm.dump_overdue) : a.dimensions.Bucket]) == toset([
         "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",
       ]) &&
+      toset(flatten([for a in values(aws_cloudwatch_metric_alarm.dump_unwatched) : [for q in a.metric_query : q.metric[0].dimensions.Bucket if q.id == "looked"]])) == toset([
+        "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",
+      ]) &&
+      alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.dump_overdue), values(aws_cloudwatch_metric_alarm.dump_unwatched), [aws_cloudwatch_metric_alarm.dump_purge_failed]) :
+      a.alarm_actions == toset(["arn:aws:sns:us-west-1:444455556666:example-alerts"])]) &&
+      alltrue([for a in values(aws_cloudwatch_metric_alarm.dump_unwatched) : a.treat_missing_data == "breaching"]) &&
       aws_cloudwatch_metric_alarm.dump_purge_failed.treat_missing_data == "breaching"
     )
     error_message = "Both functions cover both buckets, and an old dump, a silent watcher and a failing purge each raise an alarm."
   }
+}
+
+run "there_is_no_dump_storage_without_somebody_to_tell" {
+  command = plan
+  variables {
+    alarm_topic_arn = null
+  }
+  expect_failures = [var.alarm_topic_arn]
 }

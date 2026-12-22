@@ -14,6 +14,7 @@ mock_provider "aws" { alias = "prod" }
 mock_provider "aws" { alias = "prod_recovery" }
 
 variables {
+  alarm_topic_arn       = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   production_account_id = "111122223333"
   backup_account_id     = "444455556666"
   bootstrap_role_name   = "ExampleBootstrap"
