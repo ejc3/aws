@@ -286,6 +286,31 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.promote(NEXT, 3)["phase"], "submitted")
         self.assertEqual(self.dispatch("confirm", 3)["phase"], "confirmed")
 
+    def test_lost_submission_waits_for_a_matching_primary_with_an_id(self):
+        self.ecs.lost_response = True
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.ecs.lost_response = False
+        response = self.ecs.describe_services(cluster="family-prod", services=["family-prod"])
+        primary = response["services"][0]["deployments"][0]
+        primary.pop("id")
+        with patch.object(self.ecs, "describe_services", return_value=response):
+            with self.assertRaisesRegex(ValueError, "Request rollback"):
+                self.promote()
+        self.assertEqual(self.journal.items["family-prod"]["phase"], "submitting")
+        self.assertEqual(self.promote()["phase"], "submitted")
+        self.ecs.deployment_id += 1  # Another deployment of the same task revision.
+        with self.assertRaisesRegex(ValueError, "not running and healthy"):
+            self.dispatch("confirm")
+        self.assertEqual(self.ecs.updated, [TASK + "2"])
+
+    def test_submission_without_a_recorded_deployment_id_cannot_be_confirmed(self):
+        self.promote()
+        self.journal.items["family-prod"]["deployment_id"] = None
+        with self.assertRaisesRegex(ValueError, "not running and healthy"):
+            self.dispatch("confirm")
+        self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
+
     def test_a_lost_rollback_request_can_be_retried(self):
         self.promote()
         self.ecs.lost_request = True
