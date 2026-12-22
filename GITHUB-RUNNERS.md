@@ -1046,10 +1046,13 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     launches: at most one machine there and then for each one taken, and none for an event that comes twice.
   - **It launches no more than before.** Each launch goes through `deliver()`: GitHub's record of the job must still say
     queued, and the job's claim, the caps, the budget and the decision lock hold as for any other. A job for which
-    machines come up in vain, or which every pool refuses, is tried after 1, 1, 1, 2, 4, 10 and then every 30 minutes, and leaves
-    the list after a day, when GitHub fails it.
+    machines come up in vain is tried after 1, 1, 1, 2, 4, 10 and then every 30 minutes, and leaves the list after a day,
+    when GitHub fails it. A launch that fails (GitHub or EC2 is down, every pool refuses) is tried again every minute, so an
+    outage holds nothing up once it is over.
+  - **Under a throttled budget** the oldest job too large for the room there is keeps its reservation (`waiting/<group>`):
+    the sweep sends it to renew it and gives younger, smaller jobs only what is left beside it.
   - **Lost events.** A queued or started event that never comes puts the count off on both sides at once, or is made up for: the sweep
-    asks GitHub about each job it has not heard of for 4 minutes (10 a minute at most), and the reconcile reads the runs for jobs and
+    asks GitHub about each job it has not heard of for 4 minutes (8 a minute at most), and the reconcile reads the runs for jobs and
     starts that no event told of. It reads eight runs at once, the one unread the longest first, at most 45 calls a repo and round, and a queued run over
     an hour old with nothing of ours in it only every 5 minutes, behind the others; `runs/<repo>` in the budget table holds when each was read. It launches nothing:
     the next sweep does. Its log says how many runs it read and how many are left for the next round.
@@ -1057,7 +1060,9 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   - **Replays.** `scripts/test-app-runner-open-jobs.py` runs the controller through three stretches of 2026-12-22 at three
     speeds of GitHub, and with one event in twenty lost, as many doubled and one in ten late.
   - **Where it is kept.** In the claims table, partition `__open__`: `<repo>#<job id>` for a job, `ran#<instance id>` for a
-    machine that has started a job, `full#<scope>` for when a pool last had no room.
+    machine that has started a job, `full#<scope>` or `full#<repo>/<size>` for when there was last no room in a pool, or for
+    that repo's jobs of that size. A job that has started leaves a mark for 15 minutes, so that an answer GitHub gave before
+    its start cannot list it again.
   - **Alarm.** `github-app-runner-waiting-with-room-dolphin` fires when a job has waited over 5 minutes, counted from when it
     was queued or, if later, the pool was last full (`WaitingWithRoomSeconds`, per label, every minute); a job that waits for
     the production or KVM lane does not count. The log names the job.

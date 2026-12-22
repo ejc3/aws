@@ -132,7 +132,8 @@ class LongGoneTests(Replay):
         for n in range(20):   # GitHub knows none of them
             key = f"{R.LABS}#{900 + n}"
             pool.dynamo.items["__open__", key] = {"repo": {"S": "__open__"}, "job": {"S": key}, "size": {"S": "lq"}, "created": {"S": at},
-                                                  "seen": {"S": at}, "sent": {"S": "0"}, "tries": {"S": "0"}, "ttl": {"N": at}}
+                                                  "ttl": {"N": at}, "seen": {"S": at},
+                                                  **{k: {"S": "0"} for k in ("sent", "tries", "failures", "asked", "refused")}}
         pool.schedule(300)
         pool.run(300)
         self.assertEqual(pool.ec2.launched, [])

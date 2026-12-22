@@ -3154,7 +3154,7 @@ def handle(event, context):
         if listening():
             entry = new_entry(repo, job['id'], size, sent=int(now().timestamp()))
             save_entry(entry, new=True)
-            return deliver_open(repo, cfg, subnets, entry, frozenset())
+            return deliver_open(repo, cfg, subnets, entry, frozenset(), estimated=False)
         return deliver(repo, cfg, subnets, job, size)
     except OutOfTime as stop:
         print(f"{repo}: delivery for job {job.get('id')} stopped at the invocation's deadline, before {stop}")
@@ -3182,7 +3182,7 @@ def deliver(repo, cfg, subnets, job, size, busy=frozenset()):
         return {'ignored': 'job not found'}
     if status != 'queued':
         print(f"{repo}: delivery for job {job['id']} is stale (now {status}); nothing to launch")
-        if listening():
+        if listening() and status in STARTED:
             note_start(repo, job['id'], record.get('runner_name'))
         return {'ignored': 'no longer queued'}
     outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size,
@@ -3536,16 +3536,20 @@ RAN, FULL = 'ran#', 'full#'
 SWITCH_KEY = 'switch/open-jobs'
 LISTENING = [None, True]        # this invocation's answer, and the last one read
 OPEN_SECONDS = 86400            # GitHub fails a job that has been queued for a day
-RAN_SECONDS = 10 * 60           # an ended machine's item is kept this long
+RAN_SECONDS = 10 * 60           # an ended machine's item is kept this long, and
+ENDED_SECONDS = 15 * 60         # a started job's this long: what was read of GitHub before its start cannot list it again
 SWEEP_PASSES, SWEEP_SECONDS = 6, 10
 SENT_SECONDS = 60               # a job handed to a delivery, or launched for, is not handed on again within this
 # Seconds from one launch for a job to the next, by how many it has had, none of them taken by another job: one whose
-# machines all come up and find nothing, or that every pool refuses, costs less and less, until it leaves the list.
+# machines all come up and find nothing costs less and less, until it leaves the list. A launch that fails (GitHub or EC2 is
+# down, every pool refuses) is no such try: it says nothing about the job, which is tried again every SENT_SECONDS.
 RETRY_SECONDS = (60, 60, 60, 120, 240, 600, 1800)
-CONFIRM_SECONDS, CONFIRM_CALLS = 4 * 60, 10
+CONFIRM_SECONDS, CONFIRM_CALLS = 4 * 60, 8   # as many as READERS: one round of calls, so GitHub holds a sweep up for 8 s at most
+REFUSED_SECONDS = 30            # a job the sweep saw room for and decide() did not is not tried again within this
 FREE_SECONDS = 3 * 60           # a machine up for longer has taken a job, or never will: no job waits 3 minutes beside a free one
-PRUNED = 40                     # old RAN items a sweep deletes at most: more than start in a minute
+PRUNED = 80                     # old items a sweep deletes at most, two for each job: more than 40 do not start in a minute
 OPEN_GONE = ('not queued', 'ineligible production job', 'ineligible kvm job')
+STARTED = ('in_progress', 'completed')   # GitHub's word that a job does not wait any more
 LANES = (PROD_SIZE, KVM_SIZE)   # they wait for their own lane by design, whatever room the pool has
 
 
@@ -3579,63 +3583,107 @@ def put_open(key, ttl, condition=None, **fields):
         return False
 
 
-def delete_open(key):
+def delete_open(key, condition=None):
     try:
         with handoff():
-            dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'], Key={'repo': {'S': OPEN_JOBS}, 'job': {'S': key}})
+            dynamodb.delete_item(TableName=os.environ['CLAIMS_TABLE'], Key={'repo': {'S': OPEN_JOBS}, 'job': {'S': key}},
+                                 **({'ConditionExpression': condition} if condition else {}))
+    except dynamodb.exceptions.ConditionalCheckFailedException:
+        pass
     except Exception as error:
         print(f'could not take {key} off the list of open jobs ({type(error).__name__})')
 
 
+ENTRY_NUMBERS = ('created', 'seen', 'sent', 'tries', 'failures', 'asked', 'refused')
+WAITS = 'attribute_exists(job) AND attribute_not_exists(ended)'   # the job is on the list and has not started
+
+
 def new_entry(repo, job_id, size, created=None, sent=0):
     """A job for the list. `seen`: when GitHub last said that it is queued; `sent`: when it was last handed to a delivery
-    or launched for (0: it may be now); `tries`: the machines launched for it and not taken by another job."""
+    or launched for (0: it may be now); `tries`: the machines launched for it and not taken by another job; `failures`:
+    the launches that failed since the last that did not; `asked`: when GitHub last failed to answer for it; `refused`: when
+    decide() last found no room that the sweep had seen."""
     t = int(now().timestamp())
-    return {'repo': repo, 'id': str(job_id), 'size': size, 'created': int(created or t), 'seen': t, 'sent': sent, 'tries': 0}
+    return {'repo': repo, 'id': str(job_id), 'size': size, 'created': int(created or t), 'seen': t, 'sent': sent, 'tries': 0,
+            'failures': 0, 'asked': 0, 'refused': 0}
 
 
 def save_entry(entry, new=False):
-    """Store a job. An update never brings back one that has come off the list meanwhile."""
-    return put_open(f"{entry['repo']}#{entry['id']}", OPEN_SECONDS, f"attribute_{'not_' if new else ''}exists(job)",
-                    **{k: entry[k] for k in ('size', 'created', 'seen', 'sent', 'tries')})
+    """Store a job. An update never brings back one that has come off the list meanwhile, nor does a new entry one that has
+    started: its item stays, marked `ended`, for ENDED_SECONDS."""
+    return put_open(f"{entry['repo']}#{entry['id']}", OPEN_SECONDS, 'attribute_not_exists(job)' if new else WAITS,
+                    **{k: entry[k] for k in ('size', *ENTRY_NUMBERS)})
 
 
 def read_open(repos):
-    """types: jobs {(repo, id): entry}, ran {machine: (job id, epoch)}, full {scope: when it was last full}."""
-    book = {'jobs': {}, 'ran': {}, 'full': {}}
+    """types: jobs {(repo, id): entry}, ran {machine: (job id, epoch)}, told {the machines note_taken() has dealt with},
+    full {scope: when it was last full}, ended {key of a started job: epoch}."""
+    book = {'jobs': {}, 'ran': {}, 'told': set(), 'full': {}, 'ended': {}}
     t = now().timestamp()
     for item in claim_items(OPEN_JOBS):
         key = item['job']['S']
         if key.startswith(RAN):
             book['ran'][key[len(RAN):]] = item['by']['S'], int(item['at']['S'])
+            if 'told' in item:
+                book['told'].add(key[len(RAN):])
         elif key.startswith(FULL):
             book['full'][key[len(FULL):]] = int(item['at']['S'])
+        elif 'ended' in item:
+            book['ended'][key] = int(item['ended']['S'])
         else:
             repo, _, job_id = key.rpartition('#')
             entry = {'repo': repo, 'id': job_id, 'size': item['size']['S'],
-                     **{k: int(item[k]['S']) for k in ('created', 'seen', 'sent', 'tries')}}
+                     **{k: int(item[k]['S']) for k in ENTRY_NUMBERS}}
             if repo not in repos or t - entry['created'] > OPEN_SECONDS:
                 delete_open(key)
+            elif entry['size'] not in (repos[repo].get('vcpus') or {}):   # a lane that was turned off: nothing to launch
+                print(f"{repo}: job {job_id} waits for size {entry['size']!r}, which is no longer configured")
             else:
                 book['jobs'][repo, job_id] = entry
     return book
 
 
 def note_start(repo, job_id, host, book=None):
-    """GitHub says that the job is no longer queued, and on which machine it ran (None: on none)."""
-    delete_open(f'{repo}#{job_id}')
+    """GitHub says that the job has started or ended, and on which machine (None: on none)."""
     t = int(now().timestamp())
+    put_open(f'{repo}#{job_id}', ENDED_SECONDS, ended=t)
     ours = str(host or '').startswith('i-')
-    if ours:
-        put_open(RAN + host, OPEN_SECONDS, by=job_id, at=t)
+    if ours:   # the first record stays: a machine runs one job, and note_taken() marks it
+        put_open(RAN + host, OPEN_SECONDS, 'attribute_not_exists(job)', by=job_id, at=t)
     if book is not None:
         book['jobs'].pop((repo, str(job_id)), None)
         if ours:
-            book['ran'][host] = str(job_id), t
+            book['ran'].setdefault(host, (str(job_id), t))
+
+
+def note_taken(book, hosts):
+    """For each machine that a job other than its own started on, once, whoever noted the start: the job it was launched for
+    may be tried again at once, and that machine does not count as one of its tries. The machines dealt with here."""
+    taken = []
+    for host in hosts:
+        iid, owner = host['InstanceId'], tag(host, 'JobId')
+        by, at = book['ran'].get(iid, (owner, 0))
+        if by == owner or iid in book['told'] or not put_open(
+                RAN + iid, OPEN_SECONDS, 'attribute_exists(job) AND attribute_not_exists(told)', by=by, at=at, told=1):
+            continue
+        book['told'].add(iid)
+        taken.append(iid)
+        loser = book['jobs'].get((tag(host, 'Repo'), owner))
+        if loser:
+            # Handed on again since that machine was launched: that try is under way, and still counts.
+            again = loser['sent'] > host['LaunchTime'].timestamp() + HOST_SETTLED_SECONDS
+            loser.update(sent=loser['sent'] if again else 0, tries=int(again))
+            save_entry(loser)
+    return taken
+
+
+def last_full(book, repo, cfg, size):
+    """When there was last no room for a job of this size: in the whole scope, or for this repo and size alone."""
+    return max(book['full'].get(decision_scope(repo, cfg), 0), book['full'].get(f'{repo}/{size}', 0))
 
 
 def note_full(scope, book):
-    """The scope has no room for a job that needs a machine."""
+    """The scope (or `<repo>/<size>`, as last_full() reads them) has no room for a job that needs a machine."""
     t = int(now().timestamp())
     if t - book['full'].get(scope, 0) >= 30:
         book['full'][scope] = t
@@ -3688,14 +3736,16 @@ def ready(entry, book, hosts):
     """Whether the job may be launched for now: not too soon after its last try, and not while decide() would still
     answer 'host taken' for a machine it lost (HOST_SETTLED_SECONDS)."""
     t = now().timestamp()
-    return (t - entry['sent'] >= RETRY_SECONDS[min(entry['tries'], len(RETRY_SECONDS) - 1)]
+    return (t - entry['refused'] >= REFUSED_SECONDS and t - entry['sent'] >= RETRY_SECONDS[min(entry['tries'], len(RETRY_SECONDS) - 1)]
             and not any(tag(h, 'JobId') == entry['id'] and tag(h, 'Repo') == entry['repo']
                         and t - h['LaunchTime'].timestamp() < HOST_SETTLED_SECONDS for h in hosts))
 
 
 def with_room(repos, book, hosts, jobs):
     """The jobs of `jobs`, in order, that fit under the host and vCPU caps now, counting the launches under way; a scope
-    without room is noted. An estimate, so that few deliveries are sent in vain: decide() is what holds the caps."""
+    without room is noted. An estimate, so that few deliveries are sent in vain: decide() is what holds the caps.
+    Under a throttled budget the room reserved for the oldest job too large for it (waiting_for_group()) is not given to
+    younger ones; that job itself comes last in the answer whenever its reservation needs decide() to make or renew it."""
     t = now().timestamp()
     used = collections.Counter()
 
@@ -3712,34 +3762,50 @@ def with_room(repos, book, hosts, jobs):
     for key, e in book['jobs'].items():
         if key not in up and t - e['sent'] < SENT_SECONDS:
             count(e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
-    fits, throttled = [], {}
+    fits, throttled, reserved, blocked = [], {}, {}, {}
     for e in jobs:
         repo, size, cfg = e['repo'], e['size'], repos[e['repo']]
         scope, need, group = decision_scope(repo, cfg), size_vcpus(cfg, size), cfg.get('budget_group')
         if group and group not in throttled:
             throttled[group] = bool((read_bucket(group) or {}).get('throttled'))
+            held = active_group_wait(group, repos) if throttled[group] else None
+            if held:
+                reserved[group] = ((int(held['created']['N']), int(held['job']['S'])), (held['repo']['S'], held['job']['S']),
+                                   int(held['vcpus']['N']), int(held['expires']['N']))
         slow = bool(group and throttled[group] and size != PROD_SIZE)   # production does not wait for the budget
         most, vcpus = limits(cfg, slow) if group else (int(cfg['max']), cfg.get('max_vcpus'))
         room = (used[repo, 'hosts'] < most and (vcpus is None or used[repo, 'vcpus'] + need <= int(vcpus))
                 and (size != KVM_SIZE or used[repo, KVM_SIZE] < int(cfg.get('kvm_max') or 0)))
         if room and slow:   # one host of any size may run alone, as in group_capacity_check()
-            room = not used[scope, 'hosts'] or used[scope, 'vcpus'] + need <= int(budget_groups()[group]['throttled_vcpus'])
-        if room and cfg.get('org_group'):
+            free, age = int(budget_groups()[group]['throttled_vcpus']) - used[scope, 'vcpus'], (e['created'], int(e['id']))
+            room = not used[scope, 'hosts'] or need <= free
+            first, owner, vcpus, _ = reserved.get(group, (None, None, 0, 0))
+            if owner in book['jobs'] and owner != (repo, e['id']) and age >= first:
+                room = free - need >= vcpus
+            if not room:
+                blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
+        full = used[repo, 'hosts'] >= most and scope == f'repo:{repo}'   # for every size, or only for this one
+        if cfg.get('org_group'):
             # As group_capacity_check(): one place is kept for a production job while none runs.
             keep = int(bool(repos.get(PROD_REPO, {}).get('prod_group')) and size != PROD_SIZE and not used[scope, PROD_SIZE])
-            room = (used[scope, 'hosts'] < DOLPHIN_GROUP_MAX_HOSTS - keep and used[scope, 'vcpus'] + need
+            full = used[scope, 'hosts'] >= DOLPHIN_GROUP_MAX_HOSTS - keep
+            room = (room and not full and used[scope, 'vcpus'] + need
                     <= DOLPHIN_GROUP_MAX_VCPUS - keep * (size_vcpus(repos[PROD_REPO], PROD_SIZE) if keep else 0))
         if not room:
             if size not in LANES:
-                note_full(scope, book)
+                note_full(scope if full else f'{repo}/{size}', book)
             continue
         count(repo, size, need)
         fits.append(e)
+    for group, (age, e) in blocked.items():
+        first, owner, _, expires = reserved.get(group, (None, None, 0, 0))
+        if owner not in book['jobs'] or age < first or (owner == (e['repo'], e['id']) and expires - t < GROUP_WAIT_SECONDS / 2):
+            fits.append(e)
     return fits
 
 
-def deliver_open(repo, cfg, subnets, entry, busy):
-    """deliver() for a job on the list, and what its answer means for the job's next try."""
+def deliver_open(repo, cfg, subnets, entry, busy, estimated=True):
+    """deliver() for a job on the list, and what its answer means for the job's next try. `estimated`: with_room() saw room."""
     outcome = 'error'
     try:
         result = deliver(repo, cfg, subnets, {'id': int(entry['id'])}, entry['size'], busy=busy)
@@ -3751,11 +3817,16 @@ def deliver_open(repo, cfg, subnets, entry, busy):
     finally:
         t = int(now().timestamp())
         if outcome in OPEN_GONE:
-            delete_open(f"{repo}#{entry['id']}")
-        elif outcome in ('launched', 'failed', 'error'):
-            save_entry({**entry, 'sent': t, 'tries': entry['tries'] + 1})
-        elif outcome in ('cap', 'host taken', 'out of time'):   # not the job's doing: it may be tried again at once
-            save_entry({**entry, 'sent': 0})
+            delete_open(f"{repo}#{entry['id']}", WAITS)
+        elif outcome == 'launched':
+            save_entry({**entry, 'sent': t, 'tries': entry['tries'] + 1, 'failures': 0})
+        elif outcome in ('failed', 'error'):
+            save_entry({**entry, 'sent': t, 'failures': entry['failures'] + 1})
+        elif outcome in ('cap', 'host taken', 'out of time'):
+            # Not the job's doing: it may be tried again at once, unless the sweep's own estimate was what failed.
+            save_entry({**entry, 'sent': 0, 'refused': t if estimated and outcome != 'host taken' else 0})
+            if outcome == 'cap' and estimated and entry['size'] not in LANES:
+                put_open(f"{FULL}{repo}/{entry['size']}", OPEN_SECONDS, at=t)
         # Any other answer (it has a machine or a launch under way, or waits its turn): after SENT_SECONDS.
 
 
@@ -3766,19 +3837,13 @@ def job_started(repos, subnets, repo, job):
     if job.get('id') is None:
         return {'ignored': 'no job'}
     book = read_open(repos)
-    known = host in book['ran']
     note_start(repo, job['id'], host, book)
-    if known or not host.startswith('i-'):
+    if host in book['told'] or not host.startswith('i-'):
         return {'repo': repo, 'job': job['id'], 'started': host}
     hosts = live_hosts(repos)
-    machine = next((h for h in hosts if h['InstanceId'] == host), None)
-    if machine is None or tag(machine, 'JobId') == str(job['id']):
+    if not note_taken(book, [h for h in hosts if h['InstanceId'] == host]):   # its own, or this event came before
         return {'repo': repo, 'job': job['id'], 'started': host}
-    print(f"{repo}: job {job['id']} started on {host}, launched for job {tag(machine, 'JobId')}")
-    loser = book['jobs'].get((tag(machine, 'Repo'), tag(machine, 'JobId')))
-    if loser:
-        loser.update(sent=0, tries=0)
-        save_entry(loser)
+    print(f"{repo}: job {job['id']} started on {host}, launched for another job")
     jobs = [e for e in short_of_hosts(repos, book, hosts) if ready(e, book, hosts)]
     for entry in with_room(repos, book, hosts, jobs)[:1]:
         entry['sent'] = int(now().timestamp())
@@ -3788,32 +3853,46 @@ def job_started(repos, subnets, repo, job):
 
 
 def confirm_open(repos, book, calls):
-    """Ask GitHub about the jobs it has not said are queued for CONFIRM_SECONDS, the longest first, a few a sweep: a start or
-    a cancellation whose event was lost leaves the list, and its machine is noted."""
-    t = now().timestamp()
-    old = sorted((e for e in book['jobs'].values() if t - e['seen'] >= CONFIRM_SECONDS), key=lambda e: e['seen'])
-    for entry in old[:CONFIRM_CALLS]:
-        repo, before = entry['repo'], GITHUB_CALLS[0]
+    """Ask GitHub about the jobs it has not said are queued for CONFIRM_SECONDS, the longest first, one round of calls a
+    sweep: a start or a cancellation whose event was lost leaves the list, and its machine is noted."""
+    t = int(now().timestamp())
+    old = sorted((e for e in book['jobs'].values() if t - e['seen'] >= CONFIRM_SECONDS), key=lambda e: max(e['seen'], e['asked']))
+    tokens = {}
+    for repo in sorted({e['repo'] for e in old}):
         try:
-            record = github('GET', f"/repos/{repo}/actions/jobs/{entry['id']}", repo_pat(repos[repo]))
+            tokens[repo] = repo_pat(repos[repo])
         except OutOfTime:
             return
-        except urllib.error.HTTPError as error:
-            if error.code not in (404, 410):
-                print(f"{repo}: could not confirm that job {entry['id']} still waits ({error.code})")
-                continue
-            record = {}
         except Exception as error:
-            print(f"{repo}: could not confirm that job {entry['id']} still waits ({type(error).__name__})")
-            continue
-        finally:
-            calls[repo] += GITHUB_CALLS[0] - before
-        if record.get('status') == 'queued':
-            entry['seen'] = int(now().timestamp())
+            print(f'{repo}: no token to confirm its open jobs with ({type(error).__name__})')
+
+    def ask(entry):
+        """GitHub's record, {} for none, or what went wrong. Only this runs in a thread: it changes nothing."""
+        try:
+            return github('GET', f"/repos/{entry['repo']}/actions/jobs/{entry['id']}", tokens[entry['repo']])
+        except urllib.error.HTTPError as error:
+            return {} if error.code in (404, 410) else str(error.code)
+        except Exception as error:   # out of time too
+            return type(error).__name__
+
+    asked = [e for e in old if tokens.get(e['repo'])][:CONFIRM_CALLS]
+    for entry, record in zip(asked, side_by_side(ask, asked)):
+        repo = entry['repo']
+        calls[repo] += 1
+        if isinstance(record, str):
+            print(f"{repo}: could not confirm that job {entry['id']} still waits ({record})")
+            entry['asked'] = t   # the others come first next time
+            save_entry(entry)
+        elif record.get('status') == 'queued':
+            entry['seen'] = t
             save_entry(entry)
         else:
             print(f"{repo}: job {entry['id']} is {record.get('status') or 'gone'}, which no event said; it leaves the list")
-            note_start(repo, entry['id'], record.get('runner_name'), book)
+            if record.get('status') in STARTED:
+                note_start(repo, entry['id'], record.get('runner_name'), book)
+            else:
+                delete_open(f"{repo}#{entry['id']}", WAITS)
+                book['jobs'].pop((repo, entry['id']), None)
 
 
 def sweep(repos, context):
@@ -3822,43 +3901,53 @@ def sweep(repos, context):
         return {'open jobs': 'off'}
     seconds = context.get_remaining_time_in_millis() / 1000 if context else 110
     DEADLINE[0] = time.monotonic() + seconds - RESERVE_SECONDS
-    sent, calls, hosts = collections.Counter(), collections.Counter(), []
+    sent, calls, hosts, failed = collections.Counter(), collections.Counter(), [], []
     for number in range(SWEEP_PASSES):
         if number:
             time.sleep(SWEEP_SECONDS)
         book, hosts = read_open(repos), live_hosts(repos)
         if not number:
             confirm_open(repos, book, calls)
+        note_taken(book, hosts)
         short = short_of_hosts(repos, book, hosts)
         now_ready = [e for e in short if ready(e, book, hosts)]
         for entry in with_room(repos, book, hosts, now_ready):
             entry['sent'] = int(now().timestamp())
             save_entry(entry)
-            lambda_client.invoke(FunctionName=os.environ['AWS_LAMBDA_FUNCTION_NAME'], InvocationType='Event', Payload=json.dumps(
-                {'repo': entry['repo'], 'action': 'retry', 'job': entry,
-                 'busy': [h for h in taken_by_others(book, entry['id']) if any(i['InstanceId'] == h for i in hosts)]}))
-            sent[repos[entry['repo']]['label']] += 1
+            try:
+                lambda_client.invoke(FunctionName=os.environ['AWS_LAMBDA_FUNCTION_NAME'], InvocationType='Event', Payload=json.dumps(
+                    {'repo': entry['repo'], 'action': 'retry', 'job': entry,
+                     'busy': [h for h in taken_by_others(book, entry['id']) if any(i['InstanceId'] == h for i in hosts)]}))
+                sent[repos[entry['repo']]['label']] += 1
+            except OutOfTime:
+                raise
+            except Exception as error:   # the others still go
+                failed.append(f"{entry['repo']}: could not hand on job {entry['id']} ({type(error).__name__}: {error})")
+                print(failed[-1])
         if not number:
             publish_open(repos, book, short, sent, calls)
         if not short or out_of_time(SWEEP_SECONDS + LAUNCH_ATTEMPT_SECONDS):
             break
     live, t = {i['InstanceId'] for i in hosts}, now().timestamp()
-    ended = [host for host, (_, at) in book['ran'].items() if host not in live and t - at > RAN_SECONDS]
-    for host in ended[:PRUNED]:
-        delete_open(RAN + host)
+    ended = [RAN + host for host, (_, at) in book['ran'].items() if host not in live and t - at > RAN_SECONDS]
+    ended += [key for key, at in book['ended'].items() if t - at > ENDED_SECONDS]
+    for key in ended[:PRUNED]:
+        delete_open(key)
     print(f"sweep: {len(book['jobs'])} open jobs, {len(short)} short of a machine, {len(live)} live, sent {dict(sent)}, "
           f'{sum(calls.values())} GitHub calls')
+    if failed:   # for the error alarm
+        raise RuntimeError(f'the sweep could not hand on {len(failed)} jobs')
     return {'open': len(book['jobs']), 'sent': dict(sent)}
 
 
 def publish_open(repos, book, short, sent, calls):
     """The tick's metrics, from the list. WaitingWithRoomSeconds: the longest wait of an open job, from when it was queued
-    or, if later, its scope was last full; a job with a machine on its way counts too, since another may take it. Only a
+    or, if later, there was last no room for it; a job with a machine on its way counts too, since another may take it. Only a
     job that GitHub lately said is queued counts, and not one that waits for its own lane."""
     t, waits = now().timestamp(), {}
     for e in book['jobs'].values():
         cfg = repos[e['repo']]
-        seconds = t - max(e['created'], book['full'].get(decision_scope(e['repo'], cfg), 0))
+        seconds = t - max(e['created'], last_full(book, e['repo'], cfg, e['size']))
         if e['size'] not in LANES and t - e['seen'] < CONFIRM_SECONDS + 60:
             waits[cfg['label']] = max(waits.get(cfg['label'], (0, '')), (seconds, f"{e['repo']} job {e['id']}"))
     data = [{'MetricName': 'PollerTicks', 'Value': 1, 'Unit': 'Count'}]
@@ -3869,8 +3958,10 @@ def publish_open(repos, book, short, sent, calls):
         of = lambda jobs: [e for e in jobs if repos[e['repo']]['label'] == label]
         for name, value, unit in (
                 ('PollerLaunched', sent[label], 'Count'), ('OpenJobs', len(of(book['jobs'].values())), 'Count'),
-                # refused by every pool, or a launch that raised, or a machine that found no job, more than once
-                ('PollerQueuedUnlaunched', sum(e['tries'] > 1 for e in of(short)), 'Count'),
+                # refused by every pool, or a launch that raised, or a machine that found no job, more than once; not a
+                # job that only waits for room
+                ('PollerQueuedUnlaunched', sum(max(e['tries'], e['failures']) > 1 and t - last_full(book, e['repo'], repos[e['repo']], e['size']) >= 90
+                                               for e in of(short)), 'Count'),
                 ('WaitingWithRoomSeconds', max(0, seconds), 'Seconds')):
             data.append({'MetricName': name, 'Dimensions': [{'Name': 'Label', 'Value': label}], 'Value': value, 'Unit': unit})
     data += [{'MetricName': 'PollerGitHubCalls', 'Dimensions': [{'Name': 'Repo', 'Value': repo}], 'Value': calls[repo],
@@ -3899,9 +3990,8 @@ def side_by_side(work, items):
         return list(threads.map(work, items))
 
 
-def find_open_jobs(repo, cfg, pat, book, result):
-    """Read the repo's runs for what no event said: a queued job, or a start. Stops at its calls or the turn's time;
-    result['unread_s'] is then how long the run waiting longest to be read has waited, quiet ones aside (0: all were)."""
+def find_open_jobs(repo, cfg, pat, book):
+    """Read the repo's runs for what no event said: a queued job, or a start. Stops at its calls or the turn's time."""
     t = now().timestamp()
     try:
         runs = read_runs(repo)
@@ -3926,14 +4016,18 @@ def find_open_jobs(repo, cfg, pat, book, result):
             busy, quiet = busy[QUIET_AFTER:], quiet[1:]
 
         def jobs_of(run_id):
-            """(the run's jobs, whether that is all of them). Only this runs in a thread: it reads GitHub and changes nothing."""
+            """(the run's jobs; True: all of them, False: GitHub failed, None: the calls or the time ran out). Only this runs
+            in a thread: it reads GitHub and changes nothing."""
             jobs, complete = [], [False]
             try:
                 for job in pages(repo, f'/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest', 'jobs', pat, budget, complete):
                     jobs.append(job)
-            except Exception as error:   # out of time too; the other runs are still read
+            except OutOfTime:
+                pass
+            except Exception as error:   # the other runs are still read
                 print(f'{repo}: could not read run {run_id} ({type(error).__name__})')
-            return jobs, complete[0]
+                return jobs, False
+            return jobs, complete[0] or None
 
         while merged and budget[0] > 0 and not out_of_time():
             batch, merged = merged[:min(READERS, budget[0])], merged[min(READERS, budget[0]):]
@@ -3947,8 +4041,6 @@ def find_open_jobs(repo, cfg, pat, book, result):
     if whole:
         runs = {i: r for i, r in runs.items() if i in listed}
     left = [i for i in listed if i not in read and not (i in runs and runs[i][2])]
-    result['unread_s'] = int(max([t - runs[i][1] if i in runs else queued_age(listed[i][0]) for i in left],
-                                 default=0)) if whole else None
     print(f"{repo}: read {len(read)} of {len(listed)} runs{'' if whole else ' listed so far'} in {FIND_CALLS - budget[0]} calls; "
           f'{len(left)} left for the next round')
     for i in runs:   # a queued Mac job does not start without its run leaving the queued list, so an old answer holds
@@ -3967,7 +4059,8 @@ def find_open_jobs(repo, cfg, pat, book, result):
 
 
 def note_run(repo, cfg, book, runs, run, status, jobs, whole):
-    """What one run's jobs say that no event did. A run that could not be read to its end goes behind the others too."""
+    """What one run's jobs say that no event did. A run that GitHub failed to give goes behind the others too; one that the
+    round had no calls or time left for (`whole` is None) keeps its place, first in the next round."""
     t, ours, macs = int(now().timestamp()), False, {}
     before = runs.get(str(run['id']))
     for job in jobs:
@@ -3990,6 +4083,8 @@ def note_run(repo, cfg, book, runs, run, status, jobs, whole):
                 note_start(repo, job['id'], host, book)
         elif state == 'completed' and key in book['jobs']:
             note_start(repo, job['id'], host, book)
+    if whole is None:
+        return
     quiet = whole and status == 'queued' and not ours and queued_age(
         {'created_at': run.get('run_started_at') or run.get('created_at')}) >= QUIET_AGE
     runs[str(run['id'])] = [run.get('updated_at'), t, int(quiet), list(macs.values()) if whole or not before else before[3]]
@@ -4002,18 +4097,17 @@ def reconcile_open(repo, cfg, pat, result):
     if turn_end != float('inf'):   # the reading stops in time for what comes after it
         DEADLINE[0] = turn_end - min(8.0, (turn_end - time.monotonic()) / 3)
     try:
-        find_open_jobs(repo, cfg, pat, book, result)
+        find_open_jobs(repo, cfg, pat, book)
     finally:
         DEADLINE[0] = turn_end
     hosts = live_hosts(repos)
-    t, scope = now().timestamp(), decision_scope(repo, cfg)
+    t = now().timestamp()
     for e in book['jobs'].values():   # one just sent has no machine yet: it counts
         e['sent'] = 0
-    waits = [(t - e['created'], e['size']) for e in short_of_hosts(repos, book, hosts) if e['repo'] == repo]
-    full = t - book['full'].get(scope, 0) < 150
+    waits = [(t - e['created'], e['size'], t - last_full(book, repo, cfg, e['size']) < 150) for e in short_of_hosts(repos, book, hosts) if e['repo'] == repo]
     result['label'] = cfg['label']
-    result['oldest_queued_s'] = int(max([s for s, _ in waits], default=0))
-    result['oldest_uncapped_lq_s'] = 0 if full else int(max([s for s, size in waits if size == 'lq'], default=0))
+    result['oldest_queued_s'] = int(max([s for s, _, _ in waits], default=0))
+    result['oldest_uncapped_lq_s'] = int(max([s for s, size, full in waits if size == 'lq' and not full], default=0))
     reruns = reconcile_reruns(repo, cfg)
     if reruns:
         result['reruns'] = reruns
