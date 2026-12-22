@@ -412,6 +412,37 @@ class OldRunTests(unittest.TestCase):
         self.assertEqual(older.host, younger.launched[0][1], "GitHub gave the younger job's host to the older one")
         self.assertIsNotNone(younger.started, "not after the 20 minutes the older job runs")
 
+    def test_a_host_taken_by_a_job_in_a_quiet_run_does_not_cover_its_own_job(self):
+        pool = self.pool()
+        pool.schedule(4000, reconcile=0)
+        pool.run(1500)
+        self.assertIn("1030", self.quiet(pool))
+        older = pool.add(Job(1, "lq", 1510, 1500, run=1030), webhook=False)
+        younger = pool.add(Job(2, "lq", 1511, 60))
+        pool.run(1511 + 150)
+        self.assertEqual(older.host, younger.launched[0][1], "GitHub gave the younger job's host to the older one")
+        self.assertIsNotNone(younger.started, "the older job's run is in progress now, so the next tick read it")
+        self.assertEqual(len(younger.launched), 2, "one host more, not one a tick")
+
+    def test_an_old_run_in_progress_behind_a_backlog_is_read(self):
+        """Thirty newer runs in progress and five queued at the cap: more than a tick can read."""
+        pool = self.pool(old=0)
+        pool.cap = 30
+        pool.stale_runs([-7200], empty=0)
+        done = Job(999, "mac", pool.epoch - 7200, 0, run=1000, labels=MAC)   # so GitHub lists run 1000 as in progress
+        done.status = "completed"
+        pool.jobs[-999] = done
+        for n in range(30):
+            pool.add(Job(100 + n, "l", 1 + n, 9000))
+        for n in range(5):
+            pool.add(Job(200 + n, "l", 200 + n, 9000))
+        pool.schedule(1500, reconcile=0)
+        pool.run(900)
+        pool.calls.clear()
+        pool.run(1500)
+        reads = [c for c in pool.calls if "/actions/runs/1000/jobs" in c[2]]
+        self.assertGreaterEqual(len(reads), 9, "every tick of the ten minutes, give or take the one under way")
+
     def new_job_in_an_old_run(self, pool, seconds):
         """A job in run 1030, whose updated_at stays as it was; whether it got a host within `seconds`."""
         pool.jobs[7] = Job(7, "lq", pool.clock.now, 60, run=1030)

@@ -3066,8 +3066,10 @@ TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
 # (Mac jobs waiting for a Mac, and runs weeks old with no job in them), and the tick reached neither the newer queued
 # runs nor the in-progress ones that show which hosts were taken. A quiet run can still get a job of ours later, and
 # GitHub does not always move its updated_at then. So only runs older than QUIET_AGE rest (a newer one is likely between
-# two stages), and up to QUIET_CALLS a tick are read again, the longest untried first, after every other run; one of them
-# goes ahead, after QUIET_AFTER other runs, once it is overdue, so that a long backlog cannot keep them waiting for ever.
+# two stages), and only while GitHub lists them as queued: a job that took another job's host puts its run in progress,
+# and the tick must read that run to see it (a busy host alone does not show that it was taken: #531). Up to QUIET_CALLS
+# a tick are read again, the longest untried first, after every other run; one of them goes ahead, after QUIET_AFTER
+# other runs, once it is overdue, so that a long backlog cannot keep them waiting for ever.
 QUIET_PREFIX = 'quiet/'
 QUIET_AGE = 3600
 QUIET_CALLS = 6
@@ -3129,7 +3131,7 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
     """tick_jobs()'s reads: adds to `found`, `running_on` and `quiet`."""
     budget = [TICK_CALL_BUDGET]
 
-    def read_run(run):
+    def read_run(run, status):
         """True when the run's whole job list was read."""
         jobs_read, ours = [False], False
         for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget,
@@ -3147,7 +3149,9 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
                 found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
         # A re-run keeps its first attempt's created_at.
         age = queued_age({'created_at': run.get('run_started_at') or run.get('created_at')})
-        if jobs_read[0] and not ours and (str(run['id']) in quiet or age >= QUIET_AGE):
+        if status != 'queued' or age < QUIET_AGE:
+            quiet.pop(str(run['id']), None)
+        elif jobs_read[0] and not ours:
             t = int(now().timestamp())
             quiet[str(run['id'])] = [run.get('updated_at'), t, t]
         return jobs_read[0]
@@ -3161,7 +3165,7 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
                 return
             quiet[run_id][2] = int(now().timestamp())   # first: one that fails or hangs goes to the back of the line
             try:
-                read_run(resting.pop(run_id))
+                read_run(resting.pop(run_id), 'queued')
             except OutOfTime:
                 raise
             except Exception as error:   # the repo's other runs are still read
@@ -3177,7 +3181,7 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
             if run_id in seen:
                 continue
             seen.add(run_id)
-            if run_id in quiet and quiet[run_id][0] == run.get('updated_at'):
+            if status == 'queued' and run_id in quiet and quiet[run_id][0] == run.get('updated_at'):
                 resting[run_id] = run
             else:
                 reading.append(run)
@@ -3188,7 +3192,7 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
             if budget[0] <= 0 or out_of_time():
                 print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
                 return
-            if not read_run(run):   # its job list stopped part way: the queue was not read to the end
+            if not read_run(run, status):   # its job list stopped part way: the queue was not read to the end
                 return
         all_read = all_read and listed[0]
     read_resting(QUIET_CALLS)

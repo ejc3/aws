@@ -2307,6 +2307,9 @@ class TickTests(unittest.TestCase):
         self.assertEqual(list(self.quiet_after(load_app()[0], mac)), ["6"])
         started = (NOW - timedelta(minutes=2)).isoformat()
         self.assertEqual(self.quiet_after(load_app()[0], mac, run_started_at=started), {})
+        app = load_app()[0]   # nor when it rested before the re-run
+        self.assertEqual(list(self.quiet_after(app, mac)), ["6"])
+        self.assertEqual(self.quiet_after(app, mac, run_started_at=started, updated_at=started), {})
 
     def test_a_quiet_run_seen_with_a_job_of_ours_stops_resting_though_its_list_was_not_read_to_the_end(self):
         app, *_ = load_app()
