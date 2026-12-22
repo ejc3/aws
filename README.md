@@ -4564,7 +4564,7 @@ role can really reach today. Each call has to succeed before the change, and giv
 aws s3api get-bucket-location --bucket <one of its buckets>
 aws dynamodb describe-table --region <region> --table-name <one of its tables> --query Table.TableArn
 aws secretsmanager describe-secret --region <region> --secret-id <one of its secrets> --query ARN    # never its value
-aws kms describe-key --region <region> --key-id <one of its keys> --query KeyMetadata.Arn
+aws kms describe-key --region <region> --key-id <a key it manages itself, not one of AWS's> --query KeyMetadata.Arn
 ```
 
 Then see that something which crosses accounts still works, since that is what this kind of policy could stop: the next
