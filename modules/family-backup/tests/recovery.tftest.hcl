@@ -278,6 +278,17 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
   }
 
   assert {
+    condition = [
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      one([for s in jsondecode(policy).Statement : [s.Effect, s.NotResource] if s.Sid == "NothingOutsideDumps"])
+      ] == [
+      ["Deny", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*"],
+      ["Deny", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*"],
+    ]
+    error_message = "Nothing is written where nothing would delete it."
+  }
+
+  assert {
     condition = (
       aws_lambda_function.dump_expiry["purge"].handler == "dumps.purge_handler" &&
       aws_lambda_function.dump_expiry["watch"].handler == "dumps.watch_handler" &&

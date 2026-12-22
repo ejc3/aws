@@ -18,9 +18,9 @@ LOCKED = timedelta(days=21)
 OVERDUE = timedelta(days=22)
 
 
-def versions(s3, bucket):
+def versions(s3, bucket, prefix):
     """Every version, current or not. A delete marker holds a name and a time only: lifecycle removes it."""
-    for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=PREFIX):
+    for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
         yield from page.get("Versions", [])
 
 
@@ -29,7 +29,7 @@ def purge(buckets, now, report=lambda *_: None):
     deleted, problems = 0, []
     for s3, bucket in buckets:
         try:
-            due = [v for v in versions(s3, bucket) if now - v["LastModified"] > LOCKED]
+            due = [v for v in versions(s3, bucket, PREFIX) if now - v["LastModified"] > LOCKED]
         except Exception as error:
             problems.append(f"{bucket} was not listed ({type(error).__name__})")
             continue
@@ -52,7 +52,8 @@ def watch(buckets, now, report):
     problems = []
     for s3, bucket in buckets:
         try:
-            overdue = sum(now - v["LastModified"] >= OVERDUE for v in versions(s3, bucket))
+            # the whole bucket: a copy put anywhere else in it is one that nothing deletes
+            overdue = sum(now - v["LastModified"] >= OVERDUE for v in versions(s3, bucket, ""))
         except Exception as error:  # the other bucket is still reported
             problems.append(f"{bucket} was not listed ({type(error).__name__})")
             continue

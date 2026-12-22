@@ -28,6 +28,13 @@ locals {
     }
   }
   dump_purge_role_arn = "arn:aws:iam::${var.backup_account_id}:role/family-backup-dump-purge"
+  # On each bucket: nothing is written outside dumps/, where neither the purge nor lifecycle would end it.
+  dump_only_dumps = {
+    Sid       = "NothingOutsideDumps"
+    Effect    = "Deny"
+    Principal = "*"
+    Action    = ["s3:PutObject", "s3:ReplicateObject"]
+  }
   # On each bucket: the purge alone deletes a version, and S3 refuses even it while the lock holds. An administrator who has
   # to remove one changes this in review. A bucket policy does not hold back lifecycle's own deletions.
   dump_version_deletion = {

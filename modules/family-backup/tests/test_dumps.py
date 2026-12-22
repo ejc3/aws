@@ -19,22 +19,26 @@ LOCK = timedelta(days=21)
 class S3:
     """One bucket's versions, by id: the age in days, and whether it is current. A locked one is refused, as S3 does."""
 
-    def __init__(self, name, ages, stuck=(), listed=True):
+    def __init__(self, name, ages, stuck=(), listed=True, elsewhere=None):
         self.name, self.kept, self.stuck, self.listed = name, dict(ages), stuck, listed
+        self.elsewhere = elsewhere or {}
 
     def get_paginator(self, name):
         assert name == "list_object_versions"
         return self
 
     def paginate(self, *, Bucket, Prefix):
-        assert (Bucket, Prefix) == (self.name, "dumps/")
+        assert Bucket == self.name
         if not self.listed:
             raise PermissionError("no")
         # One to a page, so a reader of the first page alone fails. A page may have markers and no version.
         yield {"DeleteMarkers": [{"Key": "dumps/gone", "VersionId": "m", "LastModified": NOW - timedelta(days=90)}]}
         for version, age in list(self.kept.items()):
             # the plain case is a current version: a dump is written once, under a name of its own
-            yield {"Versions": [{"Key": f"dumps/{version}", "VersionId": version, "IsLatest": not version.startswith("old"),
+            key = self.elsewhere.get(version, f"dumps/{version}")
+            if not key.startswith(Prefix):
+                continue
+            yield {"Versions": [{"Key": key, "VersionId": version, "IsLatest": not version.startswith("old"),
                                  "LastModified": NOW - timedelta(days=age)}]}
 
     def delete_object(self, *, Bucket, Key, VersionId):
@@ -80,6 +84,10 @@ class WatchTests(unittest.TestCase):
         said, raised = reports(dumps.watch, S3("one", {"a": 25, "old-b": 22, "c": 21.9}), S3("two", {}))
         self.assertEqual(said, [("one", "OverdueDumps", 2), ("one", "Looked", 1), ("two", "OverdueDumps", 0), ("two", "Looked", 1)])
         self.assertIsNone(raised)
+
+    def test_it_sees_a_copy_that_somebody_put_outside_the_dumps(self):
+        bucket = S3("one", {"a": 25}, elsewhere={"a": "drill/family.dump"})
+        self.assertEqual(reports(dumps.watch, bucket)[0][0], ("one", "OverdueDumps", 1))
 
     def test_a_bucket_it_cannot_list_does_not_hide_the_other_and_is_not_called_looked_at(self):
         bad, good = S3("bad", {}, listed=False), S3("good", {"a": 25})

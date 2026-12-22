@@ -171,7 +171,7 @@ resource "aws_iam_role_policy" "channel" {
 
 data "archive_file" "delivery" {
   type        = "zip"
-  output_path = "${path.root}/.terraform/family-alerts-delivery.zip"
+  output_path = "${path.root}/.terraform/family-alerts-delivery-${var.account_id}.zip" # one a caller: they are written side by side
   source {
     filename = "delivery.py"
     content  = file("${path.module}/delivery.py")
