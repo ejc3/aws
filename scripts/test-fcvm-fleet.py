@@ -2843,12 +2843,12 @@ class StartsHostTests(unittest.TestCase):
 
     def test_the_class_waits_for_a_release_whose_public_listener_requires_admission(self):
         # Which pointers pass is decided in scripts/test-fcvm-fleet-starts.py. Here: both conditions read the one release,
-        # and the generation is unset or a real one.
+        # and the generation is the reviewed one, built from ejc3/fcvm 3cf74b665 (#2894, #2903).
         gate = re.search(r"\n  fcvm_active_renders_image_has_starts = (.*)\n", self.RELEASE)[1]
         for part in ('.build.boot_params), "numa=off")', ".generation >= local.fcvm_fleet_starts_first_generation, false) : false"):
             self.assertIn(part, gate)
         self.assertEqual(set(re.findall(r"data\.[\w.\[\]]+", gate)), {"data.aws_ssm_parameter.fcvm_ami_renders_release[0].value"})
-        self.assertRegex(TF, r"\n  fcvm_fleet_starts_first_generation = (null|[1-9][0-9]*)\n")
+        self.assertRegex(TF, r"\n  fcvm_fleet_starts_first_generation = 2\n")
 
     def test_the_coordinator_gets_the_class_in_its_environment_only_once_it_exists(self):
         self.assertIn('fcvm_fleet_starts_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.starts_template_names : "${r}:${t}"]])', TF)

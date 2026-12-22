@@ -299,9 +299,9 @@ locals {
   fcvm_fleet_starts_type = "c9gd.metal-48xl"
   # The first renders release (the pointer's generation) this class may boot: one built from an ejc3/fcvm commit that has
   # #2894 and #2903, whose admission checks the class's group, open on 443 to everyone, relies on. A release's source never
-  # precedes the one before it (publish.py, renders_source_fence), so every later generation has them too. null until
-  # that release exists: no Starts class, whatever the pointer names.
-  fcvm_fleet_starts_first_generation = null
+  # precedes the one before it (publish.py, renders_source_fence), so every later generation has them too. 2 is the
+  # release built from ejc3/fcvm 3cf74b665. Never lower it; null means no Starts class, whatever the pointer names.
+  fcvm_fleet_starts_first_generation = 2
 
   # The coordinator's arguments (fcvm fleet/PROTOCOL.md, "Coordinator", "Running it"); its state bucket and key and its
   # host templates come from the task's environment. The fleet sleeps after 10 minutes with no viewer (every GPU host
