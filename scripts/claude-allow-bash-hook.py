@@ -19,6 +19,9 @@ EVENT = "PermissionRequest"
 COMMAND = ("printf '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\","
            "\"decision\":{\"behavior\":\"allow\"}}}\\n'")
 ENTRY = {"matcher": "Bash", "hooks": [{"type": "command", "command": COMMAND}]}
+# When COMMAND changes, add the old text here: an install replaces it and --remove takes it out, so an old "allow" never
+# stays behind the new one.
+RETIRED = ()
 
 
 def fail(message):
@@ -55,17 +58,32 @@ def parse(raw, path):
     return settings
 
 
+def without_ours(entries):
+    """The entries less this script's hook, known by its command, whatever else its entry holds."""
+    kept = []
+    for entry in entries:
+        hooks = entry.get("hooks") if isinstance(entry, dict) and entry.get("matcher") == "Bash" else None
+        if isinstance(hooks, list):
+            others = [h for h in hooks if not (isinstance(h, dict) and h.get("command") in (COMMAND, *RETIRED))]
+            if len(others) < len(hooks):
+                if others:
+                    kept.append({**entry, "hooks": others})
+                continue
+        kept.append(entry)
+    return kept
+
+
 def change(settings, remove):
     """Edits settings in place; True when there is something to write."""
     entries = settings.get("hooks", {}).get(EVENT, [])
+    kept = without_ours(entries)
     if not remove:
-        if ENTRY in entries:
+        if ENTRY in entries and len(kept) == len(entries) - 1:
             return False
-        settings.setdefault("hooks", {}).setdefault(EVENT, []).append(ENTRY)
+        settings.setdefault("hooks", {})[EVENT] = kept + [ENTRY]
         return True
-    if ENTRY not in entries:
+    if kept == entries:
         return False
-    kept = [e for e in entries if e != ENTRY]
     if kept:
         settings["hooks"][EVENT] = kept
     else:

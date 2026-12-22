@@ -1,6 +1,6 @@
 # claude-allow-bash-hook.tf
 #
-# Owner, 2026-12-22: a Claude Code PermissionRequest hook that answers "allow" to every Bash approval prompt, "durable
+# Owner, 2026-12-22: a Claude Code PermissionRequest hook that answers "allow" to Bash approval prompts, "durable
 # across hosts". scripts/claude-allow-bash-hook.py adds it to the account's own ~/.claude/settings.json; an SSM
 # association runs that script as the account, as agents-md.tf does for AGENTS.md, so a rebuilt box gets the hook back:
 #
@@ -42,7 +42,7 @@ resource "aws_ssm_association" "claude_allow_bash_hook" {
       set -eu
       user='${each.value.user}'
       home=$(getent passwd "$user" | cut -d: -f6)
-      [ -n "$home" ] && [ -d "$home" ]
+      [ -d "$home" ]
       cd /
       runuser -u "$user" -- env HOME="$home" python3 -I - <<'HOOK'
       ${chomp(file("${path.module}/scripts/claude-allow-bash-hook.py"))}

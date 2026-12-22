@@ -134,6 +134,37 @@ class Installer(Home):
         self.assertEqual(json.loads(self.settings.read_text())["model"], "newer")
         self.assertEqual(len(self.entries()), 1)
 
+    def test_a_variant_or_retired_copy_is_replaced_not_joined_and_remove_finds_it(self):
+        self.ok()
+        ours = self.entries()[0]
+        variant = {"matcher": "Bash", "hooks": [{**ours["hooks"][0], "timeout": 5}]}
+        shared = {"matcher": "Bash", "hooks": [ours["hooks"][0], GUARD["hooks"][0]]}
+        elsewhere = {"matcher": "Edit", "hooks": ours["hooks"]}
+        for entries, installed, removed in (
+                ([variant], [ours], None), ([ours, ours], [ours], None), ([ours, variant], [ours], None),
+                ([shared], [GUARD, ours], [GUARD]), ([elsewhere], [elsewhere, ours], [elsewhere])):
+            with self.subTest(entries):
+                text = json.dumps({"hooks": {"PermissionRequest": entries}})
+                self.put(text)
+                self.ok()
+                self.assertEqual(self.entries(), installed)
+                self.put(text)
+                self.ok("--remove")
+                self.assertEqual(json.loads(self.settings.read_text()),
+                                 {"hooks": {"PermissionRequest": removed}} if removed else {})
+        self.put(json.dumps({"hooks": {"PermissionRequest": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "example old text"}]}]}}))
+        source = SCRIPT.read_text().replace("RETIRED = ()", 'RETIRED = ("example old text",)')
+        subprocess.run([sys.executable, "-I", "-c", source], check=True, capture_output=True, env={"HOME": str(self.home)})
+        self.assertEqual(self.entries(), [ours])
+
+    def test_remove_works_from_stdin_as_the_instructions_say(self):
+        self.put(json.dumps(EXISTING))
+        self.ok()
+        subprocess.run([sys.executable, "-I", "-", "--remove"], input=SCRIPT.read_text(), text=True, check=True,
+                       capture_output=True, env={"HOME": str(self.home)})
+        self.assertEqual(json.loads(self.settings.read_text()), EXISTING)
+
     def test_remove_takes_out_this_entry_only(self):
         self.put(json.dumps(EXISTING))
         self.ok()
@@ -161,7 +192,7 @@ class Targets(unittest.TestCase):
                                capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(sorted(names), sorted([
             ".github/workflows/lambda-tests.yml", "AGENTS.md", "README.md", "claude-allow-bash-hook.tf",
-            "scripts/claude-allow-bash-hook.py", "scripts/mac-setup.sh", "scripts/mac/install.zsh",
+            "scripts/claude-allow-bash-hook.py", "scripts/mac-setup.sh", "scripts/mac/install.zsh", "scripts/pr-watch/SKILL.md",
             "scripts/test-claude-allow-bash-hook.py", "scripts/test-mac-setup.py"]))
 
     def test_mac_setup_sends_it_to_the_owners_macs_only(self):
@@ -173,6 +204,10 @@ class Targets(unittest.TestCase):
         self.assertTrue(INSTALL.endswith("\nallow_bash_hook\n"))
         self.assertIn("  allow_bash_hook\n  exit 0\n", INSTALL)
         self.assertIn("[[ -f $src/claude-allow-bash-hook.py ]] || return 0", INSTALL)
+
+    def test_the_mini_is_set_up_again_after_a_change_to_the_script(self):
+        watch = (ROOT / "scripts" / "pr-watch" / "SKILL.md").read_text()
+        self.assertIn("`scripts/mac/` or `scripts/claude-allow-bash-hook.py` is installed", watch)
 
 
 class Association(Home):

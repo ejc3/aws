@@ -2614,7 +2614,7 @@ on the machine: the toolchain, the attached iPhones and the development-signing 
 A LaunchAgent rewrites it hourly, so its device list stays current. It says how to sign a device build
 here (the login keychain refuses SSH sessions), and that a real-device check is the agent's to run on the
 attached phones (`devicectl` does not list App Store or TestFlight apps). After a merge that changes
-`scripts/mac-setup.sh` or `scripts/mac/`, the PR watch re-runs `scripts/mac-setup.sh mini` on fcvm-arm (the
+`scripts/mac-setup.sh`, `scripts/mac/` or `scripts/claude-allow-bash-hook.py`, the PR watch re-runs `scripts/mac-setup.sh mini` on fcvm-arm (the
 jumpbox has no route to the mini).
 
 Give each task its own checkout and build products. To build an exact committed Swift package from a

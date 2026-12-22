@@ -81,9 +81,14 @@ PLIST
 }
 
 # The owner's Claude Code hook that answers Bash approval prompts. mac-setup.sh sends the script to the owner's Macs only.
+# The Command Line Tools' own python3 first: /usr/bin/python3 is a stub that fails while the selected Xcode's licence is
+# not accepted (the Air).
 allow_bash_hook() {
   [[ -f $src/claude-allow-bash-hook.py ]] || return 0
-  /usr/bin/python3 -I "$src/claude-allow-bash-hook.py"
+  local python=/Library/Developer/CommandLineTools/usr/bin/python3
+  [[ -x $python ]] || python=/usr/bin/python3
+  "$python" -I "$src/claude-allow-bash-hook.py" \
+    || { echo "mac-setup: the Bash approval hook is not installed (see above); everything else is" >&2; return 1; }
 }
 
 tools=(mac-build mac-build-shim mac-device)
