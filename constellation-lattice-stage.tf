@@ -36,7 +36,8 @@ locals {
   lattice_stage_bypass_regex = "^/lattice/(live$|v1/)"
   # Costume Party moves to its own account (issue #1212; dolphin-costume.tf). true from the day of the move on: the
   # connector itself answers 503 on Costume Party's paths here, so no app is told that something is saved after the copy
-  # is taken. The API behind it, and everything else it serves, is not touched and does not restart.
+  # is taken. The API behind it, and everything else it serves, is not touched and does not restart. Its health page
+  # stays open: it says when the last room has closed and everything is saved, and there is no other way to ask the task.
   costume_moved_out = false
   lattice_stage_pointer = {
     hostname           = local.lattice_stage_hostname
@@ -111,11 +112,18 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage" {
   account_id = var.cloudflare_account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.lattice_stage.id
   config = {
-    ingress = concat(local.costume_moved_out ? [{
-      hostname = local.lattice_stage_hostname
-      path     = "^/lattice/v1/costume(/|$)"
-      service  = "http_status:503"
-      }] : [], [
+    ingress = concat(local.costume_moved_out ? [
+      {
+        hostname = local.lattice_stage_hostname
+        path     = "^/lattice/v1/costume/healthz$"
+        service  = "http://localhost:${local.lattice_stage_api_port}"
+      },
+      {
+        hostname = local.lattice_stage_hostname
+        path     = "^/lattice/v1/costume(/|$)"
+        service  = "http_status:503"
+      },
+      ] : [], [
       {
         hostname = local.lattice_stage_hostname
         path     = local.lattice_stage_bypass_regex
