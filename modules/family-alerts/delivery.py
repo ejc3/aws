@@ -13,6 +13,10 @@ CATEGORIES = {
        for region in ("us-west-1", "us-west-2")},
     **{f"family-backup-dump-unwatched-{region}": f"Nobody is checking old database dumps ({region})"
        for region in ("us-west-1", "us-west-2")},
+    "family-prod-snapshot-notice": "A database snapshot will be deleted in 2 days",
+    "family-prod-snapshot-held": "A database snapshot is still held",
+    "family-prod-snapshot-unknown": "A database snapshot of unknown age",
+    "family-prod-snapshot-expiry": "Old database snapshots are not being ended",
     "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",

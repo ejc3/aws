@@ -1,21 +1,32 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import contextlib
+import io
+import json
+import re
 import sys
+import types
 import unittest
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
 import snapshots  # noqa: E402 - load the Lambda module from its deployment directory
 
-NOW = datetime(2026, 1, 31, tzinfo=timezone.utc)
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+RELEASE = "family-prod-predeploy-1-1"
 
 
 class Rds:
-    def __init__(self, ages, stuck=()):
-        self.kept = {name: age for name, age in ages.items()}
+    """Manual snapshots by name, each taken on a day, and what else RDS says of it."""
+
+    def __init__(self, days, stuck=(), **said):
         self.stuck = stuck
-        self.original_age = {}
-        self.source = {}
-        self.of = {}
+        self.kept = {}
+        for name, day in days.items():
+            taken = {} if day is None else {"SnapshotCreateTime": START + timedelta(days=day),
+                                            "OriginalSnapshotCreateTime": START + timedelta(days=day)}
+            self.kept[name] = {"DBInstanceIdentifier": "family-prod", "TagList": [], **taken, **said}
 
     def get_paginator(self, name):
         assert name == "describe_db_snapshots"
@@ -23,98 +34,204 @@ class Rds:
 
     def paginate(self, *, SnapshotType):
         assert SnapshotType == "manual"
-        # One to a page, so a reader of the first page alone fails.
-        for name, age in list(self.kept.items()):
-            made = {} if age is None else {"SnapshotCreateTime": NOW - timedelta(days=age)}
-            original = self.original_age.get(name, age)
-            if original is not None:
-                made["OriginalSnapshotCreateTime"] = NOW - timedelta(days=original)
-            if name in self.source:
-                made["SourceDBSnapshotIdentifier"] = self.source[name]
-            instance = self.of.get(name, "family-prod")
-            yield {"DBSnapshots": [{"DBSnapshotIdentifier": name, "DBInstanceIdentifier": instance, **made}]}
+        for name, said in list(self.kept.items()):  # One to a page, so a reader of the first page alone fails.
+            yield {"DBSnapshots": [{"DBSnapshotIdentifier": name, "DBSnapshotArn": f"arn:{name}", **said}]}
+
+    def add_tags_to_resource(self, *, ResourceName, Tags):
+        self.kept[ResourceName.removeprefix("arn:")]["TagList"] += Tags
 
     def delete_db_snapshot(self, *, DBSnapshotIdentifier):
         if DBSnapshotIdentifier in self.stuck:
             raise PermissionError("no")
         del self.kept[DBSnapshotIdentifier]
 
+    def tag(self, name, key, value):
+        tags = self.kept[name]["TagList"]
+        tags[:] = [t for t in tags if t["Key"] != key] + ([{"Key": key, "Value": value}] if value is not None else [])
+
+
+def run(rds, day):
+    """One run on `day` (a half is the afternoon's): what it reported, and what it failed on."""
+    said, raised = {}, ""
+    try:
+        snapshots.clean(rds, START + timedelta(days=day), lambda name, value: said.update({name: value}))
+    except RuntimeError as error:
+        raised = str(error)
+    return said, raised
+
+
+def halves(first, last):
+    """Each run between two days, twice a day."""
+    return [half / 2 for half in range(first * 2, last * 2)]
+
 
 class SnapshotTests(unittest.TestCase):
-    def test_pre_deploy_snapshots_go_after_the_rollback_window(self):
-        rds = Rds({"family-prod-predeploy-1-1": 40, "family-prod-predeploy-2-1": 8, "family-prod-predeploy-3-1": 6,
-                   "family-prod-predeploy-4-1": None})
-        self.assertEqual(snapshots.clean(rds, NOW)["deleted"], ["family-prod-predeploy-1-1", "family-prod-predeploy-2-1"])
+    def test_a_releases_snapshot_goes_at_seven_days_without_notice(self):
+        rds = Rds({RELEASE: 0, "family-prod-predeploy-2-1": 32, "family-prod-predeploy-3-1": 34, "family-prod-predeploy-4-1": None})
+        self.assertEqual(run(rds, 6)[0]["SnapshotsGivenNotice"], 0)
+        self.assertIn(RELEASE, rds.kept)
+        run(rds, 6.5)
+        self.assertNotIn(RELEASE, rds.kept)
+        run(rds, 40)
         self.assertEqual(set(rds.kept), {"family-prod-predeploy-3-1", "family-prod-predeploy-4-1"})
 
-    def test_a_snapshot_a_person_made_is_never_deleted_but_is_reported_in_time(self):
-        rds = Rds({"before-the-move": 20})
-        snapshots.clean(rds, NOW)
-        rds.kept["before-the-move"] = 22
-        with self.assertRaisesRegex(RuntimeError, "before-the-move is older than 21 days"):
-            snapshots.clean(rds, NOW)
-        self.assertIn("before-the-move", rds.kept)
+    def test_a_persons_snapshot_gets_one_notice_on_its_fifth_day_and_is_gone_before_its_seventh_ends(self):
+        rds = Rds({"before-the-change": 0})
+        notices, gone = [], None
+        for day in halves(0, 20):
+            said, raised = run(rds, day)
+            self.assertEqual(raised, "")
+            if said["SnapshotsGivenNotice"]:
+                notices.append(day)
+            if gone is None and not rds.kept:
+                gone = day
+        self.assertEqual((notices, gone), ([4], 6.5))
 
-    def test_one_that_will_not_go_is_reported_at_once_and_does_not_keep_the_others(self):
-        rds = Rds({"family-prod-predeploy-1-1": 8, "family-prod-predeploy-2-1": 8}, stuck=["family-prod-predeploy-1-1"])
-        with self.assertRaisesRegex(RuntimeError, "family-prod-predeploy-1-1 was not deleted"):
-            snapshots.clean(rds, NOW)
-        self.assertEqual(set(rds.kept), {"family-prod-predeploy-1-1"})
+    def test_an_uneven_clock_takes_neither_a_day_of_notice_nor_the_seventh_day(self):
+        for start in range(0, 720, 7):  # minutes past a snapshot at which the runs fall, each a minute early or late
+            rds, given = Rds({"before-the-change": 0}), None
+            for n in range(0, 20):
+                day = (start + n * 720 + (1 if n % 2 else -1)) / 1440
+                if day > 0 and run(rds, day)[0]["SnapshotsGivenNotice"]:
+                    given = day
+                if not rds.kept:
+                    break
+            self.assertLessEqual(day, 7.001)
+            self.assertGreaterEqual(day - given, 2)
+
+    def test_nobody_loses_one_without_two_days_notice_however_late_it_looks(self):
+        rds = Rds({"before-the-change": 0})
+        self.assertEqual(run(rds, 60)[0]["SnapshotsGivenNotice"], 1)
+        run(rds, 61.5)
+        self.assertEqual(set(rds.kept), {"before-the-change"})
+        run(rds, 62)
+        self.assertEqual(rds.kept, {})
+
+    def test_a_held_one_is_said_once_a_day_and_is_let_go_before_the_promise_would_break(self):
+        rds = Rds({"incident": 0, RELEASE: 0})
+        for name in rds.kept:
+            rds.tag(name, snapshots.HOLD, "example incident")
+        said = {day: run(rds, day)[0].get("SnapshotsHeld") for day in halves(0, 28)}
+        self.assertEqual([said[day] for day in range(0, 28)], [2] * 28)
+        self.assertEqual({said[day + 0.5] for day in range(0, 28)}, {None})
+        self.assertEqual(len(rds.kept), 2)
+        run(rds, 28)
+        self.assertEqual(rds.kept, {}, "it had its notice while it was held")
+
+    def test_a_hold_let_go_ends_as_any_other(self):
+        rds = Rds({"incident": 0})
+        run(rds, 5)
+        rds.tag("incident", snapshots.HOLD, "example incident")
+        run(rds, 9)
+        self.assertEqual(len(rds.kept), 1)
+        rds.tag("incident", snapshots.HOLD, None)
+        run(rds, 9.5)
+        self.assertEqual(rds.kept, {})
+
+    def test_a_hold_with_no_reason_holds_nothing(self):
+        for reason in ("", "  "):
+            rds = Rds({"incident": 0})
+            rds.tag("incident", snapshots.HOLD, reason)
+            self.assertEqual(run(rds, 5)[0]["SnapshotsGivenNotice"], 1)
+            run(rds, 7)
+            self.assertEqual(rds.kept, {})
+
+    def test_only_the_owners_date_keeps_one_longer_and_only_to_that_day(self):
+        rds = Rds({"incident": 0})
+        run(rds, 5)
+        rds.tag("incident", snapshots.OWNER_UNTIL, "2026-02-10")  # day 40
+        rds.tag("incident", snapshots.HOLD, "example incident")
+        for day in halves(5, 41):
+            said, raised = run(rds, day)
+            self.assertEqual((len(rds.kept), raised), (1, ""), day)
+        self.assertIsNone(said.get("SnapshotsHeld"))
+        self.assertEqual(run(rds, 40)[0]["SnapshotsHeld"], 1)
+        run(rds, 41)
+        self.assertEqual(rds.kept, {})
+
+    def test_the_owners_date_alone_or_one_already_past_holds_nothing(self):
+        for hold in (None, "example incident"):
+            rds = Rds({"incident": 0})
+            run(rds, 5)
+            rds.tag("incident", snapshots.HOLD, hold)
+            rds.tag("incident", snapshots.OWNER_UNTIL, "2026-01-03" if hold else "2027-01-01")
+            run(rds, 7)
+            self.assertEqual(rds.kept, {})
+
+    def test_an_owners_date_that_is_none_keeps_it_and_fails_every_run(self):
+        rds = Rds({"incident": 0, RELEASE: 0})
+        rds.tag("incident", snapshots.HOLD, "example incident")
+        rds.tag("incident", snapshots.OWNER_UNTIL, "next week")
+        for day in (5, 40, 40.5):
+            self.assertIn("incident was not deleted, held", run(rds, day)[1])
+        self.assertEqual(set(rds.kept), {"incident"})
 
     def test_a_copy_is_as_old_as_what_it_was_copied_from(self):
-        rds = Rds({"before-the-move": 1})
-        rds.original_age = {"before-the-move": 22}
-        with self.assertRaisesRegex(RuntimeError, "older than 21 days"):
-            snapshots.clean(rds, NOW)
+        for name in ("before-the-change", RELEASE):
+            rds = Rds({name: 4})
+            rds.kept[name]["OriginalSnapshotCreateTime"] = START
+            self.assertEqual(run(rds, 5)[0]["SnapshotsGivenNotice"], 1, name)
+            run(rds, 7)
+            self.assertEqual(rds.kept, {}, name)
 
-    def test_a_snapshot_of_a_restored_copy_is_reported_at_once(self):
-        rds = Rds({"after-the-restore": 0})
-        rds.of = {"after-the-restore": "family-prod-restored"}
-        with self.assertRaisesRegex(RuntimeError, "after-the-restore is of family-prod-restored"):
-            snapshots.clean(rds, NOW)
+    def test_one_whose_rows_have_no_known_age_is_said_every_day_and_ends_too(self):
+        for change in ({"DBInstanceIdentifier": "family-prod-restored"}, {"OriginalSnapshotCreateTime": None}):
+            rds = Rds({RELEASE: 0}, **change)
+            self.assertEqual([run(rds, day)[0].get("SnapshotsUnknown") for day in (0, 1, 1.5, 3)], [1, 1, None, 1])
+            self.assertEqual(run(rds, 5)[0]["SnapshotsGivenNotice"], 1, "not taken for a release's own")
+            run(rds, 7)
+            self.assertEqual(rds.kept, {})
 
-    def test_restored_instance_with_a_release_name_is_reported_and_retained(self):
-        name = "family-prod-predeploy-1-1"
-        rds = Rds({name: 8})
-        rds.of[name] = "family-prod-restored"
-        with self.assertRaisesRegex(RuntimeError, "family-prod-restored"):
-            snapshots.clean(rds, NOW)
-        self.assertIn(name, rds.kept)
+    def test_a_mark_that_cannot_be_its_own_is_no_notice(self):
+        for mark in ("yes", "2026-01-05T00:00:00+00:00", "2026-01-05T00:00:00+00:00 another", "2026-01-05T00:00:00 before-the-change",
+                     "2027-01-01T00:00:00+00:00 before-the-change", "2025-12-01T00:00:00+00:00 before-the-change"):
+            rds = Rds({"before-the-change": 0})
+            rds.tag("before-the-change", snapshots.NOTICE, mark)
+            self.assertEqual(run(rds, 60), ({"SnapshotsGivenNotice": 1, "SnapshotsHeld": 0, "SnapshotsUnknown": 0}, ""), mark)
+            self.assertEqual(len(rds.kept), 1)
 
-    def test_copies_with_release_names_are_reported_after_seven_days_and_retained(self):
-        name = "family-prod-predeploy-1-1"
-        for cross_region in (False, True):
-            with self.subTest(cross_region=cross_region):
-                rds = Rds({name: 1})
-                rds.original_age[name] = 10
-                if cross_region:
-                    rds.source[name] = "arn:aws:rds:us-east-1:example:snapshot:source"
-                    rds.kept[name] = 10
-                with self.assertRaisesRegex(RuntimeError, "cannot verify a direct snapshot"):
-                    snapshots.clean(rds, NOW)
-                self.assertIn(name, rds.kept)
+    def test_a_copy_that_took_its_tags_along_gets_a_notice_of_its_own(self):
+        rds = Rds({"before-the-change": 0})
+        run(rds, 4)
+        rds.kept["a-copy"] = {**rds.kept["before-the-change"], "TagList": list(rds.kept["before-the-change"]["TagList"]),
+                              "SnapshotCreateTime": START + timedelta(days=6.4)}
+        self.assertEqual(run(rds, 6.5)[0]["SnapshotsGivenNotice"], 1)
+        self.assertEqual(set(rds.kept), {"a-copy"})
 
-    def test_missing_original_creation_time_is_reported_and_retained(self):
-        name = "family-prod-predeploy-1-1"
-        rds = Rds({name: 10})
-        rds.original_age[name] = None
-        with self.assertRaisesRegex(RuntimeError, "no original snapshot creation time"):
-            snapshots.clean(rds, NOW)
-        self.assertIn(name, rds.kept)
+    def test_one_that_will_not_go_is_reported_at_once_and_does_not_keep_the_others(self):
+        rds = Rds({RELEASE: 0, "family-prod-predeploy-2-1": 0}, stuck=[RELEASE])
+        self.assertIn(f"{RELEASE} was not deleted", run(rds, 8)[1])
+        self.assertEqual(set(rds.kept), {RELEASE})
 
-    def test_a_person_who_uses_the_prefix_keeps_their_snapshot(self):
-        rds = Rds({"family-prod-predeploy-emergency": 20})
-        self.assertEqual(snapshots.clean(rds, NOW)["deleted"], [])
-        rds.kept["family-prod-predeploy-emergency"] = 22
-        self.assertRaises(RuntimeError, snapshots.clean, rds, NOW)
-        self.assertEqual(set(rds.kept), {"family-prod-predeploy-emergency"})
+    def test_a_person_who_uses_the_prefix_gets_the_same_notice(self):
+        rds = Rds({"family-prod-predeploy-emergency": 0})
+        self.assertEqual(run(rds, 5)[0]["SnapshotsGivenNotice"], 1)
 
-    def test_the_limits_fit_the_37_days(self):
-        waiting, days = timedelta(days=7), timedelta(days=37)
-        # the alarm leaves a week or more to act in
-        self.assertLessEqual(waiting + snapshots.LONGEST + timedelta(days=1), days - timedelta(days=7))
-        self.assertLess(snapshots.ROLLBACK_WINDOW, snapshots.LONGEST)
+    def test_the_limits_fit_the_promises(self):
+        waiting, each_run = timedelta(days=7), timedelta(hours=12)
+        self.assertLessEqual(waiting + snapshots.LONGEST, timedelta(days=14))  # a connected calendar's events
+        tf = (HERE / "snapshots.tf").read_text()
+        self.assertIn(f'schedule_expression = "rate({int(each_run / timedelta(hours=1))} hours)"', tf)
+        self.assertEqual(snapshots.EACH_RUN, each_run)
+        self.assertLess(waiting + snapshots.HOLD_ENDS + each_run, timedelta(days=37))
+        self.assertLessEqual(snapshots.NOTICE_AT + snapshots.LEAST_NOTICE, snapshots.LONGEST)
+
+    def test_the_alarms_read_what_the_handler_prints(self):
+        tf = re.sub(" +", " ", (HERE / "snapshots.tf").read_text())
+        out = io.StringIO()
+        clock = mock.Mock(wraps=datetime, now=lambda _: START)
+        with (mock.patch.dict(sys.modules, boto3=types.SimpleNamespace(client=lambda _: Rds({}))),
+              mock.patch.object(snapshots, "datetime", clock), contextlib.redirect_stdout(out)):
+            snapshots.handler({}, None)
+        lines = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith("{")]
+        names = {line["_aws"]["CloudWatchMetrics"][0]["Metrics"][0]["Name"] for line in lines}
+        self.assertEqual(names, {"SnapshotsGivenNotice", "SnapshotsHeld", "SnapshotsUnknown"})
+        for line in lines:
+            metric = line["_aws"]["CloudWatchMetrics"][0]
+            self.assertEqual((metric["Dimensions"], line[metric["Metrics"][0]["Name"]]), ([[]], 0))
+            self.assertIn(f'"{metric["Metrics"][0]["Name"]}"', tf)
+            self.assertIn(f'namespace = "{metric["Namespace"]}"', tf)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)

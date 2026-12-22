@@ -337,16 +337,24 @@ one slot, and AWS refuses that when the account's `UnreservedConcurrentExecution
 accounts can start with a quota that low: if so, raise "Concurrent executions" in Service Quotas first.
 
 **Database snapshots.** A release that changes the database script takes a snapshot first. `family-prod-snapshot-expiry`
-runs twice a day. It deletes direct snapshots of `family-prod` with the workflow's reserved
-`family-prod-predeploy-<run>-<attempt>` names after 7 days. Use a different name for a manual backup.
-The cleanup retains copies and snapshots of other instances for operator review. A day without a clean run
-raises its alarm. A run fails if a release-named snapshot passes seven days and RDS metadata cannot confirm
-its origin or deletion fails. It also fails if a snapshot lacks its original creation time, if another manual
-snapshot holds data older than 21 days, or if a snapshot came from a restored
-database whose rows may predate the restore. If a restored database takes over the `family-prod` name,
-reconcile pending deletions against the restore point before resuming releases. RDS snapshot times
-alone cannot establish the age of restored rows. It reaches the owner through `family-alerts`, so turn
-`family_prod_alerts_enabled` on before production holds real data.
+runs twice a day and ends every manual snapshot:
+
+- **A release's own** (`family-prod-predeploy-<run>-<attempt>`) is gone when it is 7 days old.
+- **Any other** too. `family-prod-snapshot-notice` says so on its fifth day. If the function was down, it still gives two days. Take
+  one only for a change in progress: point-in-time recovery covers the last 7 days.
+- **To hold one for a real incident,** tag it `family-snapshot-hold` with the reason as the value. A tag with no reason holds nothing.
+  RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires every day.
+  **The hold ends by itself when the snapshot is 28 days old,** and it is deleted: past that, it would keep what people deleted beyond
+  the 37 days Family promises. While one is held it already keeps a connected calendar's events past their 14.
+- **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
+  `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
+  date keeps the snapshot and fails every run until it is put right.
+- **One of a restored database, or with no first date,** ends the same way, and `family-prod-snapshot-unknown` says so every day:
+  its rows may be older than it is. If a restored database takes over the `family-prod` name, reconcile pending
+  deletions against the restore point before resuming releases.
+
+A day without a clean run raises `family-prod-snapshot-expiry`. The alarms go to `family-alerts`, and the function cannot be
+switched on without it.
 
 Before the first release, check:
 
@@ -1439,8 +1447,9 @@ Record these results before public traffic:
    check that the purge is refused a version that is still locked, and that another
    role is refused one that is not. Then test each alarm by itself, on synthetic data, and let
    it return to OK before the next: `aws cloudwatch set-alarm-state` shows that each one
-   reaches the owner on both channels; a purge without its permission raises
-   `dump-purge-failed`; and a watcher whose schedule is off raises both `dump-unwatched`. For
+   reaches the owner on both channels. With a synthetic dump past its lock still there, take away
+   the purge's permission to delete, and see `dump-purge-failed`. Switch off the watcher's schedule,
+   and see both `dump-unwatched`. For
    `dump-overdue`, run a test copy of the watcher alone with `OVERDUE` set to one hour, over a
    synthetic dump two hours old whose lock still holds, and see a count above 0 for each
    bucket before the alarm. Also check that an administrator's copy of a dump, inside the

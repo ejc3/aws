@@ -337,16 +337,19 @@ run "old_database_copies_are_deleted_or_reported" {
 
   assert {
     condition = [
-      for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : s.Resource
-      if contains(flatten([s.Action]), "rds:DeleteDBSnapshot")
-    ] == ["arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*"]
-    error_message = "The cleanup may delete only the release workflow's own snapshots."
+      for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : [s.Resource, try(s.Condition["ForAllValues:StringEquals"]["aws:TagKeys"], [])]
+      if contains(["rds:DeleteDBSnapshot", "rds:AddTagsToResource"], try(tostring(s.Action), ""))
+      ] == [
+      ["arn:aws:rds:us-west-1:111122223333:snapshot:*", []],
+      ["arn:aws:rds:us-west-1:111122223333:snapshot:*", ["family-snapshot-notice"]],
+    ]
+    error_message = "The cleanup ends snapshots in the primary Region, and writes only its own mark: it cannot hold one."
   }
 
   assert {
     condition = join(" ", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : s.Action
-    ]))) == "logs:CreateLogStream logs:PutLogEvents rds:DeleteDBSnapshot rds:DescribeDBSnapshots"
+    ]))) == "logs:CreateLogStream logs:PutLogEvents rds:AddTagsToResource rds:DeleteDBSnapshot rds:DescribeDBSnapshots"
     error_message = "The cleanup's permissions changed."
   }
 

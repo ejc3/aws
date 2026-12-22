@@ -23,14 +23,21 @@ resource "aws_iam_role" "snapshots" {
 }
 
 resource "aws_iam_role_policy" "snapshots" {
-  name = "delete-only-old-predeploy-snapshots"
+  name = "end-old-manual-snapshots"
   role = aws_iam_role.snapshots.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.snapshots.arn}:*" },
       { Effect = "Allow", Action = "rds:DescribeDBSnapshots", Resource = ["${local.rds}:db:*", "${local.rds}:snapshot:*"] },
-      { Effect = "Allow", Action = "rds:DeleteDBSnapshot", Resource = "${local.rds}:snapshot:${local.prod}-predeploy-*" },
+      { Effect = "Allow", Action = "rds:DeleteDBSnapshot", Resource = "${local.rds}:snapshot:*" },
+      {
+        # its own mark, that it gave notice: never a tag that holds one
+        Effect    = "Allow"
+        Action    = "rds:AddTagsToResource"
+        Resource  = "${local.rds}:snapshot:*"
+        Condition = { "ForAllValues:StringEquals" = { "aws:TagKeys" = ["family-snapshot-notice"] } }
+      },
     ]
   })
 }
@@ -58,7 +65,7 @@ resource "aws_lambda_function" "snapshots" {
 
 resource "aws_cloudwatch_event_rule" "snapshots" {
   name                = "family-prod-snapshot-expiry"
-  description         = "Delete Family's old pre-deploy snapshots, and find any manual one kept too long."
+  description         = "Delete Family's old manual database snapshots, with notice for any that a person took."
   schedule_expression = "rate(12 hours)"
 }
 
@@ -78,7 +85,7 @@ resource "aws_lambda_permission" "snapshots" {
 # Clean runs, not errors: a schedule that stops, or a function that cannot start, raises it too.
 resource "aws_cloudwatch_metric_alarm" "snapshots" {
   alarm_name          = "family-prod-snapshot-expiry"
-  alarm_description   = "A manual copy of Family's database is near the 37-day deletion limit, or nothing is checking."
+  alarm_description   = "Family's old database snapshots are not being ended, or nothing is checking."
   comparison_operator = "LessThanThreshold"
   threshold           = 1
   evaluation_periods  = 1
@@ -103,4 +110,25 @@ resource "aws_cloudwatch_metric_alarm" "snapshots" {
       }
     }
   }
+}
+
+# What the function says once a day, or once a snapshot. A few minutes without word put the alarm back to OK, so
+# the next day's word, or the next snapshot's, is a new message.
+resource "aws_cloudwatch_metric_alarm" "snapshot_word" {
+  for_each = {
+    notice  = { metric = "SnapshotsGivenNotice", says = "A manual snapshot of Family's database will be deleted in 2 days, when it is 7 days old. To hold it for a real incident, tag it family-snapshot-hold with the reason." }
+    held    = { metric = "SnapshotsHeld", says = "A snapshot of Family's database is held for an incident. It keeps what people deleted. Take the tag off when the incident is over. The hold ends by itself at 28 days, before Family's 37-day promise would break, unless the owner decides otherwise." }
+    unknown = { metric = "SnapshotsUnknown", says = "A manual snapshot is of a restored database, or has no first date, so nothing says how old its rows are." }
+  }
+  alarm_name          = "family-prod-snapshot-${each.key}"
+  alarm_description   = each.value.says
+  namespace           = "Family/Snapshots"
+  metric_name         = each.value.metric
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.alarm_topic_arn]
 }

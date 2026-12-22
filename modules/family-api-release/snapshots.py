@@ -1,29 +1,63 @@
-"""Keep Family's manual database snapshots inside the deletion promise.
+"""End Family's manual database snapshots inside the deletion promises.
 
-A release that changes the database script takes a manual snapshot first. RDS never expires one, and
-each holds everything people have since deleted, which Family promises is unreadable within 37 days.
-So this deletes a pre-deploy snapshot once it is past the rollback window, and fails, which raises the
-alarm, for any other manual snapshot kept too long: a person made that one, so a person decides.
+A release that changes the database script takes a manual snapshot first, and a person may take one for a
+change in progress. RDS never expires either, and each holds everything people have since deleted. Family
+promises that is unreadable within 37 days, and a connected calendar's events within 14. So every one is
+deleted at 7 days, and a person's gets notice at 5.
+
+RDS has no deletion protection for a snapshot. The way to hold one, for a real incident, is the tag HOLD on
+it with the reason as its value. An alarm says so every day. The hold ends by itself at 28 days, before the
+37-day promise would break. Only the owner may decide otherwise, during the incident: the tag OWNER_UNTIL
+then has the date it may be kept to.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+import json
 import re
 
 INSTANCE = "family-prod"
 # The release workflow's own names: its run and attempt. Anything else that starts the same is a person's.
 PREDEPLOY = re.compile(r"family-prod-predeploy-[0-9]+-[0-9]+")
-# The rollback window, and as far back as the database's own point-in-time recovery goes.
-ROLLBACK_WINDOW = timedelta(days=7)
-# As long as a nightly dump (modules/family-backup). A deletion runs up to 7 days after it was asked for, so a
-# copy this old may hold a row until day 28 of the 37, and a person has nine days to delete it.
-LONGEST = timedelta(days=21)
+# The rollback window, and as far back as the database's own point-in-time recovery goes. A deletion runs up to
+# 7 days after it was asked for, so a snapshot taken just before it is gone on day 14.
+LONGEST = timedelta(days=7)
+# On its fifth day: a full run more than two days before the end, so that no uneven clock takes a day from anyone.
+NOTICE_AT = timedelta(days=4)
+# How often this runs (snapshots.tf). It acts in the last run before a limit and not in the first after it.
+EACH_RUN = timedelta(hours=12)
+# The least notice anyone has, when this comes late.
+LEAST_NOTICE = timedelta(days=2)
+# A held one taken just before a deletion is gone on day 35 of the 37.
+HOLD_ENDS = timedelta(days=28)
+NOTICE, HOLD, OWNER_UNTIL = "family-snapshot-notice", "family-snapshot-hold", "family-snapshot-owner-until"
 
 
-def clean(rds, now):
-    # Every manual snapshot in this account, which holds only Family's production: a restored copy of the
-    # database goes by another name and holds the same rows.
+def held(tags, age, now):
+    """Whether a hold keeps it now. A hold gives its reason. Raises ValueError for an owner's date that is none."""
+    if not tags.get(HOLD, "").strip():
+        return False
+    if OWNER_UNTIL in tags:
+        # the whole of the day the owner named
+        return now.date() <= date.fromisoformat(tags[OWNER_UNTIL].strip())
+    return age < HOLD_ENDS
+
+
+def noticed(tags, name, taken, now):
+    """When this gave notice of this very snapshot, or None. Copying one can copy its tags, and a time that
+    cannot be is no notice either."""
+    when, _, whose = tags.get(NOTICE, "").partition(" ")
+    try:
+        at = datetime.fromisoformat(when)
+    except ValueError:
+        return None
+    return at if whose == name and at.tzinfo and taken <= at <= now else None
+
+
+def clean(rds, now, report=lambda *_: None):
+    # Every manual snapshot in this account and Region: a restored copy of the database goes by another
+    # name and holds the same rows.
     pages = rds.get_paginator("describe_db_snapshots").paginate(SnapshotType="manual")
-    deleted, problems = [], []
+    deleted, problems, count = [], [], {"SnapshotsGivenNotice": 0, "SnapshotsHeld": 0, "SnapshotsUnknown": 0}
     for snapshot in [snapshot for page in pages for snapshot in page["DBSnapshots"]]:
         name = snapshot["DBSnapshotIdentifier"]
         # Copying a snapshot gives it a new date. The rows in it are as old as the first one.
@@ -31,27 +65,38 @@ def clean(rds, now):
         original = snapshot.get("OriginalSnapshotCreateTime")
         if created is None:  # Still being taken.
             continue
-        if snapshot["DBInstanceIdentifier"] != INSTANCE:
-            problems.append(f"{name} is of {snapshot['DBInstanceIdentifier']}, so nothing says how old its rows are")
-            continue
-        if original is None:
-            problems.append(f"{name} has no original snapshot creation time")
-            continue
+        ours = snapshot["DBInstanceIdentifier"] == INSTANCE and original is not None
+        if not ours:
+            print(f"{name} is of {snapshot['DBInstanceIdentifier']}, first taken {original}: nothing says how old its rows are")
+            count["SnapshotsUnknown"] += 1
+        tags = {tag["Key"]: tag["Value"] for tag in snapshot.get("TagList", [])}
+        age = now - (original or created)
         # RDS exposes the source ARN on cross-account/region copies. A local copy
         # gets a new creation time but retains its original snapshot's time.
         direct = not snapshot.get("SourceDBSnapshotIdentifier") and created == original
-        if PREDEPLOY.fullmatch(name) and now - original > ROLLBACK_WINDOW:
-            if not direct:
-                problems.append(f"{name} passed the rollback window but RDS metadata cannot verify a direct snapshot")
+        notice = noticed(tags, name, created, now)
+        try:
+            release = ours and direct and PREDEPLOY.fullmatch(name)
+            if not release and notice is None and age >= NOTICE_AT:
+                # a held one too, so that the end of its hold is no surprise and needs no more days
+                rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[{"Key": NOTICE, "Value": f"{now.isoformat()} {name}"}])
+                print(f"{name} will be deleted when it is {LONGEST.days} days old, unless it is tagged {HOLD} with a reason")
+                count["SnapshotsGivenNotice"] += 1
+                notice = now
+            if held(tags, age, now):
+                count["SnapshotsHeld"] += 1
                 continue
-            try:
+            end = age >= LONGEST - EACH_RUN and (release or now - notice >= LEAST_NOTICE)
+            if end:
                 rds.delete_db_snapshot(DBSnapshotIdentifier=name)
                 deleted.append(name)
-            except Exception as error:  # The others still go. Said now, with weeks left to put it right.
-                problems.append(f"{name} was not deleted ({type(error).__name__})")
-        elif now - original > LONGEST:
-            problems.append(f"{name} is older than {LONGEST.days} days")
-    print(f"Deleted {len(deleted)} pre-deploy snapshots")
+        except Exception as error:  # The others still go. Said now, with days left to put it right.
+            problems.append(f"{name} was not deleted, held or given notice ({type(error).__name__})")
+    print(f"Deleted {len(deleted)} snapshots")
+    report("SnapshotsGivenNotice", count["SnapshotsGivenNotice"])
+    if now.hour < 12:  # it runs every 12 hours, and says these once a day
+        report("SnapshotsHeld", count["SnapshotsHeld"])
+        report("SnapshotsUnknown", count["SnapshotsUnknown"])
     if problems:
         raise RuntimeError("; ".join(sorted(problems)))
     return {"deleted": deleted}
@@ -60,4 +105,13 @@ def clean(rds, now):
 def handler(event, context):
     import boto3
 
-    return clean(boto3.client("rds"), datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+
+    def report(name, value):
+        # CloudWatch reads the metric from the printed line (embedded metric format)
+        print(json.dumps({
+            "_aws": {"Timestamp": int(now.timestamp() * 1000), "CloudWatchMetrics": [{
+                "Namespace": "Family/Snapshots", "Dimensions": [[]], "Metrics": [{"Name": name}]}]},
+            name: value}))
+
+    return clean(boto3.client("rds"), now, report)
