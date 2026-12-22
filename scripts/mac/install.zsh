@@ -85,6 +85,9 @@ if [[ $mode = --build-only ]]; then
   mkdir -p -m 700 "$HOME/agent-work"
   chmod 700 "$HOME/agent-work"
   tools+=(mac-agents-md)
+  # The Tart VM whose CI runners share this Mac's cores: mac-build lets one build at a time run beside a CI job there.
+  mkdir -p "$HOME/.config/mac-setup"
+  print -r -- ci > "$HOME/.config/mac-setup/ci-vm"
 else
   tools+=(mac-gui mac-lease peekaboo mac-agents-md)
   # A hand-made peekaboo wrapper predates this; keep the first copy we replace.

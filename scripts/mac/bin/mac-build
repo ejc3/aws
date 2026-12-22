@@ -1,22 +1,33 @@
 #!/usr/bin/perl
-# mac-build [--simulator] --status | mac-build [--simulator] COMMAND [ARGS...]
+# mac-build [--simulator] --status | mac-build [--simulator] COMMAND [ARGS...] | mac-build --boot DEVICE COMMAND [ARGS...]
 # --simulator uses the CI VM's separate test slot pool and nesting marker.
 #
-# At most MAC_BUILD_SLOTS (default 2) heavy builds at once on the MacBook. COMMAND runs once it
+# At most MAC_BUILD_SLOTS (default 2) heavy builds at once on this Mac. COMMAND runs once it
 # holds a slot (an flock on ~/.local/state/mac-build/slot.N, held by COMMAND and its children and
 # released when they exit, however they exit). Waiting is reported once on stderr. Nested builds
-# (MAC_BUILD_SLOT already set) run at once in their parent's slot.
+# (MAC_BUILD_SLOT already set) run at once in their parent's slot. A waiting build is this script; it becomes COMMAND
+# under the same pid, so ps counts the wait in COMMAND's elapsed time.
+#
+# A Mac that hosts a CI VM (its name in ~/.config/mac-setup/ci-vm, written by mac-setup) lets a second build start only
+# while no CI job runs in that VM. It asks the VM; no clear answer counts as a job. Builds already running go on.
+#
+# --boot: COMMAND boots the simulator DEVICE (a UDID or a name). The slot is then held by a small background process
+# until that simulator is shut down, the scripts that booted it have ended, or no build has used it for 30 minutes. A build from
+# one of those scripts runs in the simulator's slot, one at a time. Other builds see the slot as taken.
 #
 # The swift, xcodebuild and xcrun shims in ~/.local/bin (mac-build-shim) send `swift build|test|run`,
-# xcodebuild actions and their xcrun forms here, so every agent's builds take a slot without asking.
-# Installed by ejc3/aws scripts/mac-setup.sh; MAC_STATE_DIR overrides the state directory.
+# xcodebuild actions, `simctl boot` and `simctl bootstatus -b`, and their xcrun forms here, so every agent's builds take
+# a slot without asking. Installed by ejc3/aws scripts/mac-setup.sh; MAC_STATE_DIR overrides the state directory.
 use strict;
 use warnings;
-use Fcntl qw(:flock O_RDWR O_CREAT);
+use Fcntl qw(:flock O_RDWR O_CREAT F_SETFD);
 use File::Path qw(make_path);
+use POSIX ();
 
 my $sim = (@ARGV && $ARGV[0] eq '--simulator');
 shift @ARGV if $sim;
+my $boot;
+if (!$sim && @ARGV && $ARGV[0] eq '--boot') { shift @ARGV; $boot = shift @ARGV }
 my $slot_env = $sim ? 'MAC_SIMULATOR_SLOT' : 'MAC_BUILD_SLOT';
 my $state = $sim ? ($ENV{CI_SIM_STATE_DIR} // "$ENV{HOME}/.local/state/sim-slots")
                  : ($ENV{MAC_STATE_DIR} // "$ENV{HOME}/.local/state");
@@ -24,6 +35,67 @@ my $dir = "$state/mac-build";
 make_path($dir, { mode => 0700 });
 my $limit = $sim ? $ENV{CI_SIM_SLOTS} : $ENV{MAC_BUILD_SLOTS};
 my $slots = ($limit // '2') =~ /^([1-9]\d*)$/ ? $1 : 2;
+
+# The VM that runs CI here, if one does. An empty file still means there is one.
+my $ci_vm;
+if (!$sim && open(my $f, '<', "$ENV{HOME}/.config/mac-setup/ci-vm")) { chomp($ci_vm = <$f> // '') }
+
+# What CI does in that VM: 'idle', or why a second build must wait. Only a list of the VM's processes that shows the
+# runners themselves is an answer. Asking takes about 5 seconds, so one answer serves for 10.
+my ($ci_said, $ci_asked);
+sub ci {
+    return $ci_said if defined $ci_asked && time - $ci_asked < 10;
+    my ($out, $ok) = ('', 0);
+    my $pid = open(my $ps, '-|');
+    if (defined $pid && !$pid) {
+        alarm(($ENV{MAC_BUILD_CI_TIMEOUT} // '') =~ /^(\d+)$/ ? $1 : 20);    # kept across exec: ends a hung call
+        open(STDIN, '<', '/dev/null'); open(STDERR, '>', '/dev/null');
+        exec { "$ENV{HOME}/.local/bin/tart" } 'tart', 'exec', $ci_vm, '/bin/ps', '-axo', 'command=' or POSIX::_exit(127);
+    }
+    if ($pid) { local $/; $out = <$ps> // ''; $ok = close($ps) }
+    $ci_said = $out =~ m{/Runner\.Worker }                ? 'a CI job is running'
+             : $ok && $out =~ m{/Runner\.Listener }       ? 'idle'
+             :                                              'cannot tell whether a CI job is running';
+    $ci_asked = time;
+    return $ci_said;
+}
+
+# Every process: pid => [parent, start time, command]. A pid with its start time names one process for good.
+sub processes {
+    local $ENV{LC_ALL} = 'C';
+    my %p;
+    open(my $ps, '-|', 'ps', '-axwwo', 'pid=,ppid=,lstart=,command=') or return;
+    while (<$ps>) { $p{$1} = [$2, join('_', split ' ', $3), $4] if /^\s*(\d+)\s+(\d+)\s+((?:\S+\s+){5})(.*)$/ }
+    return close($ps) ? \%p : undef;
+}
+
+# The scripts this was started from, nearest first, as "pid:start". What many jobs share (sshd, tmux, login) is not one.
+sub callers {
+    my $p = processes() or return;
+    my (@up, $q);
+    for ($q = getppid; $q > 1 && $p->{$q} && @up < 64; $q = $p->{$q}[0]) {
+        last if $p->{$q}[2] =~ m{^(?:\S*/)?-?(?:sshd\S*|login|tmux:?|screen|SCREEN|launchd|systemd|Terminal|iTerm2)(?:\s|$)}
+            || $q == ($ENV{MAC_BUILD_CALLERS_END} // 0);
+        push @up, "$q:$p->{$q}[1]";
+    }
+    return @up;
+}
+
+# The slot whose simulator one of these scripts booted: its number and its record, locked. sim.N holds the scripts on the
+# first line, then a line for each simulator: its UDIDs and the process booting it.
+sub booted_by {
+    my %me = map { $_ => 1 } @_ or return;
+    for my $n (1 .. $slots) {
+        open(my $f, '+<', "$dir/sim.$n") or next;
+        flock($f, LOCK_EX) or next;
+        my @now = stat("$dir/sim.$n");
+        next unless @now && $now[1] == (stat $f)[1];    # its holder let go while we waited for the lock
+        sysopen(my $s, "$dir/slot.$n", O_RDWR | O_CREAT, 0600) or next;
+        next if flock($s, LOCK_EX | LOCK_NB);           # nobody holds the slot: its holder was killed
+        return ($n, $f) if grep { $me{$_} } split ' ', <$f> // '';
+    }
+    return;
+}
 
 if (@ARGV && $ARGV[0] eq '--status') {
     for my $n (1 .. $slots) {
@@ -33,10 +105,39 @@ if (@ARGV && $ARGV[0] eq '--status') {
         my $who = <$fh> // "busy\n";
         print "slot $n: $who";
     }
+    print "one build at a time while CI runs in the $ci_vm VM; now: " . ci() . "\n" if defined $ci_vm;
     exit 0;
 }
-@ARGV or do { print STDERR "usage: mac-build COMMAND [ARGS...] | mac-build --status\n"; exit 2 };
+@ARGV or do { print STDERR "usage: mac-build COMMAND [ARGS...] | mac-build --boot DEVICE COMMAND [ARGS...] | mac-build --status\n"; exit 2 };
 exec { $ARGV[0] } @ARGV or exit 127 if defined $ENV{$slot_env};
+
+my @callers = $sim ? () : callers();
+# The simulator to boot, as the UDIDs its name can mean ('?' when that cannot be told).
+my $device = $boot;
+if (defined $boot && $boot !~ /^[0-9A-Fa-f-]{36}$/) {
+    my %of;
+    if (open(my $l, '-|', $ENV{MAC_REAL_BIN_DIR} ? "$ENV{MAC_REAL_BIN_DIR}/xcrun" : '/usr/bin/xcrun', qw(simctl list devices))) {
+        while (<$l>) { push @{ $of{$1} }, $2 if /^\s+(.+?) \(([0-9A-F-]{36})\) \(/ }
+    }
+    $device = join(',', @{ $of{$boot} // [] }) || '?';
+}
+my $me = defined $boot ? "$$:" . ((processes() // {})->{$$} // [0, '?'])->[1] : '';
+
+# A build, or another boot, from a script that already booted a simulator: it runs in that simulator's slot.
+sub join_own {
+    my ($n, $f) = booted_by(@callers) or return;
+    if (defined $boot) { seek($f, 0, 2); syswrite($f, "$device $me\n") }
+    else {
+        sysopen(my $j, "$dir/join.$n", O_RDWR | O_CREAT, 0600) or return;
+        return unless flock($j, LOCK_EX | LOCK_NB);    # a build of that script's is in there: take a slot like any other
+        $ENV{$slot_env} = $n;
+        fcntl($j, F_SETFD, 0);    # COMMAND holds it, as it would a slot
+        our $joined = $j;
+    }
+    close $f;
+    exec { $ARGV[0] } @ARGV or do { print STDERR "mac-build: $ARGV[0]: $!\n"; exit 127 };
+}
+join_own() if @callers;
 
 $^F = 1023;    # COMMAND inherits both its slot and its shared cleanup lock.
 # The cleaner takes this lock exclusively during its final holder check and rename.
@@ -64,24 +165,90 @@ unless (flock($admission, LOCK_SH | LOCK_NB)) {
     print STDERR "mac-build: waiting for the artifact cleaner's check, or for Xcode's components to install (xcode-setup)\n";
     flock($admission, LOCK_SH) or die "mac-build: lock cleanup admission: $!\n";
 }
-my ($held, $said);
+my ($held, $slot, $said);
 until ($held) {
+    join_own() if $said && @callers;
+    my $why = "one of $slots build slots";
+    # Beside a CI VM, builds choose one at a time: how many slots are taken decides whether another may be.
+    my $gate;
+    if (defined $ci_vm) {
+        sysopen($gate, "$dir/gate", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/gate: $!\n";
+        flock($gate, LOCK_EX) or die "mac-build: lock $dir/gate: $!\n";
+    }
+    my ($free, $taken) = (undef, 0);
     for my $n (1 .. $slots) {
         sysopen(my $fh, "$dir/slot.$n", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/slot.$n: $!\n";
-        if (flock($fh, LOCK_EX | LOCK_NB)) {
-            truncate($fh, 0); seek($fh, 0, 0);
-            my $what = join(' ', @ARGV); $what = substr($what, 0, 160);
-            syswrite($fh, sprintf("pid %d since %s: %s (in %s)\n", $$, scalar localtime, $what, $ENV{PWD} // '?'));
-            $ENV{$slot_env} = $n;
-            $held = $fh;
-            last;
-        }
-        close $fh;
+        if (!flock($fh, LOCK_EX | LOCK_NB)) { $taken++ }
+        elsif (!$free) { ($free, $slot) = ($fh, $n) }
+        last if $free && !defined $ci_vm;
     }
+    if ($free && $taken && defined $ci_vm && ci() ne 'idle') {
+        $why = "the running build (" . ci() . " in the $ci_vm VM: one build at a time)";
+        close $free;
+        undef $free;
+    }
+    $held = $free;
+    if ($held) {
+        unlink "$dir/sim.$slot";    # left by a holder that was killed
+        truncate($held, 0); seek($held, 0, 0);
+        my $what = join(' ', @ARGV); $what = substr($what, 0, 160);
+        syswrite($held, sprintf("pid %d since %s: %s (in %s)\n", $$, scalar localtime, $what, $ENV{PWD} // '?'));
+        $ENV{$slot_env} = $slot unless defined $boot;
+    }
+    close $gate if $gate;
     last if $held;
     unless ($said++) {
-        print STDERR "mac-build: waiting for one of $slots build slots (mac-build --status shows who holds them)\n";
+        print STDERR "mac-build: waiting for $why (mac-build --status shows who holds them)\n";
     }
     sleep 3;
 }
+hold_simulator() if defined $boot && @callers;
 exec { $ARGV[0] } @ARGV or do { print STDERR "mac-build: $ARGV[0]: $!\n"; exit 127 };
+
+# Leaves the slot with a background process for as long as the simulator, and a script that booted it, are there.
+sub hold_simulator {
+    my $record = "$dir/sim.$slot";
+    sysopen(my $r, "$record.new", O_RDWR | O_CREAT, 0600) or die "mac-build: $record: $!\n";
+    truncate($r, 0);
+    syswrite($r, "@callers\n$device $me\n");
+    close $r;
+    rename("$record.new", $record) or die "mac-build: $record: $!\n";
+    my $pid = fork // die "mac-build: fork: $!\n";
+    if ($pid) { close $held; close $admission; return }    # COMMAND boots it; the slot stays with the child
+
+    POSIX::setsid();
+    $0 = "mac-build: holding slot $slot for a simulator";
+    chdir '/';
+    # Nothing of the caller's stays open: a pipe or a lock of its own would hang it.
+    my %keep = map { fileno($_) => 1 } $held, $admission;
+    open(my $null, '+<', '/dev/null'); POSIX::dup2(fileno $null, $_) for 0 .. 2;
+    close $null;    # by Perl, which counts its handles on each descriptor: a later one there would never be closed
+    for my $fd (3 .. 1023) { POSIX::close($fd) unless $keep{$fd} }
+    $SIG{HUP} = 'IGNORE';
+    truncate($held, 0); seek($held, 0, 0);
+    syswrite($held, sprintf("pid %d since %s: simulator %s, booted by pid %s (in %s); it ends with that simulator\n",
+        $$, scalar localtime, $boot, join(' < ', map { /^(\d+)/ } @callers), $ENV{PWD} // '?'));
+    my $idle_max = ($ENV{MAC_BUILD_SIM_IDLE} // '') =~ /^(\d+)$/ ? $1 : 1800;
+    my ($used, $gone) = (time, 0);
+    while (1) {
+        sleep 3;
+        sysopen(my $j, "$dir/join.$slot", O_RDWR | O_CREAT, 0600) or last;
+        unless (flock($j, LOCK_EX | LOCK_NB)) { $used = time; next }    # a build is in it
+        open(my $f, '+<', $record) or last;
+        flock($f, LOCK_EX);
+        my $p = processes() or next;    # cannot tell: keep the slot
+        my $alive = sub { my ($q, $t) = split /:/, $_[0], 2; $p->{$q} && $p->{$q}[1] eq $t };
+        my @lines = <$f>;
+        my $scripts = grep { $alive->($_) } split ' ', shift(@lines) // '';
+        my $running = join("\n", map { $_->[2] } grep { $_->[2] =~ m{^\S*launchd_sim\b} } values %$p);
+        my $sims = grep {
+            my ($ids, $booter) = split ' ';
+            $ids eq '?' || $alive->($booter) || grep { index($running, $_) >= 0 } split /,/, $ids;
+        } @lines;
+        $gone = $sims ? 0 : $gone + 1;
+        next if $scripts && $gone < 3 && time - $used < $idle_max;
+        unlink $record;    # under both locks: no build is joining and no boot is adding itself
+        last;
+    }
+    POSIX::_exit(0);
+}

@@ -1855,7 +1855,11 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
 - **`mac-build`**: at most two heavy builds at once (`MAC_BUILD_SLOTS`). Shims named `swift`, `xcodebuild` and
   `xcrun` send `swift build|test|run`, xcodebuild actions and their `xcrun` forms through it, so every agent's builds
   take a slot without asking; a third waits and says so once. `mac-build --status` shows who holds the slots. Four
-  parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`.
+  parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`. `simctl boot` (and
+  `simctl bootstatus -b`) takes a slot too, held by a small background process until that simulator is shut down, the
+  scripts that booted it have ended, or no build has used it for 30 minutes. That script's own builds run in the same slot, one
+  at a time. Not counted: a simulator that `xcodebuild` boots itself and leaves up, one opened in Simulator.app, and
+  tools called by full path (`/usr/bin/xcrun`).
 - **`mac-device`**: a reservation for the attached iPhones. `mac-device take <udid|name> --owner TEXT --minutes N`, `release`, and
   `--status`; one file per phone in `~/agent-work/devices/`, written under a lock, expiring by itself; only the holder releases.
   `mac-device health` (run hourly by `mac-agents-md`, #1366) lists the devices with a 60-second limit; when
@@ -2557,6 +2561,13 @@ build slots with `scripts/mac-setup.sh mini` from either client. New SSH shells 
 `swift build|test|run` and Xcode build actions through the same `mac-build` helper as the MacBook.
 For other heavy commands use `mac-build COMMAND ...`. The host shares physical memory with both Tart
 VMs. Limit SwiftPM to two build workers initially and inspect `mac-build --status` before a large build.
+
+The CI VM shares the host's cores as well, so while a CI job runs in it only one host build starts at a time; with no
+CI job, two. `mac-build` asks the VM itself (`tart exec`, about 5 seconds, only when a second build wants to start), and
+no clear answer counts as a CI job. A build that runs already is never stopped, so a CI job can still start beside two.
+`mac-setup.sh mini` writes the VM's name to `~/.config/mac-setup/ci-vm`; a Mac without that file has two slots.
+On 2026-12-22 the mini reached a load of 487 with both slots taken, a simulator booted outside them and a CI job in
+the VM, and a merge batch's simulator did not start within 5 minutes.
 
 The same setup installs the iOS app toolchain on the host (`scripts/mac/ios-toolchain.zsh`: Node, pnpm,
 XcodeGen, Ruby 3.3 and CocoaPods, each pinned, under `~/agent-tools`; `source ~/agent-tools/env.zsh`) and
