@@ -3311,30 +3311,20 @@ One host there is public on purpose: `maps.dolphin-labs.dev` is Dolphin Maps pro
 `dolphin-maps-prod`, with its own record and an Access application that bypasses the gate for that host only
 (`dolphin-labs-zone.tf`). `ndev` cannot serve that name.
 
-**Two deliberate exceptions, both for the family board** (`ejc3/family`, which shows the
-household's day on the living-room TV, an e-ink tablet and phones):
+**Cross-zone routes.** The serving host, `nextjs-ct`, adds `local.nextjs_pinned_routes` to the routes published by
+each container. OpenCode uses a pin to serve its cross-zone hostname. A change to the pins reaches the host through
+setup-sync. The host rebuilds each affected zone’s ingress from the new configuration.
 
-- *A pinned cross-zone hostname.* `family.cc-games.dev` routes to `127.0.0.1:3722`, which is
-  `ejc3`'s `ndev@ejc3-family` service. It is the one hostname on `cc-games.dev` that is not a
-  `colton`/`connor` project: the board is built under `ejc3` but its audience is the kids and
-  the wall screens, who can pass Google sign-in and not the GitHub-org gate. It is declared
-  in `local.nextjs_pinned_routes` (`nextjs-user-data.tf`) and written into the zone registry
-  at boot, not published with `ndev`, so the zone-follows-account rule above still holds for
-  everything anyone can type. Add to that list only for the same reason.
-- *Wall-screen paths with their own Access application.* On `family.cc-games.dev` only,
-  `/tv`, `/ink` and `/api/device/*` are not behind the Google allowlist but behind
-  `cloudflare_zero_trust_access_application.family_wall_screens` (`cloudflare.tf`), because a
-  TV cannot sit through a Google login. Cloudflare lets a request through only from a device
-  enrolled in this account's WARP client by someone on the allowlist (signed in through WARP,
-  so the screen shows no login page), or from the home screen proxy, which adds the
-  `family-wall-screen-proxy` service token (Secrets Manager `family-wall-screen-proxy-access`;
-  it works on these paths and nowhere else). Behind that, the app still pairs each screen:
-  an unpaired screen shows a short code that a signed-in person approves at `/pair` (which
-  stays behind Google). `/_next/*`, the site's compiled assets, bypasses Access in a separate
-  application because the phone pages share it. Everything else on the hostname, and every
-  other `cc-games.dev` hostname, is still behind the Google allowlist. To audit:
-  `curl -I https://family.cc-games.dev/` and `curl -I https://family.cc-games.dev/tv` must
-  both be a 302 to the Access login; `/_next/static/...` is expected to be a 200.
+The first stage of the family dashboard retirement removes the `family.cc-games.dev` pin. The dashboard continues
+serving its original `ejc3-family.dolphin-labs.dev` address. Its checkout and stored data stay on the host.
+The wall-screen Access application still requires an enrolled WARP device or the home proxy's service token for
+`/tv`, `/ink` and `/api/device/*`. The compiled-asset application still allows `/_next/*`.
+
+Before retiring either Access application or its credentials in a separate change, verify the updated tunnel
+configuration on the serving host. `cloudflared tunnel --config /etc/cloudflared/config-cc-games.dev.yml ingress
+rule https://family.cc-games.dev/tv` must select the final `http_status:404` rule. Check that the cc-games tunnel
+is connected and an authenticated request to the alias returns 404. Confirm that the original dolphin-labs address
+still reaches the dashboard.
 
 Once credentials exist and their units have been enabled, services and remote-control
 agents start at boot. A reboot restores the published URLs without another interactive
