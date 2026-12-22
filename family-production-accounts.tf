@@ -226,7 +226,7 @@ module "family_backup_account" {
   recovery = {
     region                 = local.family_recovery_region
     peer_vpc_arn           = data.aws_vpc.selected.arn
-    actions                = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])
+    actions                = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance", "rds:DescribeDBInstanceAutomatedBackups"])
     allow_buckets          = true
     dynamodb_replica_table = local.family_backup_storage_enabled && local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   }

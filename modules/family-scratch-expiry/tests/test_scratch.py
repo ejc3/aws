@@ -1,0 +1,199 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import contextlib
+import io
+import json
+import re
+import sys
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import scratch  # noqa: E402 - load the Lambda module from its deployment directory
+
+START = datetime(2026, 1, 31, tzinfo=timezone.utc)
+hours = lambda n: timedelta(hours=n)  # noqa: E731
+
+
+class Rds:
+    """Databases by name, as RDS describes them, and backups kept after a deletion."""
+
+    def __init__(self, listed=True, stuck=(), retained=(), backups_listed=True, **made):
+        self.listed, self.stuck, self.retained, self.backups_listed = listed, stuck, retained, backups_listed
+        self.kept = {name.replace("_", "-"): {"InstanceCreateTime": START + hours(at)} for name, at in made.items()}
+
+    def get_paginator(self, name):
+        return mock.Mock(paginate=lambda: self.pages(name))
+
+    def pages(self, name):
+        if not self.listed:
+            raise PermissionError("no")
+        if name == "describe_db_instance_automated_backups":
+            if not self.backups_listed:
+                raise PermissionError("no")
+            for of, status in self.retained:
+                yield {"DBInstanceAutomatedBackups": [{"DBInstanceIdentifier": of, "Status": status}]}
+            return
+        assert name == "describe_db_instances"
+        for db, said in list(self.kept.items()):  # One to a page
+            yield {"DBInstances": [{"DBInstanceIdentifier": db, "DBInstanceArn": f"arn:{db}", "DBInstanceStatus": "available",
+                                    "DbiResourceId": f"id-{db}", "BackupRetentionPeriod": 0, "DeletionProtection": False, **said}]}
+
+    def add_tags_to_resource(self, *, ResourceName, Tags):
+        self.kept[ResourceName.removeprefix("arn:")]["TagList"] = [{"Key": "Other", "Value": "x"}, *Tags]
+
+    def delete_db_instance(self, *, DBInstanceIdentifier, SkipFinalSnapshot, DeleteAutomatedBackups):
+        # a final snapshot or kept backups would be another copy of what this is here to end
+        assert SkipFinalSnapshot and DeleteAutomatedBackups
+        if DBInstanceIdentifier in self.stuck:
+            raise PermissionError("no")
+        del self.kept[DBInstanceIdentifier]
+
+
+def run(at, *regions):
+    """At hour `at`: what it reported by Region (left, ending), what it said, and what it failed on."""
+    numbers, said, raised = {}, [], ""
+    try:
+        scratch.expire([(rds, f"r{n}") for n, rds in enumerate(regions)], {"r0": "family-prod"}, START + hours(at),
+                       lambda region, name, value: numbers.setdefault(region, {}).update({name: value}), said.append)
+    except RuntimeError as error:
+        raised = str(error)
+    looked = {r: n for r, n in numbers.items() if n.pop("Looked", 0) == 1}
+    return {r: (n["DatabasesLeft"], n["DatabasesEnding"]) for r, n in looked.items()}, " ".join(said), raised
+
+
+class ScratchTests(unittest.TestCase):
+    def test_a_drills_database_is_marked_at_twelve_hours_and_gone_at_a_day_in_every_region(self):
+        one, two = Rds(family_scratch_a=0), Rds(family_scratch_a=0)
+        seen = [run(at, one, two)[0] for at in range(0, 26)]
+        self.assertEqual(seen[11], {"r0": (0, 0), "r1": (0, 0)})
+        self.assertEqual(seen[12], {"r0": (0, 1), "r1": (0, 1)})
+        self.assertEqual(seen[13:24], [{"r0": (0, 0), "r1": (0, 0)}] * 11)
+        self.assertEqual(seen[24:], [{"r0": (1, 0), "r1": (1, 0)}, {"r0": (0, 0), "r1": (0, 0)}])
+        self.assertEqual((one.kept, two.kept), ({}, {}))
+
+    def test_nobody_loses_one_without_twelve_hours_notice_however_late_it_looks(self):
+        rds = Rds(family_scratch_a=0)
+        run(11, rds)
+        numbers, said, _ = run(300, rds)
+        self.assertEqual(numbers, {"r0": (0, 1)})
+        self.assertIn("family-scratch-a will be deleted in 12:00:00", said)
+        run(311.9, rds)
+        self.assertEqual(set(rds.kept), {"family-scratch-a"})
+        run(312, rds)
+        self.assertEqual(rds.kept, {})
+
+    def test_two_drills_an_hour_apart_are_two_messages(self):
+        tf = (HERE / "main.tf").read_text()
+        ending = tf[tf.index('"aws_cloudwatch_metric_alarm" "ending"'):]
+        seconds = int(re.search(r"period\s+= (\d+)", ending)[1])
+        # OK again well before the next hourly run, with the older points that CloudWatch may look back at
+        self.assertLess(seconds * 5, 3600)
+        self.assertIn('"rate(1 hour)"', tf)
+
+    def test_two_drills_that_overlap_each_get_their_own_notice(self):
+        rds = Rds(family_scratch_a=0, family_scratch_b=10)
+        said = [at for at in range(0, 25) if run(at, rds)[0]["r0"][1]]
+        self.assertEqual(said, [12, 22], "each in an hour of its own, with hours of silence between")
+        self.assertEqual(set(rds.kept), {"family-scratch-b"})
+        for at in range(25, 35):
+            run(at, rds)
+        self.assertEqual(rds.kept, {})
+
+    def test_a_mark_that_cannot_be_its_own_is_no_notice(self):
+        for mark in ("yes", "2026-01-31T13:00:00+00:00", "2026-01-31T13:00:00+00:00 id-another", "2026-01-31T13:00:00 id-family-scratch-a",
+                     "2027-01-31T13:00:00+00:00 id-family-scratch-a", "2026-01-01T13:00:00+00:00 id-family-scratch-a"):
+            rds = Rds(family_scratch_a=0)
+            rds.kept["family-scratch-a"]["TagList"] = [{"Key": scratch.MARK, "Value": mark}]
+            self.assertEqual(run(300, rds)[::2], ({"r0": (0, 1)}, ""), mark)
+            self.assertEqual(len(rds.kept), 1)
+
+    def test_a_notice_is_reported_though_the_backups_cannot_be_listed(self):
+        rds, said = Rds(backups_listed=False, family_scratch_a=0), {}
+        with self.assertRaisesRegex(RuntimeError, "backups in r0 were not listed"):
+            scratch.expire([(rds, "r0")], {}, START + hours(12), lambda region, name, value: said.update({name: value}), lambda _: None)
+        self.assertEqual(said, {"DatabasesEnding": 1})
+
+    def test_one_that_keeps_backups_is_reported_at_once_and_still_goes(self):
+        rds = Rds(family_scratch_a=0)
+        rds.kept["family-scratch-a"]["BackupRetentionPeriod"] = 7
+        numbers, said, _ = run(1, rds)
+        self.assertEqual(numbers, {"r0": (1, 0)})
+        self.assertIn("keeps automated backups", said)
+        run(12, rds)
+        run(24, rds)
+        self.assertEqual(rds.kept, {})
+
+    def test_nothing_but_scratch_is_ever_deleted_and_one_left_is_no_error(self):
+        rds = Rds(family_prod=0, family_restored=0, prod_family_scratch_a=0)
+        for at in range(0, 60):
+            numbers, said, raised = run(at, rds)
+        self.assertEqual(set(rds.kept), {"family-prod", "family-restored", "prod-family-scratch-a"})
+        self.assertEqual((numbers, raised), ({"r0": (2, 0)}, ""))
+        self.assertIn("family-restored", said)
+        self.assertNotIn("r0: family-prod ", said)
+        self.assertFalse(any("TagList" in db for db in rds.kept.values()))
+
+    def test_productions_name_in_the_other_region_is_a_copy(self):
+        numbers, said, _ = run(30, Rds(family_prod=0), Rds(family_prod=0))
+        self.assertEqual(numbers, {"r0": (0, 0), "r1": (1, 0)})
+        self.assertIn("r1: family-prod", said)
+
+    def test_one_that_somebody_protected_or_that_rds_says_nothing_of_is_kept(self):
+        for protection in (True, None):
+            rds = Rds(family_scratch_a=0)
+            run(12, rds)
+            rds.kept["family-scratch-a"]["DeletionProtection"] = protection
+            self.assertEqual(run(60, rds)[0], {"r0": (1, 0)})
+            self.assertEqual(len(rds.kept), 1)
+
+    def test_one_with_no_date_is_reported_and_kept_unless_it_is_being_made(self):
+        rds = Rds(family_scratch_a=0, family_scratch_b=0)
+        rds.kept["family-scratch-a"] = {"DBInstanceStatus": "creating"}
+        rds.kept["family-scratch-b"] = {"DBInstanceStatus": "failed"}
+        for at in (0, 60):
+            self.assertEqual(run(at, rds)[0], {"r0": (1, 0)})
+        self.assertEqual(len(rds.kept), 2)
+
+    def test_backups_kept_after_a_deletion_are_reported(self):
+        numbers, said, raised = run(0, Rds(retained=[("family-scratch-a", "retained"), ("family-prod", "active")]))
+        self.assertEqual((numbers, raised), ({"r0": (1, 0)}, ""))
+        self.assertIn("backups of family-scratch-a", said)
+
+    def test_one_that_will_not_go_or_a_region_that_will_not_answer_keeps_nothing_else(self):
+        one, two = Rds(listed=False), Rds(stuck=["family-scratch-a"], family_scratch_a=0, family_scratch_b=0)
+        three = Rds(family_scratch_a=0)
+        run(12, one, two, three)
+        numbers, _, raised = run(24, one, two, three)
+        self.assertEqual(numbers, {"r1": (2, 0), "r2": (1, 0)})
+        self.assertRegex(raised, "backups in r0 were not listed.*family-scratch-a in r1 was not ended.*r0 was not listed")
+        self.assertEqual((set(two.kept), set(three.kept)), ({"family-scratch-a"}, set()))
+
+    def test_one_already_going_is_left_alone_and_still_counted(self):
+        rds = Rds(family_scratch_a=0)
+        run(12, rds)
+        rds.kept["family-scratch-a"]["DBInstanceStatus"] = "deleting"
+        self.assertEqual(run(24, rds), ({"r0": (1, 0)}, "", ""))
+        self.assertEqual(len(rds.kept), 1)
+
+    def test_the_alarms_read_what_the_handler_prints(self):
+        tf = re.sub(" +", " ", (HERE / "main.tf").read_text())
+        out = io.StringIO()
+        with (mock.patch.object(scratch, "clients", return_value=[(Rds(), "us-west-1")]), contextlib.redirect_stdout(out),
+              mock.patch.dict("os.environ", {"PRODUCTION": "{}"})):
+            scratch.handler({}, None)
+        names = set()
+        for line in map(json.loads, out.getvalue().splitlines()):
+            metric = line["_aws"]["CloudWatchMetrics"][0]
+            name = metric["Metrics"][0]["Name"]
+            names.add(name)
+            self.assertEqual((metric["Dimensions"], line["Region"], type(line[name])), ([["Region"]], "us-west-1", int))
+            self.assertIn(f'metric_name = "{name}"', tf)
+            self.assertIn(f'namespace = "{metric["Namespace"]}"', tf)
+        self.assertEqual(names, {"DatabasesLeft", "DatabasesEnding", "Looked"})
+        self.assertIn(f":db:{scratch.SCRATCH}*", tf)
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)
