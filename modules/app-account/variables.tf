@@ -90,8 +90,8 @@ variable "budget_email" {
 
 # The app's staging host (optional): a remote-managed tunnel to its task, one hostname, and Access.
 # On the host: login_path is behind Access (a native app's sign-in); api_path_regex goes to the API
-# with no Access (the API checks its own tokens); with zero_port, everything else goes to zero-cache;
-# without, everything else is a 404. A path not named is never reachable.
+# with no Access (the API checks its own tokens); with zero_port, the sync connection goes to zero-cache
+# (sync_path_regex, stage.tf). Everything else is a 404: a path not named is never reachable.
 variable "stage" {
   type = object({
     cloudflare_account_id = string
