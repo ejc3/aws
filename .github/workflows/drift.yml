@@ -57,6 +57,11 @@ jobs:
           terraform -chdir=modules/family-alerts init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-alerts test -no-color
 
+      - name: Verify what the scratch database expiry may delete, and its alarms (mocked providers)
+        run: |
+          terraform -chdir=modules/family-scratch-expiry init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-scratch-expiry test -no-color
+
       - name: Verify CI privilege boundaries
         run: python3 scripts/test-ci-security.py
 
