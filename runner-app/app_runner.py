@@ -2057,9 +2057,10 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
                     stale_record = record is not None and (got - asked) > LOCK_STALE_RECORD_SECONDS
                     outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy,
                                                   None if stale_record else record, recheck=stale_record, listing=listing)
-        except OutOfTime:
+        except Exception as error:
             if not answer:
                 raise
+            print(f'{repo}: no second look for job {job_id} ({type(error).__name__}: {error})')
             REFUSALS.update(counted)
             return answer, token   # no second look: the first answer stands
         held = time.monotonic() - got
@@ -2628,7 +2629,7 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     at_cap = 'cap' in outcome_of.values()
     result['oldest_uncapped_lq_s'] = 0 if at_cap else int(max(
         [scanned['ages'].get(job, 0.0) for job, size in jobs
-         if size == 'lq' and job not in covered and outcome_of.get(job) not in ('not queued', 'cap')],
+         if size == 'lq' and job not in covered and outcome_of.get(job) not in ('not queued', 'cap', 'host taken')],
         default=0))
 
 

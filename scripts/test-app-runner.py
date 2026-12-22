@@ -1307,6 +1307,14 @@ class ParallelDeliveryTests(unittest.TestCase):
         self.assertEqual(app.ensure_runner(COLTON, REPOS[COLTON], SUBNETS, "PAT", "7", "xl", [])[0], "cap")
         self.assertFalse(app.REFUSALS.get("decision-lock"), "it had its answer: not a refusal at the lock")
 
+    def test_a_refusal_stands_when_the_second_look_fails(self):
+        app, *_ = load_app()
+        self.contended(app, lambda n: 1 if n == 1 else 4, lambda t: t >= 7)
+        with mock.patch.object(app, "decide", side_effect=[("cap", None, None), RuntimeError("DynamoDB")]):
+            self.assertEqual(app.ensure_runner(COLTON, REPOS[COLTON], SUBNETS, "PAT", "7", "xl", [])[0], "cap")
+        with mock.patch.object(app, "decide", side_effect=RuntimeError("DynamoDB")), self.assertRaises(RuntimeError):
+            app.ensure_runner(COLTON, REPOS[COLTON], SUBNETS, "PAT", "7", "xl", [])
+
     def test_a_refusal_looked_at_twice_is_counted_once(self):
         for free in (lambda t: t >= 6, lambda t: 6 <= t < 7):   # the second look gets the lock, or does not
             app, *_ = load_app()
@@ -1337,6 +1345,13 @@ class ParallelDeliveryTests(unittest.TestCase):
             app.record_scan(COLTON, REPOS[COLTON], scanned, [("8", "xl")], {"8": "host taken"}, [], taken, {})
         self.assertEqual(cursor.call_args.args[1], {"8"})
         self.assertEqual(saved.call_args.args[1], {"8": ("xl", 40.0)})
+        # Its wait is bounded by design, so it does not raise the alarm on lq jobs waiting with room in the pool.
+        for outcome, seconds in (("host taken", 0), ("failed", 400)):
+            result = {}
+            with mock.patch.object(app, "next_cursor", return_value="before"), mock.patch.object(app, "save_waiting"):
+                app.record_scan(COLTON, REPOS[COLTON], {"read": "before", "ages": {"8": 400.0}}, [("8", "lq")],
+                                {"8": outcome}, [], taken, result)
+            self.assertEqual((result["oldest_uncapped_lq_s"], result["oldest_queued_s"]), (seconds, 400))
 
     def test_a_listing_too_old_to_count_with_is_read_again(self):
         # EC2 takes 5 minutes to answer. By then the first of the two hosts launched meanwhile has lost its claim.
