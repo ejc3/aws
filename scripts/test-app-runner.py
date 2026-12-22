@@ -2241,7 +2241,9 @@ class TickTests(unittest.TestCase):
         self.assertIn(f"{DOLPHIN}: tick {{'error': 1, 'not reached': 1}}", out.getvalue())
 
     def test_the_tick_drops_what_it_handled_from_the_waiting_list(self):
-        # Otherwise each later tick delivers it again, oldest first, ahead of newer work, for up to five minutes.
+        # Only jobs GitHub confirms are no longer queued leave the waiting list (#1435): a launched job stays so if
+        # its host is taken by a sibling job (#1438, #1433) or dies, the next tick launches again; while its host is
+        # still booting unbusy, tick_covered() skips deliver() at zero GitHub call cost.
         app, ec2, *_ = load_app()
         at = int(NOW.timestamp()) - 30
         app.fake_dynamo.state[f"queue/{COLTON}"] = {
@@ -2251,8 +2253,71 @@ class TickTests(unittest.TestCase):
         self.tick(app)
         self.assertEqual(self.launched_jobs(ec2), ["11"])
         item = app.fake_dynamo.state[f"queue/{COLTON}"]
-        self.assertEqual(json.loads(item["jobs"]["S"]), {}, "11 launched, 12 no longer queued")
+        self.assertEqual(set(json.loads(item["jobs"]["S"])), {"11"}, "12 dropped (no longer queued); 11 kept until started")
         self.assertEqual(item["at"]["N"], str(at), "the list keeps its age")
+
+    def test_the_tick_scans_in_progress_runs_and_relaunches_a_job_whose_host_was_taken_by_another(self):
+        # #1435 / #1438 / #1433: a queued lq/s job in an in_progress run whose host was taken by another job (same
+        # repo or sibling repo) must not be falsely treated as covered by tick_covered(); tick launches a replacement.
+        app, ec2, *_ = load_app()
+        app.github.runs[(DOLPHIN, "in_progress")] = [10]
+        app.github.jobs[10] = [
+            {"id": 51, "status": "queued", "labels": ["self-hosted", "dolphin", "lq"],
+             "created_at": (NOW - timedelta(minutes=8)).isoformat()},
+            {"id": 52, "status": "in_progress", "runner_name": "i-stolen",
+             "labels": ["self-hosted", "dolphin", "lq"]},
+        ]
+        ec2.instances.append(instance("i-stolen", DOLPHIN, "51", 4, size="lq"))
+        result, log = self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"], log)
+        self.assertEqual(result["launched"], {"dolphin": 1})
+        # Conversely, if a host is running its OWN job (#531 stale listing), it still covers it and launches nothing.
+        app2, ec2_2, *_ = load_app()
+        app2.github.runs[(DOLPHIN, "in_progress")] = [11]
+        app2.github.jobs[11] = [
+            {"id": 61, "status": "queued", "labels": ["self-hosted", "dolphin", "lq"],
+             "created_at": (NOW - timedelta(minutes=3)).isoformat()},
+            {"id": 61, "status": "in_progress", "runner_name": "i-own",
+             "labels": ["self-hosted", "dolphin", "lq"]},
+        ]
+        ec2_2.instances.append(instance("i-own", DOLPHIN, "61", 2, size="lq"))
+        result2, log2 = self.tick(app2)
+        self.assertEqual(self.launched_jobs(ec2_2), [], log2)
+        self.assertEqual(result2["launched"], {})
+
+    def test_save_waiting_keeps_priority_sizes_ahead_of_older_normal_jobs(self):
+        app, *_ = load_app()
+        with mock.patch.object(app, "WAITING_MAX_JOBS", 2):
+            app.save_waiting(DOLPHIN, {"1": ("s", 900.0), "2": ("l", 800.0), "3": ("lq", 60.0), "4": ("lp", 30.0)})
+        stored = json.loads(app.fake_dynamo.state[f"queue/{DOLPHIN}"]["jobs"]["S"])
+        self.assertEqual(set(stored), {"3", "4"}, "priority sizes lp and lq stay ahead of older normal jobs")
+
+    def test_uncapped_lq_starvation_metric_and_alarm(self):
+        # #1435 req 3: publish OldestUncappedLqQueuedSeconds when an lq job waits uncovered while under cap, 0 at cap.
+        app, ec2, *_ = load_app()
+        app.github.runs[(DOLPHIN, "queued")] = [1]
+        app.github.jobs[1] = [{"id": 91, "status": "queued", "labels": ["self-hosted", "dolphin", "lq"],
+                               "created_at": (NOW - timedelta(minutes=7)).isoformat()}]
+        # Pool under cap, but every pool refused capacity -> job 91 stays uncovered while uncapped.
+        ec2.refuse_code = "InsufficientInstanceCapacity"
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.handler({"reconcile": True}, None)
+        lq_age = self.metric(app, "OldestUncappedLqQueuedSeconds", "dolphin")
+        self.assertIsNotNone(lq_age)
+        self.assertGreaterEqual(lq_age, 420)
+        # When the pool is AT its cap, OldestUncappedLqQueuedSeconds reports 0.
+        app2, ec2_2, *_ = load_app()
+        ec2_2.instances += [instance(f"i-{n}", DOLPHIN, str(200 + n), 2, size="l") for n in range(10)]
+        app2.github.runs[(DOLPHIN, "queued")] = [2]
+        app2.github.jobs[2] = [{"id": 92, "status": "queued", "labels": ["self-hosted", "dolphin", "lq"],
+                                "created_at": (NOW - timedelta(minutes=7)).isoformat()}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app2.handler({"reconcile": True}, None)
+        self.assertEqual(self.metric(app2, "OldestUncappedLqQueuedSeconds", "dolphin"), 0)
+        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" \{.*?\n\}', APP_TF, re.S)
+        self.assertIsNotNone(alarm)
+        self.assertIn('metric_name         = "OldestUncappedLqQueuedSeconds"', alarm.group())
+        self.assertIn("threshold           = 5 * 60", alarm.group())
 
     def test_the_tick_takes_the_priority_sizes_and_then_the_oldest_jobs_first_across_repos(self):
         app, *_ = load_app()

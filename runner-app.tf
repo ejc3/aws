@@ -1228,6 +1228,27 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   treat_missing_data  = "notBreaching"
 }
 
+# An `lq` (landing/merge-queue priority) job waited more than 5 minutes while the dolphin pool was under its cap
+# (#1435, #1438). Unlike queued-too-long (30 m, fires under sustained caps too), this pages only when capacity is
+# available and an `lq` job is still uncovered.
+resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-lq-starved-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 5 * 60
+  alarm_description   = "A queued [self-hosted, dolphin, lq] job has waited more than 5 minutes while the dolphin pool is under its cap (#1435)."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "OldestUncappedLqQueuedSeconds"
+  dimensions          = { Label = "dolphin" }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
 # A label whose queue no reconcile read for 15 minutes: no OldestQueuedSeconds at all. publish_counts leaves a label out
 # when one of its repos failed before its queue scan (#1257: from 00:28 to 01:26 on 2026-12-04 dolphin-labs' scan timed
 # out every round while its siblings' 0 stood for the label, so queued-too-long could not see the stall). Missing data is
