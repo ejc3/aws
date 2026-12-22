@@ -26,6 +26,10 @@ RUSTUP_VERSION=1.29.3
 RUSTUP_SHA256=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f
 RUST_TARGETS=aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
 
+# The Xcode dolphin-labs' workflows pin (XCODE: /Applications/Xcode_27.2.app) and macrun-unit-06 has. Its jobs build with
+# whichever Xcode is selected, so a Mac on another one can pass a change that the rest fail.
+REQUIRED_XCODE_VERSION=27.2
+REQUIRED_XCODE_BUILD=27B52
 REQUIRED_IOS_VERSION=26.5
 REQUIRED_IOS_BUILD=23F77
 MIN_FREE_GIB=50
@@ -116,7 +120,10 @@ for t in "\${required_targets[@]}"; do
 done
 
 echo "[verify] 2. Xcode & iOS ${REQUIRED_IOS_VERSION} simulator smoke boot"
-xcodebuild -version || fail "xcodebuild failed"
+xcode=\$(xcodebuild -version | paste -sd' ' -) || fail "xcodebuild failed"
+[ "\$xcode" = "Xcode ${REQUIRED_XCODE_VERSION} Build version ${REQUIRED_XCODE_BUILD}" ] \\
+  || fail "the selected Xcode is '\$xcode', and the pool's jobs need ${REQUIRED_XCODE_VERSION} (${REQUIRED_XCODE_BUILD}): install it and xcode-select it"
+echo "\$xcode"
 read -r runtime_id devtype < <(xcrun simctl list runtimes -j | python3.12 -c '
 import json, sys
 for r in json.load(sys.stdin).get("runtimes", []):
