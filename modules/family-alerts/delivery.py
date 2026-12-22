@@ -39,7 +39,7 @@ class RefuseRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def alarm_text(event, topics, alarm_prefix):
+def alarm_text(event, topics, alarm_prefix, account="production"):
     records = event.get("Records") if isinstance(event, dict) else None
     if not isinstance(records, list) or len(records) != 1:
         return None
@@ -71,11 +71,11 @@ def alarm_text(event, topics, alarm_prefix):
         utc = when.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
     except (ValueError, OverflowError, RecursionError):
         return None
-    return f"Family · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
+    return f"Family {account} · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
 
 
-def deliver(event, *, channel, topics, alarm_prefix, send, log=print):
-    message = alarm_text(event, topics, alarm_prefix)
+def deliver(event, *, channel, topics, alarm_prefix, send, account="production", log=print):
+    message = alarm_text(event, topics, alarm_prefix, account)
     if message is None:
         log(json.dumps({"channel": channel, "delivery": "discarded"}))
         return
@@ -135,5 +135,6 @@ def handler(event, context):
         channel=channel,
         topics=json.loads(os.environ["INPUT_TOPICS"]),
         alarm_prefix=os.environ["ALARM_ARN_PREFIX"],
+        account=os.environ["ACCOUNT_NAME"],
         send=send,
     )

@@ -196,6 +196,7 @@ resource "aws_lambda_function" "channel" {
         CHANNEL          = each.key
         INPUT_TOPICS     = jsonencode([for topic in each.value : aws_sns_topic.raw[topic].arn])
         ALARM_ARN_PREFIX = local.alarm_prefix
+        ACCOUNT_NAME     = var.account_name
       },
       each.key == "email" ? { EMAIL_TOPIC_ARN = aws_sns_topic.email.arn } : { TELEGRAM_SECRET_ARN = var.telegram_secret_arn },
     )

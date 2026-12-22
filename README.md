@@ -362,6 +362,9 @@ Before the first release, check:
 - The production workflow on `main` can assume `family-prod-api-ci`. A branch, and another workflow that names the
   environment, are refused.
 - `family-prod-snapshot-expiry` runs clean when invoked by hand, and its alarm names the `family-alerts` topic.
+- **A hold is seen.** On synthetic data, take a snapshot named `family-prod-predeploy-<run>-<attempt>`, tag it
+  `family-snapshot-hold` with a reason, invoke the function, and see `family-prod-snapshot-held` arrive. If it does not, the
+  function cannot read the tags, and a held snapshot would be deleted.
 - The function has one reserved slot, and a synchronous `{"action":"barrier"}` returns `{"phase":"drained"}`.
 - In the rollback drill, asking ECS for the revision it already runs returns the existing deployment's ID and restarts
   nothing. The broker relies on that when it recovers an unanswered release.

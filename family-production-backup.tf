@@ -51,6 +51,7 @@ module "family_backup_alerts" {
     aws = aws.family_backup
   }
   account_id          = module.family_backup_account.account_id
+  account_name        = "backup"
   region              = local.family_primary_region
   email_endpoint      = var.family_prod_alert_email
   telegram_secret_arn = var.family_backup_alert_telegram_secret_arn
