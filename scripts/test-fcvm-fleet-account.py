@@ -672,6 +672,14 @@ class QuotaTests(unittest.TestCase):
             self.assertIn(f"from = aws_servicequotas_service_quota.fcvm_fleet_spot_g_{gone}", TF)
         self.assertEqual(TF.count("destroy = false"), 2)
 
+    def test_the_standard_spot_quota_also_holds_the_starts_hosts(self):
+        # The Starts host is a 192-vCPU metal type, on spot only: per stack one host (2 x 192) and one that is still
+        # shutting down when the next is asked for (2 x 192), on top of the renders hosts' 384.
+        self.assertRegex(TF, r"\n  fcvm_fleet_spot_standard_vcpus = local\.fcvm_fleet_standard_vcpus \+ 4 \* 192\n")
+        comment = TF.split("  fcvm_fleet_spot_standard_vcpus =", 1)[0].rsplit("fcvm_fleet_standard_vcpus = 384", 1)[1]
+        for part in ("c9gd.metal-48xl", "spot only", "1,152"):
+            self.assertIn(part, " ".join(comment.replace("#", " ").split()), part)
+
     def test_standard_quotas_hold_the_renders_hosts_in_us_east_1_and_are_never_lowered(self):
         # The renders host class (fcvm-fleet.tf) is a m8gd.metal-24xl, 96 vCPUs of the Standard families, not G: one host
         # per stack awake (2 x 96) and per stack the replacement that overlaps it during a spot interruption (2 x 96).
@@ -688,7 +696,8 @@ class QuotaTests(unittest.TestCase):
                 self.assertIn('service_code = "ec2"', section)
                 self.assertIn(f'quota_code   = "{code}"', section)
             # A quota AWS granted above the target is kept: a request can only raise one.
-            self.assertIn(f"value        = max(local.fcvm_fleet_standard_vcpus, data.aws_servicequotas_service_quota.fcvm_fleet_{name}_east1.value)", quota)
+            target = {"spot_standard": "fcvm_fleet_spot_standard_vcpus", "on_demand_standard": "fcvm_fleet_standard_vcpus"}[name]
+            self.assertIn(f"value        = max(local.{target}, data.aws_servicequotas_service_quota.fcvm_fleet_{name}_east1.value)", quota)
         # Once per region: us-east-1 where the class runs, and Standard on demand in us-west-2 for the image factory's
         # renders builder (test_the_renders_builder_has_standard_on_demand_in_the_build_region).
         owners = {code: sorted(re.search(r"provider\s+= (\S+)", body).group(1) for body in

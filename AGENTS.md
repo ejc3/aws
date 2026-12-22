@@ -2083,8 +2083,9 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   role can publish the coordinator image and invoke the scoped release function.
 - **Quotas** (#605, #937): G and VT Spot (L-3819A6DF) reached 480 vCPUs in us-east-1 on 2026-11-21.
   us-west-2 closed at 0 spot (384 on-demand) and us-east-2 was still under review; neither is requested by Terraform now.
-  The renders host class draws on the Standard quotas instead: Terraform asks for 384 vCPUs of Standard Spot
-  (L-34B43A08) and of Standard on demand (L-1216C47A) in us-east-1 (`local.fcvm_fleet_standard_vcpus`). Their current
+  The renders host class draws on the Standard quotas instead: Terraform asks for 384 vCPUs of Standard on demand
+  (L-1216C47A) in us-east-1 (`local.fcvm_fleet_standard_vcpus`), and for 1,152 of Standard Spot (L-34B43A08) with the
+  192-vCPU, spot-only Starts host class added (`local.fcvm_fleet_spot_standard_vcpus`). Their current
   values are not recorded here; read them on the jumpbox before applying.
   The image factory's renders builder (one m8gd.metal-24xl at a time) draws on Standard on demand (L-1216C47A) in
   us-west-2; Terraform asks for 96 vCPUs there (`local.fcvm_fleet_factory_standard_vcpus`) and never lowers a larger value.
