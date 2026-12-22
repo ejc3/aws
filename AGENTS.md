@@ -2233,7 +2233,8 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
 - **Renders hosts** (staging only): a second host class for the "One VM per page" mode, one CPU-only `m8gd.metal-24xl`
   per stack while the fleet is awake, launched by the coordinator as a GPU host is (`FLEET_RENDERS_TEMPLATES`,
   `FLEET_RENDERS_SUBNETS`). Its template (`fcvm-fleet-renders-arm64`, instances tagged `Purpose=fcvm-fleet-renders`),
-  security group (443 over both families, nothing else), role and profile (`fcvm-fleet-renders`: the certificate, the
+  security group (443 over both families, nothing else, and only from the release
+  `local.fcvm_fleet_renders_first_open_generation` names on; closed while that is null or the pointer is below it), role and profile (`fcvm-fleet-renders`: the certificate, the
   agent token, its store's parts, Session Manager), policy (`fcvm-fleet-coordinator-renders`) and those variables exist only once
   `/fcvm-fleet/ami-release-renders`, which the image factory's renders track publishes, names an image in us-east-1.
   The renders track's publisher then moves the template onto each renders release; the pair's never touches it. The
