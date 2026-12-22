@@ -349,7 +349,7 @@ run "old_database_copies_are_deleted_or_reported" {
   assert {
     condition = join(" ", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : s.Action
-    ]))) == "logs:CreateLogStream logs:PutLogEvents rds:AddTagsToResource rds:DeleteDBSnapshot rds:DescribeDBSnapshots"
+    ]))) == "logs:CreateLogStream logs:PutLogEvents rds:AddTagsToResource rds:DeleteDBSnapshot rds:DescribeDBSnapshots rds:ListTagsForResource"
     error_message = "The cleanup's permissions changed."
   }
 

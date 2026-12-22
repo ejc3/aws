@@ -68,6 +68,22 @@ def halves(first, last):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_missing_inline_tags_require_a_successful_hold_check_before_deletion(self):
+        rds = Rds({RELEASE: 0})
+        del rds.kept[RELEASE]["TagList"]
+        rds.list_tags_for_resource = mock.Mock(return_value={"TagList": [{"Key": snapshots.HOLD, "Value": "incident"}]})
+        self.assertEqual(run(rds, 7)[0]["SnapshotsHeld"], 1)
+        rds.list_tags_for_resource.assert_called_once_with(ResourceName=f"arn:{RELEASE}")
+        rds.list_tags_for_resource.return_value = {}
+        self.assertIn(RELEASE, run(rds, 7)[1])
+        rds.list_tags_for_resource.side_effect = PermissionError()
+        self.assertIn(RELEASE, run(rds, 7)[1])
+        self.assertIn(RELEASE, rds.kept)
+        rds.list_tags_for_resource.side_effect = None
+        rds.list_tags_for_resource.return_value = {"TagList": []}
+        self.assertEqual(run(rds, 7)[1], "")
+        self.assertNotIn(RELEASE, rds.kept)
+
     def test_a_releases_snapshot_goes_at_seven_days_without_notice(self):
         rds = Rds({RELEASE: 0, "family-prod-predeploy-2-1": 32, "family-prod-predeploy-3-1": 34, "family-prod-predeploy-4-1": None})
         self.assertEqual(run(rds, 6)[0]["SnapshotsGivenNotice"], 0)
@@ -196,6 +212,18 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual([run(rds, day)[0].get("SnapshotsUnknown") for day in (0, 1, 1.5, 3)], [1] * 4)
             self.assertEqual(run(rds, 5)[0]["SnapshotsGivenNotice"], 1, "not taken for a release's own")
             run(rds, 7)
+            self.assertEqual(rds.kept, {})
+
+    def test_only_a_dated_owner_decision_extends_a_hold_when_row_age_is_unknown(self):
+        for change in ({"DBInstanceIdentifier": "family-prod-restored"}, {"OriginalSnapshotCreateTime": None}):
+            rds = Rds({"ordinary": 13, "approved": 13}, **change)
+            for name in rds.kept:
+                rds.tag(name, snapshots.HOLD, "incident")
+            rds.tag("approved", snapshots.OWNER_UNTIL, "2026-01-22")
+            self.assertEqual(run(rds, 17)[0]["SnapshotsGivenNotice"], 2)
+            run(rds, 20)
+            self.assertEqual(set(rds.kept), {"approved"})
+            run(rds, 22)
             self.assertEqual(rds.kept, {})
 
     def test_a_run_that_ends_before_its_mark_has_said_so_and_says_it_again(self):

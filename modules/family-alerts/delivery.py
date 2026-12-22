@@ -14,7 +14,7 @@ CATEGORIES = {
     **{f"family-backup-dump-unwatched-{region}": f"Nobody is checking old database dumps ({region})"
        for region in ("us-west-1", "us-west-2")},
     "family-prod-snapshot-notice": "A database snapshot will soon be deleted: hold it now if it is needed",
-    "family-prod-snapshot-held": "A database snapshot is still held",
+    "family-prod-snapshot-held": "Database snapshot on incident hold. The standard hold ends at 28 days. Check the approved end date for exceptions",
     "family-prod-snapshot-unknown": "A database snapshot of unknown age",
     "family-prod-snapshot-expiry": "Old database snapshots are not being ended",
     **{f"family-scratch-left-{region}": f"A copy of the database needs a decision, and may be production ({region})"

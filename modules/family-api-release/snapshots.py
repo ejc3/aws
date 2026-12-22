@@ -6,9 +6,9 @@ promises that is unreadable within 37 days, and a connected calendar's events wi
 deleted at 7 days, and a person's gets notice at 5.
 
 RDS has no deletion protection for a snapshot. The way to hold one, for a real incident, is the tag HOLD on
-it with the reason as its value. An alarm says so in every run. The hold ends by itself at 28 days, before the
-37-day promise would break. Only the owner may decide otherwise, during the incident: the tag OWNER_UNTIL
-then has the date it may be kept to.
+it with the reason as its value. An alarm says so in every run. A snapshot of production with a known original
+date may be held for 28 days. Other snapshots can contain older restored rows. Holding one beyond normal expiry,
+or holding a known production snapshot past day 28, needs the owner's explicit end date in OWNER_UNTIL.
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -39,14 +39,14 @@ HOLD_ENDS = timedelta(days=28)
 NOTICE, HOLD, OWNER_UNTIL = "family-snapshot-notice", "family-snapshot-hold", "family-snapshot-owner-until"
 
 
-def held(tags, age, now):
+def held(tags, age, now, known_origin):
     """Whether a hold keeps it now. A hold gives its reason. Raises ValueError for an owner's date that is none."""
     if not tags.get(HOLD, "").strip():
         return False
     if OWNER_UNTIL in tags:
         # the whole of the day the owner named
         return now.date() <= date.fromisoformat(tags[OWNER_UNTIL].strip())
-    return age < HOLD_ENDS
+    return known_origin and age < HOLD_ENDS
 
 
 def mark(name, now):
@@ -81,24 +81,28 @@ def clean(rds, now, report=lambda *_: None):
         if not ours:
             print(f"{name} is of {snapshot['DBInstanceIdentifier']}, first taken {original}: nothing says how old its rows are")
             count["SnapshotsUnknown"] += 1
-        tags = {tag["Key"]: tag["Value"] for tag in snapshot.get("TagList", [])}
         age = now - (original or created)
         # RDS exposes the source ARN on cross-account/region copies. A local copy
         # gets a new creation time but retains its original snapshot's time.
         direct = not snapshot.get("SourceDBSnapshotIdentifier") and created == original
-        notice = noticed(tags, name, created, now)
         try:
+            tag_list = snapshot.get("TagList")
+            if tag_list is None:
+                tag_list = rds.list_tags_for_resource(ResourceName=snapshot["DBSnapshotArn"])["TagList"]
+            tags = {tag["Key"]: tag["Value"] for tag in tag_list}
+            notice = noticed(tags, name, created, now)
             release = ours and direct and PREDEPLOY.fullmatch(name)
             if notice and now - notice <= AGAIN:
                 report("SnapshotsGivenNotice", 1)
             if not release and notice is None and age >= NOTICE_AT:
                 # a held one too, so that the end of its hold is no surprise and needs no more days
                 # Said first, and marked as said after: a run that ends between the two says it again.
-                print(f"{name} will be deleted when it is {LONGEST.days} days old, unless it is tagged {HOLD} with a reason")
+                required = f"{HOLD} with a reason" if ours else f"{HOLD} with a reason and {OWNER_UNTIL} with the owner's end date"
+                print(f"{name} will be deleted when it is {LONGEST.days} days old unless it has {required}")
                 report("SnapshotsGivenNotice", 1)
                 rds.add_tags_to_resource(ResourceName=snapshot["DBSnapshotArn"], Tags=[mark(name, now)])
                 notice = now
-            if held(tags, age, now):
+            if held(tags, age, now, ours):
                 count["SnapshotsHeld"] += 1
                 continue
             end = age >= LONGEST - EACH_RUN - 2 * UNEVEN and (release or now - notice >= LEAST_NOTICE)
