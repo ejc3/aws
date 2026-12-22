@@ -174,8 +174,9 @@ tables and nowhere else, one in us-west-1 and one in us-west-2. The service dest
 these tables must keep nothing of a wiped lock: no stream, point-in-time recovery, backup, replica or expiry. One role
 may read or write a lock, one at a time. A service control policy holds all of this against the account's own
 administrators, this repository's administering role included. A resource control policy refuses everyone outside the
-account, whatever a table's own policy says. It is the organization's first of that kind, so the first apply also turns that
-kind on for the whole organization, where AWS's own allow-all policy comes with it and nothing else changes.
+account, whatever a table's own policy says. AWS exempts the roles it links to its own services from such policies; the
+tables' own policies still refuse those every read and write. That kind of policy has to be on for the
+organization first ("Organization policy types"), as a change of its own.
 
 It is on wherever the environment's key broker is on, whose federation provider it trusts. Two things outside its own
 file come with it: the staging account's guardrail admits DynamoDB in us-west-2 for this one table, and the

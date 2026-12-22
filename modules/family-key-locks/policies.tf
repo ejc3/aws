@@ -163,7 +163,8 @@ locals {
 
   # A resource control policy on the same account. The guard binds this account's own principals only, and a table's
   # policy could let in another account's: the administering role may write one. This refuses every principal that is not
-  # of this account, an AWS service included, whatever a table's policy says.
+  # of this account, whatever a table's policy says. AWS exempts roles it links to its own services, and those of this
+  # account the guard does not bind either: the tables' own policies refuse them every read and write.
   outsiders_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{

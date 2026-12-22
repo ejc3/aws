@@ -83,8 +83,22 @@ class LockTableTests(unittest.TestCase):
                     self.assertEqual(decide(policy, "arn:aws:iam::444455556666:root", action, resource=resource, extra=elsewhere), "Deny")
                     self.assertEqual(decide(policy, "backup.amazonaws.com", action, resource=resource), "Deny")
                     self.assertEqual(decide(policy, ROLE, action, resource=resource, extra={"aws:PrincipalAccount": ACCOUNT}), "NoGrant")
-        self.assertEqual(decide(policy, "arn:aws:iam::444455556666:root", "dynamodb:Scan",
-                                resource=f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/example", extra=elsewhere), "NoGrant")
+
+    def test_that_policy_reaches_nothing_but_the_two_tables_of_the_one_account(self):
+        policy, other = self.r["outsiders_policy"], "444455556666"
+        self.assertEqual(policy["Statement"][0]["Resource"], [*TABLES, *(t + "/*" for t in TABLES)])
+        everyday = [("dynamodb:Scan", f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/example"),
+                    ("dynamodb:GetItem", f"arn:aws:dynamodb:us-west-1:{other}:table/family-stage-key-locks"),  # the same name elsewhere
+                    ("dynamodb:GetItem", f"arn:aws:dynamodb:us-west-2:{ACCOUNT}:table/family-stage-key-locks-other"),
+                    ("s3:GetObject", "arn:aws:s3:::example/key"), ("kms:Decrypt", f"arn:aws:kms:us-west-1:{other}:key/example"),
+                    ("secretsmanager:GetSecretValue", f"arn:aws:secretsmanager:us-west-1:{other}:secret:example"), ("sts:AssumeRole", ROLE)]
+        for account in (ACCOUNT, other):
+            for action, resource in everyday:
+                self.assertEqual(decide(policy, f"arn:aws:iam::{account}:role/example-ordinary", action, resource=resource,
+                                        extra={"aws:PrincipalAccount": account}), "NoGrant", (account, action, resource))
+        # and it is attached to that account, once
+        main = (ROOT / "modules/family-key-locks/main.tf").read_text()
+        self.assertEqual(re.findall(r"policy_id = aws_organizations_policy\.outsiders\.id\s+target_id = (\S+)", main), ["var.account_id"])
 
     def test_nobody_lists_the_locks_or_turns_on_anything_that_keeps_or_loses_one(self):
         for table in TABLES:
