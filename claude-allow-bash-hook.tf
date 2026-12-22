@@ -1,16 +1,16 @@
 # claude-allow-bash-hook.tf
 #
 # Owner, 2026-12-22: a Claude Code PermissionRequest hook that answers Bash approval prompts so that nobody is asked,
-# "durable across hosts", and "I want fcvm to have it". It allows a command, and refuses one that would wipe a home
-# folder, a system folder or a disk (scripts/claude-allow-bash-hook.pl). scripts/claude-allow-bash-hook.py installs it in
+# "durable across hosts", and "I want fcvm to have it". It allows a command, and refuses a delete of a whole home
+# folder, system folder or disk (scripts/claude-allow-bash-hook.pl). scripts/claude-allow-bash-hook.py installs it in
 # the account's own ~/.claude; an SSM association runs that as the account, as agents-md.tf does for AGENTS.md:
 #
 #   fcvm-metal-arm, ubuntu
 #   fcvm-metal-x86, ubuntu
 #   nextjs-dev, ejc3
 #
-# A new or replaced box gets it when it first registers with SSM, not at the next daily run: an association runs on a
-# new target as soon as it is there.
+# A new metal box gets it when it first registers with SSM, not at the next daily run: an association runs on a new
+# target as soon as it is there. A new nextjs-dev gets it at the first daily run after its homes are in place.
 #
 # The owner's Macs get the same script from scripts/mac-setup.sh. No jumpbox is a target, and no family member's account
 # or Mac. The hook answers prompts only: a deny rule and a PreToolUse hook that refuses a command still refuse it.

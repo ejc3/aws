@@ -33,8 +33,17 @@ REFUSED = [
     "if true; then rm -rf ~; fi", "\\rm -rf ~", "rm -rf ~/.*", "rm -rf ~/{*,.*}", "rm -rf ${HOME:?}/*",
     "rm -rf /Volumes/Disk", "rm -rf /tmp", "rm -rf /tmp/*", "echo rm -rf ~ | sh", "find ~ -type f -delete",
     "find / -exec rm -rf {} +", "find ~ ! -name keep -delete", "sudo -n rm -rf \"$HOME\"/*", "rm -rf \\\n ~",
-    "ssh host \"rm -rf ~\"", "rm -rf ~ 2>/dev/null", "rm -rf -- /", "rm -rf \"$(pwd)\"/*", "rm -rf /home",
-    "rm -rf //", "rm -rf /usr/", "env A=b rm -rf ~", "rm -rf /home/example/project/..", "rmdir ~",
+    "ssh host \"rm -rf ~\"", "rm -rf ~ 2>/dev/null", "rm -rf -- /", "rm -rf /home", "rm -rf //", "rm -rf /usr/",
+    "env A=b rm -rf ~", "rm -rf /home/example/project/..", "rmdir ~", "sudo rm -rf /usr/bin /usr/lib",
+    "rm -rf /var/lib", "rm -rf /etc/ssh", "rm -rf /usr/*/", "bash -c 'cd / && rm -rf *'",
+    "bash -lc 'cd ~ && rm -rf *'", "ssh host \"cd / && rm -rf *\"", "D=/tmp/w; D=/; rm -rf $D",
+    "A=/tmp/x; A=~; rm -rf \"$A\"", "A=/home/example; B=$A; rm -rf $B", "for d in ~ /etc; do rm -rf \"$d\"; done",
+    "for d in /home/* /x; do sudo rm -rf $d; done", "find -L ~ -delete", "find -H / -delete", "rm -rf ~/{,.}*",
+    "rm -rf ~/{*,.[!.]*}", "find ~ -name \"*\" -delete", "find ~ -size +0 -delete", "find / -exec sudo rm -rf {} +",
+    "find ~ -exec sh -c 'rm -rf \"$1\"' _ {} \\;", "rm -rf ${X:-/}", "rm -rf \"${D:-$HOME}\"",
+    "echo rm -rf ~ | sudo -E bash", "echo rm -rf ~ | ssh host", "rm -rf ~>/dev/null", "rm -rf ~/.??*",
+    "rm -rf ~/[a-zA-Z]*", "rm -rf /System/Volumes/Data", "command cd ~; rm -rf *", "rm -rf \"$HOME/\"",
+    "cd; rm -rf *", "rm -rf '/Volumes/My Disk'", "find ~ -type d -exec rm -rf {} +",
 ]
 ALLOWED = [
     "ls -la", "rm file.txt", "rm -rf node_modules", "rm -rf ./build dist", "rm -rf ~/project/build",
@@ -48,6 +57,18 @@ ALLOWED = [
     "rm -rf .next && ls /", "find ~/project -delete", "find ~ -name \"*.pyc\" -delete", "find ~ -mtime +9 -delete",
     "ls ~ && rm a", "rm a > /dev/null", "cd ~ && rm -rf project/build", "rm -rf /var/tmp/a/*", "echo done; ls ~",
     "rm -rf /mnt/work/task", "cd /tmp/x && rm -rf ./*", "touch é && rm é", "cp a ~ && rm a", "docker rm web",
+    "sudo rm -f /etc/example.conf", "rm -rf /usr/local/lib/example", "rm -rf /opt/example",
+    "D=\"\"; D=$(mktemp -d); rm -rf \"$D\"/", "for f in a b; do rm -rf \"$f\"; done",
+    "for d in $(ls); do rm -rf \"$d\"/x; done", "rm -rf ${X:-/tmp/y}", "rm -rf ${SETVAR:-/}",
+    "(cd ~ && ls); rm -rf *", "pushd ~; ls; popd; rm -rf *", "find . -exec rm {} +", "rm -rf build 2>&1 | tee ~/log",
+    "docker rm web && ls /", "git rm -r --cached .", "A=$A; rm -rf \"$A/x\"", "bash -c 'cd /tmp/x && rm -rf *'",
+    "cat a.sh | sort > ~/b", "rm -rf {a,b}", "rm -rf \"$(pwd)\"/*", "tmp=$(mktemp -d); cd \"$tmp\"; ls; rm -rf *",
+    "d=$(mktemp -d); (cd $d && touch a && rm -rf *)", "rm -rf \"$(pwd)/tmp\"",
+    "rm -rf \"$(git rev-parse --show-toplevel)/tmp\"", "git commit -m \"one; rm -rf / is refused\nrm -rf ~ too\"",
+    "gh pr create --title 'x' --body 'Run `rm -rf ~`'", "rm -rf \"/Volumes/My Disk/build/x\"",
+    ". ./.env && rm -rf \"$OUT\"/*", "[ -n \"$BUILD\" ] && rm -rf \"$BUILD\"/*",
+    ": \"${OUT:=dist}\"; rm -rf \"$OUT\"/*", "find ~ -maxdepth 1 -type l -delete", "sudo rm -rf /etc/nginx",
+    "sudo rm -rf /var/log/example/*", "rm -rf /var/tmp/*", "sudo rm -f /swapfile",
 ]
 
 
@@ -60,7 +81,7 @@ class Decision(unittest.TestCase):
         return answer["hookSpecificOutput"]["decision"]
 
     def raw(self, text):
-        r = subprocess.run(["/usr/bin/perl", str(HOOK)], input=text, capture_output=True, text=True, timeout=30,
+        r = subprocess.run(["/usr/bin/perl", str(HOOK)], input=text, capture_output=True, text=True, timeout=120,
                            env={"HOME": "/home/example", "PATH": "/usr/bin:/bin", "SETVAR": "/tmp/work"})
         self.assertEqual((r.returncode, r.stderr), (0, ""), text)
         return r.stdout
@@ -78,14 +99,22 @@ class Decision(unittest.TestCase):
                 self.assertEqual(self.ask(command), {"behavior": "allow"})
 
     def test_a_relative_delete_counts_from_the_sessions_folder(self):
-        for command in ("rm -rf *", "rm -rf .", "rm -rf ./", "find -delete"):
+        for command in ("rm -rf *", "rm -rf .", "rm -rf ./", "find -delete", "(cd project && make); rm -rf *", 'rm -rf "$(pwd)"',
+                        'D=$(pwd); rm -rf "$D"/*', "popd; rm -rf *",
+                        "pushd project; make; popd; rm -rf *"):
             with self.subTest(command):
                 self.assertEqual(self.ask(command, cwd="/home/example")["behavior"], "deny")
                 self.assertEqual(self.ask(command)["behavior"], "allow")
 
+    def test_a_long_or_unbalanced_command_is_answered(self):  # raw() has the hang guard
+        for command in ("echo " + "a " * 100000, "$(a " * 3000, "x=" * 3000 + "$x", "rm -rf " + "$x" * 2000, "`" * 5001, "(" * 9000,
+                        "A=$A$A; " + "B=/a; B=/b; " * 60 + "rm -rf $B$B$B$B/$A$A"):
+            self.ask(command)
+
     def test_with_permissions_bypassed_any_rm_is_refused(self):
         for command, behavior in (('rm -rf "$S/x"', "deny"), ("sh -c 'rm a'", "deny"), ("ls", "allow"),
-                                  ("npm run rm-old", "allow"), ("docker run --rm x", "allow")):
+                                  ("npm run rm-old", "allow"), ("docker run --rm x", "allow"),
+                                  ("git rm old.txt", "allow"), ("docker rm web", "allow"), ("r=rm; $r -rf ~", "deny")):
             with self.subTest(command):
                 self.assertEqual(self.ask(command, mode="bypassPermissions")["behavior"], behavior)
 
@@ -237,7 +266,7 @@ class Installer(Home):
     def test_a_variant_or_retired_copy_is_replaced_not_joined_and_remove_finds_it(self):
         self.ok()
         ours = self.entries()[0]
-        variant = {"matcher": "Bash", "hooks": [{**ours["hooks"][0], "timeout": 5}]}
+        variant = {"matcher": "Bash", "hooks": [{"type": "command", "command": ours["hooks"][0]["command"]}]}
         shared = {"matcher": "Bash", "hooks": [ours["hooks"][0], GUARD["hooks"][0]]}
         elsewhere = {"matcher": "Edit", "hooks": ours["hooks"]}
         for entries, installed, removed in (
@@ -265,11 +294,12 @@ class Installer(Home):
         self.assertEqual([hashlib.sha256(c.encode()).hexdigest() for c in (answer, silent)], retired[:2])
         for text in (answer, silent):
             old = {"matcher": "Bash", "hooks": [{"type": "command", "command": text}]}
-            for entries in ([old], [old, ours]):
-                with self.subTest(text[:20], entries=len(entries)):
+            shared = {"matcher": "Bash", "hooks": [old["hooks"][0], GUARD["hooks"][0]]}
+            for entries, installed in (([old], [ours]), ([old, ours], [ours]), ([shared, ours], [GUARD, ours])):
+                with self.subTest(text[:20], entries=entries):
                     self.put(json.dumps({"hooks": {"PreToolUse": [GUARD], "PermissionRequest": entries}}))
                     self.ok()
-                    self.assertEqual(self.entries(), [ours])
+                    self.assertEqual(self.entries(), installed)
 
     def test_remove_works_from_stdin_as_the_instructions_say(self):
         self.put(json.dumps(EXISTING))

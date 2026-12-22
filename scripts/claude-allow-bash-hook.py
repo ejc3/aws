@@ -22,7 +22,8 @@ import tempfile
 EVENT = "PermissionRequest"
 NAME = "claude-allow-bash-hook.pl"
 COMMAND = f'/usr/bin/perl "$HOME/.claude/hooks/{NAME}"'
-ENTRY = {"matcher": "Bash", "hooks": [{"type": "command", "command": COMMAND}]}
+# After 30 seconds Claude Code gives up on the hook and asks as usual.
+ENTRY = {"matcher": "Bash", "hooks": [{"type": "command", "command": COMMAND, "timeout": 30}]}
 # The commands installed by hand on 2026-12-22, by the sha256 of their text. Each would answer beside this one.
 RETIRED = {
     "5af516e922253d9a53af09c54eb924cc87cbca20ad1117c411e59861f2262994",  # allows everything
@@ -91,7 +92,7 @@ def change(settings, remove):
     entries = settings.get("hooks", {}).get(EVENT, [])
     kept = without_ours(entries)
     if not remove:
-        if ENTRY in entries and len(kept) == len(entries) - 1:
+        if ENTRY in entries and kept == [e for e in entries if e != ENTRY] and entries.count(ENTRY) == 1:
             return False
         settings.setdefault("hooks", {})[EVENT] = kept + [ENTRY]
         return True
@@ -115,6 +116,8 @@ def write(path, text, expected):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(temporary, mode)
         if read(path) != expected:
             return False
