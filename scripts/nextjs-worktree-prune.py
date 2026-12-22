@@ -114,13 +114,14 @@ LOG_LIMIT = 4 * 1024**2
 HOLDING = ".removing"
 BUILDS = ".builds"
 WATCH = ".quiet.json"  # since when each worktree has been seen with no process in it
-WATCH_GAP = 86400  # not looked at for this long: what ran meanwhile is unknown
+WATCH_GAP = 3 * 3600  # not looked at for this long: what ran meanwhile is unknown
 LOCK_REASON = "worktree-prune: retired; undo with ~/.local/share/worktree-archive/restore"
 RESTORING = "being restored"  # the reason `restore` locks what it builds with
 # Local refs that keep a retired worktree's commits for as long as its archive.
 PINS = "refs/worktree-archive/"
 # Any cleaner of this account's worktrees takes this lock (flock) while it removes.
 LOCK = Path(".cache/worktree-cleanup.lock")
+OTHER_RUNS = "another worktree cleaner is running"
 OTHER_CLEANER = (b"retire-worktrees.sh", b"--apply")
 # Where agents and people put linked worktrees: a worktree must be a direct child of one of these.
 KNOWN_ROOTS = (".", "src", "projects", "worktrees", "wt", ".cache/*-wt")
@@ -1000,7 +1001,7 @@ def protected_paths(home, uid, inspect_all=False, names=(), unreadable=None):
                 with contextlib.suppress(FileNotFoundError):
                     argv = (proc / "cmdline").read_bytes()
                     if all(word in argv for word in OTHER_CLEANER):
-                        raise Incomplete("another worktree cleaner is running")
+                        raise Incomplete(OTHER_RUNS)
                     said_there = named_in(argv, words)
                     active.update(name for name in names if os.fsencode(name.name) in said_there)
                 with contextlib.suppress(FileNotFoundError):
@@ -1691,7 +1692,7 @@ def cleanup_lock(home):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Incomplete("another worktree cleaner is running") from None
+            raise Incomplete(OTHER_RUNS) from None
         if not os.path.samestat(os.fstat(fd), os.stat(home / LOCK, follow_symlinks=False)):
             raise Incomplete("the cleaners' lock file was replaced")
         yield
@@ -1968,28 +1969,42 @@ def watch(home, uid, device, inspect_all):
     A reboot takes every process out of every worktree at once, however unfinished the
     work, so /proc after one says nothing. What the hourly looks before it saw does.
     """
+    at, quiet = watch_note(home, uid, device)
+    forget_watch(home)  # a look that fails or is cut short may have missed somebody: the time starts again
     paths = [Path(record["worktree"]) for repo in roots(home, uid, device) for record in worktrees(home, repo)]
-    in_use = protected_paths(home, uid, inspect_all, paths)
-    if not clock_agrees(home):
-        raise Incomplete(CLOCK_WRONG)
-    now = wall()
-    quiet = {}
-    for path in paths:
-        if not protected(path, in_use):
-            since = quiet_since(home, uid, device, path)
-            quiet[str(path)] = now if since is None else since
-    write_file(home, uid, device, WATCH, json.dumps({"at": now, "quiet": quiet}).encode(), 0o600)
+    try:
+        in_use = protected_paths(home, uid, inspect_all, paths)
+    except Incomplete as kept:
+        if str(kept) != OTHER_RUNS:
+            raise
+        # Not a look at all: what was known stands until it is WATCH_GAP old.
+    else:
+        if not clock_agrees(home):
+            raise Incomplete(CLOCK_WRONG)
+        at = wall()
+        quiet = {str(path): quiet.get(str(path), at) for path in paths if not protected(path, in_use)}
+    write_file(home, uid, device, WATCH, json.dumps({"at": at, "quiet": quiet}).encode(), 0o600)
+
+
+def forget_watch(home):
+    with as_owner(), contextlib.suppress(FileNotFoundError):
+        (home / ARCHIVE_DIR / WATCH).unlink()
+
+
+def watch_note(home, uid, device):
+    """(when the last look was, {worktree: since when none has seen a process in it})."""
+    try:
+        record = json.loads(bounded_file(home / ARCHIVE_DIR / WATCH, LOG_LIMIT, uid, device)[1])
+        if 0 <= wall() - record["at"] <= WATCH_GAP:
+            return record["at"], dict(record["quiet"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 0, {}
 
 
 def quiet_since(home, uid, device, path):
     """When the unbroken watch over this worktree began, or None: in use at the last look, new, or not looked at."""
-    try:
-        record = json.loads(bounded_file(home / ARCHIVE_DIR / WATCH, LOG_LIMIT, uid, device)[1])
-        if 0 <= wall() - record["at"] <= WATCH_GAP:
-            return record["quiet"][str(path)]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return None
+    return watch_note(home, uid, device)[1].get(str(path))
 
 
 def settle_restores(home, uid, device):
@@ -1999,7 +2014,7 @@ def settle_restores(home, uid, device):
     for repo in roots(home, uid, device):
         for record in worktrees(home, repo):
             place = Path(record["worktree"])
-            if record.get("locked") != RESTORING:
+            if record.get("locked") != RESTORING or place.parent != building and place not in places.values():
                 continue
             if place.parent == building:
                 place = place if os.path.lexists(place) else places.get(place.name)
@@ -2016,6 +2031,9 @@ def finish(scan, state):
     held = Path(state["held"])
     try:
         verify_archive(home, uid, device, state)
+        since = quiet_since(home, uid, device, held)
+        if since is None or since > state["since"] + WATCH_GAP:
+            raise NotIdle("busy")  # somebody was in it while it was held, or nobody looked
         recheck(scan, tree, state, state["since"])
         # On record before it is true, so that `restore` can always find it.
         journal(home, uid, device, state, "deleting")
@@ -2027,13 +2045,16 @@ def finish(scan, state):
         return "restored" if put_back(home, uid, device, state) else "stranded"
     git(home, tree.repo, "worktree", "unlock", "--", str(held))
     try:
-        # The last thing before it goes: nothing in it, or in Git's record of it, has changed since it was sealed.
-        with as_owner():
-            now, _ = seal(held, uid, device, clock() + ARCHIVE_SECONDS)
-        if now != state["seal"] or admin_state(tree.admin, uid, device)[1] != state["admin_digest"]:
-            raise NotIdle("touched")
-        scan.look([tree.path, held], links=False)
-        scan.unused(tree, held)
+        # The last thing before it goes: nothing in it, or in Git's record of it, has changed since it was sealed,
+        # before a last look at the processes and after it.
+        for last in (False, True):
+            with as_owner():
+                now, _ = seal(held, uid, device, clock() + ARCHIVE_SECONDS)
+            if now != state["seal"] or admin_state(tree.admin, uid, device)[1] != state["admin_digest"]:
+                raise NotIdle("touched")
+            if not last:
+                scan.look([tree.path, held], links=False)
+                scan.unused(tree, held)
         # Not forced: Git makes its own check that nothing is modified or untracked.
         git(home, tree.repo, "worktree", "remove", "--", str(held), timeout=REMOVE_SECONDS)
     except (NotIdle, OSError):
@@ -2222,7 +2243,8 @@ def drop_state():
 def set_aside(folder):
     """What an interrupted run left goes aside, not away: somebody may have worked there.
 
-    It stays a worktree, with its index and reflog, and only lets go of the branch.
+    It stays a worktree, with its index and reflog, and only lets go of the branch. If it is no longer there,
+    somebody has moved it: Git's record of it stays locked, or a prune would take what is only staged there.
     """
     for link in Path(row["repository"], ".git/worktrees").glob("*/gitdir"):
         if Path(link.read_text().rstrip("\n")).parent != folder:
@@ -2233,12 +2255,16 @@ def set_aside(folder):
             git(f"--git-dir={record}", "update-ref", "--no-deref", "HEAD", head, check=True)
         if folder.is_dir() and not (folder / ".git").exists():
             (folder / ".git").write_text(f"gitdir: {record}\n")
-    quiet("worktree", "unlock", "--", str(folder))
+    quiet("worktree", "lock", "--", str(folder))  # its deletion may have begun with an unlock
+    left = here / ".left"
+    asides = left.glob(folder.name + "-*")  # if it is gone: a restore killed after this rename left it there
     if os.path.lexists(folder):
-        aside = here / ".left" / f"{folder.name}-{time.time_ns()}"
-        aside.parent.mkdir(mode=0o700, exist_ok=True)
-        os.rename(folder, aside)
-        quiet("worktree", "repair", "--", str(aside))
+        asides = [left / f"{folder.name}-{time.time_ns()}"]
+        left.mkdir(mode=0o700, exist_ok=True)
+        os.rename(folder, asides[0])
+    for aside in asides:
+        if not quiet("worktree", "repair", "--", str(aside)).returncode:
+            quiet("worktree", "unlock", "--", str(aside))
         print(f"restore: what an interrupted run left is in {aside}; `git worktree remove` it when you have looked")
 
 
@@ -2593,13 +2619,14 @@ def main():
     mode.add_argument("--clean-builds", action="store_true",
                       help="remove idle worktrees' ignored build output while the disk is pressured")
     parser.add_argument("--after", metavar="CURSOR", help="continue a build pass after this cursor")
+    mode.add_argument("--unwatch", action="store_true", help="somebody was seen in this home: start the watch again")
     mode.add_argument("--tidy", action="store_true",
                       help="delete what has been held for its time; put back or finish what a run left;"
                            " delete archives older than 90 days")
     parser.add_argument("--idle-days", type=int, default=RETIRE_IDLE_SECONDS // 86400, metavar="N",
                         help="retire only worktrees unused for N days (default and least: 7)")
     args = parser.parse_args()
-    if not any((args.list, args.explain, args.remove, args.builds, args.clean_builds, args.tidy)):
+    if not any((args.list, args.explain, args.remove, args.builds, args.clean_builds, args.tidy, args.unwatch)):
         parser.error("choose a mode; --explain removes nothing")
     if args.remove and not TOKEN.fullmatch(args.remove):
         parser.error("invalid worktree token")
@@ -2628,6 +2655,9 @@ def main():
             return 0
         if args.list:
             result = listing(home, uid, idle, inspect_all=root)
+        elif args.unwatch:
+            forget_watch(home)
+            result = {}
         elif args.builds:
             result = builds(home, uid, False, after, inspect_all=root)
         else:

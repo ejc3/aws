@@ -669,9 +669,16 @@ class DecisionTests(Fixture):
                     os.utime(os.path.join(top, file), ns=(1, 1))
             self.assertEqual(self.listing()["kept"], {"touched": 1})
 
+    def watch_daily(self):
+        """The real watch, with a look a day instead of one an hour."""
+        self.watched = False
+        patch = mock.patch.object(WORKER, "WATCH_GAP", DAY)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_a_reboot_does_not_make_a_worktree_look_unused(self):
         # An agent's process sat in it for ten quiet days; the reboot took every process away at once.
-        self.watched = False
+        self.watch_daily()
         path = self.finished("feature")
         process = self.process(cwd=path)
         for _ in range(10):
@@ -700,8 +707,30 @@ class DecisionTests(Fixture):
         self.assertRegex(out.getvalue(), r"(?m)^wait\t.*/feature\t")
         self.assertIn("0 worktrees would go", out.getvalue())
 
+    def test_a_look_that_fails_starts_the_watch_again(self):
+        # It may have missed, or already seen, somebody whom a reboot then takes away.
+        self.watch_daily()
+        self.finished("feature")
+        for _ in range(9):
+            self.tidy(1)
+        # Another cleaner at work is no look at all: what was known stands.
+        other = self.process()
+        (other / "cmdline").write_bytes(b"sh\0retire-worktrees.sh\0--apply\0")
+        self.tidy()
+        shutil.rmtree(other)
+        self.assertEqual(len(self.list()), 1)
+        for name in ("protected_paths", "write_file"):
+            with mock.patch.object(WORKER, name, side_effect=WORKER.Incomplete("unreadable")):
+                self.tidy()
+            self.assertEqual(self.listing()["kept"], {"watched": 1})
+            for _ in range(9):
+                self.tidy(1)
+            self.assertEqual(len(self.list()), 1)
+        WORKER.forget_watch(self.home)
+        self.assertEqual(self.listing()["kept"], {"watched": 1})
+
     def test_a_watch_with_a_gap_or_a_wrong_clock_starts_again(self):
-        self.watched = False
+        self.watch_daily()
         self.finished("feature")
         for _ in range(9):
             self.tidy(1)
@@ -719,7 +748,7 @@ class DecisionTests(Fixture):
         self.date = lambda: time.time() - DAY
         with self.assertRaises(WORKER.Incomplete):
             self.tidy()
-        self.assertEqual((self.archives / ".quiet.json").read_bytes(), text)
+        self.assertFalse((self.archives / ".quiet.json").exists())
 
     def test_a_caller_cannot_ask_for_less_than_a_week(self):
         self.finished("feature")
@@ -1779,7 +1808,7 @@ class RetireTests(Fixture):
     def assert_back(self, path):
         self.assertEqual((path / ".scratch/notes.md").read_text(), "keep me\n")
         self.assertEqual(self.git(path, "status", "--porcelain"), b"")
-        self.assertNotIn(b"\nlocked", self.git(self.repo, "worktree", "list", "--porcelain"))
+        self.assertFalse((self.admin(path) / "locked").exists())
         self.assertEqual(self.held(), [])
 
     def test_killed_at_any_step_of_the_move_it_is_put_back(self):
@@ -1919,6 +1948,38 @@ class RetireTests(Fixture):
             self.assertEqual(self.tidy(4), {"restored": 1})
         self.assertEqual((path / ".scratch/late.txt").read_text(), "late\n")
 
+    def test_a_write_during_the_last_look_at_the_processes_puts_it_back(self):
+        path = self.finished("feature")
+        self.go(path)
+        real = WORKER.Scan.look
+
+        def look(scan, names, links=True):
+            if self.journal()[-1]["outcome"] == "deleting":
+                (names[-1] / ".scratch/late.txt").write_text("late\n")
+            return real(scan, names, links)
+
+        with mock.patch.object(WORKER.Scan, "look", look):
+            self.assertEqual(self.tidy(4), {"restored": 1})
+        self.assertEqual((path / ".scratch/late.txt").read_text(), "late\n")
+
+    def test_somebody_in_it_while_it_is_held_puts_it_back_after_a_reboot_too(self):
+        for somebody, looked, outcome in ((False, True, "finished"), (True, True, "restored"), (False, False, "restored")):
+            path = self.finished("feature")
+            self.go(path)
+            [held] = [h for h in self.held() if "." not in h]
+            self.watched = False
+            with mock.patch.object(WORKER, "WATCH_GAP", DAY):
+                self.tidy()
+                if somebody:
+                    process = self.process(cwd=self.archives / ".removing" / held)
+                    self.tidy(1)
+                    shutil.rmtree(process)
+                while self.held():
+                    done = self.tidy(1 if looked else 4)
+            self.assertEqual(done, {outcome: 1}, (somebody, looked))
+            self.assertEqual(path.exists(), outcome == "restored")
+            self.tearDown(), self.doCleanups(), self.setUp()
+
     def test_an_unreadable_state_file_keeps_its_archive(self):
         path = self.finished("feature")
         self.go(path)
@@ -2046,6 +2107,9 @@ class RetireTests(Fixture):
             self.assertEqual(self.restore(path).returncode, 0)
             self.assert_back(path)
             self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
+            # A record whose folder is gone stays, locked: only its owner knows whether it was moved.
+            kept = self.git(self.repo, "worktree", "list", "--porcelain").count(b"\nlocked")
+            self.assertEqual(kept, remove is shutil.rmtree)
             self.tearDown(), self.doCleanups(), self.setUp()
 
     def test_moved_by_hand_to_another_name_it_keeps_git_s_record(self):
@@ -2061,6 +2125,12 @@ class RetireTests(Fixture):
         self.git(elsewhere, "add", "src/code")
         self.assertEqual(self.restore(path).returncode, 0)
         self.assertEqual(self.git(elsewhere, "status", "--porcelain"), b"M  src/code\n", "both are whole")
+        # What is only staged there outlives a prune, too.
+        (elsewhere / "src/code").write_text("then overwritten\n")
+        (self.admin(elsewhere) / "gitdir").write_text(f"{self.archives}/.removing/{held}/.git\n")
+        self.git(self.repo, "worktree", "prune", "--expire=now")
+        self.git(self.repo, "gc", "-q", "--prune=now")
+        self.assertEqual(self.git(elsewhere, "show", ":src/code"), b"staged\n")
         self.assertEqual(self.git(path, "status", "--porcelain"), b"")
 
     def test_moved_by_hand_after_the_decision_it_keeps_git_s_record(self):
@@ -2093,6 +2163,36 @@ class RetireTests(Fixture):
         self.git(self.repo, "gc", "-q", "--prune=now")
         self.assertEqual(self.git(aside, "show", ":plan"), b"staged only\n")
         self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
+
+    def test_a_restore_killed_while_it_sets_that_aside_can_be_run_again(self):
+        path = self.cut_short(self.partly)
+        [held] = [h for h in self.held() if "." not in h]
+        folder = self.archives / ".removing" / held
+        (folder / ".git").write_text(f"gitdir: {self.repo}/.git/worktrees/feature\n")
+        (folder / "plan").write_text("staged only\n")
+        self.git(folder, "add", "plan")
+        (folder / "plan").write_text("then overwritten\n")
+        tools = self.base / "tools"
+        tools.mkdir()
+        (tools / "git").write_text(
+            '#!/bin/sh\ncase "$*" in *"worktree repair"*) kill -9 $PPID; exit 1;; esac\nexec /usr/bin/git "$@"\n')
+        (tools / "git").chmod(0o755)
+        with mock.patch.dict(self.environment, PATH=f"{tools}:/usr/bin:/bin"):
+            self.assertNotEqual(self.restore(path).returncode, 0)
+        self.assertFalse(folder.exists())
+        self.git(self.repo, "worktree", "prune", "--expire=now")
+        self.git(self.repo, "gc", "-q", "--prune=now")
+        self.assertEqual(self.restore(path).returncode, 0)
+        [aside] = (self.archives / ".left").iterdir()
+        self.assertEqual(self.git(aside, "show", ":plan"), b"staged only\n")
+        self.assertIn(f"worktree {aside}\n".encode(), self.git(self.repo, "worktree", "list", "--porcelain"))
+        self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
+
+    def test_somebody_s_own_lock_with_the_same_words_stays(self):
+        path = self.worktree("mine")
+        self.git(self.repo, "worktree", "lock", "--reason", WORKER.RESTORING, str(path))
+        self.tidy()
+        self.assertTrue((self.admin(path) / "locked").exists())
 
     def test_put_back_or_moved_it_rests_for_the_idle_time(self):
         path = self.finished("feature")

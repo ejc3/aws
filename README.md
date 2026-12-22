@@ -3202,8 +3202,8 @@ have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account 
   times count as well as modification times. The clock is compared with GitHub's first.
 - **Watched, and quiet, for those 7 days.** Every hourly run notes in `.quiet.json`, beside the archives, since when it has
   seen no process in each worktree. A reboot ends every agent's process at once, so an empty process table proves
-  nothing: a worktree goes only after the whole idle time has been watched without one. A process seen in it, or a day
-  without a look, starts the time again. A newly installed job therefore removes nothing for its first 7 days.
+  nothing: a worktree goes only after the whole idle time has been watched without one. A process seen in it, a host
+  process in the account's home, a look that failed, or three hours without a look starts the time again. A newly installed job therefore removes nothing for its first 7 days.
 - **Claimed by nobody.** No process works in it, runs or maps a file from it, has a file or socket of its open, sees
   it through another mount, or names it on its command line or in its environment. No published site, cron job, user
   service, shell setting, script in `~/.local/bin`, or link (in the home, in a tool's folder, or within four levels of
@@ -3227,7 +3227,7 @@ have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account 
    Then the worktree is locked and renamed into `.removing/` beside the archives, and every check runs again
    there, with GitHub and `/proc` asked afresh. If anything differs, it goes straight back.
 2. After three days every check runs once more, on the worktree and on the archive. If a file, a Git record, a process
-   or a pull request has changed, or any session has named it meanwhile, it goes back and is left alone for 7 days.
+   or a pull request has changed, any session has named it, or the hourly looks saw somebody in it or were interrupted, it goes back and is left alone for 7 days.
    Otherwise Git deletes it, without `--force`. If a check cannot be made, it stays held.
 
 Each run first undoes or finishes whatever an interrupted one left. Branches are never deleted.

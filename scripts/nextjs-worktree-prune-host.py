@@ -355,11 +355,20 @@ def main():
                 raise ValueError("no such running account")
             accounts = [args.only]
         incomplete = set()
+
+        def busy_accounts(names):
+            """Host processes come and go unseen by the worker's hourly watch, so it starts again after one."""
+            found = host_busy_accounts(names)
+            if args.apply:
+                for account in sorted(found):
+                    query_worker(account, "--unwatch")
+            return found
+
         if args.apply:
             # On a healthy disk too: nothing may stay half done, or held past its time.
             for account in accounts:
                 try:
-                    if not host_busy_accounts([account]):
+                    if not busy_accounts([account]):
                         tidy(account, query_worker)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"nextjs-worktree-prune: {account} not tidied ({type(error).__name__})")
@@ -372,11 +381,11 @@ def main():
 
             ready = [account for account in accounts if account not in incomplete]
             try:
-                clean(ready, query_worker, proceed, args.apply, host_busy_accounts, args.idle_days, args.limit)
+                clean(ready, query_worker, proceed, args.apply, busy_accounts, args.idle_days, args.limit)
             except IncompleteAccounts as error:
                 incomplete.update(error.args)
             for account in accounts:
-                if account in incomplete or not pressured() or host_busy_accounts([account]):
+                if account in incomplete or not pressured() or busy_accounts([account]):
                     continue
                 try:
                     clean_builds(account, query_worker, pressured, args.apply, start + RUN_SECONDS)

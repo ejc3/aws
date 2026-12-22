@@ -122,13 +122,16 @@ class HostCleanup(unittest.TestCase):
 
     def run_main(self, argv, accounts=("ubuntu", "ejc3"), pressure=True, busy=()):
         """What one run of the driver would do, in order."""
-        seen = []
+        seen = self.seen = []
+        self.unwatched = []
         real = host.managed_accounts
         with patch.object(sys, "argv", argv), patch.object(host.os, "geteuid", return_value=0), patch.object(
             host, "pressured", return_value=pressure
         ), patch.object(
             host, "managed_accounts", side_effect=(lambda only: list(accounts)) if accounts else real
         ), patch.object(host, "host_busy_accounts", side_effect=lambda names: set(names) & set(busy)), patch.object(
+            host, "query_worker", side_effect=lambda account, mode: self.unwatched.append((account, mode))
+        ), patch.object(
             host, "tidy", side_effect=lambda account, query: seen.append(("tidy", account))
         ), patch.object(
             host, "clean", side_effect=lambda names, query, proceed, apply, busy_, days, limit: seen.append(
@@ -152,6 +155,11 @@ class HostCleanup(unittest.TestCase):
     def test_a_home_a_host_process_uses_is_left_alone_throughout(self):
         seen = self.run_main(["driver", "--apply", "--steady"], busy=("ejc3",))
         self.assertNotIn("ejc3", [row[1] for row in seen if row[0] != "clean"])
+        # What the host process did there is unknown, so its worktrees' quiet time starts again.
+        self.assertIn(("ejc3", "--unwatch"), self.unwatched)
+        self.assertEqual({row[0] for row in self.unwatched}, {"ejc3"})
+        self.run_main(["driver", "--steady"], busy=("ejc3",))
+        self.assertEqual(self.unwatched, [], "a preview changes nothing")
 
     def test_a_first_run_can_be_one_account(self):
         self.assertEqual(self.run_main(["driver", "--apply", "--steady", "--only", "ejc3", "--limit", "1"], pressure=False),
