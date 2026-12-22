@@ -227,9 +227,9 @@ Do these in order, from a jumpbox. The staging API must first be a release that 
 
    It says `made`. Run again, it says `already there, left as it is`, and changes nothing.
 
-**To change its code,** run `terraform apply -replace='random_password.family_stage_check_code'`, then step 3. A new address
-(`random_password.family_stage_check_name`) is needed only if someone learned it. The household is the old address's, so delete
-it in Family first, then do steps 3 and 4.
+**To change its code** (someone learned it, say), run `terraform apply -replace='random_password.family_stage_check_code'`, then
+step 3. The old code stops within 30 seconds. A sign-in already begun goes on, in that one made-up household. The address is of no use
+without the code, so leave it: the household is that address's.
 
 ### Family's calendar connections (production)
 
