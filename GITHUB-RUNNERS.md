@@ -1371,7 +1371,8 @@ To onboard a new rented MacRun unit safely without breaking simulator jobs (#146
 1. `--provision` installs the pool's Homebrew toolchain (`python@3.12`, `node@22`, `pnpm`, `scons`, `awscli`, `ffmpeg`,
    `xcodegen`, `cocoapods`, `fastlane`, `sdl2-compat`, `sdl3`), pinned `rustup` + Rust `1.99.1` and Apple/wasm targets,
    and the `iOS 26.5` simulator runtime, and writes `~/actions-runner/.env` and `.path`.
-2. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), creates and boots a throwaway
+2. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
+   dolphin-labs' workflows pin (27.2, 27B52) to be the selected one, creates and boots a throwaway
    `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), and confirms zero code-signing identities.
 3. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
    (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
