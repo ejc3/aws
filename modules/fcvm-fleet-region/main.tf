@@ -152,6 +152,12 @@ variable "renders_agent_args" {
   }
 }
 
+variable "renders_ingress_open" {
+  description = "Admit TCP 443 from anywhere to the renders hosts; false leaves their security group with no inbound rule"
+  type        = bool
+  default     = false
+}
+
 variable "renders_profile_name" {
   description = "The renders host's instance profile; only its template uses it"
   type        = string
@@ -680,17 +686,27 @@ resource "aws_launch_template" "host" {
 # not the GPU slots' per-place IPv4 ports the fleet group admits, and not the renders frame socket's own IPv4 port
 # behind the front. Only where the class exists.
 #
-# CLOSED for now (#1412): no rule in, until a released renders image's frame socket requires the coordinator's admission.
-# Reopening is 443 over both families, as the description says (changing a description replaces the group). The empty
-# list is needed: with no ingress argument the provider leaves the rules a live group has.
+# 443 is open only while var.renders_ingress_open, which the caller derives from the released image; else no rule in. One
+# argument for both states: its empty list is what removes a rule, where a group with no ingress leaves the rules a live
+# group has. As an argument it takes every attribute of a rule. The description stays: changing it replaces the group.
 resource "aws_security_group" "renders" {
-  depends_on  = [data.aws_ami.guarded]
+  depends_on  = [data.aws_ami.guarded, var.renders_release_parameter_version]
   count       = length(local.renders_archs) > 0 ? 1 : 0
   name        = "${var.name_prefix}-renders"
   description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"
   vpc_id      = aws_vpc.this.id
 
-  ingress = []
+  ingress = [for port in(var.renders_ingress_open ? [443] : []) : {
+    description      = "HTTPS"
+    from_port        = port
+    to_port          = port
+    protocol         = "tcp"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+    prefix_list_ids  = []
+    security_groups  = []
+    self             = false
+  }]
 
   egress {
     description      = "All outbound"

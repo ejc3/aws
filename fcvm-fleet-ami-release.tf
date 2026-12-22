@@ -187,6 +187,11 @@ ephemeral "aws_ssm_parameter" "fcvm_ami_renders_release_guard" {
 }
 
 locals {
+  # Whether the renders group admits 443 (modules/fcvm-fleet-region, "Renders hosts"): the released generation is at or
+  # after local.fcvm_fleet_renders_first_open_generation (fcvm-fleet.tf). Closed while that is null, below it, with the
+  # pipeline disabled, and on a pointer without a generation. A pointer put back to an older generation closes it again
+  # at the next apply, not before.
+  fcvm_fleet_renders_ingress_open = var.fcvm_ami_pipeline_enabled ? try(jsondecode(nonsensitive(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value)).generation >= local.fcvm_fleet_renders_first_open_generation, false) : false
   # The renders host class's images (fcvm-fleet.tf): {} until the renders track's first publication, and while the
   # pipeline is disabled. With {} the class has no launch template, group, role or policy and no coordinator variables.
   fcvm_active_renders_amis = var.fcvm_ami_pipeline_enabled ? nonsensitive(jsondecode(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value).renders_amis) : {}

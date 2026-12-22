@@ -273,6 +273,12 @@ locals {
   # spelled as in fcvm_fleet_host_agent_args (scripts/test-fcvm-fleet.py compares them). The agent refuses an option
   # given twice, so none of the image's is here.
   fcvm_fleet_renders_type = "m8gd.metal-24xl"
+  # The first renders release (the pointer's generation) with which the renders group admits 443 from anywhere: one built
+  # from an ejc3/fcvm commit that has #2903, whose admission checks the open group relies on. A release's source never
+  # precedes the one before it (publish.py, renders_source_fence), so every later generation has them too. 3 is the
+  # release built from ejc3/fcvm 3cf74b665, and 2 came from a commit without it. Never lower it; null means closed.
+  # Before the group opens, no renders host on an older image may be running: the rule reaches every host at once.
+  fcvm_fleet_renders_first_open_generation = 3
   fcvm_fleet_renders_agent_args = join(" ", [
     "--dial wss://${local.fcvm_dev_agent_path}",
     "--access-secret ${aws_secretsmanager_secret.fcvm_fleet_agent_access.name}",
@@ -794,6 +800,7 @@ module "fcvm_fleet_east1" {
   renders_amis                      = local.fcvm_fleet_renders_east1_amis
   renders_release_parameter_version = one(ephemeral.aws_ssm_parameter.fcvm_ami_renders_release_guard[*].version)
   renders_agent_args                = local.fcvm_fleet_renders_agent_args
+  renders_ingress_open              = local.fcvm_fleet_renders_ingress_open
   renders_instance_type             = local.fcvm_fleet_renders_type
   renders_profile_name              = one(aws_iam_instance_profile.fcvm_fleet_renders[*].name)
 }

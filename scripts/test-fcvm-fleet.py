@@ -2400,18 +2400,22 @@ class RendersHostTests(unittest.TestCase):
         self.assertNotIn("block_device_mappings", lt)
         self.assertIn("length(local.renders_user_data) * 3 / 4 - length(regex(\"=*$\", local.renders_user_data)) <= 16384", lt)
 
-    def test_its_group_admits_nothing_and_says_so_explicitly(self):
-        # Closed until the frame socket requires the coordinator's admission (#1412). `ingress = []` is what removes a
-        # rule: with no ingress argument at all the provider leaves the rules a live group already has.
+    def test_its_group_has_one_ingress_argument_that_opens_only_by_the_release(self):
+        # What it admits for which release is evaluated in scripts/test-fcvm-renders-region.py. An argument, never blocks:
+        # its empty list is what removes a rule, where a group without any ingress block keeps the rules it already has.
         sg = block('resource "aws_security_group" "renders"', MOD)
         self.assertRegex(sg, r"\n  count\s+= length\(local\.renders_archs\) > 0 \? 1 : 0\n")
-        self.assertIn("depends_on  = [data.aws_ami.guarded]", sg)
-        self.assertEqual(re.findall(r"^  ingress\b.*$", sg, re.M), ["  ingress = []"])
+        self.assertIn("depends_on  = [data.aws_ami.guarded, var.renders_release_parameter_version]", sg)
+        self.assertEqual(re.findall(r"^  (?:dynamic \")?ingress\b.*$", sg, re.M), ["  ingress = [for port in(var.renders_ingress_open ? [443] : []) : {"])
         self.assertNotIn("aws_security_group.renders", "".join(re.findall(
             r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))
         # The description cannot be changed in place: a new one would replace the group.
         self.assertIn('description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"', sg)
         self.assertIn("value = [for g in aws_security_group.renders : g.id]", block('output "renders_security_group_ids"', MOD))
+        # Closed unless the caller opens it, and only staging's us-east-1 does, by the release.
+        self.assertRegex(block('variable "renders_ingress_open"', MOD), r"default\s+= false\n")
+        self.assertEqual(re.findall(r"\n  renders_ingress_open\s+= (.*)", TF), ["local.fcvm_fleet_renders_ingress_open"])
+        self.assertRegex(block('module "fcvm_fleet_east1"'), r"\n  renders_ingress_open\s+= ")
 
     def test_its_instances_carry_their_own_purpose_and_the_stacks_fleet_tag(self):
         lt = self.template()
