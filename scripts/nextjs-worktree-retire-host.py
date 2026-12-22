@@ -25,8 +25,11 @@ MAX_HOST_PIDS = 8192
 MAX_HOST_LINKS = 65536
 # No worker call starts after this many seconds of the run; one call takes at
 # most COMMAND_SECONDS + 10, which keeps the whole run inside the unit's
-# 45-minute TimeoutStartSec.
+# 45-minute TimeoutStartSec. Only a watch may still be restarted after it, which
+# deletes one file: LATE_SECONDS each, and none after LAST_SECONDS.
 RUN_SECONDS = 30 * 60
+LATE_SECONDS = 30
+LAST_SECONDS = 43 * 60
 # At most this many worktrees of one account go in one run, whatever the scan says:
 # a wrong clock or a wrong check stays small, and each removal can be undone.
 MAX_REMOVALS = 20
@@ -100,9 +103,9 @@ def worker_command(account, args):
             f"--setenv=HOME=/home/{account}", f"--setenv=PATH={USER_PATH}", *python]
 
 
-def query_worker(account, *args):
+def query_worker(account, *args, seconds=COMMAND_SECONDS + 10):
     """Bound stdout from the account; do not treat it as trusted host commands."""
-    end = time.monotonic() + COMMAND_SECONDS + 10
+    end = time.monotonic() + seconds
     data = bytearray()
     with WORKER.open("rb") as script, subprocess.Popen(
         worker_command(account, args), stdin=script, stdout=subprocess.PIPE,
@@ -360,7 +363,9 @@ def main():
             found = host_busy_accounts(names)
             for account in sorted(found) if args.apply else ():
                 try:
-                    query_worker(account, "--unwatch")  # even when the run's time is up
+                    if time.monotonic() > start + LAST_SECONDS:
+                        raise TimeoutError("no time left in this run")
+                    query_worker(account, "--unwatch", **({} if proceed() else {"seconds": LATE_SECONDS}))
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"nextjs-worktree-prune: {account}'s watch not restarted ({type(error).__name__})")
                     incomplete.add(account)

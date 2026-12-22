@@ -165,8 +165,8 @@ class HostCleanup(unittest.TestCase):
         def main(looks, clock=None):
             asked = []
 
-            def query(account, mode, *rest):
-                asked.append(mode)
+            def query(account, mode, *rest, seconds=None):
+                asked.append(mode if seconds is None else (mode, seconds))
                 if mode == "--unwatch":
                     raise host.AccountWorkerFailed("no")
                 return {"--list": self.listed(("a" * 64, 1), ("b" * 64, 2)), "--remove": {"status": "held"},
@@ -187,7 +187,11 @@ class HostCleanup(unittest.TestCase):
         self.assertEqual(main([False, False, False, True]), ["--watch", "--tidy", "--list", "--unwatch"])
         # It is asked for even once the run's time is up.
         now = iter([0])
-        self.assertEqual(main([True], lambda: next(now, host.RUN_SECONDS)), ["--unwatch"])
+        self.assertEqual(main([True], lambda: next(now, host.RUN_SECONDS)), [("--unwatch", host.LATE_SECONDS)])
+        now = iter([0])
+        self.assertEqual(main([True], lambda: next(now, host.LAST_SECONDS + 1)), [])
+        self.assertLess(host.RUN_SECONDS + host.COMMAND_SECONDS + 10, host.LAST_SECONDS)
+        self.assertLess(host.LAST_SECONDS + host.LATE_SECONDS + 5, 45 * 60)
 
     def test_no_worker_starts_once_the_run_s_time_is_up(self):
         for calls in range(1, 8):

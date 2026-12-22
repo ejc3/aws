@@ -908,12 +908,14 @@ class DecisionTests(Fixture):
             closed.chmod(0)
             self.addCleanup(closed.chmod, 0o700)
         self.assertEqual(len(self.list()), 1)
-        # Open to a group, it may be open to the account: that cannot be told here, so it stops the listing.
-        for unclear in (database, tool):
-            unclear.chmod(0o050)
+        # Open to one of the account's groups, it is open to the account, though not to this scan.
+        for grouped in (database, tool):
+            grouped.chmod(0o050)
             with self.assertRaises(WORKER.Incomplete):
                 self.listing()
-            unclear.chmod(0)
+            with mock.patch.object(WORKER.os, "getgrouplist", return_value=[]):
+                self.assertEqual(len(self.list()), 1)
+            grouped.chmod(0)
         tool.chmod(0o700)
         self.assertEqual(self.listing()["kept"], {"claimed": 1})
 
@@ -925,6 +927,17 @@ class DecisionTests(Fixture):
         file.write_text(json.dumps({"type": "api-request-blob", "message": {"content": [call]}}) + "\n")
         os.utime(file, (self.later, self.later))
         self.assertEqual(self.listing()["kept"], {"claimed": 1})
+
+    def test_a_snapshot_has_the_date_inside_it(self):
+        self.finished("feature")
+        file = self.home / ".claude/projects/x/s.jsonl"
+        file.parent.mkdir(parents=True)
+        for age, kept in ((20, {}), (1, {"claimed": 1})):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(self.later - age * DAY))
+            file.write_text(json.dumps({"type": "file-history-snapshot", "snapshot": {
+                "timestamp": stamp, "trackedFileBackups": {"/x/feature/a.py": {}}}}) + "\n")
+            os.utime(file, (self.later, self.later))
+            self.assertEqual(self.listing()["kept"], kept)
 
     def test_a_record_larger_than_the_limit_is_read_line_by_line(self):
         self.finished("feature")
