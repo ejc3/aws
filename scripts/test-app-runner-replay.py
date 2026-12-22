@@ -439,6 +439,21 @@ class OldRunTests(unittest.TestCase):
         pool.run(1200 + 30 * 60 + 25 * 60)
         self.assertEqual([run for run, (_, read, _) in self.quiet(pool).items() if read == before.get(run)], [])
 
+    def test_a_quiet_run_behind_a_long_backlog_is_read_again(self):
+        """The backlog's runs are the older ones here, so the quiet run stands after more runs than a tick can read."""
+        pool = self.pool(old=0)
+        pool.cap = 1
+        for n in range(40):
+            job = Job(200 + n, "l", pool.epoch - 90000 + n, 9000)
+            pool.jobs[job.id] = job
+        pool.stale_runs([-7200], empty=0)
+        read = pool.epoch - 5 * 3600
+        pool.dynamo.state["quiet/" + LABS] = {"group": {"S": "quiet/" + LABS},
+                                              "runs": {"S": json.dumps({"1000": [iso(pool.epoch - 7200), read, read]})}}
+        pool.schedule(300, reconcile=0)
+        pool.run(300)
+        self.assertGreater(self.quiet(pool)["1000"][1], read)
+
     def test_the_old_runs_cost_a_bounded_number_of_calls(self):
         pool = self.pool()
         pool.schedule(3000, reconcile=0)

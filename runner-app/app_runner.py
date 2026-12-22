@@ -3139,16 +3139,17 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
             if running_on is not None and on_host:
                 running_on[on_host] = str(job['id'])
             # A host of ours may run a job whose labels name no size; it must be seen every tick all the same.
-            ours = ours or bool(size) or bool(on_host and str(on_host).startswith('i-'))
+            if size or (on_host and str(on_host).startswith('i-')):
+                ours = True
+                quiet.pop(str(run['id']), None)   # at once: the rest of the list may not be read this tick
             if size and job.get('status') == 'queued' and job.get('id') is not None:
                 created = parse_time(job.get('created_at'))
                 found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
-        if jobs_read[0]:
-            if ours:
-                quiet.pop(str(run['id']), None)
-            elif str(run['id']) in quiet or queued_age(run) >= QUIET_AGE:
-                t = int(now().timestamp())
-                quiet[str(run['id'])] = [run.get('updated_at'), t, t]
+        # A re-run keeps its first attempt's created_at.
+        age = queued_age({'created_at': run.get('run_started_at') or run.get('created_at')})
+        if jobs_read[0] and not ours and (str(run['id']) in quiet or age >= QUIET_AGE):
+            t = int(now().timestamp())
+            quiet[str(run['id'])] = [run.get('updated_at'), t, t]
         return jobs_read[0]
 
     all_read, seen, others, resting = True, set(), 0, {}   # resting: {run id: run}, quiet and not tried this tick
@@ -3170,7 +3171,7 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
         if budget[0] <= 0 or out_of_time():
             print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
             return
-        listed = [False]
+        listed, reading = [False], []
         for run in runs_oldest_first(repo, status, pat, budget, complete=listed):
             run_id = str(run['id'])
             if run_id in seen:
@@ -3178,7 +3179,9 @@ def find_tick_jobs(repo, cfg, pat, complete, running_on, found, quiet):
             seen.add(run_id)
             if run_id in quiet and quiet[run_id][0] == run.get('updated_at'):
                 resting[run_id] = run
-                continue
+            else:
+                reading.append(run)
+        for run in reading:   # after the whole list, so that every quiet run in it can be the overdue one
             if others == QUIET_AFTER:
                 read_resting(1, overdue=True)
             others += 1

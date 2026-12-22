@@ -2285,6 +2285,35 @@ class TickTests(unittest.TestCase):
             app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
         self.assertTrue(complete[0])
 
+    def quiet_after(self, app, jobs, **run):
+        """The stored quiet runs after a tick that found run 6, a day old unless `run` says otherwise, with these jobs."""
+        day_ago = (NOW - timedelta(days=1)).isoformat()
+        fake, listed = app.github, {"id": 6, "created_at": day_ago, "updated_at": day_ago, **run}
+        def github(method, path, pat, body=None):
+            if "/runs?status=queued" in path:
+                return {"total_count": 1, "workflow_runs": [listed]}
+            if "/runs/6/jobs" in path:
+                if "page=2" in path:
+                    raise app.OutOfTime("GitHub")
+                return {"total_count": len(jobs), "jobs": jobs}
+            return fake(method, path, pat, body)
+        app.github = github
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False])
+        return json.loads(app.fake_dynamo.state.get(f"quiet/{DOLPHIN}", {"runs": {"S": "{}"}})["runs"]["S"])
+
+    def test_a_rerun_of_an_old_run_does_not_rest(self):
+        mac = [{"id": 61, "status": "queued", "labels": ["self-hosted", "macOS"]}]
+        self.assertEqual(list(self.quiet_after(load_app()[0], mac)), ["6"])
+        started = (NOW - timedelta(minutes=2)).isoformat()
+        self.assertEqual(self.quiet_after(load_app()[0], mac, run_started_at=started), {})
+
+    def test_a_quiet_run_seen_with_a_job_of_ours_stops_resting_though_its_list_was_not_read_to_the_end(self):
+        app, *_ = load_app()
+        mac = [{"id": 100 + n, "status": "queued", "labels": ["self-hosted", "macOS"]} for n in range(99)]
+        self.assertEqual(list(self.quiet_after(app, mac)), ["6"])
+        self.assertEqual(self.quiet_after(app, [{"id": 61, "status": "queued", "labels": self.LABELS}, *mac]), {})
+
     def test_a_failed_read_of_the_quiet_runs_does_not_erase_them(self):
         app, *_ = load_app()
         for run in range(1, 5):
