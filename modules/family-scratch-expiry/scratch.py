@@ -108,7 +108,10 @@ def kept(rds, backup, may_end, now, say):
     if not (may_end and of.startswith(SCRATCH)):
         say(f"backups of {of} were kept after it was deleted: a person decides")
         return "left"
-    rds.delete_db_instance_automated_backup(DBInstanceAutomatedBackupsArn=backup["DBInstanceAutomatedBackupsArn"])
+    if backup.get("DBInstanceAutomatedBackupsArn"):
+        rds.delete_db_instance_automated_backup(DBInstanceAutomatedBackupsArn=backup["DBInstanceAutomatedBackupsArn"])
+    else:
+        rds.delete_db_instance_automated_backup(DbiResourceId=backup["DbiResourceId"])
     say(f"backups of {of} were kept after it was deleted, and are deleted now")
     return "left"  # until a run no longer finds them
 

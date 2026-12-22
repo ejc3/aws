@@ -220,6 +220,12 @@ class ScratchTests(unittest.TestCase):
         self.assertEqual([of for of, _ in rds.retained], ["family-scratch-b", "family-restored"])
         self.assertEqual(run(1, rds, may_end_kept=True)[0], {"r0": (1, 0)})
 
+    def test_retained_local_backup_uses_its_instance_resource_id_without_a_replication_arn(self):
+        rds = mock.Mock()
+        backup = {"DBInstanceIdentifier": "family-scratch-a", "Status": "retained", "DbiResourceId": "db-source"}
+        self.assertEqual(scratch.kept(rds, backup, True, START, lambda _: None), "left")
+        rds.delete_db_instance_automated_backup.assert_called_once_with(DbiResourceId="db-source")
+
     def test_kept_backups_that_will_not_go_are_an_error_and_keep_no_others(self):
         rds = Rds(stuck=["family-scratch-a"], retained=[("family-scratch-a", "retained"), ("family-scratch-b", "retained")])
         numbers, _, raised = run(0, rds, may_end_kept=True)
