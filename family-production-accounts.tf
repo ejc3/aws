@@ -108,6 +108,7 @@ locals {
   # primary-region inbox. The backup account copies from there to the recovery region.
   family_recovery_dump_actions = [
     "s3:CreateBucket",
+    "s3:DeleteObjectVersion", # the dump purge's alone, by each bucket's own policy
     "s3:GetBucketLocation",
     "s3:GetBucketObjectLockConfiguration",
     "s3:GetBucketOwnershipControls",

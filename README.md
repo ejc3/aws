@@ -342,7 +342,7 @@ runs twice a day. It deletes direct snapshots of `family-prod` with the workflow
 The cleanup retains copies and snapshots of other instances for operator review. A day without a clean run
 raises its alarm. A run fails if a release-named snapshot passes seven days and RDS metadata cannot confirm
 its origin or deletion fails. It also fails if a snapshot lacks its original creation time, if another manual
-snapshot holds data older than 28 days, or if a snapshot came from a restored
+snapshot holds data older than 21 days, or if a snapshot came from a restored
 database whose rows may predate the restore. If a restored database takes over the `family-prod` name,
 reconcile pending deletions against the restore point before resuming releases. RDS snapshot times
 alone cannot establish the age of restored rows. Give snapshots copied outside `us-west-1` their
@@ -1340,7 +1340,7 @@ ordinary API tasks outside the dump and recovery administration roles.
 | Copy | AWS owner and region | Retention and use |
 | --- | --- | --- |
 | RDS automated snapshots and transaction logs | `family-prod`, `us-west-1` to `us-west-2` | Seven-day automated-backup retention in Oregon. W6 restores in Oregon from the replicated automated-backup ARN, which is different from the production DB ARN. |
-| Nightly PostgreSQL dump and checksum manifest | `family-backup`, `us-west-1` inbox replicated by S3 to `us-west-2` | Both buckets are versioned, bucket-owned and locked in compliance mode for 28 days. The backup account owns both regional keys and the S3 replication role. |
+| Nightly PostgreSQL dump and checksum manifest | `family-backup`, `us-west-1` inbox replicated by S3 to `us-west-2` | Both buckets are versioned, bucket-owned and locked in compliance mode for 21 days. `family-backup-dump-purge` deletes each version when its lock ends. The backup account owns both regional keys and the S3 replication role. |
 | Erasure ledger | `family-backup`, DynamoDB in `us-west-1` and `us-west-2` | Each replica has deletion protection and point-in-time recovery. The time-to-live attribute is `expiresAt`. O4 sets it beyond the longest recoverable database copy and keeps only keyed hashes and metadata. |
 
 Enable the dump storage only after the A1 production and backup accounts exist.
@@ -1362,7 +1362,15 @@ Fail visibly if the dump exceeds S3's 5 GB single-request limit.
 Start with synthetic content. Object Lock cannot be disabled after creation,
 and compliance retention cannot be shortened. Replicas keep the source
 version's lock and use the Oregon dump key. Replication is asynchronous and
-excludes delete markers. Lifecycle cleanup can outlast the lock.
+excludes delete markers.
+
+**How a dump ends.** S3 gives lifecycle rules no deadline, so they are the second line. `family-backup-dump-purge` runs
+every 6 hours and deletes each version, in both Regions, by its id once its 21 days are over. No other role may delete one.
+`family-backup-dump-watch` can only list, and reports the oldest version's age. `family-backup-dump-too-old-<region>`
+fires at 22 days, or when nothing was reported for a day, and `family-backup-dump-purge-failed` fires when no run of the
+purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the dump is gone
+about 29 days after they asked, and an alarm leaves about a week. Set `family_backup_alarm_topic_arn` before the dumps
+hold anyone's data: without it the alarms reach nobody.
 
 The RDS storage key decision remains open on
 [Family A7](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585).
@@ -1422,15 +1430,13 @@ Record these results before public traffic:
    household encryption is in use, verify key-store recovery and reapply key
    destruction before serving. Time recovery through a passing isolated API
    and Zero smoke. Keep traffic off if the key or coverage is unavailable.
-4. Record actual permanent version removal in both dump buckets. S3 Lifecycle
-   eligibility is asynchronous and AWS gives no deletion deadline. Keep the
+4. Record actual permanent version removal in both dump buckets. Keep the
    [privacy release](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3589)
-   held until the owner approves and verifies a deadline control run by the
-   backup account. Its new permission for exact, unlocked versions in the two
-   dump prefixes needs review. The Oregon SCP currently denies version
-   deletion. Measure from upload to permanent removal of a synthetic version by
-   ID without accepting a delete marker as proof. Simulate a missed cleanup and
-   verify the overdue-version alert and the control's own failure alert.
+   held until this has been seen. Upload a synthetic dump and measure from its upload to the
+   permanent removal of that version by ID in each Region. A delete marker is no proof. Then
+   check that the purge is refused a version that is still locked, and that another
+   role is refused one that is not. Stop the purge and see both of its alarms
+   arrive, and stop the watcher and see its own.
 
 [AWS RDS cross-region backup support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.RDS_Fea_Regions_DB-eng.Feature.CrossRegionAutomatedBackups.html)
 and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/how-to-set-lifecycle-configuration-intro.html)

@@ -30,6 +30,12 @@ variable "family_rds_recovery_storage_keys" {
   description = "Operator-approved storage keys used by Family PostgreSQL and regional recovery."
 }
 
+variable "family_backup_alarm_topic_arn" {
+  type        = string
+  default     = null
+  description = "Where alarms about Family's dumps go: a topic in the backup account and the primary Region that reaches the owner."
+}
+
 module "family_backup" {
   count  = local.family_backup_storage_enabled ? 1 : 0
   source = "./modules/family-backup"
@@ -46,6 +52,7 @@ module "family_backup" {
   bootstrap_role_name    = local.family_production_appliers.bootstrap_role_name
   enable_rds_replication = local.family_regional_rds_backup_enabled
   rds_storage_keys       = var.family_rds_recovery_storage_keys
+  alarm_topic_arn        = var.family_backup_alarm_topic_arn
   ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   depends_on             = [aws_organizations_policy_attachment.family_backup_ledger]
 }

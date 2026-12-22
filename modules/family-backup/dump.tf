@@ -132,6 +132,7 @@ resource "aws_s3_bucket_policy" "dump_primary" {
     Version = "2012-10-17"
     Statement = concat(
       [for statement in local.bucket_tls : merge(statement, { Resource = [local.dump_primary_arn, "${local.dump_primary_arn}/*"] })],
+      [merge(local.dump_version_deletion, { Resource = "${local.dump_primary_arn}/*" })],
       [{
         Sid       = "AllowOnlyProductionDumpUpload"
         Effect    = "Allow"
@@ -150,9 +151,10 @@ resource "aws_s3_bucket_policy" "dump_recovery" {
   bucket   = local.dump_recovery_bucket
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      for statement in local.bucket_tls : merge(statement, { Resource = [local.dump_recovery_arn, "${local.dump_recovery_arn}/*"] })
-    ]
+    Statement = concat(
+      [for statement in local.bucket_tls : merge(statement, { Resource = [local.dump_recovery_arn, "${local.dump_recovery_arn}/*"] })],
+      [merge(local.dump_version_deletion, { Resource = "${local.dump_recovery_arn}/*" })],
+    )
   })
   depends_on = [module.dump_recovery]
 }

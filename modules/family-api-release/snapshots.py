@@ -14,8 +14,9 @@ INSTANCE = "family-prod"
 PREDEPLOY = re.compile(r"family-prod-predeploy-[0-9]+-[0-9]+")
 # The rollback window, and as far back as the database's own point-in-time recovery goes.
 ROLLBACK_WINDOW = timedelta(days=7)
-# A deletion runs up to 7 days after it was asked for, so a copy may live 30 days more. Two in hand.
-LONGEST = timedelta(days=28)
+# As long as a nightly dump (modules/family-backup). A deletion runs up to 7 days after it was asked for, so a
+# copy this old may hold a row until day 28 of the 37, and a person has nine days to delete it.
+LONGEST = timedelta(days=21)
 
 
 def clean(rds, now):

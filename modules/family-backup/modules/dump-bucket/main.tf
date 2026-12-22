@@ -12,6 +12,12 @@ variable "kms_key_arn" {
   type = string
 }
 
+variable "retention_days" {
+  type        = number
+  default     = 21
+  description = "How long a dump is locked. ../../dumps.py deletes it when that is over; the lifecycle rule here is the second line."
+}
+
 resource "aws_s3_bucket" "this" {
   bucket              = var.name
   object_lock_enabled = true
@@ -49,7 +55,7 @@ resource "aws_s3_bucket_object_lock_configuration" "this" {
   rule {
     default_retention {
       mode = "COMPLIANCE"
-      days = 28
+      days = var.retention_days
     }
   }
   depends_on = [aws_s3_bucket_versioning.this]
@@ -76,7 +82,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
       prefix = "dumps/"
     }
     expiration {
-      days = 28
+      days = var.retention_days
     }
     noncurrent_version_expiration {
       noncurrent_days = 1

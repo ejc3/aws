@@ -1,4 +1,14 @@
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::444455556666:role/example" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-west-1:444455556666:function:example" }
+  }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-west-1:444455556666:rule/example" }
+  }
+}
 mock_provider "aws" { alias = "backup_recovery" }
 mock_provider "aws" { alias = "prod" }
 mock_provider "aws" { alias = "prod_recovery" }
@@ -215,5 +225,65 @@ run "erasure_ledger_has_an_independent_recovery_copy" {
       aws_secretsmanager_secret.ledger_key[0].recovery_window_in_days == 30
     )
     error_message = "Only backup-account metadata and the secret container are provisioned for O4."
+  }
+}
+
+run "the_dumps_end_on_time_by_a_role_of_their_own" {
+  command = apply
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.dump_expiry["purge"].policy).Statement == jsondecode(jsonencode([
+      {
+        Effect   = "Allow"
+        Action   = "s3:ListBucketVersions"
+        Resource = ["arn:aws:s3:::family-backup-dumps-444455556666-us-west-1", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2"]
+      },
+      {
+        Effect = "Allow"
+        Action = "s3:DeleteObjectVersion"
+        Resource = [
+          "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*",
+          "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*",
+        ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:aws:logs:us-west-1:444455556666:log-group:/aws/lambda/family-backup-dump-purge:*"
+      },
+    ]))
+    error_message = "The purge may list versions and delete one by its id. It reads no dump and changes no lock."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.dump_expiry["watch"].policy).Statement : s.Action
+    ] == ["s3:ListBucketVersions", ["logs:CreateLogStream", "logs:PutLogEvents"]]
+    error_message = "The watcher only lists."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      one([for s in jsondecode(policy).Statement : s if s.Sid == "OnlyThePurgeDeletesAVersion"]).Condition.ArnNotEquals["aws:PrincipalArn"] == "arn:aws:iam::444455556666:role/family-backup-dump-purge"
+    ])
+    error_message = "In both Regions no other role deletes a version."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.dump_expiry["purge"].handler == "dumps.purge_handler" &&
+      aws_lambda_function.dump_expiry["watch"].handler == "dumps.watch_handler" &&
+      jsondecode(aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS) == {
+        "us-west-1" = "family-backup-dumps-444455556666-us-west-1"
+        "us-west-2" = "family-backup-dumps-444455556666-us-west-2"
+      } &&
+      alltrue([for a in values(aws_cloudwatch_metric_alarm.dump_too_old) : a.threshold == 22 && a.treat_missing_data == "breaching"]) &&
+      toset([for a in values(aws_cloudwatch_metric_alarm.dump_too_old) : a.dimensions.Bucket]) == toset([
+        "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",
+      ]) &&
+      aws_cloudwatch_metric_alarm.dump_purge_failed.treat_missing_data == "breaching"
+    )
+    error_message = "Both functions cover both buckets, and an old dump, a silent watcher and a failing purge each raise an alarm."
   }
 }
