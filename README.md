@@ -188,6 +188,49 @@ The workflow stops before deploying if a required input is missing. The browser 
 the Worker with its existing hostname-scoped Access service token. It then signs in to Family
 with the synthetic review account, verifies household membership and cleans up the changes it makes.
 
+### Family staging's checking account
+
+`family-stage-check-account.tf` makes one synthetic account that checks of Family's staging sign in with, the way a person
+does (dolphin-labs `docs/family/PRODUCTION.md`, "Staging's checking account"). Its address and its code are made by
+Terraform, here. **They are never typed, shown, or put in a file, a pull request, a log or a chat:** every step below moves
+them through a pipe. No address is opened by any of this, and none of it concerns the remote MCP server.
+
+Do these in order, from a jumpbox. The staging API must first be a release that has the checking account: dolphin-labs #7813.
+
+1. Apply this repository. It makes the account: `family-stage/check` (administration only), and the secret
+   `FAMILY_STAGE_CHECK` in dolphin-labs' main-only `family-stage` environment.
+2. In a dolphin-labs checkout, add `check_account = true` to `apps/family/.private/family.tfvars` and run
+   `apps/family/scripts/apply.sh family`. It makes the container `constellation/nonprod/family-check` in the Family account,
+   lets the API's task read it, and restarts the API. Until step 3, `/healthz` says `"checkAccount":"misconfigured"`, and
+   everything else works as before.
+3. Give the API the account:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::$id:role/OrganizationAccountAccessRole" \
+       --role-session-name family-check --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   account() { aws secretsmanager get-secret-value --region us-west-1 --secret-id family-stage/check --query SecretString --output text; }
+   account | jq -ce 'select(.FAMILY_CHECK)' | tr -d '\n' | family secretsmanager put-secret-value --region us-west-1 \
+     --secret-id constellation/nonprod/family-check --secret-string file:///dev/stdin --query Name --output text
+   ```
+
+   Within 30 seconds, `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .checkAccount` says `"on"`.
+4. Make its household, once. From the same shell, with the dolphin-labs checkout's path in `DOLPHIN`:
+
+   ```bash
+   account | jq -r .FAMILY_CHECK | python3 "$DOLPHIN/apps/family/scripts/family-check-household.py"
+   ```
+
+   It says `made`. Run again, it says `already there, left as it is`, and changes nothing.
+
+**To change its code,** run `terraform apply -replace='random_password.family_stage_check_code'`, then step 3. A new address
+(`random_password.family_stage_check_name`) is needed only if someone learned it. The household is the old address's, so delete
+it in Family first, then do steps 3 and 4.
+
 ### Family's calendar connections (production)
 
 `family-connect.tf` prepares `family-connect.dolphin-labs.dev`, the host of Family's connection Worker (dolphin-labs
