@@ -13,10 +13,17 @@ CATEGORIES = {
        for region in ("us-west-1", "us-west-2")},
     **{f"family-backup-dump-unwatched-{region}": f"Nobody is checking old database dumps ({region})"
        for region in ("us-west-1", "us-west-2")},
-    "family-prod-snapshot-notice": "Database snapshot due for deletion. Late copies can expire now. Set the incident reason in family-snapshot-hold. If the original date is unknown or the database is not family-prod, also set family-snapshot-owner-until to the approved end date",
-    "family-prod-snapshot-held": "Database snapshot on incident hold. A known-age family-prod snapshot's ordinary hold ends at 28 days. For other snapshots or longer holds, check the owner's approved end date",
+    "family-prod-snapshot-notice": "A database snapshot will soon be deleted: hold it now if it is needed",
+    "family-prod-snapshot-held": "Database snapshot on incident hold. The standard hold ends at 28 days. Check the approved end date for exceptions",
     "family-prod-snapshot-unknown": "A database snapshot of unknown age",
     "family-prod-snapshot-expiry": "Old database snapshots are not being ended",
+    **{f"family-scratch-left-{region}": f"A copy of the database needs a decision, and may be production ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-ending-{region}": f"A test copy of the database will be deleted within 12 hours ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-unwatched-{region}": f"Nobody is checking for old test copies of the database ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
     "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
