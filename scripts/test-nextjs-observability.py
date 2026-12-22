@@ -22,6 +22,23 @@ def block(text, kind, name):
     return m.group()
 
 
+class OnlyTheOwnersContainerRaisesAnAlarm(unittest.TestCase):
+    """A scheduled check there publishes to cost-alerts: one action, one topic, one session."""
+
+    def test_the_grant_is_publish_on_one_topic_for_one_session(self):
+        policy = block(NEXTJS, "aws_iam_role_policy", "nextjs_dev_raise_alarm")
+        self.assertEqual(re.findall(r"^\s*Action\s*= (.*)$", policy, re.M), ['"sns:Publish"'])
+        self.assertEqual(re.findall(r"^\s*Resource\s*= (.*)$", policy, re.M), ["aws_sns_topic.cost_alerts.arn"])
+        self.assertEqual(
+            re.findall(r"^\s*Condition\s*= (.*)$", policy, re.M),
+            ['{ StringEquals = { "aws:userid" = local.family_apple_owner_session } }'],
+        )
+
+    def test_that_session_is_the_owners_container(self):
+        signing = (ROOT / "family-apple-signing.tf").read_text()
+        self.assertIn('family_apple_owner_session = "${aws_iam_role.nextjs_dev.unique_id}:ct-ejc3"', signing)
+
+
 class RunawayIsKilledNotPaged(unittest.TestCase):
     """2026-10-10: the box paged itself unreachable with the kernel never OOM-killing anything."""
 
