@@ -133,11 +133,13 @@ class ArchiveTests(unittest.TestCase):
         self.assertRegex(role, r"max_session_duration=3600(#|\D)")
         self.assertNotIn("provider", role)  # in the management account: the Dolphin account's administrator cannot change it
 
-    def test_the_role_reads_the_list_and_deletes_versions_and_nothing_else(self):
+    def test_the_role_reads_whose_a_file_is_deletes_versions_and_nothing_else(self):
         self.assertIn(
             'Statement=[{Effect="Allow"Action="s3:GetObject"'
             'Resource="arn:aws:s3:::dolphin-costume-${local.dolphin_account_id}/data/purge/*"},'
-            '{Effect="Allow"Action="s3:ListBucketVersions"Resource=local.costume_archive_arn},'
+            '{Effect="Allow"Action=["s3:ListBucket","s3:ListBucketVersions"]Resource=local.costume_archive_arn},'
+            '{Effect="Allow"Action=["s3:GetObject","s3:GetObjectVersion"]'
+            'Resource=[forpin["records/*.json","people/*","snapshots/*"]:"${local.costume_archive_arn}/${p}"]},'
             '{Effect="Allow"Action="s3:DeleteObjectVersion"Resource="${local.costume_archive_arn}/*"},]',
             self.squeezed('resource "aws_iam_role_policy" "costume_archive_purge"'))
         self.assertEqual(re.findall(r'^resource "(\w+)"', self.KEEP, re.M),

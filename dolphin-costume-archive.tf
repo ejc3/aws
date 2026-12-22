@@ -54,8 +54,9 @@ resource "aws_organizations_policy_attachment" "costume_archive_keep" {
 }
 
 # Taken on a jumpbox for one person's deletion, with the list the deletion job wrote for it (dolphin-labs
-# docs/costume/COSTUME.md, "Delete my data"). It can read no recording. The two buckets let it in by their own policies
-# (dolphin-aws costume.tf); without those this role reaches nothing.
+# docs/costume/COSTUME.md, "Delete my data"). Before it deletes, the purge checks from the archive's own records that each
+# file is that person's, so the role reads those and the saved rooms, but no picture and no clip. The two buckets let it in
+# by their own policies (dolphin-aws costume.tf); without those it reaches nothing.
 resource "aws_iam_role" "costume_archive_purge" {
   name                 = "costume-archive-purge"
   description          = "Delete one person's versions from Costume Party's archive, after they asked for it. Jumpbox only."
@@ -83,8 +84,13 @@ resource "aws_iam_role_policy" "costume_archive_purge" {
       },
       {
         Effect   = "Allow"
-        Action   = "s3:ListBucketVersions"
+        Action   = ["s3:ListBucket", "s3:ListBucketVersions"]
         Resource = local.costume_archive_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = [for p in ["records/*.json", "people/*", "snapshots/*"] : "${local.costume_archive_arn}/${p}"]
       },
       {
         Effect   = "Allow"
