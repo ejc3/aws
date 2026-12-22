@@ -169,7 +169,7 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         self.dead1, _ = self.publish("skevh-comeback-panel", "skevh", DOLPHIN, 3301, live=False)
         self.dead2, _ = self.publish("skevh-per-game-follow", "skevh", DOLPHIN, 3302, live=False)
         self.base, _ = self.publish("skevh", "skevh", DOLPHIN, 3300, legacy=True, subdir="dolphin-labs/web")
-        self.board, _ = self.publish("ejc3-board", "ejc3", DOLPHIN, 3722, subdir="board")
+        self.family, _ = self.publish("ejc3-family", "ejc3", DOLPHIN, 3722, subdir="family")
         self.colton, _ = self.publish("colton", "colton", GAMES, 3729, legacy=True, subdir="game")
         self.rebuild_all()
         self.calls.write_text("")
@@ -188,7 +188,7 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
                 self.assertNotIn(host, (self.config / f"config-{DOLPHIN}.yml").read_text())
                 self.assertIn(f"disable --now ndev@{label}.service", self.calls_list())
         config = (self.config / f"config-{DOLPHIN}.yml").read_text()
-        for host, port in ((self.base, 3300), (self.board, 3722)):
+        for host, port in ((self.base, 3300), (self.family, 3722)):
             self.assertIn(f"  - hostname: {host}\n    service: http://127.0.0.1:{port}\n", config)
         self.assertIn("hostname: ssh.dolphin-labs.dev", config)
         self.assertTrue(config.endswith("  - service: http_status:404\n"))
@@ -202,7 +202,7 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
 
     def test_live_projects_are_never_touched(self):
         self.fleet()
-        live = ("skevh", "ejc3-board", "colton")
+        live = ("skevh", "ejc3-family", "colton")
         self.run_tool("ndev-prune")
         for label in live:
             with self.subTest(label=label):
@@ -442,52 +442,42 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         self.assertNotIn(dead_game, (self.config / f"config-{GAMES}.yml").read_text())
 
     # ------------------------------------------- aliases and retained labels
-    def board_with_alias(self, live):
-        """ejc3-board on dolphin plus its pinned cc-games alias to the same checkout."""
-        host, d = self.publish("ejc3-board", "ejc3", DOLPHIN, 3722, live=live, subdir="board")
+    def family_with_alias(self, live):
+        """ejc3-family on dolphin plus its pinned cc-games alias to the same checkout."""
+        host, d = self.publish("ejc3-family", "ejc3", DOLPHIN, 3722, live=live, subdir="family")
         self.colton, _ = self.publish("colton", "colton", GAMES, 3729, subdir="game")
         reg = self.ndev / f"registry-{GAMES}"
-        reg.write_text("".join(sorted([reg.read_text(), f"board.{GAMES}\t3722\tejc3\t{d}\n"])))
+        reg.write_text("".join(sorted([reg.read_text(), f"family.{GAMES}\t3722\tejc3\t{d}\n"])))
         self.rebuild_all()
         self.calls.write_text("")
         return host, d
 
     def test_cross_zone_alias_of_a_dead_project_is_removed(self):
-        host, _ = self.board_with_alias(live=False)
-        self.assertIn(f"board.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
+        host, _ = self.family_with_alias(live=False)
+        self.assertIn(f"family.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
         r = self.run_tool("ndev-prune")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for zone, gone in ((DOLPHIN, host), (GAMES, f"board.{GAMES}")):
+        for zone, gone in ((DOLPHIN, host), (GAMES, f"family.{GAMES}")):
             self.assertNotIn(gone, (self.ndev / f"registry-{zone}").read_text())
             self.assertNotIn(gone, (self.config / f"config-{zone}.yml").read_text())
             self.assertIn(f"restart cloudflared@{zone}", self.calls_list())
         self.assertIn(self.colton, (self.config / f"config-{GAMES}.yml").read_text())
         # Setup's pin_route must not bring the alias back while the checkout is gone.
         self.run_setup_stretch()
-        self.assertNotIn(f"board.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
-        self.assertNotIn(f"board.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
+        self.assertNotIn(f"family.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
+        self.assertNotIn(f"family.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
 
     def test_alias_to_a_live_checkout_is_kept(self):
-        self.board_with_alias(live=True)
+        self.family_with_alias(live=True)
         before = self.snapshot()
         self.run_tool("ndev-prune")
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.calls_list(), [])
 
-    def test_retired_route_row_is_removed_even_with_a_live_checkout(self):
-        d = self.homes / "ejc3" / "board"
-        d.mkdir(parents=True, exist_ok=True)
-        reg = self.ndev / f"registry-{GAMES}"
-        reg.write_text(f"retired.{GAMES}\t3722\tejc3\t{d}\nkeep.{GAMES}\t3000\tcolton\t{d}\n")
-        self.run_setup_stretch()
-        text = reg.read_text()
-        self.assertNotIn(f"retired.{GAMES}", text)
-        self.assertIn(f"keep.{GAMES}", text)
-
     def test_pin_route_drops_a_stale_alias_even_without_an_env(self):
-        (self.ndev / f"registry-{GAMES}").write_text(f"board.{GAMES}\t3722\tejc3\t{self.homes}/ejc3/board\n")
+        (self.ndev / f"registry-{GAMES}").write_text(f"family.{GAMES}\t3722\tejc3\t{self.homes}/ejc3/family\n")
         self.run_setup_stretch()
-        self.assertNotIn(f"board.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
+        self.assertNotIn(f"family.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
 
     def test_retained_label_is_republished_when_its_dir_returns(self):
         # Only one dead label, so the retry run has nothing dead and must not exit early.
@@ -518,42 +508,42 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         self.assertEqual(self.calls_list(), [])
 
     def test_alias_zone_rebuild_failure_is_retried_after_its_row_is_gone(self):
-        self.board_with_alias(live=False)
+        self.family_with_alias(live=False)
         flag = self.root / "fail-rebuild"
         flag.write_text("")
         self.env.update(TEST_FAIL_REBUILD=str(flag), TEST_FAIL_ZONE=GAMES)
         self.assertNotEqual(self.run_tool("ndev-prune").returncode, 0)
-        self.assertNotIn(f"board.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
-        self.assertIn(f"board.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
+        self.assertNotIn(f"family.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
+        self.assertIn(f"family.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
         flag.unlink()
         self.calls.write_text("")
         r = self.run_tool("ndev-prune")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn(f"board.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
+        self.assertNotIn(f"family.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
         self.assertIn(f"restart cloudflared@{GAMES}", self.calls_list())
         self.assertFalse((self.ndev / f".retry-{GAMES}").exists())
-        self.assertFalse((self.ndev / "instances" / "ejc3-board.env").exists())
+        self.assertFalse((self.ndev / "instances" / "ejc3-family.env").exists())
 
     def test_alias_zone_survives_a_prune_killed_before_rebuild(self):
-        host, _ = self.board_with_alias(live=False)
+        host, _ = self.family_with_alias(live=False)
         flag = self.root / "kill-prune"
         flag.write_text("")
         self.env["TEST_KILL_PRUNE"] = str(flag)
         killed = self.run_tool("ndev-prune")
         self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
         # Rows are gone, ingress is not rebuilt yet: the alias zone must be remembered.
-        self.assertNotIn(f"board.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
-        self.assertIn(f"board.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
+        self.assertNotIn(f"family.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
+        self.assertIn(f"family.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
         self.assertTrue((self.ndev / f".retry-{GAMES}").exists())
         flag.unlink()
         self.calls.write_text("")
         r = self.run_tool("ndev-prune")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn(f"board.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
+        self.assertNotIn(f"family.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
         self.assertNotIn(host, (self.config / f"config-{DOLPHIN}.yml").read_text())
         self.assertIn(f"restart cloudflared@{GAMES}", self.calls_list())
         self.assertFalse((self.ndev / f".retry-{GAMES}").exists())
-        self.assertFalse((self.ndev / "instances" / "ejc3-board.env").exists())
+        self.assertFalse((self.ndev / "instances" / "ejc3-family.env").exists())
         self.assertEqual([p.name for p in self.ndev.glob(".prune.*")], [])
 
     def test_restart_failure_with_unchanged_registry_is_retried(self):
@@ -675,7 +665,7 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
     def test_restored_route_is_rebuilt_even_when_its_own_zone_succeeded(self):
         # Kept only because the alias zone failed; its own zone was rebuilt and restarted
         # cleanly, so it has no retry marker. When the dir returns, its route must come back.
-        host, d = self.board_with_alias(live=False)
+        host, d = self.family_with_alias(live=False)
         flag = self.root / "fail-restart"
         flag.write_text("")
         self.env.update(TEST_FAIL_RESTART=str(flag), TEST_FAIL_ZONE=GAMES)
@@ -689,20 +679,20 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"  - hostname: {host}\n    service: http://127.0.0.1:3722\n",
                       (self.config / f"config-{DOLPHIN}.yml").read_text())
-        self.assertIn("enable --now ndev@ejc3-board.service", self.calls_list())
+        self.assertIn("enable --now ndev@ejc3-family.service", self.calls_list())
         # The pinned alias is setup's to restore, and it does once the checkout is back.
         self.run_setup_stretch()
-        self.assertIn(f"board.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
+        self.assertIn(f"family.{GAMES}", (self.config / f"config-{GAMES}.yml").read_text())
 
     def test_alias_zone_failure_is_retried_after_its_row_is_gone(self):
         # The cc-games restart fails; by the retry the alias row is already gone, so only the
         # zone's retry marker can bring cc-games back for the restart it still needs.
-        host, _ = self.board_with_alias(live=False)
+        host, _ = self.family_with_alias(live=False)
         flag = self.root / "fail-restart"
         flag.write_text("")
         self.env.update(TEST_FAIL_RESTART=str(flag), TEST_FAIL_ZONE=GAMES)
         self.assertNotEqual(self.run_tool("ndev-prune").returncode, 0)
-        self.assertTrue((self.ndev / "instances" / "ejc3-board.env").exists())
+        self.assertTrue((self.ndev / "instances" / "ejc3-family.env").exists())
         self.assertTrue((self.ndev / f".retry-{GAMES}").exists())
         self.assertFalse((self.ndev / f".retry-{DOLPHIN}").exists())
         flag.unlink()
@@ -711,8 +701,8 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"restart cloudflared@{GAMES}", self.calls_list())
         self.assertFalse((self.ndev / f".retry-{GAMES}").exists())
-        self.assertFalse((self.ndev / "instances" / "ejc3-board.env").exists())
-        self.assertFalse((self.ndev / ".retained-ejc3-board").exists())
+        self.assertFalse((self.ndev / "instances" / "ejc3-family.env").exists())
+        self.assertFalse((self.ndev / ".retained-ejc3-family").exists())
 
     # ------------------------------------------------- setup under the same lock
     def setup_stretch(self):
@@ -723,9 +713,8 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         template = re.search(r'nextjs_zone_rebuild = join\("\\n", \[\n\s+for z, t in local\.nextjs_zone_tunnel :\n\s+"(.*)"\n',
                              SOURCE).group(1).replace("\\n", "\n").replace('\\"', '"')
         rebuild = "\n".join(template.replace("${z}", z) for z in (GAMES, DOLPHIN))
-        pinned = f"pin_route {GAMES} board.{GAMES} 3722 ejc3 /home/ejc3/board"
+        pinned = f"pin_route {GAMES} family.{GAMES} 3722 ejc3 /home/ejc3/family"
         body = (body.replace("${local.nextjs_zone_rebuild}", rebuild)
-                .replace("${local.nextjs_retired_rows}", f"retire_route {GAMES} retired.{GAMES}")
                 .replace("${local.nextjs_pinned_rows}", pinned))
         body = self.localize(render(body))
         self.assertNotRegex(body, r"\$\{(local|var|join)")
@@ -741,7 +730,7 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
                 self.assertIsNone(proc.poll(), "setup wrote /var/lib/ndev while the lock was held")
                 self.assertEqual(self.calls_list(), [])
                 self.assertTrue((self.ndev / "instances" / "skevh-comeback-panel.env").exists())
-                self.assertNotIn(f"board.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
+                self.assertNotIn(f"family.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
                 os.close(held)
                 held = None
             out, err = proc.communicate(timeout=30)
@@ -789,7 +778,7 @@ exec bash {self.bin}/ndev-rebuild.real "$@"
         self.assertEqual(proc.returncode, 0, out + err)
         self.assertTrue((self.ndev / "registry.migrated").exists())
         self.assertFalse((self.ndev / "instances" / "skevh-comeback-panel.env").exists())
-        self.assertIn(f"board.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
+        self.assertIn(f"family.{GAMES}", (self.ndev / f"registry-{GAMES}").read_text())
         self.assert_lock_free()
 
     def test_setup_stops_with_75_when_the_lock_stays_busy(self):

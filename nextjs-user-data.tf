@@ -47,28 +47,13 @@ locals {
     } : u => z if contains(keys(local.nextjs_zone_tunnel), z)
   }
 
-  # Hostnames that are declared here rather than published with `ndev`. `ndev` ties a
-  # hostname to the publishing account's zone on purpose (see nextjs_user_zone), which is
-  # the right default and the wrong tool for a site whose AUDIENCE is on the other zone.
-  #
-  # A pinned route is only a registry row: hostname -> local port. Keeping this a short,
-  # reviewed list in Terraform, rather than a flag on `ndev`, preserves the property that
-  # nobody can put something on the other project's domain by accident.
+  # Cross-zone routes published by the container host as well as the legacy setup.
+  # Only this reviewed list can map an account's service into the other project's zone.
   nextjs_pinned_routes = {
     (local.opencode_web.hostname) = {
       zone = local.nextjs_domain, port = local.opencode_web.proxy_port, user = local.opencode_web.user, dir = "/home/${local.opencode_web.user}"
     }
   }
-  # Hostnames that used to be pinned and are retired. Dropping an entry above stops writing its row but does not
-  # remove a row already in the zone registry (a live checkout keeps it), so each is removed explicitly at boot.
-  # Keep an entry here until every box has been through a setup run without it; it may stay indefinitely.
-  nextjs_retired_routes = {
-    "family.cc-games.dev" = { zone = local.nextjs_domain } # the retired family dashboard
-  }
-  nextjs_retired_rows = join("\n", [
-    for h, r in local.nextjs_retired_routes :
-    "retire_route ${r.zone} ${h}" if contains(keys(local.nextjs_zone_tunnel), r.zone)
-  ])
   nextjs_pinned_rows = join("\n", [
     for h, r in local.nextjs_pinned_routes :
     "pin_route ${r.zone} ${h} ${r.port} ${r.user} ${r.dir}" if contains(keys(local.nextjs_zone_tunnel), r.zone)
@@ -1660,13 +1645,6 @@ pin_route() {
   fi
   sort -u "$reg.new" > "$reg" && rm -f "$reg.new"
 }
-retire_route() {
-  local reg="/var/lib/ndev/registry-$1"
-  [ -f "$reg" ] || return 0
-  grep -v -P "^\Q$2\E\t" "$reg" > "$reg.new" || true
-  sort -u "$reg.new" > "$reg" && rm -f "$reg.new"
-}
-${local.nextjs_retired_rows}
 ${local.nextjs_pinned_rows}
 
 ${local.nextjs_zone_rebuild}

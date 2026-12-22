@@ -3262,12 +3262,20 @@ One host there is public on purpose: `maps.dolphin-labs.dev` is Dolphin Maps pro
 `dolphin-maps-prod`, with its own record and an Access application that bypasses the gate for that host only
 (`dolphin-labs-zone.tf`). `ndev` cannot serve that name.
 
-**One deliberate exception.** `local.nextjs_pinned_routes` (`nextjs-user-data.tf`) holds hostnames declared in
-Terraform rather than published with `ndev`, for a site whose audience is on the other zone. Each entry is a registry
-row (hostname to local port) written into the zone registry at boot, so the zone-follows-account rule above still holds
-for everything anyone can type. Today it holds one entry, the opencode web hostname. Add to the list only for the same
-reason. `local.nextjs_retired_routes` names hostnames that were pinned and are removed from the registry at boot. The WARP device-enrollment application stays
-configured in `cloudflare.tf`.
+**Cross-zone routes.** The serving host, `nextjs-ct`, adds `local.nextjs_pinned_routes` to the routes published by
+each container. OpenCode uses a pin to serve its cross-zone hostname. A change to the pins reaches the host through
+setup-sync. The host rebuilds each affected zone’s ingress from the new configuration.
+
+The first stage of the family dashboard retirement removes the `family.cc-games.dev` pin. The dashboard continues
+serving its original `ejc3-family.dolphin-labs.dev` address. Its checkout and stored data stay on the host.
+The wall-screen Access application still requires an enrolled WARP device or the home proxy's service token for
+`/tv`, `/ink` and `/api/device/*`. The compiled-asset application still allows `/_next/*`.
+
+Before retiring either Access application or its credentials in a separate change, verify the updated tunnel
+configuration on the serving host. `cloudflared tunnel --config /etc/cloudflared/config-cc-games.dev.yml ingress
+rule https://family.cc-games.dev/tv` must select the final `http_status:404` rule. Check that the cc-games tunnel
+is connected and an authenticated request to the alias returns 404. Confirm that the original dolphin-labs address
+still reaches the dashboard.
 
 Once credentials exist and their units have been enabled, services and remote-control
 agents start at boot. A reboot restores the published URLs without another interactive

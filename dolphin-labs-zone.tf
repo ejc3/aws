@@ -185,8 +185,9 @@ resource "cloudflare_zero_trust_access_application" "dolphin_labs" {
 #
 # PUBLIC. The iPhone app and visitors reach it with no identity, so it has its own Access application for exactly
 # this host with a bypass-everyone policy; Cloudflare applies the most specific application, so the wildcard
-# application above still gates every other *.dolphin-labs.dev host and is not changed. The bypass depends on the record and the route, so it can only exist
-# once the host is the Worker's: without the record the name would fall to the wildcard and reach the previews tunnel, which
+# application above still gates every other *.dolphin-labs.dev host and is not changed. The same pattern as
+# family_wall_assets in cloudflare.tf. The bypass depends on the record and the route, so it can only exist once the
+# host is the Worker's: without the record the name would fall to the wildcard and reach the previews tunnel, which
 # must never be public. If the route cannot be created the host stays behind the GitHub login (fails closed).
 #
 # Not counted on local.dolphin_enabled: that switch takes the previews down, and production must not go with them.
