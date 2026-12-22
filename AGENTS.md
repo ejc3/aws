@@ -2041,6 +2041,11 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   photo of a house. Its key is written to `workers-stage/lights/terraform` and loaded with
   `scripts/workers-stage-secrets.sh lights`. The loader also reads `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`
   from this account's `browserbase/credentials` for the inventory check. Run it after `deploy-lights-web` finishes. The Worker itself joins `workers-stage.tf` after its first deploy, as every staging Worker does.
+- **Lights production's second copies** (`lights-prod-archives.tf`): photos of gear and a house's own sequences on
+  `lights-prod`, by staging's rules (the next entry). Its own buckets `lights-gear-photos-archive-prod-<id>` and
+  `lights-own-shows-archive-prod-<id>` and its own user `lights-photos-worker-prod`, in the constellation account; the
+  key goes into `workers-prod/lights/terraform`. After an apply, run `scripts/workers-prod-secrets.sh lights` once a
+  deploy has finished; `/api/health` then says `photos: on` and `sequences: on`.
 - **Lights' photos of gear** (`lights-gear-photos.tf`): people attach photos to the parts they have; the Worker
   `lights-stage` shrinks each to a JPEG, checks it with Rekognition `DetectModerationLabels` (us-west-1) and keeps it only
   when it passes. Primary: the private R2 bucket `lights-gear-photos` (no public domain, `prevent_destroy`, bound in
