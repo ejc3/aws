@@ -1318,7 +1318,10 @@ def save_waiting(repo, waiting):
         print(f'{repo}: no time left to store the {len(waiting)} jobs this round left waiting')
         return
     t = now().timestamp()
-    oldest = sorted(waiting.items(), key=lambda kv: -kv[1][1])[:WAITING_MAX_JOBS]
+    oldest = sorted(
+        waiting.items(),
+        key=lambda kv: (kv[1][0] != PROD_SIZE, PRIORITY_ORDER.get(kv[1][0], len(PRIORITY_ORDER)), -kv[1][1]),
+    )[:WAITING_MAX_JOBS]
     jobs = {job: [size, int(t - age)] for job, (size, age) in oldest}
     try:
         with handoff():
@@ -1840,10 +1843,14 @@ DECISION_LOCKS = '__decide__'   # the locks' partition in the claims table; no r
 # A lock outlives the longest invocation (both functions time out at 120 s, runner-app.tf), so it never lapses under a
 # holder still deciding. One a crashed holder left lapses after this and is taken over.
 LOCK_SECONDS = 120
-# A decision waits for its scope's lock while its invocation still has time for a launch after it (a delivery about a
-# minute; the reconcile and the tick their turn). Past that it stops as at any deadline (OutOfTime): the delivery ends
-# 'out of time', and the reconcile and the tick leave the job waiting for their next round rather than treating a busy
-# lock as a full cap. Counted as LaunchRefusals, Reason=decision-lock.
+# A decision waits at most LOCK_MAX_WAIT_SECONDS for its scope's lock (and stops earlier if the invocation has less
+# than LAUNCH_ATTEMPT_SECONDS left), so burst waiters recycle webhook slots instead of holding all 10 for ~62 s
+# (#1404). Past that it stops as at any deadline (OutOfTime), counted as LaunchRefusals Reason=decision-lock, and the
+# tick/reconcile covers the job.
+LOCK_MAX_WAIT_SECONDS = 15
+# If a delivery waited longer than this for the lock, its pre-lock job record may be stale (a cancel-in-progress push
+# may have cancelled the job while it waited): re-read GitHub's job record under the lock (#1404).
+LOCK_STALE_RECORD_SECONDS = 5
 LOCK_POLL_SECONDS = (0.1, 0.4)
 
 
@@ -1890,13 +1897,14 @@ def drop_lock(scope, nonce):
 
 @contextlib.contextmanager
 def decision_lock(scope):
-    """Hold `scope`'s lock for the block. Waits while the invocation has time for a launch after it, then raises
-    OutOfTime."""
+    """Hold `scope`'s lock for the block. Waits up to LOCK_MAX_WAIT_SECONDS while the invocation still has time for
+    a launch after it, then raises OutOfTime so webhook slots recycle instead of sitting full (#1404)."""
+    wait_until = time.monotonic() + LOCK_MAX_WAIT_SECONDS
     while True:
         nonce = take_lock(scope)
         if nonce:
             break
-        if out_of_time(LAUNCH_ATTEMPT_SECONDS):
+        if time.monotonic() >= wait_until or out_of_time(LAUNCH_ATTEMPT_SECONDS):
             count_refusal('decision-lock')
             raise OutOfTime(f'the decision lock {scope}')
         time.sleep(random.uniform(*LOCK_POLL_SECONDS))
@@ -1957,7 +1965,9 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     scope, asked = decision_scope(repo, cfg), time.monotonic()
     with decision_lock(scope):
         got = time.monotonic()
-        outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy, record)
+        stale_record = record is not None and (got - asked) > LOCK_STALE_RECORD_SECONDS
+        outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy,
+                                      None if stale_record else record, recheck=stale_record)
     if got - asked >= 1 or time.monotonic() - got >= 3:   # how the lock is doing, where it costs anything (#1401)
         print(f'{repo}: decision lock {scope}: waited {got - asked:.1f} s, held {time.monotonic() - got:.1f} s '
               f'for job {job_id} ({outcome or "launching"})')
@@ -1990,7 +2000,7 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     return 'failed', token
 
 
-def decide(repo, cfg, pat, job_id, size, live, busy, record=None):
+def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=False):
     """ensure_runner()'s decision, under its scope's lock: (outcome, None, None) when the job waits or needs nothing,
     else (None, nonce, need) with the job's claim taken and the vCPUs it counts."""
     # Claims first, then a fresh listing: every launch whose claim was read is, in that listing,
@@ -2021,16 +2031,17 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None):
     if job_id in claimed:
         return 'claimed', None, None
     queued = None
-    if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
+    if recheck or cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
         if record is not None and cfg.get('org_group'):
             # deliver() read this record just before the lock, so the lock is held for no GitHub call on the busiest
             # path. Any pool host may take any of the pool's jobs, so a job taken while this one waited for the lock
-            # only means its host takes another (the count is what matters). Elsewhere GitHub is asked now.
+            # only means its host takes another (the count is what matters). After a long lock wait (`recheck`),
+            # GitHub is asked again under the lock so cancelled jobs do not launch idle hosts (#1404).
             queued = record if record.get('status') == 'queued' and not record.get('runner_name') else None
             if not queued:
                 print(f"{repo}: job {job_id} is queued on {record.get('runner_name')}; nothing to launch")
         else:
-            queued = queued_job(repo, job_id, pat)
+            queued = queued_waiter(repo, job_id, pat) if recheck else queued_job(repo, job_id, pat)
         if not queued:
             return 'not queued', None, None
     production = size == PROD_SIZE
@@ -2498,6 +2509,11 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     result['label'] = cfg['label']
     result['oldest_queued_s'] = int(max([age for job, age in scanned['ages'].items()
                                          if job not in covered and outcome_of.get(job) != 'not queued'], default=0))
+    at_cap = 'cap' in outcome_of.values()
+    result['oldest_uncapped_lq_s'] = 0 if at_cap else int(max(
+        [scanned['ages'].get(job, 0.0) for job, size in jobs
+         if size == 'lq' and job not in covered and outcome_of.get(job) not in ('not queued', 'cap')],
+        default=0))
 
 
 def reconcile_buckets(repos):
@@ -2551,12 +2567,16 @@ def publish_counts(results, buckets=()):
     # siblings' ages (0 on 2026-12-04 from 00:28 to 01:26, while dolphin-labs' scan timed out every round) would say
     # nothing waits. github-app-runner-queue-unread-<label> fires when the label goes 15 minutes without one (#1257).
     unread = {r['label'] for r in results if 'error' in r and 'label' in r and 'oldest_queued_s' not in r}
-    oldest = {}
+    oldest, oldest_lq = {}, {}
     for r in results:
         if 'oldest_queued_s' in r and r['label'] not in unread:
             oldest[r['label']] = max(oldest.get(r['label'], 0), r['oldest_queued_s'])
+        if 'oldest_uncapped_lq_s' in r and r['label'] not in unread:
+            oldest_lq[r['label']] = max(oldest_lq.get(r['label'], 0), r['oldest_uncapped_lq_s'])
     data += [{'MetricName': 'OldestQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}],
               'Value': seconds, 'Unit': 'Seconds'} for label, seconds in sorted(oldest.items())]
+    data += [{'MetricName': 'OldestUncappedLqQueuedSeconds', 'Dimensions': [{'Name': 'Label', 'Value': label}],
+              'Value': seconds, 'Unit': 'Seconds'} for label, seconds in sorted(oldest_lq.items())]
     if MAC['scanned']:
         ages = dict.fromkeys(MAC_LABEL_SETS, 0)
         ages.update(MAC['queued'])
@@ -2982,7 +3002,7 @@ def handle(event, context):
         DEADLINE[0] = float('inf')
 
 
-def deliver(repo, cfg, subnets, job, size):
+def deliver(repo, cfg, subnets, job, size, busy=frozenset()):
     pat = repo_pat(cfg)
     if not pat:
         return {'skipped': 'no controller token'}
@@ -3002,7 +3022,8 @@ def deliver(repo, cfg, subnets, job, size):
     if status != 'queued':
         print(f"{repo}: delivery for job {job['id']} is stale (now {status}); nothing to launch")
         return {'ignored': 'no longer queued'}
-    outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size, app_instances(repo), record=record)
+    outcome, _ = ensure_runner(repo, cfg, subnets, pat, str(job['id']), size, app_instances(repo),
+                               busy=busy, record=record)
     return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': outcome}
 
 
@@ -3023,63 +3044,89 @@ def deliver(repo, cfg, subnets, job, size):
 # to 4 s. With the reconcile's up to 75 s every two minutes that stays under the minute this one-at-a-time function has,
 # leaving the deliveries the rest. The launch window is its own, so a slow find can never leave too little time for a
 # launch attempt (out_of_time(LAUNCH_ATTEMPT_SECONDS) would then refuse every one).
-TICK_FIND_SECONDS = 8
-TICK_LAUNCH_SECONDS = 8
-TICK_CALL_BUDGET = 20       # GitHub calls per repo per tick to find jobs: the queued-run list's pages and their job lists
+# Since #1258 the reconcile and tick share their own serialized function (runner_app_reconcile, 120 s timeout) with no
+# webhook deliveries on it. Give the tick enough find and launch headroom to cover both queued and in-progress runs
+# across every repo and launch multiple waiting jobs per minute (#1435, #1438).
+TICK_FIND_SECONDS = 15
+TICK_LAUNCH_SECONDS = 25
+TICK_CALL_BUDGET = 30       # GitHub calls per repo per tick to find jobs: queued + in_progress runs and their job lists
 TICK_HANDLED = ('launched', 'exists', 'claimed', 'not queued', 'ineligible production job', 'production lane busy', 'ineligible kvm job')
+# Only remove a job from the waiting handoff list once GitHub confirms it is no longer queued or eligible (#1435):
+# a job whose host was launched or booting may lose that host to a sibling job in a shared pool (#1438, #1433); while
+# its host is still booting unbusy, tick_covered() skips deliver() at zero GitHub call cost.
+TICK_PRUNE_OUTCOMES = ('not queued', 'ineligible production job', 'ineligible kvm job')
 # Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
 # PollerQueuedUnlaunched (a burst at its cap is the cap working); LaunchRefusals and Throttled say when these bind.
 TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
 
 
-def tick_jobs(repo, cfg, pat, complete):
-    """{job id: (size, created epoch)}: queued jobs with our labels in this repo's queued runs, and the jobs its last
-    reconcile left waiting. Queued runs are read oldest first (runs_oldest_first), so a backlog's oldest runs are the
-    ones reached within the call budget; each run's jobs cost one call. What was found before the time ran out is kept.
-    `complete[0]` is set True only when every queued run was read."""
-    found, budget = dict(read_waiting(repo)), [TICK_CALL_BUDGET]
-    listed = [False]
+def tick_jobs(repo, cfg, pat, complete, running_on=None):
+    """{job id: (size, created epoch)}: queued jobs with our labels in this repo's queued and in-progress runs, plus
+    the jobs its last reconcile left waiting. Queued runs are read oldest first, then in-progress runs oldest first
+    within the remaining call budget and time share. When `running_on` (dict: runner_name -> job_id) is given, any
+    in-progress job's assigned runner is recorded at zero extra API cost so tick_covered() and deliver() know when a
+    host tagged for one queued job was taken by another (#1435, #1438, #1433).
+    `complete[0]` is set True only when every queued and in-progress run was read."""
+    found, budget, runs_seen = dict(read_waiting(repo)), [TICK_CALL_BUDGET], set()
+    all_listed = True
     try:
-        for run in runs_oldest_first(repo, 'queued', pat, budget, complete=listed):
+        for status in ('queued', 'in_progress'):
             if budget[0] <= 0 or out_of_time():
-                print(f'{repo}: tick stopped listing queued runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
+                print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
                 return found
-            jobs_read = [False]
-            for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget,
-                             complete=jobs_read):
-                size = job_size(cfg, job.get('labels')) if job.get('status') == 'queued' else None
-                if size and job.get('id') is not None:
-                    created = parse_time(job.get('created_at'))
-                    found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
-            if not jobs_read[0]:   # this run's job list stopped part way: the queue was not read to the end
-                return found
+            listed = [False]
+            for run in runs_oldest_first(repo, status, pat, budget, complete=listed):
+                if run['id'] in runs_seen:
+                    continue
+                runs_seen.add(run['id'])
+                if budget[0] <= 0 or out_of_time():
+                    print(f'{repo}: tick stopped listing {status} runs at its budget of {TICK_CALL_BUDGET} GitHub calls or its time')
+                    return found
+                jobs_read = [False]
+                for job in pages(repo, f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", 'jobs', pat, budget,
+                                 complete=jobs_read):
+                    if running_on is not None and job.get('status') == 'in_progress' and job.get('runner_name'):
+                        running_on[job['runner_name']] = str(job['id'])
+                    size = job_size(cfg, job.get('labels')) if job.get('status') == 'queued' else None
+                    if size and job.get('id') is not None:
+                        created = parse_time(job.get('created_at'))
+                        found[str(job['id'])] = (size, int(created.timestamp()) if created else int(now().timestamp()))
+                if not jobs_read[0]:   # this run's job list stopped part way: the queue was not read to the end
+                    return found
+            all_listed = all_listed and listed[0]
     except OutOfTime as stop:
         print(f'{repo}: tick stopped finding jobs at its time, before {stop}; keeping the {len(found)} found')
         return found
-    complete[0] = listed[0] and not out_of_time()
+    complete[0] = all_listed and not out_of_time()
     return found
 
 
-def tick_covered(pending):
+def tick_covered(pending, running_on=None):
     """{(repo, job id)} of the pending jobs a live host is tagged for, from one listing of every repo with a pending
-    job: deliver() would answer 'exists' for each (ensure_runner checks a live host first), at a GitHub call or more
-    apiece. In a burst most queued jobs already have a host from their delivery, still booting (GitHub lists a job as
-    queued until its runner registers), and on 2026-12-19 (dolphin-labs #6992) taking each through deliver() spent the
-    launch window on them: at most 2 jobs a tick launched, and every job behind was counted in PollerQueuedUnlaunched
-    whether it had a host or not. Only a live host counts; a claim still goes through deliver(), which releases a claim
-    whose host has gone. An empty set when the listing fails or runs out of time: every job then goes through
-    deliver()."""
+    job, EXCLUDING any host `running_on` positively shows is already running a DIFFERENT job (#1438, #1433):
+    deliver() would answer 'exists' for each unbusy booting host, at a GitHub call or more apiece. Only a live host
+    not running another job counts; a claim or a host stolen by another job still goes through deliver()."""
     repos = sorted({repo for repo, *_ in pending})
     if not repos:
         return set()
+    running_on = running_on or {}
     try:
         pages = ec2.get_paginator('describe_instances').paginate(Filters=[
             {'Name': 'tag:Role', 'Values': [ROLE]},
             {'Name': 'tag:Repo', 'Values': repos},
             {'Name': 'instance-state-name', 'Values': LIVE_STATES},
         ])
-        return {(tag(i, 'Repo'), tag(i, 'JobId'))
-                for page in pages for r in page['Reservations'] for i in r['Instances']}
+        covered = set()
+        for page in pages:
+            for r in page['Reservations']:
+                for i in r['Instances']:
+                    iid = i['InstanceId']
+                    jid = tag(i, 'JobId')
+                    assigned = running_on.get(iid)
+                    if assigned is not None and assigned != jid:
+                        continue   # host was taken by another job; its original JobId is uncovered
+                    covered.add((tag(i, 'Repo'), jid))
+        return covered
     except OutOfTime as stop:
         print(f'tick did not list the live hosts in its time, before {stop}; every job goes through deliver()')
     except Exception as error:
@@ -3099,7 +3146,7 @@ def tick(repos, subnets, context):
     hard_end = started + max(0.0, seconds - RESERVE_SECONDS)
     find_end = min(hard_end, started + TICK_FIND_SECONDS)
     RECONCILE_END[0] = DEADLINE[0] = find_end
-    pending, failed, calls = [], [], {}
+    pending, failed, calls, running_on = [], [], {}, {}
     found = collections.Counter()
     labels = {cfg['label'] for cfg in repos.values()}
     unscanned = set()   # labels with a repo whose queue this tick did not read to the end
@@ -3116,7 +3163,7 @@ def tick(repos, subnets, context):
             pat = repo_pat(cfg)
             if pat:
                 pending += [(repo, job_id, size, created)
-                            for job_id, (size, created) in tick_jobs(repo, cfg, pat, complete).items()]
+                            for job_id, (size, created) in tick_jobs(repo, cfg, pat, complete, running_on=running_on).items()]
             else:
                 complete[0] = True   # not served: nothing of its to find
         except OutOfTime as stop:
@@ -3131,7 +3178,7 @@ def tick(repos, subnets, context):
     RECONCILE_END[0] = DEADLINE[0] = work_end
     launched, unlaunched, outcomes, stopped = collections.Counter(), collections.Counter(), {}, {}
     handled = collections.defaultdict(set)
-    covered = tick_covered(pending)
+    covered = tick_covered(pending, running_on)
     for repo, job_id, size, _ in sorted(pending, key=tick_order):
         cfg = repos[repo]
         # A job behind its repo's cap waits at that cap too; behind an EC2 refusal or the time, it is not reached.
@@ -3140,8 +3187,9 @@ def tick(repos, subnets, context):
             outcome = 'exists'   # its host is up or booting: nothing to launch, and none of the window spent
         elif repo not in stopped and not out_of_time(LAUNCH_ATTEMPT_SECONDS):
             before = GITHUB_CALLS[0]
+            busy_other = frozenset(iid for iid, assigned in running_on.items() if assigned != str(job_id))
             try:
-                result = deliver(repo, cfg, subnets, {'id': job_id}, size)
+                result = deliver(repo, cfg, subnets, {'id': job_id}, size, busy=busy_other)
                 outcome = result.get('outcome') or ('not queued' if result.get('ignored') else result.get('skipped'))
             except OutOfTime:
                 outcome = None
@@ -3160,7 +3208,7 @@ def tick(repos, subnets, context):
             calls[repo] = calls.get(repo, 0) + GITHUB_CALLS[0] - before
         if outcome in ('cap', 'deferred') and repo not in stopped:
             stopped[repo] = outcome   # as the reconcile: once at a cap, every later job of the repo waits too
-        if outcome in TICK_HANDLED:
+        if outcome in TICK_PRUNE_OUTCOMES:
             handled[repo].add(str(job_id))
         outcomes.setdefault(repo, collections.Counter())[outcome or 'not reached'] += 1
         if outcome == 'launched':

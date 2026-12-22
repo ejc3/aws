@@ -602,7 +602,8 @@ resource "aws_iam_role_policy_attachment" "fcvm_fleet_ssm" {
 # (ejc3/fcvm fleet/ami/host/s3-cat.py reads factory/<input>/renders/store/<part> with GetObject alone) and Session
 # Manager.
 locals {
-  fcvm_fleet_renders_enabled = length(lookup(local.fcvm_active_renders_amis, "us-east-1", {})) > 0
+  fcvm_fleet_renders_east1_amis = try(local.fcvm_active_renders_amis["us-east-1"], {})
+  fcvm_fleet_renders_enabled    = length(local.fcvm_fleet_renders_east1_amis) > 0
 }
 
 resource "aws_iam_role" "fcvm_fleet_renders" {
@@ -790,7 +791,7 @@ module "fcvm_fleet_east1" {
   flow_log_destination      = "${aws_s3_bucket.fcvm_fleet_flow_logs.arn}/vpc-flow"
   flow_log_bucket_policy_id = aws_s3_bucket_policy.fcvm_fleet_flow_logs.id
   # The renders host class, in this region only: nothing until the renders pointer names its image here.
-  renders_amis                      = lookup(local.fcvm_active_renders_amis, "us-east-1", {})
+  renders_amis                      = local.fcvm_fleet_renders_east1_amis
   renders_release_parameter_version = one(ephemeral.aws_ssm_parameter.fcvm_ami_renders_release_guard[*].version)
   renders_agent_args                = local.fcvm_fleet_renders_agent_args
   renders_instance_type             = local.fcvm_fleet_renders_type

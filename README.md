@@ -337,17 +337,30 @@ one slot, and AWS refuses that when the account's `UnreservedConcurrentExecution
 accounts can start with a quota that low: if so, raise "Concurrent executions" in Service Quotas first.
 
 **Database snapshots.** A release that changes the database script takes a snapshot first. `family-prod-snapshot-expiry`
-runs twice a day. It deletes direct snapshots of `family-prod` with the workflow's reserved
-`family-prod-predeploy-<run>-<attempt>` names after 7 days. Use a different name for a manual backup.
-The cleanup retains copies and snapshots of other instances for operator review. A day without a clean run
-raises its alarm. A run fails if a release-named snapshot passes seven days and RDS metadata cannot confirm
-its origin or deletion fails. It also fails if a snapshot lacks its original creation time, if another manual
-snapshot holds data older than 28 days, or if a snapshot came from a restored
-database whose rows may predate the restore. If a restored database takes over the `family-prod` name,
-reconcile pending deletions against the restore point before resuming releases. RDS snapshot times
-alone cannot establish the age of restored rows. Give snapshots copied outside `us-west-1` their
-own deletion deadline to meet the 37-day promise. It reaches the owner through `family-alerts`, so turn
-`family_prod_alerts_enabled` on before production holds real data.
+runs twice a day and ends every manual snapshot:
+
+- **A release's own** (`family-prod-predeploy-<run>-<attempt>`) is gone when it is 7 days old.
+- **A direct manual snapshot** gets notice as its fifth day begins and again in the next scheduled run. If the function was down, it still gives two days. Take
+  one only for a change in progress: point-in-time recovery covers the last 7 days.
+- **Same-region manual copies** expire with their original snapshot, including copies of copies. A late copy gets only the
+  notice time left. A copy already due gets notice and is deleted in the same run unless held. RDS preserves
+  `OriginalSnapshotCreateTime` across copies. If that time is missing and RDS identifies a copy, cleanup reports an error
+  for immediate source verification. If neither the original time nor a source is available, the unknown-age alarm calls
+  for the same verification and the ordinary manual cleanup remains a backstop based on the local timestamp.
+- **To hold one for a real incident,** tag it `family-snapshot-hold` with the reason as the value. A tag with no reason holds nothing.
+  RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires twice a day.
+  **The hold ends by itself when the snapshot is 28 days old,** and it is deleted: past that, it would keep what people deleted beyond
+  the 37 days Family promises. While one is held it already keeps a connected calendar's events past their 14.
+- **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
+  `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
+  date keeps the snapshot and fails every run until it is put right.
+- **A snapshot of another database with a known original date** can contain older restored rows. It expires on the original
+  seven-day schedule unless the owner supplies both the incident reason and an explicit end date based on the restore point.
+  `family-prod-snapshot-unknown` reports it twice a day. If a restored database takes over the `family-prod` name, reconcile pending
+  deletions against the restore point before resuming releases.
+
+A day without a clean run raises `family-prod-snapshot-expiry`. The alarms go to `family-alerts`, and the function cannot be
+switched on without it.
 
 Before the first release, check:
 
@@ -355,6 +368,9 @@ Before the first release, check:
 - The production workflow on `main` can assume `family-prod-api-ci`. A branch, and another workflow that names the
   environment, are refused.
 - `family-prod-snapshot-expiry` runs clean when invoked by hand, and its alarm names the `family-alerts` topic.
+- **A hold is seen.** On synthetic data, take a snapshot named `family-prod-predeploy-<run>-<attempt>`, tag it
+  `family-snapshot-hold` with a reason, invoke the function, and see `family-prod-snapshot-held` arrive. If it does not,
+  verify tag access and alarm delivery before enabling releases. A failed tag lookup leaves the snapshot in place and fails the run.
 - The function has one reserved slot, and a synchronous `{"action":"barrier"}` returns `{"phase":"drained"}`.
 - In the rollback drill, asking ECS for the revision it already runs returns the existing deployment's ID and restarts
   nothing. The broker relies on that when it recovers an unanswered release.
@@ -1340,7 +1356,7 @@ ordinary API tasks outside the dump and recovery administration roles.
 | Copy | AWS owner and region | Retention and use |
 | --- | --- | --- |
 | RDS automated snapshots and transaction logs | `family-prod`, `us-west-1` to `us-west-2` | Seven-day automated-backup retention in Oregon. W6 restores in Oregon from the replicated automated-backup ARN, which is different from the production DB ARN. |
-| Nightly PostgreSQL dump and checksum manifest | `family-backup`, `us-west-1` inbox replicated by S3 to `us-west-2` | Both buckets are versioned, bucket-owned and locked in compliance mode for 28 days. The backup account owns both regional keys and the S3 replication role. |
+| Nightly PostgreSQL dump and checksum manifest | `family-backup`, `us-west-1` inbox replicated by S3 to `us-west-2` | Both buckets are versioned, bucket-owned and locked in compliance mode for 21 days. `family-backup-dump-purge` deletes each version when its lock ends. The backup account owns both regional keys and the S3 replication role. |
 | Erasure ledger | `family-backup`, DynamoDB in `us-west-1` and `us-west-2` | Each replica has deletion protection and point-in-time recovery. The time-to-live attribute is `expiresAt`. O4 sets it beyond the longest recoverable database copy and keeps only keyed hashes and metadata. |
 
 Enable the dump storage only after the A1 production and backup accounts exist.
@@ -1362,7 +1378,19 @@ Fail visibly if the dump exceeds S3's 5 GB single-request limit.
 Start with synthetic content. Object Lock cannot be disabled after creation,
 and compliance retention cannot be shortened. Replicas keep the source
 version's lock and use the Oregon dump key. Replication is asynchronous and
-excludes delete markers. Lifecycle cleanup can outlast the lock.
+excludes delete markers.
+
+**How a dump ends.** S3 gives lifecycle rules no deadline, so they are the second line. `family-backup-dump-purge` runs
+every 6 hours and deletes each version, in both Regions, by its id once its 21 days are over. No other role may delete one.
+`family-backup-dump-watch` can only list. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
+old, `family-backup-dump-unwatched-<region>` when nothing has looked for a day, and `family-backup-dump-purge-failed`
+when no run of the purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the
+dump is gone about 29 days after they asked, and an alarm leaves about a week. An upload that never finished is no version, and
+only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
+
+**Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
+with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. Before anything real is
+stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
 
 The RDS storage key decision remains open on
 [Family A7](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585).
@@ -1399,6 +1427,21 @@ for RDS and the backup-account jumpbox role for the dump. Drill tasks get
 scratch credentials and a scratch token key. Disable SES, Apple sign-in,
 review access and external notifications. Record the date, commit and
 outcomes, then verify removal of scratch instances, snapshots and secrets.
+**Name every restored test database `family-scratch-<date>`,** with deletion protection off and automated backups kept for 0 days.
+In both accounts and both Regions, `family-scratch-expiry` marks one when it is 12 hours old, says so with
+`family-scratch-ending-<region>` then and an hour later, and deletes it 12 hours after that mark, for good and with no final snapshot. If the function
+was down, it still marks first and waits. `family-scratch-left-<region>` fires if one is still there.
+**If a test copy has to become production, turn on deletion protection first.** Before serving traffic, name it under its
+Region in the expiry module's `production` map in the affected account. In the backup account, do this before taking any
+backups to remove the expiry function's permission to delete retained backups, and detach `family-backup-takes-no-snapshot`.
+When the expiry function observes a protected scratch database, it invalidates any prior deletion notice. It never deletes a
+protected database, one with no date, or any other name: after a real disaster the restored database is production. It
+reports that one until `production` in `family-production-copies.tf` names it. It also reports automated backups kept from a deleted
+database. In the backup account it deletes those of a scratch database at once. In the production account it cannot tell them from
+production's own by permission, so a person deletes them. Until then they last as many days as the database's retention said. The same alarm
+fires if production's own automated backups, in either Region, are set to go back more than 7 days, or really go back more than 9. `family-scratch-left` speaks only when it starts, so a second database left in the same Region raises no new
+one: look at the list. No snapshot can be shared, exported, or copied to another Region or to AWS Backup, and the backup account takes none.
+Delete a test database there with no final snapshot and without keeping its automated backups.
 The production service stays isolated from the drill.
 
 Record these results before public traffic:
@@ -1422,15 +1465,21 @@ Record these results before public traffic:
    household encryption is in use, verify key-store recovery and reapply key
    destruction before serving. Time recovery through a passing isolated API
    and Zero smoke. Keep traffic off if the key or coverage is unavailable.
-4. Record actual permanent version removal in both dump buckets. S3 Lifecycle
-   eligibility is asynchronous and AWS gives no deletion deadline. Keep the
+4. Record actual permanent version removal in both dump buckets. Keep the
    [privacy release](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3589)
-   held until the owner approves and verifies a deadline control run by the
-   backup account. Its new permission for exact, unlocked versions in the two
-   dump prefixes needs review. The Oregon SCP currently denies version
-   deletion. Measure from upload to permanent removal of a synthetic version by
-   ID without accepting a delete marker as proof. Simulate a missed cleanup and
-   verify the overdue-version alert and the control's own failure alert.
+   on hold until the owner verifies the results below and approves the backup account's deletion control.
+   Upload a synthetic dump and measure from its upload to the
+   permanent removal of that version by ID in each Region. A delete marker is no proof. Then
+   check that the purge is refused a version that is still locked, and that another
+   role is refused one that is not. Then test each alarm by itself, on synthetic data, and let
+   it return to OK before the next: `aws cloudwatch set-alarm-state` shows that each one
+   reaches the owner on both channels. With a synthetic dump past its lock still there, take away
+   the purge's permission to delete, and see `dump-purge-failed`. Switch off the watcher's schedule,
+   and see both `dump-unwatched`. For
+   `dump-overdue`, run a test copy of the watcher alone with `OVERDUE` set to one hour, over a
+   synthetic dump two hours old whose lock still holds, and see a count above 0 for each
+   bucket before the alarm. Also check that an administrator's copy of a dump, inside the
+   bucket or between the two, is refused, and that replication still arrives.
 
 [AWS RDS cross-region backup support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.RDS_Fea_Regions_DB-eng.Feature.CrossRegionAutomatedBackups.html)
 and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/how-to-set-lifecycle-configuration-intro.html)
@@ -3319,30 +3368,20 @@ One host there is public on purpose: `maps.dolphin-labs.dev` is Dolphin Maps pro
 `dolphin-maps-prod`, with its own record and an Access application that bypasses the gate for that host only
 (`dolphin-labs-zone.tf`). `ndev` cannot serve that name.
 
-**Two deliberate exceptions, both for the family board** (`ejc3/family`, which shows the
-household's day on the living-room TV, an e-ink tablet and phones):
+**Cross-zone routes.** The serving host, `nextjs-ct`, adds `local.nextjs_pinned_routes` to the routes published by
+each container. OpenCode uses a pin to serve its cross-zone hostname. A change to the pins reaches the host through
+setup-sync. The host rebuilds each affected zone’s ingress from the new configuration.
 
-- *A pinned cross-zone hostname.* `family.cc-games.dev` routes to `127.0.0.1:3722`, which is
-  `ejc3`'s `ndev@ejc3-family` service. It is the one hostname on `cc-games.dev` that is not a
-  `colton`/`connor` project: the board is built under `ejc3` but its audience is the kids and
-  the wall screens, who can pass Google sign-in and not the GitHub-org gate. It is declared
-  in `local.nextjs_pinned_routes` (`nextjs-user-data.tf`) and written into the zone registry
-  at boot, not published with `ndev`, so the zone-follows-account rule above still holds for
-  everything anyone can type. Add to that list only for the same reason.
-- *Wall-screen paths with their own Access application.* On `family.cc-games.dev` only,
-  `/tv`, `/ink` and `/api/device/*` are not behind the Google allowlist but behind
-  `cloudflare_zero_trust_access_application.family_wall_screens` (`cloudflare.tf`), because a
-  TV cannot sit through a Google login. Cloudflare lets a request through only from a device
-  enrolled in this account's WARP client by someone on the allowlist (signed in through WARP,
-  so the screen shows no login page), or from the home screen proxy, which adds the
-  `family-wall-screen-proxy` service token (Secrets Manager `family-wall-screen-proxy-access`;
-  it works on these paths and nowhere else). Behind that, the app still pairs each screen:
-  an unpaired screen shows a short code that a signed-in person approves at `/pair` (which
-  stays behind Google). `/_next/*`, the site's compiled assets, bypasses Access in a separate
-  application because the phone pages share it. Everything else on the hostname, and every
-  other `cc-games.dev` hostname, is still behind the Google allowlist. To audit:
-  `curl -I https://family.cc-games.dev/` and `curl -I https://family.cc-games.dev/tv` must
-  both be a 302 to the Access login; `/_next/static/...` is expected to be a 200.
+The first stage of the family dashboard retirement removes the `family.cc-games.dev` pin. The dashboard continues
+serving its original `ejc3-family.dolphin-labs.dev` address. Its checkout and stored data stay on the host.
+The wall-screen Access application still requires an enrolled WARP device or the home proxy's service token for
+`/tv`, `/ink` and `/api/device/*`. The compiled-asset application still allows `/_next/*`.
+
+Before retiring either Access application or its credentials in a separate change, verify the updated tunnel
+configuration on the serving host. `cloudflared tunnel --config /etc/cloudflared/config-cc-games.dev.yml ingress
+rule https://family.cc-games.dev/tv` must select the final `http_status:404` rule. Check that the cc-games tunnel
+is connected and an authenticated request to the alias returns 404. Confirm that the original dolphin-labs address
+still reaches the dashboard.
 
 Once credentials exist and their units have been enabled, services and remote-control
 agents start at boot. A reboot restores the published URLs without another interactive
@@ -4594,6 +4633,52 @@ not measured forecasts or a spending cap. Review Cost Explorer usage types and G
 usage statistics after the first complete week; initial Config inventory, rapid runner
 churn or unusually noisy network activity can raise the bill. The existing account-wide
 cost alerts remain useful, but do not enforce a monitoring-only budget limit.
+
+## Organization policy types
+
+`security-organization.tf` lists the kinds of policy that the organization may use. Each kind is turned on for the whole
+organization, so turning one on is a change of its own, before anything uses it.
+
+**`RESOURCE_CONTROL_POLICY`** lets a policy on one account say who may reach that account's resources, whatever the
+resources' own policies say. Its first use is Family's lock tables (`modules/family-key-locks`).
+
+- **By itself it changes nothing in any account.** AWS attaches one policy of its own, `RCPFullAWSAccess`, to the root, every OU
+  and every account. It lets everything through and grants nothing, and it can't be detached. AWS: until you attach policies of
+  your own, ["all your existing IAM permissions continue to operate as they did"](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps_evaluation.html).
+- **It never reaches** the management account's own resources, or calls that a service-linked role makes
+  ([AWS](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html)).
+- **Each policy of this kind is for one account,** never the root or an OU. A test lists the files that may have one, and each
+  comes with a test of its own.
+
+**Apply it by itself.** The plan must show one change, `aws_organizations_organization.security` updated in place, with
+`RESOURCE_CONTROL_POLICY` added and nothing taken away. The provider then makes one call, `EnablePolicyType`.
+
+**Check an account that has nothing to do with it, before and after,** for example Dolphin's, with its own role. Name things that the
+role can really reach today. Each call has to succeed before the change, and give the same answer after it:
+
+```bash
+aws s3api get-bucket-location --bucket <one of its buckets>
+aws dynamodb describe-table --region <region> --table-name <one of its tables> --query Table.TableArn
+aws secretsmanager describe-secret --region <region> --secret-id <one of its secrets> --query ARN    # never its value
+aws kms describe-key --region <region> --key-id <a key it manages itself, not one of AWS's> --query KeyMetadata.Arn
+```
+
+Then see that something which crosses accounts still works, since that is what this kind of policy could stop: the next
+scheduled backup copy to the recovery account, and one deploy by a role that GitHub signs in to. From the management account:
+
+```bash
+aws organizations list-roots --query 'Roots[].PolicyTypes'                  # the three kinds, each ENABLED
+aws organizations list-policies --filter RESOURCE_CONTROL_POLICY            # only RCPFullAWSAccess, until something uses it
+aws organizations list-policies-for-target --filter RESOURCE_CONTROL_POLICY --target-id <the other account>   # the same
+```
+
+**To turn it off,** first take away whatever uses it, then take `RESOURCE_CONTROL_POLICY` out of the list and apply. AWS [detaches every
+policy of that kind and does not delete them](https://docs.aws.amazon.com/organizations/latest/userguide/disable-policy-type.html), so after turning it on again, apply
+to attach them again. In an emergency, one call from the management
+account does it: `aws organizations disable-policy-type --root-id <root> --policy-type RESOURCE_CONTROL_POLICY`. AWS does that in the background: it is
+done when `aws organizations list-roots` no longer lists the kind, and only then does the call that was refused get tried again. Once Family's lock
+tables rely on it, that opens them to a mistake in their own policies, so put it back the same day.
+**Never take out `SERVICE_CONTROL_POLICY`:** it would detach every account's guard at once.
 
 ## Account-wide S3 public-access blocking
 

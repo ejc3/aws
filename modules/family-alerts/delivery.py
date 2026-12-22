@@ -1,4 +1,4 @@
-"""Produce a fixed operational alert from a production CloudWatch SNS event."""
+"""Produce a fixed operational alert from a CloudWatch SNS event of Family's production or backup account."""
 
 import datetime
 import json
@@ -9,6 +9,22 @@ import urllib.request
 CATEGORIES = {
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
+    **{f"family-backup-dump-overdue-{region}": f"Database dump past its deletion date ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-backup-dump-unwatched-{region}": f"Nobody is checking old database dumps ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    "family-prod-snapshot-notice": "Database snapshot due for deletion. Late copies can expire now. Set the incident reason in family-snapshot-hold. If the original date is unknown or the database is not family-prod, also set family-snapshot-owner-until to the approved end date",
+    "family-prod-snapshot-held": "Database snapshot on incident hold. A known-age family-prod snapshot's ordinary hold ends at 28 days. For other snapshots or longer holds, check the owner's approved end date",
+    "family-prod-snapshot-unknown": "A database snapshot of unknown age",
+    "family-prod-snapshot-expiry": "Old database snapshots are not being ended",
+    **{f"family-scratch-left-{region}": f"A copy of the database needs a decision, and may be production ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-ending-{region}": f"A test copy of the database will be deleted within 12 hours ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-unwatched-{region}": f"Nobody is checking for old test copies of the database ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
+    "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",
@@ -30,7 +46,7 @@ class RefuseRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def alarm_text(event, topics, alarm_prefix):
+def alarm_text(event, topics, alarm_prefix, account="production"):
     records = event.get("Records") if isinstance(event, dict) else None
     if not isinstance(records, list) or len(records) != 1:
         return None
@@ -62,11 +78,11 @@ def alarm_text(event, topics, alarm_prefix):
         utc = when.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
     except (ValueError, OverflowError, RecursionError):
         return None
-    return f"Family · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
+    return f"Family {account} · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
 
 
-def deliver(event, *, channel, topics, alarm_prefix, send, log=print):
-    message = alarm_text(event, topics, alarm_prefix)
+def deliver(event, *, channel, topics, alarm_prefix, send, account="production", log=print):
+    message = alarm_text(event, topics, alarm_prefix, account)
     if message is None:
         log(json.dumps({"channel": channel, "delivery": "discarded"}))
         return
@@ -126,5 +142,6 @@ def handler(event, context):
         channel=channel,
         topics=json.loads(os.environ["INPUT_TOPICS"]),
         alarm_prefix=os.environ["ALARM_ARN_PREFIX"],
+        account=os.environ["ACCOUNT_NAME"],
         send=send,
     )
