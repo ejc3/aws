@@ -1843,10 +1843,14 @@ DECISION_LOCKS = '__decide__'   # the locks' partition in the claims table; no r
 # A lock outlives the longest invocation (both functions time out at 120 s, runner-app.tf), so it never lapses under a
 # holder still deciding. One a crashed holder left lapses after this and is taken over.
 LOCK_SECONDS = 120
-# A decision waits for its scope's lock while its invocation still has time for a launch after it (a delivery about a
-# minute; the reconcile and the tick their turn). Past that it stops as at any deadline (OutOfTime): the delivery ends
-# 'out of time', and the reconcile and the tick leave the job waiting for their next round rather than treating a busy
-# lock as a full cap. Counted as LaunchRefusals, Reason=decision-lock.
+# A decision waits at most LOCK_MAX_WAIT_SECONDS for its scope's lock (and stops earlier if the invocation has less
+# than LAUNCH_ATTEMPT_SECONDS left), so burst waiters recycle webhook slots instead of holding all 10 for ~62 s
+# (#1404). Past that it stops as at any deadline (OutOfTime), counted as LaunchRefusals Reason=decision-lock, and the
+# tick/reconcile covers the job.
+LOCK_MAX_WAIT_SECONDS = 15
+# If a delivery waited longer than this for the lock, its pre-lock job record may be stale (a cancel-in-progress push
+# may have cancelled the job while it waited): re-read GitHub's job record under the lock (#1404).
+LOCK_STALE_RECORD_SECONDS = 5
 LOCK_POLL_SECONDS = (0.1, 0.4)
 
 
@@ -1893,13 +1897,14 @@ def drop_lock(scope, nonce):
 
 @contextlib.contextmanager
 def decision_lock(scope):
-    """Hold `scope`'s lock for the block. Waits while the invocation has time for a launch after it, then raises
-    OutOfTime."""
+    """Hold `scope`'s lock for the block. Waits up to LOCK_MAX_WAIT_SECONDS while the invocation still has time for
+    a launch after it, then raises OutOfTime so webhook slots recycle instead of sitting full (#1404)."""
+    wait_until = time.monotonic() + LOCK_MAX_WAIT_SECONDS
     while True:
         nonce = take_lock(scope)
         if nonce:
             break
-        if out_of_time(LAUNCH_ATTEMPT_SECONDS):
+        if time.monotonic() >= wait_until or out_of_time(LAUNCH_ATTEMPT_SECONDS):
             count_refusal('decision-lock')
             raise OutOfTime(f'the decision lock {scope}')
         time.sleep(random.uniform(*LOCK_POLL_SECONDS))
@@ -1960,7 +1965,9 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     scope, asked = decision_scope(repo, cfg), time.monotonic()
     with decision_lock(scope):
         got = time.monotonic()
-        outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy, record)
+        stale_record = record is not None and (got - asked) > LOCK_STALE_RECORD_SECONDS
+        outcome, nonce, need = decide(repo, cfg, pat, job_id, size, live, busy,
+                                      None if stale_record else record, recheck=stale_record)
     if got - asked >= 1 or time.monotonic() - got >= 3:   # how the lock is doing, where it costs anything (#1401)
         print(f'{repo}: decision lock {scope}: waited {got - asked:.1f} s, held {time.monotonic() - got:.1f} s '
               f'for job {job_id} ({outcome or "launching"})')
@@ -1993,7 +2000,7 @@ def ensure_runner(repo, cfg, subnets, pat, job_id, size, live, token=None, busy=
     return 'failed', token
 
 
-def decide(repo, cfg, pat, job_id, size, live, busy, record=None):
+def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=False):
     """ensure_runner()'s decision, under its scope's lock: (outcome, None, None) when the job waits or needs nothing,
     else (None, nonce, need) with the job's claim taken and the vCPUs it counts."""
     # Claims first, then a fresh listing: every launch whose claim was read is, in that listing,
@@ -2024,16 +2031,17 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None):
     if job_id in claimed:
         return 'claimed', None, None
     queued = None
-    if cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
+    if recheck or cfg.get('org_group') or any(tag(i, 'JobId') == job_id for i in listed + live):
         if record is not None and cfg.get('org_group'):
             # deliver() read this record just before the lock, so the lock is held for no GitHub call on the busiest
             # path. Any pool host may take any of the pool's jobs, so a job taken while this one waited for the lock
-            # only means its host takes another (the count is what matters). Elsewhere GitHub is asked now.
+            # only means its host takes another (the count is what matters). After a long lock wait (`recheck`),
+            # GitHub is asked again under the lock so cancelled jobs do not launch idle hosts (#1404).
             queued = record if record.get('status') == 'queued' and not record.get('runner_name') else None
             if not queued:
                 print(f"{repo}: job {job_id} is queued on {record.get('runner_name')}; nothing to launch")
         else:
-            queued = queued_job(repo, job_id, pat)
+            queued = queued_waiter(repo, job_id, pat) if recheck else queued_job(repo, job_id, pat)
         if not queued:
             return 'not queued', None, None
     production = size == PROD_SIZE

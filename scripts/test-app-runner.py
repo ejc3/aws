@@ -1230,8 +1230,34 @@ class ParallelDeliveryTests(unittest.TestCase):
         self.assertIn("before the decision lock repo:" + COLTON, out.getvalue())
         self.assertEqual(app.fake_dynamo.items[("__decide__", "repo:" + COLTON)]["nonce"]["S"], other)
         self.assertEqual({k for k in app.fake_dynamo.items if k[0] != "__decide__"}, set(), "no claim was taken")
-        self.assertGreater(t[0] - 1000.0, 50, "a delivery waits while its invocation has time for a launch")
+        waited = t[0] - 1000.0
+        self.assertGreaterEqual(waited, app.LOCK_MAX_WAIT_SECONDS, "waits up to the decision-lock cap")
+        self.assertLess(waited, app.LOCK_MAX_WAIT_SECONDS + 2, "caps the wait well below the invocation deadline so slots recycle (#1404)")
         self.assertEqual(self.lock_refusals(app), [1])
+        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" \{.*?\n\}', APP_TF, re.S)
+        self.assertIsNotNone(alarm)
+        self.assertIn('dimensions          = { Reason = "decision-lock" }', alarm.group())
+
+    def test_a_stale_job_record_is_reread_under_the_lock_after_a_long_lock_wait(self):
+        # #1404: a delivery that waited > LOCK_STALE_RECORD_SECONDS for the lock re-checks GitHub under the lock
+        # rather than launching (or renewing a group wait) for a job cancelled while it waited.
+        app, ec2, *_ = load_app()
+        other = app.take_lock("repo:" + COLTON)
+        t = [1000.0]
+
+        def sleep(seconds):
+            t[0] += app.LOCK_STALE_RECORD_SECONDS + 1.0
+            app.github.job_status[7] = "completed"   # cancelled/completed while waiting on the lock
+            app.drop_lock("repo:" + COLTON, other)
+
+        with mock.patch.object(app.time, "monotonic", lambda: t[0]), \
+                mock.patch.object(app.time, "sleep", sleep), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = self.deliver(app, 7)
+        self.assertEqual(result["outcome"], "not queued")
+        self.assertEqual(ec2.launched, [], "must not launch a host for a job that ended while waiting on the lock")
+        job_reads = [c for c in app.github.calls if c[1] == f"/repos/{COLTON}/actions/jobs/7"]
+        self.assertEqual(len(job_reads), 2, "read once before the lock and re-read under the lock after a long wait")
 
     def test_a_lock_a_crashed_holder_left_lapses(self):
         app, ec2, *_ = load_app()
