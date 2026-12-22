@@ -2041,6 +2041,13 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   photo of a house. Its key is written to `workers-stage/lights/terraform` and loaded with
   `scripts/workers-stage-secrets.sh lights`. The loader also reads `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`
   from this account's `browserbase/credentials` for the inventory check. Run it after `deploy-lights-web` finishes. The Worker itself joins `workers-stage.tf` after its first deploy, as every staging Worker does.
+- **Lights' deletions leave the archives by day 30** (`lights-erasure.tf`): the site writes a signed record of a finished
+  deletion to the ledger bucket `lights-erasures-<site>-<id>`; the Lambda `lights-erasure-<site>` (constellation account,
+  every 6 hours) removes every version under the prefixes it names from the photo and sequence archives, and lists again to
+  verify. Only it and administration may delete a version there. Its code is `lights-erasure/index.mjs`, reviewed here and
+  held to its sha256: no CI role may update it. Stop it: the schedule's `state = "DISABLED"`. Look only: `dry_run = true`.
+  After an apply that changes the key or the ledger, `scripts/workers-stage-secrets.sh lights` once a deploy has finished.
+  Alarms `lights-erasure-*` on `constellation-alerts`.
 - **Lights' photos of gear** (`lights-gear-photos.tf`): people attach photos to the parts they have; the Worker
   `lights-stage` shrinks each to a JPEG, checks it with Rekognition `DetectModerationLabels` (us-west-1) and keeps it only
   when it passes. Primary: the private R2 bucket `lights-gear-photos` (no public domain, `prevent_destroy`, bound in

@@ -57,6 +57,11 @@ class BucketTests(unittest.TestCase):
                        "s3:PutBucketPolicy", "s3:DeleteBucket"):
             self.assertIn('"%s"' % action, pol)
         self.assertIn('Condition = { ArnNotLike = { "aws:PrincipalArn" = local.lights_gear_photos_archive_admins } }', pol)
+        # One exception, for versions alone: the job that carries out a person's deletion (lights-erasure.tf).
+        self.assertEqual(re.findall(r'\S*"aws:PrincipalArn" = concat\((.*?)\) \}', pol),
+                         ['local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure["stage"].arn]'])
+        versions = pol[pol.index('"OnlyAdministrationAndTheErasureJobRemoveVersions"'):pol.index('"OnlyAdministrationChangesTheRules"')]
+        self.assertIn('Action    = "s3:DeleteObjectVersion"', versions)
         self.assertIn('"aws:SecureTransport" = "false"', pol)
 
 

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""lights-erasure.tf: a person's deletion leaves nothing in Lights' archives by day 30. The site's key may list one account's
+or one house's prefix and add a record, and nothing more; the job alone (with administration) removes versions, reads no
+photo and writes to no archive; a record is created once and never replaced; nothing in the ledger's erasures/ expires by a
+rule; the job's code is the reviewed file; its signing key goes only to its own site's container; and every way it can fail
+silently has an alarm."""
+import hashlib
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TF = (ROOT / "lights-erasure.tf").read_text()
+FILES = {p.name: p.read_text() for p in ROOT.glob("*.tf")}
+
+
+def code(text):
+    return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+
+
+def block(kind, name="lights_erasure", text=TF):
+    m = re.search(r'^%s "%s" \{\n.*?^\}\n' % (re.escape(kind), re.escape(name)), code(text) + "\n", re.M | re.S)
+    assert m, (kind, name)
+    return m.group()
+
+
+def statements(policy):
+    """Each statement of a jsonencode'd policy, by its Sid."""
+    return {m.group(1): s for s in re.split(r"\n      \{\n", policy)[1:] if (m := re.search(r'Sid\s+= "(\w+)"', s))}
+
+
+def actions(statement):
+    return sorted(re.findall(r'"([a-z0-9]+:\w+)"', re.search(r"Action\s+= (\[.*?\]|\".*?\")", statement, re.S).group(1)))
+
+
+class SiteKeyTests(unittest.TestCase):
+    def test_it_lists_one_prefix_and_adds_a_record_and_nothing_more(self):
+        got = statements(block('resource "aws_iam_user_policy"', "lights_erasure_worker"))
+        self.assertEqual({k: actions(v) for k, v in got.items()}, {
+            "ListOneAccountsPhotos": ["s3:ListBucket"],
+            "ListOneHousesSequences": ["s3:ListBucket"],
+            "AddAnErasureRecord": ["s3:PutObject"],
+        })
+        # The prefix must name one and end in a slash: never the list of whose there are.
+        self.assertIn('StringLike = { "s3:prefix" = "${local.lights_gear_photos_prefix}?*/" }', got["ListOneAccountsPhotos"])
+        self.assertIn('StringLike = { "s3:prefix" = "${local.lights_own_shows_prefix}?*/" }', got["ListOneHousesSequences"])
+        self.assertIn('Resource = "${aws_s3_bucket.lights_erasure[each.key].arn}/erasures/*"', got["AddAnErasureRecord"])
+
+    def test_no_other_policy_lets_the_site_near_a_version(self):
+        for name, text in FILES.items():
+            if name.startswith("lights-") and name != "lights-erasure.tf":
+                for m in re.finditer(r'^data "aws_iam_policy_document" "\w+" \{\n.*?^\}', code(text), re.M | re.S):
+                    self.assertNotIn("ObjectVersion", m.group(), name)
+
+    def test_the_signing_key_goes_only_to_its_own_sites_container(self):
+        readers = sorted(n for n, t in FILES.items() if "local.lights_erasure_stage_secrets" in code(t))
+        self.assertEqual(readers, ["lights-vision.tf"])
+        holders = sorted(n for n, t in FILES.items() if "tls_private_key.lights_erasure" in code(t))
+        self.assertEqual(holders, ["lights-erasure.tf"])
+        self.assertEqual(code(TF).count("private_key_pem"), 1)
+        env = re.search(r"environment \{(.*?)\n  \}", block('resource "aws_lambda_function"'), re.S).group(1)
+        self.assertNotIn("private", env)
+        self.assertNotIn("SIGNING", env)
+
+
+class JobTests(unittest.TestCase):
+    def test_it_can_do_exactly_this(self):
+        got = statements(block('resource "aws_iam_role_policy"'))
+        self.assertEqual({k: actions(v) for k, v in got.items()}, {
+            "ListOneAccountsPhotoVersions": ["s3:ListBucketVersions"],
+            "ListOneHousesSequenceVersions": ["s3:ListBucketVersions"],
+            "RemoveVersionsOfPhotosAndSequences": ["s3:DeleteObjectVersion"],
+            "ListTheRecords": ["s3:ListBucket"],
+            "ListARecordsVersions": ["s3:ListBucketVersions"],
+            "ReadARecordAndRemoveItWhenDone": ["s3:DeleteObjectVersion", "s3:GetObject"],
+            "NoteWhatWasVerified": ["s3:PutObject"],
+            "ReadItsOwnAccessToken": ["secretsmanager:GetSecretValue"],
+            "WriteOwnLogs": ["logs:CreateLogStream", "logs:PutLogEvents"],
+        })
+        removes = got["RemoveVersionsOfPhotosAndSequences"]
+        self.assertIn('"${each.value.photos.arn}/${local.lights_gear_photos_prefix}*"', removes)
+        self.assertIn('"${each.value.own.arn}/${local.lights_own_shows_prefix}*"', removes)
+        # It reads no photo and no sequence, and writes to neither archive.
+        for sid in ("ReadARecordAndRemoveItWhenDone", "NoteWhatWasVerified"):
+            self.assertNotIn("each.value.", got[sid])
+
+    def test_the_archives_let_it_remove_versions_and_change_no_rule(self):
+        for name, bucket in (("lights-gear-photos.tf", "lights_gear_photos_archive"), ("lights-own-shows.tf", "lights_own_shows_archive")):
+            got = statements(block('resource "aws_s3_bucket_policy"', bucket, FILES[name]))
+            versions, rules = got["OnlyAdministrationAndTheErasureJobRemoveVersions"], got["OnlyAdministrationChangesTheRules"]
+            self.assertEqual(actions(versions), ["s3:DeleteObjectVersion"])
+            self.assertIn('[aws_iam_role.lights_erasure["stage"].arn]', versions)
+            self.assertNotIn("lights_erasure", rules)
+            self.assertIn("s3:PutBucketVersioning", rules)
+            self.assertIn("s3:PutLifecycleConfiguration", rules)
+
+    def test_its_code_is_the_reviewed_file_and_no_ci_role_updates_it(self):
+        want = re.search(r'lights_erasure_sha256\s+= "([0-9a-f]{64})"', TF).group(1)
+        self.assertEqual(hashlib.sha256((ROOT / "lights-erasure/index.mjs").read_bytes()).hexdigest(), want)
+        fn = block('resource "aws_lambda_function"')
+        self.assertIn("source_code_hash = data.archive_file.lights_erasure.output_base64sha256", fn)
+        self.assertNotIn("ignore_changes", fn)
+        for name, text in FILES.items():
+            for m in re.finditer(r'"lambda:UpdateFunctionCode".*', code(text)):
+                self.assertNotIn("lights_erasure", m.group(), name)
+
+    def test_nothing_retries_or_opens_it(self):
+        self.assertIn("maximum_retry_attempts       = 0", block('resource "aws_lambda_function_event_invoke_config"'))
+        for kind in ("aws_lambda_function_url", "aws_lambda_permission"):
+            self.assertNotIn('resource "%s"' % kind, TF)
+
+
+class LedgerTests(unittest.TestCase):
+    def test_a_record_is_created_once_and_removed_by_the_job_alone(self):
+        got = statements(block('resource "aws_s3_bucket_policy"'))
+        once = got["RecordsAreCreatedOnceAndNeverReplaced"]
+        self.assertEqual(actions(once), ["s3:PutObject"])
+        self.assertIn('Condition = { Null = { "s3:if-none-match" = "true" } }', once)
+        self.assertEqual(actions(got["OnlyTheJobAndAdministrationDelete"]), ["s3:DeleteObject", "s3:DeleteObjectVersion"])
+        self.assertNotIn("lights_erasure[each.key].arn]", got["OnlyAdministrationChangesTheRules"])
+
+    def test_no_rule_expires_a_record(self):
+        lc = block('resource "aws_s3_bucket_lifecycle_configuration"')
+        expiring = [r for r in lc.split("  rule {")[1:] if re.search(r"^\s+expiration \{", r, re.M)]
+        self.assertEqual(len(expiring), 1)
+        self.assertIn('prefix = "verified/"', expiring[0])
+
+    def test_versioned_private_and_kept(self):
+        self.assertIn("prevent_destroy = true", block('resource "aws_s3_bucket"'))
+        self.assertIn('status = "Enabled"', block('resource "aws_s3_bucket_versioning"'))
+        pab = block('resource "aws_s3_bucket_public_access_block"')
+        for k in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"):
+            self.assertRegex(pab, r"%s\s+= true" % k)
+
+
+class PlaceTests(unittest.TestCase):
+    def test_every_aws_resource_is_in_the_archives_account(self):
+        found = re.findall(r'^resource "(aws_\w+)" "(\w+)" \{\n(.*?)^\}', code(TF), re.M | re.S)
+        self.assertGreaterEqual(len(found), 18)
+        for kind, name, body in found:
+            self.assertRegex(body, r"(?m)^  provider\s+= aws\.constellation$", "%s.%s" % (kind, name))
+        self.assertNotRegex(TF, r"\b\d{12}\b")
+
+    def test_every_silent_failure_has_an_alarm(self):
+        table = re.search(r"lights_erasure_alarms = \{\n(.*?)\n  \}", TF, re.S).group(1)
+        got = {m.group(1): m.group(2) for m in re.finditer(r'metric = "(\w+)".*?missing = "(\w+)"', table)}
+        self.assertEqual(got, {"Late": "notBreaching", "OwedLate": "notBreaching", "Refused": "notBreaching",
+                               "Braked": "notBreaching", "SiteUnread": "notBreaching", "Runs": "breaching"})
+        printed = (ROOT / "lights-erasure/index.mjs").read_text()
+        for metric in got:
+            self.assertRegex(printed, r"\b%s:" % metric)
+        for name in ("lights_erasure", "lights_erasure_errors"):
+            self.assertIn("alarm_actions       = [data.aws_sns_topic.constellation_alerts.arn]", block('resource "aws_cloudwatch_metric_alarm"', name))
+
+
+if __name__ == "__main__":
+    unittest.main()
