@@ -255,9 +255,10 @@ class Release:
             # run before. Never send it twice. This run's rollback is the way out.
             service = self.service()
             registered = record["request"]["action"] == "promote" and target != record["baseline"]
-            if service["taskDefinition"] != target or not registered:
+            deployment_id = self.primary_deployment(service, target).get("id")
+            if not registered or not deployment_id:
                 raise ValueError("ECS submission is uncertain. Request rollback with this run number.")
-            record["deployment_id"] = self.primary_deployment(service, target).get("id")
+            record["deployment_id"] = deployment_id
         else:
             self.save(record, "submitting")
             try:
@@ -295,7 +296,8 @@ class Release:
         if record["phase"] != "submitted":
             raise ValueError("Only a submitted release may be confirmed")
         service = self.service()
-        if not self.healthy(service, record["target"], record.get("deployment_id")):
+        deployment_id = record.get("deployment_id")
+        if not deployment_id or not self.healthy(service, record["target"], deployment_id):
             raise ValueError("The selected task revision is not running and healthy")
         good = {"commit": record["commit"], "digest": record["digest"], "task_definition": record["target"]}
         last_good = record.get("last_good")

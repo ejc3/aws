@@ -17,7 +17,8 @@
 #   neither has Terraform-state or reusable-credential access.
 # - Quotas (ejc3/aws#605, #913): 480 vCPU of G spot in us-east-1 (production's two hosts and a replacement, staging's
 #   host and an image-factory build host); one region is enough. 384 vCPU of Standard spot and of Standard on demand
-#   there for the renders host class (fcvm-fleet.tf), a CPU-only type outside the G quotas.
+#   there for the renders host class (fcvm-fleet.tf), a CPU-only type outside the G quotas, and 768 more of Standard
+#   spot for the Starts host class.
 #   96 vCPU of Standard on demand in us-west-2 for the image factory's renders builder (fcvm-fleet-ami-pipeline.tf).
 #
 # First apply: the provider aliases need the account id, so apply the account first
@@ -48,6 +49,10 @@ locals {
   # (fcvm-fleet-ami-pipeline.tf, local.fcvm_ami_build_region), on that region's quotas. Nothing else in this account
   # launches a Standard type in us-east-1 from this repository.
   fcvm_fleet_standard_vcpus = 384
+  # Standard spot also holds the Starts host class (c9gd.metal-48xl, 192 vCPUs), which runs only while someone watches
+  # Starts and on spot only: the GPU host serves Starts when spot is refused, so nothing is added on demand. Per stack
+  # one host (2 x 192) and one that is still shutting down when the next viewer asks for a host (2 x 192): 1,152.
+  fcvm_fleet_spot_standard_vcpus = local.fcvm_fleet_standard_vcpus + 4 * 192
   # Standard on-demand vCPUs in us-west-2 for the image factory's renders track (fcvm-fleet-ami-pipeline.tf): one
   # m8gd.metal-24xl (96 vCPUs) at a time, since the renders validator launches only after the renders builder has
   # terminated, and the renders project runs one build at a time. The pair's builders are G and do not draw on it.
@@ -776,11 +781,12 @@ resource "aws_servicequotas_service_quota" "fcvm_fleet_on_demand_g_east1" {
   )
 }
 
-# The renders host class's quotas (local.fcvm_fleet_standard_vcpus): "All Standard (A, C, D, H, I, M, R, T, Z) Spot
-# Instance Requests" (L-34B43A08) and "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" (L-1216C47A).
+# The renders host class's quotas (local.fcvm_fleet_standard_vcpus), with the Starts host class's in the spot one
+# (local.fcvm_fleet_spot_standard_vcpus): "All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests" (L-34B43A08)
+# and "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" (L-1216C47A).
 # The account's current values are not recorded in this repository: read both before the first apply
 # (aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --region us-east-1, and L-34B43A08).
-# Where the value is below 384 the apply files an increase request, which AWS grants, partly grants or denies in its
+# Where the value is below the target the apply files an increase request, which AWS grants, partly grants or denies in its
 # own time; the data source is the effective quota, and a larger grant is never lowered. AWS accepts one open
 # increase per quota, so an apply fails on a quota that already has one open.
 data "aws_servicequotas_service_quota" "fcvm_fleet_spot_standard_east1" {
@@ -793,7 +799,7 @@ resource "aws_servicequotas_service_quota" "fcvm_fleet_spot_standard_east1" {
   provider     = aws.fcvm_fleet_east1
   service_code = "ec2"
   quota_code   = "L-34B43A08"
-  value        = max(local.fcvm_fleet_standard_vcpus, data.aws_servicequotas_service_quota.fcvm_fleet_spot_standard_east1.value)
+  value        = max(local.fcvm_fleet_spot_standard_vcpus, data.aws_servicequotas_service_quota.fcvm_fleet_spot_standard_east1.value)
 }
 
 data "aws_servicequotas_service_quota" "fcvm_fleet_on_demand_standard_east1" {
