@@ -163,7 +163,7 @@ class FakeDynamo:
         self.buckets, self.bucket_reads, self.bucket_writes, self.conflicts, self.rival = {}, [], [], 0, None
         self.reruns = {}
         self.waiting = {}
-        # The controller's other items in the budget table: scan/<repo> (queue scan cursors), pools/refused and queue/<repo>
+        # The controller's other items in the budget table: scan/<repo> (queue scan cursors), pools/refused, quiet/<repo> and queue/<repo>
         # (what the last reconcile left waiting, for the tick).
         self.state = {}
 
@@ -193,7 +193,7 @@ class FakeDynamo:
         if Key["group"]["S"].startswith("waiting/"):
             item = self.waiting.get(Key["group"]["S"])
             return {"Item": dict(item)} if item else {}
-        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/")):
+        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/")):
             item = self.state.get(Key["group"]["S"])
             return {"Item": json.loads(json.dumps(item))} if item else {}
         self.bucket_reads.append(Key["group"]["S"])
@@ -210,7 +210,7 @@ class FakeDynamo:
                 assert ConditionExpression is None
                 self.waiting[group] = dict(Item)
                 return
-            if group.startswith(("scan/", "pools/", "queue/")):
+            if group.startswith(("scan/", "pools/", "queue/", "quiet/")):
                 assert ConditionExpression is None
                 self.state[group] = json.loads(json.dumps(Item))
                 return
@@ -2260,6 +2260,100 @@ class TickTests(unittest.TestCase):
             found = app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
         self.assertEqual(set(found), {"51"})
         self.assertFalse(complete[0])
+
+    def quiet_run(self, app, run, read_ago):
+        """A queued run of DOLPHIN's that the tick read before, `read_ago` seconds since, with nothing of ours in it."""
+        app.github.runs.setdefault((DOLPHIN, "queued"), []).append(run)
+        app.github.jobs[run] = [{"id": run * 10, "status": "queued", "labels": ["self-hosted", "macOS"]}]
+        stored = app.fake_dynamo.state.get(f"quiet/{DOLPHIN}", {"runs": {"S": "{}"}})
+        runs = {**json.loads(stored["runs"]["S"]), str(run): [None, *[int(NOW.timestamp()) - read_ago] * 2]}
+        app.fake_dynamo.state[f"quiet/{DOLPHIN}"] = {"group": {"S": f"quiet/{DOLPHIN}"}, "runs": {"S": json.dumps(runs)}}
+
+    def test_a_quiet_run_that_cannot_be_read_again_costs_the_repo_nothing(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        self.quiet_run(app, 4, read_ago=3600)
+        fake = app.github
+        def failing(method, path, pat, body=None):
+            if "/runs/4/jobs" in path:
+                raise urllib.error.HTTPError(path, 502, "bad gateway", {}, None)
+            return fake(method, path, pat, body)
+        app.github = failing
+        self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"])
+        _, read, tried = json.loads(app.fake_dynamo.state[f"quiet/{DOLPHIN}"]["runs"]["S"])["4"]
+        self.assertEqual((read, tried), (int(NOW.timestamp()) - 3600, int(NOW.timestamp())), "to the back of the line")
+        complete = [None]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertFalse(complete[0], "it is still unread")
+
+    def test_a_queue_with_a_quiet_run_long_unread_was_not_read_to_the_end(self):
+        app, *_ = load_app()
+        for run in range(1, 10):
+            self.quiet_run(app, run, read_ago=3600)
+        complete = [False]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+            self.assertFalse(complete[0], "3 of the 9 have waited for their turn for an hour")
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertTrue(complete[0])
+
+    def quiet_after(self, app, jobs, **run):
+        """The stored quiet runs after a tick that found run 6, a day old unless `run` says otherwise, with these jobs."""
+        day_ago = (NOW - timedelta(days=1)).isoformat()
+        fake, listed = app.github, {"id": 6, "created_at": day_ago, "updated_at": day_ago, **run}
+        def github(method, path, pat, body=None):
+            if "/runs?status=queued" in path:
+                return {"total_count": 1, "workflow_runs": [listed]}
+            if "/runs/6/jobs" in path:
+                if "page=2" in path:
+                    raise app.OutOfTime("GitHub")
+                return {"total_count": len(jobs), "jobs": jobs}
+            return fake(method, path, pat, body)
+        app.github = github
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False])
+        return json.loads(app.fake_dynamo.state.get(f"quiet/{DOLPHIN}", {"runs": {"S": "{}"}})["runs"]["S"])
+
+    def test_a_rerun_of_an_old_run_does_not_rest(self):
+        mac = [{"id": 61, "status": "queued", "labels": ["self-hosted", "macOS"]}]
+        self.assertEqual(list(self.quiet_after(load_app()[0], mac)), ["6"])
+        started = (NOW - timedelta(minutes=2)).isoformat()
+        self.assertEqual(self.quiet_after(load_app()[0], mac, run_started_at=started), {})
+        app = load_app()[0]   # nor when it rested before the re-run
+        self.assertEqual(list(self.quiet_after(app, mac)), ["6"])
+        self.assertEqual(self.quiet_after(app, mac, run_started_at=started, updated_at=started), {})
+
+    def test_a_quiet_run_seen_with_a_job_of_ours_stops_resting_though_its_list_was_not_read_to_the_end(self):
+        app, *_ = load_app()
+        mac = [{"id": 100 + n, "status": "queued", "labels": ["self-hosted", "macOS"]} for n in range(99)]
+        self.assertEqual(list(self.quiet_after(app, mac)), ["6"])
+        self.assertEqual(self.quiet_after(app, [{"id": 61, "status": "queued", "labels": self.LABELS}, *mac]), {})
+
+    def test_a_failed_read_of_the_quiet_runs_does_not_erase_them(self):
+        app, *_ = load_app()
+        for run in range(1, 5):
+            self.quiet_run(app, run, read_ago=60)
+        before = json.dumps(app.fake_dynamo.state[f"quiet/{DOLPHIN}"])
+        get = app.fake_dynamo.get_item
+        def failing(**kw):
+            if kw["Key"].get("group", {}).get("S", "").startswith("quiet/"):
+                raise RuntimeError("throttled")
+            return get(**kw)
+        app.fake_dynamo.get_item = failing
+        self.tick(app)
+        self.assertEqual(json.dumps(app.fake_dynamo.state[f"quiet/{DOLPHIN}"]), before)
+
+    def test_a_run_whose_job_is_on_our_host_is_not_quiet_whatever_its_labels(self):
+        app, *_ = load_app()
+        app.github.runs[(DOLPHIN, "in_progress")] = [6]
+        app.github.jobs[6] = [{"id": 61, "status": "in_progress", "runner_name": "i-0abc", "labels": ["self-hosted", "dolphin"]}]
+        for _ in range(2):
+            running_on = {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False], running_on)
+            self.assertEqual(running_on, {"i-0abc": "61"})
 
     def test_a_job_whose_launch_raises_neither_stops_its_repo_nor_is_saved_for_the_tick(self):
         app, ec2, *_ = load_app()

@@ -1033,6 +1033,15 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
   of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
   `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
+  - **Quiet runs (#1435).** Since #1445 the tick also reads the in-progress runs, up to 30 calls a repo, which is how it
+    sees that a job's host was taken by a sibling. It reads the queued runs first, oldest first, and on 2026-12-22 at least
+    71 old ones stood there (Mac jobs waiting for a Mac, and runs weeks old with no job in them), so replaying that
+    morning's outage #1445 still never got past them. The tick now remembers each queued run over an hour old that it
+    read to the end with no unfinished job of ours in it (`quiet/<repo>` in the budget table), and reads those last: up to
+    6 a tick, the longest untried first. They are read again because such a run can get a job of ours later and GitHub does
+    not always move its `updated_at` then; one whose `updated_at` did move is read at once. In a long backlog one overdue
+    run (30 minutes) a tick goes ahead. A run listed as in progress never rests: a job of ours in it may have taken
+    another job's host, and only reading the run shows that. The replay is `scripts/test-app-runner-replay.py`.
   - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
     The front received GitHub's deliveries and was never throttled. This function runs one
     execution at a time, though, and the 25 to 70 second reconciles held it: Lambda throttled the queued deliveries
