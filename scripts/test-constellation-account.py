@@ -94,6 +94,23 @@ class ConstellationAccountTests(unittest.TestCase):
             self.assertNotIn(leak, pointer.replace("tunnel_secret_name", "").replace("tunnel_secret_key", "").replace('"TUNNEL_TOKEN"', ""))
 
 
+class CostumeUndoTests(unittest.TestCase):
+    """constellation-costume-undo.tf, compared whole: one more right, a wider place or a longer session fails here."""
+    UNDO = (ROOT / "constellation-costume-undo.tf").read_text()
+
+    def test_only_administration_takes_it_and_for_fifteen_minutes(self):
+        role = re.sub(r"\s+", "", block('resource "aws_iam_role" "costume_undo"', self.UNDO))
+        self.assertIn('Statement=[{Effect="Allow"Principal={AWS="arn:aws:iam::${local.constellation_account_id}:role/OrganizationAccountAccessRole"}'
+                      'Action="sts:AssumeRole"Condition={NumericLessThanEquals={"sts:DurationSeconds"="900"}}}]', role)
+
+    def test_it_lists_reads_and_writes_deletion_requests_only(self):
+        policy = re.sub(r"\s+", "", block('resource "aws_iam_role_policy" "costume_undo"', self.UNDO))
+        self.assertIn('Statement=[{Effect="Allow"Action="s3:ListBucket"Resource=local.costume_undo_bucket_arn'
+                      'Condition={StringLike={"s3:prefix"="data/ledger/*"}}},'
+                      '{Effect="Allow"Action=["s3:GetObject","s3:PutObject"]Resource="${local.costume_undo_bucket_arn}/data/ledger/*"},]', policy)
+        self.assertEqual(re.findall(r'^resource "(\w+)"', self.UNDO, re.M), ["aws_iam_role", "aws_iam_role_policy"])
+
+
 class LatticeStageTests(unittest.TestCase):
     def test_the_host_is_owner_only(self):
         app = block('resource "cloudflare_zero_trust_access_application" "lattice_stage"', LATTICE)
