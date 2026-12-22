@@ -5,7 +5,8 @@
 #   mac-gui      run a command in the logged-in GUI session (the login keychain: codesign, archive, export)
 #   mac-lease    the desktop lease: who is driving the screen right now (advisory)
 #   mac-device   claims on the attached iPhones (take, release, --status); a claim expires by itself
-#   mac-build    at most two heavy builds at once; swift/xcodebuild/xcrun shims route builds through it
+#   mac-build    at most two heavy builds at once, simulators included, and one beside a CI job in this Mac's own VM;
+#                swift/xcodebuild/xcrun shims route builds and `simctl boot` through it
 #   peekaboo     the Peekaboo CLI through the app's Bridge, waiting while another session holds the lease
 #   agy          Google Antigravity for the owner's, Colton's and Colin's Macs
 #   mac-artifact-clean  old Xcode artifacts under pressure on the MacBook Scratch volume; hourly (mac only)
