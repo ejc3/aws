@@ -114,6 +114,7 @@ LOG_LIMIT = 4 * 1024**2
 HOLDING = ".removing"
 BUILDS = ".builds"
 LOCK_REASON = "worktree-prune: retired; undo with ~/.local/share/worktree-archive/restore"
+RESTORING = "being restored"  # the reason `restore` locks what it builds with
 # Local refs that keep a retired worktree's commits for as long as its archive.
 PINS = "refs/worktree-archive/"
 # Any cleaner of this account's worktrees takes this lock (flock) while it removes.
@@ -1933,6 +1934,8 @@ def tidy(home, uid, *, inspect_all=False):
         except (NotIdle, Incomplete, OSError, ValueError, KeyError, TypeError):
             outcome = "stranded"
         done[outcome] += 1
+    with contextlib.suppress(NotIdle, Incomplete, OSError):
+        settle_restores(home, uid, device)
     known, strange = states(home / ARCHIVE_DIR / BUILDS, uid, device)
     done["stranded"] += strange
     for state in known:
@@ -1946,6 +1949,23 @@ def tidy(home, uid, *, inspect_all=False):
         needed = {re.sub(r"\.(?:json|names)$", "", e) + ".tar.gz" for e in (os.listdir(holding) if holding.is_dir() else ())}
         done["deleted"] = expire_archives(home, uid, device, needed)
     return done
+
+
+def settle_restores(home, uid, device):
+    """Unlock a worktree that `restore` had already moved into place when it was killed."""
+    building = home / ARCHIVE_DIR / ".restoring"
+    places = {Path(row["held"]).name: Path(row["worktree"]) for row in journal_rows(home, uid, device) if "held" in row}
+    for repo in roots(home, uid, device):
+        for record in worktrees(home, repo):
+            place = Path(record["worktree"])
+            if record.get("locked") != RESTORING:
+                continue
+            if place.parent == building:
+                place = place if os.path.lexists(place) else places.get(place.name)
+                if place is None or place.parent == building or not (place / ".git").is_file():
+                    continue  # not finished: running `restore` again builds it anew
+                git(home, repo, "worktree", "repair", "--", str(place))
+            git(home, repo, "worktree", "unlock", "--", str(place))
 
 
 def finish(scan, state):
@@ -1971,6 +1991,8 @@ def finish(scan, state):
             now, _ = seal(held, uid, device, clock() + ARCHIVE_SECONDS)
         if now != state["seal"] or admin_state(tree.admin, uid, device)[1] != state["admin_digest"]:
             raise NotIdle("touched")
+        scan.look([tree.path, held], links=False)
+        scan.unused(tree, held)
         # Not forced: Git makes its own check that nothing is modified or untracked.
         git(home, tree.repo, "worktree", "remove", "--", str(held), timeout=REMOVE_SECONDS)
     except (NotIdle, OSError):
@@ -1994,7 +2016,8 @@ def verify_archive(home, uid, device, state):
 def resume(home, uid, device, state, inspect_all):
     """After a deletion was decided: done, refused by Git (then it goes back), or cut short (then it goes on)."""
     held, path, admin = Path(state["held"]), Path(state["worktree"]), Path(state["admin"])
-    if os.path.lexists(held):
+    ours_to_drop = os.path.lexists(held)
+    if ours_to_drop:
         if not owned(held, uid, device) or inode(held)[1] != state["inode"]:
             return "stranded"
         names = []
@@ -2028,6 +2051,12 @@ def resume(home, uid, device, state, inspect_all):
         if (admin / "gitdir").exists():
             if (admin / bounded_file(admin / "gitdir", 8192, uid, device)[1]).parent != held:
                 return "stranded"
+            if not ours_to_drop:
+                # The folder was already gone: deleted by the last run, or moved by somebody, and then this is
+                # its record. It lets go of the branch and the lock; `git worktree prune` drops it if it leads nowhere.
+                git(home, state["repository"], f"--git-dir={admin}", "update-ref", "--no-deref", "HEAD", state["commit"])
+                git(home, state["repository"], "worktree", "unlock", "--", str(held))
+                return "finished"
             git(home, state["repository"], "worktree", "remove", "--force", "--force", "--", str(held))
         else:
             delete_tree(home, admin)  # Git was cut short in deleting this record itself
@@ -2086,7 +2115,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tarfile
@@ -2128,6 +2156,10 @@ path, commit, branch, held = row["worktree"], row["commit"], row["branch"], Path
 note = held.with_name(held.name + ".json")
 if os.path.lexists(path):
     sys.exit(f"restore: {path} exists; move it aside first")
+listed = subprocess.run(["git", "-C", row["repository"], "worktree", "list", "--porcelain", "-z"], capture_output=True,
+                        text=True, check=True).stdout
+if f"worktree {path}" in listed.split("\0"):
+    sys.exit(f"restore: Git still has another worktree at {path}; if you moved it, run `git worktree repair` where it is")
 
 
 def git(*args, **options):
@@ -2144,19 +2176,26 @@ def drop_state():
 
 
 def set_aside(folder):
-    """What an interrupted run left goes aside, not away: somebody may have added to it."""
+    """What an interrupted run left goes aside, not away: somebody may have worked there.
+
+    It stays a worktree, with its index and reflog, and only lets go of the branch.
+    """
+    for link in Path(row["repository"], ".git/worktrees").glob("*/gitdir"):
+        if Path(link.read_text().rstrip("\n")).parent != folder:
+            continue
+        record = link.parent
+        head = quiet(f"--git-dir={record}", "rev-parse", "-q", "--verify", "HEAD^{commit}").stdout.strip()
+        if head:
+            git(f"--git-dir={record}", "update-ref", "--no-deref", "HEAD", head, check=True)
+        if folder.is_dir() and not (folder / ".git").exists():
+            (folder / ".git").write_text(f"gitdir: {record}\n")
+    quiet("worktree", "unlock", "--", str(folder))
     if os.path.lexists(folder):
         aside = here / ".left" / f"{folder.name}-{time.time_ns()}"
         aside.parent.mkdir(mode=0o700, exist_ok=True)
         os.rename(folder, aside)
-        print(f"restore: what an interrupted run left is in {aside}; delete it when you have looked")
-    # Commits made there stay too, for as long as the archive.
-    for record in Path(row["repository"], ".git/worktrees").glob("*/gitdir"):
-        if Path(record.read_text().rstrip("\n")).parent == folder:
-            for file in (record.with_name("HEAD"), record.with_name("logs") / "HEAD"):
-                for word in set(re.findall(r"\b[0-9a-f]{40,64}\b", file.read_text()) if file.exists() else ()):
-                    quiet("update-ref", f"refs/worktree-archive/{held.name}/{word}", word)
-    quiet("worktree", "remove", "--force", "--force", "--", str(folder))
+        quiet("worktree", "repair", "--", str(aside))
+        print(f"restore: what an interrupted run left is in {aside}; `git worktree remove` it when you have looked")
 
 
 def finish(message):

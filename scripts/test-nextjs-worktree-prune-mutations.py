@@ -130,7 +130,7 @@ ROWS = [
     ("the check once it is moved", [("        names = recheck(scan, tree, state, scan.started)", "        names = []")],
      "an_edited_file a_process_working_in_it a_file_from_the_future_or_a_recent_write an_open_pull_request_by_branch"),
     ("the check before deleting", [('        recheck(scan, tree, state, state["since"])\n', "")],
-     "a_process_working_in_it an_open_pull_request_by_branch"
+     "an_open_pull_request_by_branch"
      " a_brief_naming_it_on_a_line_of_its_own"),
     ("asking GitHub again", [("    scan.remotes.clear()\n", "")], "an_open_pull_request_by_branch"),
     ("comparing with what was sealed", [('if after != state["seal"]:', "if False:")], "a_file_from_the_future_or_a_recent_write"),
@@ -184,6 +184,13 @@ ROWS = [
      "test_moved_by_hand_to_another_name_it_keeps_git_s_record"),
     ("the last look", [('if now != state["seal"] or admin_state(tree.admin, uid, device)[1] != state["admin_digest"]:', "if False:")],
      "test_a_write_as_it_is_about_to_go_puts_it_back"),
+    ("the last look for processes", [("links=False)\n        scan.unused(tree, held)\n        # Not forced", "links=False)\n        # Not forced")],
+     "test_a_process_that_starts_during_the_last_look_puts_it_back"),
+    ("a record that may be somebody's", [("ours_to_drop = os.path.lexists(held)", "ours_to_drop = True"),
+                                        ("    if ours_to_drop:", "    if os.path.lexists(held):")],
+     "test_moved_by_hand_after_the_decision_it_keeps_git_s_record"),
+    ("a finished restore's lock", [("        settle_restores(home, uid, device)\n", "        pass\n")],
+     "test_a_restore_killed_after_its_move_is_unlocked_by_the_next_run"),
     ("a refused deletion goes back", [('if now == state["seal"] and os.path.lexists(held / ".git"):', "if False:")],
      "test_when_git_refuses_the_deletion_it_goes_back"),
     ("moved back by hand", [('if link == f"gitdir: {admin}":', "if False:")],

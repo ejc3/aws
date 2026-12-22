@@ -1824,6 +1824,22 @@ class RetireTests(Fixture):
         self.git(self.repo, "gc", "-q", "--prune=now")
         self.assertEqual(self.git(self.repo, "log", "-1", "--format=%s", thought), b"a thought\n")
 
+    def test_a_process_that_starts_during_the_last_look_puts_it_back(self):
+        path = self.finished("feature")
+        self.go(path)
+        real, calls = WORKER.seal, []
+
+        def starts(where, *rest, **options):
+            answer = real(where, *rest, **options)
+            calls.append(1)
+            if len(calls) == 2:
+                self.process(cwd=where)
+            return answer
+
+        with mock.patch.object(WORKER, "seal", starts):
+            self.assertEqual(self.tidy(4), {"restored": 1})
+        self.assertTrue((path / ".scratch/notes.md").exists())
+
     def test_a_write_as_it_is_about_to_go_puts_it_back(self):
         path = self.finished("feature")
         self.go(path)
@@ -1927,6 +1943,26 @@ class RetireTests(Fixture):
             self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
             self.tearDown(), self.doCleanups(), self.setUp()
 
+    def test_a_restore_killed_after_its_move_is_unlocked_by_the_next_run(self):
+        # Before the unlock, or already before Git has written down the new place.
+        for noted in (True, False):
+            path = self.finished("feature")
+            self.gone(path)
+            tools = self.base / "tools"
+            tools.mkdir()
+            (tools / "git").write_text(
+                '#!/bin/sh\ncase "$*" in *"worktree unlock -- /"*/feature) kill -9 $PPID;; esac\nexec /usr/bin/git "$@"\n')
+            (tools / "git").chmod(0o755)
+            with mock.patch.dict(self.environment, PATH=f"{tools}:/usr/bin:/bin"):
+                self.assertNotEqual(self.restore(path).returncode, 0)
+            self.assertTrue(path.exists())
+            if not noted:
+                [held] = {Path(row["held"]).name for row in self.journal()}
+                (self.admin(path) / "gitdir").write_text(f"{self.archives}/.restoring/{held}/.git\n")
+            self.tidy()
+            self.assert_back(path)
+            self.tearDown(), self.doCleanups(), self.setUp()
+
     def test_moved_back_by_hand_with_no_word_to_git_it_is_live_again(self):
         path = self.cut_short(lambda held: None)
         [held] = [h for h in self.held() if "." not in h]
@@ -1956,6 +1992,42 @@ class RetireTests(Fixture):
         for days in (0, 4):
             self.assertEqual(self.tidy(days), {"stranded": 1})
             self.assertEqual(self.git(elsewhere, "status", "--porcelain"), b"")
+        (elsewhere / "src/code").write_text("staged\n")
+        self.git(elsewhere, "add", "src/code")
+        self.assertEqual(self.restore(path).returncode, 0)
+        self.assertEqual(self.git(elsewhere, "status", "--porcelain"), b"M  src/code\n", "both are whole")
+        self.assertEqual(self.git(path, "status", "--porcelain"), b"")
+
+    def test_moved_by_hand_after_the_decision_it_keeps_git_s_record(self):
+        self.cut_short(lambda held: None)
+        [held] = [h for h in self.held() if "." not in h]
+        elsewhere = self.home / "elsewhere"
+        (self.archives / ".removing" / held).rename(elsewhere)
+        self.assertEqual(self.tidy(), {"finished": 1})
+        self.assertEqual(self.git(elsewhere, "status", "--porcelain"), b"")
+
+    def test_restoring_never_takes_another_worktree_s_place(self):
+        path = self.finished("feature")
+        self.gone(path)
+        self.git(self.repo, "worktree", "add", "-q", "-b", "second", str(path))
+        path.rename(self.home / "second")
+        self.assertIn("still has another worktree", self.restore(path).stderr)
+        self.assertEqual(self.git(self.home / "second", "status", "--porcelain"), b"")
+
+    def test_restoring_keeps_what_was_only_staged_in_what_it_sets_aside(self):
+        path = self.cut_short(self.partly)
+        [held] = [h for h in self.held() if "." not in h]
+        folder = self.archives / ".removing" / held
+        (folder / ".git").write_text(f"gitdir: {self.repo}/.git/worktrees/feature\n")
+        (folder / "plan").write_text("staged only\n")
+        self.git(folder, "add", "plan")
+        (folder / "plan").write_text("then overwritten\n")
+        self.assertEqual(self.tidy(), {"stranded": 1})
+        self.assertEqual(self.restore(path).returncode, 0)
+        [aside] = (self.archives / ".left").iterdir()
+        self.git(self.repo, "gc", "-q", "--prune=now")
+        self.assertEqual(self.git(aside, "show", ":plan"), b"staged only\n")
+        self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
 
     def test_put_back_or_moved_it_rests_for_the_idle_time(self):
         path = self.finished("feature")
