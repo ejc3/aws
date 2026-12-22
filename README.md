@@ -346,13 +346,10 @@ runs twice a day and ends every manual snapshot:
   notice time left. A copy already due gets notice and is deleted in the same run unless held. RDS preserves
   `OriginalSnapshotCreateTime` across copies. If that time is missing and RDS identifies a copy, cleanup reports an error
   for immediate source verification. If neither the original time nor a source is available, the unknown-age alarm calls
-  for the same verification and ordinary manual cleanup uses the local timestamp as a backstop. To keep it beyond that
-  deadline during an incident, set both the hold reason and the owner's end date.
+  for the same verification and the ordinary manual cleanup remains a backstop based on the local timestamp.
 - **To hold one for a real incident,** tag it `family-snapshot-hold` with the reason as the value. A tag with no reason holds nothing.
-  Apply the hold before cleanup is due. RDS can take several minutes to use changed tags for authorization, and a hold
-  added during deletion can arrive too late. The expiry function reports active holds twice a day through
-  `family-prod-snapshot-held`. [RDS tagging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html)
-  **For a snapshot of `family-prod` with a known original date, the ordinary hold ends at 28 days.** Beyond that it would keep what people deleted past
+  RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires twice a day.
+  **The hold ends by itself when the snapshot is 28 days old,** and it is deleted: past that, it would keep what people deleted beyond
   the 37 days Family promises. While one is held it already keeps a connected calendar's events past their 14.
 - **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
   `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
@@ -1430,6 +1427,21 @@ for RDS and the backup-account jumpbox role for the dump. Drill tasks get
 scratch credentials and a scratch token key. Disable SES, Apple sign-in,
 review access and external notifications. Record the date, commit and
 outcomes, then verify removal of scratch instances, snapshots and secrets.
+**Name every restored test database `family-scratch-<date>`,** with deletion protection off and automated backups kept for 0 days.
+In both accounts and both Regions, `family-scratch-expiry` marks one when it is 12 hours old, says so with
+`family-scratch-ending-<region>` then and an hour later, and deletes it 12 hours after that mark, for good and with no final snapshot. If the function
+was down, it still marks first and waits. `family-scratch-left-<region>` fires if one is still there.
+**If a test copy has to become production, turn on deletion protection first.** Before serving traffic, name it under its
+Region in the expiry module's `production` map in the affected account. In the backup account, do this before taking any
+backups to remove the expiry function's permission to delete retained backups, and detach `family-backup-takes-no-snapshot`.
+When the expiry function observes a protected scratch database, it invalidates any prior deletion notice. It never deletes a
+protected database, one with no date, or any other name: after a real disaster the restored database is production. It
+reports that one until `production` in `family-production-copies.tf` names it. It also reports automated backups kept from a deleted
+database. In the backup account it deletes those of a scratch database at once. In the production account it cannot tell them from
+production's own by permission, so a person deletes them. Until then they last as many days as the database's retention said. The same alarm
+fires if production's own automated backups, in either Region, are set to go back more than 7 days, or really go back more than 9. `family-scratch-left` speaks only when it starts, so a second database left in the same Region raises no new
+one: look at the list. No snapshot can be shared, exported, or copied to another Region or to AWS Backup, and the backup account takes none.
+Delete a test database there with no final snapshot and without keeping its automated backups.
 The production service stays isolated from the drill.
 
 Record these results before public traffic:

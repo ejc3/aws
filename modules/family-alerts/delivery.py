@@ -17,6 +17,13 @@ CATEGORIES = {
     "family-prod-snapshot-held": "Database snapshot on incident hold. A known-age family-prod snapshot's ordinary hold ends at 28 days. For other snapshots or longer holds, check the owner's approved end date",
     "family-prod-snapshot-unknown": "A database snapshot of unknown age",
     "family-prod-snapshot-expiry": "Old database snapshots are not being ended",
+    **{f"family-scratch-left-{region}": f"A copy of the database needs a decision, and may be production ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-ending-{region}": f"A test copy of the database will be deleted within 12 hours ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-unwatched-{region}": f"Nobody is checking for old test copies of the database ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
     "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
