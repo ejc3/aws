@@ -188,6 +188,18 @@ The workflow stops before deploying if a required input is missing. The browser 
 the Worker with its existing hostname-scoped Access service token. It then signs in to Family
 with the synthetic review account, verifies household membership and cleans up the changes it makes.
 
+### Family's calendar connections (production)
+
+`family-connect.tf` prepares `family-connect.dolphin-labs.dev`, the host of Family's connection Worker (dolphin-labs
+`docs/family/CALENDARS.md`). Google sends a person back to it after they agree to connect a calendar, and notifies it when a
+calendar changes, so `/google/callback`, `/google/notifications` and `/robots.txt` skip Access. The rest of the host stays
+behind it. `family_connect_routed` is false: turn it on only after the Worker is deployed in production, with Family's
+encryption in place. Then check from outside, signed out, that:
+
+1. `/robots.txt` answers 200 and allows `/google/notifications`;
+2. `/google/callback` with a made-up `state`, and `/google/notifications` with a made-up token, are refused by the Worker, not by a login page;
+3. `/`, and any path under those three, never reach anything: a login page or the Worker's 404.
+
 ### Family staging MCP
 
 `family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
