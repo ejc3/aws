@@ -195,7 +195,7 @@ resource "aws_lambda_function" "runner_webhook_front" {
   # flood of signed deliveries can fill the webhook's queue.
   # 100 since 2026-12-22: one dolphin-labs merge queue run now creates 51 jobs in the same second. At 20 the front
   # throttled 13 deliveries of 10:01 that day; GitHub does not send one again, so 13 jobs of that run had no host launched
-  # for them, took their siblings', and nine others waited six to ten minutes. 47 were lost by 10:30 that day and 70 the
+  # for them, and 14 of its jobs waited six to ten minutes. 47 were lost by 10:30 that day and 70 the
   # day before. 100 takes two such runs at once; an execution lasts about 0.3 s.
   reserved_concurrent_executions = 100
 
