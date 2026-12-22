@@ -71,7 +71,7 @@ class LockTableTests(unittest.TestCase):
                 for who in [ADMIN, KMS_ROLE, *IN_ACCOUNT]:
                     self.assertEqual(decide(self.r["guard_policy"], who, action, resource=table), "Deny", (who, action))
             for who in EVERYONE:
-                for action in MANY:
+                for action in (*MANY, *PARTIQL):
                     self.assertEqual(decide(policy, who, action, resource=table), "Deny", (who, action))
 
     def test_another_account_is_refused_though_a_tables_policy_lets_it_in(self):
@@ -156,6 +156,11 @@ class LockTableTests(unittest.TestCase):
         for table in main.split('resource "aws_dynamodb_table"')[1:]:
             lifecycle = table[table.index("lifecycle {"):table.index("\n}\n")]
             self.assertIn("prevent_destroy = true", lifecycle)
+            self.assertIn("depends_on = [aws_organizations_policy_attachment.guard, aws_organizations_policy_attachment.outsiders]", table)
+        for name in ("guard", "outsiders"):
+            for kind in ("aws_organizations_policy", "aws_organizations_policy_attachment"):
+                block = re.search(r'resource "%s" "%s" \{(.*?)\n\}' % (kind, name), main, re.S)[1]
+                self.assertIn("prevent_destroy = true", block, (kind, name))
 
     def test_the_wiring_names_the_same_tables_everywhere(self):
         wiring = (ROOT / "family-key-locks.tf").read_text()
