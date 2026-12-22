@@ -190,6 +190,10 @@ locals {
   # The renders host class's images (fcvm-fleet.tf): {} until the renders track's first publication, and while the
   # pipeline is disabled. With {} the class has no launch template, group, role or policy and no coordinator variables.
   fcvm_active_renders_amis = var.fcvm_ami_pipeline_enabled ? nonsensitive(jsondecode(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value).renders_amis) : {}
+  # Whether that image has the Starts role, so the Starts host class (fcvm-fleet.tf) may exist. The role came with the
+  # boot line without numa=off, which a host with two NUMA nodes must not boot with, and the release's build record
+  # carries the line. A release without the record, or with numa=off, makes no Starts class.
+  fcvm_active_renders_image_has_starts = var.fcvm_ami_pipeline_enabled ? try(!contains(split(" ", jsondecode(nonsensitive(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value)).build.boot_params), "numa=off"), false) : false
 }
 
 locals {

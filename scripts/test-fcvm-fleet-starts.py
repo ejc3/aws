@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Who may launch and terminate what, once the Starts host class exists beside the fleet's other classes (fcvm-fleet.tf).
+
+Renders the staging coordinator's three launch policies (its inline policy, fcvm-fleet-coordinator-renders and the stack
+scope) with Terraform's console in an empty module (no providers, credentials or network; every id is made up), then
+decides requests with a small evaluator of exactly the operators those policies use. Offline evidence about the policy
+text, not a live refusal. Needs a terraform binary, and fails without one.
+
+Run from the repo root:  python3 -S -B scripts/test-fcvm-fleet-starts.py
+"""
+from fnmatch import fnmatchcase
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+TF = (ROOT / "fcvm-fleet.tf").read_text()
+HAIKU = (ROOT / "bedrock-haiku.tf").read_text()
+ACCOUNT = "111122223333"
+REGIONS = ["us-east-2", "us-west-2", "us-east-1"]
+EAST = "us-east-1"
+STARTS_TYPE = re.search(r'\n  fcvm_fleet_starts_type\s+= "([^"]+)"\n', TF)
+STARTS_TYPE = STARTS_TYPE[1] if STARTS_TYPE else "none"
+TYPES = {"tile": "g4dn.xlarge", "host": "g4dn.metal", "renders": "m8gd.metal-24xl", "starts": "c9gd.metal-48xl"}
+
+
+def arn(kind, name, region=EAST, account=ACCOUNT):
+    return f"arn:aws:ec2:{region}:{account}:{kind}/{name}"
+
+
+TEMPLATE = {kind: arn("launch-template", f"lt-{i:017x}") for i, kind in enumerate(TYPES, 1)}
+GROUP = {"tile": f"sg-{1:017x}", "host": f"sg-{1:017x}", "renders": f"sg-{2:017x}", "starts": f"sg-{2:017x}"}
+SUBNETS = [f"subnet-{i:017x}" for i in range(6)]
+
+
+def region_module(region, renders, starts):
+    """What modules/fcvm-fleet-region gives the root for a region, with made-up ids."""
+    here = region == EAST
+    def own(kind, on, subnets):
+        on = on and here
+        return {f"{kind}_template_names": [f"fcvm-fleet-{kind}"] if on else [], f"{kind}_template_arns": [TEMPLATE[kind]] if on else [],
+                f"{kind}_subnet_ids": subnets if on else [], f"{kind}_types": [TYPES[kind]] if on else []}
+    return {"subnet_ids": SUBNETS if here else [f"subnet-{i:017x}" for i in range({"us-east-2": 3, "us-west-2": 4}[region])], "security_group_id": GROUP["host"],
+            "tile_template_arns": [TEMPLATE["tile"]] * 3 if here else [], **own("host", True, SUBNETS[:5]),
+            **own("renders", renders, SUBNETS[:5]), **own("starts", starts, SUBNETS[:4]),
+            "renders_security_group_ids": [GROUP["renders"]] if renders and here else []}
+
+
+def policy(header):
+    """The jsonencode(...) expression of the policy resource, its references to other resources made up."""
+    body = TF[TF.index(header):]
+    text = body[:body.index("\n}\n")].split("policy = jsonencode(", 1)[1]
+    depth = 1
+    for end, c in enumerate(text):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth == 0:
+            break
+    text = text[:end]
+    text = text.replace("${aws_s3_bucket.fcvm_fleet_coordinator_state.arn}", "arn:aws:s3:::fcvm-fleet-coordinator-state-" + ACCOUNT)
+    text = text.replace("aws_s3_bucket.fcvm_fleet_coordinator_state.arn", f'"arn:aws:s3:::fcvm-fleet-coordinator-state-{ACCOUNT}"')
+    text = re.sub(r"aws_iam_role\.fcvm_fleet_(\w+)\[\*\]\.arn", lambda m: f'["arn:aws:iam::{ACCOUNT}:role/fcvm-fleet-{m[1]}"]', text)
+    text = re.sub(r"aws_iam_role\.fcvm_fleet_(\w+)\.arn", lambda m: f'"arn:aws:iam::{ACCOUNT}:role/fcvm-fleet-{m[1]}"', text)
+    text = re.sub(r"filesha256\([^)]*\)", '"' + "a" * 64 + '"', text)
+    return text.replace("each.value.", "local.fcvm_fleet_stage.").replace("each.key", '"stage"')
+
+
+def render(renders=True, starts=True):
+    """The policies, by Terraform itself, for the given classes."""
+    launch = TF.split("\nlocals {\n  fcvm_fleet_tile_template_arns = concat(", 1)[1].split("\n}\n", 1)[0]
+    launch = "  fcvm_fleet_tile_template_arns = concat(" + launch
+    launch = re.sub(r"  fcvm_fleet_regional = \{\n.*?\n  \}\n", "", launch, flags=re.S)
+    launch = re.sub(r"module\.fcvm_fleet_(east|west)(\d)\.", lambda m: f'local.fcvm_fleet_regional["us-{m[1]}-{m[2]}"].', launch)
+    # What names the classes to the coordinator, whose emptiness gates their policies.
+    names = "".join(re.search(r"\n  fcvm_fleet_%s_templates = .*" % c, TF)[0] for c in ("renders", "starts"))
+    given = {"fcvm_fleet_account_id": ACCOUNT, "fcvm_fleet_regions": REGIONS,
+             "fcvm_fleet_stage": {"fleet": "stage", "state_key": "state.json", "untagged_spot_requests": True},
+             "fcvm_fleet_secret_arn": {"tls": f"arn:aws:secretsmanager:us-east-2:{ACCOUNT}:secret:fcvm-fleet/stage/tls-abcdef"},
+             # At their real length: the inline policy is close to its limit.
+             **{name: re.search(r'\n  %s\s+= "([^"]+)"' % name, HAIKU)[1] for name in ("bedrock_haiku_profile", "bedrock_haiku_model")},
+             "fcvm_fleet_regional": {r: region_module(r, renders, starts) for r in REGIONS}}
+    text = "variable \"fcvm_ami_pipeline_enabled\" {\n  default = true\n}\nvariable \"fcvm_fleet_tile_amis\" {\n  default = {}\n}\n"
+    text += "variable \"fcvm_fleet_host_amis\" {\n  default = {}\n}\nlocals {\n"
+    text += "".join(f"  {k} = {json.dumps(v)}\n" for k, v in given.items()) + names + "\n" + launch + "\n"
+    headers = {"inline": 'resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"',
+               "classes": 'resource "aws_iam_policy" "fcvm_fleet_coordinator_renders"',
+               "scope": 'resource "aws_iam_policy" "fcvm_fleet_stack_scope"'}
+    text += "".join(f"  policy_{k} = {policy(h)}\n" for k, h in headers.items()) + "}\n"
+    with tempfile.TemporaryDirectory(prefix="fcvm-fleet-starts-test-") as tmp:
+        Path(tmp, "main.tf").write_text(text)
+        expression = "jsonencode({%s})\n" % ", ".join(f"{k} = local.policy_{k}" for k in headers)
+        out = subprocess.run(["terraform", "console", "-no-color"], input=expression, capture_output=True, text=True, cwd=tmp, timeout=120)
+    if out.returncode or out.stderr.strip():
+        raise RuntimeError(out.stderr)
+    documents = json.loads(json.loads(out.stdout.strip()))
+    if not renders:
+        del documents["classes"]  # its count: no renders template
+    return documents
+
+
+def as_list(value):
+    return value if isinstance(value, list) else [value]
+
+
+def holds(operator, key, wanted, context):
+    """One operator on one key. A missing key fails a positive test and passes a negated or IfExists one, as in IAM."""
+    base = operator.removesuffix("IfExists")
+    if base == "Null":
+        return (key not in context) == (as_list(wanted)[0] == "true")
+    if key not in context:
+        return base != operator or base.startswith("StringNot")
+    equal = any(fnmatchcase(context[key], w) if base.startswith("Arn") else context[key] == w for w in as_list(wanted))
+    if base in ("StringEquals", "ArnLike", "ArnEquals", "Bool"):
+        return equal
+    if base == "StringNotEquals":
+        return not equal
+    raise AssertionError(f"this evaluator does not know {operator}")
+
+
+def allowed(documents, action, resource, context):
+    """IAM's answer over the documents, and the statements that gave it."""
+    matched = {"Allow": [], "Deny": []}
+    for document in documents.values():
+        for s in document["Statement"]:
+            if (any(fnmatchcase(action, a) for a in as_list(s["Action"])) and any(fnmatchcase(resource, r) for r in as_list(s["Resource"]))
+                    and all(holds(op, k, v, context) for op, tests in s.get("Condition", {}).items() for k, v in tests.items())):
+                matched[s["Effect"]].append(s["Sid"])
+    return bool(matched["Allow"]) and not matched["Deny"], matched
+
+
+class Decisions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.both, cls.renders_only, cls.neither = render(), render(starts=False), render(renders=False, starts=False)
+
+    def launch(self, template, instance_type=None, purpose=None, market="spot", documents=None, fleet="stage", **context):
+        """(allowed, why) for the instance that a launch from `template` creates."""
+        context = {"ec2:LaunchTemplate": TEMPLATE[template], "ec2:InstanceType": instance_type or TYPES[template],
+                   "aws:RequestTag/Purpose": "fcvm-fleet-" + (purpose or template), "aws:RequestTag/Fleet": fleet,
+                   "aws:RequestTag/Market": market, "ec2:InstanceMarketType": market, "aws:RequestedRegion": EAST, **context}
+        return allowed(documents or self.both, "ec2:RunInstances", arn("instance", "*"), {k: v for k, v in context.items() if v is not None})
+
+    def test_the_type_is_the_one_measured(self):
+        self.assertEqual(STARTS_TYPE, TYPES["starts"])
+
+    def test_each_template_launches_its_own_type_and_purpose_and_no_other(self):
+        every_type = [*TYPES.values(), "g5g.xlarge", "g5g.metal", "c8gd.metal-48xl", "c9gd.metal-24xl"]
+        own = {**{k: {v} for k, v in TYPES.items()}, "tile": {"g4dn.xlarge", "g5g.xlarge"}, "host": {"g4dn.metal", "g5g.metal"}}
+        for template in TYPES:
+            for instance_type in every_type:
+                for purpose in [*TYPES, "gpubox"]:
+                    with self.subTest(template=template, type=instance_type, purpose=purpose):
+                        ok, why = self.launch(template, instance_type, purpose)
+                        self.assertEqual(ok, instance_type in own[template] and purpose == template, why)
+
+    def test_the_two_fleet_denies_hold_for_every_other_type_and_purpose(self):
+        for instance_type in ("c8gd.metal-48xl", "c9gd.metal-24xl", "c9g.metal-48xl", "p5.48xlarge"):
+            self.assertIn("FleetTypesOnly", self.launch("starts", instance_type)[1]["Deny"])
+        for purpose in ("gpubox", "ami-builder"):
+            self.assertIn("FleetInstancesAreTagged", self.launch("starts", purpose=purpose)[1]["Deny"])
+
+    def test_the_starts_class_is_spot_only_and_the_others_keep_their_fallback(self):
+        self.assertTrue(self.launch("starts")[0])
+        # EC2's own market key was not among the keys of a recorded CreateFleet denial (fixtures/
+        # fcvm-fleet-create-fleet-context.json), so a launch without it must still work, and still be refused on demand.
+        self.assertTrue(self.launch("starts", **{"ec2:InstanceMarketType": None})[0])
+        self.assertFalse(self.launch("starts", market="on-demand")[0])
+        self.assertFalse(self.launch("starts", market="on-demand", **{"ec2:InstanceMarketType": None})[0])
+        self.assertFalse(self.launch("starts", **{"ec2:InstanceMarketType": "on-demand"})[0])
+        self.assertFalse(self.launch("starts", **{"aws:RequestTag/Market": None})[0])
+        for template in ("host", "renders", "tile"):
+            self.assertTrue(self.launch(template, market="on-demand")[0], template)
+
+    def test_a_starts_launch_uses_its_zones_group_and_image_kind(self):
+        image = {"ec2:Owner": ACCOUNT, "ec2:ResourceTag/Purpose": "fcvm-fleet", "ec2:ResourceTag/FleetImageKind": "renders",
+                 "ec2:ResourceTag/FleetImageValidated": "true", "ec2:ResourceTag/GuardHelperSHA256": "a" * 64, "ec2:Public": "false"}
+        def ask(resource, action="ec2:RunInstances", **context):
+            return allowed(self.both, action, resource, {"ec2:LaunchTemplate": TEMPLATE["starts"], **context})[0]
+        for kind in ("volume", "network-interface"):
+            self.assertTrue(ask(arn(kind, "*")), kind)
+        for action in ("ec2:RunInstances", "ec2:CreateFleet"):
+            for resource in (arn("subnet", SUBNETS[0]), arn("security-group", GROUP["starts"]), TEMPLATE["starts"]):
+                self.assertTrue(ask(resource, action), resource)
+            self.assertTrue(ask("arn:aws:ec2:us-east-1::image/ami-1", action, **image))
+            self.assertFalse(ask("arn:aws:ec2:us-east-1::image/ami-1", action, **{**image, "ec2:ResourceTag/FleetImageKind": "host"}))
+        self.assertFalse(ask(arn("subnet", SUBNETS[5])))
+        self.assertFalse(ask(arn("security-group", GROUP["host"])))
+
+    def test_it_terminates_and_reads_the_console_of_its_own_stacks_hosts_only(self):
+        for action, own in (("ec2:TerminateInstances", ("tile", "host", "renders", "starts")), ("ec2:GetConsoleOutput", ("starts",))):
+            for purpose in (*TYPES, "gpubox"):
+                for fleet in ("stage", "prod"):
+                    ok, why = allowed(self.both, action, arn("instance", "i-1"), {"ec2:ResourceTag/Purpose": "fcvm-fleet-" + purpose,
+                                      "ec2:ResourceTag/Fleet": fleet, "aws:RequestedRegion": EAST})
+                    scoped = fleet == "stage" or action == "ec2:GetConsoleOutput"  # the scope policy denies changes, not reads
+                    self.assertEqual(ok, purpose in own and scoped, (action, purpose, fleet, why))
+
+    def test_without_a_starts_template_nothing_of_the_class_is_granted(self):
+        for documents in (self.renders_only, self.neither):
+            self.assertNotRegex(json.dumps(documents), r"(?i)starts|c9gd")
+            self.assertFalse(self.launch("starts", documents=documents)[0])
+            self.assertTrue(self.launch("host", documents=documents)[0])
+        self.assertTrue(self.launch("renders", documents=self.renders_only)[0])
+        self.assertFalse(self.launch("renders", documents=self.neither)[0])
+
+    def test_the_policies_fit_iams_limits(self):
+        # 10,240 characters for a role's inline policies together (this is the only one), 6,144 for a managed policy,
+        # whitespace not counted.
+        size = {k: len(json.dumps(v, separators=(",", ":"))) for k, v in self.both.items()}
+        self.assertLessEqual(size["inline"], 10240)
+        self.assertLessEqual(size["classes"], 6144)
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)

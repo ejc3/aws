@@ -982,12 +982,13 @@ its journal, its two terminated m8gd.metal-24xl builders and its manifest (`"tra
 one arm64 image, the build record and every boot proof), copies its store to
 `factory/<input>/renders/store/` and its image to us-east-1, then moves
 `/fcvm-fleet/ami-release-renders` (`renders_amis` names the us-west-2 original and the us-east-1
-copy) and, once the renders host class exists, that class's launch template, under the same lock
+copy) and, once the renders host class exists, that class's launch template and the Starts host
+class's (the same image in another role, `AGENTS.md` "Starts host"), under the same lock
 and image-only template transaction as the pair. It never reads or writes the pair's pointer, copy
 record or templates, and the pair's publication never touches the renders track's. A critical
-renders release terminates renders hosts on an older image. Retention removes only the track's own
-copies and keeps its active and previous release and its template's image. A failed renders
-publication rolls its template back and leaves the previous renders image live.
+renders release terminates renders and Starts hosts on an older image. Retention removes only the
+track's own copies and keeps its active and previous release and its templates' image. A failed renders
+publication rolls its templates back and leaves the previous renders image live.
 
 The first production AMI seed runs under Terraform's backend lock. Before writing the pointer,
 the enabling apply rechecks the planned staging release version and describes the current and

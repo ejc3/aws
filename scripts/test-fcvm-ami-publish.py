@@ -4169,7 +4169,8 @@ class RendersPublisherTests(unittest.TestCase):
         self.assertIn("local.fcvm_ami_renders_templates", templates)
         self.assertIn('launch-template/none"]', templates)
         retire = re.split(r'Sid\s*= "RetireOldRendersHosts"', fleet, maxsplit=1)[1].split("} },\n", 1)[0]
-        for condition in ('"ec2:ResourceTag/Purpose" = "fcvm-fleet-renders"', '"ec2:InstanceType" = local.fcvm_ami_renders_type',
+        for condition in ('"ec2:ResourceTag/Purpose" = ["fcvm-fleet-renders", "fcvm-fleet-starts"]',
+                          '"ec2:InstanceType" = [local.fcvm_ami_renders_type, local.fcvm_fleet_starts_type]',
                           '"aws:RequestedRegion" = local.fcvm_ami_region'):
             self.assertIn(condition, retire)
         # The pair's retirement statement is the pair's alone.
@@ -4186,6 +4187,95 @@ class RendersPublisherTests(unittest.TestCase):
                       block("resource", "aws_lambda_permission\" \"fcvm_ami_renders_success"))
         # The pair's rule still matches the pair's project only.
         self.assertIn('"project-name" = [local.fcvm_ami_project]', block("resource", "aws_cloudwatch_event_rule\" \"fcvm_ami_success"))
+
+
+STARTS_TEMPLATE = "lt-" + "7" * 17
+
+
+class StartsPublisherTests(unittest.TestCase):
+    """The renders image's second template, the Starts host's: the renders publication moves both in one transaction,
+    only for an image whose Starts role passed its proof, and a critical release retires both classes' old hosts."""
+
+    def setUp(self):
+        RendersPublisherTests.setUp(self)
+        configured = json.loads(self.env["RENDERS_JSON"])
+        configured["templates"].append({"region": "us-east-1", "id": STARTS_TEMPLATE, "kind": "starts", "arch": "arm64"})
+        self.env["RENDERS_JSON"] = json.dumps(configured)
+        self.ec2.templates[STARTS_TEMPLATE] = {"default": 1, "versions": {1: {"LaunchTemplateId": STARTS_TEMPLATE, "VersionNumber": 1,
+            "VersionDescription": "terraform", "LaunchTemplateData": {"ImageId": self.old_copy, "UserData": "starts-userdata",
+                "InstanceType": "c9gd.metal-48xl", "SecurityGroupIds": ["renders-group"]}}}}
+        self.manifest["images"]["renders"]["validation"]["starts_unit"] = True
+        self.update_manifest()
+
+    pair_keys, publish, host = RendersPublisherTests.pair_keys, RendersPublisherTests.publish, RendersPublisherTests.host
+    update_manifest, publisher = PublisherTests.update_manifest, PublisherTests.publisher
+
+    def image_of(self, template):
+        template = self.ec2.templates[template]
+        return template["versions"][template["default"]]["LaunchTemplateData"]["ImageId"]
+
+    def test_a_renders_release_moves_both_templates_together(self):
+        self.assertEqual(self.publish(), {"status": "promoted", "generation": 2})
+        release = self.fleet_ssm.values["/release-renders"]
+        copied = release["renders_amis"]["us-east-1"]["arm64"]
+        self.assertNotEqual(copied, self.old_copy)
+        for template in (RENDERS_TEMPLATE, STARTS_TEMPLATE):
+            entry = self.ec2.templates[template]
+            self.assertEqual(entry["versions"][entry["default"]]["LaunchTemplateData"],
+                             {**entry["versions"][1]["LaunchTemplateData"], "ImageId": copied})
+            self.assertEqual(release["versions"]["us-east-1/" + template], entry["default"])
+        self.assertEqual(self.fleet_ssm.values["/release"], self.pair_release)
+
+    def test_either_template_failing_puts_both_back(self):
+        for failing in (RENDERS_TEMPLATE, STARTS_TEMPLATE):
+            with self.subTest(failing=failing):
+                self.setUp()
+                self.ec2.fail_select = failing
+                with self.assertRaisesRegex(MODULE.Refused, "copies are still pending"):
+                    self.publisher().run(copy.deepcopy(self.event))
+                self.ec2.available()
+                with self.assertRaises(MODULE.Refused):
+                    self.publisher().run(copy.deepcopy(self.event))
+                self.assertEqual([self.image_of(t) for t in (RENDERS_TEMPLATE, STARTS_TEMPLATE)], [self.old_copy] * 2)
+                self.assertEqual(self.fleet_ssm.values["/release-renders"], self.renders_release)
+
+    def test_an_image_without_the_starts_proof_moves_neither_template(self):
+        for value in (None, False):
+            with self.subTest(value=value):
+                self.setUp()
+                self.manifest["images"]["renders"]["validation"]["starts_unit"] = value
+                self.update_manifest()
+                with self.assertRaisesRegex(MODULE.Refused, "Starts"):
+                    self.publisher().run(copy.deepcopy(self.event))
+                self.assertEqual((self.ec2.created, self.ec2.copies), ([], []))
+                self.assertEqual(self.fleet_ssm.values["/release-renders"], self.renders_release)
+
+    def test_a_critical_release_retires_both_classes_old_hosts_and_no_mismatch(self):
+        self.main_ssm.values["/factory/renders/requests/" + self.input]["priority"] = "critical"
+        old = [("1", "renders", RENDERS_TEMPLATE, "m8gd.metal-24xl"), ("2", "starts", STARTS_TEMPLATE, "c9gd.metal-48xl")]
+        # A template's instance of the other class's type or Purpose is neither class's host.
+        others = [("3", "starts", RENDERS_TEMPLATE, "c9gd.metal-48xl"), ("4", "starts", STARTS_TEMPLATE, "m8gd.metal-24xl"),
+                  ("5", "renders", STARTS_TEMPLATE, "c9gd.metal-48xl"), ("6", "starts", "lt-" + "8" * 17, "c9gd.metal-48xl")]
+        for digit, kind, template, instance_type in old + others:
+            self.host("i-" + digit * 17, self.old_copy, kind, template, instance_type)
+        self.assertEqual(self.publish(), {"status": "promoted", "generation": 2})
+        self.assertEqual(sorted(self.ec2.terminated), ["i-" + "1" * 17, "i-" + "2" * 17])
+
+    def test_each_class_is_the_one_terraform_launches(self):
+        fleet = (SOURCE.parents[1] / "fcvm-fleet.tf").read_text()
+        for kind, (purpose, instance_type) in MODULE.RENDERS_CLASSES.items():
+            self.assertRegex(fleet, r'\n  fcvm_fleet_%s_type\s+= "%s"\n' % (kind, re.escape(instance_type)))
+            self.assertRegex(fleet, r'\n  fcvm_fleet_%s_purposes\s+= [^\n]*\["%s"\]' % (kind, purpose))
+
+    def test_only_one_template_of_each_kind_is_accepted(self):
+        renders, starts = json.loads(self.env["RENDERS_JSON"])["templates"]
+        for variant, templates in (("two-starts", [renders, starts, {**starts, "id": "lt-" + "6" * 17}]),
+                                   ("same-id", [renders, {**starts, "id": renders["id"]}]), ("starts-alone", [starts]),
+                                   ("other-region", [renders, {**starts, "region": "us-west-2"}]),
+                                   ("pair-kind", [renders, {**starts, "kind": "host"}])):
+            with self.subTest(variant=variant), mock.patch("builtins.print"):
+                env = {**self.env, "RENDERS_JSON": json.dumps({**json.loads(self.env["RENDERS_JSON"]), "templates": templates})}
+                self.assertIsNone(MODULE.Publisher(env, {}).renders)
 
 
 class CloudWatch:

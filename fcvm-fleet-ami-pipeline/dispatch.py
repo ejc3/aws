@@ -256,7 +256,7 @@ def renders_config(raw):
     if not (isinstance(value, dict) and set(value) == {"enabled", "templates", *names} and type(value["enabled"]) is bool
             and all(isinstance(value[name], str) and value[name] for name in names)
             and isinstance(value["templates"], list) and len(value["templates"]) <= 4
-            and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"} and t["kind"] == "renders"
+            and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"} and t["kind"] in ("renders", "starts")
                     and t["arch"] == "arm64" for t in value["templates"])):
         raise Refused("renders track configuration is outside its fixed scope")
     return value
