@@ -951,8 +951,10 @@ class DecisionTests(Fixture):
             self.assertEqual(len(self.list()), 2)
             self.session({"type": "assistant", "message": {"content": "in feature"}})
             self.assertEqual(self.listing()["kept"], {"claimed": 1})
-            # One line past the limit is not skipped: every name in the file then counts.
-            self.session({"type": "assistant", "message": {"content": "x" * 300_000 + " other"}})
+            # One line past the limit is not skipped: every name in the file then counts, whatever its date.
+            self.session({"type": "assistant", "message": {"content": "x" * 300_000 + " other"}},
+                         when=self.later - 20 * DAY)
+            os.utime(self.home / ".claude/projects/x/s.jsonl", (self.later, self.later))
             self.assertEqual(self.listing()["kept"], {"claimed": 2})
 
     def test_an_unreadable_record_stops_the_listing(self):
