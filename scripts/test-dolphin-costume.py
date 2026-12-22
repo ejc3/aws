@@ -101,5 +101,48 @@ class CostumeStageTests(unittest.TestCase):
         self.assertNotIn("token", block('output "dolphin_costume"').lower().replace("connector token", ""))
 
 
+class ArchiveTests(unittest.TestCase):
+    """dolphin-costume-archive.tf, compared whole: a wider bucket, a second exception or another way in fails here."""
+    KEEP = (ROOT / "dolphin-costume-archive.tf").read_text()
+
+    def squeezed(self, header):
+        return re.sub(r"\s+", "", block(header, self.KEEP))
+
+    def test_every_version_stays_for_everybody_but_one_role(self):
+        self.assertIn(
+            'costume_archive_arn="arn:aws:s3:::dolphin-costume-archive-${local.dolphin_account_id}"'
+            'costume_archive_keep={Version="2012-10-17"Statement=['
+            '{Sid="VersionsGoByOneRoleOnly"Effect="Deny"Principal="*"Action="s3:DeleteObjectVersion"'
+            'Resource="${local.costume_archive_arn}/*"'
+            'Condition={ArnNotEquals={"aws:PrincipalArn"=aws_iam_role.costume_archive_purge.arn}}},'
+            '{Sid="TheBucketKeepsEveryVersion"Effect="Deny"Principal="*"'
+            'Action=["s3:DeleteBucket","s3:PutBucketVersioning","s3:PutLifecycleConfiguration"]'
+            'Resource=local.costume_archive_arn},]}', self.squeezed("locals"))
+
+    def test_it_is_on_the_dolphin_account_alone(self):
+        self.assertIn('type="RESOURCE_CONTROL_POLICY"content=jsonencode(local.costume_archive_keep)',
+                      self.squeezed('resource "aws_organizations_policy" "costume_archive_keep"'))
+        self.assertIn("policy_id=aws_organizations_policy.costume_archive_keep.idtarget_id=aws_organizations_account.dolphin.id}",
+                      self.squeezed('resource "aws_organizations_policy_attachment" "costume_archive_keep"'))
+        everywhere = "\n".join(p.read_text() for p in ROOT.glob("*.tf"))
+        self.assertEqual(everywhere.count("aws_organizations_policy.costume_archive_keep.id"), 1)
+
+    def test_only_the_jumpbox_takes_the_role_for_an_hour_at_most(self):
+        role = self.squeezed('resource "aws_iam_role" "costume_archive_purge"')
+        self.assertIn('Statement=[{Effect="Allow"Principal={AWS=aws_iam_role.jumpbox_admin[0].arn}Action="sts:AssumeRole"}]', role)
+        self.assertRegex(role, r"max_session_duration=3600(#|\D)")
+        self.assertNotIn("provider", role)  # in the management account: the Dolphin account's administrator cannot change it
+
+    def test_the_role_reads_the_list_and_deletes_versions_and_nothing_else(self):
+        self.assertIn(
+            'Statement=[{Effect="Allow"Action="s3:GetObject"'
+            'Resource="arn:aws:s3:::dolphin-costume-${local.dolphin_account_id}/data/purge/*"},'
+            '{Effect="Allow"Action="s3:ListBucketVersions"Resource=local.costume_archive_arn},'
+            '{Effect="Allow"Action="s3:DeleteObjectVersion"Resource="${local.costume_archive_arn}/*"},]',
+            self.squeezed('resource "aws_iam_role_policy" "costume_archive_purge"'))
+        self.assertEqual(re.findall(r'^resource "(\w+)"', self.KEEP, re.M),
+                         ["aws_organizations_policy", "aws_organizations_policy_attachment", "aws_iam_role", "aws_iam_role_policy"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)
