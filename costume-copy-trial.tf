@@ -12,8 +12,9 @@
 # (One rule for the whole bucket and only the deny would not do: S3 marks what it is refused as failed, and expires
 # nothing so marked, so Hold'em's own clean-up would stop.)
 #
-# Every role here reaches the trial's buckets and nothing else: each has one inline policy, and no production bucket's
-# policy names any of them. The two the script uses can be assumed from this account's administration only.
+# Every role here reaches the trial's buckets and nothing else, but for one thing: the script's role can create a batch
+# job (as the trial's batch role only) and read the state of any batch job in the constellation account, which has no
+# other today. Each has one inline policy, and no production bucket's policy names any of them. The two the script uses can be assumed from this account's administration only.
 
 locals {
   costume_copy_trial_ways = toset(["not", "prefixes"])
@@ -185,7 +186,9 @@ resource "aws_iam_role_policy" "costume_copy_trial_operator" {
       },
       { Effect = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::${local.costume_copy_trial.work}" },
       { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = "arn:aws:s3:::${local.costume_copy_trial.work}/*" },
-      { Effect = "Allow", Action = ["s3:CreateJob", "s3:DescribeJob"], Resource = "*" },
+      # Creating a job can't be tied to a bucket; what a job may touch is the role passed to it, just below.
+      { Effect = "Allow", Action = "s3:CreateJob", Resource = "*" },
+      { Effect = "Allow", Action = "s3:DescribeJob", Resource = "arn:aws:s3:${var.aws_region}:${local.constellation_account_id}:job/*" },
       {
         Effect   = "Allow"
         Action   = "iam:PassRole"

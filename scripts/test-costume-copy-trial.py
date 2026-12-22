@@ -40,8 +40,10 @@ EXPECTED = [
      '"arn:aws:s3:::${local.costume_copy_trial.work}"'),
     ('"s3:PutObject"',
      '"arn:aws:s3:::${local.costume_copy_trial.work}/reports/*"'),
-    ('["s3:CreateJob","s3:DescribeJob"]',
+    ('"s3:CreateJob"',
      '"*"'),
+    ('"s3:DescribeJob"',
+     '"arn:aws:s3:${var.aws_region}:${local.constellation_account_id}:job/*"'),
     ('["s3:GetObject","s3:GetObjectVersion","s3:PutObject","s3:DeleteObject","s3:DeleteObjectVersion"]',
      '[forainlocal.costume_copy_trial_source_arns:"${a}/*"]'),
     ('["s3:GetObject","s3:GetObjectVersion"]',
@@ -151,7 +153,7 @@ class S3:
         return out
 
     def list_objects_v2(self, Bucket, Prefix):
-        return {"Contents": [{"Key": k} for k in self.reports if k.startswith(Prefix)]}
+        return {"Contents": [{"Key": k} for k in [*self.reports, *self.work] if k.startswith(Prefix)]}
 
     def get_object(self, Bucket, Key, VersionId=None):
         if Bucket == CONF["work"]:
@@ -171,6 +173,8 @@ class S3:
             left_out |= row["key"].startswith("holdem/") and "listed" not in self.faults
             if not left_out:
                 self._live(bucket, row, listed=True)
+            if self.jobs == 2 and "refuses-again" in self.faults:
+                left_out = True
             lines.append([bucket, key, vid, "failed" if left_out else "succeeded", "NotEligible" if left_out else "", "200", ""])
         out = io.StringIO()
         csv.writer(out).writerows(lines)
@@ -191,7 +195,7 @@ class S3:
 def run(way, *faults):
     s3 = S3(faults)
     s3.versioning[CONF["copy"][way]] = "Enabled"
-    trial.fill(s3, CONF["source"][way], many=501, large=2)
+    trial.fill(lambda: s3, CONF["work"], way, CONF["source"][way], many=501, large=2)
     s3.expire(CONF["source"][way])
     return trial.copy(s3, CONF, way)
 
@@ -199,7 +203,7 @@ def run(way, *faults):
 class TheReport(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        trial.LARGE_BYTES, trial.MANY_BYTES = 100, 20
+        trial.LARGE_BYTES, trial.MANY_BYTES, trial.SPREAD, trial.SETTLE = 100, 20, 0, 0
 
     def no(self, report):
         return [q for q, yes in report["answers"].items() if not yes]
@@ -215,7 +219,7 @@ class TheReport(unittest.TestCase):
     def test_an_expired_clip_that_shows_up_again_is_said(self):
         report = run("not", "expiry")
         self.assertEqual(self.no(report), [
-            "delete markers made by S3's own expiry came across", "a plain read finds the same files on both sides",
+            "delete markers made by S3's own expiry came across", "the newest version of every file is the same on both sides",
             "after changes made during the copy, both sides are the same again"])
         self.assertEqual([key for key, _ in report["found on one side only"]], [f"expire/clip-{i}" for i in range(5)])
         self.assertEqual(report["jobs"]["first"]["tasks"]["failed NotEligible"], 5)
@@ -231,12 +235,52 @@ class TheReport(unittest.TestCase):
 
     def test_the_named_prefixes_cover_all_that_fill_writes_but_holdem(self):
         s3 = S3()
-        trial.fill(s3, "b", many=501, large=2)
+        trial.fill(lambda: s3, CONF["work"], "x", "b", many=501, large=2)
         left = {r["key"] for r in s3.buckets["b"] if not r["key"].startswith(tuple(trial.PREFIXES))}
         self.assertEqual(left, {"holdem/rooms/A.json", "holdem/x"})
 
     def test_a_retry_that_makes_another_version_the_newest_is_said(self):
-        self.assertIn("running the copy again changed nothing", self.no(run("prefixes", "retry")))
+        self.assertIn("running the copy again copied the same again, and changed nothing", self.no(run("prefixes", "retry")))
+
+    def test_a_retry_that_copied_nothing_is_no_yes(self):
+        self.assertEqual(self.no(run("not", "refuses-again")), ["running the copy again copied the same again, and changed nothing"])
+
+    def test_a_job_that_reports_fewer_tasks_than_asked_is_no_yes(self):
+        self.assertTrue(trial.all_said({"asked": 2, "tasks": {"failed A": 1, "failed B": 1}}, ["failed A", "failed B"]))
+        self.assertFalse(trial.all_said({"asked": 3, "tasks": {"failed A": 2}}, ["failed A"]))
+        self.assertFalse(trial.all_said({"asked": 2, "tasks": {"failed A": 1, "succeeded": 1}}, ["failed A"]))
+
+    def test_two_markers_in_the_other_order_are_seen(self):
+        row = lambda vid, latest: {"key": "k", "id": vid, "latest": latest, "marker": True}
+        self.assertNotEqual(trial.newest([row("1", False), row("2", True)]), trial.newest([row("1", True), row("2", False)]))
+
+    def test_a_fill_that_stopped_begins_again_and_is_not_ready_before(self):
+        s3, bucket = S3(), CONF["source"]["not"]
+        put, count = s3.put_object, []
+
+        def breaks(**k):
+            count.append(1)
+            if len(count) == 60:
+                raise ConnectionError("cut")
+            return put(**k)
+        s3.put_object = breaks
+        with self.assertRaises(ConnectionError):
+            trial.fill(lambda: s3, CONF["work"], "not", bucket, many=501, large=2)
+        s3.expire(bucket)
+        self.assertFalse(trial.filled(s3, CONF["work"], "not"))
+        self.assertIsNone(trial.copy(s3, CONF, "not"))
+        self.assertEqual(trial.fill(lambda: s3, CONF["work"], "not", bucket, many=501, large=2), "filled")
+        self.assertEqual(trial.fill(lambda: s3, CONF["work"], "not", bucket, many=501, large=2), "was filled already")
+
+    def test_a_fill_that_made_the_wrong_versions_says_so(self):
+        s3 = S3()
+        change = s3.put_bucket_versioning
+        s3.put_bucket_versioning = lambda Bucket, VersioningConfiguration: change(Bucket, VersioningConfiguration)
+        s3.get_bucket_versioning = lambda Bucket: {"Status": s3.versioning.get(Bucket)}
+        add = s3._add
+        s3._add = lambda bucket, key, body, marker, vid=None, at=None: add(bucket, key, body, marker, "late" if marker and key == "null-id/marker" else vid, at)
+        with self.assertRaises(SystemExit):
+            trial.fill(lambda: s3, CONF["work"], "not", "b", many=501, large=2)
 
     def test_a_late_change_that_arrives_wrong_is_said(self):
         self.assertEqual(self.no(run("prefixes", "late")), ["after changes made during the copy, both sides are the same again"])
@@ -244,7 +288,7 @@ class TheReport(unittest.TestCase):
     def test_a_mark_that_never_comes_loses_no_answer(self):
         s3, wait = S3(), trial.wait
         s3.versioning[CONF["copy"]["prefixes"]] = "Enabled"
-        trial.fill(s3, CONF["source"]["prefixes"], many=501, large=2)
+        trial.fill(lambda: s3, CONF["work"], "prefixes", CONF["source"]["prefixes"], many=501, large=2)
         s3.expire(CONF["source"]["prefixes"])
 
         def never(what, look, every=10, guard=0):
@@ -268,8 +312,9 @@ class TheReport(unittest.TestCase):
         self.assertIn("every file kept its version id, date and content", self.no(run("prefixes", "dates")))
 
     def test_a_kind_that_was_never_there_is_not_a_yes(self):
+        nothing = {"asked": 0, "tasks": {}}
         none, same = trial.compare([], []), {"source": [], "copy": []}
-        said = trial.answers(none, none, {"first": same, "last": same, "holdem_job": {}, "holdem_mark": "none", "retry_changed_nothing": True,
+        said = trial.answers(none, none, {"first": same, "last": same, "holdem_job": nothing, "retry_job": nothing, "first_job": nothing, "holdem_mark": "none", "retry_changed_nothing": True,
                                           "late_arrived": True, "deleted_for_good": []})
         self.assertFalse(said["nothing under holdem/ crossed, whether changed, deleted or named in a list"])
         self.assertFalse(said["files with the id null came across"])
