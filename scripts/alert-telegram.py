@@ -371,7 +371,9 @@ def sweep(table, token, chat, now):
         name, account = item.get("name"), item.get("account", "")
         outcome = "cleared"
         if name and (not MAIN_ACCOUNT or account in ("", MAIN_ACCOUNT)):
-            found = cloudwatch(item.get("region") or HOME_REGION).describe_alarms(AlarmNames=[name])
+            # Without AlarmTypes, CloudWatch answers with metric alarms alone.
+            found = cloudwatch(item.get("region") or HOME_REGION).describe_alarms(
+                AlarmNames=[name], AlarmTypes=["MetricAlarm", "CompositeAlarm"])
             alarms = found.get("MetricAlarms", []) + found.get("CompositeAlarms", [])
             current = alarms[0] if alarms else {}
             since = current.get("StateTransitionedTimestamp") or current.get("StateUpdatedTimestamp")

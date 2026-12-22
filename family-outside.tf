@@ -3,8 +3,8 @@
 # WHY (dolphin-labs #8006, a condition before the first real household): nothing told anybody when Family's staging was
 # away. Staging gets it first. Production's own copy will send to its own family-alerts topic.
 #
-# WHAT: scripts/family-outside.py every minute, as two functions: one on Lambda's own network (IPv4), and one in a small
-# network that has IPv6 only on its way out, so that it cannot fall back to IPv4. Each asks, on Family's public address:
+# WHAT: scripts/family-outside.py every minute, as two functions: one on Lambda's own network (IPv4), and one in two small
+# subnets whose only way out is IPv6, so that it cannot fall back to IPv4. Each asks, on Family's public address:
 #   api   /healthz, which says family: on
 #   sync  the sync service's connection path without a connection. zero-cache itself answers that with a 404 in its own
 #         JSON; with zero-cache away, the tunnel answers 502, and for any other path a 404 without JSON.
@@ -41,36 +41,36 @@ data "archive_file" "family_outside" {
   }
 }
 
-# ------------------------------------------------------------ the network with IPv6 only on its way out
-data "aws_availability_zones" "family_outside" {
-  state = "available"
-}
-
-resource "aws_vpc" "family_outside" {
-  cidr_block                       = "10.93.0.0/24"
-  assign_generated_ipv6_cidr_block = true
-  enable_dns_support               = true
-  tags                             = { Name = "family-outside" }
+# ------------------------------------------------------------ the subnets with IPv6 only on their way out
+# In the primary VPC (main.tf), not one of their own: us-west-1 has 4 of its 5 VPCs, and this one already has its flow log
+# (security-monitoring.tf) and an emptied default group (default-security-groups.tf). As games-multiplayer.tf does, the
+# /24's number is the /64's too, and the subnets have their own route table: no internet gateway, no peer.
+locals {
+  family_outside_subnets = {
+    a = { az = aws_subnet.subnet_a.availability_zone, index = 72 }
+    b = { az = aws_subnet.subnet_b.availability_zone, index = 73 }
+  }
 }
 
 resource "aws_egress_only_internet_gateway" "family_outside" {
-  vpc_id = aws_vpc.family_outside.id
+  vpc_id = local.vpc_id
   tags   = { Name = "family-outside" }
 }
 
 resource "aws_subnet" "family_outside" {
-  count                           = 2
-  vpc_id                          = aws_vpc.family_outside.id
-  availability_zone               = data.aws_availability_zones.family_outside.names[count.index]
-  cidr_block                      = cidrsubnet(aws_vpc.family_outside.cidr_block, 2, count.index)
-  ipv6_cidr_block                 = cidrsubnet(aws_vpc.family_outside.ipv6_cidr_block, 8, count.index)
+  for_each                        = local.family_outside_subnets
+  vpc_id                          = local.vpc_id
+  availability_zone               = each.value.az
+  cidr_block                      = cidrsubnet(data.aws_vpc.selected.cidr_block, 8, each.value.index)
+  ipv6_cidr_block                 = cidrsubnet(aws_vpc_ipv6_cidr_block_association.main.ipv6_cidr_block, 8, each.value.index)
   assign_ipv6_address_on_creation = true
-  tags                            = { Name = "family-outside-${count.index}" }
+  map_public_ip_on_launch         = false
+  tags                            = { Name = "family-outside-${each.key}" }
 }
 
-# No 0.0.0.0/0: an IPv4 connection from here goes nowhere.
+# No 0.0.0.0/0: an IPv4 connection from here to the internet goes nowhere.
 resource "aws_route_table" "family_outside" {
-  vpc_id = aws_vpc.family_outside.id
+  vpc_id = local.vpc_id
   route {
     ipv6_cidr_block        = "::/0"
     egress_only_gateway_id = aws_egress_only_internet_gateway.family_outside.id
@@ -79,15 +79,15 @@ resource "aws_route_table" "family_outside" {
 }
 
 resource "aws_route_table_association" "family_outside" {
-  count          = 2
-  subnet_id      = aws_subnet.family_outside[count.index].id
+  for_each       = aws_subnet.family_outside
+  subnet_id      = each.value.id
   route_table_id = aws_route_table.family_outside.id
 }
 
 resource "aws_security_group" "family_outside" {
   name        = "family-outside"
   description = "family-outside: HTTPS out over IPv6, nothing in"
-  vpc_id      = aws_vpc.family_outside.id
+  vpc_id      = local.vpc_id
   ingress     = []
   egress {
     from_port        = 443
@@ -177,7 +177,7 @@ resource "aws_lambda_function" "family_outside" {
   dynamic "vpc_config" {
     for_each = each.key == "IPv6" ? [1] : []
     content {
-      subnet_ids                  = aws_subnet.family_outside[*].id
+      subnet_ids                  = [for subnet in aws_subnet.family_outside : subnet.id]
       security_group_ids          = [aws_security_group.family_outside.id]
       ipv6_allowed_for_dual_stack = true
     }

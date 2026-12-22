@@ -147,6 +147,12 @@ class FamilyOutside(unittest.TestCase):
     def test_the_ipv6_function_has_no_way_out_over_ipv4(self):
         self.assertNotRegex(re.sub(r"#.*", "", TF), r"0\.0\.0\.0/0|aws_internet_gateway|nat_gateway")
 
+    def test_it_lives_in_the_primary_vpc_behind_its_own_routes(self):
+        code = re.sub(r"#.*", "", TF)
+        self.assertNotIn('resource "aws_vpc"', code)  # one of its own needs a flow log and an emptied default group
+        self.assertIn("route_table_id = aws_route_table.family_outside.id", code)
+        self.assertNotIn("peering", code)
+
     def test_silence_is_a_failure_and_only_the_one_alarm_sends(self):
         single = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside" \{.*?\n\}', TF, re.S).group(0)
         whole = re.search(r'resource "aws_cloudwatch_composite_alarm" "family_outside" \{.*?\n\}', TF, re.S).group(0)

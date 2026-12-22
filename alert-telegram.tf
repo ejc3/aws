@@ -106,11 +106,12 @@ resource "aws_iam_role_policy" "alert_telegram" {
         Resource = aws_dynamodb_table.alert_telegram.arn
       },
       {
-        # The sweep asks whether an alarm whose mute ended is still in ALARM. Read-only, this account's alarms.
+        # The sweep asks whether an alarm whose mute ended is still in ALARM. Read-only. On everything, because AWS returns
+        # composite alarms (family-outside.tf) to nobody whose permission is narrower.
         Sid      = "ReadAlarmStates"
         Effect   = "Allow"
         Action   = "cloudwatch:DescribeAlarms"
-        Resource = "arn:aws:cloudwatch:*:${data.aws_caller_identity.current.account_id}:alarm:*"
+        Resource = "*"
       },
       {
         Sid      = "WriteItsOwnLogs"
