@@ -31,13 +31,13 @@ def check_event(event):
         raise ValueError("Expected a release action")
     action = event.get("action")
     fields = {"action", "run_number"}
-    if action in ("promote", "promote_settings"):
+    if action in ("promote", "promote_settings", "confirm_bootstrap"):
         fields |= {"commit", "digest"}
         if not is_commit(event.get("commit")) or not is_digest(event.get("digest")):
-            raise ValueError("Promotion requires a full commit and SHA-256 image digest")
+            raise ValueError("This action requires a full commit and SHA-256 image digest")
         if action == "promote_settings":
             fields.add("task_definition")
-    elif action not in ("promote_previous", "confirm_bootstrap", "confirm", "rollback"):
+    elif action not in ("promote_previous", "confirm", "rollback"):
         raise ValueError("Unknown Family production release action")
     if event.keys() != fields:
         raise ValueError("Unexpected fields for this release action")
@@ -61,7 +61,19 @@ class Release:
         self.task_role = role_prefix
         self.execution_role = f"{role_prefix}-execution"
 
+    def status(self):
+        """Who owns the release and what was last confirmed, for a workflow deciding what to ask. Changes nothing."""
+        record = self.journal.get_item(Key={"service": FAMILY}, ConsistentRead=True).get("Item")
+        if not record:
+            return {"phase": "none"}
+        return {
+            "run_number": int(record["run_number"]), "phase": record["phase"],
+            "last_good": record["last_good"]["commit"], "previous_good": record.get("previous_good", {}).get("commit"),
+        }
+
     def dispatch(self, event):
+        if event == {"action": "status"}:
+            return self.status()
         check_event(event)
         # Invocation is serialized by the function's reserved concurrency. Persist
         # the task revision before any update that can change the running service.
@@ -87,7 +99,7 @@ class Release:
                 raise ValueError("The same run cannot change its release")
         else:
             if not self.finished(current):
-                raise ValueError("Complete or roll back the previous workflow run first")
+                raise ValueError(f"Complete or roll back workflow run {int(current['run_number'])} first")
             current = self.prepare(event, current)
 
         if current["phase"] in ("prepared", "submitting"):
@@ -114,6 +126,8 @@ class Release:
         _, image, tags = self.task_definition(revision)
         digest = image.removeprefix(f"{self.repository_uri}@")
         commit = tags.get("FamilyCommit")
+        if (commit, digest) != (event["commit"], event["digest"]):
+            raise ValueError("The running task is not the release that was checked")
         self.check_proof(commit, digest)
         return self.save({
             "service": FAMILY, "run_number": event["run_number"], "request": event,

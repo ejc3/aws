@@ -324,11 +324,25 @@ Before enabling it, run `aws lambda get-account-settings` in the production acco
 one slot, and AWS refuses that when the account's `UnreservedConcurrentExecutions` would fall below its minimum. New
 accounts can start with a quota that low: if so, raise "Concurrent executions" in Service Quotas first.
 
+**Database snapshots.** A release that changes the database script takes a snapshot first. `family-prod-snapshot-expiry`
+runs twice a day. It deletes direct snapshots of `family-prod` with the workflow's reserved
+`family-prod-predeploy-<run>-<attempt>` names after 7 days. Use a different name for a manual backup.
+The cleanup retains copies and snapshots of other instances for operator review. A day without a clean run
+raises its alarm. A run fails if a release-named snapshot passes seven days and RDS metadata cannot confirm
+its origin or deletion fails. It also fails if a snapshot lacks its original creation time, if another manual
+snapshot holds data older than 28 days, or if a snapshot came from a restored
+database whose rows may predate the restore. If a restored database takes over the `family-prod` name,
+reconcile pending deletions against the restore point before resuming releases. RDS snapshot times
+alone cannot establish the age of restored rows. Give snapshots copied outside `us-west-1` their
+own deletion deadline to meet the 37-day promise. It reaches the owner through `family-alerts`, so turn
+`family_prod_alerts_enabled` on before production holds real data.
+
 Before the first release, check:
 
 - GitHub shows `family-prod` and `family-stage-proof` with `main` as their only deployment branch and no reviewer.
 - The production workflow on `main` can assume `family-prod-api-ci`. A branch, and another workflow that names the
   environment, are refused.
+- `family-prod-snapshot-expiry` runs clean when invoked by hand, and its alarm names the `family-alerts` topic.
 - The function has one reserved slot, and a synchronous `{"action":"barrier"}` returns `{"phase":"drained"}`.
 - In the rollback drill, asking ECS for the revision it already runs returns the existing deployment's ID and restarts
   nothing. The broker relies on that when it recovers an unanswered release.

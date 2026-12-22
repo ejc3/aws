@@ -168,7 +168,10 @@ class ReleaseTests(unittest.TestCase):
             commit: {"commit": commit, "digest": digest, "stage_run_id": str(i)}
             for i, (commit, digest) in enumerate(IMAGES.items(), 1)
         })
-        self.dispatch("confirm_bootstrap", 1)
+        self.confirm_bootstrap()
+
+    def confirm_bootstrap(self, commit=BASE):
+        return self.dispatch("confirm_bootstrap", 1, commit=commit, digest=IMAGES[commit])
 
     def dispatch(self, action, run=2, **fields):
         # Create a fresh handler instance for every request. Only AWS state survives.
@@ -228,8 +231,31 @@ class ReleaseTests(unittest.TestCase):
             self.promote()
         del self.tested.items[BASE]
         with self.assertRaisesRegex(ValueError, "no successful staging smoke receipt"):
-            self.dispatch("confirm_bootstrap", 1)
+            self.confirm_bootstrap()
         self.assertEqual(self.ecs.updated, [])
+
+    def test_status_says_who_owns_the_release_and_changes_nothing(self):
+        def status():
+            before = copy.deepcopy(self.journal.items)
+            told = Release(self.ecr, None, self.journal, self.tested, "family-prod/api", REPO, SERVICE).dispatch({"action": "status"})
+            self.assertEqual(self.journal.items, before)
+            return told
+
+        self.assertEqual(status(), {"run_number": 1, "phase": "confirmed", "last_good": BASE, "previous_good": None})
+        self.promote()
+        self.assertEqual(status(), {"run_number": 2, "phase": "submitted", "last_good": BASE, "previous_good": None})
+        self.dispatch("confirm")
+        self.assertEqual(status(), {"run_number": 2, "phase": "confirmed", "last_good": NEXT, "previous_good": BASE})
+        self.journal = Table()
+        self.assertEqual(status(), {"phase": "none"})
+
+    def test_the_bootstrap_confirmed_is_the_one_that_was_checked(self):
+        self.journal = Table()
+        with self.assertRaisesRegex(ValueError, "not the release that was checked"):
+            self.confirm_bootstrap(NEXT)
+        self.assertEqual(self.journal.items, {})
+        # A lost answer can be asked for again.
+        self.assertEqual(self.confirm_bootstrap(), self.confirm_bootstrap())
 
     def test_a_wrong_tag_does_not_block_a_digest_uploaded_under_another_tag(self):
         self.ecr.images[NEXT] = IMAGES[THIRD]
@@ -259,7 +285,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
         self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
         self.assertEqual(self.ecs.current, TASK + "1")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.ecs.reported_revision = None
         self.assertEqual(self.dispatch("rollback")["phase"], "rolled_back")
@@ -276,7 +302,7 @@ class ReleaseTests(unittest.TestCase):
             self.promote()
         with self.assertRaisesRegex(ValueError, "Only a submitted release"):
             self.dispatch("confirm")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(NEXT, 3)
         self.assertEqual(self.ecs.updated, [TASK + "2"])
 
@@ -369,7 +395,7 @@ class ReleaseTests(unittest.TestCase):
         self.promote()
         with self.assertRaisesRegex(ValueError, "not running and healthy"):
             self.dispatch("confirm")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         # The restored release is as broken as before, so it is never called rolled back.
         self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
@@ -384,7 +410,7 @@ class ReleaseTests(unittest.TestCase):
             self.dispatch("rollback")
         self.ecs.lost_request = False
         self.ecs.reported_revision = TASK + "1"  # A stale read is not an acknowledgement.
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.assertEqual(self.ecs.updated, [TASK + "2", TASK + "1"])
 
@@ -456,7 +482,7 @@ class ReleaseTests(unittest.TestCase):
         self.promote()
         self.ecs.rollout = "IN_PROGRESS"
         self.assertEqual(self.dispatch("rollback")["phase"], "rolling_back")
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.ecs.rollout = "FAILED"
         self.assertEqual(self.promote(THIRD, 3)["phase"], "submitted")
@@ -543,7 +569,7 @@ class ReleaseTests(unittest.TestCase):
         self.promote()
         with self.assertRaisesRegex(ValueError, "same run cannot change"):
             self.promote(THIRD)
-        with self.assertRaisesRegex(ValueError, "previous workflow run first"):
+        with self.assertRaisesRegex(ValueError, "roll back workflow run 2 first"):
             self.promote(THIRD, 3)
         self.dispatch("confirm")
         self.promote(THIRD, 3)
