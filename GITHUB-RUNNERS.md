@@ -907,8 +907,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   in for asking again, so on that path the lock is held for no GitHub call; a refusal at a cap, or for a job that has a host, with a listing over 5 s
   old is checked once more against a new one. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
   holder. A decision waits for the lock while its invocation has time for a launch, then stops as at its deadline
-  (`LaunchRefusals`, `Reason=decision-lock`); each delivery logs its wait and hold (`decision lock`). Claims and locks
-  are released only by the nonce that took them.
+  (`LaunchRefusals`, `Reason=decision-lock`; 10 in five minutes alarm); each delivery logs its wait and hold (`decision
+  lock`). Claims and locks are released only by the nonce that took them.
   For `ejc3/imagine`, `ejc3/constellation` and the dolphin repos the cap is set by their [budget bucket](#budget-buckets):
   512 vCPUs and 64 hosts each while the bucket is healthy, their throttled host caps (Imagine 8, constellation 4,
   `dolphin-labs` 8, `dolphin-films`, `dolphin-maps` and `dolphin-family` 2) and one vCPU cap for the whole group while it is
@@ -1369,6 +1369,21 @@ live WebKit page asks for `[self-hosted, macOS, bare-metal]`. `bare-metal` is on
 machines and on nothing else: today `macrun-unit-06` and `macrun-unit-17`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
 login; `--dry-run` shows what it would change), and refuses a holder that carries `tart-vm`, the label
 `scripts/mac-vm-setup.sh` gives every VM runner it registers. A new bare-metal Mac joins the script's `HOLDERS`.
+
+To onboard a new rented MacRun unit safely without breaking simulator jobs (#1466, #1468), run
+`scripts/macrun-setup.sh macrun-unit-NN runner@<tailscale-ip>`:
+
+1. `--provision` installs the pool's Homebrew toolchain (`python@3.12`, `node@22`, `pnpm`, `scons`, `awscli`, `ffmpeg`,
+   `xcodegen`, `cocoapods`, `fastlane`, `sdl2-compat`, `sdl3`), pinned `rustup` + Rust `1.99.1` and Apple/wasm targets,
+   and the `iOS 26.5` simulator runtime, and writes `~/actions-runner/.env` and `.path`.
+2. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
+   dolphin-labs' workflows pin (27.2, 27B52) to be the selected one, creates and boots a throwaway
+   `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), and confirms zero code-signing identities.
+3. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
+   (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
+4. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
+   `ios-audio`, and `bare-metal`; then add the unit to `runner-app.tf`, `scripts/simulator-listeners.sh`, and
+   `scripts/bare-metal-runners.sh`.
 
 ### `ejc3/imagine`
 

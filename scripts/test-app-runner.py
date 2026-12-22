@@ -1397,7 +1397,10 @@ class ParallelDeliveryTests(unittest.TestCase):
         self.assertEqual(self.lock_refusals(app), [1])
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" \{.*?\n\}', APP_TF, re.S)
         self.assertIsNotNone(alarm)
-        self.assertIn('dimensions          = { Reason = "decision-lock" }', alarm.group())
+        # 5 in five minutes was a normal hour's most; one burst that kept jobs waiting had 21 (#1465).
+        for line in ('dimensions          = { Reason = "decision-lock" }', "threshold           = 10", "evaluation_periods  = 1",
+                     "period              = 300", 'statistic           = "Sum"'):
+            self.assertIn(line, alarm.group())
 
     def test_a_stale_job_record_is_reread_under_the_lock_after_a_long_lock_wait(self):
         # #1404: a delivery that waited > LOCK_STALE_RECORD_SECONDS for the lock re-checks GitHub under the lock

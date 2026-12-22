@@ -2664,7 +2664,7 @@ on the machine: the toolchain, the attached iPhones and the development-signing 
 A LaunchAgent rewrites it hourly, so its device list stays current. It says how to sign a device build
 here (the login keychain refuses SSH sessions), and that a real-device check is the agent's to run on the
 attached phones (`devicectl` does not list App Store or TestFlight apps). After a merge that changes
-`scripts/mac-setup.sh` or `scripts/mac/`, the PR watch re-runs `scripts/mac-setup.sh mini` on fcvm-arm (the
+`scripts/mac-setup.sh`, `scripts/mac/` or `scripts/claude-allow-bash-hook.*`, the PR watch re-runs `scripts/mac-setup.sh mini` on fcvm-arm (the
 jumpbox has no route to the mini).
 
 Give each task its own checkout and build products. To build an exact committed Swift package from a
@@ -5165,6 +5165,7 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 | The metal boxes' box tools (pbox, gbox, wbox, codex-restart) kept equal to main daily, not only at boot | `metal-box-tools.tf` |
 | The Macs' agent tools and the pinned Peekaboo | `scripts/mac-setup.sh`, `scripts/mac/` (`peekaboo-install.sh` holds the pin) |
 | The dev accounts' agent instructions: AGENTS.md from ejc3/agents-md, and `~/.claude/local.md` from administration-only secrets (never in git) | `agents-md.tf`, `agent-local-md.tf` |
+| The owner's hook that answers Claude Code's Bash approval prompts, on the owner's three dev accounts and own Macs; how to remove it is in `AGENTS.md` | `claude-allow-bash-hook.tf`, `scripts/claude-allow-bash-hook.pl` (what it decides), `scripts/claude-allow-bash-hook.py` (the installer), `scripts/mac-setup.sh` |
 | Colton Games' production domains on Vercel (`cc-games.org`, canonical; `cc-games.net`, `cc-games.app`, `ccgames.app` and `colton-games.com` redirecting to it) | `vercel.tf`, `vercel-cc-games.tf` |
 | Colton Games accounts (Google sign-in, site admins, browser push): per-environment secret containers, the generated `AUTH_SECRET`s and the Vercel variables written from them | `colton-games-accounts.tf` (keys, gate and bring-up order in its header) |
 | tmux-scroll release pin, tag + sha256 (every aarch64 box; `fcvm-metal-x86` keeps its copy until the release has an x86_64 asset). t-claude is pinned (`local.tclaude_ref`) only on the jumpboxes; the metal boxes and nextjs-dev follow its `main` | `tmux-scroll.tf`, `scripts/admin-tmux-tclaude.sh` |
