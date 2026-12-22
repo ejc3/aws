@@ -125,12 +125,26 @@ class LatticeStageTests(unittest.TestCase):
 
     def test_the_tunnel_reaches_only_the_task_local_api(self):
         config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage"', LATTICE)
-        self.assertEqual(set(re.findall(r'service  = "([^"]+)"', config)), {"http://localhost:${local.lattice_stage_api_port}"})
+        self.assertEqual(set(re.findall(r'service  = "([^"]+)"', config)),
+                         {"http://localhost:${local.lattice_stage_api_port}", "http_status:503"})
         self.assertIn('{ service = "http_status:404" }', config)
+
+    def test_costume_party_closes_by_itself_and_only_when_it_has_moved(self):
+        # Off today. When on, one rule before all others refuses Costume Party's paths and no other app's.
+        config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage"', LATTICE)
+        self.assertRegex(LATTICE, r"(?m)^  costume_moved_out = false$")
+        first = re.search(r"ingress = concat\(local\.costume_moved_out \? \[\{(.*?)\}\] : \[\], \[", config, re.S).group(1)
+        self.assertEqual(re.findall(r'(\w+) += (.+)', first), [
+            ("hostname", "local.lattice_stage_hostname"), ("path", '"^/lattice/v1/costume(/|$)"'), ("service", '"http_status:503"')])
+        rx = re.compile(re.search(r'path +=\s*"([^"]+)"', first).group(1))
+        for path in ("/lattice/v1/costume", "/lattice/v1/costume/healthz", "/lattice/v1/costume/rooms/a/live"):
+            self.assertTrue(rx.search(path), path)
+        for path in ("/lattice/v1/holdem/healthz", "/lattice/live", "/lattice/native/login", "/lattice/v1/costumes", "/x/lattice/v1/costume"):
+            self.assertFalse(rx.search(path), path)
 
     def test_the_connector_requires_access_except_on_the_bypassed_paths(self):
         config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage"', LATTICE)
-        rules = config[config.index("ingress = ["):]
+        rules = config[config.index("] : [], ["):]
         first, second = rules.split("      {\n        hostname")[1:3]
         self.assertIn("path     = local.lattice_stage_bypass_regex", first)
         self.assertNotIn("origin_request", first)
