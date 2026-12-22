@@ -5,8 +5,9 @@ Reviewed, configuration-pinned transitions use the same image transaction.
 Every new template version differs solely in ImageId.
 
 The renders track (RENDERS_JSON in the bundle) publishes pages mode's arm64 host image from its
-own project's builds to its own pointer and template, under the same lock and transaction, and
-retires and retains only its own images; the pair's publication never reads or writes any of it.
+own project's builds to its own pointer and templates (the renders host's and the Starts host's,
+which boots the same image), under the same lock and transaction, and retires and retains only its
+own images; the pair's publication never reads or writes any of it.
 """
 import base64
 import copy
@@ -43,6 +44,8 @@ SLOTS = {"host-build", "tile-build", "host-verify", "tile-verify"}
 # The renders track (dispatch.py RENDERS_SLOTS, RENDERS_TYPES; ejc3/fcvm fleet/ami/pipeline.py run_renders).
 RENDERS_SLOTS = {"renders-build", "renders-verify"}
 RENDERS_TYPE = "m8gd.metal-24xl"
+# The host classes that boot the renders image, by template kind: each one's Purpose and instance type (fcvm-fleet.tf).
+RENDERS_CLASSES = {"renders": ("fcvm-fleet-renders", RENDERS_TYPE), "starts": ("fcvm-fleet-starts", "c9gd.metal-48xl")}
 RENDERS_NAME = re.compile(r"fcvm-factory-[0-9a-f]{24}-renders\Z")
 # The build record's fields (ejc3/fcvm fleet/ami/renders/host-check.py RECORD_FIELDS, RELEASE).
 RENDERS_RECORD = {"fcvm_commit", "kitesurf_commit", "bundle_sha256", "kernel_release", "boot_params", "hugepages"}
@@ -207,8 +210,8 @@ class Publisher:
 
     def renders_config(self, raw):
         """The renders track: whether it is on, its project, its builders' instance profile, its pointer and
-        its templates (none until the renders host class exists), each in the compute region. Absent, the
-        publisher has no renders track."""
+        its templates, each in the compute region: none until the renders host class exists, then that class's,
+        then the Starts class's beside it. Absent, the publisher has no renders track."""
         if not raw:
             return None
         value = json.loads(raw)
@@ -220,10 +223,12 @@ class Publisher:
              and value["project"] != self.env["PROJECT_NAME"]
              and isinstance(value["release_parameter"], str) and value["release_parameter"].startswith("/")
              and value["release_parameter"] != self.env["RELEASE_PARAMETER"]
-             and isinstance(value["templates"], list) and len(value["templates"]) <= 1
-             and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"} and t["kind"] == "renders"
+             and isinstance(value["templates"], list)
+             and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"}
                      and t["arch"] == "arm64" and t["region"] == self.env["COMPUTE_REGION"]
                      and re.fullmatch(r"lt-[0-9a-f]{17}", str(t["id"])) for t in value["templates"])
+             and [t["kind"] for t in value["templates"]] == list(RENDERS_CLASSES)[:len(value["templates"])]
+             and len({t["id"] for t in value["templates"]}) == len(value["templates"])
              and not {t["id"] for t in value["templates"]} & {t["id"] for t in self.templates + self.copy_templates},
              "renders track configuration is outside its fixed scope")
         return value
@@ -2298,6 +2303,8 @@ class Publisher:
              and validation.get("kernel_release") == record["kernel_release"]
              and len(boots) == len(set(boots)) == 3 and all(UUID.fullmatch(str(value)) for value in boots),
              "candidate lacks the full boot/security proof")
+        need(validation.get("starts_unit") is True or all(t["kind"] != "starts" for t in self.renders["templates"]),
+             "candidate has no proof of its Starts role, which the Starts host's template boots")
         return manifest
 
     def renders_resources(self, manifest, source, input_sha):
@@ -2338,8 +2345,8 @@ class Publisher:
         return copied, [copied]
 
     def promote_renders(self, manifest, target, source, input_sha, resources):
-        """The renders pointer and, where the renders host class exists, its template: one transaction,
-        each new version differing from the current default only in ImageId."""
+        """The renders pointer and the template of each host class that exists: one transaction, each new
+        version differing from the current default only in ImageId."""
         name = self.renders["release_parameter"]
         before = self.load(name, True)
         need(before.get("version") == 1 and before.get("track") == "renders" and before.get("guard_sha256") == self.env["GUARD_SHA256"]
@@ -2383,22 +2390,22 @@ class Publisher:
         return after
 
     def retire_renders(self, release):
-        """Critical only, after the release is committed: terminate renders hosts launched from a renders
-        template on another image. A failure keeps the release and is retried, as retire() does."""
-        templates = {item["id"] for item in self.renders["templates"]}
+        """Critical only, after the release is committed: terminate the hosts of each class launched from the
+        class's template on another image. A failure keeps the release and is retried, as retire() does."""
+        classes = {item["id"]: RENDERS_CLASSES[item["kind"]] for item in self.renders["templates"]}
         current = release["renders_amis"][self.env["COMPUTE_REGION"]]["arm64"]
         ec2 = self.client("ec2", True)
         states = ["pending", "running", "stopping", "stopped", "shutting-down"]
 
         def eligible(instance, owner):
             tags = {item["Key"]: item["Value"] for item in instance.get("Tags", [])}
-            return (owner == self.env["FLEET_ACCOUNT"] and tags.get("aws:ec2launchtemplate:id") in templates
+            return (owner == self.env["FLEET_ACCOUNT"]
+                    and classes.get(tags.get("aws:ec2launchtemplate:id")) == (tags.get("Purpose"), instance.get("InstanceType"))
                     and re.fullmatch(r"[1-9][0-9]*", tags.get("aws:ec2launchtemplate:version", "")) is not None
-                    and instance.get("InstanceType") == RENDERS_TYPE and tags.get("Purpose") == "fcvm-fleet-renders"
                     and IMAGE.fullmatch(instance.get("ImageId", "")) is not None and instance["ImageId"] != current
                     and instance.get("State", {}).get("Name") in states)
 
-        rows = ec2.describe_instances(Filters=[{"Name": "tag:Purpose", "Values": ["fcvm-fleet-renders"]},
+        rows = ec2.describe_instances(Filters=[{"Name": "tag:Purpose", "Values": [purpose for purpose, _ in RENDERS_CLASSES.values()]},
                                                {"Name": "instance-state-name", "Values": states}])
         need(not rows.get("NextToken"), "renders inventory exceeds its fixed bound")
         instances = {item["InstanceId"]: item for reservation in rows["Reservations"] for item in reservation["Instances"]
@@ -2446,7 +2453,7 @@ class Publisher:
 
     def retain_renders(self, release):
         """Remove the renders images nothing needs: kept are the active and previous renders releases (both
-        regions), every renders template's default image, and what instances and Spot requests use."""
+        regions), every class's template's default image, and what instances and Spot requests use."""
         keep = set()
         for bundle in (release, release.get("previous") or {}):
             for arches in (bundle.get("renders_amis") or {}).values():

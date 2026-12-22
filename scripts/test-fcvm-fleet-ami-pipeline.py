@@ -2366,6 +2366,12 @@ class RendersTrackTests(unittest.TestCase):
         self.factory.tick()
         self.assertEqual([s["projectName"] for s in self.cb.starts], ["factory", "factory-renders"])
 
+    def test_the_track_takes_the_starts_template(self):
+        template = {"region": "us-east-1", "id": "lt-" + "7" * 17, "kind": "starts", "arch": "arm64"}
+        self.assertEqual(mod.renders_config(json.dumps({**RENDERS_TRACK, "templates": [template]}))["templates"], [template])
+        with self.assertRaises(mod.Refused):
+            mod.renders_config(json.dumps({**RENDERS_TRACK, "templates": [{**template, "kind": "host"}]}))
+
     def test_a_bad_renders_configuration_turns_the_track_off_and_the_pair_runs(self):
         for bad in ("{", json.dumps({**RENDERS_TRACK, "builder_profile": ""}), json.dumps({**RENDERS_TRACK, "extra": 1})):
             with self.subTest(bad=bad[:20]):
@@ -2433,8 +2439,8 @@ class RendersTrackTests(unittest.TestCase):
         pairs = re.findall(r"^      ([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$", variables, re.M)
         for key, value in pairs:
             if key == "RENDERS_TRACK":
-                # project, two parameter names, an image id, a profile ARN, the flag, one template.
-                total += len(key) + 6 + 2 + 32 + 2 * 64 + 24 + 31 + 128 + 5 + template + 120
+                # project, two parameter names, an image id, a profile ARN, the flag, the renders and Starts templates.
+                total += len(key) + 6 + 2 + 32 + 2 * 64 + 24 + 31 + 128 + 5 + 2 * template + 120
                 continue
             for pattern, bound in bounds:
                 if re.fullmatch(pattern, value):

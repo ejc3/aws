@@ -836,8 +836,8 @@ class HealthAlarmTests(unittest.TestCase):
         """The coordinator filters match log calls from the staging image. CI verifies the excerpts at their source."""
         phrases = {
             "fcvm-fleet-state-not-written": ["state not written", "the last state was not stored"],
-            # Both host classes' scale components (`scale`, `scale-renders`), then the text check.
-            "fcvm-fleet-coordinator-degraded": [p.replace("NOUN", noun) for noun in ("GPU host", "renders host") for p in (
+            # Every host class's scale component (`scale`, `scale-renders`, `scale-starts`), then the text check.
+            "fcvm-fleet-coordinator-degraded": [p.replace("NOUN", noun) for noun in ("GPU host", "renders host", "Starts host") for p in (
                 "listing the NOUNs failed", "terminating NOUNs failed", "launching NOUNs failed", "EC2 refused a NOUN launch",
                 "asking a lost NOUN launch again failed")] + ["text check failed"],
             "fcvm-fleet-certificate-renewal-failed": ["certificate renewal failed", "the renewed certificate was not stored",
@@ -848,6 +848,8 @@ class HealthAlarmTests(unittest.TestCase):
             entry = ALARMS.split(f'"{name}" = {{', 1)[1].split("\n    }", 1)[0]
             pattern = re.search(r'pattern\s+= "(.*)"\n', entry)[1]
             self.assertEqual(re.findall(r'\?\\"([^"\\]+)\\"', pattern), want, name)
+            # CloudWatch Logs refuses a filter pattern over 1,024 characters.
+            self.assertLessEqual(len(pattern.replace('\\"', '"')), 1024, name)
         # A spot capacity refusal is routine and is not a degraded state.
         self.assertFalse([l for l in ALARMS.splitlines() if "pattern" in l and "spot launch refused" in l])
         revision, source = (ROOT / "scripts/fixtures/fcvm-coordinator-log-lines.txt").read_text().split("\n", 1)
@@ -855,7 +857,7 @@ class HealthAlarmTests(unittest.TestCase):
         # hosts.rs words its host-class lines from the class's noun ("listing the {}s failed", cfg.class.noun()), so a
         # phrase is a string literal's start, or a template's with each noun the fixture pins (HostClass::... => "...").
         nouns = re.findall(r'HostClass::\w+ => "([^"]+)"', source)
-        self.assertEqual(nouns, ["GPU host", "renders host"])
+        self.assertEqual(nouns, ["GPU host", "renders host", "Starts host"])
         written = [t.replace("{}", noun) for t in re.findall(r'"([^"]*\{\}[^"]*)", cfg\.class\.noun\(\)', source) for noun in nouns]
         for name, want in phrases.items():
             if name == "fcvm-fleet-tunnel-down":
@@ -871,7 +873,7 @@ class SpendBackstopTests(unittest.TestCase):
 
     def test_the_daily_budget_is_750_on_each_stacks_tagged_instances_only(self):
         self.assertIn("fcvm_fleet_daily_budget_usd = 750", BUDGET)
-        self.assertIn('fcvm_fleet_budget_purposes  = ["fcvm-fleet-host", "fcvm-fleet-tile", "fcvm-fleet-renders"]', BUDGET)
+        self.assertIn('fcvm_fleet_budget_purposes  = ["fcvm-fleet-host", "fcvm-fleet-tile", "fcvm-fleet-renders", "fcvm-fleet-starts"]', BUDGET)
         legacy = block('resource "aws_budgets_budget" "fcvm_fleet_daily"', BUDGET)
         stage = block('resource "aws_budgets_budget" "fcvm_fleet_stage_daily"', BUDGET)
         prod = block('resource "aws_budgets_budget" "fcvm_fleet_prod_daily"', BUDGET)
@@ -990,7 +992,7 @@ class CoordinatorTests(unittest.TestCase):
         pol = block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"')
         self.assertIn('"ec2:LaunchTemplate"', pol)
         # A third Purpose only once a renders template exists (RendersHostTests).
-        self.assertIn('Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_renders_purposes) } }', pol)
+        self.assertIn('Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_renders_purposes, local.fcvm_fleet_starts_purposes) } }', pol)
         self.assertIn('Condition = { StringEquals = { "ec2:CreateAction" = ["RunInstances", "CreateFleet"] } }', pol)
         self.assertIn('"ec2:ResourceTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"]', pol)
         self.assertIn("Resource  = [aws_iam_role.fcvm_fleet_host.arn, aws_iam_role.fcvm_fleet_tile.arn]", pol)
@@ -1254,7 +1256,7 @@ class CoordinatorTileTypes(unittest.TestCase):
         self.assertIn('Effect    = "Deny"', s)
         self.assertIn('Action    = "ec2:RunInstances"', s)
         # A fifth type only once a renders template exists (RendersHostTests).
-        self.assertIn('"ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_renders_types) }', s)
+        self.assertIn('"ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_renders_types, local.fcvm_fleet_starts_types) }', s)
         tagged = stmt(CoordinatorLaunchSplit, "FleetInstancesAreTagged")
         self.assertIn('Action    = "ec2:RunInstances"', tagged)
         t = stmt(CoordinatorLaunchSplit, "TileTemplatesLaunchTileTypesOnly")
@@ -2546,6 +2548,8 @@ class RendersHostTests(unittest.TestCase):
         self.assertEqual([l.strip() for l in added.splitlines()], [
             '{ name = "FLEET_RENDERS_TEMPLATES", value = join(",", local.fcvm_fleet_renders_templates) },',
             '{ name = "FLEET_RENDERS_SUBNETS", value = join(",", local.fcvm_fleet_renders_subnets) },',
+            '{ name = "FLEET_STARTS_TEMPLATES", value = join(",", local.fcvm_fleet_starts_templates) },',
+            '{ name = "FLEET_STARTS_SUBNETS", value = join(",", local.fcvm_fleet_starts_subnets) },',
             # Absent, not empty, without a template: the task definition, and so the running coordinator, is not
             # replaced by an apply that creates no renders host.
             '] : v if v.value != ""'])
@@ -2571,7 +2575,10 @@ class RendersHostTests(unittest.TestCase):
         self.assertEqual(re.findall(r'Sid\s+= "(\w+)"', pol), [
             "LaunchRendersFromTheirTemplates", "LaunchRendersWithTheirOwnResources", "ValidatedRendersImagesOnly",
             "RendersTemplatesLaunchRendersTypesOnly", "RendersTemplatesAreTaggedRendersOnly", "PassTheRendersRoleOnly",
-            "TerminateRendersInstancesOnly"])
+            "TerminateRendersInstancesOnly",
+            # The Starts class's own, present only with its template (StartsHostTests).
+            "LaunchStartsWithTheirOwnResources", "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly",
+            "StartsTemplatesLaunchTaggedSpotOnly", "StartsTemplatesNeverLaunchOnDemand", "TerminateStartsInstancesOnly", "ReadStartsHostConsoles"])
         self.assertNotRegex(pol, r'Resource\s*=\s*"\*"')
         self.assertNotRegex(pol, r'Action\s*=\s*"(ec2|iam):\*"')
 
@@ -2580,11 +2587,12 @@ class RendersHostTests(unittest.TestCase):
         self.assertIn('Effect    = "Allow"', created)
         self.assertIn('Action    = "ec2:RunInstances"', created)
         self.assertIn("Resource  = local.fcvm_fleet_tile_created_arns", created)
-        self.assertIn('Condition = { ArnLike = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns } }', created)
+        self.assertIn('Condition = { ArnLike = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_image_template_arns } }', created)
         referenced = self.stmt("LaunchRendersWithTheirOwnResources")
         self.assertIn('Action    = ["ec2:RunInstances", "ec2:CreateFleet"]', referenced)
         self.assertIn("Resource  = local.fcvm_fleet_renders_referenced_arns", referenced)
         self.assertIn('Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns } }', referenced)
+        self.assertIn("fcvm_fleet_renders_image_template_arns = concat(local.fcvm_fleet_renders_template_arns, local.fcvm_fleet_starts_template_arns)", TF)
         # The same shape as the GPU hosts' two statements.
         gpu = CoordinatorLaunchSplit.stmt(CoordinatorLaunchSplit, "LaunchHostsWithTheirOwnResources")
         self.assertIn('Action    = ["ec2:RunInstances", "ec2:CreateFleet"]', gpu)
@@ -2609,7 +2617,7 @@ class RendersHostTests(unittest.TestCase):
                            ("ec2:ResourceTag/GuardHelperSHA256", 'filesha256("${path.module}/scripts/cve-2026-98432-mitigation.py")')):
             self.assertRegex(image, r'"%s"\s+= %s\n' % (re.escape(key), re.escape(value)), key)
         self.assertRegex(image, r'Bool\s+= \{ "ec2:Public" = "false" \}')
-        self.assertRegex(image, r'ArnLikeIfExists = \{ "ec2:LaunchTemplate" = local\.fcvm_fleet_renders_template_arns \}')
+        self.assertRegex(image, r'ArnLikeIfExists = \{ "ec2:LaunchTemplate" = local\.fcvm_fleet_renders_image_template_arns \}')
         # The host and tile statements still admit their own kind only, through their own templates.
         kinds = self.RELEASE.split('resource "aws_iam_policy" "fcvm_ami_validated_images"', 1)[1]
         self.assertEqual(re.findall(r'"ec2:ResourceTag/FleetImageKind"\s+= "(\w+)"', kinds), ["tile", "host"])
@@ -2642,9 +2650,9 @@ class RendersHostTests(unittest.TestCase):
         # An explicit deny wins over the class's allows, so the two fleet-wide denies must name its type and Purpose;
         # both lists are empty without a template, and the inline policy then renders as it did.
         inline = CoordinatorLaunchSplit.stmt
-        self.assertIn('StringNotEquals = { "ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_renders_types) }',
+        self.assertIn('StringNotEquals = { "ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_renders_types, local.fcvm_fleet_starts_types) }',
                       inline(CoordinatorLaunchSplit, "FleetTypesOnly"))
-        self.assertIn('StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_renders_purposes) }',
+        self.assertIn('StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_renders_purposes, local.fcvm_fleet_starts_purposes) }',
                       inline(CoordinatorLaunchSplit, "FleetInstancesAreTagged"))
         self.assertRegex(TF, r"\n  fcvm_fleet_renders_types\s+= distinct\(flatten\(\[for m in values\(local\.fcvm_fleet_regional\) : m\.renders_types\]\)\)\n")
         self.assertRegex(TF, r'\n  fcvm_fleet_renders_purposes\s+= length\(local\.fcvm_fleet_renders_templates\) > 0 \? \["%s"\] : \[\]\n' % self.PURPOSE)
@@ -2656,7 +2664,7 @@ class RendersHostTests(unittest.TestCase):
         self.assertIn('Resource  = "arn:aws:ec2:*:*:instance/*"', end)
         self.assertIn('Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "%s", "aws:RequestedRegion" = local.fcvm_fleet_regions } }' % self.PURPOSE, end)
         # No start, stop, retag or spot-request grant for it: those are the tile pool's.
-        self.assertEqual(self.policy().count('"ec2:TerminateInstances"'), 1)
+        self.assertEqual(self.policy().count('"ec2:TerminateInstances"'), 2)  # this class's and the Starts class's
         for action in ("StartInstances", "StopInstances", "CreateTags", "DeleteTags", "CancelSpotInstanceRequests"):
             self.assertNotIn(action, self.policy(), action)
         # The Fleet tag comes from the stack's scope policy, which denies launching or terminating anything not
@@ -2714,7 +2722,7 @@ class RendersHostTests(unittest.TestCase):
     def test_the_spend_backstop_and_the_boot_guard_cover_the_new_purpose(self):
         # A distinct Purpose would otherwise put this class outside the $750 a day budget and outside the fleet
         # account's 30-minute guard association, both of which select instances by Purpose.
-        self.assertIn('"%s"]' % self.PURPOSE, re.search(r"fcvm_fleet_budget_purposes\s+= (\[[^\n]*\])", BUDGET).group(1))
+        self.assertIn('"%s"' % self.PURPOSE, re.search(r"fcvm_fleet_budget_purposes\s+= (\[[^\n]*\])", BUDGET).group(1))
         guard = (ROOT / "linux-ip-options.tf").read_text()
         fleet = re.findall(r'resource "aws_ssm_association" "linux_ip_options_fleet_(\w+)" \{(.*?)\n\}', guard, re.S)
         self.assertEqual([name for name, _ in fleet], ["east2", "west2", "east1"])
@@ -2722,6 +2730,165 @@ class RendersHostTests(unittest.TestCase):
             values = re.search(r'key    = "tag:Purpose"\n    values = \[([^\]]*)\]', body).group(1)
             self.assertIn('"%s"' % self.PURPOSE, values, name)
             self.assertLessEqual(values.count('"fcvm-'), 5, name)  # State Manager takes five values per target
+
+
+class StartsHostTests(unittest.TestCase):
+    """The Starts host class: a c9gd.metal-48xl that runs only the Starts demo, on spot only, from the renders image's
+    Starts role, for staging only. It has the renders class's image and role, and its own template, Purpose,
+    limits and security group. scripts/test-fcvm-fleet-starts.py renders these policies with Terraform and decides requests against them."""
+
+    RELEASE = RendersHostTests.RELEASE
+    PURPOSE = "fcvm-fleet-starts"
+    TYPE = "c9gd.metal-48xl"
+    policy, stmt, heredoc = RendersHostTests.policy, RendersHostTests.stmt, staticmethod(RendersHostTests.heredoc)
+
+    def template(self):
+        return block('resource "aws_launch_template" "starts"', MOD)
+
+    # ------------------------------------------------------------------------------------------- the module
+    def test_the_class_needs_the_renders_image_and_its_own_switch(self):
+        self.assertRegex(block('variable "starts_enabled"', MOD), r"default\s+= false\n")
+        self.assertIn("starts_archs   = var.starts_enabled ? local.renders_archs : []", MOD)
+        self.assertRegex(self.template(), r"\n  for_each\s+= toset\(local\.starts_archs\)\n")
+        self.assertIn("starts_on      = var.hosts_enabled && length(local.starts_archs) > 0", MOD)
+        for output, value in (("starts_template_names", "[for a in local.starts_archs : aws_launch_template.starts[a].name]"),
+                              ("starts_template_arns", "[for t in aws_launch_template.starts : t.arn]"),
+                              ("starts_types", "[for a in local.starts_archs : var.starts_instance_type]")):
+            self.assertIn("value = local.starts_on ? %s : []" % value, block('output "%s"' % output, MOD))
+
+    def test_its_template_is_the_renders_template_with_its_own_type_purpose_and_boot(self):
+        """Every line of the renders template, but for the class's name, type, user data, security group and Purpose."""
+        def lines(resource):
+            text = block('resource "aws_launch_template" "%s"' % resource, MOD)
+            return [re.sub(r"\s+", " ", l).strip() for l in text.splitlines() if l.strip()]
+        renders, starts = lines("renders"), lines("starts")
+        differs = ("resource ", "for_each", "security_groups =", "name =", "description =", "instance_type =", "user_data =", "tags =", "condition =", "error_message =")
+        self.assertEqual([l for l in starts if not l.startswith(differs)], [l for l in renders if not l.startswith(differs)])
+        lt = self.template()
+        self.assertIn("    security_groups             = [aws_security_group.starts[0].id]\n", lt)
+        self.assertRegex(lt, r"\n  image_id\s+= var\.renders_amis\[each\.key\]\n")
+        self.assertRegex(lt, r"\n  instance_type\s+= var\.starts_instance_type\n")
+        self.assertRegex(lt, r"\n  user_data\s+= local\.starts_user_data\n")
+        self.assertIn('name                   = "${var.name_prefix}-starts-${each.key}-${split(".", var.starts_instance_type)[0]}"', lt)
+        specs = re.findall(r"  tag_specifications \{\n(.*?)\n  \}", lt, re.S)
+        self.assertEqual(len(specs), 1)
+        self.assertIn('tags          = { Name = "%s", Purpose = "%s", Fleet = var.fleet }' % (self.PURPOSE, self.PURPOSE), specs[0])
+        self.assertEqual(MOD.count('Purpose = "%s"' % self.PURPOSE), 1)
+        self.assertIn('length(local.starts_user_data) * 3 / 4 - length(regex("=*$", local.starts_user_data)) <= 16384', lt)
+
+    def test_its_own_group_admits_443_over_both_families_and_nothing_else(self):
+        # Viewers reach the board at <prefix>::2000 and, over IPv4, through the agent's front: 443 for both. The board's own
+        # IPv4 port behind the front stays closed.
+        sg, renders = (block('resource "aws_security_group" "%s"' % name, MOD) for name in ("starts", "renders"))
+        self.assertRegex(sg, r"\n  count\s+= length\(local\.starts_archs\) > 0 \? 1 : 0\n")
+        self.assertIn("depends_on  = [data.aws_ami.guarded]", sg)
+        self.assertIn('  name        = "${var.name_prefix}-starts"\n', sg)
+        rules = re.findall(r"  ingress \{\n(.*?)\n  \}", sg, re.S)
+        self.assertEqual(len(re.findall(r"^  (?:dynamic \")?ingress\b", sg, re.M)), 1)
+        self.assertEqual({re.sub(r"\s+", " ", l).strip() for l in rules[0].splitlines()},
+                         {'description = "HTTPS"', "from_port = 443", "to_port = 443", 'protocol = "tcp"',
+                          'cidr_blocks = ["0.0.0.0/0"]', 'ipv6_cidr_blocks = ["::/0"]'})
+        egress = lambda text: re.findall(r"  egress \{\n.*?\n  \}", text, re.S)
+        self.assertEqual(egress(sg), egress(renders))
+        self.assertEqual(len(egress(sg)), 1)
+        # No rule of its own anywhere else, and no other template with it.
+        self.assertNotIn("aws_security_group.starts", "".join(re.findall(
+            r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))
+        self.assertEqual(re.findall(r'aws_security_group\.starts\b[^\n]*', MOD),
+                         ["aws_security_group.starts[0].id]", "aws_security_group.starts : g.id]"])
+        self.assertNotIn("aws_security_group.renders", self.template())
+        self.assertIn("value = [for g in aws_security_group.starts : g.id]", block('output "starts_security_group_ids"', MOD))
+
+    def test_the_coordinators_role_names_its_own_group_and_no_other(self):
+        refs = TF.split("fcvm_fleet_starts_referenced_arns = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertIn('[for g in m.starts_security_group_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:security-group/${g}"] if length(m.starts_template_names) > 0', refs)
+        self.assertNotRegex(refs, r"m\.(renders_security_group_ids|security_group_id)\b")
+        own = self.stmt("LaunchStartsWithTheirOwnResources")
+        self.assertIn("Resource  = local.fcvm_fleet_starts_referenced_arns", own)
+        self.assertIn('Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns } }', own)
+
+    def test_boot_starts_the_images_starts_unit_with_starts_agent_env_only(self):
+        """The renders host's script with the role's file and unit: ejc3/fcvm fleet/ami/README.md, "The Starts role"."""
+        renders, starts = self.heredoc("renders_user_data"), self.heredoc("starts_user_data")
+        self.assertEqual(starts, renders.replace("fcvm-fleet renders host booted", "fcvm-fleet Starts host booted")
+                         .replace("/etc/fcvm-fleet/agent.env", "/etc/fcvm-fleet/starts-agent.env")
+                         .replace("fcvm-fleet-renders-agent.service", "fcvm-fleet-starts-agent.service"))
+        # The image runs pages mode's agent wherever agent.env exists, so this boot must not write it.
+        self.assertNotIn("/agent.env", starts)
+        # The image's starts.env gives the rate and the demo's options; its unit refuses them from the user data.
+        self.assertNotRegex(starts, r"--starts|STARTS_AGENT_ARGS|starts\.env")
+
+    def test_it_launches_only_where_its_type_is_offered(self):
+        offerings = block('data "aws_ec2_instance_type_offerings" "starts"', MOD)
+        self.assertRegex(offerings, r"for_each\s+= toset\(local\.starts_archs\)\n")
+        self.assertIn('location_type = "availability-zone"', offerings)
+        self.assertIn("values = [var.starts_instance_type]", offerings)
+        self.assertIn("starts_azs     = sort(distinct(flatten([for o in data.aws_ec2_instance_type_offerings.starts : o.locations])))", MOD)
+        self.assertIn("starts_subnets = [for az in local.starts_azs : aws_subnet.public[az].id if contains(local.azs, az)]", MOD)
+        self.assertIn("value = local.starts_subnets", block('output "starts_subnet_ids"', MOD))
+
+    def test_the_publisher_gets_both_templates_of_the_renders_image(self):
+        output = block('output "renders_image_templates"', MOD)
+        for kind in ("renders", "starts"):
+            self.assertIn('[for arch, template in aws_launch_template.%s : { region = local.region, id = template.id, kind = "%s", arch = arch }]' % (kind, kind), output)
+        self.assertNotIn("starts", block('output "image_templates"', MOD))
+
+    # ------------------------------------------------------------------------------------------- staging
+    def test_staging_alone_has_the_class_and_only_in_us_east_1(self):
+        self.assertRegex(TF, r'\n  fcvm_fleet_starts_type\s+= "%s"\n' % re.escape(self.TYPE))
+        east = block('module "fcvm_fleet_east1"')
+        self.assertRegex(east, r"\n  starts_enabled\s+= local\.fcvm_active_renders_image_has_starts\n")
+        self.assertRegex(east, r"\n  starts_instance_type\s+= local\.fcvm_fleet_starts_type\n")
+        for region in ("east2", "west2"):
+            self.assertNotIn("starts_", block('module "fcvm_fleet_%s"' % region), region)
+        for name in ("fcvm-fleet-prod.tf", "fcvm-fleet-prod-dns.tf", "fcvm-fleet-prod-broadcast.tf", "fcvm-fleet-prod-ci.tf",
+                     "fcvm-fleet-prod-alarms.tf", "fcvm-fleet-prod-drills.tf", "fcvm-dev-prod.tf"):
+            self.assertNotRegex(tf_code((ROOT / name).read_text()), r"starts_|fcvm-fleet-starts|FLEET_STARTS|" + re.escape(self.TYPE), name)
+
+    def test_the_class_waits_for_a_release_whose_public_listener_requires_admission(self):
+        # Which pointers pass is decided in scripts/test-fcvm-fleet-starts.py. Here: both conditions read the one release,
+        # and the generation is the reviewed one, built from ejc3/fcvm 3cf74b665 (#2894, #2903).
+        gate = re.search(r"\n  fcvm_active_renders_image_has_starts = (.*)\n", self.RELEASE)[1]
+        for part in ('.build.boot_params), "numa=off")', ".generation >= local.fcvm_fleet_starts_first_generation, false) : false"):
+            self.assertIn(part, gate)
+        self.assertEqual(set(re.findall(r"data\.[\w.\[\]]+", gate)), {"data.aws_ssm_parameter.fcvm_ami_renders_release[0].value"})
+        self.assertRegex(TF, r"\n  fcvm_fleet_starts_first_generation = 3\n")
+
+    def test_the_coordinator_gets_the_class_in_its_environment_only_once_it_exists(self):
+        self.assertIn('fcvm_fleet_starts_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.starts_template_names : "${r}:${t}"]])', TF)
+        subnets = TF.split("fcvm_fleet_starts_subnets = flatten(", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('[for s in m.starts_subnet_ids : "${r}:${s}"]', subnets)
+        self.assertIn("if length(m.starts_template_names) > 0", subnets)
+        # The rest is RendersHostTests' (absent, not empty). Environment only: an older image refuses an unknown argument.
+        self.assertNotIn("starts-", command(TF, "fcvm_fleet_coordinator_command").lower())
+
+    # ------------------------------------------------------------------------------------------- the task role
+    def test_its_own_statements_exist_only_with_its_template(self):
+        own = self.policy().split("], [for s in [\n", 1)[1]
+        self.assertEqual(re.findall(r'Sid\s+= "(\w+)"', own), [
+            "LaunchStartsWithTheirOwnResources", "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly", "StartsTemplatesLaunchTaggedSpotOnly",
+            "StartsTemplatesNeverLaunchOnDemand", "TerminateStartsInstancesOnly", "ReadStartsHostConsoles"])
+        self.assertIn("] : s if length(local.fcvm_fleet_starts_templates) > 0])", own)
+        self.assertRegex(TF, r"\n  fcvm_fleet_starts_types\s+= distinct\(flatten\(\[for m in values\(local\.fcvm_fleet_regional\) : m\.starts_types\]\)\)\n")
+        self.assertRegex(TF, r'\n  fcvm_fleet_starts_purposes\s+= length\(local\.fcvm_fleet_starts_templates\) > 0 \? \["%s"\] : \[\]\n' % self.PURPOSE)
+
+    def test_a_starts_template_launches_its_type_and_purpose_on_spot_only(self):
+        for sid, condition in (("StartsTemplatesLaunchStartsTypesOnly", 'StringNotEquals = { "ec2:InstanceType" = local.fcvm_fleet_starts_types }'),
+                               ("StartsTemplatesAreTaggedStartsOnly", 'StringNotEquals = { "aws:RequestTag/Purpose" = "%s" }' % self.PURPOSE),
+                               # The coordinator tags each launch with its market (hosts.rs create_fleet_params).
+                               ("StartsTemplatesLaunchTaggedSpotOnly", 'StringNotEquals = { "aws:RequestTag/Market" = "spot" }'),
+                               ("StartsTemplatesNeverLaunchOnDemand", 'StringEquals = { "ec2:InstanceMarketType" = "on-demand" }')):
+            deny = re.sub(r" +", " ", self.stmt(sid))
+            for part in ('Effect = "Deny"', 'Action = "ec2:RunInstances"', 'Resource = "arn:aws:ec2:*:*:instance/*"',
+                         'ArnLike = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns }', condition):
+                self.assertIn(part, deny, sid)
+
+    # ------------------------------------------------------------------------------------------- what follows a new Purpose
+    def test_the_spend_backstop_and_the_boot_guard_cover_the_new_purpose(self):
+        self.assertIn('"%s"' % self.PURPOSE, re.search(r"fcvm_fleet_budget_purposes\s+= (\[[^\n]*\])", BUDGET).group(1))
+        guard = (ROOT / "linux-ip-options.tf").read_text()
+        for body in re.findall(r'resource "aws_ssm_association" "linux_ip_options_fleet_\w+" \{(.*?)\n\}', guard, re.S):
+            self.assertIn('"%s"' % self.PURPOSE, re.search(r'key    = "tag:Purpose"\n    values = \[([^\]]*)\]', body).group(1))
 
 
 class LambdaLaneEnableTests(unittest.TestCase):

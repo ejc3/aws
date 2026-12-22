@@ -98,6 +98,12 @@ jobs:
           terraform -chdir=modules/family-key-broker init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-broker test -no-color
 
+      - name: "Fleet host classes: what each launch template may launch (rendered policies, offline), and which classes exist for which image (mocked providers)"
+        run: |
+          python3 -S -B scripts/test-fcvm-fleet-starts.py
+          terraform -chdir=modules/fcvm-fleet-region init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/fcvm-fleet-region test -no-color
+
       - name: Saved plans reject intervening coordinator releases (synthetic SSM only)
         run: python3 -S -B scripts/test-fcvm-stale-plan.py
 
