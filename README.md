@@ -209,10 +209,10 @@ route, so it holds nobody's data.
 
 Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identity` run has made the Worker:
 
-1. Apply as usual. The plan adds the hostname, two Access applications, two policies, a service token, the secret
-   container `workers-stage/family-identity`, and two secrets and a variable in dolphin-labs' `cloudflare-deploy`
-   environment. It changes nothing that exists. If the Worker does not exist yet, the hostname is refused: wait for the
-   deploy and apply again.
+1. Apply as usual. The plan imports the Worker's URL switches (off), and adds the hostname, two Access applications, two
+   policies, a service token, the secret container `workers-stage/family-identity`, and two secrets and a variable in
+   dolphin-labs' `cloudflare-deploy` environment. It changes nothing that serves. If the Worker does not exist yet, the
+   import fails: wait for the deploy and plan again.
 2. Make the signing key and load it into the Worker. The key is never shown:
 
    ```bash
@@ -227,13 +227,17 @@ Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identit
    for p in /aws-federation/.well-known/openid-configuration /aws-federation/.well-known/jwks.json / /health /v1/me; do
      curl -sS -o /dev/null -w "%{http_code} $p\n" "$H$p"
    done
+   # Paths that climb out of a public one. None may answer 200 or 503:
+   for up in '\..' '/..' '/%2e%2e'; do
+     curl -sS --path-as-is -o /dev/null -w "%{http_code} $up\n" "$H/aws-federation/.well-known/jwks.json$up$up$up/health"
+   done
    ```
 
 4. Run dolphin-labs' `deploy-family-identity` workflow again. Its check now runs against the hostname and fails closed.
 
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
-the federation provider. To replace the signing key, publish the new one beside the old for an hour before it signs; the
-key script leaves a container that has a value alone.
+the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
+alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
 
 ### Family staging MCP
 

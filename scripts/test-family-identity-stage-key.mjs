@@ -1,8 +1,13 @@
 // scripts/family-identity-stage-key.mjs against a stand-in for the AWS CLI: one key, made once, in the service's format,
 // never on a command line or in what it says.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { webcrypto } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { CONTAINER, make, newValue } from "./family-identity-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
@@ -34,6 +39,8 @@ test("an empty container gets the key on stdin, and neither the command line nor
   for (const [args] of calls) assert.ok(args.includes(CONTAINER));
   const [args, input] = calls[1];
   assert.ok(args.includes("file:///dev/stdin"));
+  // the same token every time: of two runs at once, Secrets Manager refuses the second
+  assert.match(args[args.indexOf("--client-request-token") + 1], /^[a-z-]{32,64}$/);
   const { d } = JSON.parse(JSON.parse(input).AWS_FEDERATION_SIGNING_KEYS)[0].jwk;
   assert.equal(JSON.stringify([calls[0], args, said]).includes(d), false);
 });
@@ -53,4 +60,28 @@ test("a container with a value is left alone, and a failure stores nothing or sa
   assert.deepEqual(denied, ["describe-secret"]);
   const refusing = (args) => (args[0] === "describe-secret" ? ok("0") : failed("example refusal"));
   await assert.rejects(make(refusing), /could not store the key: example refusal/);
+});
+
+test("run as it is on the jumpbox, the CLI can open its stdin and gets the whole value", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "family-identity-key-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // opens /dev/stdin by name, as the AWS CLI does for file:///dev/stdin
+  const stub = `#!/bin/sh
+printf '%s\\n' "$*" >> "${dir}/args"
+case "$2" in
+  describe-secret) echo 0 ;;
+  put-secret-value) python3 -c 'import sys; sys.stdout.write(open("/dev/stdin").read())' > "${dir}/value" ;;
+esac
+`;
+  fs.writeFileSync(path.join(dir, "aws"), stub, { mode: 0o755 });
+  const script = fileURLToPath(new URL("./family-identity-stage-key.mjs", import.meta.url));
+  const r = spawnSync(process.execPath, [script], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const value = fs.readFileSync(path.join(dir, "value"), "utf8");
+  const { d } = JSON.parse(JSON.parse(value).AWS_FEDERATION_SIGNING_KEYS)[0].jwk;
+  assert.ok(d.length > 40);
+  assert.equal((r.stdout + r.stderr + fs.readFileSync(path.join(dir, "args"), "utf8")).includes(d), false);
 });

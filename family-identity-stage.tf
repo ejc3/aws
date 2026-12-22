@@ -27,8 +27,9 @@
 locals {
   family_identity_stage_hostname = "family-identity-stage.dolphin-labs.dev"
   family_identity_stage_worker   = "family-identity-stage"
-  # The issuer is https://<hostname>/aws-federation. Access matches a path and what is under it; the Worker answers these
-  # two exactly and 404 below them.
+  # The issuer is https://<hostname>/aws-federation. Access matches a path and what is under it. The Worker answers these
+  # two exactly, 404 below them, and refuses a path that its URL parser would turn into another one (a backslash or `..`
+  # under a public path: src/worker.ts pathAsSent).
   family_identity_stage_public_paths = [
     "aws-federation/.well-known/jwks.json",
     "aws-federation/.well-known/openid-configuration",
@@ -83,13 +84,36 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_host"
   }
 }
 
+# The Worker's own URLs, workers.dev and previews, held off: Access covers the hostname above and not those. dolphin-labs'
+# deploy keeps them off as well; this puts back what a dashboard change or another holder of the deploy token turns on.
+import {
+  to = cloudflare_workers_script_subdomain.family_identity_stage
+  id = "${var.cloudflare_account_id}/${local.family_identity_stage_worker}"
+}
+
+resource "cloudflare_workers_script_subdomain" "family_identity_stage" {
+  account_id       = var.cloudflare_account_id
+  script_name      = local.family_identity_stage_worker
+  enabled          = false
+  previews_enabled = false
+}
+
 resource "cloudflare_workers_custom_domain" "family_identity_stage" {
   account_id = var.cloudflare_account_id
   zone_id    = var.dolphin_zone_id
   hostname   = local.family_identity_stage_hostname
   service    = local.family_identity_stage_worker
-  # Protected before it is routed.
-  depends_on = [cloudflare_zero_trust_access_application.family_identity_stage_host]
+  # Protected, and with no other address, before it is routed.
+  depends_on = [
+    cloudflare_zero_trust_access_application.family_identity_stage_host,
+    cloudflare_workers_script_subdomain.family_identity_stage,
+  ]
+
+  lifecycle {
+    # Without it the zone's `*` record would send this name, its two public paths included, to the previews' tunnel, and
+    # whatever answered there could publish signing keys that AWS trusts.
+    prevent_destroy = true
+  }
 }
 
 resource "cloudflare_zero_trust_access_policy" "family_identity_stage_federation" {

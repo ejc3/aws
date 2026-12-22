@@ -11,8 +11,14 @@ import { pathToFileURL } from "node:url";
 export const CONTAINER = "workers-stage/family-identity";
 const AT = ["--region", "us-west-1", "--secret-id", CONTAINER];
 
+// The CLI opens /dev/stdin by name, which Linux allows on a pipe and not on the socket Node gives a child: `cat` makes the
+// pipe. The value is only ever on stdin; the arguments, which hold none of it, reach the shell as "$@".
 const aws = (args, input) =>
-  spawnSync("aws", ["secretsmanager", ...args], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+  spawnSync("sh", ["-c", 'cat | aws secretsmanager "$@"', "aws", ...args], { input: input ?? "", encoding: "utf8" });
+
+// Secrets Manager stores a second value under one token only if it is the same value, so of two runs at once the later is
+// refused rather than replacing a key the Worker may already hold.
+const FIRST = "family-identity-stage-first-signing-key";
 
 /** The container's value: the service's signing-key format (dolphin-labs services/identity/src/provider-keys.ts). */
 export async function newValue() {
@@ -27,7 +33,7 @@ export async function make(run = aws) {
   const held = run(["describe-secret", ...AT, "--query", "length(keys(VersionIdsToStages || `{}`))", "--output", "text"]);
   if (held.status !== 0) throw new Error(`could not read ${CONTAINER}: ${held.stderr.trim()}`);
   if (held.stdout.trim() !== "0") return `${CONTAINER} already has a value; nothing was made`;
-  const put = run(["put-secret-value", ...AT, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], await newValue());
+  const put = run(["put-secret-value", ...AT, "--client-request-token", FIRST, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], await newValue());
   if (put.status !== 0) throw new Error(`could not store the key: ${put.stderr.trim()}`);
   return `${CONTAINER}: a new signing key is stored. Next: scripts/workers-stage-secrets.sh family-identity`;
 }

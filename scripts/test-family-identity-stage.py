@@ -55,15 +55,28 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(policies(host), stage + [("family_identity_stage_check", "4")])
         domain = block(TF, "cloudflare_workers_custom_domain", "family_identity_stage")
         self.assertIn("service    = local.family_identity_stage_worker", domain)
-        self.assertIn(f"depends_on = [{ACCESS}.family_identity_stage_host]", domain)
+        before = domain.split("depends_on = [", 1)[1].split("]", 1)[0]
+        self.assertEqual(re.findall(r"\S+(?=,)", before),
+                         [ACCESS + ".family_identity_stage_host", "cloudflare_workers_script_subdomain.family_identity_stage"])
+        self.assertIn("prevent_destroy = true", domain)
         self.assertIn('family_identity_stage_worker   = "family-identity-stage"', code(TF))
         self.assertIn("depends_on = [cloudflare_workers_custom_domain.family_identity_stage]",
                       block(TF, ACCESS, "family_identity_stage_federation"))
 
     def test_the_worker_gets_no_other_address(self):
-        self.assertNotRegex(code(TF), r"cloudflare_workers_(route|script_subdomain|script)\b")
+        self.assertNotRegex(code(TF), r"cloudflare_workers_(route|script)\b")
         self.assertNotIn('"family-identity-stage"', STAGE)
-        self.assertEqual(code(EVERYTHING).count("local.family_identity_stage_worker"), 1)
+        off = block(TF, "cloudflare_workers_script_subdomain", "family_identity_stage")
+        self.assertIn("script_name      = local.family_identity_stage_worker", off)
+        self.assertRegex(off, r"\benabled\s*= false")
+        self.assertRegex(off, r"previews_enabled\s*= false")
+        # the import, the switches and the custom domain
+        self.assertEqual(code(EVERYTHING).count("local.family_identity_stage_worker"), 3)
+
+    def test_no_other_access_application_in_the_stack_names_this_host(self):
+        apps = re.findall(r'^resource "%s" "(\w+)" \{\n(.*?)^\}' % ACCESS, code(EVERYTHING), re.M | re.S)
+        naming = [name for name, body in apps if "family_identity_stage_hostname" in body or "family-identity-stage" in body]
+        self.assertEqual(sorted(naming), ["family_identity_stage_federation", "family_identity_stage_host"])
 
     def test_the_check_token_opens_this_hostname_alone(self):
         policy = block(TF, POLICY, "family_identity_stage_check")
