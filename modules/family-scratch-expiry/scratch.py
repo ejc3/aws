@@ -60,6 +60,9 @@ def one(rds, db, known, now, say, notice):
     if made is None and db.get("DBInstanceStatus") == "creating":
         return None
     if made is None or not name.startswith(SCRATCH) or db.get("DeletionProtection") is not False:
+        if made is not None and name.startswith(SCRATCH) and db.get("DeletionProtection") is True and marked(db, now):
+            # A notice given before somebody protected this database cannot authorize a later deletion.
+            rds.add_tags_to_resource(ResourceName=db["DBInstanceArn"], Tags=[{"Key": MARK, "Value": "protected"}])
         if made is not None and now - made <= LIFE:
             return None
         say(f"{name} is not an unprotected scratch database with a date, nor the known one: a person decides")

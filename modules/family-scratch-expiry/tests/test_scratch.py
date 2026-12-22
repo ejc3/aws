@@ -187,6 +187,19 @@ class ScratchTests(unittest.TestCase):
             self.assertEqual(run(60, rds)[0], {"r0": (1, 0)})
             self.assertEqual(len(rds.kept), 1)
 
+    def test_removing_protection_starts_a_new_notice_period(self):
+        rds = Rds(family_scratch_a=0)
+        run(12, rds)
+        db = rds.kept["family-scratch-a"]
+        db["DeletionProtection"] = True
+        run(15, rds)
+        db["DeletionProtection"] = False
+        self.assertEqual(run(40, rds)[0]["r0"], (0, 1))
+        run(51, rds)
+        self.assertIn("family-scratch-a", rds.kept)
+        run(52, rds)
+        self.assertNotIn("family-scratch-a", rds.kept)
+
     def test_one_with_no_date_is_reported_and_kept_unless_it_is_being_made(self):
         rds = Rds(family_scratch_a=0, family_scratch_b=0)
         rds.kept["family-scratch-a"] = {"DBInstanceStatus": "creating"}

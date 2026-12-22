@@ -1425,9 +1425,10 @@ outcomes, then verify removal of scratch instances, snapshots and secrets.
 In both accounts and both Regions, `family-scratch-expiry` marks one when it is 12 hours old, says so with
 `family-scratch-ending-<region>` then and an hour later, and deletes it 12 hours after that mark, for good and with no final snapshot. If the function
 was down, it still marks first and waits. `family-scratch-left-<region>` fires if one is still there.
-**If a test copy ever has to become production, turn on its deletion protection first.** In the backup account, before it
-takes any backups of its own, also name it in `production` for `family_backup_scratch_expiry`, which takes away the
-function's permission to delete kept backups, and detach `family-backup-takes-no-snapshot`. The function never deletes a
+**If a test copy has to become production, turn on deletion protection first.** Before serving traffic, name it under its
+Region in the expiry module's `production` map in the affected account. In the backup account, do this before taking any
+backups to remove the expiry function's permission to delete retained backups, and detach `family-backup-takes-no-snapshot`.
+When the expiry function observes a protected scratch database, it invalidates any prior deletion notice. It never deletes a
 protected database, one with no date, or any other name: after a real disaster the restored database is production. It
 reports that one until `production` in `family-production-copies.tf` names it. It also reports automated backups kept from a deleted
 database. In the backup account it deletes those of a scratch database at once. In the production account it cannot tell them from
