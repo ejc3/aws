@@ -44,7 +44,7 @@ def render():
         "federation": {"oidc_provider_arn": broker.PROVIDER, "audience": "sts.amazonaws.com", "subject": "example-directory"},
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
-    names = ["trust_policy", "role_policy", "guard_policy"]
+    names = ["trust_policy", "role_policy", "guard_policy", "outsiders_policy"]
     expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names)
                   + ", tables = [for p in local.table_policies : jsondecode(p)], size = length(local.guard_policy) })\n")
     with tempfile.TemporaryDirectory(prefix="family-key-locks-test-") as tmp:
@@ -73,6 +73,18 @@ class LockTableTests(unittest.TestCase):
             for who in EVERYONE:
                 for action in MANY:
                     self.assertEqual(decide(policy, who, action, resource=table), "Deny", (who, action))
+
+    def test_another_account_is_refused_though_a_tables_policy_lets_it_in(self):
+        # The administering role may write a table's policy, and the guard does not bind another account's principals.
+        policy, elsewhere = self.r["outsiders_policy"], {"aws:PrincipalAccount": "444455556666"}
+        for table in TABLES:
+            for resource in (table, table + "/stream/any", table + "/index/any"):
+                for action in (*ONE, *MANY, *PARTIQL, *HISTORY, "dynamodb:GetRecords", "dynamodb:PutResourcePolicy"):
+                    self.assertEqual(decide(policy, "arn:aws:iam::444455556666:root", action, resource=resource, extra=elsewhere), "Deny")
+                    self.assertEqual(decide(policy, "backup.amazonaws.com", action, resource=resource), "Deny")
+                    self.assertEqual(decide(policy, ROLE, action, resource=resource, extra={"aws:PrincipalAccount": ACCOUNT}), "NoGrant")
+        self.assertEqual(decide(policy, "arn:aws:iam::444455556666:root", "dynamodb:Scan",
+                                resource=f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/example", extra=elsewhere), "NoGrant")
 
     def test_nobody_lists_the_locks_or_turns_on_anything_that_keeps_or_loses_one(self):
         for table in TABLES:
@@ -107,7 +119,8 @@ class LockTableTests(unittest.TestCase):
         guard = self.r["guard_policy"]
         for who, want in [(ADMIN, "NoGrant"), *((w, "Deny") for w in [ROLE, KMS_ROLE, *IN_ACCOUNT])]:
             for action in ("dynamodb:PutResourcePolicy", "dynamodb:DeleteResourcePolicy"):
-                self.assertEqual(decide(guard, who, action, resource=TABLES[1]), want, (who, action))
+                for resource in (TABLES[1], TABLES[1] + "/stream/any"):
+                    self.assertEqual(decide(guard, who, action, resource=resource), want, (who, action))
             for action in ("iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:UpdateRole"):
                 self.assertEqual(decide(guard, who, action, resource=ROLE), want, (who, action))
             # every call the provider makes to create a table with its policy, and to read it again at each plan

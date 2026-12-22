@@ -57,6 +57,11 @@ run "both_tables_keep_no_history_and_cannot_be_deleted" {
     error_message = "The guard is on the environment's account."
   }
   assert {
+    condition = (aws_organizations_policy.outsiders.content == local.outsiders_policy && aws_organizations_policy.outsiders.type == "RESOURCE_CONTROL_POLICY" &&
+    aws_organizations_policy_attachment.outsiders.target_id == "111122223333")
+    error_message = "Principals outside the account are refused on the environment's account."
+  }
+  assert {
     condition     = aws_iam_role.locks.name == "family-stage-key-locks" && aws_iam_role.locks.assume_role_policy == local.trust_policy && aws_iam_role_policy.locks.policy == local.role_policy
     error_message = "The role is the service's own, with its own policy."
   }

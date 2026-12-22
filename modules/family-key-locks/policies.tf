@@ -5,7 +5,9 @@ locals {
   role_name  = "${var.name}-key-locks"
   role_arn   = "arn:aws:iam::${var.account_id}:role/${local.role_name}"
   table_arns = [for r in [var.regions.first, var.regions.second] : "arn:aws:dynamodb:${r}:${var.account_id}:table/${local.table_name}"]
-  issuer     = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
+  # and any index or stream they could have
+  tables_and_parts = concat(local.table_arns, [for a in local.table_arns : "${a}/*"])
+  issuer           = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
 
   # What the service does (dolphin-labs services/identity/src/locks.ts): one item at a time, and it never deletes.
   # IAM cannot tell a wipe, which puts a marker, from a write of a lock: the service's own condition on every write of
@@ -126,7 +128,7 @@ locals {
         Sid       = "NothingElseIsDoneToALockTable"
         Effect    = "Deny"
         NotAction = local.table_actions
-        Resource  = concat(local.table_arns, [for a in local.table_arns : "${a}/*"])
+        Resource  = local.tables_and_parts
       },
       {
         Sid       = "LocksReadAndWrittenOnlyByTheService"
@@ -139,7 +141,7 @@ locals {
         Sid       = "TablePoliciesChangedOnlyByTheAdministeringRole"
         Effect    = "Deny"
         Action    = local.policy_actions
-        Resource  = local.table_arns
+        Resource  = local.tables_and_parts
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
@@ -157,5 +159,20 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
     ]
+  })
+
+  # A resource control policy on the same account. The guard binds this account's own principals only, and a table's
+  # policy could let in another account's: the administering role may write one. This refuses every principal that is not
+  # of this account, an AWS service included, whatever a table's policy says.
+  outsiders_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "NoLockTableToAnotherAccount"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "dynamodb:*"
+      Resource  = local.tables_and_parts
+      Condition = { StringNotEquals = { "aws:PrincipalAccount" = var.account_id } }
+    }]
   })
 }

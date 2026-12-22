@@ -27,7 +27,7 @@ variable "regions" {
 
 variable "admin_role_arn" {
   type        = string
-  description = "The one role that may change the role and the tables' policies: the role this repository applies with in that account. It can read and write no lock."
+  description = "The one role that may change the role and the tables' policies: the role this repository applies with in that account. It can read and write no lock, nor let another account do it."
   validation {
     condition     = can(regex("^arn:aws:iam::${var.account_id}:role/[A-Za-z0-9+=,.@_-]+$", var.admin_role_arn))
     error_message = "admin_role_arn must be a role, without a path, in account_id."

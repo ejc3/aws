@@ -173,7 +173,9 @@ dolphin-labs-hq/dolphin-labs). Each key is encrypted once more under a random lo
 tables and nowhere else, one in us-west-1 and one in us-west-2. The service destroys a key by wiping its lock, so
 these tables must keep nothing of a wiped lock: no stream, point-in-time recovery, backup, replica or expiry. One role
 may read or write a lock, one at a time. A service control policy holds all of this against the account's own
-administrators, this repository's administering role included.
+administrators, this repository's administering role included. A resource control policy refuses everyone outside the
+account, whatever a table's own policy says. It is the organization's first of that kind, so the first apply also turns that
+kind on for the whole organization, where AWS's own allow-all policy comes with it and nothing else changes.
 
 It is on wherever the environment's key broker is on, whose federation provider it trusts. Two things outside its own
 file come with it: the staging account's guardrail admits DynamoDB in us-west-2 for this one table, and the
@@ -192,8 +194,9 @@ organization's trail records every read and write of a lock (the lock's id, neve
 3. Check, in both Regions, that `aws dynamodb describe-table --table-name family-stage-key-locks` shows deletion
    protection and no stream, that `describe-continuous-backups` shows point-in-time recovery `DISABLED`, and that these
    are refused to the administering role: `scan`, `get-item`, `update-table`, `update-continuous-backups`, `create-backup`,
-   a `transact-write-items` with a condition check, and `iam update-assume-role-policy` on the role. Then check that the
-   audit bucket has this account's events for the two tables.
+   a `transact-write-items` with a condition check, and `iam update-assume-role-policy` on the role. Check that the
+   audit bucket has this account's events for the two tables, and, from the management account, that `aws organizations
+   list-policies-for-target --target-id <account> --filter RESOURCE_CONTROL_POLICY` lists `family-stage-key-locks-outsiders`.
 
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.

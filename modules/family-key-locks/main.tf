@@ -46,6 +46,20 @@ resource "aws_organizations_policy_attachment" "guard" {
   }
 }
 
+resource "aws_organizations_policy" "outsiders" {
+  name        = "${local.table_name}-outsiders"
+  description = "${var.name}: nobody outside the account reaches the lock tables, whatever their own policies say (ejc3/aws modules/family-key-locks)."
+  type        = "RESOURCE_CONTROL_POLICY"
+  content     = local.outsiders_policy
+  lifecycle { prevent_destroy = true }
+}
+
+resource "aws_organizations_policy_attachment" "outsiders" {
+  policy_id = aws_organizations_policy.outsiders.id
+  target_id = var.account_id
+  lifecycle { prevent_destroy = true }
+}
+
 # Neither block sets point-in-time recovery: it is off unless asked for, and even turning it off is a call the guard
 # refuses. The settings are fixed when a table is made: the guard refuses UpdateTable to everyone, so a plan that would change one
 # later fails when it is applied. With one table lost, the keys still open by the other, and no new key can be made. With both
@@ -62,7 +76,7 @@ resource "aws_dynamodb_table" "first" {
     name = "id"
     type = "S"
   }
-  depends_on = [aws_organizations_policy_attachment.guard]
+  depends_on = [aws_organizations_policy_attachment.guard, aws_organizations_policy_attachment.outsiders]
   lifecycle {
     prevent_destroy = true
     precondition {
@@ -88,7 +102,7 @@ resource "aws_dynamodb_table" "second" {
     name = "id"
     type = "S"
   }
-  depends_on = [aws_organizations_policy_attachment.guard]
+  depends_on = [aws_organizations_policy_attachment.guard, aws_organizations_policy_attachment.outsiders]
   lifecycle {
     prevent_destroy = true
     precondition {

@@ -34,8 +34,8 @@ module "family_key_locks_stage" {
     audience          = each.value.broker.audience
     subject           = each.value.broker.subject
   }
-  # The account's Region guardrail admits the second table first.
-  depends_on = [module.family_account]
+  # The account's Region guardrail admits the second table first, and the organization knows the kind of policy.
+  depends_on = [module.family_account, aws_organizations_organization.security]
 }
 
 output "family_key_locks" {
