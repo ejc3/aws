@@ -74,6 +74,22 @@ variable "recovery" {
     error_message = "A recovery DynamoDB replica must name one table, without wildcards."
   }
 }
+variable "second_region_tables" {
+  type = object({
+    region = string
+    names  = list(string)
+  })
+  default     = null
+  description = "DynamoDB tables this account may have in one other Region, by name, for an account without a recovery Region. Nothing else is allowed there."
+  validation {
+    condition     = var.second_region_tables == null ? true : var.second_region_tables.region != var.region && length(var.second_region_tables.names) > 0 && alltrue([for n in var.second_region_tables.names : can(regex("^[a-z][a-z0-9-]{2,62}$", n))])
+    error_message = "Name another Region and at least one table there, without wildcards."
+  }
+  validation {
+    condition     = var.second_region_tables == null || var.recovery == null
+    error_message = "An account with a recovery Region admits its tables there through recovery."
+  }
+}
 variable "monthly_budget_usd" {
   type    = number
   default = null

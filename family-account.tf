@@ -1,7 +1,8 @@
 # family-account.tf
 #
 # Family's own AWS account (ejc3/constellation docs/APP-ACCOUNTS.md: one account per app, Family
-# first), from modules/app-account: the account and its OU, guardrails (us-west-1 only, no leaving
+# first), from modules/app-account: the account and its OU, guardrails (us-west-1 only, but for one
+# table in us-west-2, no leaving
 # the organization, no IAM users or keys), its state bucket and apply role `family-terraform`, a
 # budget, the /infra/family pointer, its staging host, and the SES sending domain for its sign-in
 # codes. What runs in the account is dolphin-labs-hq/dolphin-labs's (apps/family/infra/apps/family,
@@ -26,6 +27,14 @@ provider "aws" {
   }
 }
 
+provider "aws" {
+  alias  = "family_second"
+  region = local.family_recovery_region
+  assume_role {
+    role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
+  }
+}
+
 module "family_account" {
   source = "./modules/app-account"
   providers = {
@@ -40,6 +49,8 @@ module "family_account" {
   organization_root_id = aws_organizations_organization.security.roots[0].id
   region               = var.aws_region
   global_actions       = local.dolphin_region_scp_global_actions
+  # The second copy of the locks on the identity service's keys (family-key-locks.tf), and nothing else there.
+  second_region_tables = { region = local.family_recovery_region, names = ["family-stage-key-locks"] }
   appliers = {
     pinned_role_arn      = aws_iam_role.dev_server.arn
     applier_instance_arn = local.constellation_applier_instance_arn

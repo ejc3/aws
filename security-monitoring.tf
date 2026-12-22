@@ -340,6 +340,23 @@ resource "aws_cloudtrail" "security" {
       ]
     }
   }
+  # Every read, write and wipe of a lock on a Family key (family-key-locks.tf). The event has the lock's id, and never
+  # the lock.
+  advanced_event_selector {
+    name = "Family key locks"
+    field_selector {
+      field  = "eventCategory"
+      equals = ["Data"]
+    }
+    field_selector {
+      field  = "resources.type"
+      equals = ["AWS::DynamoDB::Table"]
+    }
+    field_selector {
+      field  = "resources.ARN"
+      equals = local.family_key_lock_tables
+    }
+  }
   depends_on = [aws_organizations_organization.security, aws_s3_bucket_policy.security_audit, aws_s3_bucket_object_lock_configuration.security_audit]
   lifecycle { prevent_destroy = true }
 }

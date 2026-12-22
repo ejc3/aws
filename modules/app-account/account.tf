@@ -5,6 +5,7 @@ locals {
   allowed_regions    = var.recovery == null ? [var.region] : [var.region, var.recovery.region]
   bucket_regions     = try(var.recovery.allow_buckets, false) ? local.allowed_regions : [var.region]
 
+  second_region       = try(var.second_region_tables.region, "none")
   recovery_table_name = try(var.recovery.dynamodb_replica_table, null)
   recovery_table_actions = local.recovery_table_name == null ? [] : [
     "dynamodb:BatchWriteItem",
@@ -53,11 +54,11 @@ resource "aws_organizations_policy" "guardrails" {
   type        = "SERVICE_CONTROL_POLICY"
   content = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "DenyOutsideTheAppsRegion"
         Effect    = "Deny"
-        NotAction = var.global_actions
+        NotAction = concat(var.global_actions, var.second_region_tables == null ? [] : ["dynamodb:*"])
         Resource  = "*"
         Condition = { StringNotEquals = { "aws:RequestedRegion" = local.allowed_regions } }
       },
@@ -84,7 +85,23 @@ resource "aws_organizations_policy" "guardrails" {
           Null            = { "s3:LocationConstraint" = "false" }
         }
       },
-    ]
+      ], [for s in [
+        # DynamoDB left the first statement for the named tables' sake. These two take it back for all but them.
+        {
+          Sid       = "DenyDynamoDbInAnyOtherRegion"
+          Effect    = "Deny"
+          Action    = "dynamodb:*"
+          Resource  = "*"
+          Condition = { StringNotEquals = { "aws:RequestedRegion" = [var.region, local.second_region] } }
+        },
+        {
+          Sid         = "DenyOtherTablesInTheSecondRegion"
+          Effect      = "Deny"
+          Action      = "dynamodb:*"
+          NotResource = [for n in try(var.second_region_tables.names, []) : "arn:aws:dynamodb:${local.second_region}:*:table/${n}"]
+          Condition   = { StringEquals = { "aws:RequestedRegion" = local.second_region } }
+        },
+    ] : s if var.second_region_tables != null])
   })
 }
 

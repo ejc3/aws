@@ -77,7 +77,9 @@ class GuardrailTests(unittest.TestCase):
         policy = block('resource "aws_organizations_policy" "guardrails"', ACCOUNT)
         for sid in ("DenyOutsideTheAppsRegion", "DenyLeavingTheOrganization", "DenyIamUsersAndKeys", "DenyBucketsOutsideTheAppsRegion"):
             self.assertIn(f'Sid       = "{sid}"' if sid == "DenyOutsideTheAppsRegion" else f'Sid      = "{sid}"', policy)
-        self.assertIn("NotAction = var.global_actions", policy)
+        # dynamodb:* leaves this statement only where second_region_tables takes it back for all but the named tables
+        # (tests/policies.tftest.hcl renders both shapes exactly)
+        self.assertIn('NotAction = concat(var.global_actions, var.second_region_tables == null ? [] : ["dynamodb:*"])', policy)
         self.assertIn('Condition = { StringNotEquals = { "aws:RequestedRegion" = local.allowed_regions } }', policy)
         self.assertRegex(ACCOUNT, r"allowed_regions\s+= var\.recovery == null \? \[var\.region\]")
         self.assertNotRegex(FAMILY, r"\brecovery\s*=")
