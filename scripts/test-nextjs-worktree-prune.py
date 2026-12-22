@@ -71,7 +71,12 @@ class Fixture(unittest.TestCase):
         self.asked = 0
         self.later = time.time() + 30 * DAY
         self.archives = self.home / ".local/share/worktree-archive"
-        real_run = WORKER.run
+        real_run, real_quiet_since = WORKER.run, WORKER.quiet_since
+        # Watched, and quiet, for ever; the tests of the watch itself say otherwise.
+        self.watched = True
+
+        def fixture_quiet_since(*args):
+            return 0 if self.watched else real_quiet_since(*args)
 
         def fixture_run(home, argv, timeout=WORKER.TIMEOUT, **options):
             if argv[0] == GIT and "get-url" in argv:
@@ -99,7 +104,7 @@ class Fixture(unittest.TestCase):
             return real_run(home, argv, timeout, **options)
 
         for name, value in (("PROC", self.proc), ("PUBLISHED", self.ndev), ("CRONTAB", "/bin/true"), ("ACTIVE_DIRS", "/bin/echo"),
-                            ("pressure", lambda home: True), ("run", fixture_run), ("wall", lambda: self.later)):
+                            ("pressure", lambda home: True), ("run", fixture_run), ("quiet_since", fixture_quiet_since), ("wall", lambda: self.later)):
             patch = mock.patch.object(WORKER, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -664,6 +669,58 @@ class DecisionTests(Fixture):
                     os.utime(os.path.join(top, file), ns=(1, 1))
             self.assertEqual(self.listing()["kept"], {"touched": 1})
 
+    def test_a_reboot_does_not_make_a_worktree_look_unused(self):
+        # An agent's process sat in it for ten quiet days; the reboot took every process away at once.
+        self.watched = False
+        path = self.finished("feature")
+        process = self.process(cwd=path)
+        for _ in range(10):
+            self.tidy(1)
+        shutil.rmtree(process)
+        self.assertEqual(self.listing(), {"candidates": [], "kept": {"watched": 1}})
+        for _ in range(8):  # the first look after the reboot, and seven days
+            self.tidy(1)
+            self.assertEqual(self.listing(), {"candidates": [], "kept": {"watched": 1}})
+        self.tidy(1)
+        [candidate] = self.list()
+        # Back in it for one look, and the time starts again; a token from before is no use.
+        process = self.process(cwd=path)
+        self.tidy()
+        shutil.rmtree(process)
+        self.assertEqual(self.remove(candidate["token"]), {"status": "skipped", "reason": "watched"})
+        self.assertTrue(path.exists())
+
+    def test_a_worktree_nobody_has_watched_stays(self):
+        self.watched = False
+        self.finished("feature")
+        self.assertEqual(self.listing(), {"candidates": [], "kept": {"watched": 1}})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            WORKER.explain(self.home, self.uid)
+        self.assertRegex(out.getvalue(), r"(?m)^wait\t.*/feature\t")
+        self.assertIn("0 worktrees would go", out.getvalue())
+
+    def test_a_watch_with_a_gap_or_a_wrong_clock_starts_again(self):
+        self.watched = False
+        self.finished("feature")
+        for _ in range(9):
+            self.tidy(1)
+        self.assertEqual(len(self.list()), 1)
+        note = (self.archives / ".quiet.json").read_bytes()
+        self.later += 2 * DAY  # nobody looked, so nobody knows who was in it
+        self.assertEqual(self.listing()["kept"], {"watched": 1})
+        self.tidy()
+        self.assertEqual(self.listing()["kept"], {"watched": 1})
+        # A note from the future, or one that makes no sense, is no watch either.
+        for text in (note.replace(b'"at": ', b'"at": 9'), b"{}", b"[", b'{"at": 1, "quiet": []}'):
+            (self.archives / ".quiet.json").write_bytes(text)
+            self.assertEqual(self.listing()["kept"], {"watched": 1})
+        # While the clock is wrong nothing is noted.
+        self.date = lambda: time.time() - DAY
+        with self.assertRaises(WORKER.Incomplete):
+            self.tidy()
+        self.assertEqual((self.archives / ".quiet.json").read_bytes(), text)
+
     def test_a_caller_cannot_ask_for_less_than_a_week(self):
         self.finished("feature")
         soon = time.time() + 6 * DAY
@@ -1199,6 +1256,14 @@ class BuildOutputTests(Fixture):
         self.git(self.home, "init", "-q", "--bare", str(path / ".next/cache/mirror"))
         self.assertEqual(self.builds()["dirs"], 0)
         self.assertTrue((path / "target/results.csv").exists() and new.exists())
+
+    def test_build_output_waits_for_the_watch_too(self):
+        path = self.build_worktree("idle")
+        self.watched = False
+        self.assertEqual(self.builds()["dirs"], 0)
+        self.assertTrue(self.kept(path))
+        self.watched = True
+        self.assertGreater(self.builds()["dirs"], 0)
 
     def test_a_claimed_worktree_keeps_its_build_output(self):
         path = self.build_worktree("claimed")

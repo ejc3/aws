@@ -113,6 +113,8 @@ LOG_LIMIT = 4 * 1024**2
 # inventory; and build directories on their way out, with a state file each.
 HOLDING = ".removing"
 BUILDS = ".builds"
+WATCH = ".quiet.json"  # since when each worktree has been seen with no process in it
+WATCH_GAP = 86400  # not looked at for this long: what ran meanwhile is unknown
 LOCK_REASON = "worktree-prune: retired; undo with ~/.local/share/worktree-archive/restore"
 RESTORING = "being restored"  # the reason `restore` locks what it builds with
 # Local refs that keep a retired worktree's commits for as long as its archive.
@@ -156,6 +158,7 @@ REASONS = {
     "listed": "named in a conversation database still in use, where use and a mere listing look alike",
     "recent": "Git used it, or it was put back, since the idle cutoff",
     "touched": "a file in it was written since the idle cutoff",
+    "watched": "nothing else keeps it, but it has not been watched without a process for the idle time yet",
     "operation": "a merge, rebase, bisect or Git lock is unfinished",
     "stashed": "a stash was made from it",
     "repository": "a repository or worktree setting this job does not handle",
@@ -1633,6 +1636,11 @@ class Scan:
             found |= {path.name: "claimed" for path in names if any(under(f, path) for f in folders)}
         return found
 
+    def watched(self, tree):
+        """The hourly looks have seen no process in it for the whole idle time, whatever restarted meanwhile."""
+        since = quiet_since(self.home, self.uid, self.device, tree.path)
+        return since is not None and since <= self.cutoff
+
     def finished(self, token=None):
         """Yield (tree, None, bytes) for each worktree that passes every check, (tree, reason, 0) for the others."""
         waiting = []
@@ -1655,7 +1663,8 @@ class Scan:
                     raise NotIdle(claimed[tree.path.name])
                 if clock() >= self.end:
                     raise NotIdle("unknown")
-                yield tree, None, self.files(tree, tree.path)[2]
+                size = self.files(tree, tree.path)[2]
+                yield tree, None if self.watched(tree) else "watched", size
             except (NotIdle, Incomplete, OSError) as kept:
                 yield tree, kept.reason() if isinstance(kept, NotIdle) else "unknown", 0
 
@@ -1936,6 +1945,8 @@ def tidy(home, uid, *, inspect_all=False):
         done[outcome] += 1
     with contextlib.suppress(NotIdle, Incomplete, OSError):
         settle_restores(home, uid, device)
+    with contextlib.suppress(NotIdle, Incomplete, OSError):
+        watch(home, uid, device, inspect_all)
     known, strange = states(home / ARCHIVE_DIR / BUILDS, uid, device)
     done["stranded"] += strange
     for state in known:
@@ -1949,6 +1960,36 @@ def tidy(home, uid, *, inspect_all=False):
         needed = {re.sub(r"\.(?:json|names)$", "", e) + ".tar.gz" for e in (os.listdir(holding) if holding.is_dir() else ())}
         done["deleted"] = expire_archives(home, uid, device, needed)
     return done
+
+
+def watch(home, uid, device, inspect_all):
+    """Note since when each worktree has been seen with no process in it.
+
+    A reboot takes every process out of every worktree at once, however unfinished the
+    work, so /proc after one says nothing. What the hourly looks before it saw does.
+    """
+    paths = [Path(record["worktree"]) for repo in roots(home, uid, device) for record in worktrees(home, repo)]
+    in_use = protected_paths(home, uid, inspect_all, paths)
+    if not clock_agrees(home):
+        raise Incomplete(CLOCK_WRONG)
+    now = wall()
+    quiet = {}
+    for path in paths:
+        if not protected(path, in_use):
+            since = quiet_since(home, uid, device, path)
+            quiet[str(path)] = now if since is None else since
+    write_file(home, uid, device, WATCH, json.dumps({"at": now, "quiet": quiet}).encode(), 0o600)
+
+
+def quiet_since(home, uid, device, path):
+    """When the unbroken watch over this worktree began, or None: in use at the last look, new, or not looked at."""
+    try:
+        record = json.loads(bounded_file(home / ARCHIVE_DIR / WATCH, LOG_LIMIT, uid, device)[1])
+        if 0 <= wall() - record["at"] <= WATCH_GAP:
+            return record["quiet"][str(path)]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def settle_restores(home, uid, device):
@@ -2082,7 +2123,10 @@ def explain(home, uid, idle=RETIRE_IDLE_SECONDS, *, inspect_all=False):
         print(f"keep\t{path}\t{REASONS[reason]}")
     going = freed = 0
     for tree, reason, size in scan.finished():
-        if reason:
+        if reason == "watched":
+            totals[reason] += 1
+            print(f"wait\t{tree.path}\t{size / 1024**2:.0f} MiB\t{tree.head}\t{REASONS[reason]}")
+        elif reason:
             totals[reason] += 1
             print(f"keep\t{tree.path}\t{REASONS[reason]}")
         else:
@@ -2465,6 +2509,8 @@ def builds(home, uid, apply, after=None, *, inspect_all=False):
                 continue
             scan.unused(tree)
         except NotIdle:
+            continue
+        if not scan.watched(tree):
             continue
         age = git_idle(home, tree.path, tree.admin, uid, device, cutoff)
         if age is not None:

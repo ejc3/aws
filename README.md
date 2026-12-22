@@ -3200,6 +3200,10 @@ have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account 
   does a comparison of every file with the commit that uses no Git setting or filter.
 - **Unused for 7 days.** Its reflog, its `HEAD` commit and every file in it are older than that. File change
   times count as well as modification times. The clock is compared with GitHub's first.
+- **Watched, and quiet, for those 7 days.** Every hourly run notes in `.quiet.json`, beside the archives, since when it has
+  seen no process in each worktree. A reboot ends every agent's process at once, so an empty process table proves
+  nothing: a worktree goes only after the whole idle time has been watched without one. A process seen in it, or a day
+  without a look, starts the time again. A newly installed job therefore removes nothing for its first 7 days.
 - **Claimed by nobody.** No process works in it, runs or maps a file from it, has a file or socket of its open, sees
   it through another mount, or names it on its command line or in its environment. No published site, cron job, user
   service, shell setting, script in `~/.local/bin`, or link (in the home, in a tool's folder, or within four levels of
@@ -3236,11 +3240,11 @@ are kept for 90 days. One archive holds at most 1 GiB, and all of an account's a
 pass either limit stays, as it does when fewer than 4 GiB are free.
 
 *Build output.* Under disk pressure only, the job also deletes ignored `node_modules`, `.next` and `target`
-directories, at most three levels down, from worktrees nobody uses or claims and in which Git and every file have
-been idle for 7 days, even if the worktree itself must stay. One that holds anything but its tool's own entries stays.
+directories, at most three levels down, from worktrees nobody uses or claims, watched as above, and in which Git and every
+file have been idle for 7 days, even if the worktree itself must stay. One that holds anything but its tool's own entries stays.
 
 *Looking.* `python3 scripts/nextjs-worktree-prune.py --explain`, run in an account, prints every worktree there
-with the reason it would go or stay, and removes nothing. `sudo nextjs-worktree-prune --steady` previews all accounts
+with the reason it would go or stay, and removes nothing (`wait`: only the watch still keeps it). `sudo nextjs-worktree-prune --steady` previews all accounts
 as counts, and each run's journal gives the same counts of what stays and why; `--only <account> --limit 1` narrows a
 run. When an account cannot be listed, it is left alone and the run ends as incomplete;
 `sudo journalctl -M <account> -t nextjs-worktree-prune-worker` on the host shows why (omit `-M <account>` for
