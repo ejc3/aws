@@ -1951,7 +1951,7 @@ class RetireTests(Fixture):
             tools = self.base / "tools"
             tools.mkdir()
             (tools / "git").write_text(
-                '#!/bin/sh\ncase "$*" in *"worktree unlock -- /"*/feature) kill -9 $PPID;; esac\nexec /usr/bin/git "$@"\n')
+                '#!/bin/sh\ncase "$*" in *"worktree unlock -- /"*/feature) kill -9 $PPID; exit 1;; esac\nexec /usr/bin/git "$@"\n')
             (tools / "git").chmod(0o755)
             with mock.patch.dict(self.environment, PATH=f"{tools}:/usr/bin:/bin"):
                 self.assertNotEqual(self.restore(path).returncode, 0)
