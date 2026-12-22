@@ -1429,7 +1429,8 @@ was down, it still marks first and waits. `family-scratch-left-<region>` fires i
 protected database, one with no date, or any other name: after a real disaster the restored database is production. It
 reports that one until `production` in `family-production-copies.tf` names it. It also reports automated backups kept from a deleted
 database. In the backup account it deletes those of a scratch database at once. In the production account it cannot tell them from
-production's own by permission, so a person deletes them. Until then they last as many days as the database's retention said. `family-scratch-left` speaks only when it starts, so a second database left in the same Region raises no new
+production's own by permission, so a person deletes them. Until then they last as many days as the database's retention said. The same alarm
+fires if production's own automated backups, in either Region, go back more than 7 days. `family-scratch-left` speaks only when it starts, so a second database left in the same Region raises no new
 one: look at the list. No snapshot can be shared, exported, or copied to another Region or to AWS Backup, and the backup account takes none.
 Delete a test database there with no final snapshot and without keeping its automated backups.
 The production service stays isolated from the drill.
