@@ -49,17 +49,12 @@ locals {
 
   # Hostnames that are declared here rather than published with `ndev`. `ndev` ties a
   # hostname to the publishing account's zone on purpose (see nextjs_user_zone), which is
-  # the right default and the wrong tool for the one site whose AUDIENCE is on the other
-  # zone: the family board is built under ejc3 but is for the kids, the TV and the e-ink
-  # tablet, who can pass cc-games' Google sign-in and not dolphin-labs' GitHub-org gate.
+  # the right default and the wrong tool for a site whose AUDIENCE is on the other zone.
   #
-  # A pinned route is only a registry row: hostname -> local port. The app itself is still
-  # an ordinary `ndev <slug>` instance (here ndev@ejc3-family, whose port is derived from
-  # its dolphin-labs hostname). Keeping this a short, reviewed list in Terraform, rather
-  # than a flag on `ndev`, preserves the property that nobody can put something on the
-  # other project's domain by accident.
+  # A pinned route is only a registry row: hostname -> local port. Keeping this a short,
+  # reviewed list in Terraform, rather than a flag on `ndev`, preserves the property that
+  # nobody can put something on the other project's domain by accident.
   nextjs_pinned_routes = {
-    "family.cc-games.dev" = { zone = local.nextjs_domain, port = 3722, user = "ejc3", dir = "/home/ejc3/family" }
     (local.opencode_web.hostname) = {
       zone = local.nextjs_domain, port = local.opencode_web.proxy_port, user = local.opencode_web.user, dir = "/home/${local.opencode_web.user}"
     }
