@@ -47,10 +47,10 @@ REPOS = {LABS: repo_config(LABS, "dolphin", "dolphin"), MAPS: repo_config(MAPS, 
          T.IMAGINE: repo_config(T.IMAGINE, "imagine")}
 BUDGET = {"dolphin": {"daily_usd": 240, "capacity_days": 2, "burst_max": 128, "burst_max_vcpus": 1024, "lookahead_hours": 2,
                       "reserve_fraction": 0.15, "resume_fraction": 0.30, "throttled_vcpus": 68}}
-ENV = {"REPOS": json.dumps(REPOS), "REPO_SHARED": "{}", "BUDGET_GROUPS": json.dumps(BUDGET),
+ENV = {"AWS_LAMBDA_FUNCTION_NAME": "github-app-runner", "REPOS": json.dumps(REPOS), "REPO_SHARED": "{}", "BUDGET_GROUPS": json.dumps(BUDGET),
        "DOLPHIN_POOL_GROUP_ID": str(GROUP_ID), "DOLPHIN_POOL_REPOS": json.dumps([LABS, MAPS, T.FILMS])}
 # Seconds each call takes, near what the logs show: a decision holds its lock about 3 s, a launch takes about 6 s in all.
-LATENCY = {"dynamodb": 0.03, "ec2": 0.6, "ssm": 0.1, "secretsmanager": 0.05, "cloudwatch": 0.05}
+LATENCY = {"dynamodb": 0.03, "ec2": 0.6, "ssm": 0.1, "secretsmanager": 0.05, "cloudwatch": 0.05, "lambda": 0.05}
 GITHUB_SECONDS, RUN_INSTANCES_SECONDS = 0.4, 1.5
 BOOT_SECONDS = 19        # EC2's launch time to the job's start: a median of 21 s over 129 hosts of 2026-12-22, assignment included
 POWER_OFF_SECONDS = 20   # a job's end to its host leaving `running`
@@ -64,7 +64,7 @@ class Clock:
 
     def __init__(self, start):
         self.now, self.due, self.order = float(start), [], itertools.count()
-        self.back = threading.Event()
+        self.back, self.loop = threading.Event(), threading.get_ident()
 
     def at(self, when, what):
         heapq.heappush(self.due, (max(when, self.now), next(self.order), what))
@@ -76,6 +76,10 @@ class Clock:
         me.wait()
 
     def start(self, body):
+        if threading.get_ident() != self.loop:   # an invocation that invokes another: that one runs when it is next due,
+            self.at(self.now, lambda: self.start(body))   # since two at once would make each replay different
+            return
+
         def run():
             try:
                 body()
@@ -117,10 +121,18 @@ def iso(epoch):
 class Pool:
     """GitHub, EC2, DynamoDB and Lambda around the controller. Times are seconds from `start`."""
 
-    def __init__(self, test, start=datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc), cap=31):
+    def __init__(self, test, start=datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc), cap=31, open_jobs=False, events=None,
+                 fair=True):
+        """`open_jobs`: whether the controller uses its list of open jobs, or the tick. `events(event)`: the seconds after
+        which GitHub's event arrives, one for each time it does (none: it is lost). `fair`: GitHub gives a machine to the
+        oldest job of its size, else to any."""
         self.epoch, self.clock = int(start.timestamp()), Clock(int(start.timestamp()))
         self.jobs, self.log, self.calls, self.cap, self.modules = {}, [], [], cap, 0
         self.ec2, self.ssm, self.dynamo, self.cloudwatch = T.FakeEC2(), T.FakeSSM(), T.FakeDynamo(), T.FakeCloudWatch()
+        self.open_jobs, self.events, self.fair, self.pick = open_jobs, events or (lambda event: [2]), fair, random.Random(1)
+        if open_jobs:
+            self.dynamo.switch = None   # as deployed: no item
+        self.used = set()           # the hosts that ran a job
         self.secrets = T.FakeSecrets({f"github-runner/repo-pat/{r}": f"PAT-{r}" for r in REPOS})
         self.nonces = itertools.count(1)
         self.runners = {}          # host -> the job it runs, or None: registered and free
@@ -161,10 +173,15 @@ class Pool:
         self.assign()
         if webhook:
             event = {"repo": job.repo, "action": "queued",
-                     "workflow_job": {"id": job.id, "run_id": job.run, "labels": job.labels}}
-            self.clock.at(self.clock.now + 2, lambda: self.invoke("deliver", event))
+                     "workflow_job": {"id": job.id, "run_id": job.run, "labels": job.labels},
+                     "delivery": {"id": "d", "received_at": job.created + 1}}
+            self.send(event)
         if job.cancelled is not None:
             self.clock.at(job.cancelled, lambda: job.status == "queued" and setattr(job, "status", "completed"))
+
+    def send(self, event):
+        for seconds in self.events(event):
+            self.clock.at(self.clock.now + seconds, lambda: self.invoke("deliver", event))
 
     def stale_runs(self, created, empty=10):
         """What stood in GitHub's queued list ahead of new runs: runs whose Mac jobs wait for a Mac, and (the oldest)
@@ -193,9 +210,13 @@ class Pool:
         for host in [h for h, job in self.runners.items() if job is None]:
             waiting = [j for j in self.jobs.values() if j.status == "queued" and getattr(j, "size", None) == self.size(host)]
             if waiting:
-                job = min(waiting, key=lambda j: (j.created, j.id))
+                waiting.sort(key=lambda j: (j.created, j.id))
+                job = waiting[0] if self.fair else self.pick.choice(waiting)
+                self.used.add(host)
                 job.status, job.host, job.started, self.runners[host] = "in_progress", host, self.t(), job
                 self.clock.at(self.clock.now + job.seconds, lambda job=job, host=host: self.finish(job, host))
+                self.send({"repo": job.repo, "action": "in_progress",
+                           "workflow_job": {"id": job.id, "run_id": job.run, "runner_name": host}})
 
     def finish(self, job, host):
         job.status = "completed"
@@ -258,7 +279,9 @@ class Pool:
         if self.spare_modules[kind]:
             return self.spare_modules[kind].pop()
         clock, fakes = self.clock, {"ec2": self.ec2, "ssm": self.ssm, "secretsmanager": self.secrets,
-                                    "dynamodb": self.dynamo, "cloudwatch": self.cloudwatch}
+                                    "dynamodb": self.dynamo, "cloudwatch": self.cloudwatch,
+                                    "lambda": types.SimpleNamespace(invoke=lambda FunctionName, InvocationType, Payload:
+                                                                    self.invoke("deliver", json.loads(Payload)))}
 
         class Slow:
             def __init__(self, name):
@@ -290,10 +313,20 @@ class Pool:
         self.modules += 1
         module.random = random.Random(self.modules)
         module.org_pool_token = lambda cfg: "ORG"
+        module.side_by_side = self.side_by_side
         module.DOLPHIN_GROUP_MAX_HOSTS = self.cap
         module.uuid = types.SimpleNamespace(uuid4=lambda: types.SimpleNamespace(hex=f"{next(self.nonces):032x}"))
         module.print = lambda *args, **kwargs: self.log.append((round(self.t()), kind, " ".join(map(str, args))))
         return module
+
+    def side_by_side(self, work, items):
+        """The controller's threads, on the simulated clock."""
+        done = {}
+        for n, item in enumerate(items):
+            self.clock.at(self.clock.now, lambda n=n, item=item: self.clock.start(lambda: done.__setitem__(n, work(item))))
+        while len(done) < len(items):
+            self.clock.sleep(0.05)
+        return [done[n] for n in range(len(items))]
 
     def invoke(self, kind, event):
         self.queue[kind].append(event)
@@ -323,6 +356,7 @@ class Pool:
                 self.clock.at(self.epoch + t, lambda: self.invoke("poll", {"reconcile": True}))
             if tick and t % tick == 0:
                 self.clock.at(self.epoch + t + 1, lambda: self.invoke("poll", {"tick": True}))
+                self.clock.at(self.epoch + t + 1, lambda: self.invoke("deliver", {"sweep": True}))
 
     def run(self, until):
         self.clock.run_until(self.epoch + until)
@@ -564,9 +598,11 @@ class RaceTests(unittest.TestCase):
     is still free or runs it (#1465: the fleet is listed before the decision lock)."""
     CAP = 6
 
-    def race(self, seed):
+    def race(self, seed, open_jobs=False):
         dice = random.Random(seed)
-        pool = Pool(self, cap=self.CAP)
+        # GitHub's events late, twice or never, one in ten each.
+        events = lambda event: [dice.uniform(0.5, 40) if dice.random() < 0.1 else 2] * dice.choice((0, 1, 1, 1, 1, 1, 1, 1, 1, 2))
+        pool = Pool(self, cap=self.CAP, open_jobs=open_jobs, events=events if open_jobs else None)
         Fleet(pool, lambda hosts, live_only: dice.uniform(0.1, 6) if dice.random() < 0.85 else dice.uniform(20, 100), lag=lambda: dice.choice((0, 0, 3, 15, 35)))
         faults, launch = [], pool.ec2.run_instances
 
@@ -597,9 +633,15 @@ class RaceTests(unittest.TestCase):
         return faults, len(pool.ec2.launched), pool
 
     def test_no_interleaving_passes_the_cap_or_launches_twice_for_a_job(self):
+        self.no_faults(open_jobs=False)
+
+    def test_nor_with_the_list_of_open_jobs(self):
+        self.no_faults(open_jobs=True)
+
+    def no_faults(self, open_jobs):
         launched = 0
         for seed in range(int(os.environ.get("RACES", "12"))):
-            faults, hosts, pool = self.race(seed)
+            faults, hosts, pool = self.race(seed, open_jobs)
             self.assertEqual(faults, [], f"seed {seed}")
             # A listing that outlasts the round fails the round's bucket update, as it should: nothing else may fail.
             self.assertEqual([l for l in pool.lines("FAILED") if "reconcile failed for budget dolphin" not in l[2]], [], f"seed {seed}")

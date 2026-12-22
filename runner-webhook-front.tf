@@ -13,8 +13,8 @@
 #
 # It also ROUTES by repository.full_name. ejc3/fcvm (and any delivery that names no repository,
 # which is how fcvm's own deliveries were always handled) goes to github-runner-webhook exactly
-# as before. A repo served by runner-app.tf goes to github-app-runner: queued jobs, and failed or
-# cancelled completions on one of its hosts (to rerun a job lost with a reclaimed spot host); every
+# as before. A repo served by runner-app.tf goes to github-app-runner: queued jobs, jobs that started
+# on one of its hosts, and failed or cancelled completions on one of its hosts (to rerun a job lost with a reclaimed spot host); every
 # other repository is answered and dropped. Lambda puts a throttled asynchronous event back in its
 # queue and retries it, so a burst waits instead of being dropped, and the webhook still
 # decides every launch one execution at a time.
@@ -36,8 +36,10 @@ data "archive_file" "runner_webhook_front" {
 
       lambda_client = boto3.client('lambda', region_name='us-west-1')
 
-      # The webhook acts on these two; every other workflow_job action is answered here.
+      # The webhook acts on these two, and github-app-runner on the start of a job too; every other workflow_job action is
+      # answered here.
       FORWARDED_ACTIONS = ('queued', 'completed')
+      APP_ACTIONS = FORWARDED_ACTIONS + ('in_progress',)
       # The workflow_job fields the webhook and github-runner-reuse read. Nothing else in a
       # delivery is forwarded, so a top-level launch_count, claim_only or queued_jobs - the
       # fields the controller's own invokes use to carry trust - never reaches the webhook
@@ -46,6 +48,9 @@ data "archive_file" "runner_webhook_front" {
                     'conclusion', 'completed_at')
       # What github-app-runner reads of a queued job.
       APP_JOB_FIELDS = ('id', 'run_id', 'labels')
+      # And of one that started on one of its hosts (named i-...): which host, because GitHub may have given it one that was
+      # launched for another job (app_runner.py, "open jobs").
+      APP_STARTED_FIELDS = ('id', 'run_id', 'runner_name')
       # And of a completed one: only a failed or cancelled job that one of its hosts (named i-...) ran, which it reruns
       # once if AWS reclaimed that spot host mid-job (app_runner.py, "spot reruns"). Its hosts are ephemeral, so no
       # other completion needs it.
@@ -79,7 +84,7 @@ data "archive_file" "runner_webhook_front" {
           if not isinstance(payload, dict):
               return {'statusCode': 400, 'body': 'Body is not a JSON object'}
           action = payload.get('action')
-          if action not in FORWARDED_ACTIONS:
+          if action not in APP_ACTIONS:
               return {'statusCode': 200, 'body': f'Ignoring action: {action}'}
           job = payload.get('workflow_job')
           job = job if isinstance(job, dict) else {}
@@ -90,11 +95,11 @@ data "archive_file" "runner_webhook_front" {
               served = {r.lower(): r for r in json.loads(os.environ.get('APP_REPOS') or '[]')}
               if repo.lower() not in served:
                   return {'statusCode': 200, 'body': f'Ignoring repository: {repo[:100]}'}
-              lost = (action == 'completed' and job.get('conclusion') in APP_RERUN_CONCLUSIONS
-                      and str(job.get('runner_name') or '').startswith('i-'))
-              if action != 'queued' and not lost:
+              ours = str(job.get('runner_name') or '').startswith('i-')
+              lost = action == 'completed' and job.get('conclusion') in APP_RERUN_CONCLUSIONS and ours
+              if action != 'queued' and not lost and not (action == 'in_progress' and ours):
                   return {'statusCode': 200, 'body': f'Ignoring action for {served[repo.lower()]}: {action}'}
-              fields = APP_JOB_FIELDS if action == 'queued' else APP_COMPLETED_FIELDS
+              fields = {'queued': APP_JOB_FIELDS, 'in_progress': APP_STARTED_FIELDS}.get(action, APP_COMPLETED_FIELDS)
               app_event = {'repo': served[repo.lower()], 'action': action,
                            'workflow_job': {key: job[key] for key in fields if key in job},
                            'delivery': {'id': delivery, 'received_at': time.time()}}
@@ -105,6 +110,8 @@ data "archive_file" "runner_webhook_front" {
                   print(f'Delivery {delivery} not queued for the app runner: {type(e).__name__}')
                   return {'statusCode': 503, 'body': 'Delivery not queued'}
               return {'statusCode': 202, 'body': f'Forwarded {action} to the app runner'}
+          if action not in FORWARDED_ACTIONS:
+              return {'statusCode': 200, 'body': f'Ignoring action: {action}'}
           event_for_webhook = {
               'body': json.dumps({'action': action,
                                   'workflow_job': {key: job[key] for key in JOB_FIELDS if key in job}}),

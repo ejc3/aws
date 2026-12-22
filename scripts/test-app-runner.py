@@ -164,8 +164,20 @@ class FakeDynamo:
         self.reruns = {}
         self.waiting = {}
         # The controller's other items in the budget table: scan/<repo> (queue scan cursors), pools/refused, quiet/<repo> and queue/<repo>
-        # (what the last reconcile left waiting, for the tick).
+        # (what the last reconcile left waiting, for the tick), and runs/<repo>.
         self.state = {}
+        # The switch between the list of open jobs and the tick. Off in every test that does not turn it on.
+        self.switch = {"group": {"S": "switch/open-jobs"}, "state": {"S": "off"}}
+
+    @staticmethod
+    def holds(condition, held):
+        """Whether an item (None: there is none) meets a condition made of attribute_[not_]exists() terms."""
+        no_reserved(condition)
+        for term in condition.split(" AND ") if condition else []:
+            absent, name = re.fullmatch(r"attribute_(not_)?exists\((\w+)\)", term).groups()
+            if (name in (held or {})) == bool(absent):
+                return False
+        return True
 
     def put_rerun(self, Item, ConditionExpression, ExpressionAttributeValues, ExpressionAttributeNames):
         no_reserved(ConditionExpression)
@@ -193,7 +205,9 @@ class FakeDynamo:
         if Key["group"]["S"].startswith("waiting/"):
             item = self.waiting.get(Key["group"]["S"])
             return {"Item": dict(item)} if item else {}
-        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/")):
+        if Key["group"]["S"] == "switch/open-jobs":
+            return {"Item": dict(self.switch)} if self.switch else {}
+        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/", "runs/")):
             item = self.state.get(Key["group"]["S"])
             return {"Item": json.loads(json.dumps(item))} if item else {}
         self.bucket_reads.append(Key["group"]["S"])
@@ -210,7 +224,7 @@ class FakeDynamo:
                 assert ConditionExpression is None
                 self.waiting[group] = dict(Item)
                 return
-            if group.startswith(("scan/", "pools/", "queue/", "quiet/")):
+            if group.startswith(("scan/", "pools/", "queue/", "quiet/", "runs/")):
                 assert ConditionExpression is None
                 self.state[group] = json.loads(json.dumps(Item))
                 return
@@ -229,6 +243,13 @@ class FakeDynamo:
             if not ok:
                 raise self.exceptions.ConditionalCheckFailedException(group)
             self.buckets[group] = Item
+            return
+        if Item["repo"]["S"] == "__open__":
+            key = ("__open__", Item["job"]["S"])
+            held = self.items.get(key)
+            if not self.holds(ConditionExpression, held):
+                raise self.exceptions.ConditionalCheckFailedException(key)
+            self.items[key] = json.loads(json.dumps(Item))
             return
         key, t = (Item["repo"]["S"], Item["job"]["S"]), int(ExpressionAttributeValues[":now"]["N"])
         held = self.items.get(key)
@@ -250,11 +271,17 @@ class FakeDynamo:
                 keep = [i for i in mine if i["run_id"] == v[":run"] and i[called] == v[":yes"]]
             return {"Items": json.loads(json.dumps(keep))}
         self.queries.append(ConsistentRead)
-        return {"Items": [item for (r, _), item in self.items.items() if r == repo]}
+        return {"Items": [item for (r, _), item in list(self.items.items()) if r == repo]}
 
     def delete_item(self, TableName, Key, ConditionExpression=None, ExpressionAttributeNames=None,
                     ExpressionAttributeValues=None):
         """Claims and decision locks are deleted only while they carry the deleter's nonce, as DynamoDB judges it."""
+        if Key["repo"]["S"] == "__open__":
+            key = ("__open__", Key["job"]["S"])
+            if not self.holds(ConditionExpression, self.items.get(key)):
+                raise self.exceptions.ConditionalCheckFailedException(key)
+            self.items.pop(key, None)
+            return
         no_reserved(ConditionExpression)
         assert ConditionExpression == "#n = :nonce" and ExpressionAttributeNames == {"#n": "nonce"}, ConditionExpression
         key = (Key["repo"]["S"], Key["job"]["S"])
@@ -394,12 +421,13 @@ def load_app(tokens=None):
         f"github-runner/repo-pat/{COLTON}": "PAT-COLTON", f"github-runner/repo-pat/{DOLPHIN}": "PAT-DOLPHIN",
         f"github-runner/repo-pat/{IMAGINE}": "PAT-IMAGINE"})
     fake_boto3 = types.ModuleType("boto3")
-    configs = []
+    configs, invoked = [], FakeLambda()
     def client(name, region_name=None, config=None):
         configs.append((name, config))
         if name == "ec2" and config is not None and config.retries.get("total_max_attempts") == 1:
             ec2.launch_config = config
-        return Hooked({"ec2": ec2, "ssm": ssm, "secretsmanager": secrets, "dynamodb": dynamo, "cloudwatch": cw}[name])
+        return Hooked({"ec2": ec2, "ssm": ssm, "secretsmanager": secrets, "dynamodb": dynamo, "cloudwatch": cw,
+                       "lambda": invoked}[name])
     fake_boto3.client = client
     sys.modules["boto3"] = fake_boto3
     fake_botocore, fake_config = types.ModuleType("botocore"), types.ModuleType("botocore.config")
@@ -413,7 +441,7 @@ def load_app(tokens=None):
     spec.loader.exec_module(mod)
     mod.real_github, mod.github = mod.github, FakeGitHub()
     mod.now = lambda: NOW
-    mod.fake_dynamo, mod.fake_cloudwatch, mod.client_configs = dynamo, cw, configs
+    mod.fake_dynamo, mod.fake_cloudwatch, mod.client_configs, mod.fake_lambda = dynamo, cw, configs, invoked
     return mod, ec2, ssm, secrets
 
 
@@ -676,7 +704,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_every_aws_client_has_bounded_timeouts(self):
         app, *_ = load_app()
-        self.assertEqual(len(app.client_configs), 6)
+        self.assertEqual(len(app.client_configs), 7)
         for name, config in app.client_configs:
             self.assertIsNotNone(config, f"{name}: botocore's default 60 s reads can eat the publishing reserve")
             self.assertLessEqual(config.connect_timeout, 5, name)
@@ -2690,6 +2718,716 @@ class TickTests(unittest.TestCase):
         self.assertEqual(beats, [{"MetricName": "PollerTicks", "Value": 1, "Unit": "Count"}])
 
 
+class OpenJobsTests(unittest.TestCase):
+    """The list of open jobs (app_runner.py, "open jobs"): what each event, the sweep and the reconcile do with it."""
+    T0 = int(NOW.timestamp())
+
+    def app(self, max_hosts=3, org=False):
+        app, ec2, ssm, _ = load_app()
+        app.fake_dynamo.switch = None   # as deployed: no item, so the list decides
+        os.environ["AWS_LAMBDA_FUNCTION_NAME"] = "github-app-runner"
+        repos = json.loads(json.dumps(REPOS))
+        repos[DOLPHIN]["max"] = max_hosts
+        patcher = mock.patch.dict(os.environ, {"REPOS": json.dumps(repos)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        app.time = types.SimpleNamespace(monotonic=lambda: 0.0, time=lambda: NOW.timestamp(), sleep=lambda s: None)
+        return app, ec2
+
+    def entry(self, app, job, age=100, size="l", repo=DOLPHIN, **fields):
+        e = {**app.new_entry(repo, job, size, self.T0 - age), **fields}
+        self.assertTrue(app.save_entry(e, new=True))
+        return e
+
+    def jobs(self, app):
+        return {key[1].rpartition("#")[2]: item for key, item in app.fake_dynamo.items.items()
+                if key[0] == "__open__" and not key[1].startswith(("ran#", "full#")) and "ended" not in item}
+
+    def host(self, ec2, iid, job, age_min=2, size="l", repo=DOLPHIN):
+        ec2.instances.append(instance(iid, repo, str(job), age_min, size=size))
+
+    def queued(self, app, job, labels=("self-hosted", "dolphin", "l")):
+        return app.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {"id": job, "run_id": 5, "labels": list(labels)}}, None)
+
+    def started(self, app, job, host):
+        app.github.job_status[job], app.github.job_details[job] = "in_progress", {"runner_name": host}
+        return app.handler({"repo": DOLPHIN, "action": "in_progress", "workflow_job": {"id": job, "run_id": 5, "runner_name": host}}, None)
+
+    def sweep(self, app):
+        app.fake_lambda.calls.clear()
+        app.handler({"sweep": True}, None)
+        events = [json.loads(c["Payload"]) for c in app.fake_lambda.calls]
+        self.assertTrue(all(c["InvocationType"] == "Event" and c["FunctionName"] == "github-app-runner" for c in app.fake_lambda.calls))
+        return [e["job"]["id"] for e in events], events
+
+    def metric(self, app, name, label="dolphin"):
+        return [d["Value"] for _, data in app.fake_cloudwatch.metrics for d in data
+                if d["MetricName"] == name and d.get("Dimensions", [{"Value": label}])[0]["Value"] == label]
+
+    # ---- the list
+    def test_a_queued_job_goes_on_the_list_and_its_start_takes_it_off(self):
+        app, ec2 = self.app()
+        self.queued(app, 7)
+        self.assertEqual(len(ec2.launched), 1)
+        self.assertEqual(self.jobs(app)["7"]["tries"], {"S": "1"})
+        host = ec2.instances[0]["InstanceId"]
+        self.started(app, 7, host)
+        self.assertEqual(self.jobs(app), {})
+        self.assertEqual(app.fake_dynamo.items["__open__", "ran#" + host]["by"], {"S": "7"})
+        self.assertEqual(len(ec2.launched), 1)
+
+    def test_a_job_that_waits_at_the_cap_stays_on_the_list_and_may_be_tried_at_once(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.host(ec2, "i-1", 1)
+        self.assertEqual(self.queued(app, 7)["outcome"], "cap")
+        self.assertEqual(self.jobs(app)["7"]["sent"], {"S": "0"})
+
+    def test_the_events_may_come_in_the_wrong_order_or_twice(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.started(app, 7, "i-1")
+        self.assertEqual(app.handler({"repo": DOLPHIN, "action": "queued", "workflow_job": {
+            "id": 7, "run_id": 5, "labels": ["self-hosted", "dolphin", "l"]}}, None), {"ignored": "no longer queued"})
+        self.started(app, 7, "i-1")
+        self.assertEqual((self.jobs(app), ec2.launched), ({}, []))
+
+    # ---- a machine that another job took
+    def test_a_job_whose_machine_was_taken_gets_one_more_and_only_one(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.entry(app, 7, tries=3, sent=self.T0 - 120)
+        self.started(app, 8, "i-1")
+        self.assertEqual(len(ec2.launched), 1)
+        self.assertEqual(self.jobs(app)["7"]["tries"], {"S": "1"}, "its earlier tries do not count against it")
+        self.started(app, 8, "i-1")   # the event again
+        self.assertEqual(len(ec2.launched), 1)
+        self.assertEqual(self.sweep(app)[0], [])
+
+    def test_no_machine_is_launched_when_the_taker_s_own_is_on_its_way(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.host(ec2, "i-2", 8)
+        self.entry(app, 7), self.entry(app, 8)
+        self.started(app, 8, "i-1")
+        self.assertEqual(ec2.launched, [])
+        self.assertEqual(self.sweep(app)[0], [], "job 7 gets i-2")
+        self.assertEqual(list(self.jobs(app)), ["7"])
+
+    def test_a_machine_of_another_size_does_not_count(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.host(ec2, "i-2", 9, size="s")
+        self.entry(app, 7)
+        self.started(app, 8, "i-1")
+        self.assertEqual(len(ec2.launched), 1)
+
+    def test_a_machine_that_ran_its_own_job_is_not_free_for_another(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 8)
+        self.entry(app, 7), self.entry(app, 8)
+        self.started(app, 8, "i-1")
+        self.assertEqual(self.sweep(app)[0], ["7"])
+
+    # ---- the sweep
+    def test_the_sweep_sends_the_first_jobs_there_is_room_for_and_counts_those_under_way(self):
+        app, ec2 = self.app(max_hosts=4)
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        self.entry(app, 2, sent=self.T0 - 10)              # handed on 10 s ago: a place, and no second try
+        self.entry(app, 3, age=50), self.entry(app, 4, age=900), self.entry(app, 5, age=10, size="lq")
+        jobs, events = self.sweep(app)
+        self.assertEqual(jobs, ["5", "4"])
+        self.assertEqual(events[0]["busy"], ["i-1"])
+        self.assertEqual(self.sweep(app)[0], [], "both are under way")
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0, 0], "the pool is full")
+
+    def test_a_retry_event_launches_through_the_same_checks(self):
+        app, ec2 = self.app()
+        self.entry(app, 7)
+        _, (event,) = self.sweep(app)
+        self.assertEqual(app.handler(event, None)["outcome"], "launched")
+        self.assertEqual(app.handler(event, None)["outcome"], "exists")
+        self.assertEqual(len(ec2.launched), 1)
+
+    def test_an_entry_for_a_job_long_gone_launches_nothing_and_leaves(self):
+        for status in (404, None):
+            app, ec2 = self.app()
+            self.entry(app, 7)
+            app.github.job_status[7] = status or "completed"
+            _, (event,) = self.sweep(app)
+            app.handler(event, None)
+            self.assertEqual((ec2.launched, self.jobs(app)), ([], {}))
+
+    def test_a_job_that_no_machine_ever_serves_is_tried_less_and_less(self):
+        app, ec2 = self.app()
+        self.entry(app, 7, age=0)
+        at, tries = [0], []
+        app.now = lambda: NOW + timedelta(seconds=at[0])
+        app.confirm_open = lambda *a: None
+        for at[0] in range(0, 86400 + 7200, 60):
+            _, events = self.sweep(app)
+            if events:   # its machine comes up, finds nothing and ends
+                tries.append(at[0])
+                app.save_entry({**events[0]["job"], "sent": self.T0 + at[0], "tries": events[0]["job"]["tries"] + 1})
+        self.assertEqual(tries[:7], [0, 60, 120, 240, 480, 1080, 2880])
+        self.assertLess(len(tries), 55)
+        self.assertLess(max(tries), 86400)
+        self.assertEqual(self.jobs(app), {}, "GitHub fails a job queued for a day")
+
+    def test_a_job_whose_launches_keep_failing_takes_no_room_from_the_others(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.entry(app, 7, age=900, failures=5, failed=self.T0 - 5, again=self.T0 + 45), self.entry(app, 8)
+        self.assertEqual(self.sweep(app)[0], ["8"])
+
+    def test_a_retry_under_way_takes_its_place_whatever_failed_before(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.entry(app, 7, age=900, failures=5, failed=self.T0 - 60), self.entry(app, 8)
+        self.assertEqual(self.sweep(app)[0], ["7"], "one place, and the next pass gives it to no other")
+
+    def test_the_alarm_sees_a_job_whose_every_launch_fails(self):
+        """A failure comes seconds after the sweep that sent the job, and the retry with the next minute's."""
+        app, ec2 = self.app()
+        self.entry(app, 7)
+        at, tried = [0], []
+        app.now = lambda: NOW + timedelta(seconds=at[0])
+        app.deliver = lambda *a, **kw: tried.append(at[0]) or {"outcome": "failed"}
+        app.SWEEP_PASSES = 1
+        for minute in range(8):
+            at[0] = minute * 60
+            _, events = self.sweep(app)
+            at[0] += 5
+            for event in events:
+                app.handler(event, None)
+        self.assertEqual(tried, [n * 60 + 5 for n in range(8)])
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [0, 0] + [1] * 6)
+
+    def test_a_job_that_failed_before_the_pool_filled_is_not_counted_as_failing_for_ever(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        self.entry(app, 7, failures=4, failed=self.T0 - 60)
+        self.sweep(app)
+        app.now = lambda: NOW + timedelta(minutes=4)
+        self.sweep(app)
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [1, 0])
+
+    def test_the_alarm_sees_failing_launches_also_when_more_jobs_wait_than_there_are_places(self):
+        app, ec2 = self.app(max_hosts=1)
+        for n in range(1, 4):
+            self.entry(app, n, failures=3, failed=self.T0 - 55)
+        self.sweep(app)
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [3])
+
+    def test_a_full_pool_is_noted_for_a_job_that_waits_for_its_next_try_too(self):
+        app, ec2 = self.app()
+        repos = app.config()[0]
+        repos[DOLPHIN]["max_vcpus"] = 32
+        app.config = lambda: (repos, [])
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        self.entry(app, 7, age=900, tries=5, sent=self.T0 - 300)
+        self.assertEqual(self.sweep(app)[0], [])
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0])
+
+    def test_room_reserved_for_a_job_that_was_cancelled_is_given_back_within_a_minute(self):
+        app, ec2 = self.app()
+        repos = app.config()[0]
+        repos[DOLPHIN].update(budget_group="g", max=64, throttled_max=8, max_vcpus=None)
+        app.config = lambda: (repos, [])
+        app.budget_groups = lambda: {"g": {"burst_max": 64, "burst_max_vcpus": 1024, "throttled_vcpus": 68}}
+        app.read_bucket = lambda group: {"throttled": True}
+        self.host(ec2, "i-1", 1), self.host(ec2, "i-2", 2, size="s")
+        for job, host in ((1, "i-1"), (2, "i-2")):
+            app.note_start(DOLPHIN, job, host)
+        self.entry(app, 7, age=900, seen=self.T0 - 60), self.entry(app, 8, age=20, size="s")
+        for n in range(20, 40):
+            self.entry(app, n, age=600, seen=self.T0 - 600, size="s", sent=self.T0 - 5)
+        app.fake_dynamo.waiting["waiting/g"] = {
+            "group": {"S": "waiting/g"}, "repo": {"S": DOLPHIN}, "job": {"S": "7"}, "created": {"N": str(self.T0 - 900)},
+            "vcpus": {"N": "32"}, "expires": {"N": str(self.T0 + 400)}}
+        app.github.job_status[7] = "completed"
+        self.sweep(app)
+        self.assertNotIn("7", self.jobs(app))
+
+    def test_a_job_s_wait_starts_when_the_front_got_its_event(self):
+        """Neither when a delivery held in Lambda's queue ran, nor when GitHub made a job that then waited for an approval."""
+        app, ec2 = self.app(max_hosts=0)
+        app.github.created[7] = (NOW - timedelta(days=3)).isoformat()
+        app.handler({"repo": DOLPHIN, "action": "queued", "delivery": {"id": "d", "received_at": self.T0 - 90.5}, "workflow_job": {
+            "id": 7, "run_id": 5, "labels": ["self-hosted", "dolphin", "l"]}}, None)
+        self.assertEqual(self.jobs(app)["7"]["created"], {"S": str(self.T0 - 91)})
+
+    def test_a_job_held_for_days_before_it_was_queued_is_listed_when_its_event_is_lost(self):
+        app, ec2 = self.app()
+        self.run_listed(app, 50, [{"id": 9, "status": "queued", "labels": ["self-hosted", "dolphin", "l"],
+                                   "created_at": (NOW - timedelta(days=3)).isoformat()}])
+        app.handler({"reconcile": True}, None)
+        self.assertEqual(self.sweep(app)[0], ["9"])
+
+    def test_a_full_pool_that_frees_a_place_now_and_then_still_counts_as_full(self):
+        """Each pass finds one place and gives it away: the jobs left over wait because the pool is full."""
+        app, ec2 = self.app(max_hosts=2)
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        for n in range(7, 10):
+            self.entry(app, n, age=900)
+        self.assertEqual(len(self.sweep(app)[0]), 1)
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0])
+
+    def test_deliveries_that_run_out_of_time_or_have_no_token_do_not_look_like_launches(self):
+        for answer in (app_error := "out of time", {"skipped": "no controller token"}, {"outcome": "deferred"}):
+            app, ec2 = self.app(max_hosts=2)
+            for n in range(1, 5):
+                self.entry(app, n, age=600)
+            at, app.SWEEP_PASSES = [0], 1
+            app.now = lambda: NOW + timedelta(seconds=at[0])
+
+            def deliver(*a, **kw):
+                if answer == app_error:
+                    raise app.OutOfTime("the decision lock")
+                return dict(answer)
+            app.deliver, app.confirm_open = deliver, lambda *a: None
+            for at[0] in range(0, 300, 60):
+                for event in self.sweep(app)[1]:
+                    app.handler(event, None)
+            self.assertGreaterEqual(self.metric(app, "WaitingWithRoomSeconds")[-1], 240, answer)   # noted once, in the first pass
+            self.assertGreater(self.metric(app, "PollerQueuedUnlaunched")[-1], 0, answer)
+
+    def test_the_same_queued_event_later_does_not_make_the_job_young_again(self):
+        app, ec2 = self.app(max_hosts=0)
+        self.entry(app, 7, age=7200, tries=3)
+        self.queued(app, 7)
+        self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("created", "tries")}, {"created": str(self.T0 - 7200), "tries": "3"})
+
+    def test_a_job_that_left_the_list_for_its_age_is_not_listed_again(self):
+        """Should GitHub go on calling it queued: machines would start for it for ever."""
+        app, ec2 = self.app()
+        self.entry(app, 9, age=86401)
+        self.run_listed(app, 50, [{"id": 9, "status": "queued", "labels": ["self-hosted", "dolphin", "l"],
+                                   "created_at": (NOW - timedelta(days=1, seconds=1)).isoformat()}])
+        for days in (0, 0, 1, 2):
+            app.now = lambda: NOW + timedelta(days=days)
+            app.handler({"reconcile": True}, None)
+            self.assertEqual(self.sweep(app)[0], [])
+        self.assertEqual(self.jobs(app), {})
+
+    def test_a_job_queued_long_after_it_was_made_is_aged_from_the_last_read_without_it(self):
+        app, ec2 = self.app()
+        repos, runs = app.config()[0], {"5": ["x", self.T0 - 120, 0, []]}
+        jobs = [{"id": 7, "status": "queued", "labels": ["self-hosted", "dolphin", "l"], "created_at": (NOW - timedelta(hours=2)).isoformat()}]
+        app.note_run(DOLPHIN, repos[DOLPHIN], app.read_open(repos), runs, {"id": 5, "created_at": NOW.isoformat()}, "queued", jobs, True)
+        self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("created", "born")},
+                         {"created": str(self.T0 - 120), "born": str(self.T0 - 7200)})
+
+    def test_a_job_whose_run_was_held_as_a_whole_is_aged_from_its_release(self):
+        """The merge queue's runs wait in a concurrency group, in neither of the lists that the reconcile reads."""
+        app, ec2 = self.app()
+        repos, run = app.config()[0], {"id": 5, "created_at": (NOW - timedelta(hours=2)).isoformat(), "updated_at": (NOW - timedelta(seconds=9)).isoformat()}
+        jobs = [{"id": 7, "status": "queued", "labels": ["self-hosted", "dolphin", "l"], "created_at": (NOW - timedelta(hours=2)).isoformat()}]
+        app.note_run(DOLPHIN, repos[DOLPHIN], app.read_open(repos), {}, run, "queued", jobs, True)
+        self.assertEqual(self.jobs(app)["7"]["created"], {"S": str(self.T0 - 9)})
+
+    def test_github_s_time_is_stored_also_when_a_delivery_runs_out_of_time_or_only_a_confirmation_reads_it(self):
+        app, ec2 = self.app(max_hosts=0)
+        app.github.created[7] = app.github.created[8] = (NOW - timedelta(days=3)).isoformat()
+        app.ensure_runner = mock.Mock(side_effect=app.OutOfTime("the decision lock"))
+        self.queued(app, 7)
+        self.entry(app, 8, age=600, seen=self.T0 - 600)
+        self.sweep(app)
+        self.assertEqual({j: self.jobs(app)[j]["born"]["S"] for j in ("7", "8")}, dict.fromkeys(("7", "8"), str(self.T0 - 3 * 86400)))
+
+    def test_an_answer_stores_when_github_made_the_job_for_the_order_of_reservations(self):
+        app, ec2 = self.app(max_hosts=0)
+        app.github.created[7] = (NOW - timedelta(days=3)).isoformat()
+        self.queued(app, 7)
+        self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("created", "born")},
+                         {"created": str(self.T0), "born": str(self.T0 - 3 * 86400)})
+
+    def test_an_outage_with_more_jobs_than_places_does_not_look_like_a_full_pool(self):
+        """Every launch fails, so the pool is empty: the alarms must see the wait through all of it."""
+        app, ec2 = self.app(max_hosts=3)
+        for n in range(1, 8):
+            self.entry(app, n, age=600, size="lq")
+        at = [0]
+        app.now = lambda: NOW + timedelta(seconds=at[0])
+        app.deliver = lambda *a, **kw: {"outcome": "failed"}
+        app.SWEEP_PASSES, app.confirm_open = 1, lambda *a: None
+        for at[0] in range(0, 240, 10):   # a delivery answers after the next pass has looked
+            _, events = self.sweep(app)
+            self.assertLessEqual(len(events), 3)
+            if at[0]:
+                for event in under_way:
+                    app.handler(event, None)
+            under_way = events
+        self.assertEqual([k for _, k in app.fake_dynamo.items if k.startswith("full#") and at[0] > 90
+                          and int(app.fake_dynamo.items["__open__", k]["at"]["S"]) > self.T0 + 60], [])
+        self.assertGreater(self.metric(app, "WaitingWithRoomSeconds")[-1], 150)
+
+    def test_jobs_that_wait_for_their_next_try_do_not_fill_the_pool_on_paper(self):
+        app, ec2 = self.app(max_hosts=2)
+        for n in range(1, 4):
+            self.entry(app, n, age=900, tries=5, sent=self.T0 - 300)
+        self.assertEqual(self.sweep(app)[0], [])
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [900])
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [3])
+
+    def test_two_readers_of_one_start_deal_with_the_machine_once(self):
+        """The same event twice at the same moment: neither sees the other's mark in what it read."""
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.entry(app, 7)
+        app.note_start(DOLPHIN, 8, "i-1")
+        books = [app.read_open(app.config()[0]) for _ in range(2)]
+        self.assertEqual([app.note_taken(book, ec2.instances) for book in books], [["i-1"], []])
+
+    def test_a_job_is_not_sent_while_its_lost_machine_still_settles(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7, age_min=0.5)
+        self.entry(app, 7)
+        self.started(app, 8, "i-1")
+        self.assertEqual((ec2.launched, self.sweep(app)[0]), ([], []), "decide() would answer 'host taken'")
+        app.now = lambda: NOW + timedelta(seconds=31)
+        self.assertEqual(self.sweep(app)[0], ["7"])
+
+    def test_an_update_brings_back_no_job_that_has_left_the_list(self):
+        app, _ = self.app()
+        started, gone = self.entry(app, 7), self.entry(app, 8)
+        app.note_start(DOLPHIN, 7, "i-1")
+        app.delete_open(f"{DOLPHIN}#8")
+        self.assertEqual([app.save_entry(started), app.save_entry(gone), self.jobs(app)], [False, False, {}])
+
+    def test_a_machine_long_up_does_not_count_as_free(self):
+        for age_min, sent in ((2, []), (4, ["7"])):
+            app, ec2 = self.app()
+            self.host(ec2, "i-1", 9, age_min=age_min)   # no event said that it started a job
+            self.entry(app, 7)
+            self.assertEqual(self.sweep(app)[0], sent)
+
+    def test_an_outage_does_not_count_against_the_jobs_that_waited_through_it(self):
+        app, ec2 = self.app(max_hosts=9)
+        for n in range(1, 6):
+            self.entry(app, n, age=60)
+            app.github.job_status[n] = 500
+        at = [0]
+        app.now = lambda: NOW + timedelta(seconds=at[0])
+        app.SWEEP_PASSES = 1
+        for at[0] in range(0, 1200, 60):
+            if at[0] == 900:
+                app.github.job_status.clear()
+            for event in self.sweep(app)[1]:
+                with contextlib.suppress(Exception):
+                    app.handler(event, None)
+            if at[0] == 600:
+                self.assertEqual(self.metric(app, "PollerQueuedUnlaunched")[-1], 5, "the alarm still sees them")
+            if at[0] == 840:
+                self.assertEqual({j["tries"]["S"] for j in self.jobs(app).values()}, {"0"}, "nor against the tries after it")
+            if at[0] == 960:
+                self.assertEqual(len(ec2.launched), 5)
+
+    def test_what_was_read_before_a_job_started_does_not_list_it_again(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        repos, run = app.config()[0], {"id": 5, "created_at": NOW.isoformat()}
+        jobs = [{"id": 7, "status": "queued", "labels": ["self-hosted", "dolphin", "l"], "created_at": (NOW - timedelta(minutes=6)).isoformat()}]
+        book = app.read_open(repos)
+        self.started(app, 7, "i-1")
+        app.note_run(DOLPHIN, repos[DOLPHIN], book, {}, run, "queued", jobs, True)
+        self.assertEqual((self.jobs(app), book["jobs"]), ({}, {}))
+        app.delete_open(f"{DOLPHIN}#7", app.WAITS)
+        self.assertIn(("__open__", f"{DOLPHIN}#7"), app.fake_dynamo.items)
+        app.now = lambda: NOW + timedelta(minutes=16)
+        self.sweep(app)
+        self.assertNotIn(("__open__", f"{DOLPHIN}#7"), app.fake_dynamo.items, "the mark goes in the end")
+
+    def test_a_job_github_does_not_show_yet_can_be_listed_again(self):
+        """The event may come before GitHub's API knows the job: only GitHub's word that it started keeps it off."""
+        app, ec2 = self.app()
+        app.github.job_status[7] = 404
+        self.queued(app, 7)
+        self.assertEqual(self.jobs(app), {})
+        del app.github.job_status[7]
+        self.assertTrue(app.save_entry(app.new_entry(DOLPHIN, 7, "l"), new=True))
+
+    def test_the_sweep_asks_github_about_a_job_it_has_not_heard_of_for_a_while(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7), self.host(ec2, "i-2", 8)
+        old = self.T0 - 400
+        self.entry(app, 7, age=400, seen=old), self.entry(app, 8, age=400, seen=old), self.entry(app, 9, age=20)
+        app.github.job_status[8], app.github.job_details[8] = "in_progress", {"runner_name": "i-1"}   # no event said so
+        self.assertEqual(self.sweep(app)[0], ["7"], "one machine more: 7 or 9 may have 8's")
+        self.assertEqual(sorted(self.jobs(app)), ["7", "9"])
+        self.assertEqual(self.jobs(app)["7"]["seen"], {"S": str(self.T0)})
+        self.assertIn(("__open__", "ran#i-1"), app.fake_dynamo.items)
+        self.assertEqual(sum("/actions/jobs/" in c[1] for c in app.github.calls), 2)
+
+    def test_the_alarm_s_number_counts_from_when_the_pool_was_last_full(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.entry(app, 7, age=900, sent=self.T0 - 5)
+        self.sweep(app)
+        app.put_open("full#repo:" + DOLPHIN, 60, at=self.T0 - 200)
+        self.sweep(app)
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [900, 200])
+        self.assertEqual(self.metric(app, "PollerTicks"), [1, 1])
+
+    def test_a_throttled_budget_s_caps_bound_what_the_sweep_sends(self):
+        app, ec2 = self.app()
+        repos = app.config()[0]
+        repos[DOLPHIN].update(budget_group="g", max=64, throttled_max=8, max_vcpus=None)
+        app.budget_groups = lambda: {"g": {"burst_max": 64, "burst_max_vcpus": 1024, "throttled_vcpus": 68}}
+        entries = [self.entry(app, n, age=n) for n in range(1, 9)]
+        for throttled, sent in ((True, ["1", "2", "8"]), (False, [str(n) for n in range(1, 9)])):   # 8: to reserve its room
+            app.read_bucket = lambda group: {"throttled": throttled}
+            self.assertEqual([e["id"] for e in app.with_room(repos, app.read_open(repos), [], entries)], sent)
+
+    def test_room_reserved_for_an_older_large_job_is_not_given_to_younger_small_ones(self):
+        """Nothing but decide() renews the reservation, so the job must be sent although it does not fit."""
+        app, ec2 = self.app()
+        repos = app.config()[0]
+        repos[DOLPHIN].update(budget_group="g", max=64, throttled_max=8, max_vcpus=None)
+        app.budget_groups = lambda: {"g": {"burst_max": 64, "burst_max_vcpus": 1024, "throttled_vcpus": 68}}
+        app.read_bucket = lambda group: {"throttled": True}
+        self.host(ec2, "i-1", 1), self.host(ec2, "i-2", 2, size="s")   # 40 of the 68 vCPUs
+        large, small = self.entry(app, 7, age=900), self.entry(app, 8, age=20, size="s")
+        sent = lambda: [e["id"] for e in app.with_room(repos, app.read_open(repos), ec2.instances, [small, large])]
+
+        def reserve(seconds, job="7"):
+            app.fake_dynamo.waiting["waiting/g"] = {
+                "group": {"S": "waiting/g"}, "repo": {"S": DOLPHIN}, "job": {"S": job}, "created": {"N": str(large["created"])},
+                "vcpus": {"N": "32"}, "expires": {"N": str(self.T0 + seconds)}}
+        self.assertEqual(sent(), ["8", "7"], "it makes its reservation")
+        reserve(470)
+        self.assertEqual(sent(), [], "which then holds")
+        reserve(200)
+        self.assertEqual(sent(), ["7"], "and is renewed in time")
+        older = self.entry(app, 6, age=1200)
+        small["born"] = large["born"] = self.T0 - 9000   # 7 was held for an approval; 8 was made in the same second
+        reserve(200)
+        app.fake_dynamo.waiting["waiting/g"]["created"] = {"N": str(self.T0 - 9000)}
+        self.assertEqual([e["id"] for e in app.with_room(repos, app.read_open(repos), ec2.instances, [older, small, large])], ["7"],
+                         "decide()'s order: 6 does not take over, and 8 is not sent in vain")
+        app.delete_open(f"{DOLPHIN}#6")
+        second = self.entry(app, 9, age=20, size="s")
+        small["born"] = second["born"] = self.T0 - 9001   # queued after 7, made before it: both come first, and fit
+        self.assertEqual([e["id"] for e in app.with_room(repos, app.read_open(repos), ec2.instances, [small, second])], ["8", "9"],
+                         "a reservation holds back no job older than its own")
+        app.delete_open(f"{DOLPHIN}#9")
+        small["born"], large["born"] = self.T0 - 20, self.T0 - 900
+        reserve(470, job="99")
+        self.assertEqual(sent(), ["8", "7"], "one whose job has left the list holds nothing")
+
+    def test_a_job_of_a_size_no_longer_configured_does_not_stop_the_sweep(self):
+        app, ec2 = self.app()
+        self.entry(app, 7, size="fcvm-arm64", age=900), self.entry(app, 8)
+        self.assertEqual(self.sweep(app)[0], ["8"])
+        self.assertEqual(self.metric(app, "PollerTicks"), [1])
+        self.assertIn("7", self.jobs(app), "kept, should the size come back")
+
+    def test_a_job_that_cannot_be_handed_on_does_not_stop_the_others(self):
+        app, ec2 = self.app()
+        self.entry(app, 7, age=200), self.entry(app, 8)
+        invoke = app.fake_lambda.invoke
+
+        def refuse(**kw):
+            if json.loads(kw["Payload"])["job"]["id"] == "7":
+                raise Refused("TooManyRequestsException")
+            invoke(**kw)
+        app.lambda_client = types.SimpleNamespace(invoke=refuse)
+        with self.assertRaises(RuntimeError):
+            app.handler({"sweep": True}, None)
+        self.assertEqual({json.loads(c["Payload"])["job"]["id"] for c in app.fake_lambda.calls}, {"8"})
+        self.assertEqual(self.metric(app, "PollerTicks"), [1])
+
+    def test_jobs_github_does_not_answer_for_let_the_others_be_asked_about(self):
+        app, ec2 = self.app(max_hosts=0)
+        for n in range(20, 32):
+            self.entry(app, n, age=900, seen=self.T0 - 900)
+            app.github.job_status[n] = 500
+        self.entry(app, 7, age=400, seen=self.T0 - 400)
+        app.github.job_status[7] = "completed"
+        for n in range(2):
+            app.now = lambda: NOW + timedelta(minutes=n)
+            self.sweep(app)
+        self.assertNotIn("7", self.jobs(app))
+        self.assertEqual(len(self.jobs(app)), 12)
+
+    def test_a_repo_without_a_token_takes_no_other_s_calls(self):
+        app, ec2 = self.app(max_hosts=0)
+        for n in range(20, 32):
+            self.entry(app, n, repo=IMAGINE, age=900, seen=self.T0 - 900)
+        self.entry(app, 7, age=400, seen=self.T0 - 400)
+        app.github.job_status[7] = "completed"
+        app.repo_pat = lambda cfg, permissions=None, real=app.repo_pat: None if cfg["label"] == "imagine" else real(cfg)
+        self.sweep(app)
+        self.assertNotIn("7", self.jobs(app))
+
+    def test_a_slow_github_holds_a_sweep_up_for_one_round_of_calls(self):
+        app, ec2 = self.app()
+        for n in range(20, 40):
+            self.entry(app, n, age=900, seen=self.T0 - 900)
+        rounds = []
+        app.side_by_side = lambda work, items: rounds.append(len(items)) or [work(i) for i in items]
+        self.sweep(app)
+        self.assertEqual(rounds, [app.READERS])
+
+    def test_a_start_that_a_delivery_noted_first_still_frees_the_job_whose_machine_it_was(self):
+        """GitHub may start a job before its own `queued` delivery has asked about it."""
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.entry(app, 7, tries=5, sent=self.T0 - 118)
+        app.github.job_status[8], app.github.job_details[8] = "in_progress", {"runner_name": "i-1"}
+        self.queued(app, 8)
+        self.assertEqual(ec2.launched, [])
+        self.started(app, 8, "i-1")
+        self.assertEqual(len(ec2.launched), 1)
+        self.started(app, 8, "i-1")
+        self.assertEqual(len(ec2.launched), 1, "once")
+
+    def test_the_sweep_frees_the_job_whose_machine_was_taken_when_no_event_said_so(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.entry(app, 7, tries=5, sent=self.T0 - 118)
+        app.note_start(DOLPHIN, 8, "i-1")
+        self.assertEqual(self.sweep(app)[0], ["7"])
+        self.assertEqual(self.jobs(app)["7"]["tries"], {"S": "0"})
+
+    def test_a_try_already_under_way_is_not_forgotten_when_the_machine_before_it_is_noted(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7, age_min=5)
+        self.entry(app, 7, tries=2, sent=self.T0 - 20)
+        app.note_start(DOLPHIN, 8, "i-1")
+        self.assertEqual(self.sweep(app)[0], [])
+        self.assertEqual({k: self.jobs(app)["7"][k]["S"] for k in ("sent", "tries")}, {"sent": str(self.T0 - 20), "tries": "1"})
+
+    def test_a_job_refused_although_the_sweep_saw_room_is_not_sent_again_at_once(self):
+        app, ec2 = self.app()
+        self.entry(app, 7)
+        at = [0]
+        app.now = lambda: NOW + timedelta(seconds=at[0])
+        app.deliver = lambda *a, **kw: {"outcome": "cap"}
+        sent = []
+        app.SWEEP_PASSES = 1
+        for at[0] in range(0, 60, 10):
+            _, events = self.sweep(app)
+            for event in events:
+                sent.append(at[0])
+                app.handler(event, None)
+        self.assertEqual(sent, [0, 30])
+        self.assertLessEqual(max(self.metric(app, "WaitingWithRoomSeconds")[1:]), 30, "decide() found no room")
+
+    def test_one_repo_at_its_cap_does_not_silence_another_s_alarm(self):
+        app, ec2 = self.app()
+        repos = app.config()[0]
+        for repo in (DOLPHIN, IMAGINE):
+            repos[repo].update(budget_group="g", label="dolphin", max=64, max_vcpus=None)
+        repos[DOLPHIN]["max"] = 1
+        app.config = lambda: (repos, [])
+        app.budget_groups = lambda: {"g": {"burst_max": 64, "burst_max_vcpus": 1024, "throttled_vcpus": 68}}
+        app.read_bucket = lambda group: {"throttled": False}
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        self.entry(app, 7, age=900), self.entry(app, 8, repo=IMAGINE, age=600, tries=4, sent=self.T0 - 100)
+        self.assertEqual(self.sweep(app)[0], [], "7 has no room, 8 waits for its next try")
+        self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [600])
+
+    def test_a_job_that_only_waits_for_room_is_not_one_that_cannot_be_launched(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.host(ec2, "i-1", 1)
+        app.note_start(DOLPHIN, 1, "i-1")
+        self.entry(app, 7, age=900, tries=2, sent=self.T0 - 300)
+        self.sweep(app)
+        ec2.instances.clear()
+        app.fake_dynamo.items.pop(("__open__", "full#repo:" + DOLPHIN))
+        self.sweep(app)
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [0, 1])
+
+    def test_ended_machines_leave_the_list(self):
+        app, ec2 = self.app()
+        for host, age in (("i-old", 700), ("i-new", 60)):
+            app.put_open("ran#" + host, 60, by=1, at=self.T0 - age)
+        self.sweep(app)
+        self.assertEqual([k[1] for k in app.fake_dynamo.items if k[0] == "__open__"], ["ran#i-new"])
+
+    # ---- the reconcile
+    def run_listed(self, app, run, jobs, status="queued"):
+        app.github.runs.setdefault((DOLPHIN, status), []).append(run)
+        app.github.jobs[run] = jobs
+
+    def test_the_reconcile_finds_a_job_and_a_start_nobody_told_us_of(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7)
+        self.entry(app, 7), self.entry(app, 8)
+        self.run_listed(app, 50, [{"id": 9, "status": "queued", "labels": ["self-hosted", "dolphin", "l"],
+                                   "created_at": (NOW - timedelta(seconds=300)).isoformat()}])
+        self.run_listed(app, 51, [{"id": 8, "status": "in_progress", "runner_name": "i-1", "labels": ["self-hosted", "dolphin", "l"]}],
+                        "in_progress")
+        app.handler({"reconcile": True}, None)
+        self.assertEqual(sorted(self.jobs(app)), ["7", "9"])
+        self.assertEqual(ec2.launched, [], "the sweep launches")
+        self.assertEqual(self.sweep(app)[0], ["9", "7"])
+        self.assertEqual(self.metric(app, "OldestQueuedSeconds"), [300])
+
+    def test_the_machines_that_found_no_job_are_counted(self):
+        app, ec2 = self.app()
+        self.host(ec2, "i-1", 7, age_min=15), self.host(ec2, "i-2", 8, age_min=2)
+        app.handler({"reconcile": True}, None)
+        ec2.instances.pop(0)
+        app.handler({"reconcile": True}, None)
+        self.assertEqual(self.metric(app, "HostsWithoutJob", DOLPHIN), [1, 0])
+
+    def test_a_round_reads_the_runs_unread_the_longest_first(self):
+        app, ec2 = self.app()
+        app.FIND_CALLS = 2 + 4
+        for run in range(100, 110):
+            self.run_listed(app, run, [])
+        rounds = []
+        for n in range(3):
+            app.now = lambda: NOW + timedelta(minutes=2 * n)
+            app.github.calls.clear()
+            app.handler({"reconcile": True}, None)
+            rounds.append({int(m[1]) for c in app.github.calls if (m := re.search(r"labs/actions/runs/(\d+)/jobs", c[1]))})
+        self.assertEqual(rounds, [{100, 101, 102, 103}, {104, 105, 106, 107}, {108, 109, 100, 101}])   # read side by side
+
+    def test_a_run_the_round_had_no_time_for_keeps_its_place_and_one_github_fails_gives_way(self):
+        app, ec2 = self.app()
+        repos, book = app.config()[0], {"jobs": {}, "ran": {}, "told": set(), "full": {}}
+        run, runs = {"id": 5, "updated_at": "x", "created_at": NOW.isoformat()}, {"5": ["x", 1, 0, []]}
+        app.note_run(DOLPHIN, repos[DOLPHIN], book, runs, run, "queued", [], None)
+        self.assertEqual(runs["5"][1], 1)
+        app.note_run(DOLPHIN, repos[DOLPHIN], book, runs, run, "queued", [], False)
+        self.assertEqual(runs["5"][1], self.T0)
+        for run in range(100, 104):
+            self.run_listed(app, run, [])
+        reads = lambda: [int(m[1]) for c in app.github.calls if (m := re.search(r"labs/actions/runs/(\d+)/jobs", c[1]))]
+        real = app.github
+        app.pages = lambda repo, path, *a, pages=app.pages: (
+            (_ for _ in ()).throw(app.OutOfTime("GitHub")) if "/jobs" in path else pages(repo, path, *a))
+        app.handler({"reconcile": True}, None)
+        self.assertEqual(json.loads(app.fake_dynamo.state["runs/" + DOLPHIN]["runs"]["S"]), {})
+
+    # ---- the switch
+    def test_the_switch_brings_back_the_tick_without_a_deploy(self):
+        app, ec2 = self.app()
+        self.assertEqual(app.handler({"tick": True}, None), {"open jobs": "on"})
+        self.entry(app, 7)
+        before = json.dumps(sorted(app.fake_dynamo.items))
+        app.fake_dynamo.switch = {"group": {"S": "switch/open-jobs"}, "state": {"S": "off"}}
+        self.assertEqual(app.handler({"sweep": True}, None), {"open jobs": "off"})
+        self.assertIn("launched", app.handler({"tick": True}, None))
+        self.assertEqual(self.started(app, 7, "i-1"), {"ignored": "action"})
+        self.assertEqual(json.dumps(sorted(app.fake_dynamo.items)), before, "the list is left as it was")
+        app.fake_dynamo.switch = {"group": {"S": "switch/open-jobs"}, "state": {"S": "on"}}
+        self.assertEqual(app.handler({"tick": True}, None), {"open jobs": "on"})
+
+    def test_an_unreadable_switch_stays_as_it_was(self):
+        app, _ = self.app()
+        for state in ("off", "on"):
+            app.fake_dynamo.switch = {"group": {"S": "switch/open-jobs"}, "state": {"S": state}}
+            app.handler({"tick": True}, None)
+            with mock.patch.object(type(app.fake_dynamo), "get_item", side_effect=TimeoutError):
+                app.LISTENING[0] = None
+                self.assertEqual(app.listening(), state == "on")
+
+
 class BootstrapTests(unittest.TestCase):
     def test_the_credential_poll_waits_through_access_denied(self):
         # Before the controller writes the parameter there is no tag for the role's condition to
@@ -2846,6 +3584,7 @@ class FrontTests(unittest.TestCase):
         event = json.loads(call["Payload"])
         self.assertEqual((event["repo"], event["action"]), (COLTON, "queued"))
         self.assertEqual(event["workflow_job"], {"id": 9, "run_id": 5, "labels": ["self-hosted", "cc-games", "xl"]})
+        self.assertAlmostEqual(event["delivery"]["received_at"], time.time(), delta=60)
         done = handler(signed({"action": "completed", "workflow_job": self.JOB, "repository": {"full_name": COLTON}}), None)
         self.assertEqual(done["statusCode"], 200)
         self.assertEqual(len(client.calls), 1)
@@ -2876,6 +3615,22 @@ class FrontTests(unittest.TestCase):
         handler(signed({"action": "completed", "workflow_job": dict(job, conclusion="cancelled"),
                         "repository": {"full_name": IMAGINE}}), None)
         self.assertEqual(len(client.calls), 2)
+
+    def test_a_job_s_start_on_one_of_our_hosts_reaches_the_app_runner_and_no_other_start_does(self):
+        handler, client = load_front()
+        job = dict(self.JOB, runner_name="i-0123456789abcdef0", status="in_progress", steps=[])
+        r = handler(signed({"action": "in_progress", "workflow_job": job, "repository": {"full_name": IMAGINE}}), None)
+        self.assertEqual(r["statusCode"], 202)
+        (call,) = client.calls
+        event = json.loads(call["Payload"])
+        self.assertEqual((call["FunctionName"], event["repo"], event["action"]), ("arn:app", IMAGINE, "in_progress"))
+        self.assertEqual(event["workflow_job"], {"id": 9, "run_id": 5, "runner_name": "i-0123456789abcdef0"})
+        for runner, repository in (("GitHub Actions 12", {"full_name": IMAGINE}), (None, {"full_name": IMAGINE}),
+                                   ("i-0123456789abcdef0", {"full_name": FCVM}), ("i-0123456789abcdef0", None)):
+            r = handler(signed({"action": "in_progress", "workflow_job": dict(job, runner_name=runner),
+                                **({"repository": repository} if repository else {})}), None)
+            self.assertEqual(r["statusCode"], 200, (runner, repository))
+        self.assertEqual(len(client.calls), 1)
 
     def test_other_completions_never_reach_the_app_runner(self):
         # A success needs nothing (the host powers off), and a job no host of ours ran is not ours to rerun.
@@ -3115,6 +3870,18 @@ class SpotRerunTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_the_sweep_runs_every_minute_among_the_deliveries_and_may_only_call_them(self):
+        target = APP_TF.split('resource "aws_cloudwatch_event_target" "runner_app_sweep"', 1)[1].split("\n}", 1)[0]
+        self.assertIn("aws_cloudwatch_event_rule.runner_app_tick[0].name", target)
+        self.assertIn("aws_lambda_function.runner_app[0].arn", target)
+        self.assertIn("jsonencode({ sweep = true })", target)
+        self.assertIn('resource "aws_lambda_permission" "runner_app_sweep"', APP_TF)
+        stmt = APP_TF.split('Sid      = "HandJobsToDeliveries"', 1)[1].split("\n      },", 1)[0]
+        self.assertRegex(stmt, r'Action   = "lambda:InvokeFunction"\n\s+Resource = "arn:aws:lambda:us-west-1:[^"]+:function:github-app-runner"\n?$')
+        function = APP_TF.split('resource "aws_lambda_function" "runner_app"', 1)[1].split("\n}", 1)[0]
+        self.assertIn('function_name    = "github-app-runner"', function)
+        self.assertIn("aws_cloudwatch_metric_alarm.app_runner_waiting_with_room,", APP_TF.split("runner_stall_alarm_arns", 1)[1][:900])
+
     def test_spot_reruns_have_their_own_table_and_a_grant_on_it_alone(self):
         stmt = APP_TF.split('Sid      = "SpotReruns"', 1)[1].split("\n      },", 1)[0]
         self.assertIn('Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]', stmt)
