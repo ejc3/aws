@@ -20,10 +20,10 @@ spec.loader.exec_module(trial)
 
 CONF = {
     "region": "us-west-1", "account": "111111111111", "work": "costume-copy-trial-work-1", "batch": "batch",
-    "source": {"not": "costume-copy-trial-source-not-1", "deny": "costume-copy-trial-source-deny-1"},
-    "copy": {"not": "costume-copy-trial-copy-not-2", "deny": "costume-copy-trial-copy-deny-2"},
+    "source": {"not": "costume-copy-trial-source-not-1", "prefixes": "costume-copy-trial-source-prefixes-1"},
+    "copy": {"not": "costume-copy-trial-copy-not-2", "prefixes": "costume-copy-trial-copy-prefixes-2"},
     "admin": {"source": "arn:aws:iam::111111111111:role/admin", "copy": "arn:aws:iam::222222222222:role/admin"},
-    "replication": {"not": "replication-not", "deny": "replication-deny"},
+    "replication": {"not": "replication-not", "prefixes": "replication-prefixes"},
 }
 
 # What each statement in the file allows (or, for the two on s3:*, denies) and on what, with the spaces taken out.
@@ -31,9 +31,9 @@ EXPECTED = [
     ('"iam:PassRole"',
      'concat([aws_iam_role.costume_copy_trial_batch.arn],[forrinaws_iam_role.costume_copy_trial_replication:r.arn])'),
     ('"s3:*"',
-     '"arn:aws:s3:::${local.costume_copy_trial.source.deny}/holdem/*"'),
+     '"arn:aws:s3:::${local.costume_copy_trial.source.prefixes}/holdem/*"'),
     ('"s3:*"',
-     '[forbin[local.costume_copy_trial.source.deny,local.costume_copy_trial.copy.deny]:"arn:aws:s3:::${b}/holdem/*"]'),
+     '[forbin[local.costume_copy_trial.source.prefixes,local.costume_copy_trial.copy.prefixes]:"arn:aws:s3:::${b}/holdem/*"]'),
     ('"s3:InitiateReplication"',
      '[forainlocal.costume_copy_trial_source_arns:"${a}/*"]'),
     ('"s3:ListBucket"',
@@ -94,10 +94,15 @@ class S3:
         config = self.rules.get(bucket)
         if not config:
             return
-        way = "not" if "Not" in config["Rules"][0]["Filter"] else "deny"
+        filters = [r["Filter"] for r in config["Rules"]]
+        matches = any(row["key"].startswith(f["Prefix"]) if "Prefix" in f else not row["key"].startswith(f["Not"]["Prefix"]) for f in filters)
+        matches = matches or "marked" in self.faults
         crosses = "listed" in self.faults if listed else "markers" in self.faults if row["marker"] else "holdem" in self.faults
-        if row["key"].startswith("holdem/") and not crosses:
-            self.status[(bucket, row["key"])] = "none" if way == "not" else "FAILED"
+        if not matches and not crosses:
+            self.status[(bucket, row["key"])] = "none"
+            return
+        if row["key"].startswith("holdem/") and not crosses:  # a rule covers it, and the role is refused
+            self.status[(bucket, row["key"])] = "FAILED"
             return
         target = config["Rules"][0]["Destination"]["Bucket"].split(":::")[1]
         late = "dates" in self.faults if listed else "late" in self.faults and row["body"] == b"late"
@@ -200,10 +205,10 @@ class TheReport(unittest.TestCase):
         return [q for q, yes in report["answers"].items() if not yes]
 
     def test_a_copy_that_keeps_everything_is_all_yes_in_both_ways(self):
-        for way, marked in (("not", "none"), ("deny", "FAILED")):
+        for way in ("not", "prefixes"):
             report = run(way)
             self.assertEqual(self.no(report), [], report["first"]["samples"][:3])
-            self.assertEqual(report["a new file under holdem/ is marked"], marked)
+            self.assertEqual(report["a new file under holdem/ is marked"], "none")
             # Every kind of version was really there.
             self.assertEqual(len(report["first"]["kinds"]), 5)
 
@@ -219,19 +224,28 @@ class TheReport(unittest.TestCase):
         question = "nothing under holdem/ crossed, whether changed, deleted or named in a list"
         for fault in ("holdem", "markers", "listed"):
             with self.subTest(fault):
-                self.assertEqual(self.no(run("not", fault)), [question])
+                self.assertEqual(self.no(run("not", fault))[0], question)
+
+    def test_a_file_that_a_rule_covers_and_the_role_is_refused_is_said(self):
+        self.assertEqual(self.no(run("prefixes", "marked")), ["a new file under holdem/ is left unmarked, so that S3 still cleans up there"])
+
+    def test_the_named_prefixes_cover_all_that_fill_writes_but_holdem(self):
+        s3 = S3()
+        trial.fill(s3, "b", many=501, large=2)
+        left = {r["key"] for r in s3.buckets["b"] if not r["key"].startswith(tuple(trial.PREFIXES))}
+        self.assertEqual(left, {"holdem/rooms/A.json", "holdem/x"})
 
     def test_a_retry_that_makes_another_version_the_newest_is_said(self):
-        self.assertIn("running the copy again changed nothing", self.no(run("deny", "retry")))
+        self.assertIn("running the copy again changed nothing", self.no(run("prefixes", "retry")))
 
     def test_a_late_change_that_arrives_wrong_is_said(self):
-        self.assertEqual(self.no(run("deny", "late")), ["after changes made during the copy, both sides are the same again"])
+        self.assertEqual(self.no(run("prefixes", "late")), ["after changes made during the copy, both sides are the same again"])
 
     def test_a_mark_that_never_comes_loses_no_answer(self):
         s3, wait = S3(), trial.wait
-        s3.versioning[CONF["copy"]["deny"]] = "Enabled"
-        trial.fill(s3, CONF["source"]["deny"], many=501, large=2)
-        s3.expire(CONF["source"]["deny"])
+        s3.versioning[CONF["copy"]["prefixes"]] = "Enabled"
+        trial.fill(s3, CONF["source"]["prefixes"], many=501, large=2)
+        s3.expire(CONF["source"]["prefixes"])
 
         def never(what, look, every=10, guard=0):
             if what.startswith("what S3 says"):
@@ -239,23 +253,23 @@ class TheReport(unittest.TestCase):
             return wait(what, look, every)
         trial.wait = never
         try:
-            report = trial.copy(s3, CONF, "deny")
+            report = trial.copy(s3, CONF, "prefixes")
         finally:
             trial.wait = wait
-        self.assertEqual(self.no(report), [])
+        self.assertEqual(self.no(report), ["a new file under holdem/ is left unmarked, so that S3 still cleans up there"])
         self.assertIn("PENDING", report["a new file under holdem/ is marked"])
-        self.assertIn(b'"answers"', s3.work["trial-deny.json"])
+        self.assertIn(b'"answers"', s3.work["trial-prefixes.json"])
 
     def test_the_clients_are_made_on_a_machine_that_just_started(self):
         source = (ROOT / "scripts/costume-copy-trial.py").read_text()
         self.assertIn('self.made, self.at = boto3, conf, {}, float("-inf")', source)
 
     def test_a_copy_with_a_new_date_is_said(self):
-        self.assertIn("every file kept its version id, date and content", self.no(run("deny", "dates")))
+        self.assertIn("every file kept its version id, date and content", self.no(run("prefixes", "dates")))
 
     def test_a_kind_that_was_never_there_is_not_a_yes(self):
         none, same = trial.compare([], []), {"source": [], "copy": []}
-        said = trial.answers(none, none, {"first": same, "last": same, "holdem_job": {}, "retry_changed_nothing": True,
+        said = trial.answers(none, none, {"first": same, "last": same, "holdem_job": {}, "holdem_mark": "none", "retry_changed_nothing": True,
                                           "late_arrived": True, "deleted_for_good": []})
         self.assertFalse(said["nothing under holdem/ crossed, whether changed, deleted or named in a list"])
         self.assertFalse(said["files with the id null came across"])

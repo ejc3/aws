@@ -7,7 +7,7 @@ costume-copy-trial.tf only. Administration runs it on a jumpbox. It needs a boto
   uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json fill       # once: the made-up files
   uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json ready      # daily: has S3 expired expire/ yet?
   uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json copy not   # then once for each way
-  uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json copy deny
+  uv run --with boto3==1.45.6 scripts/costume-copy-trial.py trial.json copy prefixes
 
 `copy` sets the replication rule, copies what is there with a batch job, compares, runs the same job again (a retry must
 change nothing), runs one that names holdem/ (S3 must refuse it), then changes files on the older side with replication
@@ -26,6 +26,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 EXCLUDED = "holdem/"
+# The second way names what is copied instead: every prefix `fill` uses but holdem/.
+PREFIXES = ["empty", "expire/", "HOLDEM/", "holdem-other/", "many/", "null-id/", "odd names/", "other/", "probe/", "rooms/",
+            "top-level", "unknown/"]
 HANG = 6 * 3600  # one guard for each wait: it names what never came
 MANY, MANY_BYTES = 3000, 20_000
 LARGE, LARGE_BYTES = 20, 13_000_000
@@ -95,6 +98,8 @@ def answers(first, last, seen):
         "a plain read finds the same files on both sides": seen["first"]["source"] == seen["first"]["copy"],
         "nothing under holdem/ crossed, whether changed, deleted or named in a list":
             not first["excluded_that_crossed"] and not last["excluded_that_crossed"] and refused(seen["holdem_job"]),
+        # S3 expires nothing that it has marked as waiting to be copied, or as failed (AWS says so).
+        "a new file under holdem/ is left unmarked, so that S3 still cleans up there": seen["holdem_mark"] == "none",
         "nothing is on the newer side that was not on the older": not first["extra"],
         "running the copy again changed nothing": seen["retry_changed_nothing"],
         "after changes made during the copy, both sides are the same again": seen["late_arrived"] and whole(last) and seen["last"]["source"] == seen["last"]["copy"],
@@ -113,14 +118,14 @@ def manifest(bucket, rows, wanted=included):
 
 
 def rule(way, copy, copy_account, role):
-    where = {"Not": {"Prefix": EXCLUDED}} if way == "not" else {"Prefix": ""}
+    filters = [{"Not": {"Prefix": EXCLUDED}}] if way == "not" else [{"Prefix": p} for p in PREFIXES]
     return {
         "Role": role,
         "Rules": [{
-            "ID": "trial", "Priority": 1, "Status": "Enabled", "Filter": where,
+            "ID": f"trial-{i}", "Priority": i, "Status": "Enabled", "Filter": where,
             "DeleteMarkerReplication": {"Status": "Enabled"},
             "Destination": {"Bucket": f"arn:aws:s3:::{copy}", "Account": copy_account},
-        }],
+        } for i, where in enumerate(filters, 1)],
     }
 
 
@@ -230,7 +235,7 @@ def fill(s3, bucket, many=MANY, large=LARGE):
     delete("rooms/BACK.json")
     put("rooms/BACK.json", b"after")
     delete("rooms/ONLY-A-MARKER.json")
-    for key in ("top-level", "unknown/deep/er", "holdem", "holdem-other/x", "other/holdem/x", "HOLDEM/x",
+    for key in ("top-level", "unknown/deep/er", "holdem-other/x", "other/holdem/x", "HOLDEM/x",
                 "odd names/a b+c%20d&é,\"q\".json", "empty"):
         put(key, b"" if key == "empty" else None)
     for key in ("holdem/rooms/A.json", "holdem/x"):
@@ -357,11 +362,12 @@ def copy(aws, conf, way):
         seconds["changes to arrive"] = round(time.monotonic() - start)
     except TimeoutError:
         seen["late_arrived"] = False
-    # Put after the other two, so what would cross has had as long as they took; its own mark is only noted.
+    # Put after the other two, so what would cross has had as long as they took; its own mark is a question too.
     try:
-        report["a new file under holdem/ is marked"] = wait("what S3 says of a new file under holdem/", status, guard=1800)
+        seen["holdem_mark"] = wait("what S3 says of a new file under holdem/", status, guard=1800)
     except TimeoutError:
-        report["a new file under holdem/ is marked"] = "still PENDING after half an hour"
+        seen["holdem_mark"] = "still PENDING after half an hour"
+    report["a new file under holdem/ is marked"] = seen["holdem_mark"]
     both("last")
     report["answers"] = answers(report["first"], report["last"], seen)
     save()

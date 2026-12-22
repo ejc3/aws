@@ -7,14 +7,16 @@
 # request, when the report is in: force_destroy empties the buckets.
 #
 # Two pairs, one for each way to leave out holdem/:
-#   not    the rule excludes it (Filter/Not/Prefix; the script sets it, since the AWS provider has no Not)
-#   deny   the rule names the whole bucket, and the replication and batch roles are denied holdem/*
+#   not       the rule excludes it (Filter/Not/Prefix; the script sets it, since the AWS provider has no Not)
+#   prefixes  one rule for each prefix that is copied, and the replication and batch roles are denied holdem/* as well.
+# (One rule for the whole bucket and only the deny would not do: S3 marks what it is refused as failed, and expires
+# nothing so marked, so Hold'em's own clean-up would stop.)
 #
 # Every role here reaches the trial's buckets and nothing else: each has one inline policy, and no production bucket's
 # policy names any of them. The two the script uses can be assumed from this account's administration only.
 
 locals {
-  costume_copy_trial_ways = toset(["not", "deny"])
+  costume_copy_trial_ways = toset(["not", "prefixes"])
   costume_copy_trial = {
     source = { for w in local.costume_copy_trial_ways : w => "costume-copy-trial-source-${w}-${local.constellation_account_id}" }
     copy   = { for w in local.costume_copy_trial_ways : w => "costume-copy-trial-copy-${w}-${local.dolphin_account_id}" }
@@ -102,11 +104,11 @@ resource "aws_iam_role_policy" "costume_copy_trial_replication" {
         Action   = ["s3:ReplicateObject", "s3:ReplicateDelete", "s3:ReplicateTags"]
         Resource = "arn:aws:s3:::${local.costume_copy_trial.copy[each.key]}/*"
       },
-      ], each.key == "deny" ? [{
+      ], each.key == "prefixes" ? [{
         Sid      = "NeverHoldem"
         Effect   = "Deny"
         Action   = "s3:*"
-        Resource = [for b in [local.costume_copy_trial.source.deny, local.costume_copy_trial.copy.deny] : "arn:aws:s3:::${b}/holdem/*"]
+        Resource = [for b in [local.costume_copy_trial.source.prefixes, local.costume_copy_trial.copy.prefixes] : "arn:aws:s3:::${b}/holdem/*"]
     }] : [])
   })
 }
@@ -141,7 +143,7 @@ resource "aws_iam_role_policy" "costume_copy_trial_batch" {
         Sid      = "NeverHoldem"
         Effect   = "Deny"
         Action   = "s3:*"
-        Resource = "arn:aws:s3:::${local.costume_copy_trial.source.deny}/holdem/*"
+        Resource = "arn:aws:s3:::${local.costume_copy_trial.source.prefixes}/holdem/*"
       },
     ]
   })
