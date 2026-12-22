@@ -260,7 +260,9 @@ jobs:
         run: |
           python3 -S -B scripts/test-nextjs-worktree-prune-host.py
           python3 -S -B scripts/test-nextjs-worktree-prune.py
-          python3 -S -B scripts/test-nextjs-worktree-prune-mutations.py
+          python3 -S -B scripts/test-nextjs-worktree-retire-host.py
+          python3 -S -B scripts/test-nextjs-worktree-retire.py
+          python3 -S -B scripts/test-nextjs-worktree-retire-mutations.py
       - name: Boot-time Codex thread seeding
         run: python3 -S -B scripts/test-codex-seed.py
       - name: ssh mac and ssh colton-mac client installer, their Cloudflare routes and the Mac connector setup (offline)

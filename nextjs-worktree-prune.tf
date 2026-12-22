@@ -5,37 +5,41 @@
 # container account; fcvm-metal-arm has no nextjs-ct and cleans only ubuntu
 # (--host-only). Each host's units, entry point and lock carry its own name;
 # the scripts stay in /usr/local/lib/nextjs-worktree-prune, the path the driver
-# loads its worker from. --steady retires finished worktrees every hour, a few at
-# a time, instead of waiting for the disk to fill.
+# loads its worker from.
 locals {
+  # "yes" only after a person, the owner, has read the lists the job writes in each account
+  # (~/.local/share/worktree-archive/next.txt) and agreed; quote that yes in the pull request that
+  # changes it. While it is "no" the job watches and lists, and never moves or deletes anything.
+  nextjs_worktree_removals_approved = "no"
+
   worktree_prune_jobs = {
-    nextjs = { name = "nextjs-worktree-prune", args = "--apply --steady", what = "Next.js" }
-    fcvm   = { name = "fcvm-worktree-prune", args = "--apply --host-only --idle-days 14", what = "fcvm-metal-arm" }
+    nextjs = { name = "nextjs-worktree-prune", scripts = "nextjs-worktree-retire", args = "--apply --removals-approved ${local.nextjs_worktree_removals_approved}", what = "Next.js", title = "Retire finished Next.js Git worktrees" }
+    fcvm   = { name = "fcvm-worktree-prune", scripts = "nextjs-worktree-prune", args = "--apply --host-only", what = "fcvm-metal-arm", title = "Prune merged fcvm-metal-arm Git worktrees under disk pressure" }
   }
   worktree_prune_install = { for key, job in local.worktree_prune_jobs : key => <<-SH
         set -eu
         export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         d=$(mktemp -d)
         trap 'rm -rf "$d"' EXIT
-        printf '%s' '${base64gzip(file("${path.module}/scripts/nextjs-worktree-prune-host.py"))}' | base64 -d | gzip -d > "$d/driver"
-        printf '%s' '${base64gzip(file("${path.module}/scripts/nextjs-worktree-prune.py"))}' | base64 -d | gzip -d > "$d/worker.py"
-        printf '%s  %s\n' '${filesha256("${path.module}/scripts/nextjs-worktree-prune-host.py")}' "$d/driver" \
-          '${filesha256("${path.module}/scripts/nextjs-worktree-prune.py")}' "$d/worker.py" | sha256sum --check --quiet
+        printf '%s' '${base64gzip(file("${path.module}/scripts/${job.scripts}-host.py"))}' | base64 -d | gzip -d > "$d/driver"
+        printf '%s' '${base64gzip(file("${path.module}/scripts/${job.scripts}.py"))}' | base64 -d | gzip -d > "$d/worker.py"
+        printf '%s  %s\n' '${filesha256("${path.module}/scripts/${job.scripts}-host.py")}' "$d/driver" \
+          '${filesha256("${path.module}/scripts/${job.scripts}.py")}' "$d/worker.py" | sha256sum --check --quiet
         cat > "$d/entry" <<'ENTRY'
         #!/bin/sh
         # Lock before Python loads the driver; do not pass the lock fd to account commands.
         exec /usr/bin/flock --close --nonblock --conflict-exit-code 0 /run/${job.name}.lock \
           /bin/sh -c '
             set -eu
-            printf "%s  %s\n" "${filesha256("${path.module}/scripts/nextjs-worktree-prune-host.py")}" /usr/local/lib/nextjs-worktree-prune/driver.py \
-              "${filesha256("${path.module}/scripts/nextjs-worktree-prune.py")}" /usr/local/lib/nextjs-worktree-prune/worker.py | /usr/bin/sha256sum --check --status ||
+            printf "%s  %s\n" "${filesha256("${path.module}/scripts/${job.scripts}-host.py")}" /usr/local/lib/nextjs-worktree-prune/driver.py \
+              "${filesha256("${path.module}/scripts/${job.scripts}.py")}" /usr/local/lib/nextjs-worktree-prune/worker.py | /usr/bin/sha256sum --check --status ||
               { echo "${job.name}: payload checksum mismatch" >&2; exit 1; }
             exec /usr/bin/python3 -I /usr/local/lib/nextjs-worktree-prune/driver.py "$@"
           ' sh "$@"
         ENTRY
         cat > "$d/service" <<'UNIT'
         [Unit]
-        Description=Retire finished ${job.what} Git worktrees
+        Description=${job.title}
 
         [Service]
         Type=oneshot
@@ -112,8 +116,9 @@ resource "aws_ssm_association" "nextjs_worktree_prune" {
 }
 
 # fcvm-metal-arm's ~/src fills its one root disk with agents' linked worktrees.
-# Same installer and safety rules; only the ubuntu account, no machinectl, and
-# still only under disk pressure and after 14 idle days.
+# Same installer and safety rules; only the ubuntu account, no machinectl. Its
+# --host-only run then also clears idle worktrees' ignored node_modules, .next
+# and target (the worker's build pass); the Next.js job never runs that pass.
 resource "aws_ssm_association" "fcvm_arm_worktree_prune" {
   count = var.enable_firecracker_instance ? 1 : 0
 

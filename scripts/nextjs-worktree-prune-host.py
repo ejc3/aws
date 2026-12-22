@@ -1,7 +1,6 @@
 #!/usr/bin/python3 -I
 """Plan a bounded cleanup in global age order without running Git as root."""
 import argparse
-import contextlib
 from dataclasses import dataclass
 import json
 import os
@@ -9,29 +8,24 @@ from pathlib import Path
 import re
 import select
 import subprocess
+import sys
 import time
 
 CONFIG = Path("/etc/nextjs-ct/config.json")
-# Installed beside this file, in /usr/local/lib/nextjs-worktree-prune.
-WORKER = Path(__file__).resolve().with_name("worker.py")
+WORKER = Path("/usr/local/lib/nextjs-worktree-prune/worker.py")
 PROC = Path("/proc")
 ACCOUNT = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 MAX_OUTPUT = 64 * 1024
 MAX_CANDIDATES = 512
-COMMAND_SECONDS = 600
+COMMAND_SECONDS = 300
 USER_PATH = "/usr/local/bin:/usr/bin:/bin"
 MAX_HOST_PIDS = 8192
 MAX_HOST_LINKS = 65536
-# No worker call starts after this many seconds of the run; one call takes at
-# most COMMAND_SECONDS + 10, which keeps the whole run inside the unit's
-# 45-minute TimeoutStartSec.
-RUN_SECONDS = 30 * 60
-# At most this many worktrees of one account go in one run, whatever the scan says:
-# a wrong clock or a wrong check stays small, and each removal can be undone.
-MAX_REMOVALS = 20
-TIDY_KEYS = {"deleted", "restored", "finished", "held", "stranded"}
-REASON = re.compile(r"[a-z-]{1,20}\Z")
+# The build-output pass (--host-only) starts no worker call after this many
+# seconds of the run; one call takes at most COMMAND_SECONDS + 10, which keeps
+# the whole run inside the unit's 45-minute TimeoutStartSec.
+BUILD_DEADLINE = 35 * 60
 BUILD_KEYS = {"status", "worktrees", "dirs", "bytes", "failed", "next"}
 BUILD_COUNTS = ("worktrees", "dirs", "bytes", "failed")
 CURSOR = re.compile(r"[0-9]{1,19}:[0-9a-f]{64}\Z")
@@ -140,7 +134,7 @@ def query_worker(account, *args):
 
 
 def candidates_from(account, answer):
-    if not isinstance(answer, dict) or answer.keys() != {"candidates", "kept"}:
+    if not isinstance(answer, dict) or answer.keys() != {"candidates"}:
         raise ValueError(f"invalid worktree list from {account}")
     rows = answer["candidates"]
     if not isinstance(rows, list) or len(rows) > MAX_CANDIDATES:
@@ -177,9 +171,6 @@ def host_busy_accounts(accounts):
             target = os.readlink(link)
         except (FileNotFoundError, ProcessLookupError):
             return
-        use(target)
-
-    def use(target):
         if target.startswith("/home/"):
             account, _, suffix = target[6:].partition("/")
             if account in targets and suffix:
@@ -196,13 +187,7 @@ def host_busy_accounts(accounts):
             try:
                 if os.readlink(proc / "ns/pid") != namespace:
                     continue
-                for name in ("cwd", "exe", "root"):
-                    check(proc / name)
-                with contextlib.suppress(FileNotFoundError), (proc / "maps").open("rb") as maps:
-                    for line in maps:
-                        mapped = line.rstrip(b"\n").split(None, 5)[5:]
-                        if mapped and mapped[0].startswith(b"/home/"):
-                            use(os.fsdecode(mapped[0]))
+                check(proc / "cwd")
                 with os.scandir(proc / "fd") as descriptors:
                     for fd in descriptors:
                         check(fd.path)
@@ -218,81 +203,60 @@ class AccountWorkerFailed(ValueError):
 
 
 class IncompleteAccounts(Exception):
-    """These accounts were preserved because their lists could not be verified."""
+    """Some accounts were preserved because their lists could not be verified."""
 
 
-def print_kept(account, kept):
-    """Why worktrees stay, as counts: the first thing to read when the disk fills anyway."""
-    if (not isinstance(kept, dict) or len(kept) > 64
-            or not all(isinstance(r, str) and REASON.fullmatch(r) and type(n) is int and 0 <= n < 2**31
-                       for r, n in kept.items())):
-        raise ValueError(f"invalid reasons from {account}")
-    reasons = ", ".join(f"{r} {n}" for r, n in sorted(kept.items(), key=lambda row: (-row[1], row[0])))
-    print(f"nextjs-worktree-prune: {account} keeps {sum(kept.values())} worktrees: {reasons or 'none'}")
-
-
-def clean(accounts, query, proceed, apply, busy_accounts, idle_days, limit=MAX_REMOVALS):
+def clean(accounts, query, pressure, apply, busy_accounts, retire=False):
     busy = busy_accounts(accounts)
     for account in sorted(busy):
         print(f"nextjs-worktree-prune: preserving {account}; host process in home")
     # Collect a complete list per account before removing anything. A failed
     # account stays untouched; order the successfully ranked accounts together.
-    idle = ("--idle-days", str(idle_days))
     candidates = []
-    incomplete = []
+    incomplete = 0
     for account in accounts:
         if account in busy:
             continue
         try:
-            answer = query(account, "--list", *idle)
-            found = candidates_from(account, answer)
-            print_kept(account, answer["kept"])
-            candidates.extend(found)
+            candidates.extend(candidates_from(account, query(account, "--list", *(("--retire",) if retire else ()))))
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"nextjs-worktree-prune: preserving {account}; listing failed ({type(error).__name__})")
-            incomplete.append(account)
+            incomplete += 1
     candidates.sort()
-    retired = dict.fromkeys(accounts, 0)
+    removed = 0
     for candidate in candidates:
-        account = candidate.account
         if not apply:
-            print(f"nextjs-worktree-prune: eligible {account} age_ns={candidate.age_ns}")
+            print(f"nextjs-worktree-prune: eligible {candidate.account} age_ns={candidate.age_ns}")
             continue
-        if not proceed():
+        if not pressure():
             break
-        if retired[account] >= limit:
+        if busy_accounts([candidate.account]):
+            print(f"nextjs-worktree-prune: preserving {candidate.account}; host process in home")
             continue
-        if busy_accounts([account]):
-            print(f"nextjs-worktree-prune: preserving {account}; host process in home")
-            continue
-        result = query(account, "--remove", candidate.token, *idle)
-        reason = result.get("reason", "") if isinstance(result, dict) else None
-        if (not isinstance(result, dict) or not result.keys() <= {"status", "reason"}
-                or result.get("status") not in ("held", "skipped", "declined")
-                or reason and not (isinstance(reason, str) and REASON.fullmatch(reason))):
-            raise ValueError(f"invalid removal result from {account}")
-        print(f"nextjs-worktree-prune: {account} {result['status']} {reason} age_ns={candidate.age_ns}")
-        # One that was moved and could not go back counts too: the limit is on what is touched.
-        retired[account] += result["status"] != "skipped"
-    total = sum(retired.values())
-    print(f"nextjs-worktree-prune: {len(candidates)} eligible, {total} retired, {len(incomplete)} accounts not ranked")
+        result = query(candidate.account, "--remove", candidate.token, *(("--retire",) if retire else ()))
+        if (not isinstance(result, dict) or result.keys() != {"status"}
+                or result["status"] not in ("removed", "skipped", "healthy", "declined")):
+            raise ValueError(f"invalid removal result from {candidate.account}")
+        print(f"nextjs-worktree-prune: {candidate.account} {result['status']} age_ns={candidate.age_ns}")
+        removed += result["status"] == "removed"
+    print(f"nextjs-worktree-prune: {len(candidates)} eligible, {removed} removed, {incomplete} accounts not ranked")
     if incomplete:
-        raise IncompleteAccounts(*incomplete)
-    return total
+        raise IncompleteAccounts
+    return removed
 
 
-def tidy(account, query):
-    """Delete what was retired three days ago, put back what is wanted again, expire archives (applying runs only)."""
-    answer = query(account, "--tidy")
-    if (not isinstance(answer, dict) or answer.keys() != TIDY_KEYS
-            or not all(type(n) is int and 0 <= n < 2**31 for n in answer.values())):
-        raise ValueError(f"invalid tidy result from {account}")
-    if any(answer.values()):
-        print(f"nextjs-worktree-prune: {account} " + ", ".join(f"{k} {n}" for k, n in sorted(answer.items())))
+def expire_archives(query):
+    """fcvm-metal-arm, applying runs only: delete retirement archives older than 90 days."""
+    answer = query("ubuntu", "--expire-archives")
+    if (not isinstance(answer, dict) or answer.keys() != {"deleted"}
+            or type(answer["deleted"]) is not int or not 0 <= answer["deleted"] < 2**31):
+        raise ValueError("invalid archive expiry result from ubuntu")
+    print(f"nextjs-worktree-prune: {answer['deleted']} expired archives deleted")
+    return answer["deleted"]
 
 
-def clean_builds(account, query, pressure, apply, deadline, clock=time.monotonic):
-    """One account's idle worktrees' ignored build output, oldest first.
+def clean_builds(query, pressure, apply, deadline, clock=time.monotonic):
+    """fcvm-metal-arm only: idle worktrees' ignored build output, oldest first.
 
     Each worker call is one bounded pass that rechecks pressure between
     worktrees; a cursor carries the next call on. Without apply it only counts.
@@ -307,13 +271,13 @@ def clean_builds(account, query, pressure, apply, deadline, clock=time.monotonic
         if clock() >= deadline:
             outcome = "out of time"
             break
-        answer = query(account, mode, *(("--after", cursor) if cursor else ()))
+        answer = query("ubuntu", mode, *(("--after", cursor) if cursor else ()))
         if (not isinstance(answer, dict) or answer.keys() != BUILD_KEYS
                 or answer["status"] not in ("healthy", "done", "more")
                 or not all(type(answer[key]) is int and 0 <= answer[key] < 2**63 for key in BUILD_COUNTS)
                 or not (answer["next"] is None
                         or isinstance(answer["next"], str) and CURSOR.fullmatch(answer["next"]))):
-            raise ValueError(f"invalid build cleanup result from {account}")
+            raise ValueError("invalid build cleanup result from ubuntu")
         for key in BUILD_COUNTS:
             totals[key] += answer[key]
         outcome = answer["status"]
@@ -323,7 +287,7 @@ def clean_builds(account, query, pressure, apply, deadline, clock=time.monotonic
             raise ValueError("build cleanup made no progress")
         cursor = answer["next"]
     verb = "removed" if apply else "removable"
-    print(f"nextjs-worktree-prune: {account} build output {outcome}: {totals['worktrees']} worktrees, "
+    print(f"nextjs-worktree-prune: build output {outcome}: {totals['worktrees']} worktrees, "
           f"{totals['dirs']} directories, {totals['bytes']} bytes ({totals['bytes'] / 1024**3:.1f} GiB) "
           f"{verb}, {totals['failed']} directories not removed")
     return totals
@@ -331,71 +295,35 @@ def clean_builds(account, query, pressure, apply, deadline, clock=time.monotonic
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="retire finished worktrees; without it, only list")
-    parser.add_argument("--steady", action="store_true",
-                        help="retire worktrees on every run, not only under disk pressure")
-    parser.add_argument("--idle-days", type=int, default=7, choices=range(7, 366), metavar="7-365",
-                        help="retire only worktrees unused for this long")
-    parser.add_argument("--only", metavar="ACCOUNT", help="this account alone, for a first run")
-    parser.add_argument("--limit", type=int, default=MAX_REMOVALS, choices=range(1, MAX_REMOVALS + 1),
-                        metavar=f"1-{MAX_REMOVALS}", help="retire at most this many worktrees of each account")
+    parser.add_argument("--apply", action="store_true", help="remove eligible worktrees while disk is pressured")
     parser.add_argument("--host-only", action="store_true",
-                        help="clean only the host's ubuntu account; for hosts without nextjs-ct")
+                        help="clean only the host's ubuntu account, then idle worktrees' build output;"
+                             " for hosts without nextjs-ct")
     args = parser.parse_args()
     if os.geteuid():
         parser.exit(2, "nextjs-worktree-prune: run the host driver as root\n")
     start = time.monotonic()
     try:
         # The installed entry point acquires the lock before loading this file.
-        # Worktrees go steadily, a few an hour, so the disk need not fill first. Build
-        # output, which somebody then has to rebuild, goes only under pressure.
-        accounts = managed_accounts(args.host_only)
-        if args.only:
-            if args.only not in accounts:
-                raise ValueError("no such running account")
-            accounts = [args.only]
-        incomplete = set()
-
-        def busy_accounts(names):
-            """Host processes come and go unseen by the worker's hourly watch, so it starts again after one."""
-            found = host_busy_accounts(names)
+        if not pressured():
+            print("nextjs-worktree-prune: disk has enough space; skipped")
+            return
+        incomplete = False
+        try:
+            # fcvm-metal-arm (host-only) retires: ignored files are archived before
+            # removal, and idle worktrees pushed to a live branch qualify too.
+            clean(managed_accounts(args.host_only), query_worker, pressured, args.apply, host_busy_accounts,
+                  retire=args.host_only)
+        except IncompleteAccounts:
+            incomplete = True
+        # Build output only on a host-only run (fcvm-metal-arm), after the merged
+        # pass. managed_accounts has already refused host-only on a Next.js host.
+        if args.host_only:
             if args.apply:
-                for account in sorted(found):
-                    query_worker(account, "--unwatch")
-            return found
-
-        if args.apply:
-            # On a healthy disk too: nothing may stay half done, or held past its time.
-            for account in accounts:
-                try:
-                    if not busy_accounts([account]):
-                        # First, and on its own: an hour without this look starts the watch again.
-                        query_worker(account, "--watch")
-                        tidy(account, query_worker)
-                except (OSError, ValueError, subprocess.SubprocessError) as error:
-                    print(f"nextjs-worktree-prune: {account} not tidied ({type(error).__name__})")
-                    incomplete.add(account)
-        if not (args.steady or pressured()):
-            print("nextjs-worktree-prune: disk has enough space; nothing retired")
-        else:
-            def proceed():
-                return time.monotonic() < start + RUN_SECONDS and (args.steady or pressured())
-
-            ready = [account for account in accounts if account not in incomplete]
-            try:
-                clean(ready, query_worker, proceed, args.apply, busy_accounts, args.idle_days, args.limit)
-            except IncompleteAccounts as error:
-                incomplete.update(error.args)
-            for account in accounts:
-                if account in incomplete or not pressured() or busy_accounts([account]):
-                    continue
-                try:
-                    clean_builds(account, query_worker, pressured, args.apply, start + RUN_SECONDS)
-                except (OSError, ValueError, subprocess.SubprocessError) as error:
-                    print(f"nextjs-worktree-prune: {account} build output not cleaned ({type(error).__name__})")
-                    incomplete.add(account)
+                expire_archives(query_worker)
+            clean_builds(query_worker, pressured, args.apply, start + BUILD_DEADLINE)
         if incomplete:
-            raise IncompleteAccounts(*incomplete)
+            raise IncompleteAccounts
     except IncompleteAccounts:
         parser.exit(1, "nextjs-worktree-prune: cleanup incomplete; see account results above\n")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:

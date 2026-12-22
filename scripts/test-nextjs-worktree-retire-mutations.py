@@ -13,8 +13,8 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-WORKER = HERE / "nextjs-worktree-prune.py"
-TESTS = HERE / "test-nextjs-worktree-prune.py"
+WORKER = HERE / "nextjs-worktree-retire.py"
+TESTS = HERE / "test-nextjs-worktree-retire.py"
 
 
 def gone(reason):
@@ -137,7 +137,7 @@ ROWS = [
      "test_recent_use_by_git_or_a_recent_file_keeps_it"),
     ("times set back", [("max(info.st_mtime_ns, changed) >= cutoff_ns", "info.st_mtime_ns >= cutoff_ns")],
      "test_recent_use_by_git_or_a_recent_file_keeps_it"),
-    ("least idle time", [("max(idle, RETIRE_IDLE_SECONDS)", "idle")], "test_a_caller_cannot_ask_for_less_than_a_week"),
+    ("the idle time", [("IDLE_SECONDS = 7 *", "IDLE_SECONDS = 1 *")], "test_six_days_are_too_few"),
     ("clock", [("if abs(there - time.time()) > CLOCK_SKEW:", "if False:")],
      "test_a_wrong_clock_stops_everything test_a_wrong_clock_expires_and_deletes_nothing"),
     ("known folders", [("or not known_place(self.home, repo, path)", "")], "test_only_known_places_and_plain_names"),

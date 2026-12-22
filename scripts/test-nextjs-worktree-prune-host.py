@@ -43,11 +43,11 @@ def render_installer(job):
     def script(name):
         return ROOT / "scripts" / name
 
+    text = re.sub(r"\$\{job\.(\w+)\}", lambda m: fields[m[1]], text)
     text = re.sub(r'\$\{base64gzip\(file\("\$\{path\.module\}/scripts/([^"]+)"\)\)\}',
                   lambda m: base64.b64encode(gzip.compress(script(m[1]).read_bytes())).decode(), text)
     text = re.sub(r'\$\{filesha256\("\$\{path\.module\}/scripts/([^"]+)"\)\}',
                   lambda m: hashlib.sha256(script(m[1]).read_bytes()).hexdigest(), text)
-    text = re.sub(r"\$\{job\.(\w+)\}", lambda m: fields[m[1]], text)
     assert "${" not in text and "%{" not in text, "unrendered Terraform interpolation"
     return text
 
@@ -65,7 +65,7 @@ class HostCleanup(unittest.TestCase):
             self.assertIn(when, schedule)
 
     def test_each_installer_is_valid_shell_and_pins_the_script_pair(self):
-        for job in ("nextjs", "fcvm"):
+        for job in ("fcvm",):
             text = render_installer(job)
             subprocess.run(["sh", "-n"], input=text, text=True, check=True)
             for name in ("nextjs-worktree-prune-host.py", "nextjs-worktree-prune.py"):
@@ -78,13 +78,9 @@ class HostCleanup(unittest.TestCase):
             self.assertEqual(re.findall(r"systemctl (\S+)", text),
                              ["daemon-reload", "enable", "is-enabled", "is-active", "show"])
 
-    def test_nextjs_job_is_steady_and_fcvm_job_is_host_only(self):
-        nextjs, fcvm = render_installer("nextjs"), render_installer("fcvm")
-        self.assertIn("ExecStart=/usr/local/sbin/nextjs-worktree-prune --apply --steady\n", nextjs)
-        self.assertIn("/run/nextjs-worktree-prune.lock", nextjs)
-        # Outside the embedded base64 payloads, whose letters can spell anything.
-        self.assertNotIn("fcvm", re.sub(r"[A-Za-z0-9+/=]{200,}", "", nextjs))
-        self.assertIn("ExecStart=/usr/local/sbin/fcvm-worktree-prune --apply --host-only --idle-days 14\n", fcvm)
+    def test_fcvm_job_is_host_only(self):
+        fcvm = render_installer("fcvm")
+        self.assertIn("ExecStart=/usr/local/sbin/fcvm-worktree-prune --apply --host-only\n", fcvm)
         for unit in ("/etc/systemd/system/fcvm-worktree-prune.service",
                      "/etc/systemd/system/fcvm-worktree-prune.timer", "/run/fcvm-worktree-prune.lock",
                      "Nice=15", "IOSchedulingClass=idle", "NoNewPrivileges=yes", "TimeoutStartSec=45min",
@@ -92,9 +88,7 @@ class HostCleanup(unittest.TestCase):
             self.assertIn(unit, fcvm)
         self.assertNotIn("/etc/systemd/system/nextjs-worktree-prune", fcvm)
         # The driver loads its worker from this one path on both hosts.
-        self.assertIn("/usr/local/lib/nextjs-worktree-prune/driver.py", fcvm)
-        self.assertIn("/usr/local/lib/nextjs-worktree-prune/worker.py", fcvm)
-        self.assertEqual(host.WORKER.name, "worker.py")
+        self.assertIn(str(host.WORKER), fcvm)
 
     def test_fcvm_association_targets_only_fcvm_arm(self):
         block = tf_block("resource", "fcvm_arm_worktree_prune")
@@ -115,118 +109,32 @@ class HostCleanup(unittest.TestCase):
             # Only ubuntu is cleaned, so no host process scan is needed either.
             with patch.object(host, "PROC", Path(temp) / "no-proc"):
                 self.assertEqual(host.host_busy_accounts(["ubuntu"]), set())
-            for argv, applies in ((["driver", "--apply", "--host-only"], True), (["driver", "--host-only"], False)):
-                seen = self.run_main(argv, accounts=None)
-                self.assertEqual(seen, [*([("tidy", "ubuntu")] if applies else []),
-                                        ("clean", ["ubuntu"], applies, 7), ("builds", "ubuntu", applies)])
-
-    def run_main(self, argv, accounts=("ubuntu", "ejc3"), pressure=True, busy=()):
-        """What one run of the driver would do, in order."""
-        seen = self.seen = []
-        self.unwatched = []
-        real = host.managed_accounts
-        with patch.object(sys, "argv", argv), patch.object(host.os, "geteuid", return_value=0), patch.object(
-            host, "pressured", return_value=pressure
-        ), patch.object(
-            host, "managed_accounts", side_effect=(lambda only: list(accounts)) if accounts else real
-        ), patch.object(host, "host_busy_accounts", side_effect=lambda names: set(names) & set(busy)), patch.object(
-            host, "query_worker", side_effect=lambda account, mode: self.unwatched.append((account, mode))
-        ), patch.object(
-            host, "tidy", side_effect=lambda account, query: seen.append(("tidy", account))
-        ), patch.object(
-            host, "clean", side_effect=lambda names, query, proceed, apply, busy_, days, limit: seen.append(
-                ("clean", names, apply, days))
-        ), patch.object(
-            host, "clean_builds", side_effect=lambda account, query, pressure_, apply, deadline: seen.append(
-                ("builds", account, apply))
-        ), contextlib.redirect_stdout(io.StringIO()):
-            host.main()
-        return seen
-
-    def test_steady_retires_on_a_healthy_disk_but_leaves_build_output(self):
-        # Even without --steady, what an earlier run left is seen to.
-        self.assertEqual(self.run_main(["driver", "--apply"], pressure=False), [("tidy", "ubuntu"), ("tidy", "ejc3")])
-        self.assertEqual(self.run_main(["driver"], pressure=False), [])
-        self.assertEqual(self.run_main(["driver", "--apply", "--steady"], pressure=False),
-                         [("tidy", "ubuntu"), ("tidy", "ejc3"), ("clean", ["ubuntu", "ejc3"], True, 7)])
-        self.assertEqual(self.run_main(["driver", "--apply", "--steady"])[-2:],
-                         [("builds", "ubuntu", True), ("builds", "ejc3", True)])
-
-    def test_a_home_a_host_process_uses_is_left_alone_throughout(self):
-        seen = self.run_main(["driver", "--apply", "--steady"], busy=("ejc3",))
-        self.assertNotIn("ejc3", [row[1] for row in seen if row[0] != "clean"])
-        # What the host process did there is unknown, so its worktrees' quiet time starts again.
-        self.assertIn(("ejc3", "--unwatch"), self.unwatched)
-        self.assertEqual({row for row in self.unwatched if row[0] != "ejc3"}, {("ubuntu", "--watch")})
-        self.assertNotIn(("ejc3", "--watch"), self.unwatched)
-        self.run_main(["driver", "--steady"], busy=("ejc3",))
-        self.assertEqual(self.unwatched, [], "a preview changes nothing")
-
-    def test_a_first_run_can_be_one_account(self):
-        self.assertEqual(self.run_main(["driver", "--apply", "--steady", "--only", "ejc3", "--limit", "1"], pressure=False),
-                         [("tidy", "ejc3"), ("clean", ["ejc3"], True, 7)])
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            self.run_main(["driver", "--only", "nobody"])
-
-    def test_an_account_that_could_not_be_listed_keeps_its_build_output(self):
-        def clean(*_):
-            raise host.IncompleteAccounts("ejc3")
-
-        built = []
-        with patch.object(sys, "argv", ["driver", "--apply", "--steady"]), patch.object(
-            host.os, "geteuid", return_value=0
-        ), patch.object(host, "pressured", return_value=True), patch.object(
-            host, "managed_accounts", return_value=["ubuntu", "ejc3"]
-        ), patch.object(host, "host_busy_accounts", return_value=set()), patch.object(host, "tidy"), patch.object(
-            host, "query_worker"
-        ), patch.object(
-            host, "clean", clean
-        ), patch.object(host, "clean_builds", side_effect=lambda account, *_: built.append(account)), \
-                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            host.main()
-        self.assertEqual(built, ["ubuntu"])
-
-    def test_less_than_a_week_is_refused(self):
-        for days in ("0", "6", "-1", "x"):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                self.run_main(["driver", "--apply", "--idle-days", days])
-
-    def test_one_run_removes_at_most_a_few_per_account(self):
-        tokens = [f"{n:064x}" for n in range(host.MAX_REMOVALS + 5)]
-        removals = []
-
-        def query(account, mode, *rest):
-            if mode == "--list":
-                return self.listed(*((t, n) for n, t in enumerate(tokens)))
-            removals.append((account, rest[0]))
-            # One that is skipped does not use up the allowance.
-            return {"status": "skipped", "reason": "busy"} if rest[0] == tokens[0] else {"status": "held"}
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            host.clean(["ubuntu", "ejc3"], query, lambda: True, True, lambda _: set(), 7)
-        for account in ("ubuntu", "ejc3"):
-            self.assertEqual([t for a, t in removals if a == account], tokens[:host.MAX_REMOVALS + 1])
-
-    def test_worker_answers_are_bounded(self):
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            host.tidy("ejc3", lambda *a: dict.fromkeys(host.TIDY_KEYS, 2))
-            host.print_kept("ejc3", {"busy": 1, "open-pr": 3})
-        self.assertIn("ejc3 keeps 4 worktrees: open-pr 3, busy 1", out.getvalue())
-        for bad in ({"deleted": 1}, {**dict.fromkeys(host.TIDY_KEYS, 0), "deleted": -1},
-                    {**dict.fromkeys(host.TIDY_KEYS, 0), "x": 1}, []):
-            with self.assertRaises(ValueError):
-                host.tidy("ejc3", lambda *a, bad=bad: bad)
-        for bad in (None, {"/home/x": 1}, {"busy": -1}, {"busy": True}):
-            with self.assertRaises(ValueError):
-                host.print_kept("ejc3", bad)
-        for bad in ({"status": "gone"}, {"status": "skipped", "reason": "/home/x"}, {"status": "held", "x": 1}, None):
-            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
-                host.clean(["ejc3"], lambda account, mode, *rest, bad=bad: self.listed(("a" * 64, 1))
-                           if mode == "--list" else bad, lambda: True, True, lambda _: set(), 7)
-
-    @staticmethod
-    def listed(*rows):
-        return {"candidates": [{"token": token, "age_ns": age} for token, age in rows], "kept": {}}
+            seen = []
+            with patch.object(sys, "argv", ["driver", "--apply", "--host-only"]), patch.object(
+                host.os, "geteuid", return_value=0
+            ), patch.object(host, "pressured", return_value=True), patch.object(
+                host, "clean", side_effect=lambda accounts, *rest, retire=False: seen.append((accounts, rest[2], retire))
+            ), patch.object(
+                host, "clean_builds", side_effect=lambda query, pressure, apply, deadline: seen.append(("builds", apply))
+            ), patch.object(host, "expire_archives", side_effect=lambda query: seen.append("expire")):
+                host.main()
+            # The worktree pass retires on this host; an applying run then expires old archives.
+            self.assertEqual(seen, [(["ubuntu"], True, True), "expire", ("builds", True)])
+            seen.clear()
+            with patch.object(sys, "argv", ["driver", "--host-only"]), patch.object(
+                host.os, "geteuid", return_value=0
+            ), patch.object(host, "pressured", return_value=True), patch.object(
+                host, "clean", side_effect=lambda accounts, *rest, retire=False: seen.append((accounts, rest[2], retire))
+            ), patch.object(
+                host, "clean_builds", side_effect=lambda query, pressure, apply, deadline: seen.append(("builds", apply))
+            ), patch.object(host, "expire_archives", side_effect=lambda query: seen.append("expire")):
+                host.main()
+            self.assertEqual(seen, [(["ubuntu"], False, True), ("builds", False)], "a preview never expires")
+            # The expiry answer is bounded like every other worker answer.
+            self.assertEqual(host.expire_archives(lambda *a: {"deleted": 2}), 2)
+            for bad in ({"deleted": -1}, {"deleted": "2"}, {"deleted": 1, "x": 1}, []):
+                with self.assertRaises(ValueError):
+                    host.expire_archives(lambda *a, bad=bad: bad)
 
     def test_host_only_refuses_a_container_host(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -268,15 +176,15 @@ class HostCleanup(unittest.TestCase):
 
         def query(account, *argv):
             nonlocal pressure
-            calls.append((account, *argv[:-2]))
-            if argv[0] == "--list":
-                return {"candidates": listings[account], "kept": {}}
+            calls.append((account, *argv))
+            if argv == ("--list",):
+                return {"candidates": listings[account]}
             if account == "colton":
                 pressure = False
-            return {"status": "held"}
+            return {"status": "removed"}
 
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(host.clean(listings, query, lambda: pressure, True, lambda _: set(), 7), 2)
+            self.assertEqual(host.clean(listings, query, lambda: pressure, True, lambda _: set()), 2)
         self.assertEqual(calls, [
             ("ubuntu", "--list"), ("colton", "--list"), ("ejc3", "--list"),
             ("ejc3", "--remove", "c" * 64), ("colton", "--remove", "b" * 64),
@@ -284,38 +192,39 @@ class HostCleanup(unittest.TestCase):
 
     def test_audit_lists_without_invoking_removal(self):
         def query(account, *argv):
-            self.assertEqual((account, *argv), ("ubuntu", "--list", "--idle-days", "7"))
-            return self.listed(("a" * 64, 100))
+            self.assertEqual((account, *argv), ("ubuntu", "--list"))
+            return {"candidates": [{"token": "a" * 64, "age_ns": 100}]}
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(host.clean(["ubuntu"], query, lambda: True, False, lambda _: set(), 7), 0)
+            self.assertEqual(host.clean(["ubuntu"], query, lambda: True, False, lambda _: set()), 0)
         self.assertIn("eligible ubuntu", out.getvalue())
 
     def test_bad_account_is_preserved_without_blocking_healthy_accounts(self):
         calls = []
 
         def query(account, *argv):
-            calls.append((account, *argv[:-2]))
+            calls.append((account, *argv))
             if account == "ejc3":
-                return self.listed(("--apply", 1))
+                return {"candidates": [{"token": "--apply", "age_ns": 1}]}
             if account == "connor":
                 raise TimeoutError("untrusted details")
-            if argv[0] == "--list":
+            if argv == ("--list",):
                 age = 50 if account == "ubuntu" else 10
-                return self.listed((account[0] * 64 if account == "colton" else "a" * 64, age))
-            return {"status": "held"}
+                return {"candidates": [{"token": account[0] * 64 if account == "colton" else "a" * 64,
+                                         "age_ns": age}]}
+            return {"status": "removed"}
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(host.IncompleteAccounts):
-            host.clean(["ubuntu", "ejc3", "connor", "colton"], query, lambda: True, True, lambda _: set(), 7)
+            host.clean(["ubuntu", "ejc3", "connor", "colton"], query, lambda: True, True, lambda _: set())
         self.assertEqual(calls, [
             ("ubuntu", "--list"), ("ejc3", "--list"), ("connor", "--list"), ("colton", "--list"),
             ("colton", "--remove", "c" * 64), ("ubuntu", "--remove", "a" * 64),
         ])
         self.assertIn("preserving ejc3; listing failed (ValueError)", out.getvalue())
         self.assertIn("preserving connor; listing failed (TimeoutError)", out.getvalue())
-        self.assertIn("2 eligible, 2 retired, 2 accounts not ranked", out.getvalue())
+        self.assertIn("2 eligible, 2 removed, 2 accounts not ranked", out.getvalue())
         self.assertNotIn("untrusted details", out.getvalue())
 
     def test_host_process_preserves_a_container_home_before_list_and_remove(self):
@@ -334,29 +243,39 @@ class HostCleanup(unittest.TestCase):
             process("self", "pid:[10]", "/")
             process("1", "pid:[10]", "/", "/home/colton/worktree/held-file")
             process("2", "pid:[20]", "/home/connor/worktree")
-            process("4", "pid:[10]", "/")
-            (proc / "4/maps").write_text("7f00-7f01 r-xp 00000000 08:01 1    /home/mapped/lib.so\n")
             calls = []
             listings = {"ubuntu": ("a", 100), "ejc3": ("b", 20), "connor": ("c", 50)}
 
             def query(account, *args):
-                calls.append((account, *args[:-2]))
-                if args[0] == "--list":
+                calls.append((account, *args))
+                if args == ("--list",):
                     token, age = listings[account]
                     if account == "connor":
                         process("3", "pid:[10]", "/home/ejc3/worktree/subdir")
-                    return self.listed((token * 64, age))
-                return {"status": "held"}
+                    return {"candidates": [{"token": token * 64, "age_ns": age}]}
+                return {"status": "removed"}
 
             with patch.object(host, "PROC", proc), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(host.clean(
-                    ["ubuntu", "colton", "ejc3", "connor", "mapped"], query, lambda: True, True,
-                    host.host_busy_accounts, 7,
+                    ["ubuntu", "colton", "ejc3", "connor"], query, lambda: True, True,
+                    host.host_busy_accounts,
                 ), 2)
             self.assertEqual(calls, [
                 ("ubuntu", "--list"), ("ejc3", "--list"), ("connor", "--list"),
                 ("connor", "--remove", "c" * 64), ("ubuntu", "--remove", "a" * 64),
             ])
+
+    def test_nextjs_mode_never_runs_the_build_pass(self):
+        for argv in (["driver", "--apply"], ["driver"]):
+            seen = []
+            with patch.object(sys, "argv", argv), patch.object(host.os, "geteuid", return_value=0), patch.object(
+                host, "pressured", return_value=True
+            ), patch.object(host, "managed_accounts", return_value=["ubuntu", "ejc3"]), patch.object(
+                host, "clean", side_effect=lambda accounts, *rest, retire=False: seen.append((accounts, retire))
+            ), patch.object(host, "clean_builds", side_effect=AssertionError("build pass on Next.js")):
+                host.main()
+            # Next.js hosts never retire: ignored files still keep a worktree there.
+            self.assertEqual(seen, [(["ubuntu", "ejc3"], False)])
 
     def test_host_only_on_a_nextjs_host_stops_before_the_build_pass(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -365,7 +284,7 @@ class HostCleanup(unittest.TestCase):
             with patch.object(sys, "argv", ["driver", "--apply", "--host-only"]), patch.object(
                 host.os, "geteuid", return_value=0
             ), patch.object(host, "CONFIG", config), patch.object(host, "pressured", return_value=True), \
-                    patch.object(host, "clean_builds", side_effect=AssertionError("ran on a refused host")), \
+                    patch.object(host, "clean_builds", side_effect=AssertionError("build pass on Next.js")), \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
                 host.main()
             self.assertEqual(stop.exception.code, 1)
@@ -386,7 +305,7 @@ class HostCleanup(unittest.TestCase):
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            totals = host.clean_builds("ubuntu", query, lambda: pressure.pop(0), True, float("inf"))
+            totals = host.clean_builds(query, lambda: pressure.pop(0), True, float("inf"))
         self.assertEqual(calls, [("ubuntu", "--clean-builds"), ("ubuntu", "--clean-builds", "--after", "1:" + "a" * 64)])
         self.assertEqual(totals, {"worktrees": 3, "dirs": 4, "bytes": 15, "failed": 1})
         self.assertIn("build output healthy: 3 worktrees, 4 directories, 15 bytes", out.getvalue())
@@ -400,7 +319,7 @@ class HostCleanup(unittest.TestCase):
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            host.clean_builds("ubuntu", query, lambda: self.fail("preview checked pressure"), False, float("inf"))
+            host.clean_builds(query, lambda: self.fail("preview checked pressure"), False, float("inf"))
         self.assertEqual(calls, [("--builds",)])
         self.assertIn("4 worktrees, 9 directories, 2147483648 bytes (2.0 GiB) removable", out.getvalue())
 
@@ -408,11 +327,11 @@ class HostCleanup(unittest.TestCase):
         now = [0]
 
         def query(account, *argv):
-            now[0] = host.RUN_SECONDS
+            now[0] = host.BUILD_DEADLINE
             return self.build_answer("more", "1:" + "a" * 64)
 
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            host.clean_builds("ubuntu", query, lambda: True, True, host.RUN_SECONDS, clock=lambda: now[0])
+            host.clean_builds(query, lambda: True, True, host.BUILD_DEADLINE, clock=lambda: now[0])
         self.assertIn("build output out of time", out.getvalue())
 
     def test_build_pass_refuses_bad_or_stalled_answers(self):
@@ -423,7 +342,7 @@ class HostCleanup(unittest.TestCase):
                         [self.build_answer("more", cursor), self.build_answer("more", cursor)]):
             with self.subTest(answers=answers), contextlib.redirect_stdout(io.StringIO()), \
                     self.assertRaises(ValueError):
-                host.clean_builds("ubuntu", lambda *_: answers.pop(0), lambda: True, True, float("inf"))
+                host.clean_builds(lambda *_: answers.pop(0), lambda: True, True, float("inf"))
 
     def test_untrusted_stdout_is_bounded_before_json_parsing(self):
         with tempfile.TemporaryDirectory() as temp:

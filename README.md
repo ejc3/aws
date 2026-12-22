@@ -3184,9 +3184,13 @@ immediately. DNS needs nothing because each zone has a single wildcard record.
 
 **Hourly worktree cleanup.** At 30 minutes past each UTC hour, `nextjs-worktree-prune.timer` retires
 finished linked Git worktrees of the host's `ubuntu` account and of every running account container, at
-most 20 per account per run, oldest first. It does this on every run (`--steady`), so the disk does not
-have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account as `fcvm-worktree-prune.timer`
-(`--host-only`), but retires only under disk pressure (10% or less, or under 20 GiB, free) and after 14 idle days.
+most 20 per account per run, oldest first. It does this on every run, so the disk does not have to fill first.
+
+*Nothing goes until a person says so.* `nextjs_worktree_removals_approved` in `nextjs-worktree-prune.tf` is `"no"`.
+While it is, the job watches and lists, and never moves or deletes anything: no worktree, no build output, no archive.
+Every run writes the list by name in each account, `~/.local/share/worktree-archive/next.txt`: `go` for what would go
+next, `wait` for what it still has to watch for 7 days. Set it to `"yes"` only when the owner has read the lists and
+agreed. Set back to `"no"`, it stops again, and what is being held then stays held until it is `restore`d.
 
 *What it takes.* A worktree goes only when all of this is true. Anything unknown, unreadable or changing keeps it.
 
@@ -3244,13 +3248,51 @@ directories, at most three levels down, from worktrees nobody uses or claims, wa
 file have been idle for 7 days, even if the worktree itself must stay. One that holds anything but its tool's own entries stays.
 
 *Looking.* `python3 scripts/nextjs-worktree-prune.py --explain`, run in an account, prints every worktree there
-with the reason it would go or stay, and removes nothing (`wait`: only the watch still keeps it). `sudo nextjs-worktree-prune --steady` previews all accounts
+with the reason it would go or stay, and removes nothing (`wait`: only the watch still keeps it). `sudo nextjs-worktree-prune` previews all accounts
 as counts, and each run's journal gives the same counts of what stays and why; `--only <account> --limit 1` narrows a
-run. When an account cannot be listed, it is left alone and the run ends as incomplete;
+run, which still removes nothing without `--apply --removals-approved yes`. When an account cannot be listed, it is left alone and the run ends as incomplete;
 `sudo journalctl -M <account> -t nextjs-worktree-prune-worker` on the host shows why (omit `-M <account>` for
 `ubuntu`). Any other cleaner of these worktrees should hold `flock ~/.cache/worktree-cleanup.lock` while it
 removes; this one does, and stops if it is taken. The dedicated SSM association installs the timer without rerunning
 Next.js setup or starting a cleanup.
+
+**Hourly worktree cleanup on fcvm-metal-arm.** That host keeps the earlier job, for its `ubuntu` account only:
+`fcvm-worktree-prune.timer` (`--host-only`: no containers, no `machinectl`), from its own association and
+`scripts/nextjs-worktree-prune*.py`; `sudo fcvm-worktree-prune --host-only` previews it there. It acts only when at
+least 90% of blocks or inodes are unavailable, or fewer than 20 GiB are available, takes the oldest first, and stops
+when space recovers.
+A clean worktree goes when its `HEAD` is merged: in the upstream default branch, or in a merged pull request whose
+final head is that commit or descends from it. A worktree may hold ignored
+files (`.scratch/`, `.env.local`): before removal they are packed into
+`~/.local/share/worktree-archive/<repo>/<worktree>-<path hash>-<head>-<UTC time>.tar.gz`
+(mode 0600, with a `MANIFEST.json`), written as `ubuntu` rather than root, read back
+through gzip to its end with every member's content hash compared, synced, and
+published without replacing an existing file. A `node_modules`, `.next` or
+`target` directory that Git ignores as a whole is left out; one inside other
+ignored files is kept. Restore an archive with `tar -xzf <archive>`; it unpacks
+into `worktree/`. A worktree is kept instead when its ignored files (build output
+included) hold a nested repository, a file another account owns or one on another
+disk, a file that changes from when it is listed until just before removal, or more than
+1 GiB, or when fewer than 4 GiB are free. A clean worktree whose `HEAD` is not
+merged also qualifies when that commit is on a branch that exists on GitHub now
+(confirmed against GitHub's branch tip, so a branch deleted upstream does not
+count) and Git has not used the worktree for 14 days, with the same idle test as
+below. Each applying run deletes archives older than 90 days; the preview never does.
+Untracked or modified files still keep a worktree.
+After the worktree pass and under the same pressure test, it also
+deletes regenerable build output from idle linked worktrees, oldest first, and
+stops once space recovers: only `node_modules`, `.next` and `target` directories
+at most three levels below the worktree root, each a real directory on the same
+disk, owned by `ubuntu`, ignored by Git and holding no tracked file. A worktree
+qualifies only when it is not locked, not marked interactive, not in use, its
+`HEAD` commit and newest `HEAD` reflog entry are over 7 days old, and no other
+file in it was modified in 7 days (file mtime; not the index's time, which any
+`git status` rewrites, nor ctime, which any new hard link changes). A worktree
+holding a nested clone (a `.git` entry below its root) is skipped, and a process
+running or mapping a file from it counts as use. Each directory is measured, then
+the whole check runs again, and only then does `rm -rf --one-file-system` remove
+it as `ubuntu`; a directory `rm` cannot fully remove is counted once. The run logs counts and sizes only,
+starts no new pass after 35 minutes, and the preview reports what it would free.
 
 **Memory pressure history.** `nextjs-memory-history.timer` samples the shared host
 every 30 seconds. The recorder keeps bounded, root-only files in
