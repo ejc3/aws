@@ -1,4 +1,4 @@
-db23cf15deb3247b4e5a244cca58553f911c620d
+61190965f615d1b4f2022db0e7e5e6c671294c66
 cert.rs:449:                tracing::warn!(error = %format!("{e:#}"), "the certificate secret could not be read");
 cert.rs:476:                        tracing::error!(error = %format!("{e:#}"), "the renewed certificate was not stored")
 cert.rs:479:                Err(e) => tracing::error!(error = %format!("{e:#}"), "certificate renewal failed"),
@@ -13,7 +13,7 @@ hosts.rs:1947:                    tracing::warn!(%region, market = market.name()
 hosts.rs:1983:                tracing::warn!(%region, market = market.name(), error = %why, "EC2 refused a {} launch", cfg.class.noun());
 hosts.rs:2039:                tracing::warn!(%region, market = market.name(), error = %why, "EC2 refused a {} launch", cfg.class.noun());
 mod.rs:1077:                "the last state was not stored"
-mod.rs:2322:            "the last state was not stored, so this coordinator may not own the state object; the tile sweep is left to the next coordinator's start"
+mod.rs:2328:            "the last state was not stored, so this coordinator may not own the state object; the tile sweep is left to the next coordinator's start"
 store.rs:13:pub const UNREADABLE_STATE_MARKER: &str = "FLEET_STATE_UNREADABLE";
 store.rs:16:pub const LOST_WRITE_MARKER: &str = "FLEET_STATE_WRITE_LOST";
 store.rs:145:                        tracing::error!(error = %format!("{e:#}"), "state not written; kept for the next write")

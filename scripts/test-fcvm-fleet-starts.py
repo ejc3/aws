@@ -18,6 +18,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TF = (ROOT / "fcvm-fleet.tf").read_text()
+RELEASE = (ROOT / "fcvm-fleet-ami-release.tf").read_text()
 HAIKU = (ROOT / "bedrock-haiku.tf").read_text()
 ACCOUNT = "111122223333"
 REGIONS = ["us-east-2", "us-west-2", "us-east-1"]
@@ -98,6 +99,20 @@ def render(renders=True, starts=True):
     if not renders:
         del documents["classes"]  # its count: no renders template
     return documents
+
+
+def image_has_starts(pointer, pipeline=True):
+    """fcvm_active_renders_image_has_starts for a value of the renders pointer, by Terraform itself."""
+    gate = re.search(r"\n  fcvm_active_renders_image_has_starts = (.*)\n", RELEASE)[1]
+    gate = gate.replace("data.aws_ssm_parameter.fcvm_ami_renders_release[0].value", "sensitive(var.pointer)")
+    with tempfile.TemporaryDirectory(prefix="fcvm-fleet-starts-test-") as tmp:
+        Path(tmp, "main.tf").write_text('variable "fcvm_ami_pipeline_enabled" {\n  type = bool\n}\nvariable "pointer" {\n  type = string\n}\n'
+                                        "locals {\n  gate = %s\n}\n" % gate)
+        out = subprocess.run(["terraform", "console", "-no-color", "-var=fcvm_ami_pipeline_enabled=" + str(pipeline).lower(),
+                              "-var=pointer=" + json.dumps(pointer)], input="local.gate\n", capture_output=True, text=True, cwd=tmp, timeout=120)
+    if out.returncode or out.stderr.strip():
+        raise RuntimeError(out.stderr)
+    return json.loads(out.stdout)
 
 
 def as_list(value):
@@ -204,6 +219,20 @@ class Decisions(unittest.TestCase):
             self.assertTrue(self.launch("host", documents=documents)[0])
         self.assertTrue(self.launch("renders", documents=self.renders_only)[0])
         self.assertFalse(self.launch("renders", documents=self.neither)[0])
+
+    def test_only_a_released_image_with_the_starts_role_makes_the_class(self):
+        # The pointer as the publisher writes it (publish.py promote_renders), with each image's boot line in its record.
+        def published(line):
+            return {"version": 1, "track": "renders", "generation": 1, "versions": {"us-east-1/lt-1": 2}, "previous": {"renders_amis": {}},
+                    "renders_amis": {"us-west-2": {"arm64": "ami-1"}, "us-east-1": {"arm64": "ami-2"}},
+                    "build": {"fcvm_commit": "a" * 40, "boot_params": line, "hugepages": 34000}}
+        role, before = published("kvm-arm.mode=nested arm64.nv2"), published("kvm-arm.mode=nested numa=off arm64.nv2")
+        created = {"version": 1, "track": "renders", "generation": 0, "renders_amis": {}, "versions": {}, "build": None, "previous": None}
+        self.assertIs(image_has_starts(role), True)
+        for name, pointer, pipeline in (("an image before the role", before, True), ("no release", created, True),
+                                        ("no build record", {**role, "build": None}, True), ("the pipeline off", role, False)):
+            with self.subTest(name):
+                self.assertIs(image_has_starts(pointer, pipeline), False)
 
     def test_the_policies_fit_iams_limits(self):
         # 10,240 characters for a role's inline policies together (this is the only one), 6,144 for a managed policy,
