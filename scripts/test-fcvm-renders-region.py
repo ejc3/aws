@@ -81,9 +81,6 @@ locals {{
             "data.aws_ssm_parameter.fcvm_ami_renders_release[0].value",
             "sensitive(var.pointer)",
         )
-        self.assertRegex(
-            fleet, r"\n  fcvm_fleet_renders_first_open_generation = (null|[1-9][0-9]*)\n"
-        )
         east = fleet.split('module "fcvm_fleet_east1" {', 1)[1].split("\n}", 1)[0]
         handed = assignment(east, "renders_ingress_open")
         group = module.split('resource "aws_security_group" "renders" {', 1)[1]
@@ -115,6 +112,13 @@ locals {{
             )
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         return json.loads(json.loads(result.stdout))
+
+    def test_the_first_open_generation_is_the_reviewed_release(self):
+        # Built from ejc3/fcvm 3cf74b665, which has the frame socket's admission checks (#2903).
+        fleet = (ROOT / "fcvm-fleet.tf").read_text()
+        self.assertEqual(
+            assignment(fleet, "fcvm_fleet_renders_first_open_generation"), "2"
+        )
 
     def test_the_group_opens_443_from_the_first_open_generation_on(self):
         image = {"us-east-1": {"arm64": "ami-00000000000000001"}}
