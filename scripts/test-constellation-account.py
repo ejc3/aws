@@ -130,10 +130,10 @@ class LatticeStageTests(unittest.TestCase):
         self.assertIn('{ service = "http_status:404" }', config)
 
     def test_costume_party_closes_by_itself_and_only_when_it_has_moved(self):
-        # Off today. When on, two rules before all others: Costume Party's health page still answers, the rest of its
+        # Off, until a pull request on the day turns it on (this test passes either way). When on, two rules before all others: Costume Party's health page still answers, the rest of its
         # paths is refused, and no other app's path is touched.
         config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage"', LATTICE)
-        self.assertRegex(LATTICE, r"(?m)^  costume_moved_out = false$")
+        self.assertRegex(LATTICE, r"(?m)^  costume_moved_out = (false|true)$")
         first = re.search(r"ingress = concat\(local\.costume_moved_out \? \[\n(.*?)\n\s+\] : \[\], \[", config, re.S).group(1)
         rules = [re.findall(r'(\w+) += "?(.+?)"?$', rule, re.M) for rule in first.split("},") if rule.strip()]
         self.assertEqual(rules, [
