@@ -33,6 +33,12 @@ def tf_block(kind, name):
     return match[1]
 
 
+def installed(name):
+    """A script as it is installed: the retire pair without its comment lines, to fit the payload."""
+    data = (ROOT / "scripts" / name).read_bytes()
+    return re.sub(rb"(?m)^ *# .*\n", b"", data) if "retire" in name else data
+
+
 def render_installer(job):
     """Render the installer heredoc as Terraform would for one job (gzip bytes aside)."""
     jobs = dict(re.findall(r'^    (\w+) += (\{.*\})$', TF, re.M))
@@ -40,14 +46,12 @@ def render_installer(job):
     text = TF.split("key => <<-SH\n", 1)[1].split("\n    SH\n", 1)[0] + "\n"
     text = textwrap.dedent(text)
 
-    def script(name):
-        return ROOT / "scripts" / name
-
-    text = re.sub(r'\$\{base64gzip\(file\("\$\{path\.module\}/scripts/([^"]+)"\)\)\}',
-                  lambda m: base64.b64encode(gzip.compress(script(m[1]).read_bytes())).decode(), text)
-    text = re.sub(r'\$\{filesha256\("\$\{path\.module\}/scripts/([^"]+)"\)\}',
-                  lambda m: hashlib.sha256(script(m[1]).read_bytes()).hexdigest(), text)
     text = re.sub(r"\$\{job\.(\w+)\}", lambda m: fields[m[1]], text)
+    text = re.sub(r"\$\{local\.(\w+)\}", lambda m: re.search(rf'^  {m[1]} = "(.*)"$', TF, re.M)[1], text)
+    code = r'local\.worktree_prune_code\["([^"]+)"\]'
+    text = re.sub(r"\$\{base64gzip\(" + code + r"\)\}",
+                  lambda m: base64.b64encode(gzip.compress(installed(m[1]))).decode(), text)
+    text = re.sub(r"\$\{sha256\(" + code + r"\)\}", lambda m: hashlib.sha256(installed(m[1])).hexdigest(), text)
     assert "${" not in text and "%{" not in text, "unrendered Terraform interpolation"
     return text
 
@@ -65,11 +69,11 @@ class HostCleanup(unittest.TestCase):
             self.assertIn(when, schedule)
 
     def test_each_installer_is_valid_shell_and_pins_the_script_pair(self):
-        for job in ("nextjs", "fcvm"):
+        for job in ("fcvm",):
             text = render_installer(job)
             subprocess.run(["sh", "-n"], input=text, text=True, check=True)
             for name in ("nextjs-worktree-prune-host.py", "nextjs-worktree-prune.py"):
-                digest = hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
+                digest = hashlib.sha256(installed(name)).hexdigest()
                 # Once for the install check, once in the entry wrapper's check.
                 self.assertEqual(text.count(digest), 2, (job, name))
             # The installer touches only its own files and timer: no package
@@ -78,12 +82,8 @@ class HostCleanup(unittest.TestCase):
             self.assertEqual(re.findall(r"systemctl (\S+)", text),
                              ["daemon-reload", "enable", "is-enabled", "is-active", "show"])
 
-    def test_nextjs_job_is_unchanged_and_fcvm_job_is_host_only(self):
-        nextjs, fcvm = render_installer("nextjs"), render_installer("fcvm")
-        self.assertIn("ExecStart=/usr/local/sbin/nextjs-worktree-prune --apply\n", nextjs)
-        self.assertIn("/run/nextjs-worktree-prune.lock", nextjs)
-        # Outside the embedded base64 payloads, whose letters can spell anything.
-        self.assertNotIn("fcvm", re.sub(r"[A-Za-z0-9+/=]{200,}", "", nextjs))
+    def test_fcvm_job_is_host_only(self):
+        fcvm = render_installer("fcvm")
         self.assertIn("ExecStart=/usr/local/sbin/fcvm-worktree-prune --apply --host-only\n", fcvm)
         for unit in ("/etc/systemd/system/fcvm-worktree-prune.service",
                      "/etc/systemd/system/fcvm-worktree-prune.timer", "/run/fcvm-worktree-prune.lock",

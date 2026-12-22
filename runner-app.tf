@@ -593,7 +593,8 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
       {
         # The budget buckets (app_runner.py update_bucket): a consistent read, then a write conditional on the version.
         # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>), the pools that
-        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>).
+        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>),
+        # and the runs the tick need not read again (quiet/<repo>).
         Sid      = "BudgetBuckets"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
@@ -862,7 +863,8 @@ locals {
   runner_stall_alarm_arns = var.enable_github_runner ? concat(
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
       aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
-    aws_cloudwatch_metric_alarm.app_runner_tick_silent] : a[0].arn],
+      aws_cloudwatch_metric_alarm.app_runner_tick_silent, aws_cloudwatch_metric_alarm.app_runner_lq_starved,
+    aws_cloudwatch_metric_alarm.app_runner_decision_lock, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
     [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
     [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
     aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
@@ -1052,6 +1054,30 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   treat_missing_data  = "notBreaching"
 }
 
+# Decisions that gave up waiting for the decision lock (app_runner.py LOCK_MAX_WAIT_SECONDS, #1404): 10 or more in five
+# minutes, counting the deliveries, the reconcile and the tick. Each is a job left to the tick, which launches only a few
+# a minute. A few refusals are normal: from 2026-12-21 00:00Z to 12-22 11:00Z the metric was above 0 in 16 of 35 hours
+# and never above 5 in five minutes. The threshold rests on ONE burst: at 11:20Z on 12-22, 43 `lq` jobs brought 21
+# refusals and more than half of the jobs waited over 5 minutes, for some of that time with room in the pool. It will fire
+# on most such bursts until a decision holds the lock for less (#1465); measure it again then. It does not see the smaller
+# cases of 09:40 and 10:50 that day (3 refusals each): a count that low is also reached when nobody waits long.
+resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-decision-lock"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  threshold           = 10
+  alarm_description   = "10 or more app runner launch decisions in five minutes gave up waiting for the decision lock (LaunchRefusals Reason=decision-lock), so their jobs wait for the tick. See #1465."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LaunchRefusals"
+  dimensions          = { Reason = "decision-lock" }
+  statistic           = "Sum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
 # A runner region that refused a launch outright (an authorization, an image: Reason=fallback-refused), which the launch
 # fell back from, in two five-minute periods running. Jobs still run in the next region, so nothing queues and the
 # stall alarms stay quiet; but no later round fixes it, and every launch pays the refused call first. Read the
@@ -1189,7 +1215,7 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_kvm_runners" {
 # every runner's alarm (reconcile-silent covers a reconcile that stopped). local.mac_runners is the runners
 # scripts/simulator-listeners.sh manages labels for (scripts/test-app-runner.py keeps them equal).
 locals {
-  mac_runners = ["mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "air-1"]
+  mac_runners = ["mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "macrun-unit-17", "air-1"]
 }
 
 resource "aws_cloudwatch_metric_alarm" "mac_runner_down" {
@@ -1223,6 +1249,27 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestQueuedSeconds"
   dimensions          = { Label = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# An `lq` (landing/merge-queue priority) job waited more than 5 minutes while the dolphin pool was under its cap
+# (#1435, #1438). Unlike queued-too-long (30 m, fires under sustained caps too), this pages only when capacity is
+# available and an `lq` job is still uncovered.
+resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-lq-starved-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 5 * 60
+  alarm_description   = "A queued [self-hosted, dolphin, lq] job has waited more than 5 minutes while the dolphin pool is under its cap (#1435)."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "OldestUncappedLqQueuedSeconds"
+  dimensions          = { Label = "dolphin" }
   statistic           = "Maximum"
   period              = 300
   treat_missing_data  = "notBreaching"

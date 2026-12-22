@@ -2402,19 +2402,17 @@ class RendersHostTests(unittest.TestCase):
         self.assertNotIn("block_device_mappings", lt)
         self.assertIn("length(local.renders_user_data) * 3 / 4 - length(regex(\"=*$\", local.renders_user_data)) <= 16384", lt)
 
-    def test_its_group_admits_443_over_both_families_and_nothing_else(self):
-        # Viewers reach the frame socket on 443 over IPv6 (<prefix>::1) and IPv4 (the agent's front). The GPU slots'
-        # per-place IPv4 ports, which the fleet's group admits, and the frame socket's own port behind the front stay
-        # closed on this class.
+    def test_its_group_admits_nothing_and_says_so_explicitly(self):
+        # Closed until the frame socket requires the coordinator's admission (#1412). `ingress = []` is what removes a
+        # rule: with no ingress argument at all the provider leaves the rules a live group already has.
         sg = block('resource "aws_security_group" "renders"', MOD)
         self.assertRegex(sg, r"\n  count\s+= length\(local\.renders_archs\) > 0 \? 1 : 0\n")
         self.assertIn("depends_on  = [data.aws_ami.guarded]", sg)
-        rules = re.findall(r"  ingress \{\n(.*?)\n  \}", sg, re.S)
-        self.assertEqual(len(rules), 1, rules)
-        for line in ("from_port        = 443", "to_port          = 443", 'protocol         = "tcp"',
-                     'cidr_blocks      = ["0.0.0.0/0"]', 'ipv6_cidr_blocks = ["::/0"]'):
-            self.assertIn(line, rules[0])
-        self.assertNotIn("slot_tls_ports", sg)
+        self.assertEqual(re.findall(r"^  ingress\b.*$", sg, re.M), ["  ingress = []"])
+        self.assertNotIn("aws_security_group.renders", "".join(re.findall(
+            r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))
+        # The description cannot be changed in place: a new one would replace the group.
+        self.assertIn('description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"', sg)
         self.assertIn("value = [for g in aws_security_group.renders : g.id]", block('output "renders_security_group_ids"', MOD))
 
     def test_its_instances_carry_their_own_purpose_and_the_stacks_fleet_tag(self):

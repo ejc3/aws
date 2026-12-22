@@ -5,9 +5,12 @@
 #   mac-gui      run a command in the logged-in GUI session (the login keychain: codesign, archive, export)
 #   mac-lease    the desktop lease: who is driving the screen right now (advisory)
 #   mac-device   claims on the attached iPhones (take, release, --status); a claim expires by itself
-#   mac-build    at most two heavy builds at once; swift/xcodebuild/xcrun shims route builds through it
+#   mac-build    at most two heavy builds at once, simulators included, and one beside a CI job in this Mac's own VM;
+#                swift/xcodebuild/xcrun shims route builds and `simctl boot` through it
 #   peekaboo     the Peekaboo CLI through the app's Bridge, waiting while another session holds the lease
 #   agy          Google Antigravity for the owner's, Colton's and Colin's Macs
+#   claude-allow-bash-hook  the owner's Macs only (mac, air, mini): a hook answers Claude Code's Bash approval prompts
+#                (AGENTS.md, "Bash approval prompts are answered by a hook")
 #   mac-artifact-clean  old Xcode artifacts under pressure on the MacBook Scratch volume; hourly (mac only)
 #   Peekaboo     the pinned app and CLI release (scripts/mac/peekaboo-install.sh) and the LaunchAgent that opens it
 #
@@ -83,6 +86,10 @@ done
 case "$alias_:$cleaner_only" in
   mac:|air:|mini:|colton-mac:|colin-mac:)
     files+=(-C "$here/.." antigravity-install.sh antigravity-models.md antigravity-owner-models.pl) ;;
+esac
+# The owner's own Macs only, never a family member's.
+case "$alias_:$cleaner_only" in
+  mac:|air:|mini:) files+=(-C "$here/.." claude-allow-bash-hook.py claude-allow-bash-hook.pl) ;;
 esac
 tar -C "$here" -cf - "${files[@]}" | ssh -o BatchMode=yes -o ConnectTimeout=20 "$alias_" \
   '/bin/zsh -c '\''d=$(mktemp -d /tmp/mac-setup.XXXXXXXX) && tar -C "$d" -xf - && '"$entry"' "$d" '"$mode"'; rc=$?; rm -rf "$d"; exit $rc'\'''

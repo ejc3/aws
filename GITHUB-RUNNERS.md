@@ -185,8 +185,9 @@ and a `completed` delivery is answered 202 at once and checked for reuse in
 `github-runner-reuse`, so reuse never holds the webhook's execution.
 
 **The front.** `github-runner-webhook-front` (`runner-webhook-front.tf`) takes the deliveries,
-with 20 reserved executions: one CI run delivered about 20 events in 10 seconds, 9 of them
-within 0.32 seconds at 14:10:04Z on 2026-09-13. It verifies, strips and invokes the webhook's
+with 100 reserved executions: one merge queue run creates about 50 jobs in the same second. It had 20 until
+2026-12-22, when it throttled 13 deliveries of one such run; GitHub does not send a delivery again, so those jobs had no
+host launched for them. `github-runner-webhook-front-throttles` alarms on any throttle. It verifies, strips and invokes the webhook's
 `delivery` alias with `InvocationType=Event`, so a burst waits in Lambda's asynchronous queue
 instead of being dropped, and the webhook still decides every launch one execution at a time.
 The alias and the unqualified function both have 0 retries and a 300-second maximum event
@@ -901,8 +902,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   in for asking again, so on that path the lock is held for no GitHub call; hosts that ended while a decision waited
   are judged by the fresh listing. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
   holder. A decision waits for the lock while its invocation has time for a launch, then stops as at its deadline
-  (`LaunchRefusals`, `Reason=decision-lock`); each delivery logs its wait and hold (`decision lock`). Claims and locks
-  are released only by the nonce that took them.
+  (`LaunchRefusals`, `Reason=decision-lock`; 10 in five minutes alarm); each delivery logs its wait and hold (`decision
+  lock`). Claims and locks are released only by the nonce that took them.
   For `ejc3/imagine`, `ejc3/constellation` and the dolphin repos the cap is set by their [budget bucket](#budget-buckets):
   512 vCPUs and 64 hosts each while the bucket is healthy, their throttled host caps (Imagine 8, constellation 4,
   `dolphin-labs` 8, `dolphin-films`, `dolphin-maps` and `dolphin-family` 2) and one vCPU cap for the whole group while it is
@@ -1032,6 +1033,15 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
   of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
   `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
+  - **Quiet runs (#1435).** Since #1445 the tick also reads the in-progress runs, up to 30 calls a repo, which is how it
+    sees that a job's host was taken by a sibling. It reads the queued runs first, oldest first, and on 2026-12-22 at least
+    71 old ones stood there (Mac jobs waiting for a Mac, and runs weeks old with no job in them), so replaying that
+    morning's outage #1445 still never got past them. The tick now remembers each queued run over an hour old that it
+    read to the end with no unfinished job of ours in it (`quiet/<repo>` in the budget table), and reads those last: up to
+    6 a tick, the longest untried first. They are read again because such a run can get a job of ours later and GitHub does
+    not always move its `updated_at` then; one whose `updated_at` did move is read at once. In a long backlog one overdue
+    run (30 minutes) a tick goes ahead. A run listed as in progress never rests: a job of ours in it may have taken
+    another job's host, and only reading the run shows that. The replay is `scripts/test-app-runner-replay.py`.
   - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
     The front received GitHub's deliveries and was never throttled. This function runs one
     execution at a time, though, and the 25 to 70 second reconciles held it: Lambda throttled the queued deliveries
@@ -1351,9 +1361,23 @@ aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRun
 
 WebKit's GPU process hangs at start in the Mac CI VMs (VideoToolbox's paravirtualization set-up), so a job that needs a
 live WebKit page asks for `[self-hosted, macOS, bare-metal]`. `bare-metal` is on the Mac runners that are not virtual
-machines and on nothing else: today `macrun-unit-06`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
+machines and on nothing else: today `macrun-unit-06` and `macrun-unit-17`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
 login; `--dry-run` shows what it would change), and refuses a holder that carries `tart-vm`, the label
 `scripts/mac-vm-setup.sh` gives every VM runner it registers. A new bare-metal Mac joins the script's `HOLDERS`.
+
+To onboard a new rented MacRun unit safely without breaking simulator jobs (#1466, #1468), run
+`scripts/macrun-setup.sh macrun-unit-NN runner@<tailscale-ip>`:
+
+1. `--provision` installs the pool's Homebrew toolchain (`python@3.12`, `node@22`, `pnpm`, `scons`, `awscli`, `ffmpeg`,
+   `xcodegen`, `cocoapods`, `fastlane`, `sdl2-compat`, `sdl3`), pinned `rustup` + Rust `1.99.1` and Apple/wasm targets,
+   and the `iOS 26.5` simulator runtime, and writes `~/actions-runner/.env` and `.path`.
+2. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), creates and boots a throwaway
+   `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), and confirms zero code-signing identities.
+3. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
+   (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
+4. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
+   `ios-audio`, and `bare-metal`; then add the unit to `runner-app.tf`, `scripts/simulator-listeners.sh`, and
+   `scripts/bare-metal-runners.sh`.
 
 ### `ejc3/imagine`
 

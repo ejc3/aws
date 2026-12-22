@@ -365,13 +365,16 @@ class ObserveTests(unittest.TestCase):
         self.assertIn(f'[for c in {clusters} :\n        "arn:aws:logs:${{local.fcvm_fleet_home_region}}:'
                       '${local.fcvm_fleet_account_id}:log-group:/ecs/${c}-coordinator:*"]', pol)
 
-    def test_the_observer_reads_one_parameter_the_image_factory_failure(self):
-        # ejc3/aws#1315: sanitized codes the dispatcher writes for the fleet's agents; nothing else in Parameter Store.
+    def test_the_observer_reads_only_the_two_image_factory_failure_parameters(self):
+        # ejc3/aws#1315, #1396, #1406: sanitized codes the dispatcher writes for the pair and renders tracks; nothing else in Parameter Store.
         pol = block('resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe"')
         self.assertEqual(re.findall(r'"(ssm:[A-Za-z*]+)"', pol), ["ssm:GetParameter"])
         stmt = pol.split('"TheImageFactoryFailure"', 1)[1].split("},", 1)[0]
         self.assertRegex(stmt, r'Action\s+= "ssm:GetParameter"')
-        self.assertRegex(stmt, r'(?m)^ *Resource\s+= aws_ssm_parameter\.fcvm_ami_failure\.arn$')
+        self.assertIn("aws_ssm_parameter.fcvm_ami_failure.arn", stmt)
+        self.assertIn("aws_ssm_parameter.fcvm_ami_renders_failure.arn", stmt)
+        self.assertEqual(re.findall(r'aws_ssm_parameter\.[a-z0-9_]+\.arn', stmt),
+                         ["aws_ssm_parameter.fcvm_ami_failure.arn", "aws_ssm_parameter.fcvm_ami_renders_failure.arn"])
 
     def test_the_dev_box_reads_only_the_two_prod_release_log_groups_in_the_management_region(self):
         grant = block('resource "aws_iam_policy" "dev_server_constellation_terraform"', CONST)

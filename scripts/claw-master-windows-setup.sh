@@ -25,8 +25,8 @@ CA_FILE=${CLAW_MASTER_CA:-$HOME/.config/claude-master/ca.pem}
 
 # Pins. Keep CM_TAG equal to claw_master_tag in claw-master-server.tf and CFD_VERSION to
 # cloudflared_version in claw-master-tunnel.tf (tests enforce both); bump the sha256 values with them.
-CM_TAG=claw-master-8475dd3
-CM_SHA256_WINDOWS_AMD64=a0a4b1642d457885c4796303fcb794f9e43db3b4982e56d1d5487c10e961d5e7
+CM_TAG=claw-master-448fd28
+CM_SHA256_WINDOWS_AMD64=77e6384f005299643ecdf35dee480f627057a1f3b720e47f781cfb119971474b
 CFD_VERSION=2026.9.3
 CFD_SHA256_WINDOWS_AMD64=f096265ec2fcbe9bb6e2d64268db167ced3fcbb83d894bdb9e2fcdb26f2ea7e2
 AGENT_LISTEN=127.0.0.1:8445

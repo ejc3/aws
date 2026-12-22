@@ -61,8 +61,8 @@ module "family_account" {
       [cloudflare_zero_trust_access_identity_provider.onetimepin.id],
     )
     # The API (API_APPS=family, :8081): its sign-in behind Access; /family/v1/* and /family/native/*
-    # with the app's own token; /healthz. zero-cache (:4848) takes everything else. The API's
-    # /family/zero/* (zero-cache's calls, on the task's localhost) is never routed.
+    # with the app's own token; /healthz. zero-cache (:4848) gets the sync connection only. The API's
+    # /family/zero/* (zero-cache's calls, on the task's localhost) is never routed, nor is any other path.
     api_port         = 8081
     zero_port        = 4848
     login_path       = "/family/native/login"

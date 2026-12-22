@@ -48,30 +48,36 @@ class BareMetalRunners(unittest.TestCase):
             return result, calls.read_text().splitlines() if calls.exists() else []
 
     def test_adds_the_label_to_the_rented_mac_only(self):
-        result, calls = self.run_script(POOL + [runner(16362, "macrun-unit-06", "ios-pool")])
+        result, calls = self.run_script(POOL + [runner(16362, "macrun-unit-06", "ios-pool"),
+                                                runner(16363, "macrun-unit-17", "ios-pool")])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["-X POST orgs/dolphin-labs-hq/actions/runners/16362/labels -f labels[]=bare-metal --silent"])
+        self.assertEqual(calls, [
+            "-X POST orgs/dolphin-labs-hq/actions/runners/16362/labels -f labels[]=bare-metal --silent",
+            "-X POST orgs/dolphin-labs-hq/actions/runners/16363/labels -f labels[]=bare-metal --silent",
+        ])
 
     def test_removes_it_from_every_vm_including_one_without_tart_vm(self):
         # macbook-kidsports-1 is a VM that kid-sports-highlights registers, without tart-vm: not a holder either.
         result, calls = self.run_script([runner(316, "mini-3", "tart-vm", "bare-metal"),
                                          runner(318, "macbook-kidsports-1", "bare-metal"),
-                                         runner(16362, "macrun-unit-06", "bare-metal")])
+                                         runner(16362, "macrun-unit-06", "bare-metal"),
+                                         runner(16363, "macrun-unit-17", "bare-metal")])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["-X DELETE orgs/dolphin-labs-hq/actions/runners/316/labels/bare-metal --silent",
                                  "-X DELETE orgs/dolphin-labs-hq/actions/runners/318/labels/bare-metal --silent"])
 
     def test_already_right_changes_nothing(self):
-        result, calls = self.run_script(POOL + [runner(16362, "macrun-unit-06", "bare-metal")])
+        result, calls = self.run_script(POOL + [runner(16362, "macrun-unit-06", "bare-metal"),
+                                                runner(16363, "macrun-unit-17", "bare-metal")])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
         self.assertIn("as it should be", result.stdout)
 
     def test_a_holder_that_is_a_vm_missing_or_doubled_changes_nothing(self):
         for runners, message in (
-            (POOL + [runner(16362, "macrun-unit-06", "tart-vm")], "carries tart-vm"),
-            (POOL, "registered 0 times"),
-            (POOL + [runner(16362, "macrun-unit-06"), runner(16363, "macrun-unit-06")], "registered 2 times"),
+            (POOL + [runner(16362, "macrun-unit-06", "tart-vm"), runner(16363, "macrun-unit-17")], "carries tart-vm"),
+            (POOL + [runner(16362, "macrun-unit-06")], "registered 0 times"),
+            (POOL + [runner(16362, "macrun-unit-06"), runner(16364, "macrun-unit-06"), runner(16363, "macrun-unit-17")], "registered 2 times"),
         ):
             result, calls = self.run_script(runners)
             self.assertEqual(result.returncode, 1)
@@ -79,10 +85,11 @@ class BareMetalRunners(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_a_dry_run_says_and_does_not_change(self):
-        result, calls = self.run_script(POOL + [runner(16362, "macrun-unit-06")], "--dry-run")
+        result, calls = self.run_script(POOL + [runner(16362, "macrun-unit-06"), runner(16363, "macrun-unit-17")], "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
         self.assertIn("macrun-unit-06: add bare-metal", result.stdout)
+        self.assertIn("macrun-unit-17: add bare-metal", result.stdout)
 
     def test_anything_else_is_refused(self):
         result, _ = self.run_script([], "--now")

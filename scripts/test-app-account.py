@@ -198,7 +198,7 @@ class ProductionAccountTests(unittest.TestCase):
         prod = block('module "family_prod_account"', PRODUCTION)
         backup = block('module "family_backup_account"', PRODUCTION)
         self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
-        self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])', backup)
+        self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance", "rds:DeleteDBInstanceAutomatedBackup", "rds:DescribeDBInstanceAutomatedBackups"])', backup)
         self.assertNotIn('"rds:CreateDBInstance"', prod)
         self.assertRegex(backup, r"\ballow_buckets\s*=\s*true\b")
         self.assertNotIn("allow_buckets", prod)
@@ -289,7 +289,8 @@ class StageTests(unittest.TestCase):
         self.assertIn("required  = true", login_rule)
         self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.login[0].aud]", login_rule)
         order = [config.index(s) for s in ('path     = "^${replace(var.stage.login_path', "path     = var.stage.api_path_regex",
-                                             'service  = "http://localhost:${var.stage.zero_port}"', '[{ service = "http_status:404" }]')]
+                                             'path     = local.sync_path_regex\n        service  = "http://localhost:${var.stage.zero_port}"',
+                                             '[{ service = "http_status:404" }]')]
         self.assertEqual(order, sorted(order))
         self.assertIn('api_port         = 8081', FAMILY)
         self.assertIn('zero_port        = 4848', FAMILY)

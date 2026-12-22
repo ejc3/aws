@@ -45,13 +45,14 @@ class SimulatorListeners(unittest.TestCase):
             result = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True)
             return result, calls.read_text().splitlines() if calls.exists() else []
 
-    # As they are live on 2026-12-14, after #1374/#1375 retired macbook-kidsports-1 from ios-pool and air-1 joined it.
+    # As they are live on 2026-12-22, with macrun-unit-17 joining macrun-unit-06 in ios-pool, ios-fast and ios-audio.
     RIGHT = [
         runner(717, "mini-4", "gww-ios", "mini", "ios-pool", "mini-simulator", "ios-simulator", "ios-queue", "tart-vm",
                "ios-audio", "ios-fast"),
         runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast"),
         runner(318, "macbook-kidsports-1", "macbook", "ios-simulator"),
         runner(940, "macrun-unit-06", "ios-pool", "ios-simulator", "macrun-unit-06", "bare-metal", "ios-audio", "ios-fast"),
+        runner(941, "macrun-unit-17", "ios-pool", "ios-simulator", "macrun-unit-17", "bare-metal", "ios-audio", "ios-fast"),
         runner(801, "air-1", "air", "tart-vm", "ios-pool", "ios-simulator"),
     ]
 
@@ -140,14 +141,14 @@ class SimulatorListeners(unittest.TestCase):
         self.assertEqual(calls, [])
         # Nor the Air's: register air-1 with mac-vm-setup.sh air-ci --runners first.
         result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"),
-                                         runner(940, "macrun-unit-06")])
+                                         runner(940, "macrun-unit-06"), runner(941, "macrun-unit-17")])
         self.assertEqual(result.returncode, 1)
         self.assertIn("air-1 is registered 0 times", result.stderr)
         self.assertEqual(calls, [])
 
     def test_a_dry_run_says_and_does_not_change(self):
         result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"),
-                                         runner(940, "macrun-unit-06"), runner(801, "air-1")], "--dry-run")
+                                         runner(940, "macrun-unit-06"), runner(941, "macrun-unit-17"), runner(801, "air-1")], "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
         self.assertIn("mini-4: add ios-simulator", result.stdout)
@@ -155,8 +156,10 @@ class SimulatorListeners(unittest.TestCase):
         self.assertIn("macbook-kidsports-1: add ios-simulator", result.stdout)
         self.assertNotIn("macbook-kidsports-1: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-06: add ios-pool", result.stdout)
+        self.assertIn("macrun-unit-17: add ios-pool", result.stdout)
         self.assertIn("air-1: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-06: add ios-audio", result.stdout)
+        self.assertIn("macrun-unit-17: add ios-audio", result.stdout)
 
     def test_anything_else_is_refused(self):
         result, _ = self.run_script([], "--now")

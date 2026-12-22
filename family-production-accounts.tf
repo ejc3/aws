@@ -108,6 +108,7 @@ locals {
   # primary-region inbox. The backup account copies from there to the recovery region.
   family_recovery_dump_actions = [
     "s3:CreateBucket",
+    "s3:DeleteObjectVersion", # the dump purge's alone, by each bucket's own policy
     "s3:GetBucketLocation",
     "s3:GetBucketObjectLockConfiguration",
     "s3:GetBucketOwnershipControls",
@@ -122,6 +123,7 @@ locals {
     "s3:GetObjectRetention",
     "s3:GetObjectVersion",
     "s3:ListBucket",
+    "s3:ListBucketMultipartUploads",
     "s3:ListBucketVersions",
     "s3:PutBucketObjectLockConfiguration",
     "s3:PutBucketOwnershipControls",
@@ -224,7 +226,7 @@ module "family_backup_account" {
   recovery = {
     region                 = local.family_recovery_region
     peer_vpc_arn           = data.aws_vpc.selected.arn
-    actions                = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance"])
+    actions                = concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance", "rds:DeleteDBInstanceAutomatedBackup", "rds:DescribeDBInstanceAutomatedBackups"])
     allow_buckets          = true
     dynamodb_replica_table = local.family_backup_storage_enabled && local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   }

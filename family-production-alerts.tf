@@ -25,6 +25,7 @@ module "family_prod_alerts" {
     aws = aws.family_prod
   }
   account_id          = module.family_prod_account.account_id
+  account_name        = "production"
   region              = local.family_primary_region
   email_endpoint      = var.family_prod_alert_email
   telegram_secret_arn = var.family_prod_alert_telegram_secret_arn

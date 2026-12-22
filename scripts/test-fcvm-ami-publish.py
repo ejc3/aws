@@ -2706,6 +2706,13 @@ class PublisherTests(unittest.TestCase):
             with mock.patch.object(MODULE.Publisher, "__init__", lambda this, *a, **k: None):
                 self.assertEqual(MODULE.gate_handler(event, None)["status"], "refused", event)
 
+    def test_the_gate_handler_returns_busy_when_the_backend_lock_is_held(self):
+        # #1411: acquire() raises Busy when Terraform or another publisher holds the lock; gate_handler must return
+        # {"status": "busy"} like prod_handler rather than raising an unhandled RuntimeError.
+        with mock.patch.object(MODULE.Publisher, "__init__", lambda this, *a, **k: None), \
+                mock.patch.object(MODULE.Publisher, "gate", side_effect=MODULE.Busy("Terraform's backend lock is held")):
+            self.assertEqual(MODULE.gate_handler({"action": "verify"}, None), {"status": "busy"})
+
     def test_the_release_gate_is_its_own_function_invoked_by_staging_ci_only(self):
         root = SOURCE.parents[1]
         pipeline = (root / "fcvm-fleet-ami-pipeline.tf").read_text()
