@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+#
+# macrun-setup -- provision, verify, stage-register and promote a rented MacRun bare-metal CI runner
+# for dolphin-labs-hq (#1466, #1468).
+#
+#   scripts/macrun-setup.sh <unit> <ssh-dest>              provision + verify (does not register)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --provision  install required brew packages, Rust and iOS runtime
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --verify     check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --register   verify, then register with ONLY <unit> label (staged; takes no pool jobs yet)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --promote    verify, then add pool labels (ios-pool, ios-simulator, ios-fast, ios-audio, bare-metal)
+#
+# Safety properties:
+#   - Every installer receives </dev/null so Homebrew/xcodebuild never swallow a piped remote script.
+#   - Verification runs under `env -i` with ~/actions-runner/.path and .env, matching the LaunchAgent
+#     service environment rather than an interactive login shell.
+#   - Verification boots and deletes a real iOS 26.5 simulator, tests CoreAudio playback, checks free
+#     disk >= 50 GiB, and refuses if any code-signing identity is installed (signing stays on the mini).
+#   - `--register` attaches only `<unit>` so the runner cannot drain real CI queues before a targeted
+#     smoke job passes; `--promote` refuses unless `--verify` passes first.
+set -euo pipefail
+
+CI_ORG=dolphin-labs-hq
+# Keep Rust pins in step with scripts/mac-vm-setup.sh (scripts/test-macrun-setup.py enforces equality).
+RUST_CHANNEL=1.99.1
+RUSTUP_VERSION=1.29.3
+RUSTUP_SHA256=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f
+RUST_TARGETS=aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
+
+REQUIRED_IOS_VERSION=26.5
+REQUIRED_IOS_BUILD=23F77
+MIN_FREE_GIB=50
+BREW_PACKAGES=(awscli cocoapods fastlane ffmpeg gh git jq node@22 pnpm python@3.12 scons sdl2-compat sdl3 xcodegen)
+POOL_LABELS=(ios-pool ios-simulator ios-fast ios-audio bare-metal)
+
+usage() {
+  echo "usage: macrun-setup.sh macrun-unit-NN USER@HOST [--provision|--verify|--register|--promote]" >&2
+  exit 2
+}
+
+UNIT=${1:-}
+DEST=${2:-}
+MODE=${3:---default}
+[ $# -ge 2 ] && [ $# -le 3 ] || usage
+[[ $UNIT =~ ^macrun-unit-[0-9]{2,}$ ]] || { echo "invalid unit name: $UNIT (expected macrun-unit-NN)" >&2; exit 2; }
+[[ $DEST =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.:_-]*$ ]] || { echo "invalid ssh dest: $DEST" >&2; exit 2; }
+
+case "$MODE" in
+  --default|--provision|--verify|--register|--promote) ;;
+  *) usage ;;
+esac
+
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
+
+remote_provision() {
+  ssh "${SSH_OPTS[@]}" "$DEST" bash -seuo pipefail <<REMOTE
+export PATH="/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:\$HOME/.cargo/bin:\$PATH"
+
+echo "[macrun-setup] installing Homebrew packages..."
+/opt/homebrew/bin/brew install --quiet ${BREW_PACKAGES[*]} </dev/null
+ln -sf /opt/homebrew/opt/python@3.12/bin/python3.12 /opt/homebrew/bin/python3.12
+
+echo "[macrun-setup] ensuring pinned rustup ${RUSTUP_VERSION} + Rust ${RUST_CHANNEL}..."
+if [ ! -x "\$HOME/.cargo/bin/rustup" ]; then
+  curl -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-apple-darwin/rustup-init" -o /tmp/rustup-init
+  printf '%s  /tmp/rustup-init\n' "${RUSTUP_SHA256}" | shasum -a 256 -c -
+  chmod +x /tmp/rustup-init
+  /tmp/rustup-init -y --no-modify-path --default-toolchain "${RUST_CHANNEL}" --profile minimal </dev/null
+  rm -f /tmp/rustup-init
+else
+  "\$HOME/.cargo/bin/rustup" toolchain install "${RUST_CHANNEL}" --profile minimal </dev/null
+  "\$HOME/.cargo/bin/rustup" default "${RUST_CHANNEL}" </dev/null
+fi
+IFS=, read -r -a targets <<< "${RUST_TARGETS}"
+"\$HOME/.cargo/bin/rustup" target add "\${targets[@]}" </dev/null
+
+echo "[macrun-setup] ensuring iOS ${REQUIRED_IOS_VERSION} (${REQUIRED_IOS_BUILD}) simulator runtime..."
+if ! xcrun simctl list runtimes | grep -q "iOS ${REQUIRED_IOS_VERSION}"; then
+  xcodebuild -downloadPlatform iOS -buildVersion "${REQUIRED_IOS_BUILD}" </dev/null
+fi
+
+echo "[macrun-setup] writing ~/actions-runner/.env and .path..."
+[ -d "\$HOME/actions-runner" ] || { echo "missing \$HOME/actions-runner" >&2; exit 1; }
+printf 'LANG=C.UTF-8\n' > "\$HOME/actions-runner/.env"
+printf '/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:%s/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Library/Apple/usr/bin\n' "\$HOME" > "\$HOME/actions-runner/.path"
+echo "[macrun-setup] provision complete"
+REMOTE
+}
+
+remote_verify() {
+  ssh "${SSH_OPTS[@]}" "$DEST" bash -seuo pipefail <<REMOTE
+[ -f "\$HOME/actions-runner/.path" ] || { echo "FAIL: missing ~/actions-runner/.path" >&2; exit 1; }
+[ -f "\$HOME/actions-runner/.env" ] || { echo "FAIL: missing ~/actions-runner/.env" >&2; exit 1; }
+RUNNER_PATH=\$(tr -d '\r\n' < "\$HOME/actions-runner/.path")
+
+env -i HOME="\$HOME" PATH="\$RUNNER_PATH" LANG=C.UTF-8 bash -seuo pipefail <<'CHECK'
+fail() { echo "FAIL: \$*" >&2; exit 1; }
+
+echo "[verify] 1. toolchain under runner service PATH"
+python3.12 --version || fail "python3.12 missing from runner PATH"
+node -v | grep -q '^v22\.' || fail "node@22 missing from runner PATH"
+pnpm --version || fail "pnpm missing"
+scons --version >/dev/null || fail "scons missing"
+aws --version || fail "awscli missing"
+ffmpeg -version | head -n 1 || fail "ffmpeg missing"
+xcodegen --version || fail "xcodegen missing"
+pod --version || fail "cocoapods missing"
+gh --version | head -n 1 || fail "gh missing"
+jq --version || fail "jq missing"
+rustc --version | grep -q " ${RUST_CHANNEL} " || fail "rustc ${RUST_CHANNEL} not active"
+cargo --version || fail "cargo missing"
+
+installed_targets=\$(rustup target list --installed)
+IFS=, read -r -a required_targets <<< "${RUST_TARGETS}"
+for t in "\${required_targets[@]}"; do
+  grep -qx "\$t" <<<"\$installed_targets" || fail "missing rust target \$t"
+done
+
+echo "[verify] 2. Xcode & iOS ${REQUIRED_IOS_VERSION} simulator smoke boot"
+xcodebuild -version || fail "xcodebuild failed"
+read -r runtime_id devtype < <(xcrun simctl list runtimes -j | python3.12 -c '
+import json, sys
+for r in json.load(sys.stdin).get("runtimes", []):
+    if r.get("isAvailable") and r.get("version") == "${REQUIRED_IOS_VERSION}" and "iOS" in r.get("name", ""):
+        dev = next((d["identifier"] for d in r.get("supportedDeviceTypes", []) if "iPhone" in d.get("name", "")), "")
+        print(r["identifier"], dev)
+        break
+')
+[ -n "\$runtime_id" ] || fail "iOS ${REQUIRED_IOS_VERSION} simulator runtime not installed"
+[ -n "\$devtype" ] || fail "no compatible iPhone simulator device type for iOS ${REQUIRED_IOS_VERSION}"
+sim_udid=\$(xcrun simctl create "macrun-setup-smoke" "\$devtype" "\$runtime_id") || fail "simulator create failed"
+[ -n "\$sim_udid" ] || fail "simulator create returned empty udid"
+cleanup_sim() {
+  xcrun simctl shutdown "\$sim_udid" >/dev/null 2>&1 || true
+  xcrun simctl delete "\$sim_udid" >/dev/null 2>&1 || true
+}
+trap cleanup_sim EXIT
+xcrun simctl boot "\$sim_udid" || fail "simulator boot failed"
+xcrun simctl bootstatus "\$sim_udid" -b >/dev/null || fail "simulator bootstatus failed"
+cleanup_sim
+trap - EXIT
+
+echo "[verify] 3. CoreAudio playback"
+tmp_aiff=\$(mktemp /tmp/macrun-audio.XXXXXX.aiff)
+say -o "\$tmp_aiff" "ok" && afplay "\$tmp_aiff" || { rm -f "\$tmp_aiff"; fail "CoreAudio playback failed"; }
+rm -f "\$tmp_aiff"
+
+echo "[verify] 4. Free disk >= ${MIN_FREE_GIB} GiB"
+free_gib=\$(df -g / | awk 'NR==2 {print \$4}')
+[ "\$free_gib" -ge "${MIN_FREE_GIB}" ] || fail "only \${free_gib} GiB free on / (need >= ${MIN_FREE_GIB} GiB)"
+
+echo "[verify] 5. No code-signing identities installed"
+if ! security find-identity -v -p codesigning | grep -q "0 valid identities found"; then
+  fail "code-signing identity found on MacRun host (signing stays on the mini)"
+fi
+
+echo "VERIFY_OK: ${UNIT} ready (iOS ${REQUIRED_IOS_VERSION} sim booted, CoreAudio ok, \${free_gib} GiB free, 0 signing keys)"
+CHECK
+REMOTE
+}
+
+remote_register() {
+  remote_verify
+  token=${RUNNER_REG_TOKEN:-}
+  if [ -z "$token" ]; then
+    token=$(gh api -X POST "orgs/${CI_ORG}/actions/runners/registration-token" --jq .token)
+  fi
+  [ -n "$token" ] || { echo "failed to obtain registration token" >&2; exit 1; }
+  printf '%s\n' "$token" | ssh "${SSH_OPTS[@]}" "$DEST" "
+    set -euo pipefail
+    IFS= read -r TOKEN
+    cd \"\$HOME/actions-runner\"
+    ./config.sh \
+      --url https://github.com/${CI_ORG} \
+      --token \"\$TOKEN\" \
+      --name ${UNIT} \
+      --labels ${UNIT} \
+      --work _work \
+      --unattended \
+      --replace </dev/null
+    unset TOKEN
+    ./svc.sh install </dev/null
+    ./svc.sh start </dev/null
+    ./svc.sh status
+  "
+  echo "[macrun-setup] ${UNIT} registered in STAGED mode (label: ${UNIT} only)."
+  echo "[macrun-setup] Run targeted smoke jobs on runs-on: [self-hosted, macOS, ${UNIT}], then run:"
+  echo "  scripts/macrun-setup.sh ${UNIT} ${DEST} --promote"
+}
+
+remote_promote() {
+  remote_verify
+  row=$(gh api --paginate "orgs/${CI_ORG}/actions/runners?per_page=100" \
+    --jq ".runners[] | select(.name == \"${UNIT}\") | [.id, .status] | @tsv")
+  count=$(printf '%s\n' "$row" | sed '/^$/d' | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || { echo "${UNIT} is registered ${count} times in ${CI_ORG}, expected 1" >&2; exit 1; }
+  id=$(awk -F'\t' '{print $1}' <<<"$row")
+  status=$(awk -F'\t' '{print $2}' <<<"$row")
+  [ "$status" = "online" ] || { echo "${UNIT} is ${status}, not online; refusing to promote" >&2; exit 1; }
+  args=()
+  for label in "${POOL_LABELS[@]}"; do
+    args+=(-f "labels[]=${label}")
+  done
+  gh api -X POST "orgs/${CI_ORG}/actions/runners/${id}/labels" "${args[@]}" --silent
+  echo "[macrun-setup] promoted ${UNIT} (id=${id}) with labels: ${POOL_LABELS[*]}"
+  echo "[macrun-setup] Next: add ${UNIT} to runner-app.tf, scripts/simulator-listeners.sh, and scripts/bare-metal-runners.sh."
+}
+
+case "$MODE" in
+  --default)
+    remote_provision
+    remote_verify
+    ;;
+  --provision)
+    remote_provision
+    ;;
+  --verify)
+    remote_verify
+    ;;
+  --register)
+    remote_register
+    ;;
+  --promote)
+    remote_promote
+    ;;
+esac
