@@ -1058,7 +1058,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     the next sweep does. Its log says how many runs it read and how many are left for the next round.
     A machine that has been up for 3 minutes and is not known to have started a job does not count as free.
   - **Replays.** `scripts/test-app-runner-open-jobs.py` runs the controller through four stretches of 2026-12-22 at three
-    speeds of GitHub, and with one event in twenty lost, as many doubled and one in ten late.
+    speeds of GitHub, and through three of them with one event in twenty lost, as many doubled and one in ten late.
   - **Where it is kept.** In the claims table, partition `__open__`: `<repo>#<job id>` for a job, `ran#<instance id>` for a
     machine that has started a job, `full#<scope>` or `full#<repo>/<size>` for when there was last no room in a pool, or for
     that repo's jobs of that size. A job that has started leaves a mark for 15 minutes, so that an answer GitHub gave before

@@ -73,7 +73,7 @@ class Replay(unittest.TestCase):
         return pool
 
     def watch(self, pool, end):
-        """pool.forgotten: {job: the longest it went, in seconds, with no machine on its way and a place free for it}. Of the
+        """pool.forgotten: {job: the longest it went without a break, in seconds, with no machine on its way and a place free for it}. Of the
         jobs without a machine, as many as there are places free have one: `lq` first, then the oldest, as they are launched."""
         pool.forgotten, since = {}, {}
 
@@ -123,7 +123,7 @@ class EveningTests(Replay):
     def test_jobs_refused_by_a_full_pool_are_tried_again_when_a_place_is_free(self):
         """With the switch off (the tick), jobs are left without a machine for over 3 minutes while there is a place for them,
         as on that evening; with the list, none is. Over six runs at each speed of GitHub main at 0e7953b left 7 to 47 so,
-        and the tick 7 to 48; over 24 runs at each the longest with the list was 125 s."""
+        and the tick 7 to 48; the longest with the list was 125 s."""
         for speed in (0.5, 1.2, 2.5):
             with self.subTest(github_seconds=speed):
                 tick, pool = (self.replay("evening", speed, open_jobs=on) for on in (False, True))

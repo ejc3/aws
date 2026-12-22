@@ -64,7 +64,7 @@ class Clock:
 
     def __init__(self, start):
         self.now, self.due, self.order = float(start), [], itertools.count()
-        self.back = threading.Event()
+        self.back, self.loop = threading.Event(), threading.get_ident()
 
     def at(self, when, what):
         heapq.heappush(self.due, (max(when, self.now), next(self.order), what))
@@ -76,6 +76,10 @@ class Clock:
         me.wait()
 
     def start(self, body):
+        if threading.get_ident() != self.loop:   # an invocation that invokes another: that one runs when it is next due,
+            self.at(self.now, lambda: self.start(body))   # since two at once would make each replay different
+            return
+
         def run():
             try:
                 body()
