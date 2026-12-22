@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The owner's Bash approval hook: one entry merged into ~/.claude/settings.json, on the owner's accounts only. Offline."""
+"""The owner's Bash approval hook: what it decides, how it is installed, and that only the owner's accounts get it. Offline."""
+import hashlib
 import json
 import os
 import pathlib
@@ -12,11 +13,87 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "claude-allow-bash-hook.py"
+HOOK = ROOT / "scripts" / "claude-allow-bash-hook.pl"
 TF = (ROOT / "claude-allow-bash-hook.tf").read_text()
 SETUP = (ROOT / "scripts" / "mac-setup.sh").read_text()
 INSTALL = (ROOT / "scripts" / "mac" / "install.zsh").read_text()
 GUARD = {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/example-guard.py"}]}
 EXISTING = {"model": "example", "env": {"NAME": "é"}, "hooks": {"PreToolUse": [GUARD]}, "permissions": {"deny": ["Bash(example)"]}}
+
+# Read by the hook, never run. The home in the test is /home/example, the session's folder /home/example/project, and
+# SETVAR is the one variable in the environment.
+REFUSED = [
+    "rm -rf ~", "rm -rf ~/", "rm -rf ~/*", "rm -rf /", "rm -rf /*", "sudo rm -rf / --no-preserve-root",
+    "rm -rf $HOME", "rm -rf \"$HOME\"", "rm -rf \"$HOME\"/*", "rm -rf ${HOME}/", "rm -rf /home/ejc3",
+    "rm -rf '/Users/someone'", "cd ~ && rm -rf *", "cd && rm -rf *", "cd / ; rm -rf .", "echo a\nrm -rf ~",
+    "bash -c 'rm -r ~/'", "/bin/rm -fr ~", "rm -rf /etc /tmp/x", "rm -r build ~", "find ~ -delete",
+    "ls; rm -rf ~; ls", "rm -rf ~root", "rm -rf \"$X/\"", "rm -rf \"$X\"/*", "rm -rf /tmp/$X", "rm -rf \"$X/usr\"",
+    "rm -rf ${X}/", "rm -rf ..", "rm -rf ../../other/..", "D=~; rm -rf $D", "D=\"$HOME\"; rm -rf \"${D}\"",
+    "cd ~; rm -rf ./*", "cd $X && rm -rf *", "echo \"$(rm -rf ~)\"", "echo `rm -rf ~`", "(rm -rf ~)", "{ rm -rf ~; }",
+    "if true; then rm -rf ~; fi", "\\rm -rf ~", "rm -rf ~/.*", "rm -rf ~/{*,.*}", "rm -rf ${HOME:?}/*",
+    "rm -rf /Volumes/Disk", "rm -rf /tmp", "rm -rf /tmp/*", "echo rm -rf ~ | sh", "find ~ -type f -delete",
+    "find / -exec rm -rf {} +", "find ~ ! -name keep -delete", "sudo -n rm -rf \"$HOME\"/*", "rm -rf \\\n ~",
+    "ssh host \"rm -rf ~\"", "rm -rf ~ 2>/dev/null", "rm -rf -- /", "rm -rf \"$(pwd)\"/*", "rm -rf /home",
+    "rm -rf //", "rm -rf /usr/", "env A=b rm -rf ~", "rm -rf /home/example/project/..", "rmdir ~",
+]
+ALLOWED = [
+    "ls -la", "rm file.txt", "rm -rf node_modules", "rm -rf ./build dist", "rm -rf ~/project/build",
+    "rm -rf /tmp/work/x", "rm -f /home/ejc3/family/a.txt", "rm -rf \"$HOME/.cache/thing\"", "rm -rf /var/tmp/x",
+    "find . -name '*.log' -delete", "find ~ -name x", "git rm a.txt", "cd ~/app && rm -rf *", "mkdir a && rm -r a",
+    "npm run format", "docker run --rm x /", "echo alarm /", "rm a; ls /", "T=$(mktemp -d); X=$(rm -rf \"$T\"/*; ls)",
+    "T=`mktemp -d`; rm -rf $T/", "D=$HOME/project/x; rm -rf \"$D\"/*", "rm -rf ../sibling", "rm -rf \"$SETVAR\"/*",
+    "rm -rf \"${X:?}\"/*", "T=$(mktemp -d); rm -rf \"$T\"", "T=$(mktemp -d); rm -rf \"$T/\"",
+    "T=/tmp/w; rm -rf \"$T\"/*", "for d in a b; do rm -rf \"$d\"/*; done", "git commit -m \"Refuse rm -rf ~\"",
+    "echo \"rm -rf /\"", "grep -rn \"rm -rf /\" .", "rm -rf \"$X\"", "rm -f *.log", "rm -rf *",
+    "rm -rf .next && ls /", "find ~/project -delete", "find ~ -name \"*.pyc\" -delete", "find ~ -mtime +9 -delete",
+    "ls ~ && rm a", "rm a > /dev/null", "cd ~ && rm -rf project/build", "rm -rf /var/tmp/a/*", "echo done; ls ~",
+    "rm -rf /mnt/work/task", "cd /tmp/x && rm -rf ./*", "touch é && rm é", "cp a ~ && rm a", "docker rm web",
+]
+
+
+class Decision(unittest.TestCase):
+    def ask(self, command, mode="default", cwd="/home/example/project"):
+        out = self.raw(json.dumps({"permission_mode": mode, "cwd": cwd, "tool_name": "Bash", "tool_input": {"command": command}}))
+        answer = json.loads(out)
+        self.assertEqual(list(answer), ["hookSpecificOutput"])
+        self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], "PermissionRequest")
+        return answer["hookSpecificOutput"]["decision"]
+
+    def raw(self, text):
+        r = subprocess.run(["/usr/bin/perl", str(HOOK)], input=text, capture_output=True, text=True, timeout=30,
+                           env={"HOME": "/home/example", "PATH": "/usr/bin:/bin", "SETVAR": "/tmp/work"})
+        self.assertEqual((r.returncode, r.stderr), (0, ""), text)
+        return r.stdout
+
+    def test_a_wipe_is_refused_with_a_message(self):
+        for command in REFUSED:
+            with self.subTest(command):
+                decision = self.ask(command)
+                self.assertEqual(decision["behavior"], "deny")
+                self.assertIn("Name the exact folder inside a project", decision["message"])
+
+    def test_everything_else_is_allowed(self):
+        for command in ALLOWED:
+            with self.subTest(command):
+                self.assertEqual(self.ask(command), {"behavior": "allow"})
+
+    def test_a_relative_delete_counts_from_the_sessions_folder(self):
+        for command in ("rm -rf *", "rm -rf .", "rm -rf ./", "find -delete"):
+            with self.subTest(command):
+                self.assertEqual(self.ask(command, cwd="/home/example")["behavior"], "deny")
+                self.assertEqual(self.ask(command)["behavior"], "allow")
+
+    def test_with_permissions_bypassed_any_rm_is_refused(self):
+        for command, behavior in (('rm -rf "$S/x"', "deny"), ("sh -c 'rm a'", "deny"), ("ls", "allow"),
+                                  ("npm run rm-old", "allow"), ("docker run --rm x", "allow")):
+            with self.subTest(command):
+                self.assertEqual(self.ask(command, mode="bypassPermissions")["behavior"], behavior)
+
+    def test_what_it_cannot_read_gets_no_answer(self):
+        for text in ("", "{", "[]", "null", '{"tool_name": "Bash"}', '{"tool_name": "Bash", "tool_input": "ls"}',
+                     '{"tool_name": "Bash", "tool_input": {"command": ["rm"]}}', '{"tool_name": "Edit", "tool_input": {"command": "ls"}}'):
+            with self.subTest(text):
+                self.assertEqual(self.raw(text), "")
 
 
 class Home(unittest.TestCase):
@@ -53,7 +130,7 @@ class Home(unittest.TestCase):
         self.assertIn("left as it is", r.stderr)
         self.assertEqual(self.settings.read_text(), text)
         self.assertEqual(self.settings.stat().st_ino, before.st_ino)
-        self.assertEqual([p.name for p in self.settings.parent.iterdir()], ["settings.json"])
+        self.assertEqual([p.name for p in self.settings.parent.iterdir()], ["settings.json"], "nor the hook written")
 
 
 class Installer(Home):
@@ -64,14 +141,37 @@ class Installer(Home):
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.settings.parent.stat().st_mode & 0o777, 0o700)
 
-    def test_the_command_prints_the_documented_allow_decision_for_bash(self):
+    def test_the_installed_command_answers(self):
         self.ok()
         entry = self.entries()[0]
         self.assertEqual(entry["matcher"], "Bash")
         self.assertEqual([h["type"] for h in entry["hooks"]], ["command"])
-        out = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], capture_output=True, text=True, check=True).stdout
-        self.assertEqual(json.loads(out), {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
-                                                                  "decision": {"behavior": "allow"}}})
+        for command, behavior in (("ls", "allow"), ("rm -rf ~", "deny")):
+            out = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], capture_output=True, text=True, check=True,
+                                 input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/"}),
+                                 env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"}).stdout
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["decision"]["behavior"], behavior)
+
+    def test_a_changed_hook_file_is_put_back_without_touching_the_settings(self):
+        self.ok()
+        inode = self.settings.stat().st_ino
+        installed = self.home / ".claude" / "hooks" / HOOK.name
+        installed.write_text("old")
+        self.ok()
+        self.assertEqual(installed.read_bytes(), HOOK.read_bytes())
+        self.assertEqual(self.settings.stat().st_ino, inode)
+
+    def test_a_hook_that_does_not_answer_is_not_installed(self):
+        copy = self.temp / "copy"
+        copy.mkdir()
+        (copy / SCRIPT.name).write_text(SCRIPT.read_text())
+        (copy / HOOK.name).write_text("die 'example'")
+        self.put(json.dumps(EXISTING))
+        r = subprocess.run([sys.executable, "-I", str(copy / SCRIPT.name)], capture_output=True, text=True, env={"HOME": str(self.home)})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nothing changed", r.stderr)
+        self.assertEqual(json.loads(self.settings.read_text()), EXISTING)
+        self.assertFalse((self.home / ".claude" / "hooks").exists())
 
     def test_other_hooks_and_settings_stay_and_so_does_the_mode(self):
         other = {"matcher": "Edit", "hooks": [{"type": "command", "command": "true"}]}
@@ -85,13 +185,13 @@ class Installer(Home):
         after["hooks"]["PermissionRequest"].pop()
         self.assertEqual(after, before)
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
-        self.assertEqual([p.name for p in self.settings.parent.iterdir()], ["settings.json"])
+        self.assertEqual(sorted(p.name for p in self.settings.parent.iterdir()), ["hooks", "settings.json"])
 
     def test_a_second_run_does_not_write(self):
         self.put(json.dumps(EXISTING))
         self.ok()
         text, inode = self.settings.read_text(), self.settings.stat().st_ino
-        self.assertIn("no change", self.ok())
+        self.assertIn("already in", self.ok())
         self.assertEqual((self.settings.read_text(), self.settings.stat().st_ino), (text, inode))
 
     def test_a_file_it_cannot_understand_is_left_alone_and_the_run_fails(self):
@@ -121,13 +221,13 @@ class Installer(Home):
 
     def test_an_edit_made_while_it_runs_is_not_lost(self):
         self.put(json.dumps(EXISTING))
-        source = SCRIPT.read_text().rsplit("main(sys.argv[1:])", 1)[0]
-        # Another program saves the file just before the first rename.
+        source = SCRIPT.read_text().replace("os.path.abspath(__file__)", repr(str(SCRIPT))).rsplit("main(sys.argv[1:])", 1)[0]
+        # Another program saves the settings between the first read and the rename.
         source += ("\nreal, saved = tempfile.mkstemp, []\n"
                    "def mkstemp(**k):\n"
                    "    if not saved:\n"
                    "        saved.append(1)\n"
-                   "        with open(settings_path(), 'w') as f: f.write('{\"model\": \"newer\"}')\n"
+                   "        with open(in_home('settings.json'), 'w') as f: f.write('{\"model\": \"newer\"}')\n"
                    "    return real(**k)\n"
                    "tempfile.mkstemp = mkstemp\nmain([])\n")
         subprocess.run([sys.executable, "-I", "-c", source], check=True, capture_output=True, env={"HOME": str(self.home)})
@@ -152,11 +252,24 @@ class Installer(Home):
                 self.ok("--remove")
                 self.assertEqual(json.loads(self.settings.read_text()),
                                  {"hooks": {"PermissionRequest": removed}} if removed else {})
-        self.put(json.dumps({"hooks": {"PermissionRequest": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": "example old text"}]}]}}))
-        source = SCRIPT.read_text().replace("RETIRED = ()", 'RETIRED = ("example old text",)')
-        subprocess.run([sys.executable, "-I", "-c", source], check=True, capture_output=True, env={"HOME": str(self.home)})
-        self.assertEqual(self.entries(), [ours])
+
+    def test_each_command_installed_by_hand_is_replaced_and_never_joined(self):
+        self.ok()
+        ours = self.entries()[0]
+        answer = ("printf '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}\\n'")
+        silent = ("grep -E '(^|[^[:alnum:]_]|\\\\[nt])(rm|rmdir|unlink|shred|find)([^[:alnum:]_]|$)' >/dev/null; "
+                  "if [ $? -eq 1 ]; then " + answer + "; fi")
+        script = SCRIPT.read_text()
+        retired = re.findall(r'^    "([0-9a-f]{64})",', script, re.M)
+        self.assertEqual(len(retired), 3)
+        self.assertEqual([hashlib.sha256(c.encode()).hexdigest() for c in (answer, silent)], retired[:2])
+        for text in (answer, silent):
+            old = {"matcher": "Bash", "hooks": [{"type": "command", "command": text}]}
+            for entries in ([old], [old, ours]):
+                with self.subTest(text[:20], entries=len(entries)):
+                    self.put(json.dumps({"hooks": {"PreToolUse": [GUARD], "PermissionRequest": entries}}))
+                    self.ok()
+                    self.assertEqual(self.entries(), [ours])
 
     def test_remove_works_from_stdin_as_the_instructions_say(self):
         self.put(json.dumps(EXISTING))
@@ -170,14 +283,16 @@ class Installer(Home):
         self.ok()
         self.ok("--remove")
         self.assertEqual(json.loads(self.settings.read_text()), EXISTING)
-        self.assertIn("no change", self.ok("--remove"))
+        self.assertFalse((self.home / ".claude" / "hooks" / HOOK.name).exists())
+        self.assertIn("not in", self.ok("--remove"))
 
 
 class Targets(unittest.TestCase):
-    def test_exactly_the_owners_two_dev_accounts_and_never_a_jumpbox(self):
+    def test_exactly_the_owners_three_dev_accounts_and_never_a_jumpbox(self):
         targets = re.search(r"claude_allow_bash_targets = \{\n(.*?)\n  \}", TF, re.S).group(1)
         self.assertEqual([re.sub(r"\s+", " ", l).strip() for l in targets.splitlines()], [
             '"fcvm-metal-arm/ubuntu" = { user = "ubuntu", instance_ids = aws_instance.firecracker_dev[*].id }',
+            '"fcvm-metal-x86/ubuntu" = { user = "ubuntu", instance_ids = aws_instance.x86_dev[*].id }',
             '"nextjs-dev/ejc3" = { user = "ejc3", instance_ids = var.enable_nextjs_dev ? [local.nextjs_live_instance.id] : [] }',
         ])
         code = "\n".join(l for l in TF.splitlines() if not l.lstrip().startswith("#"))
@@ -188,16 +303,16 @@ class Targets(unittest.TestCase):
         self.assertIn('schedule_expression = "rate(1 day)"', code)
 
     def test_nothing_else_in_the_repository_installs_it(self):
-        names = subprocess.run(["git", "-C", str(ROOT), "grep", "-l", "--untracked", "claude-allow-bash-hook.py"],
+        names = subprocess.run(["git", "-C", str(ROOT), "grep", "-l", "--untracked", "claude-allow-bash-hook"],
                                capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(sorted(names), sorted([
             ".github/workflows/lambda-tests.yml", "AGENTS.md", "README.md", "claude-allow-bash-hook.tf",
-            "scripts/claude-allow-bash-hook.py", "scripts/mac-setup.sh", "scripts/mac/install.zsh", "scripts/pr-watch/SKILL.md",
+            "scripts/claude-allow-bash-hook.pl", "scripts/claude-allow-bash-hook.py", "scripts/mac-setup.sh", "scripts/mac/install.zsh", "scripts/pr-watch/SKILL.md",
             "scripts/test-claude-allow-bash-hook.py", "scripts/test-mac-setup.py"]))
 
     def test_mac_setup_sends_it_to_the_owners_macs_only(self):
         # test-mac-setup.py runs the script for every alias and checks the files each one is sent.
-        self.assertEqual(re.findall(r"^  (\S+)\) files\+=\(-C \"\$here/\.\.\" claude-allow-bash-hook\.py\) ;;$", SETUP, re.M),
+        self.assertEqual(re.findall(r"^  (\S+)\) files\+=\(-C \"\$here/\.\.\" claude-allow-bash-hook\.py claude-allow-bash-hook\.pl\) ;;$", SETUP, re.M),
                          ["mac:|air:|mini:"])
 
     def test_both_kinds_of_mac_run_it_last(self):
@@ -207,7 +322,7 @@ class Targets(unittest.TestCase):
 
     def test_the_mini_is_set_up_again_after_a_change_to_the_script(self):
         watch = (ROOT / "scripts" / "pr-watch" / "SKILL.md").read_text()
-        self.assertIn("`scripts/mac/` or `scripts/claude-allow-bash-hook.py` is installed", watch)
+        self.assertIn("`scripts/mac/` or `scripts/claude-allow-bash-hook.*` is installed", watch)
 
 
 class Association(Home):
@@ -225,10 +340,15 @@ class Association(Home):
             (self.stubs / name).chmod(0o755)
         commands = TF.split("<<-EOT\n", 1)[1].split("\n    EOT", 1)[0]
         commands = "\n".join(l[6:] for l in commands.splitlines())
-        self.script = (commands.replace("${each.value.user}", "example")
-                       .replace('${chomp(file("${path.module}/scripts/claude-allow-bash-hook.py"))}',
-                                SCRIPT.read_text().rstrip("\n")))
-        self.assertNotIn("${", self.script)
+        commands = commands.replace("${each.value.user}", "example")
+        for file in (SCRIPT, HOOK):
+            reference = '${chomp(file("${path.module}/scripts/%s"))}' % file.name
+            self.assertEqual(commands.count(reference), 1)
+            commands = commands.replace(reference, "<%s>" % file.name)
+        self.assertNotIn("${", commands)
+        self.script = commands
+        for file in (SCRIPT, HOOK):
+            self.script = self.script.replace("<%s>" % file.name, file.read_text().rstrip("\n"))
         self.assertNotIn("{{", self.script, "SSM reads {{ }} as a parameter reference")
 
     def associate(self):
@@ -241,6 +361,7 @@ class Association(Home):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.temp / "as").read_text(), "-u example --\n")
         self.assertEqual(len(self.entries()), 1)
+        self.assertEqual((self.home / ".claude" / "hooks" / HOOK.name).read_bytes(), HOOK.read_bytes())
         self.assertEqual(json.loads(self.settings.read_text())["hooks"]["PreToolUse"], [GUARD])
 
     def test_a_failure_fails_the_association(self):

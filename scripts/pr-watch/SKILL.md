@@ -133,7 +133,7 @@ If filtering fails, stop before posting. Continue to check other private informa
    neither a skipped nor a failed check clears anything. The private plan log path is printed. A merge that
    changed `scripts/pr-watch-install.sh` or `scripts/pr-watch/` also re-runs `scripts/pr-watch-install.sh --watcher`
    from that worktree before it is removed, so the running skill, hook and claim script are the merged ones. A merge
-   that changed `scripts/mac-setup.sh`, `scripts/mac/` or `scripts/claude-allow-bash-hook.py` is installed on the mini FROM FCVM-ARM, never from here: the
+   that changed `scripts/mac-setup.sh`, `scripts/mac/` or `scripts/claude-allow-bash-hook.*` is installed on the mini FROM FCVM-ARM, never from here: the
    jumpbox has no route to the mini and must not get one. `ssh fcvm-arm` (jumpbox to dev box, the allowed direction),
    make a fresh detached worktree of its `~/aws` at the merge commit, run `scripts/mac-setup.sh mini` in it (it is
    idempotent: the mini's toolchain, its `~/AGENTS.md` and its LaunchAgent), then remove that worktree. Its output is

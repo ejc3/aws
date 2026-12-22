@@ -1258,22 +1258,26 @@ public repository `ejc3/agents-md`, one file per machine and account (`hosts/<ma
 
 ### Bash approval prompts are answered by a hook
 
-Owner, 2026-12-22: a Claude Code `PermissionRequest` hook (matcher `Bash`) that answers "allow" to Bash approval prompts,
-to be "durable across hosts". `scripts/claude-allow-bash-hook.py` holds the owner's hook as given, adds that one entry to
-the account's own `~/.claude/settings.json` and leaves everything else in the file as it was.
+Owner, 2026-12-22: a Claude Code `PermissionRequest` hook answers Bash approval prompts, so that nobody is asked, and it
+is to be "durable across hosts". `scripts/claude-allow-bash-hook.pl` is the hook. `scripts/claude-allow-bash-hook.py`
+installs it in the account's own `~/.claude` and points one entry in `settings.json` at it; everything else there stays.
 
-- **Where.** `claude-allow-bash-hook.tf` runs it daily and on change on fcvm-metal-arm (`ubuntu`) and nextjs-dev
-  (`ejc3`), as the account. On the owner's Macs (`mac`, `air`, `mini`) it is a step of `scripts/mac-setup.sh`, so a Mac
-  gets it, or a change to it, when that is run; the PR watch runs it for the mini. No jumpbox, no family member's
-  account and no family member's Mac gets it. Adding one is the owner's decision.
-- **What it lets through.** Every Bash command that would have waited for a person: one matched by an `ask` rule, one a
-  `claude -p` run would have refused for want of approval, and an `rm` of the home directory, `/` or another critical
-  path, which Claude Code otherwise asks about in every permission mode.
-- **What it does not change.** It answers prompts, so a deny rule and a `PreToolUse` hook that refuses a command still
-  refuse it. Claude Code does not run it for a sandboxed command's network request.
-- **To change the hook,** move the old command to `RETIRED` in the script, or it stays beside the new one.
+- **What it answers.** "Allow" to every Bash command, an ordinary delete included, a command matched by an `ask` rule, and
+  one a `claude -p` run would have refused for want of approval. "Deny" to one that would wipe a home folder, a system
+  folder or a whole disk, with a message telling the model to name a folder inside a project. With permissions bypassed
+  Claude Code asks only about critical paths, so there an `rm` that reaches the hook is refused.
+- **It is a safety net, not a guarantee.** It reads the command's text. A delete inside a script or a program, or paths
+  piped into `xargs`, are not seen. It can also refuse harmless text that looks like such a delete.
+- **Bad input or a crash gets no answer,** so Claude Code asks as usual. A deny rule and a `PreToolUse` hook that
+  refuses a command still refuse it. Claude Code does not run it for a sandboxed command's network request.
+- **Where.** `claude-allow-bash-hook.tf` runs the installer daily, on change and when a box is new, as the account, on
+  fcvm-metal-arm and fcvm-metal-x86 (`ubuntu`) and nextjs-dev (`ejc3`). On the owner's Macs (`mac`, `air`, `mini`) it is
+  a step of `scripts/mac-setup.sh`, so a Mac gets it, or a change to it, when that is run; the PR watch runs it for the
+  mini. No jumpbox, no family member's account and no family member's Mac gets it. Adding one is the owner's decision.
+- **To change what it decides,** edit the `.pl` file and add the command to the table in
+  `scripts/test-claude-allow-bash-hook.py`.
 - **To remove it,** stop what installs it first, or the next run puts it back: merge and apply a pull request that
-  deletes `claude-allow-bash-hook.tf` and the `claude-allow-bash-hook.py` step in `scripts/mac-setup.sh`. Then, from a
+  deletes `claude-allow-bash-hook.tf` and the `claude-allow-bash-hook` step in `scripts/mac-setup.sh`. Then, from a
   checkout that still has the script, as each account: `python3 scripts/claude-allow-bash-hook.py --remove`, and for a
   Mac `ssh ALIAS 'python3 -I - --remove' < scripts/claude-allow-bash-hook.py`.
 

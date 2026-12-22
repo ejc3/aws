@@ -891,7 +891,7 @@ class Files(unittest.TestCase):
             ssh.chmod(0o755)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], OUT=tmp)
             agy = {"antigravity-install.sh", "antigravity-models.md", "antigravity-owner-models.pl"}
-            hook = {"claude-allow-bash-hook.py"}  # the owner's Macs only
+            hook = {"claude-allow-bash-hook.py", "claude-allow-bash-hook.pl"}  # the owner's Macs only
             build = {"install.zsh", "set-zshenv.sh", "bin/mac-build", "bin/mac-build-shim", "bin/mac-device"}
             desktop = {"peekaboo-install.sh", "bin/mac-gui", "bin/mac-lease", "bin/peekaboo", "bin/mac-agents-md",
                        "mac-AGENTS.md"}
