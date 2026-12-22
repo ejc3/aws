@@ -531,11 +531,14 @@ resource "aws_iam_role_policy" "fcvm_fleet_terraform_observe" {
         Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-host" } }
       },
       {
-        # Why the latest image factory request failed: fixed codes and build metadata only (fcvm-fleet-ami-pipeline.tf).
-        Sid      = "TheImageFactoryFailure"
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = aws_ssm_parameter.fcvm_ami_failure.arn
+        # Why the latest image factory request failed (pair and renders tracks): fixed codes and build metadata only (fcvm-fleet-ami-pipeline.tf, #1396, #1406).
+        Sid    = "TheImageFactoryFailure"
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          aws_ssm_parameter.fcvm_ami_failure.arn,
+          aws_ssm_parameter.fcvm_ami_renders_failure.arn,
+        ]
       },
       ], [for broker in aws_lambda_function.fcvm_fleet_prod_spot_drill : {
         Sid      = "InvokeTheProdSpotDrill"
