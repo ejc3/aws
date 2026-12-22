@@ -364,7 +364,7 @@ sub run {
     }
     finish_setup($app, $user);
     unlink "$DIR/output";
-    if (!remove_copy()) { logline("the copy in $DIR could not be removed"); exit 1 }
+    if (!remove_copy()) { record(failed => "the copy in $DIR could not be removed"); exit 1 }
 }
 
 # Asked for by install, run by the daemon under launchd, where its rights are the ones it will have after an update. It

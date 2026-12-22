@@ -536,6 +536,18 @@ class Install(MadeUpMac):
         subprocess.run([str(self.t / "bin/launchctl"), "kickstart"], env=self.env, timeout=GUARD)  # it ends in an error too
         self.assertRegex((self.dir / "self-test.result").read_text(), "(?m)^FAIL  the copy was removed$")
 
+    def test_verify_reports_when_cleanup_fails_after_installing_components(self):
+        self.install()
+        self.kickstart()
+        self.answer(first=69)
+        self.script("bin/rm", '#!/bin/sh\ncase "$*" in *copy.*) exit 1 ;; esac\nexec /bin/rm "$@"\n')
+        run = self.tool("run", "--user", ME, "--xcode", str(self.app))
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("copy -runFirstLaunch", self.calls())
+        result = self.tool("verify")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("could not be removed", result.stdout)
+
     def test_a_check_without_a_text_is_a_failure(self):
         # The first version on the Mac printed "ok" and nothing else for two checks that had failed.
         self.install()
