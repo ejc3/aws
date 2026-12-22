@@ -48,7 +48,8 @@ resource "aws_organizations_policy_attachment" "guard" {
 
 # Neither block sets point-in-time recovery: it is off unless asked for, and even turning it off is a call the guard
 # refuses. The settings are fixed when a table is made: the guard refuses UpdateTable to everyone, so a plan that would change one
-# later fails when it is applied. A table lost or replaced takes every key it locks with it.
+# later fails when it is applied. With one table lost, the keys still open by the other, and no new key can be made. With both
+# lost, so is every key they lock.
 resource "aws_dynamodb_table" "first" {
   provider                    = aws.first
   name                        = local.table_name

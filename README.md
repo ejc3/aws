@@ -185,6 +185,8 @@ organization's trail records every read and write of a lock (the lock's id, neve
    `ResourceNotFoundException`, several times in a row, and not `AccessDeniedException`. Then apply the rest. A table
    made while the old guardrail still held in places can be saved as tainted, and `prevent_destroy` then stops every
    plan. If that happens, check the table as in step 3, then run `terraform untaint` on it.
+   If a first try stopped after a table was made, `describe-table` answers `ACTIVE` for it instead: that also shows that the
+   guardrail holds. Check it as in step 3, see that `terraform state list` has it (import it if not), and apply again.
 2. Give the service the `family_key_locks` output: `AWS_LOCKS_ROLE_ARN`, `AWS_LOCKS_TABLE` and `AWS_LOCKS_REGIONS` in
    `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Its deploy refuses KMS settings without them.
 3. Check, in both Regions, that `aws dynamodb describe-table --table-name family-stage-key-locks` shows deletion

@@ -44,7 +44,7 @@ run "both_tables_keep_no_history_and_cannot_be_deleted" {
     condition = alltrue([for t in [aws_dynamodb_table.first, aws_dynamodb_table.second] : (
       t.name == "family-stage-key-locks" && t.hash_key == "id" && t.range_key == null && !t.stream_enabled &&
       t.deletion_protection_enabled && length(t.replica) == 0 &&
-      length(t.global_secondary_index) == 0
+      length(t.global_secondary_index) == 0 && [for a in t.attribute : [a.name, a.type]] == [["id", "S"]]
     )])
     error_message = "Each table holds items by id alone, with no stream, replica or index, and is protected from deletion."
   }

@@ -110,8 +110,11 @@ class LockTableTests(unittest.TestCase):
                 self.assertEqual(decide(guard, who, action, resource=TABLES[1]), want, (who, action))
             for action in ("iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:UpdateRole"):
                 self.assertEqual(decide(guard, who, action, resource=ROLE), want, (who, action))
-            for action in ("dynamodb:CreateTable", "dynamodb:DescribeTable", "dynamodb:DescribeContinuousBackups"):
-                self.assertEqual(decide(guard, who, action, resource=TABLES[0]), "NoGrant", (who, action))
+            # every call the provider makes to create a table with its policy, and to read it again at each plan
+            for action in ("CreateTable", "DescribeContinuousBackups", "DescribeTable", "DescribeTimeToLive",
+                           "GetResourcePolicy", "ListTagsOfResource", "TagResource"):
+                for table in TABLES:
+                    self.assertEqual(decide(guard, who, f"dynamodb:{action}", resource=table), "NoGrant", (who, action))
             # its trust too: whoever could change it could become the service
             for action in ("iam:DeleteRole", "iam:PassRole", "iam:UpdateAssumeRolePolicy"):
                 self.assertEqual(decide(guard, who, action, resource=ROLE), "Deny", (who, action))
@@ -123,13 +126,19 @@ class LockTableTests(unittest.TestCase):
         self.assertEqual(main.count('resource "aws_dynamodb_table"'), 2)
         for block in ("point_in_time_recovery {", "replica {", "ttl {", "global_secondary_index {", "restore_"):
             self.assertNotIn(block, main)
+        for table in main.split('resource "aws_dynamodb_table"')[1:]:
+            lifecycle = table[table.index("lifecycle {"):table.index("\n}\n")]
+            self.assertIn("prevent_destroy = true", lifecycle)
 
     def test_the_wiring_names_the_same_tables_everywhere(self):
         wiring = (ROOT / "family-key-locks.tf").read_text()
         account = (ROOT / "family-account.tf").read_text()
         trail = (ROOT / "security-monitoring.tf").read_text()
         name = "family-stage-key-locks"
-        self.assertIn(f":table/{name}", wiring)
+        listed = re.search(r"family_key_lock_tables = \[for r in \[(.*?)\] :\s+\"(.*?)\"", wiring, re.S)
+        self.assertEqual(listed[1], "var.aws_region, local.family_recovery_region")
+        self.assertEqual(listed[2], f"arn:aws:dynamodb:${{r}}:${{module.family_account.account_id}}:table/{name}")
+        self.assertIn("regions        = { first = var.aws_region, second = local.family_recovery_region }", wiring)
         self.assertIn(f'second_region_tables = {{ region = local.family_recovery_region, names = ["{name}"] }}', account)
         self.assertIn("equals = local.family_key_lock_tables", trail)
         # the trail's key takes this account's events, or they are never delivered
