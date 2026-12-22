@@ -1054,16 +1054,20 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   treat_missing_data  = "notBreaching"
 }
 
-# Deliveries hitting the capped decision-lock wait (app_runner.py LOCK_MAX_WAIT_SECONDS, #1404) across two consecutive
-# five-minute periods: sustained lock contention is shedding webhook launches onto the tick/reconcile.
+# Decisions that gave up waiting for the decision lock (app_runner.py LOCK_MAX_WAIT_SECONDS, #1404): 10 or more in five
+# minutes, counting the deliveries, the reconcile and the tick. Each is a job left to the tick, which launches only a few
+# a minute. A few refusals are normal: from 2026-12-21 00:00Z to 12-22 11:00Z the metric was above 0 in 16 of 35 hours
+# and never above 5 in five minutes. The threshold rests on ONE burst: at 11:20Z on 12-22, 43 `lq` jobs brought 21
+# refusals and more than half of the jobs waited over 5 minutes, for some of that time with room in the pool. It will fire
+# on most such bursts until a decision holds the lock for less (#1465); measure it again then. It does not see the smaller
+# cases of 09:40 and 10:50 that day (3 refusals each): a count that low is also reached when nobody waits long.
 resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" {
   count               = var.enable_github_runner ? 1 : 0
   alarm_name          = "github-app-runner-decision-lock"
   comparison_operator = "GreaterThanOrEqualToThreshold"
-  evaluation_periods  = 2
-  datapoints_to_alarm = 2
-  threshold           = 1
-  alarm_description   = "App runner deliveries hit the decision-lock wait cap (LaunchRefusals Reason=decision-lock) across 10+ minutes (#1404)"
+  evaluation_periods  = 1
+  threshold           = 10
+  alarm_description   = "10 or more app runner launch decisions in five minutes gave up waiting for the decision lock (LaunchRefusals Reason=decision-lock), so their jobs wait for the tick. See #1465."
   alarm_actions       = local.runner_stall_actions
   ok_actions          = local.runner_stall_actions
   namespace           = "GitHubAppRunner"
