@@ -160,13 +160,15 @@ class DolphinBootstrapTests(unittest.TestCase):
                 continue
             if path.name == "costume-copy-trial.tf":
                 # The trial copy (#1212, temporary) makes nothing in the management account: every resource is in one of
-                # the two member accounts. The id names its buckets there and that account's own administration role.
+                # the two member accounts. The id names its buckets there and that account's own administration role, and
+                # holds the copying role to buckets of that account.
                 text = path.read_text()
                 made = re.findall(r'^resource "\S+" "\S+" \{\n\s+provider\s*= (\S+)$', text, re.M)
                 self.assertEqual(len(made), len(re.findall(r"^(?:resource|data|module) ", text, re.M)), path.name)
                 self.assertEqual(set(made), {"aws.constellation", "aws.dolphin"}, path.name)
                 self.assertNotIn("aws_organizations_account.dolphin", text, path.name)
-                self.assertEqual(text.count("local.dolphin_account_id"), 3, path.name)
+                self.assertEqual(text.count("local.dolphin_account_id"), 4, path.name)
+                self.assertIn('Condition = { StringEquals = { "aws:ResourceAccount" = local.dolphin_account_id } }', text)
                 continue
             text = path.read_text()
             self.assertNotIn("aws_organizations_account.dolphin", text, path.name)

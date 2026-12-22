@@ -104,6 +104,8 @@ resource "aws_iam_role_policy" "costume_copy_trial_replication" {
         Effect   = "Allow"
         Action   = ["s3:ReplicateObject", "s3:ReplicateDelete", "s3:ReplicateTags"]
         Resource = "arn:aws:s3:::${local.costume_copy_trial.copy[each.key]}/*"
+        # As the real copy has it: a mistyped bucket of somebody else's would get nothing.
+        Condition = { StringEquals = { "aws:ResourceAccount" = local.dolphin_account_id } }
       },
       ], each.key == "prefixes" ? [{
         Sid      = "NeverHoldem"
