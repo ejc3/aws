@@ -30,6 +30,10 @@ class DolphinRegionScpTests(unittest.TestCase):
         texts = {str(p.relative_to(ROOT)): p.read_text() for pattern in ("*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json")
                  for p in ROOT.rglob(pattern) if ".terraform" not in p.parts}
         self.assertEqual({name for name, text in texts.items() if re.search("resource_control_policy", text, re.I)}, reviewed)
+        # and that file only turns the kind on
+        code = re.sub(r"#.*", "", texts["security-organization.tf"])
+        self.assertEqual(len(re.findall("resource_control_policy", code, re.I)), 1)
+        self.assertRegex(code, r'enabled_policy_types\s*=\s*\[[^\]]*"RESOURCE_CONTROL_POLICY"')
         for name, text in texts.items():
             policies = len(re.findall(r"\baws_organizations_policy\b(?!\s*\.)[\"\s]+[\w\"-]+\s*\{", text))
             written = len(re.findall(r"^\s*type\s*=\s*\"[A-Z_]+_POLICY\"\s*$", text, re.M))
