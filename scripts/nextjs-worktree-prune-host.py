@@ -369,6 +369,8 @@ def main():
             for account in accounts:
                 try:
                     if not busy_accounts([account]):
+                        # First, and on its own: an hour without this look starts the watch again.
+                        query_worker(account, "--watch")
                         tidy(account, query_worker)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"nextjs-worktree-prune: {account} not tidied ({type(error).__name__})")

@@ -3203,7 +3203,7 @@ have to fill first. `fcvm-metal-arm` runs the same job for its `ubuntu` account 
 - **Watched, and quiet, for those 7 days.** Every hourly run notes in `.quiet.json`, beside the archives, since when it has
   seen no process in each worktree. A reboot ends every agent's process at once, so an empty process table proves
   nothing: a worktree goes only after the whole idle time has been watched without one. A process seen in it, a host
-  process in the account's home, a look that failed, or three hours without a look starts the time again. A newly installed job therefore removes nothing for its first 7 days.
+  process in the account's home, a look that failed, or an hour without a look starts the time again. A newly installed job therefore removes nothing for its first 7 days.
 - **Claimed by nobody.** No process works in it, runs or maps a file from it, has a file or socket of its open, sees
   it through another mount, or names it on its command line or in its environment. No published site, cron job, user
   service, shell setting, script in `~/.local/bin`, or link (in the home, in a tool's folder, or within four levels of

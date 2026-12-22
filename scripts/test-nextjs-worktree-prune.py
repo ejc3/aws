@@ -191,6 +191,9 @@ class Fixture(unittest.TestCase):
     def tidy(self, days=0):
         """What the next run does first, `days` later."""
         self.later += days * DAY
+        if not self.watched:
+            with contextlib.suppress(WORKER.Incomplete):
+                WORKER.watch(self.home, self.uid)
         done = WORKER.tidy(self.home, self.uid)
         return {key: n for key, n in done.items() if n}
 
@@ -713,10 +716,10 @@ class DecisionTests(Fixture):
         self.finished("feature")
         for _ in range(9):
             self.tidy(1)
-        # Another cleaner at work is no look at all: what was known stands.
+        # Another cleaner at work does not stop the look, and does not hide who else is there.
         other = self.process()
         (other / "cmdline").write_bytes(b"sh\0retire-worktrees.sh\0--apply\0")
-        self.tidy()
+        WORKER.watch(self.home, self.uid)
         shutil.rmtree(other)
         self.assertEqual(len(self.list()), 1)
         for name in ("protected_paths", "write_file"):
@@ -1965,11 +1968,11 @@ class RetireTests(Fixture):
     def test_somebody_in_it_while_it_is_held_puts_it_back_after_a_reboot_too(self):
         for somebody, looked, outcome in ((False, True, "finished"), (True, True, "restored"), (False, False, "restored")):
             path = self.finished("feature")
-            self.go(path)
-            [held] = [h for h in self.held() if "." not in h]
-            self.watched = False
             with mock.patch.object(WORKER, "WATCH_GAP", DAY):
-                self.tidy()
+                WORKER.watch(self.home, self.uid)
+                self.go(path)
+                [held] = [h for h in self.held() if "." not in h]
+                self.watched = False
                 if somebody:
                     process = self.process(cwd=self.archives / ".removing" / held)
                     self.tidy(1)
@@ -2180,6 +2183,7 @@ class RetireTests(Fixture):
         with mock.patch.dict(self.environment, PATH=f"{tools}:/usr/bin:/bin"):
             self.assertNotEqual(self.restore(path).returncode, 0)
         self.assertFalse(folder.exists())
+        self.tidy()  # the hourly run comes first
         self.git(self.repo, "worktree", "prune", "--expire=now")
         self.git(self.repo, "gc", "-q", "--prune=now")
         self.assertEqual(self.restore(path).returncode, 0)
@@ -2189,10 +2193,18 @@ class RetireTests(Fixture):
         self.assertEqual(self.git(path, "branch", "--show-current"), b"feature\n")
 
     def test_somebody_s_own_lock_with_the_same_words_stays(self):
-        path = self.worktree("mine")
-        self.git(self.repo, "worktree", "lock", "--reason", WORKER.RESTORING, str(path))
+        self.gone(self.finished("feature"))
+        path, other = self.worktree("mine"), self.worktree("other")
+        again = self.home / "feature"
+        self.git(self.repo, "worktree", "add", "-q", "--detach", str(again), "main")
+        for mine in (path, again):
+            self.git(self.repo, "worktree", "lock", "--reason", "being restored", str(mine))
+        # Nor when a restore was cut short and something else is in its place since.
+        name = Path(self.journal()[-1]["held"]).name
+        self.git(self.repo, "worktree", "lock", "--reason", WORKER.RESTORING + name, str(other))
         self.tidy()
-        self.assertTrue((self.admin(path) / "locked").exists())
+        for mine in (path, again):
+            self.assertTrue((self.admin(mine) / "locked").exists())
 
     def test_put_back_or_moved_it_rests_for_the_idle_time(self):
         path = self.finished("feature")

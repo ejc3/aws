@@ -157,7 +157,8 @@ class HostCleanup(unittest.TestCase):
         self.assertNotIn("ejc3", [row[1] for row in seen if row[0] != "clean"])
         # What the host process did there is unknown, so its worktrees' quiet time starts again.
         self.assertIn(("ejc3", "--unwatch"), self.unwatched)
-        self.assertEqual({row[0] for row in self.unwatched}, {"ejc3"})
+        self.assertEqual({row for row in self.unwatched if row[0] != "ejc3"}, {("ubuntu", "--watch")})
+        self.assertNotIn(("ejc3", "--watch"), self.unwatched)
         self.run_main(["driver", "--steady"], busy=("ejc3",))
         self.assertEqual(self.unwatched, [], "a preview changes nothing")
 
@@ -177,6 +178,8 @@ class HostCleanup(unittest.TestCase):
         ), patch.object(host, "pressured", return_value=True), patch.object(
             host, "managed_accounts", return_value=["ubuntu", "ejc3"]
         ), patch.object(host, "host_busy_accounts", return_value=set()), patch.object(host, "tidy"), patch.object(
+            host, "query_worker"
+        ), patch.object(
             host, "clean", clean
         ), patch.object(host, "clean_builds", side_effect=lambda account, *_: built.append(account)), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
