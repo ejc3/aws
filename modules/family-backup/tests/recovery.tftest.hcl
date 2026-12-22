@@ -289,6 +289,17 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
   }
 
   assert {
+    condition = [
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      one([for s in jsondecode(policy).Statement : [s.Effect, s.Action, s.Resource, try(s.Condition.ArnNotEquals["aws:PrincipalArn"], "nobody")] if s.Sid == "OnlyTheNightlyJobUploads"])
+      ] == [
+      ["Deny", "s3:PutObject", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/*", "arn:aws:iam::111122223333:role/family-prod-dump"],
+      ["Deny", "s3:PutObject", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/*", "nobody"],
+    ]
+    error_message = "Nobody copies an old dump to a new date: the job alone uploads, and only to the first Region."
+  }
+
+  assert {
     condition = (
       aws_lambda_function.dump_expiry["purge"].handler == "dumps.purge_handler" &&
       aws_lambda_function.dump_expiry["watch"].handler == "dumps.watch_handler" &&

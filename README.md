@@ -345,8 +345,7 @@ its origin or deletion fails. It also fails if a snapshot lacks its original cre
 snapshot holds data older than 21 days, or if a snapshot came from a restored
 database whose rows may predate the restore. If a restored database takes over the `family-prod` name,
 reconcile pending deletions against the restore point before resuming releases. RDS snapshot times
-alone cannot establish the age of restored rows. Give snapshots copied outside `us-west-1` their
-own deletion deadline to meet the 37-day promise. It reaches the owner through `family-alerts`, so turn
+alone cannot establish the age of restored rows. It reaches the owner through `family-alerts`, so turn
 `family_prod_alerts_enabled` on before production holds real data.
 
 Before the first release, check:
@@ -1441,8 +1440,11 @@ Record these results before public traffic:
    role is refused one that is not. Then test each alarm by itself, on synthetic data, and let
    it return to OK before the next: `aws cloudwatch set-alarm-state` shows that each one
    reaches the owner on both channels; a purge without its permission raises
-   `dump-purge-failed`; a watcher whose schedule is off raises both `dump-unwatched`; and a
-   test copy of the functions with a one-day limit raises `dump-overdue` in each Region.
+   `dump-purge-failed`; and a watcher whose schedule is off raises both `dump-unwatched`. For
+   `dump-overdue`, run a test copy of the watcher alone with `OVERDUE` set to one hour, over a
+   synthetic dump two hours old whose lock still holds, and see a count above 0 for each
+   bucket before the alarm. Also check that an administrator's copy of a dump, inside the
+   bucket or between the two, is refused, and that replication still arrives.
 
 [AWS RDS cross-region backup support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.RDS_Fea_Regions_DB-eng.Feature.CrossRegionAutomatedBackups.html)
 and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/how-to-set-lifecycle-configuration-intro.html)

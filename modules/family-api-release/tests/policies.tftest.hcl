@@ -36,6 +36,7 @@ mock_provider "github" {}
 mock_provider "archive" {}
 
 variables {
+  alarm_topic_arn    = "arn:aws:sns:us-west-1:111122223333:example-alerts"
   region             = "us-west-1"
   account_id         = "111122223333"
   staging_account_id = "333322221111"
@@ -358,4 +359,10 @@ run "old_database_copies_are_deleted_or_reported" {
     )
     error_message = "A day without a clean run must raise the alarm."
   }
+}
+
+run "an_old_snapshot_has_somebody_to_be_told_to" {
+  command = plan
+  variables { alarm_topic_arn = null }
+  expect_failures = [var.alarm_topic_arn]
 }

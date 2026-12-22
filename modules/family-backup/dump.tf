@@ -132,7 +132,7 @@ resource "aws_s3_bucket_policy" "dump_primary" {
     Version = "2012-10-17"
     Statement = concat(
       [for statement in local.bucket_tls : merge(statement, { Resource = [local.dump_primary_arn, "${local.dump_primary_arn}/*"] })],
-      [merge(local.dump_version_deletion, { Resource = "${local.dump_primary_arn}/*" }), merge(local.dump_only_dumps, { NotResource = local.dump_primary_path })],
+      [merge(local.dump_version_deletion, { Resource = "${local.dump_primary_arn}/*" }), merge(local.dump_only_dumps, { NotResource = local.dump_primary_path }), merge(local.dump_only_writer, { Resource = "${local.dump_primary_arn}/*", Condition = { ArnNotEquals = { "aws:PrincipalArn" = aws_iam_role.dump_writer.arn } } })],
       [{
         Sid       = "AllowOnlyProductionDumpUpload"
         Effect    = "Allow"
@@ -153,7 +153,7 @@ resource "aws_s3_bucket_policy" "dump_recovery" {
     Version = "2012-10-17"
     Statement = concat(
       [for statement in local.bucket_tls : merge(statement, { Resource = [local.dump_recovery_arn, "${local.dump_recovery_arn}/*"] })],
-      [merge(local.dump_version_deletion, { Resource = "${local.dump_recovery_arn}/*" }), merge(local.dump_only_dumps, { NotResource = local.dump_recovery_path })],
+      [merge(local.dump_version_deletion, { Resource = "${local.dump_recovery_arn}/*" }), merge(local.dump_only_dumps, { NotResource = local.dump_recovery_path }), merge(local.dump_only_writer, { Resource = "${local.dump_recovery_arn}/*" })],
     )
   })
   depends_on = [module.dump_recovery]

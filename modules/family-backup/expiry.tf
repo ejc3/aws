@@ -35,6 +35,14 @@ locals {
     Principal = "*"
     Action    = ["s3:PutObject", "s3:ReplicateObject"]
   }
+  # On each bucket: only the nightly job uploads, and it can read nothing. Anyone else could copy an old dump under a new
+  # name, with a new date and a new lock. What S3 replicates between the two keeps its date, and is another action.
+  dump_only_writer = {
+    Sid       = "OnlyTheNightlyJobUploads"
+    Effect    = "Deny"
+    Principal = "*"
+    Action    = "s3:PutObject"
+  }
   # On each bucket: the purge alone deletes a version, and S3 refuses even it while the lock holds. An administrator who has
   # to remove one changes this in review. A bucket policy does not hold back lifecycle's own deletions.
   dump_version_deletion = {

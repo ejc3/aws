@@ -2,8 +2,11 @@
 # delete backups is worth more to steal. This function deletes them once the rollback window is past.
 variable "alarm_topic_arn" {
   type        = string
-  default     = null
-  description = "Where the snapshot alarm goes: A6's family-alerts topic, once it exists."
+  description = "Where the snapshot alarm goes: A6's family-alerts topic. Releases take snapshots, so they need somebody to tell of an old one."
+  validation {
+    condition     = can(regex("^arn:aws:sns:", var.alarm_topic_arn))
+    error_message = "Turn on family_prod_alerts_enabled first: nobody would be told of a snapshot kept too long."
+  }
 }
 
 resource "aws_cloudwatch_log_group" "snapshots" {
@@ -80,7 +83,7 @@ resource "aws_cloudwatch_metric_alarm" "snapshots" {
   threshold           = 1
   evaluation_periods  = 1
   treat_missing_data  = "breaching"
-  alarm_actions       = var.alarm_topic_arn[*]
+  alarm_actions       = [var.alarm_topic_arn]
   metric_query {
     id          = "clean"
     expression  = "FILL(runs, 0) - FILL(errors, 0)"
