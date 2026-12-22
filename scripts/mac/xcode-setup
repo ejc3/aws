@@ -5,13 +5,13 @@
 # others): `xcodebuild -runFirstLaunch` does, as an administrator. Until then `devicectl` asks for one and waits
 # (ejc3/aws#1414). launchd runs this as root at boot, when Xcode's version.plist or Info.plist changes, and every ten
 # minutes, because WatchPaths misses changes (on macOS 26, one made while a run was still ending). Installed, checked and
-# removed by ejc3/aws scripts/mac-setup.sh mini --xcode-setup.
+# removed from a separate local administrator account. The shared SSH login can check its status.
 #
 #   xcode-setup run --user NAME --xcode PATH    the daemon's entry
-#   xcode-setup install --commit SHA            for the user sudo was run by (SUDO_USER)
+#   xcode-setup install --commit SHA --user NAME   for the shared build account
 #   xcode-setup verify                          files and folders, the loaded job, and the self-test the daemon ran when it
 #                                               was installed; needs no root
-#   xcode-setup licence                         a person reads and accepts Xcode's licence, from the verified copy
+#   xcode-setup licence --user NAME             a person reads and accepts Xcode's licence, from the verified copy
 #   xcode-setup uninstall
 #
 # The bundle is NOT trusted: it sits in a folder the login user can write, so any path in it may be swapped at any time.
@@ -183,7 +183,7 @@ sub ask {
     return (absent => "no Xcode at $app") unless -d "$app/Contents";
     my $rc = xcodebuild($app, $user, $ASK, '-license', 'check');
     return (unknown => 'xcodebuild -license check did not answer') unless defined $rc;
-    return (licence => "this Xcode's licence has not been accepted; that is the owner's to do: scripts/mac-setup.sh mini --xcode-setup licence, from ejc3/aws") if $rc == 69;
+    return (licence => "this Xcode's licence has not been accepted; that is the owner's to do from a separate local administrator account (see README, Xcode updates on the mini)") if $rc == 69;
     return (unknown => "xcodebuild -license check exited $rc") if $rc;
     $rc = xcodebuild($app, $user, $ASK, '-checkFirstLaunchStatus');
     return (unknown => 'xcodebuild -checkFirstLaunchStatus did not answer') unless defined $rc;
@@ -465,7 +465,7 @@ sub not_mid_install {
 sub licence {
     fail('this needs a terminal: a person reads the licence and answers') unless -t STDIN && -t STDOUT;
     -d $DIR or fail('not installed');
-    my $app = login_user($ENV{SUDO_USER})->{home} . '/Applications/Xcode.app';
+    my $app = login_user(shift)->{home} . '/Applications/Xcode.app';
     sysopen($lock, "$DIR/lock", O_RDWR | O_CREAT, 0600) or fail("$DIR/lock: $!");
     flock($lock, LOCK_EX | LOCK_NB) or fail("the daemon is at work; run this again when it is done ($DIR/state)");
     print "xcode-setup: copying and verifying Xcode first; a minute or so\n";
@@ -486,7 +486,7 @@ sub licence {
 sub install {
     my $commit = shift;
     fail('--commit takes a full commit id') unless $commit =~ /^[0-9a-f]{40}$/;
-    my $user = login_user($ENV{SUDO_USER});
+    my $user = login_user(shift);
     my $app = "$user->{home}/Applications/Xcode.app";
     fail("no Xcode at $app") unless -d $app;
     for (@FOLDERS) { my $bad = locked_down($_); fail("$_ is not safe to install into: $bad") if $bad }
@@ -569,14 +569,14 @@ sub uninstall {
 my $cmd = shift @ARGV // '';
 my %o;
 while (@ARGV >= 2 && $ARGV[0] =~ /^--(user|xcode|commit)$/) { $o{$1} = $ARGV[1]; splice @ARGV, 0, 2 }
-my %need = (run => 'user xcode', install => 'commit', verify => '', licence => '', uninstall => '');
+my %need = (run => 'user xcode', install => 'commit user', verify => '', licence => 'user', uninstall => '');
 if (@ARGV || !exists $need{$cmd} || join(' ', sort keys %o) ne $need{$cmd}) {
-    print STDERR "usage: xcode-setup install --commit SHA | verify | licence | uninstall | run --user NAME --xcode PATH\n";
+    print STDERR "usage: xcode-setup install --commit SHA --user NAME | verify | licence --user NAME | uninstall | run --user NAME --xcode PATH\n";
     exit 2;
 }
 fail('run this as root') unless $> == $ROOT_UID || $cmd eq 'verify';
 if ($cmd eq 'run') { run($o{xcode}, login_user($o{user})) }
-elsif ($cmd eq 'install') { install($o{commit}) }
+elsif ($cmd eq 'install') { install($o{commit}, $o{user}) }
 elsif ($cmd eq 'verify') { verify() }
-elsif ($cmd eq 'licence') { licence() }
+elsif ($cmd eq 'licence') { licence($o{user}) }
 else { uninstall() }

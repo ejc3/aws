@@ -2502,24 +2502,49 @@ does (`xcodebuild -runFirstLaunch`, as an administrator), `devicectl` waits for 
 Xcode's `version.plist` or `Info.plist` changes, and every ten minutes, because launchd does miss changes. With nothing to do it
 asks Xcode two questions, as the login user, and logs nothing.
 
+From fcvm-arm, run the verifier and read the daemon’s latest state.
+
 ```bash
-scripts/mac-setup.sh mini --xcode-setup install "$(git rev-parse origin/main)"   # once; again to update it
-scripts/mac-setup.sh mini --xcode-setup verify                                   # proves it, without an Xcode update
-scripts/mac-setup.sh mini --xcode-setup licence                                  # only when it says a licence is waiting
-scripts/mac-setup.sh mini --xcode-setup uninstall
+scripts/mac-setup.sh mini --xcode-setup verify
 ssh mini 'cat /Library/com.ejc3.xcode-setup/state /Library/com.ejc3.xcode-setup/log'
 ```
 
-`install`, `licence` and `uninstall` ask for the mini's administrator password, or read it from stdin when stdin is not a
-terminal (`licence` needs a terminal). `install` sends the file as it is in that commit straight to root, so the login
-user never holds a copy it could change. It creates only `/Library/com.ejc3.xcode-setup` and
-`/Library/LaunchDaemons/com.ejc3.xcode-setup.plist`, and `uninstall` removes both. An ordinary `scripts/mac-setup.sh mini`
-cannot update it, and says when it is missing or not the same version.
+**Install or update from a separate local administrator account at the mini's console.** Use an administrator account whose
+home, shell startup files and private checkout of `ejc3/aws` are inaccessible to the shared build account, `ejcampbell`.
+Both `ssh mini` and `ssh mini-lan` enter the shared account. The remote setup command refuses all privileged operations.
+In the separate administrator's Terminal, run these commands from that checkout using the system Command Line Tools.
 
-**The password crosses the login account's own shell**, as with any `sudo` over SSH: sshd starts that shell, and it reads
-`~/.zshenv`, which every agent working on the mini can write, and whatever that file sources. A process already running as
-that account could read the password, answer `licence`'s question, or fake `verify`'s output. `verify` is a report from the
-mini, not proof against its own login account.
+```bash
+(
+  set -e
+  export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+  /usr/bin/git fetch origin main
+  commit=$(/usr/bin/git rev-parse FETCH_HEAD)
+  stage=$(/usr/bin/mktemp -d "$HOME/.xcode-setup.XXXXXXXX")
+  trap '/bin/rm "$stage/xcode-setup"; /bin/rmdir "$stage"' EXIT
+  /usr/bin/git show "$commit:scripts/mac/xcode-setup" > "$stage/xcode-setup"
+  /usr/bin/sudo /usr/bin/env -i /usr/bin/perl "$stage/xcode-setup" install --commit "$commit" --user ejcampbell
+)
+```
+
+The daemon and its records live in `/Library/com.ejc3.xcode-setup`. Its job definition lives in
+`/Library/LaunchDaemons/com.ejc3.xcode-setup.plist`. Install the current daemon before using the licence command below. If it reports a pending licence,
+read it and answer from the separate administrator account at the console.
+
+```bash
+/usr/bin/sudo /usr/bin/env -i TERM=xterm /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup licence --user ejcampbell
+```
+
+To uninstall the daemon, run this only when removal is intended.
+
+```bash
+/usr/bin/sudo /usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup uninstall
+```
+
+Ordinary `scripts/mac-setup.sh mini` installs the user tools and reports when the daemon needs an administrator update.
+The remote verification output comes through the shared login. A local administrator can independently run
+`/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify` at the console.
 
 - **A swapped bundle is never run as root.** The login user can write `~/Applications`, so checking the bundle there and
   then running it would leave a gap. The daemon copies the bundle into a folder only root can open (APFS clones: no extra
@@ -2530,7 +2555,7 @@ mini, not proof against its own login account.
   Xcode unpacked from a `.xip` by the login user is refused, because its files are not root's. The login user can always
   keep the daemon waiting, by holding a build slot or a phone; that costs them only their own phones.
 - **It never accepts a licence.** `-runFirstLaunch` would, so it runs only when `-license check` says the current one is
-  already accepted. Otherwise the state is `licence`, and the owner runs `--xcode-setup licence`, which shows it from the
+  already accepted. Otherwise the state is `licence`, and the owner uses the local licence command above to read it from the
   verified copy. `sudo xcodebuild -license` would run the login user's bundle as root.
 - **It waits** for running builds and claimed phones, for up to 55 minutes at a time, then again ten minutes later at most. After an hour
   of waiting, new `mac-build` jobs let it go first, each for an hour at most. While the components install (30 minutes at most), new `mac-build` jobs
@@ -2567,7 +2592,7 @@ scripts/mac-vm-setup.sh ci --lan mini-lan --runners
 ```
 
 The host's keys-only Remote Login drop-in needs sudo, which needs the mini's password: the connector script stops
-and prints the one command to type at the mini. Xcode's setup daemon needs it once too (`scripts/mac-setup.sh mini --xcode-setup install COMMIT`, above). Everything
+and prints the one command to type at the mini. For the Xcode setup daemon, use the separate local administrator procedure above. Everything
 else needs no password.
 
 #### Mac mini: what bit during setup (2026-11-14)

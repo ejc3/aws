@@ -23,11 +23,17 @@ await() {
 bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die "$!\n"' "$@"; }
 ask() { "$app/Contents/Developer/usr/bin/xcodebuild" "$@"; }
 
-# "ssh mini CMD" is this machine's login shell, as sshd would start it.
-mkdir "$work/bin"
-printf '#!/bin/bash\nfor c; do :; done\nexec /bin/zsh -c "$c"\n' > "$work/bin/ssh"
-chmod 755 "$work/bin/ssh"
-setup() { PATH="$work/bin:$PATH" "$root/scripts/mac-setup.sh" mini --xcode-setup "$@" < /dev/null; }
+# The documented local administrator steps, using only this disposable runner's passwordless sudo.
+setup() {
+  case "$1" in
+    install)
+      git -C "$root" show "$2:scripts/mac/xcode-setup" > "$work/xcode-setup"
+      sudo -n /usr/bin/env -i /usr/bin/perl "$work/xcode-setup" install --user "$(id -un)" --commit "$2" ;;
+    verify) /usr/bin/env -i /usr/bin/perl "$dir/xcode-setup" verify ;;
+    uninstall) sudo -n /usr/bin/env -i /usr/bin/perl "$dir/xcode-setup" uninstall ;;
+    *) return 2 ;;
+  esac
+}
 
 step "The mini before an update: an older Xcode in ~/Applications, every file root's, and its components"
 sw_vers

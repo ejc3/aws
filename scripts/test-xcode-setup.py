@@ -5,9 +5,7 @@ refusing: the stand-in xcodebuild logs every call with the path it was run from,
 log says, not what the code intends."""
 
 from pathlib import Path
-import base64
 import fcntl
-import gzip
 import hashlib
 import os
 import plistlib
@@ -98,7 +96,7 @@ class MadeUpMac(unittest.TestCase):
         self.make_xcode()
         self.answer(licence=0, first=69)
         self.env = dict(os.environ, XCODE_SETUP_TEST_ROOT=str(self.t), XCODE_SETUP_TEST_WAIT="0", XCODE_SETUP_TEST_POLL="1",
-                        SUDO_USER=ME, HOME=str(self.home))
+                        SUDO_USER="separate-administrator", HOME=str(self.home))
         for k in ("MAC_BUILD_SLOT", "MAC_STATE_DIR", "MAC_DEVICE_DIR"):
             self.env.pop(k, None)
 
@@ -242,7 +240,7 @@ class Licence(MadeUpMac):
 
 
     def test_accepting_one_takes_a_person_at_a_terminal(self):
-        r = self.tool("licence")
+        r = self.tool("licence", "--user", ME)
         self.assertEqual(r.returncode, 1)
         self.assertIn("this needs a terminal", r.stderr)
         self.assert_nothing_ran_as_root()
@@ -257,15 +255,15 @@ class Licence(MadeUpMac):
 
     def test_a_person_accepts_it_from_the_verified_copy_only(self):
         self.script("bin/launchctl", "#!/bin/sh\nexit 0\n")
-        self.assertEqual(self.at_a_terminal("licence"), 0)
+        self.assertEqual(self.at_a_terminal("licence", "--user", ME), 0)
         self.assertEqual(self.calls()[0], "copy -license")
         # Not accepted, or no clear answer: not a success.
         for answer in (69, 1):
             self.answer(licence=answer)
-            self.assertEqual(self.at_a_terminal("licence"), 1)
+            self.assertEqual(self.at_a_terminal("licence", "--user", ME), 1)
         self.make_xcode(signer=None)
         (self.t / "calls").unlink()
-        self.assertEqual(self.at_a_terminal("licence"), 1)
+        self.assertEqual(self.at_a_terminal("licence", "--user", ME), 1)
         self.assertEqual(self.calls(), [], "an unsigned one is not run to show its licence")
 
 
@@ -415,7 +413,7 @@ class Install(MadeUpMac):
         self.plist = self.t / "Library/LaunchDaemons/com.ejc3.xcode-setup.plist"
 
     def install(self):
-        r = self.tool("install", "--commit", COMMIT)
+        r = self.tool("install", "--user", ME, "--commit", COMMIT)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
@@ -473,7 +471,7 @@ class Install(MadeUpMac):
         self.install()
         with open(self.dir / "installing") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            for args in (("uninstall",), ("install", "--commit", COMMIT)):
+            for args in (("uninstall",), ("install", "--user", ME, "--commit", COMMIT)):
                 r = self.tool(*args)
                 self.assertEqual(r.returncode, 1)
                 self.assertIn("installing Xcode's components now", r.stderr)
@@ -576,7 +574,7 @@ class Install(MadeUpMac):
 
     def test_a_folder_others_may_write_is_not_installed_into(self):
         (self.t / "Library").chmod(0o775)
-        r = self.tool("install", "--commit", COMMIT)
+        r = self.tool("install", "--user", ME, "--commit", COMMIT)
         self.assertEqual(r.returncode, 1)
         self.assertIn("is not safe to install into: mode 0775", r.stderr)
         self.assertFalse(self.dir.exists() or self.plist.exists())
@@ -651,7 +649,7 @@ class RealRoot(unittest.TestCase):
 
     def test_as_root(self):
         # The seam names another folder; root ignores it.
-        out = self.chroot("/xcode-setup", "install", "--commit", COMMIT, SUDO_USER=self.USER, XCODE_SETUP_TEST_ROOT="/elsewhere")
+        out = self.chroot("/xcode-setup", "install", "--user", self.USER, "--commit", COMMIT, SUDO_USER="separate-administrator", XCODE_SETUP_TEST_ROOT="/elsewhere")
         self.assertIn("0755 root:root /Library/com.ejc3.xcode-setup/xcode-setup", out)
         self.chroot("/bin/launchctl", "kickstart")  # as launchd does on loading it: the self-test, then the install
         state = (self.root / "Library/com.ejc3.xcode-setup/state").read_text()
@@ -693,31 +691,22 @@ class Route(unittest.TestCase):
         return subprocess.run([str(ROOT / "scripts/mac-setup.sh"), *args], env=self.env, input="a-password\n", text=True,
                               capture_output=True, timeout=GUARD)
 
-    def test_install_sends_the_commits_own_file_and_leaves_stdin_to_sudo(self):
-        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-        blob = subprocess.run(["git", "-C", str(ROOT), "show", f"{head}:scripts/mac/xcode-setup"], check=True, capture_output=True).stdout
-        r = self.setup_("mini", "--xcode-setup", "install", head)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        remote = (self.t / "args").read_text().split("\0")[-2]
-        self.assertTrue(remote.startswith('/usr/bin/sudo -k -S -p "" /bin/sh -c '), remote[:80])
-        payload, digest, commit = re.search(r"xcode-setup '([A-Za-z0-9+/=]+)' ([0-9a-f]{64}) ([0-9a-f]{40})$", remote).groups()
-        self.assertEqual(gzip.decompress(base64.b64decode(payload)), blob)
-        self.assertEqual((digest, commit), (hashlib.sha256(blob).hexdigest(), head))
-        self.assertEqual((self.t / "stdin").read_text(), "a-password\n", "stdin is sudo's")
-        self.assertNotIn("a-password", remote + r.stdout + r.stderr)
-        subprocess.run(["sh", "-n", "-c", remote], check=True)
+    def test_privileged_operations_stop_before_ssh(self):
+        for args in (("install", COMMIT), ("licence",), ("uninstall",)):
+            with self.subTest(action=args[0]):
+                result = self.setup_("mini", "--xcode-setup", *args)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("separate local administrator", result.stderr)
+                self.assertFalse((self.t / "args").exists())
 
-    def remote(self, *args):
-        self.assertEqual(self.setup_("mini", "--xcode-setup", *args).returncode, 0)
-        return (self.t / "args").read_text().split("\0")[-2]
-
-    def test_verify_takes_no_password_and_uninstall_does(self):
-        self.assertEqual(self.remote("verify"), "/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify")
+    def test_verify_closes_stdin_and_disables_a_tty(self):
+        result = self.setup_("mini", "--xcode-setup", "verify")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = (self.t / "args").read_text().split("\0")
+        self.assertIn("-T", args)
+        self.assertIn("BatchMode=yes", args)
+        self.assertEqual(args[-2], "/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify")
         self.assertEqual((self.t / "stdin").read_text(), "")
-        remote = self.remote("uninstall")
-        self.assertTrue(remote.startswith('/usr/bin/sudo -k -S -p "" /bin/sh -c ') and remote.endswith(" xcode-setup uninstall"), remote)
-        self.assertEqual((self.t / "stdin").read_text(), "a-password\n")
-        subprocess.run(["sh", "-n", "-c", remote], check=True)
 
     def test_anything_else_is_refused(self):
         for args in (["mac", "--xcode-setup", "verify"], ["mini", "--xcode-setup"], ["mini", "--xcode-setup", "install"],

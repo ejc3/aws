@@ -161,10 +161,9 @@ sub components_missing {
         %d = map { /^(\w+)=(.*)$/ ? ($1 => $2) : () } <$fh>;
     }
     my $why = $unclear ? "Xcode's setup is incomplete, and it did not say whether its licence is accepted (`xcodebuild -license check`)"
-        : $licence ? "Xcode's new licence has not been accepted, so its components cannot be installed: the owner accepts it with "
-            . (%d ? '`scripts/mac-setup.sh mini --xcode-setup licence`, from ejc3/aws' : '`sudo xcodebuild -license`')
+        : $licence ? "Xcode's new licence has not been accepted. The owner accepts it from a separate local administrator account (see README, Xcode updates on the mini)."
         : "Xcode's components are not installed, as after an update: "
-            . (%d ? 'the setup daemon com.ejc3.xcode-setup installs them by itself' : 'an administrator runs `sudo xcodebuild -runFirstLaunch`');
+            . (%d ? 'the setup daemon com.ejc3.xcode-setup installs them by itself' : 'a local administrator must finish Xcode setup');
     $why .= "; it last said: $d{state}: $d{detail}" if !$licence && $d{state} && $d{detail};
     return [$licence ? 'licence' : 'components', $why];
 }

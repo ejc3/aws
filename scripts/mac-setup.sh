@@ -18,10 +18,7 @@
 #   scripts/mac-setup.sh mac --artifact-cleaner-only     install only the MacBook Scratch cleaner
 #   scripts/mac-setup.sh mini      the mini: private workspaces, the shared build slots, the iOS app toolchain on the
 #                                  host (scripts/mac/ios-toolchain.zsh) and its ~/AGENTS.md (mac-agents-md, hourly)
-#   scripts/mac-setup.sh mini --xcode-setup install COMMIT | verify | licence | uninstall
-#                                  the mini's root daemon that finishes Xcode's setup after an update
-#                                  (scripts/mac/xcode-setup). All but verify need an administrator: they ask for the
-#                                  mini's password, or read it from stdin when stdin is not a terminal
+#   scripts/mac-setup.sh mini --xcode-setup verify   read the root daemon's status as the shared login
 #
 # Idempotent; it replaces files and never restarts, kills or relaunches anything, except that --update-peekaboo quits a
 # running Peekaboo of another version, installs the pinned one and reopens it. The macOS privacy grants Peekaboo needs
@@ -30,39 +27,20 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")/mac" && pwd)
 usage() { echo "usage: scripts/mac-setup.sh [SSH_ALIAS] [--update-peekaboo | --artifact-cleaner-only]
-       scripts/mac-setup.sh mini --xcode-setup install COMMIT | verify | licence | uninstall" >&2; exit 2; }
+       scripts/mac-setup.sh mini --xcode-setup verify" >&2; exit 2; }
 
-# The daemon goes from the named commit straight to root, as an argument: it is never a file the login user could change
-# between a check and its use. Root checks its sha256, runs its installer, and keeps nothing else. The password does pass
-# through that account's own shell (sshd starts it, and it reads ~/.zshenv), as for any sudo over ssh: whoever controls the
-# account at that moment could read it. So only install, licence and uninstall ask for it.
 if [[ ${2:-} = --xcode-setup ]]; then
   [[ $1 = mini ]] || usage
-  if [ -t 0 ]; then tty=-tt; sudo='/usr/bin/sudo -k'; else tty=-T; sudo='/usr/bin/sudo -k -S -p ""'; fi
-  case "$#:${3:-}" in
-    4:install)
-      [[ $4 =~ ^[0-9a-f]{40}$ ]] || { echo "mac-setup: install takes a full 40-character commit id" >&2; exit 2; }
-      work=$(mktemp -d)
-      trap 'rm -rf "$work"' EXIT
-      git -C "$here" show "$4:scripts/mac/xcode-setup" > "$work/xcode-setup"
-      payload=$(gzip -9nc "$work/xcode-setup" | base64 | tr -d '\n')
-      sum=$({ sha256sum "$work/xcode-setup" 2>/dev/null || shasum -a 256 "$work/xcode-setup"; } | cut -c1-64)
-      echo "mac-setup: scripts/mac/xcode-setup at $4, sha256 $sum" >&2
-      remote='exec </dev/null; set -eu; umask 077; d=$(/usr/bin/mktemp -d /private/var/root/xcode-setup.XXXXXXXX)
-trap "/bin/rm -rf $d" EXIT
-printf %s "$1" | /usr/bin/base64 -D | /usr/bin/gunzip > "$d/xcode-setup"
-[ "$(/usr/bin/shasum -a 256 < "$d/xcode-setup" | /usr/bin/cut -c1-64)" = "$2" ] || { echo "xcode-setup: it did not arrive intact" >&2; exit 1; }
-/usr/bin/env -i SUDO_USER="$SUDO_USER" /usr/bin/perl "$d/xcode-setup" install --commit "$3"'
-      ssh "$tty" -o ConnectTimeout=20 mini "$sudo /bin/sh -c '$remote' xcode-setup '$payload' $sum $4" ;;
-    3:verify)    # as the login user: no password
-      ssh -o BatchMode=yes -o ConnectTimeout=20 mini "/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify" </dev/null ;;
-    3:uninstall | 3:licence)
-      [ "$3" != licence ] || [ -t 0 ] || { echo "mac-setup: licence needs a terminal: a person reads it and answers" >&2; exit 2; }
-      remote='exec /usr/bin/env -i TERM=xterm SUDO_USER="$SUDO_USER" /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup "$1"'
-      ssh "$tty" -o ConnectTimeout=20 mini "$sudo /bin/sh -c '$remote' xcode-setup $3" ;;
+  case "${3:-}" in
+    verify)
+      [[ $# = 3 ]] || usage
+      exec ssh -T -o BatchMode=yes -o ConnectTimeout=20 mini \
+        '/usr/bin/env -i /usr/bin/perl /Library/com.ejc3.xcode-setup/xcode-setup verify' </dev/null ;;
+    install | licence | uninstall)
+      echo "mac-setup: use a separate local administrator account at the mini. See README, 'Xcode updates on the mini'." >&2
+      exit 2 ;;
     *) usage ;;
   esac
-  exit
 fi
 alias_=mac
 update=""

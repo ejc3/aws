@@ -1129,7 +1129,9 @@ class DeviceHealth(Base):
         self.assertIn("not claimed: Xcode's components are not installed", take.stderr)
         self.assertFalse((self.devices / self.UDID).exists())
         # Without the daemon, a person has to.
-        self.assertIn("sudo xcodebuild -runFirstLaunch", self.health(MAC_XCODE_SETUP_STATE="/nonexistent").stdout)
+        report = self.health(MAC_XCODE_SETUP_STATE="/nonexistent").stdout
+        self.assertIn("local administrator", report)
+        self.assertNotIn("sudo", report)
         # Installed: back to the list, with no trace of it.
         self.xcode(first=0)
         self.devicectl(self.phone())
@@ -1147,7 +1149,8 @@ class DeviceHealth(Base):
         self.devicectl(self.HUNG)
         self.xcode(first=69, licence=69)
         r = self.health()
-        self.assertIn("the owner accepts it with `sudo xcodebuild -license`", r.stdout)
+        self.assertIn("local administrator", r.stdout)
+        self.assertNotIn("sudo", r.stdout)
         self.assertNotIn("-runFirstLaunch", r.stdout)
         self.assertIsNone(self.helper.poll())
 
