@@ -1707,6 +1707,54 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.factory.executor_failure({"logs": {"groupName": "group", "streamName": "stream"}}),
                          ("viewer_path_failed", None, None))
 
+    def test_codebuild_phase_and_executor_exception_fill_failures_outside_builder_phases(self):
+        _, _, fleet_ssm = self.failure_fixture()
+        logs = Mock()
+        logs.get_log_events.return_value = {"events": [
+            {"message": "AttributeError: 'NoneType' object has no attribute 'get' private detail"},
+        ]}
+        orig_client = self.factory.client
+        self.factory.client = lambda service, *args, **kwargs: logs if service == "logs" else orig_client(service, *args, **kwargs)
+        self.factory.publish_failure(
+            {"request_id": INPUT_SHA, "status": "failed", "source_sha": SOURCE_SHA,
+             "message": "factory stopped or reached its fixed deadline"},
+            build={"buildStatus": "FAILED",
+                   "logs": {"groupName": "group", "streamName": "stream"},
+                   "phases": [
+                       {"phaseType": "SUBMITTED", "phaseStatus": "SUCCEEDED"},
+                       {"phaseType": "BUILD", "phaseStatus": "FAILED"},
+                       {"phaseType": "FINALIZING", "phaseStatus": "SUCCEEDED"},
+                   ]})
+        value = fleet_ssm.values["/fcvm-fleet/ami-factory-failure"]
+        self.assertEqual(value["codebuild_phase"], "BUILD")
+        self.assertEqual(value["executor_error"], "executor_exception")
+        self.assertIsNone(value["phase"])
+        self.assertNotIn("private", json.dumps(value))
+
+        # Without a matching Python exception in the log tail, fall back to the failed CodeBuild phase code.
+        logs.get_log_events.return_value = {"events": [{"message": "plain build log line with private text"}]}
+        self.factory.publish_failure(
+            {"request_id": INPUT_SHA, "status": "failed", "source_sha": SOURCE_SHA,
+             "message": "factory stopped or reached its fixed deadline"},
+            build={"buildStatus": "FAILED",
+                   "logs": {"groupName": "group", "streamName": "stream"},
+                   "phases": [
+                       {"phaseType": "DOWNLOAD_SOURCE", "phaseStatus": "FAILED"},
+                       {"phaseType": "UNKNOWN_PHASE", "phaseStatus": "FAILED"},
+                   ]})
+        value = fleet_ssm.values["/fcvm-fleet/ami-factory-failure"]
+        self.assertEqual(value["codebuild_phase"], "DOWNLOAD_SOURCE")
+        self.assertEqual(value["executor_error"], "codebuild_download_source_failed")
+        self.assertNotIn("private", json.dumps(value))
+
+        # A specific executor error is not overwritten by a later generic cleanup exception.
+        logs.get_log_events.return_value = {"events": [
+            {"message": "BuilderCommandFailed: host build failed"},
+            {"message": "OSError: cleanup private detail"},
+        ]}
+        self.assertEqual(self.factory.executor_failure({"logs": {"groupName": "group", "streamName": "stream"}}),
+                         ("builder_command_failed", None, None))
+
     def test_publisher_rollback_reports_once_during_repeated_cleanup(self):
         for lease_expired in (False, True):
             with self.subTest(lease_expired=lease_expired):
