@@ -22,15 +22,18 @@ class DolphinRegionScpTests(unittest.TestCase):
         types = re.search(r"enabled_policy_types\s*=\s*\[(.*?)\]", ORG).group(1)
         self.assertEqual(re.findall(r'"([A-Z_]+)"', types), ["AISERVICES_OPT_OUT_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"])
 
-    def test_a_resource_control_policy_is_never_for_the_whole_organization(self):
-        # Each names one account, so that a mistake in one reaches no other project.
-        everything = {p: p.read_text() for p in ROOT.rglob("*.tf") if ".terraform" not in p.parts}
-        for path, text in everything.items():
-            for name in re.findall(r'resource "aws_organizations_policy" "(\w+)" \{(?:(?!\n\}).)*?"RESOURCE_CONTROL_POLICY"', text, re.S):
-                targets = re.findall(r"policy_id\s*=\s*aws_organizations_policy\.%s\.id\s+target_id\s*=\s*(\S+)" % name, text)
-                self.assertTrue(targets, (path.name, name))
-                for target in targets:
-                    self.assertRegex(target, r"account_id$|_account\.\w+\.id$", (path.name, name))
+    def test_resource_control_policies_are_only_where_they_have_been_reviewed(self):
+        # One on the root or on an OU would reach every project. This does not try to read Terraform: the words, or a
+        # policy whose type is not written out, may be in these files alone. A file is added here in the change that
+        # brings its policy, with a test of its own that it names one account and only that account's resources.
+        reviewed = {"security-organization.tf"}
+        texts = {str(p.relative_to(ROOT)): p.read_text() for pattern in ("*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json")
+                 for p in ROOT.rglob(pattern) if ".terraform" not in p.parts}
+        self.assertEqual({name for name, text in texts.items() if re.search("resource_control_policy", text, re.I)}, reviewed)
+        for name, text in texts.items():
+            policies = len(re.findall(r"\baws_organizations_policy\b(?!\s*\.)[\"\s]+[\w\"-]+\s*\{", text))
+            written = len(re.findall(r"^\s*type\s*=\s*\"[A-Z_]+_POLICY\"\s*$", text, re.M))
+            self.assertEqual(policies, written, f"{name}: each organization policy has its type written out, on a line of its own")
 
     def test_attached_to_the_dolphin_ou_and_nowhere_else(self):
         att = block("aws_organizations_policy_attachment", "dolphin_region_deny")

@@ -4551,19 +4551,20 @@ resources' own policies say. Its first use is Family's lock tables (`modules/fam
   your own, ["all your existing IAM permissions continue to operate as they did"](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps_evaluation.html).
 - **It never reaches** the management account's own resources, or calls that a service-linked role makes
   ([AWS](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html)).
-- **Each policy of this kind names one account,** never the root or an OU. A test refuses any other.
+- **Each policy of this kind is for one account,** never the root or an OU. A test lists the files that may have one, and each
+  comes with a test of its own.
 
 **Apply it by itself.** The plan must show one change, `aws_organizations_organization.security` updated in place, with
 `RESOURCE_CONTROL_POLICY` added and nothing taken away. The provider then makes one call, `EnablePolicyType`.
 
-**Check an account that has nothing to do with it, before and after,** for example Dolphin's, with its own role. Keep both answers, and
-compare them:
+**Check an account that has nothing to do with it, before and after,** for example Dolphin's, with its own role. Name things that the
+role can really reach today. Each call has to succeed before the change, and give the same answer after it:
 
 ```bash
-aws sts get-caller-identity
 aws s3api get-bucket-location --bucket <one of its buckets>
-aws dynamodb list-tables --region us-west-2 --max-items 1
-aws secretsmanager list-secrets --region us-west-2 --max-items 1 --query 'SecretList[].ARN'
+aws dynamodb describe-table --region <region> --table-name <one of its tables> --query Table.TableArn
+aws secretsmanager describe-secret --region <region> --secret-id <one of its secrets> --query ARN    # never its value
+aws kms describe-key --region <region> --key-id <one of its keys> --query KeyMetadata.Arn
 ```
 
 Then see that something which crosses accounts still works, since that is what this kind of policy could stop: the next
@@ -4578,7 +4579,8 @@ aws organizations list-policies-for-target --filter RESOURCE_CONTROL_POLICY --ta
 **To turn it off,** first take away whatever uses it, then take `RESOURCE_CONTROL_POLICY` out of the list and apply. AWS [detaches every
 policy of that kind and does not delete them](https://docs.aws.amazon.com/organizations/latest/userguide/disable-policy-type.html), so after turning it on again, apply
 to attach them again. In an emergency, one call from the management
-account does it: `aws organizations disable-policy-type --root-id <root> --policy-type RESOURCE_CONTROL_POLICY`. Once Family's lock
+account does it: `aws organizations disable-policy-type --root-id <root> --policy-type RESOURCE_CONTROL_POLICY`. AWS does that in the background: it is
+done when `aws organizations list-roots` no longer lists the kind, and only then does the call that was refused get tried again. Once Family's lock
 tables rely on it, that opens them to a mistake in their own policies, so put it back the same day.
 **Never take out `SERVICE_CONTROL_POLICY`:** it would detach every account's guard at once.
 
