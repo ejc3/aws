@@ -739,9 +739,14 @@ class DecisionTests(Fixture):
         for _ in range(8):
             self.tidy(1)
         self.later += DAY
-        with mock.patch.object(WORKER, "clock_agrees", return_value=False):
-            WORKER.watch(self.home, self.uid)
-        self.assertEqual(len(self.list()), 1)
+        real = WORKER.run
+        for answer in ({"return_value": None}, {"side_effect": WORKER.Incomplete("command timed out")}):
+            asked = mock.Mock(**answer)
+            with mock.patch.object(WORKER, "run", lambda home, argv, *args, asked=asked, **options:
+                                   asked() if argv[-1] == "rate_limit" else real(home, argv, *args, **options)):
+                WORKER.watch(self.home, self.uid)
+            asked.assert_called_once()
+            self.assertEqual(len(self.list()), 1)
 
     def test_a_process_that_exits_during_the_look_does_not_stop_it(self):
         proc = self.process(namespace="mnt:[2]")
@@ -903,25 +908,23 @@ class DecisionTests(Fixture):
             closed.chmod(0)
             self.addCleanup(closed.chmod, 0o700)
         self.assertEqual(len(self.list()), 1)
+        # Open to a group, it may be open to the account: that cannot be told here, so it stops the listing.
+        for unclear in (database, tool):
+            unclear.chmod(0o050)
+            with self.assertRaises(WORKER.Incomplete):
+                self.listing()
+            unclear.chmod(0)
         tool.chmod(0o700)
         self.assertEqual(self.listing()["kept"], {"claimed": 1})
 
-    def test_an_old_entry_is_passed_over_by_its_date_only_if_every_date_in_it_is_old(self):
+    def test_a_date_inside_an_entry_is_not_the_entry_s_own(self):
         self.finished("feature")
         file = self.home / ".claude/projects/x/s.jsonl"
-        self.session({"type": "assistant", "message": {"content": "in feature"}}, when=self.later - 20 * DAY)
-        old = file.read_text()
+        call = {"type": "tool_use", "id": "t1", "input": {"command": "cd feature", "timestamp": "2020-01-01T00:00:00Z"}}
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps({"type": "api-request-blob", "message": {"content": [call]}}) + "\n")
         os.utime(file, (self.later, self.later))
-        with mock.patch.object(WORKER, "said", side_effect=AssertionError("parsed an old entry")):
-            self.assertEqual(len(self.list()), 1)
-        # Dated in another way, or also with a recent date, it is read, and what cannot be dated counts.
-        for line in (re.sub(r'"timestamp": "[^"]*"', '"timestamp": 17', old),
-                     old.replace("{", '{"snapshot": {"timestamp": "%s"}, ' % time.strftime(
-                         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.later)), 1).replace('"assistant"', '"assistant", "x": 1')
-                     .replace('"timestamp": "20', '"timestamp": "x20', 2).replace('"timestamp": "x20', '"timestamp": "20', 1)):
-            file.write_text(line)
-            os.utime(file, (self.later, self.later))
-            self.assertEqual(self.listing()["kept"], {"claimed": 1}, line)
+        self.assertEqual(self.listing()["kept"], {"claimed": 1})
 
     def test_a_record_larger_than_the_limit_is_read_line_by_line(self):
         self.finished("feature")

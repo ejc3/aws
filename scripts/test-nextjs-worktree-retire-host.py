@@ -160,6 +160,35 @@ class HostCleanup(unittest.TestCase):
                              ["--watch", "--tidy", "--list", "--remove", "--clean-builds"])
             self.assertEqual({mode for account, mode in asked if account == "ejc3"}, {fails[0][1]})
 
+    def test_a_watch_that_could_not_be_restarted_keeps_the_account(self):
+        # A host process is there at the look before the first removal only, and the restart fails.
+        def main(looks, clock=None):
+            asked = []
+
+            def query(account, mode, *rest):
+                asked.append(mode)
+                if mode == "--unwatch":
+                    raise host.AccountWorkerFailed("no")
+                return {"--list": self.listed(("a" * 64, 1), ("b" * 64, 2)), "--remove": {"status": "held"},
+                        "--tidy": dict.fromkeys(host.TIDY_KEYS, 0)}.get(mode, {})
+
+            looks = iter(looks)
+            with patch.object(sys, "argv", ["driver", "--apply", "--removals-approved", "yes"]), patch.object(
+                host.os, "geteuid", return_value=0), patch.object(host, "pressured", return_value=False), patch.object(
+                host, "managed_accounts", return_value=["ejc3"]), patch.object(
+                host, "host_busy_accounts", side_effect=lambda names: set(names) if next(looks, False) else set()
+            ), patch.object(host, "query_worker", query), patch.object(
+                host.time, "monotonic", side_effect=clock or time.monotonic
+            ), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                host.main()
+            return asked
+
+        self.assertEqual(main([False, False, False, True]), ["--watch", "--tidy", "--list", "--unwatch"])
+        # It is asked for even once the run's time is up.
+        now = iter([0])
+        self.assertEqual(main([True], lambda: next(now, host.RUN_SECONDS)), ["--unwatch"])
+
     def test_no_worker_starts_once_the_run_s_time_is_up(self):
         for calls in range(1, 8):
             now = iter([0] * calls)

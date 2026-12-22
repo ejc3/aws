@@ -371,7 +371,10 @@ def remote_url(origin):
 
 def clock_agrees(home):
     """False when GitHub cannot be asked (then nothing goes); raises Incomplete when the clocks differ."""
-    headers = run(home, ["/usr/bin/gh", "api", "--hostname", "github.com", "--include", "rate_limit"], timeout=30)
+    try:
+        headers = run(home, ["/usr/bin/gh", "api", "--hostname", "github.com", "--include", "rate_limit"], timeout=30)
+    except Incomplete:
+        headers = None  # no answer in time
     if headers is None:
         return False
     check_clock(headers)
@@ -1317,20 +1320,15 @@ def said(entry):
         yield entry
 
 
-# The day of each "timestamp" in a JSON line, empty for one written in another way; the ids of its tool calls.
-STAMP_DAY = re.compile(rb'"timestamp"(?: ?: ?"([0-9]{4}-[0-9]{2}-[0-9]{2})T)?')
-CALL_ID = re.compile(rb'"id" ?: ?"([^"\\]+)"')
-
-
 def spoken(entry):
     return "\n".join(said(entry)).encode("utf-8", "surrogatepass")
 
 
 def tool_calls(entry):
-    """{id: bytes} of the tool calls in one Claude Code record."""
+    """{id: call} of the tool calls in one Claude Code record."""
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    return {block["id"]: spoken(block) for block in content if isinstance(block, dict)
+    return {block["id"]: block for block in content if isinstance(block, dict)
             and block.get("type") == "tool_use" and isinstance(block.get("id"), str)} if isinstance(content, list) else {}
 
 
@@ -1344,6 +1342,15 @@ def named_in(data, names):
         for word in set(re.findall(rb"[A-Za-z0-9._-]+", text)):
             found |= {word, word.strip(b"."), word.strip(b"-")} & names
     return found
+
+
+def closed(path):
+    """Nobody but another owner can use it. One that lets a group in might be open to the account through that."""
+    try:
+        return not (os.stat(path).st_mode & 0o070
+                    or any(os.access(path, way, effective_ids=True) for way in (os.R_OK, os.X_OK)))
+    except OSError:
+        return False
 
 
 def crontab(home, uid):
@@ -1375,7 +1382,7 @@ def claims(home, uid, device, wanted, since):
     recent, settings = [], []
 
     def fail(error):
-        if not isinstance(error, FileNotFoundError) and not (group is settings and isinstance(error, PermissionError)):
+        if not isinstance(error, FileNotFoundError) and not (group is settings and closed(error.filename)):
             raise Incomplete("session records could not be read") from error
 
     with as_owner():
@@ -1399,8 +1406,8 @@ def claims(home, uid, device, wanted, since):
                         continue
                     if group is settings and info.st_size > SETTING_LIMIT and file.name != ".claude.json":
                         continue  # a program, not a script
-                    if group is settings and not os.access(file, os.R_OK, effective_ids=True):
-                        continue  # closed to the account, so nothing it runs can use it
+                    if group is settings and closed(file):
+                        continue  # nothing the account runs can use it
                     if stat.S_ISREG(info.st_mode) and (group is settings or info.st_mtime >= since):
                         group.append((file, info.st_mtime))
                     if len(group) > SESSION_FILES:
@@ -1426,8 +1433,6 @@ def claims(home, uid, device, wanted, since):
         files = [os.fspath(f) for f, _ in group]
         for start in range(0, len(files), 500):
             hits += grep(["-l", "-Z"], files[start:start + 500]).split(b"\0")[:-1]
-    # The day before the cutoff's, whatever the time zone of an entry.
-    oldest = time.strftime("%Y-%m-%d", time.gmtime(since - 86400)).encode()
     for hit in map(os.fsdecode, hits):
         if Path(hit) not in changed:
             found |= named_in(grep(["-h"], [hit], STORE_LIMIT), names)
@@ -1442,10 +1447,6 @@ def claims(home, uid, device, wanted, since):
             # Line by line: one session's record can be gigabytes.
             if not names - found:
                 return
-            days = STAMP_DAY.findall(line)
-            if days and max(days) < oldest and min(days):
-                dated.update(map(os.fsdecode, CALL_ID.findall(line)))
-                return  # too old whatever it says: most of a long record, and parsing it all takes minutes
             entry = None
             try:
                 entry = json.loads(line)
@@ -1453,7 +1454,7 @@ def claims(home, uid, device, wanted, since):
                 if entry["type"] == "api-request-blob":
                     # Claude Code's undated second copy of a message. What an agent did is also in a dated
                     # entry of the same file, which holds the same name; a call that is not counts below.
-                    copies.update((call, named_in(said_there, names)) for call, said_there in calls.items())
+                    copies.update((call, named_in(spoken(block), names)) for call, block in calls.items())
                     return
                 dated.update(calls)
                 stamp = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
@@ -1483,7 +1484,7 @@ def links_into(home, places):
 
     def fail(error):
         # A folder closed to the account, such as a container's database, holds no link it could follow either.
-        if not isinstance(error, (FileNotFoundError, NotADirectoryError, PermissionError)):
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)) and not closed(error.filename):
             raise Incomplete("links could not be read") from error
 
     with as_owner():

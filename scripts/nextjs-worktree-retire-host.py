@@ -360,11 +360,11 @@ def main():
             found = host_busy_accounts(names)
             for account in sorted(found) if args.apply else ():
                 try:
-                    query(account, "--unwatch")
+                    query_worker(account, "--unwatch")  # even when the run's time is up
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"nextjs-worktree-prune: {account}'s watch not restarted ({type(error).__name__})")
                     incomplete.add(account)
-            return found
+            return found | incomplete & set(names)  # its watch still counts, wrongly: nothing of it may go
 
         # The looks first, for every account: an hour without one starts an account's watch again.
         # Then nothing may stay half done, or held past its time.
