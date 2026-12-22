@@ -346,10 +346,13 @@ runs twice a day and ends every manual snapshot:
   notice time left. A copy already due gets notice and is deleted in the same run unless held. RDS preserves
   `OriginalSnapshotCreateTime` across copies. If that time is missing and RDS identifies a copy, cleanup reports an error
   for immediate source verification. If neither the original time nor a source is available, the unknown-age alarm calls
-  for the same verification and the ordinary manual cleanup remains a backstop based on the local timestamp.
+  for the same verification and ordinary manual cleanup uses the local timestamp as a backstop. To keep it beyond that
+  deadline during an incident, set both the hold reason and the owner's end date.
 - **To hold one for a real incident,** tag it `family-snapshot-hold` with the reason as the value. A tag with no reason holds nothing.
-  RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires twice a day.
-  **The hold ends by itself when the snapshot is 28 days old,** and it is deleted: past that, it would keep what people deleted beyond
+  Apply the hold before cleanup is due. RDS can take several minutes to use changed tags for authorization, and a hold
+  added during deletion can arrive too late. The expiry function reports active holds twice a day through
+  `family-prod-snapshot-held`. [RDS tagging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html)
+  **For a snapshot of `family-prod` with a known original date, the ordinary hold ends at 28 days.** Beyond that it would keep what people deleted past
   the 37 days Family promises. While one is held it already keeps a connected calendar's events past their 14.
 - **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
   `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
