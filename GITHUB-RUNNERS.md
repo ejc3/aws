@@ -1036,8 +1036,9 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     sees that a job's host was taken by a sibling. It reads the queued runs first, oldest first, and on 2026-12-22 at least
     71 old ones stood there (Mac jobs waiting for a Mac, and runs weeks old with no job in them), so replaying that
     morning's outage #1445 still never got past them. The tick now remembers each run it read to the end with no
-    unfinished job of ours in it (`quiet/<repo>` in the budget table, with the run's `updated_at`) and does not read it
-    again until it changes, or for 30 minutes, and then after every other run. The replay is
+    unfinished job of ours in it (`quiet/<repo>` in the budget table). Those no longer stand first: up to 6 a tick are read
+    again in turn, 2 of them before the other runs, because such a run can get a job of ours later and GitHub does not
+    always move its `updated_at` then. One whose `updated_at` did move is read at once. The replay is
     `scripts/test-app-runner-replay.py`.
   - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
     The front received GitHub's deliveries and was never throttled. This function runs one

@@ -2247,6 +2247,62 @@ class TickTests(unittest.TestCase):
         self.assertEqual(set(found), {"51"})
         self.assertFalse(complete[0])
 
+    def quiet_run(self, app, run, read_ago):
+        """A queued run of DOLPHIN's that the tick read before, `read_ago` seconds since, with nothing of ours in it."""
+        app.github.runs.setdefault((DOLPHIN, "queued"), []).append(run)
+        app.github.jobs[run] = [{"id": run * 10, "status": "queued", "labels": ["self-hosted", "macOS"]}]
+        stored = app.fake_dynamo.state.get(f"quiet/{DOLPHIN}", {"runs": {"S": "{}"}})
+        runs = {**json.loads(stored["runs"]["S"]), str(run): [None, int(NOW.timestamp()) - read_ago]}
+        app.fake_dynamo.state[f"quiet/{DOLPHIN}"] = {"group": {"S": f"quiet/{DOLPHIN}"}, "runs": {"S": json.dumps(runs)}}
+
+    def test_a_quiet_run_that_cannot_be_read_again_costs_the_repo_nothing(self):
+        app, ec2, *_ = load_app()
+        self.queued_run(app, run=5, jobs=(51,))
+        self.quiet_run(app, 4, read_ago=3600)
+        fake = app.github
+        def failing(method, path, pat, body=None):
+            if "/runs/4/jobs" in path:
+                raise urllib.error.HTTPError(path, 502, "bad gateway", {}, None)
+            return fake(method, path, pat, body)
+        app.github = failing
+        self.tick(app)
+        self.assertEqual(self.launched_jobs(ec2), ["51"])
+
+    def test_a_queue_with_a_quiet_run_long_unread_was_not_read_to_the_end(self):
+        app, *_ = load_app()
+        for run in range(1, 10):
+            self.quiet_run(app, run, read_ago=3600)
+        complete = [False]
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+            self.assertFalse(complete[0], "3 of the 9 have waited for their turn for an hour")
+            app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", complete)
+        self.assertTrue(complete[0])
+
+    def test_a_failed_read_of_the_quiet_runs_does_not_erase_them(self):
+        app, *_ = load_app()
+        for run in range(1, 5):
+            self.quiet_run(app, run, read_ago=60)
+        before = json.dumps(app.fake_dynamo.state[f"quiet/{DOLPHIN}"])
+        get = app.fake_dynamo.get_item
+        def failing(**kw):
+            if kw["Key"].get("group", {}).get("S", "").startswith("quiet/"):
+                raise RuntimeError("throttled")
+            return get(**kw)
+        app.fake_dynamo.get_item = failing
+        self.tick(app)
+        self.assertEqual(json.dumps(app.fake_dynamo.state[f"quiet/{DOLPHIN}"]), before)
+
+    def test_a_run_whose_job_is_on_our_host_is_not_quiet_whatever_its_labels(self):
+        app, *_ = load_app()
+        app.github.runs[(DOLPHIN, "in_progress")] = [6]
+        app.github.jobs[6] = [{"id": 61, "status": "in_progress", "runner_name": "i-0abc", "labels": ["self-hosted", "dolphin"]}]
+        for _ in range(2):
+            running_on = {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                app.tick_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT", [False], running_on)
+            self.assertEqual(running_on, {"i-0abc": "61"})
+
     def test_a_job_whose_launch_raises_neither_stops_its_repo_nor_is_saved_for_the_tick(self):
         app, ec2, *_ = load_app()
         self.queued_run(app, run=5, jobs=(51, 52))

@@ -246,7 +246,8 @@ class Pool:
                 state = "completed" if states == {"completed"} else "queued" if states == {"queued"} else "in_progress"
                 if state == m.group(1):
                     listed.append({"id": run, "status": state, "created_at": iso(min(j.created for j in held)),
-                                   "updated_at": iso(max(j.created for j in held))})
+                                   # the least GitHub does: it can leave updated_at behind when it adds a job to a run
+                                   "updated_at": iso(min(j.created for j in held))})
             listed.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
             page = int(m.group(2))
             return {"total_count": len(listed), "workflow_runs": listed[(page - 1) * 100:page * 100]}
@@ -394,18 +395,41 @@ class OldRunTests(unittest.TestCase):
         self.assertEqual(older.host, younger.launched[0][1], "GitHub gave the younger job's host to the older one")
         self.assertIsNotNone(younger.started, "not after the 20 minutes the older job runs")
 
-    def test_an_old_run_is_read_again_when_it_changes_and_otherwise_every_half_hour(self):
+    def new_job_in_an_old_run(self, pool, seconds):
+        """A job in run 1030, whose updated_at stays as it was; whether it got a host within `seconds`."""
+        pool.jobs[7] = Job(7, "lq", pool.clock.now, 60, run=1030)
+        pool.run(pool.t() + seconds)
+        return pool.jobs[7].launched
+
+    def test_a_new_job_in_an_old_run_is_found_although_github_does_not_mark_the_run_as_changed(self):
         pool = self.pool()
+        pool.schedule(4000, reconcile=0)
+        pool.run(1500)
+        self.assertTrue(self.new_job_in_an_old_run(pool, 20 * 60))
+
+    def test_a_long_backlog_does_not_keep_the_old_runs_from_being_read_again(self):
+        pool = self.pool(old=20)
+        pool.cap = 2
         pool.schedule(6000, reconcile=0)
+        pool.run(900)
+        for n in range(2):
+            pool.add(Job(100 + n, "l", pool.t(), 9000))
+        for n in range(40):
+            pool.add(Job(200 + n, "l", pool.t() + 5, 60))
+        pool.run(1200)
+        before = {run: read for run, (_, read) in self.quiet(pool).items()}
+        pool.run(1200 + 20 * 60)
+        after = self.quiet(pool)
+        self.assertEqual([run for run in before if after[run][1] == before[run]], [])
+
+    def test_the_old_runs_cost_a_bounded_number_of_calls(self):
+        pool = self.pool()
+        pool.schedule(3000, reconcile=0)
         pool.run(1500)
         pool.calls.clear()
-        reads = lambda: [c for c in pool.calls if re.search(r"/actions/runs/\d+/jobs", c[2])]
-        pool.run(1500 + 1800)
-        self.assertLessEqual(len(reads()), 2 * 71)
-        self.assertGreaterEqual(len(reads()), 30, "a run GitHub never marks as changed is still looked at")
-        pool.jobs[7] = Job(7, "lq", pool.clock.now, 60, run=1030)   # one of them gets a new job
-        pool.run(3300 + 150)
-        self.assertIsNotNone(pool.jobs[7].started)
+        pool.run(2100)
+        reads = [c for c in pool.calls if re.search(r"/actions/runs/\d+/jobs", c[2])]
+        self.assertLessEqual(len(reads), 10 * 6)
 
     def test_a_run_with_an_unfinished_job_of_ours_is_never_quiet(self):
         """Its job's start does not move updated_at, and the tick must see which host runs it."""
@@ -417,4 +441,4 @@ class OldRunTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)
