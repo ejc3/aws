@@ -36,6 +36,7 @@ mock_provider "github" {}
 mock_provider "archive" {}
 
 variables {
+  alarm_topic_arn    = "arn:aws:sns:us-west-1:111122223333:example-alerts"
   region             = "us-west-1"
   account_id         = "111122223333"
   staging_account_id = "333322221111"
@@ -336,16 +337,37 @@ run "old_database_copies_are_deleted_or_reported" {
 
   assert {
     condition = [
-      for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : s.Resource
-      if contains(flatten([s.Action]), "rds:DeleteDBSnapshot")
-    ] == ["arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*"]
-    error_message = "The cleanup may delete only the release workflow's own snapshots."
+      for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : [s.Resource, try(s.Condition["ForAllValues:StringEquals"]["aws:TagKeys"], [])]
+      if contains(["rds:DeleteDBSnapshot", "rds:AddTagsToResource"], try(tostring(s.Action), ""))
+      ] == [
+      ["arn:aws:rds:us-west-1:111122223333:snapshot:*", []],
+      ["arn:aws:rds:us-west-1:111122223333:snapshot:*", []],
+      ["arn:aws:rds:us-west-1:111122223333:snapshot:*", ["family-snapshot-notice", "family-snapshot-checked-hold", "family-snapshot-checked-until"]],
+    ]
+    error_message = "The cleanup ends snapshots in the primary Region, and writes only its own mark: it cannot hold one."
   }
 
   assert {
-    condition = join(" ", sort(flatten([
+    condition = [for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : jsonencode(s.Condition)
+      if try(s.Action == "rds:DeleteDBSnapshot", false)] == [for condition in [
+        {
+          Null                 = { "aws:ResourceTag/family-snapshot-owner-until" = "true" }
+          StringEquals         = { "aws:ResourceTag/family-snapshot-checked-until" = "absent" }
+          StringEqualsIfExists = { "aws:ResourceTag/family-snapshot-hold" = "$${aws:ResourceTag/family-snapshot-checked-hold}" }
+        },
+        {
+          StringEquals         = { "aws:ResourceTag/family-snapshot-owner-until" = "$${aws:ResourceTag/family-snapshot-checked-until}" }
+          StringNotEquals      = { "aws:ResourceTag/family-snapshot-checked-until" = "absent" }
+          StringEqualsIfExists = { "aws:ResourceTag/family-snapshot-hold" = "$${aws:ResourceTag/family-snapshot-checked-hold}" }
+        },
+    ] : jsonencode(condition)]
+    error_message = "Every deletion must check the hold reason and owner deadline at authorization time."
+  }
+
+  assert {
+    condition = join(" ", sort(distinct(flatten([
       for s in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : s.Action
-    ]))) == "logs:CreateLogStream logs:PutLogEvents rds:DeleteDBSnapshot rds:DescribeDBSnapshots"
+    ])))) == "logs:CreateLogStream logs:PutLogEvents rds:AddTagsToResource rds:DeleteDBSnapshot rds:DescribeDBSnapshots rds:ListTagsForResource"
     error_message = "The cleanup's permissions changed."
   }
 
@@ -358,4 +380,10 @@ run "old_database_copies_are_deleted_or_reported" {
     )
     error_message = "A day without a clean run must raise the alarm."
   }
+}
+
+run "an_old_snapshot_has_somebody_to_be_told_to" {
+  command = plan
+  variables { alarm_topic_arn = null }
+  expect_failures = [var.alarm_topic_arn]
 }

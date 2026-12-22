@@ -30,6 +30,33 @@ variable "family_rds_recovery_storage_keys" {
   description = "Operator-approved storage keys used by Family PostgreSQL and regional recovery."
 }
 
+# The backup account's own alerts, on the same channels as production's (family-production-alerts.tf). Dump storage cannot
+# be switched on without them.
+variable "family_backup_alerts_enabled" {
+  type        = bool
+  default     = false
+  description = "Create the alarm paths of Family's backup account."
+}
+
+variable "family_backup_alert_telegram_secret_arn" {
+  type        = string
+  default     = null
+  description = "Exact ARN, in the backup account, of the owner-provisioned Telegram target secret."
+}
+
+module "family_backup_alerts" {
+  count  = var.family_backup_alerts_enabled ? 1 : 0
+  source = "./modules/family-alerts"
+  providers = {
+    aws = aws.family_backup
+  }
+  account_id          = module.family_backup_account.account_id
+  account_name        = "backup"
+  region              = local.family_primary_region
+  email_endpoint      = var.family_prod_alert_email
+  telegram_secret_arn = var.family_backup_alert_telegram_secret_arn
+}
+
 module "family_backup" {
   count  = local.family_backup_storage_enabled ? 1 : 0
   source = "./modules/family-backup"
@@ -46,6 +73,7 @@ module "family_backup" {
   bootstrap_role_name    = local.family_production_appliers.bootstrap_role_name
   enable_rds_replication = local.family_regional_rds_backup_enabled
   rds_storage_keys       = var.family_rds_recovery_storage_keys
+  alarm_topic_arn        = one(module.family_backup_alerts[*].ingress_topic_arn)
   ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   depends_on             = [aws_organizations_policy_attachment.family_backup_ledger]
 }

@@ -13,6 +13,7 @@ for module in "${modules[@]}"; do
   mkdir -p "$fixture/.terraform"
   cp "$root/modules/$module/"*.tf "$root/.terraform.lock.hcl" "$fixture/"
   cp -r "$root/modules/$module/tests" "$fixture/"
+  find "$root/modules/$module" -maxdepth 1 -name '*.py' -exec cp {} "$fixture/" \;
   ln -s "$providers" "$fixture/.terraform/providers"
 done
 
