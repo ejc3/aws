@@ -18,9 +18,19 @@ def block(kind, name, text=SCP):
 
 
 class DolphinRegionScpTests(unittest.TestCase):
-    def test_the_scp_policy_type_is_enabled_alongside_the_ai_opt_out(self):
+    def test_the_policy_types_are_the_three_and_none_is_lost(self):
         types = re.search(r"enabled_policy_types\s*=\s*\[(.*?)\]", ORG).group(1)
-        self.assertEqual(re.findall(r'"([A-Z_]+)"', types), ["AISERVICES_OPT_OUT_POLICY", "SERVICE_CONTROL_POLICY"])
+        self.assertEqual(re.findall(r'"([A-Z_]+)"', types), ["AISERVICES_OPT_OUT_POLICY", "RESOURCE_CONTROL_POLICY", "SERVICE_CONTROL_POLICY"])
+
+    def test_a_resource_control_policy_is_never_for_the_whole_organization(self):
+        # Each names one account, so that a mistake in one reaches no other project.
+        everything = {p: p.read_text() for p in ROOT.rglob("*.tf") if ".terraform" not in p.parts}
+        for path, text in everything.items():
+            for name in re.findall(r'resource "aws_organizations_policy" "(\w+)" \{(?:(?!\n\}).)*?"RESOURCE_CONTROL_POLICY"', text, re.S):
+                targets = re.findall(r"policy_id\s*=\s*aws_organizations_policy\.%s\.id\s+target_id\s*=\s*(\S+)" % name, text)
+                self.assertTrue(targets, (path.name, name))
+                for target in targets:
+                    self.assertRegex(target, r"account_id$|_account\.\w+\.id$", (path.name, name))
 
     def test_attached_to_the_dolphin_ou_and_nowhere_else(self):
         att = block("aws_organizations_policy_attachment", "dolphin_region_deny")
