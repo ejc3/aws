@@ -3,6 +3,7 @@
 versioned S3 buckets in the constellation account whose versions only the lifecycle or administration remove, inside the
 30-day deletion window; a Worker user of production's own with exactly Rekognition DetectModerationLabels (us-west-1) and
 put/delete under each archive's own prefix; its key only in production's container, and nothing of staging's in it."""
+
 import re
 import unittest
 from pathlib import Path
@@ -11,16 +12,27 @@ ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "lights-prod-archives.tf").read_text()
 PROD = (ROOT / "lights-prod.tf").read_text()
 WRITERS = {p.name: p.read_text() for p in ROOT.glob("lights-*.tf")}
-NAMES = ["LIGHTS_OWN_ARCHIVE", "LIGHTS_PHOTOS_ARCHIVE", "LIGHTS_PHOTOS_AWS_ACCESS_KEY_ID",
-         "LIGHTS_PHOTOS_AWS_SECRET_ACCESS_KEY", "LIGHTS_PHOTOS_REGION"]
+NAMES = [
+    "LIGHTS_OWN_ARCHIVE",
+    "LIGHTS_PHOTOS_ARCHIVE",
+    "LIGHTS_PHOTOS_AWS_ACCESS_KEY_ID",
+    "LIGHTS_PHOTOS_AWS_SECRET_ACCESS_KEY",
+    "LIGHTS_PHOTOS_REGION",
+]
 
 
 def code(text):
-    return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
 
 
 def block(kind, name="lights_prod_archives", text=TF):
-    m = re.search(r'^%s "%s" \{\n.*?^\}\n' % (re.escape(kind), re.escape(name)), code(text) + "\n", re.M | re.S)
+    m = re.search(
+        r'^%s "%s" \{\n.*?^\}\n' % (re.escape(kind), re.escape(name)),
+        code(text) + "\n",
+        re.M | re.S,
+    )
     assert m, (kind, name)
     return m.group()
 
@@ -28,23 +40,47 @@ def block(kind, name="lights_prod_archives", text=TF):
 class ArchiveTests(unittest.TestCase):
     def test_two_buckets_of_productions_own(self):
         table = re.search(r"lights_prod_archives = \{\n(.*?)\n  \}", TF, re.S).group(1)
-        self.assertEqual(re.findall(r'^\s+([\w-]+)\s+= \{ bucket = "([\w-]+)-\$\{local\.constellation_account_id\}"', table, re.M),
-                         [("gear-photos", "lights-gear-photos-archive-prod"), ("own-shows", "lights-own-shows-archive-prod")])
+        self.assertEqual(
+            re.findall(
+                r'^\s+([\w-]+)\s+= \{ bucket = "([\w-]+)-\$\{local\.constellation_account_id\}"',
+                table,
+                re.M,
+            ),
+            [
+                ("gear-photos", "lights-gear-photos-archive-prod"),
+                ("own-shows", "lights-own-shows-archive-prod"),
+            ],
+        )
         for name in ("lights_gear_photos_archive", "lights_own_shows_archive"):
-            self.assertNotIn('aws_s3_bucket.%s.' % name, code(TF))  # never staging's bucket
+            self.assertNotIn(
+                "aws_s3_bucket.%s." % name, code(TF)
+            )  # never staging's bucket
 
     def test_versioned_private_and_kept(self):
         self.assertIn("prevent_destroy = true", block('resource "aws_s3_bucket"'))
-        self.assertIn('status = "Enabled"', block('resource "aws_s3_bucket_versioning"'))
+        self.assertIn(
+            'status = "Enabled"', block('resource "aws_s3_bucket_versioning"')
+        )
         pab = block('resource "aws_s3_bucket_public_access_block"')
-        for k in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"):
+        for k in (
+            "block_public_acls",
+            "block_public_policy",
+            "ignore_public_acls",
+            "restrict_public_buckets",
+        ):
             self.assertRegex(pab, r"%s\s+= true" % k)
 
     def test_every_bucket_gets_every_rule(self):
-        kinds = re.findall(r'^resource "(aws_s3_bucket\w*)" "(\w+)" \{\n(.*?)^\}', code(TF), re.M | re.S)
+        kinds = re.findall(
+            r'^resource "(aws_s3_bucket\w*)" "(\w+)" \{\n(.*?)^\}',
+            code(TF),
+            re.M | re.S,
+        )
         self.assertEqual(len(kinds), 7)
         for kind, name, body in kinds:
-            self.assertRegex(body, r"(?m)^  for_each\s+= local\.lights_prod_archives$", kind)
+            self.assertRegex(
+                body, r"(?m)^  for_each\s+= local\.lights_prod_archives$", kind
+            )
 
     def test_only_versions_no_longer_current_expire_within_the_deletion_window(self):
         lc = block('resource "aws_s3_bucket_lifecycle_configuration"')
@@ -53,15 +89,25 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("expired_object_delete_marker = true", lc)
         self.assertNotRegex(lc, r"\bdays\s+= ")  # never expires a current file
         self.assertNotIn("transition", lc)
-        days = int(re.search(r"lights_prod_archives_noncurrent_days = (\d+)", TF).group(1))
+        days = int(
+            re.search(r"lights_prod_archives_noncurrent_days = (\d+)", TF).group(1)
+        )
         self.assertTrue(1 <= days and 23 + days + 2 <= 30, days)
 
     def test_only_administration_removes_versions_or_changes_the_rules(self):
         pol = block('resource "aws_s3_bucket_policy"')
-        for action in ("s3:DeleteObjectVersion", "s3:PutBucketVersioning", "s3:PutLifecycleConfiguration",
-                       "s3:PutBucketPolicy", "s3:DeleteBucket"):
+        for action in (
+            "s3:DeleteObjectVersion",
+            "s3:PutBucketVersioning",
+            "s3:PutLifecycleConfiguration",
+            "s3:PutBucketPolicy",
+            "s3:DeleteBucket",
+        ):
             self.assertIn('"%s"' % action, pol)
-        self.assertIn('Condition = { ArnNotLike = { "aws:PrincipalArn" = local.lights_gear_photos_archive_admins } }', pol)
+        self.assertIn(
+            'Condition = { ArnNotLike = { "aws:PrincipalArn" = local.lights_gear_photos_archive_admins } }',
+            pol,
+        )
         self.assertIn('"aws:SecureTransport" = "false"', pol)
 
 
@@ -78,26 +124,54 @@ class KeyTests(unittest.TestCase):
         self.assertNotRegex(doc, r'"(rekognition|s3):\*"|"\*:\*"|DeleteObjectVersion')
 
     def test_the_user_is_productions_own_with_only_that_policy(self):
-        self.assertIn('name     = "lights-photos-worker-prod"', block('resource "aws_iam_user"'))
+        self.assertIn(
+            'name     = "lights-photos-worker-prod"', block('resource "aws_iam_user"')
+        )
         self.assertEqual(code(TF).count('resource "aws_iam_user_policy"'), 1)
-        self.assertIn("policy   = data.aws_iam_policy_document.lights_prod_archives.json", block('resource "aws_iam_user_policy"'))
-        for kind in ("aws_iam_role", "aws_iam_policy_attachment", "aws_iam_user_policy_attachment", "aws_iam_group"):
+        self.assertIn(
+            "policy   = data.aws_iam_policy_document.lights_prod_archives.json",
+            block('resource "aws_iam_user_policy"'),
+        )
+        for kind in (
+            "aws_iam_role",
+            "aws_iam_policy_attachment",
+            "aws_iam_user_policy_attachment",
+            "aws_iam_group",
+        ):
             self.assertNotIn('resource "%s"' % kind, TF)
-        for kind, name, body in re.findall(r'^resource "(aws_\w+)" "(\w+)" \{\n(.*?)^\}', code(TF), re.M | re.S):
-            self.assertRegex(body, r"(?m)^  provider\s+= aws\.constellation$", "%s.%s" % (kind, name))
+        for kind, name, body in re.findall(
+            r'^resource "(aws_\w+)" "(\w+)" \{\n(.*?)^\}', code(TF), re.M | re.S
+        ):
+            self.assertRegex(
+                body, r"(?m)^  provider\s+= aws\.constellation$", "%s.%s" % (kind, name)
+            )
         self.assertNotRegex(TF, r"\b\d{12}\b")
 
     def test_the_key_goes_only_to_productions_container(self):
-        secrets = re.search(r"lights_prod_archive_secrets = \{(.*?)\n  \}", TF, re.S).group(1)
-        self.assertEqual(sorted(re.findall(r"^\s+(LIGHTS_[A-Z_]+)\s+=", secrets, re.M)), NAMES)
+        secrets = re.search(
+            r"lights_prod_archive_secrets = \{(.*?)\n  \}", TF, re.S
+        ).group(1)
+        self.assertEqual(
+            sorted(re.findall(r"^\s+(LIGHTS_[A-Z_]+)\s+=", secrets, re.M)), NAMES
+        )
         self.assertNotIn('["stage"]', secrets)
-        readers = [n for n, t in WRITERS.items() if "local.lights_prod_archive_secrets" in code(t)]
+        readers = [
+            n
+            for n, t in WRITERS.items()
+            if "local.lights_prod_archive_secrets" in code(t)
+        ]
         self.assertEqual(readers, ["lights-prod.tf"])
-        env = re.search(r"lights_prod_worker_env = merge\((.*?)\n  \)\n", PROD, re.S).group(1)
+        env = re.search(
+            r"lights_prod_worker_env = merge\((.*?)\n  \)\n", PROD, re.S
+        ).group(1)
         self.assertIn("local.lights_prod_archive_secrets,", env)
-        keys = [n for n, t in WRITERS.items() if "aws_iam_access_key.lights_prod_archives" in code(t)]
+        keys = [
+            n
+            for n, t in WRITERS.items()
+            if "aws_iam_access_key.lights_prod_archives" in code(t)
+        ]
         self.assertEqual(keys, ["lights-prod-archives.tf"])
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)
