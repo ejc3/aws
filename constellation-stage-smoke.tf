@@ -54,6 +54,8 @@ resource "cloudflare_zero_trust_access_application" "lights_stage_smoke" {
       { id = cloudflare_zero_trust_access_policy.lights_stage_smoke.id, precedence = 4 },
     ],
     [for p in cloudflare_zero_trust_access_policy.lights_stage_google : { id = p.id, precedence = 5 }],
+    # The erasure job asks /api/health what the site still owes (lights-erasure.tf).
+    [{ id = cloudflare_zero_trust_access_policy.lights_erasure["stage"].id, precedence = 6 }],
   )
 }
 
