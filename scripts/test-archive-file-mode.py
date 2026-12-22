@@ -5,7 +5,8 @@ The archive provider stores each file's permission bits in the zip, and Lambda's
 hash. On 2026-11-28 a drift check run from a checkout made under umask 022 (files 0644) reported 16 Lambda functions
 and an alias as changed, while the same commit checked out under umask 002 (0664, as the applies use) planned
 nothing: same code, different hash. output_file_mode = "0664" makes every checkout build the same zip, the one
-already deployed. Archives built only from inline `source { content }` blocks are left alone: their entries
+already deployed. A Lambda custom runtime executes its bootstrap directly, so its pinned mode is 0755.
+Archives built only from inline `source { content }` blocks are left alone: their entries
 already get a fixed mode, so they never drifted, and pinning them would change their hashes for nothing.
 """
 import re
@@ -31,7 +32,9 @@ class ArchiveFileMode(unittest.TestCase):
                 continue
             checked += 1
             with self.subTest(archive=f"{path}:{name}"):
-                self.assertRegex(block, r'(?m)^\s*output_file_mode\s*=\s*"0664"\s*$')
+                bootstrap = re.search(r'^\s*source_file\s*=\s*"[^"]*/bootstrap"\s*$', block, re.M)
+                mode = "0755" if bootstrap else "0664"
+                self.assertRegex(block, rf'(?m)^\s*output_file_mode\s*=\s*"{mode}"\s*$')
         self.assertGreater(checked, 0, "no file-based archive_file found: the parser no longer matches")
 
     def test_content_only_archives_are_left_alone(self):

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in until dolphin-labs-hq/dolphin-maps deploys the planner (deploy-planner.yml).
+# Terraform creates the function with this file and then leaves its code alone.
+echo "dolphin-maps-planner: no code deployed yet" >&2
+exit 1
