@@ -4210,7 +4210,7 @@ class StartsPublisherTests(unittest.TestCase):
         self.env["RENDERS_JSON"] = json.dumps(configured)
         self.ec2.templates[STARTS_TEMPLATE] = {"default": 1, "versions": {1: {"LaunchTemplateId": STARTS_TEMPLATE, "VersionNumber": 1,
             "VersionDescription": "terraform", "LaunchTemplateData": {"ImageId": self.old_copy, "UserData": "starts-userdata",
-                "InstanceType": "c9gd.metal-48xl", "SecurityGroupIds": ["renders-group"]}}}}
+                "InstanceType": "c9gd.metal-48xl", "SecurityGroupIds": ["starts-group"]}}}}
         self.manifest["images"]["renders"]["validation"]["starts_unit"] = True
         self.update_manifest()
 

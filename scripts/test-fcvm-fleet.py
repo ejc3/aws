@@ -2573,8 +2573,8 @@ class RendersHostTests(unittest.TestCase):
             "RendersTemplatesLaunchRendersTypesOnly", "RendersTemplatesAreTaggedRendersOnly", "PassTheRendersRoleOnly",
             "TerminateRendersInstancesOnly",
             # The Starts class's own, present only with its template (StartsHostTests).
-            "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly", "StartsTemplatesLaunchTaggedSpotOnly",
-            "StartsTemplatesNeverLaunchOnDemand", "TerminateStartsInstancesOnly", "ReadStartsHostConsoles"])
+            "LaunchStartsWithTheirOwnResources", "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly",
+            "StartsTemplatesLaunchTaggedSpotOnly", "StartsTemplatesNeverLaunchOnDemand", "TerminateStartsInstancesOnly", "ReadStartsHostConsoles"])
         self.assertNotRegex(pol, r'Resource\s*=\s*"\*"')
         self.assertNotRegex(pol, r'Action\s*=\s*"(ec2|iam):\*"')
 
@@ -2586,8 +2586,8 @@ class RendersHostTests(unittest.TestCase):
         self.assertIn('Condition = { ArnLike = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_image_template_arns } }', created)
         referenced = self.stmt("LaunchRendersWithTheirOwnResources")
         self.assertIn('Action    = ["ec2:RunInstances", "ec2:CreateFleet"]', referenced)
-        self.assertIn("Resource  = distinct(concat(local.fcvm_fleet_renders_referenced_arns, local.fcvm_fleet_starts_referenced_arns))", referenced)
-        self.assertIn('Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_image_template_arns } }', referenced)
+        self.assertIn("Resource  = local.fcvm_fleet_renders_referenced_arns", referenced)
+        self.assertIn('Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns } }', referenced)
         self.assertIn("fcvm_fleet_renders_image_template_arns = concat(local.fcvm_fleet_renders_template_arns, local.fcvm_fleet_starts_template_arns)", TF)
         # The same shape as the GPU hosts' two statements.
         gpu = CoordinatorLaunchSplit.stmt(CoordinatorLaunchSplit, "LaunchHostsWithTheirOwnResources")
@@ -2730,8 +2730,8 @@ class RendersHostTests(unittest.TestCase):
 
 class StartsHostTests(unittest.TestCase):
     """The Starts host class: a c9gd.metal-48xl that runs only the Starts demo, on spot only, from the renders image's
-    Starts role, for staging only. It has the renders class's image, role and group, and its own template, Purpose and
-    limits. scripts/test-fcvm-fleet-starts.py renders these policies with Terraform and decides requests against them."""
+    Starts role, for staging only. It has the renders class's image and role, and its own template, Purpose,
+    limits and security group. scripts/test-fcvm-fleet-starts.py renders these policies with Terraform and decides requests against them."""
 
     RELEASE = RendersHostTests.RELEASE
     PURPOSE = "fcvm-fleet-starts"
@@ -2753,14 +2753,15 @@ class StartsHostTests(unittest.TestCase):
             self.assertIn("value = local.starts_on ? %s : []" % value, block('output "%s"' % output, MOD))
 
     def test_its_template_is_the_renders_template_with_its_own_type_purpose_and_boot(self):
-        """Every line of the renders template, but for the class's name, its type, its user data and its Purpose."""
+        """Every line of the renders template, but for the class's name, type, user data, security group and Purpose."""
         def lines(resource):
             text = block('resource "aws_launch_template" "%s"' % resource, MOD)
             return [re.sub(r"\s+", " ", l).strip() for l in text.splitlines() if l.strip()]
         renders, starts = lines("renders"), lines("starts")
-        differs = ("resource ", "for_each", "name =", "description =", "instance_type =", "user_data =", "tags =", "condition =", "error_message =")
+        differs = ("resource ", "for_each", "security_groups =", "name =", "description =", "instance_type =", "user_data =", "tags =", "condition =", "error_message =")
         self.assertEqual([l for l in starts if not l.startswith(differs)], [l for l in renders if not l.startswith(differs)])
         lt = self.template()
+        self.assertIn("    security_groups             = [aws_security_group.starts[0].id]\n", lt)
         self.assertRegex(lt, r"\n  image_id\s+= var\.renders_amis\[each\.key\]\n")
         self.assertRegex(lt, r"\n  instance_type\s+= var\.starts_instance_type\n")
         self.assertRegex(lt, r"\n  user_data\s+= local\.starts_user_data\n")
@@ -2770,6 +2771,37 @@ class StartsHostTests(unittest.TestCase):
         self.assertIn('tags          = { Name = "%s", Purpose = "%s", Fleet = var.fleet }' % (self.PURPOSE, self.PURPOSE), specs[0])
         self.assertEqual(MOD.count('Purpose = "%s"' % self.PURPOSE), 1)
         self.assertIn('length(local.starts_user_data) * 3 / 4 - length(regex("=*$", local.starts_user_data)) <= 16384', lt)
+
+    def test_its_own_group_admits_443_over_both_families_and_nothing_else(self):
+        # Viewers reach the board at <prefix>::2000 and, over IPv4, through the agent's front: 443 for both. The board's own
+        # IPv4 port behind the front stays closed.
+        sg, renders = (block('resource "aws_security_group" "%s"' % name, MOD) for name in ("starts", "renders"))
+        self.assertRegex(sg, r"\n  count\s+= length\(local\.starts_archs\) > 0 \? 1 : 0\n")
+        self.assertIn("depends_on  = [data.aws_ami.guarded]", sg)
+        self.assertIn('  name        = "${var.name_prefix}-starts"\n', sg)
+        rules = re.findall(r"  ingress \{\n(.*?)\n  \}", sg, re.S)
+        self.assertEqual(len(re.findall(r"^  (?:dynamic \")?ingress\b", sg, re.M)), 1)
+        self.assertEqual({re.sub(r"\s+", " ", l).strip() for l in rules[0].splitlines()},
+                         {'description = "HTTPS"', "from_port = 443", "to_port = 443", 'protocol = "tcp"',
+                          'cidr_blocks = ["0.0.0.0/0"]', 'ipv6_cidr_blocks = ["::/0"]'})
+        egress = lambda text: re.findall(r"  egress \{\n.*?\n  \}", text, re.S)
+        self.assertEqual(egress(sg), egress(renders))
+        self.assertEqual(len(egress(sg)), 1)
+        # No rule of its own anywhere else, and no other template with it.
+        self.assertNotIn("aws_security_group.starts", "".join(re.findall(
+            r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))
+        self.assertEqual(re.findall(r'aws_security_group\.starts\b[^\n]*', MOD),
+                         ["aws_security_group.starts[0].id]", "aws_security_group.starts : g.id]"])
+        self.assertNotIn("aws_security_group.renders", self.template())
+        self.assertIn("value = [for g in aws_security_group.starts : g.id]", block('output "starts_security_group_ids"', MOD))
+
+    def test_the_coordinators_role_names_its_own_group_and_no_other(self):
+        refs = TF.split("fcvm_fleet_starts_referenced_arns = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertIn('[for g in m.starts_security_group_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:security-group/${g}"] if length(m.starts_template_names) > 0', refs)
+        self.assertNotRegex(refs, r"m\.(renders_security_group_ids|security_group_id)\b")
+        own = self.stmt("LaunchStartsWithTheirOwnResources")
+        self.assertIn("Resource  = local.fcvm_fleet_starts_referenced_arns", own)
+        self.assertIn('Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns } }', own)
 
     def test_boot_starts_the_images_starts_unit_with_starts_agent_env_only(self):
         """The renders host's script with the role's file and unit: ejc3/fcvm fleet/ami/README.md, "The Starts role"."""
@@ -2809,12 +2841,14 @@ class StartsHostTests(unittest.TestCase):
                      "fcvm-fleet-prod-alarms.tf", "fcvm-fleet-prod-drills.tf", "fcvm-dev-prod.tf"):
             self.assertNotRegex(tf_code((ROOT / name).read_text()), r"starts_|fcvm-fleet-starts|FLEET_STARTS|" + re.escape(self.TYPE), name)
 
-    def test_a_renders_image_without_the_starts_role_makes_no_class(self):
-        # Every renders image before the role boots numa=off, which a two-node host must not; the release's build
-        # record carries the line. No record (the pointer as Terraform creates it) is no class either.
-        self.assertIn("fcvm_active_renders_image_has_starts = var.fcvm_ami_pipeline_enabled ? try(!contains(split(\" \", "
-                      "jsondecode(nonsensitive(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value)).build.boot_params), \"numa=off\"), false) : false",
-                      self.RELEASE)
+    def test_the_class_waits_for_a_release_whose_public_listener_requires_admission(self):
+        # Which pointers pass is decided in scripts/test-fcvm-fleet-starts.py. Here: both conditions read the one release,
+        # and the generation is unset or a real one.
+        gate = re.search(r"\n  fcvm_active_renders_image_has_starts = (.*)\n", self.RELEASE)[1]
+        for part in ('.build.boot_params), "numa=off")', ".generation >= local.fcvm_fleet_starts_first_generation, false) : false"):
+            self.assertIn(part, gate)
+        self.assertEqual(set(re.findall(r"data\.[\w.\[\]]+", gate)), {"data.aws_ssm_parameter.fcvm_ami_renders_release[0].value"})
+        self.assertRegex(TF, r"\n  fcvm_fleet_starts_first_generation = (null|[1-9][0-9]*)\n")
 
     def test_the_coordinator_gets_the_class_in_its_environment_only_once_it_exists(self):
         self.assertIn('fcvm_fleet_starts_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.starts_template_names : "${r}:${t}"]])', TF)
@@ -2828,7 +2862,7 @@ class StartsHostTests(unittest.TestCase):
     def test_its_own_statements_exist_only_with_its_template(self):
         own = self.policy().split("], [for s in [\n", 1)[1]
         self.assertEqual(re.findall(r'Sid\s+= "(\w+)"', own), [
-            "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly", "StartsTemplatesLaunchTaggedSpotOnly",
+            "LaunchStartsWithTheirOwnResources", "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly", "StartsTemplatesLaunchTaggedSpotOnly",
             "StartsTemplatesNeverLaunchOnDemand", "TerminateStartsInstancesOnly", "ReadStartsHostConsoles"])
         self.assertIn("] : s if length(local.fcvm_fleet_starts_templates) > 0])", own)
         self.assertRegex(TF, r"\n  fcvm_fleet_starts_types\s+= distinct\(flatten\(\[for m in values\(local\.fcvm_fleet_regional\) : m\.starts_types\]\)\)\n")

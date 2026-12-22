@@ -36,8 +36,8 @@
 # - Starts host (optional, off by default): a third host class, one 192-vCPU arm64 metal host (var.starts_instance_type)
 #   that runs only the Starts demo, while someone watches it. It boots the renders image in its Starts role, so it exists
 #   only where the renders class does and var.starts_enabled says that image has the role. A launch template
-#   <prefix>-starts-arm64-<family> like the renders one, with the same image, profile, group and agent arguments. Its user
-#   data writes starts-agent.env and starts the image's fcvm-fleet-starts-agent.service, and its instances are tagged
+#   <prefix>-starts-arm64-<family> like the renders one, with the same image, profile and agent arguments, and a security
+#   group of its own (443 only, both families). Its user data writes starts-agent.env and starts the image's fcvm-fleet-starts-agent.service, and its instances are tagged
 #   Purpose = fcvm-fleet-starts. The coordinator launches it on spot only (outputs starts_template_names,
 #   starts_subnet_ids), and the renders track moves it onto each release with the renders template.
 # - Stack: every template, and every instance and spot request one launches, is tagged Fleet = var.fleet. A stack's
@@ -804,7 +804,40 @@ resource "aws_launch_template" "renders" {
   }
 }
 
-# The Starts host's template: the renders template with the class's own type, user data and Purpose. No market here: EC2
+# The Starts host's own group: viewers reach its board on 443 over both families (IPv6 at <prefix>::2000, IPv4 through the
+# agent's front on the host's own address), and nothing else comes in: not the board's own IPv4 port behind the front.
+# Every path there that gives content requires the coordinator's admission (ejc3/fcvm#2894), in every image this class can
+# boot (fcvm-fleet-ami-release.tf, fcvm_active_renders_image_has_starts). Apart from the renders group, which is closed
+# until its frame socket does the same.
+resource "aws_security_group" "starts" {
+  depends_on  = [data.aws_ami.guarded]
+  count       = length(local.starts_archs) > 0 ? 1 : 0
+  name        = "${var.name_prefix}-starts"
+  description = "fcvm fleet Starts hosts: TCP 443 in from anywhere, nothing else in"
+  vpc_id      = aws_vpc.this.id
+
+  ingress {
+    description      = "HTTPS"
+    from_port        = 443
+    to_port          = 443
+    protocol         = "tcp"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+
+  egress {
+    description      = "All outbound"
+    from_port        = 0
+    to_port          = 0
+    protocol         = "-1"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+
+  tags = { Name = "${var.name_prefix}-starts", Fleet = var.fleet }
+}
+
+# The Starts host's template: the renders template with the class's own type, user data, group and Purpose. No market here: EC2
 # Fleet takes it from the coordinator's request, and the coordinator's role refuses this template on demand
 # (fcvm-fleet.tf, StartsTemplatesLaunchTaggedSpotOnly).
 resource "aws_launch_template" "starts" {
@@ -829,7 +862,7 @@ resource "aws_launch_template" "starts" {
 
   network_interfaces {
     device_index                = 0
-    security_groups             = [aws_security_group.renders[0].id]
+    security_groups             = [aws_security_group.starts[0].id]
     associate_public_ip_address = true
     ipv6_prefix_count           = 1
     delete_on_termination       = true
@@ -1197,7 +1230,7 @@ output "renders_types" {
 }
 
 # The Starts class, as the coordinator is given it (FLEET_STARTS_TEMPLATES, FLEET_STARTS_SUBNETS) and as its task role is
-# limited to it. Its group is the renders class's (renders_security_group_ids).
+# limited to it.
 output "starts_template_names" {
   value = local.starts_on ? [for a in local.starts_archs : aws_launch_template.starts[a].name] : []
 }
@@ -1208,6 +1241,11 @@ output "starts_template_arns" {
 
 output "starts_subnet_ids" {
   value = local.starts_subnets
+}
+
+# The class's own group, which a launch from its template references (the coordinator's role names it).
+output "starts_security_group_ids" {
+  value = [for g in aws_security_group.starts : g.id]
 }
 
 output "starts_types" {

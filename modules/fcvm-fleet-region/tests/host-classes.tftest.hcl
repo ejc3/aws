@@ -55,7 +55,7 @@ run "no_released_image_makes_no_class" {
     starts_enabled = true
   }
   assert {
-    condition     = length(aws_launch_template.starts) == 0 && length(aws_launch_template.renders) == 0 && length(aws_security_group.renders) == 0
+    condition     = length(aws_launch_template.starts) == 0 && length(aws_launch_template.renders) == 0 && length(aws_security_group.renders) == 0 && length(aws_security_group.starts) == 0
     error_message = "a class exists without a renders image"
   }
   assert {
@@ -69,7 +69,7 @@ run "an_image_without_the_starts_role_makes_the_renders_class_alone" {
     renders_amis = { arm64 = "ami-0123456789abcdef0" }
   }
   assert {
-    condition     = length(aws_launch_template.renders) == 1 && length(aws_launch_template.starts) == 0
+    condition     = length(aws_launch_template.renders) == 1 && length(aws_launch_template.starts) == 0 && length(aws_security_group.starts) == 0
     error_message = "the Starts class needs starts_enabled"
   }
   assert {
@@ -98,6 +98,22 @@ run "an_image_with_the_role_makes_both" {
   assert {
     condition     = aws_launch_template.starts["arm64"].tag_specifications[0].tags == tomap({ Name = "fcvm-fleet-starts", Purpose = "fcvm-fleet-starts", Fleet = "stage" })
     error_message = "its instances carry the class's Purpose and the stack's Fleet tag"
+  }
+  assert {
+    condition = (join(",", aws_launch_template.starts["arm64"].network_interfaces[0].security_groups) == aws_security_group.starts[0].id &&
+      join(",", aws_launch_template.renders["arm64"].network_interfaces[0].security_groups) == aws_security_group.renders[0].id &&
+    join(",", output.starts_security_group_ids) == aws_security_group.starts[0].id && aws_security_group.starts[0].id != aws_security_group.renders[0].id)
+    error_message = "each class has a group of its own"
+  }
+  assert {
+    condition = length(aws_security_group.starts[0].ingress) == 1 && alltrue([for r in aws_security_group.starts[0].ingress :
+      r.from_port == 443 && r.to_port == 443 && r.protocol == "tcp" && join(",", r.cidr_blocks) == "0.0.0.0/0" && join(",", r.ipv6_cidr_blocks) == "::/0"
+    ])
+    error_message = "the Starts group admits TCP 443 over both families, and nothing else"
+  }
+  assert {
+    condition     = length(aws_security_group.renders[0].ingress) == 0
+    error_message = "the renders group stays closed beside it"
   }
   assert {
     condition     = output.starts_subnet_ids == [for az in ["us-east-1a", "us-east-1b", "us-east-1c", "us-east-1d"] : aws_subnet.public[az].id]

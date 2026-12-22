@@ -2241,8 +2241,11 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   The coordinator (`FLEET_STARTS_TEMPLATES`, `FLEET_STARTS_SUBNETS`) launches it when a viewer opens Starts mode and
   terminates it 120 s after the last one leaves. Spot only: the GPU host serves the mode when spot is refused, and
   `fcvm-fleet-coordinator-renders` denies its template on demand. It has its own template (`fcvm-fleet-starts-arm64-c9gd`,
-  instances tagged `Purpose=fcvm-fleet-starts`) and shares the renders class's role, group and policy. It exists only once
-  the renders pointer's build record shows a boot line without `numa=off`, which came with the role. The publisher moves
+  instances tagged `Purpose=fcvm-fleet-starts`) and security group (`fcvm-fleet-starts`: 443 over both families, nothing else
+  in), and shares the renders class's role and policy. It exists only once `local.fcvm_fleet_starts_first_generation` names a
+  renders release, the pointer is at that generation or later, and its build record shows a boot line without `numa=off`,
+  which came with the role. The generation is the first built from an ejc3/fcvm commit with #2894 and #2903, whose admission
+  checks the open group relies on; never lower it. The publisher moves
   both templates in one transaction and refuses an image without the role's proof (`starts_unit`). A new Purpose must join
   the budget (`fcvm_fleet_budget_purposes`) and the guard associations (`linux-ip-options.tf`, whose five values per target
   are now all used). `scripts/test-fcvm-fleet-starts.py` renders the coordinator's policies and decides launches, and

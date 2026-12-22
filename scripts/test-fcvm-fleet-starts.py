@@ -33,7 +33,7 @@ def arn(kind, name, region=EAST, account=ACCOUNT):
 
 
 TEMPLATE = {kind: arn("launch-template", f"lt-{i:017x}") for i, kind in enumerate(TYPES, 1)}
-GROUP = {"tile": f"sg-{1:017x}", "host": f"sg-{1:017x}", "renders": f"sg-{2:017x}", "starts": f"sg-{2:017x}"}
+GROUP = {"tile": f"sg-{1:017x}", "host": f"sg-{1:017x}", "renders": f"sg-{2:017x}", "starts": f"sg-{3:017x}"}
 SUBNETS = [f"subnet-{i:017x}" for i in range(6)]
 
 
@@ -47,7 +47,8 @@ def region_module(region, renders, starts):
     return {"subnet_ids": SUBNETS if here else [f"subnet-{i:017x}" for i in range({"us-east-2": 3, "us-west-2": 4}[region])], "security_group_id": GROUP["host"],
             "tile_template_arns": [TEMPLATE["tile"]] * 3 if here else [], **own("host", True, SUBNETS[:5]),
             **own("renders", renders, SUBNETS[:5]), **own("starts", starts, SUBNETS[:4]),
-            "renders_security_group_ids": [GROUP["renders"]] if renders and here else []}
+            "renders_security_group_ids": [GROUP["renders"]] if renders and here else [],
+            "starts_security_group_ids": [GROUP["starts"]] if starts and here else []}
 
 
 def policy(header):
@@ -101,10 +102,11 @@ def render(renders=True, starts=True):
     return documents
 
 
-def image_has_starts(pointer, pipeline=True):
+def image_has_starts(pointer, pipeline=True, first=7):
     """fcvm_active_renders_image_has_starts for a value of the renders pointer, by Terraform itself."""
     gate = re.search(r"\n  fcvm_active_renders_image_has_starts = (.*)\n", RELEASE)[1]
     gate = gate.replace("data.aws_ssm_parameter.fcvm_ami_renders_release[0].value", "sensitive(var.pointer)")
+    gate = gate.replace("local.fcvm_fleet_starts_first_generation", json.dumps(first))
     with tempfile.TemporaryDirectory(prefix="fcvm-fleet-starts-test-") as tmp:
         Path(tmp, "main.tf").write_text('variable "fcvm_ami_pipeline_enabled" {\n  type = bool\n}\nvariable "pointer" {\n  type = string\n}\n'
                                         "locals {\n  gate = %s\n}\n" % gate)
@@ -203,6 +205,15 @@ class Decisions(unittest.TestCase):
         self.assertFalse(ask(arn("subnet", SUBNETS[5])))
         self.assertFalse(ask(arn("security-group", GROUP["host"])))
 
+    def test_each_template_launches_into_its_own_group_only(self):
+        # A launch from a template can still name another group. The Starts group admits 443 from anywhere and the renders
+        # group nothing (#1412), so a renders host launched into the Starts group would be open to everyone.
+        for template in ("renders", "starts", "host"):
+            for group in ("renders", "starts", "host"):
+                with self.subTest(template=template, group=group):
+                    ok, why = allowed(self.both, "ec2:RunInstances", arn("security-group", GROUP[group]), {"ec2:LaunchTemplate": TEMPLATE[template]})
+                    self.assertEqual(ok, group == template, why)
+
     def test_it_terminates_and_reads_the_console_of_its_own_stacks_hosts_only(self):
         for action, own in (("ec2:TerminateInstances", ("tile", "host", "renders", "starts")), ("ec2:GetConsoleOutput", ("starts",))):
             for purpose in (*TYPES, "gpubox"):
@@ -223,12 +234,17 @@ class Decisions(unittest.TestCase):
     def test_only_a_released_image_with_the_starts_role_makes_the_class(self):
         # The pointer as the publisher writes it (publish.py promote_renders), with each image's boot line in its record.
         def published(line):
-            return {"version": 1, "track": "renders", "generation": 1, "versions": {"us-east-1/lt-1": 2}, "previous": {"renders_amis": {}},
+            return {"version": 1, "track": "renders", "generation": 7, "versions": {"us-east-1/lt-1": 2}, "previous": {"renders_amis": {}},
                     "renders_amis": {"us-west-2": {"arm64": "ami-1"}, "us-east-1": {"arm64": "ami-2"}},
                     "build": {"fcvm_commit": "a" * 40, "boot_params": line, "hugepages": 34000}}
         role, before = published("kvm-arm.mode=nested arm64.nv2"), published("kvm-arm.mode=nested numa=off arm64.nv2")
         created = {"version": 1, "track": "renders", "generation": 0, "renders_amis": {}, "versions": {}, "build": None, "previous": None}
         self.assertIs(image_has_starts(role), True)
+        self.assertIs(image_has_starts({**role, "generation": 8}), True)
+        # The class opens 443 to everyone, so only releases from the reviewed generation on make it, and none while no
+        # generation is named.
+        self.assertIs(image_has_starts({**role, "generation": 6}), False)
+        self.assertIs(image_has_starts(role, first=None), False)
         for name, pointer, pipeline in (("an image before the role", before, True), ("no release", created, True),
                                         ("no build record", {**role, "build": None}, True), ("the pipeline off", role, False)):
             with self.subTest(name):
