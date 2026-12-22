@@ -14,7 +14,7 @@ NAMES = ["PLANNER_AWS_ACCESS_KEY_ID", "PLANNER_AWS_REGION", "PLANNER_AWS_SECRET_
 
 
 def code(text):
-    return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
 CODE = code(TF) + "\n"
@@ -36,8 +36,8 @@ class FunctionTests(unittest.TestCase):
         for text in ('architectures = ["arm64"]', "memory_size = 2048", "timeout = 90", 'runtime = "provided.al2023"',
                      "reserved_concurrent_executions = each.value.concurrency"):
             self.assertIn(text, fn)
-        self.assertIn('prod = { worker = "dolphin-maps-prod", concurrency = 4 }', flat(TF))
-        self.assertIn('stage = { worker = "dolphin-maps-stage", concurrency = 1 }', flat(TF))
+        self.assertIn('prod = { worker = "dolphin-maps-prod", concurrency = 4,', flat(TF))
+        self.assertIn('stage = { worker = "dolphin-maps-stage", concurrency = 1,', flat(TF))
 
     def test_nothing_else_can_ask_it(self):
         for kind in ("aws_lambda_function_url", "aws_lambda_permission", "aws_lambda_event_source_mapping", "aws_lambda_alias",
@@ -95,9 +95,14 @@ def block_in(text, kind, name):
 class AlarmTests(unittest.TestCase):
     def test_cost_and_errors_reach_dolphin_alerts(self):
         cost = flat(block('resource "aws_cloudwatch_metric_alarm"', "dolphin_maps_planner_cost"))
-        for text in ('metric_name = "Duration"', 'statistic = "Sum"', "period = 3600", "threshold = local.dolphin_maps_planner_hourly_alarm_ms"):
+        for text in ('metric_name = "Duration"', 'statistic = "Sum"', "period = 3600", "threshold = each.value.alarm_minutes * 60000"):
             self.assertIn(text, cost)
-        self.assertIn("dolphin_maps_planner_hourly_alarm_ms = 3600000", TF)
+        limits = re.findall(r'(prod|stage) = \{ worker = "[^"]+", concurrency = (\d+), alarm_minutes = (\d+) \}', flat(TF))
+        self.assertEqual({env for env, _, _ in limits}, {"prod", "stage"})
+        for env, concurrency, minutes in limits:
+            with self.subTest(environment=env):
+                self.assertGreater(int(minutes), 0)
+                self.assertLess(int(minutes), 60 * int(concurrency))
         errors = flat(block('resource "aws_cloudwatch_metric_alarm"', "dolphin_maps_planner_errors"))
         self.assertIn('metric_name = "Errors"', errors)
         for alarm in (cost, errors):

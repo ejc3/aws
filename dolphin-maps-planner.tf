@@ -50,14 +50,11 @@ locals {
   dolphin_maps_planner_name   = "dolphin-maps-planner"
   dolphin_maps_planner_region = "us-west-1" # the aws.dolphin provider's (a precondition below)
 
+  # Staging has one slot, so its duration alarm must trip below 60 compute-minutes per hour.
   dolphin_maps_planner = {
-    prod  = { worker = "dolphin-maps-prod", concurrency = 4 }
-    stage = { worker = "dolphin-maps-stage", concurrency = 1 }
+    prod  = { worker = "dolphin-maps-prod", concurrency = 4, alarm_minutes = 60 }
+    stage = { worker = "dolphin-maps-stage", concurrency = 1, alarm_minutes = 30 }
   }
-
-  # An hour that computes for more than an hour in total: about $0.10, $70 a month if it went on. 100,000 answers a month at 20 s
-  # would average 46 minutes an hour, so it fires at about that much use; the first months' should be a few minutes a day.
-  dolphin_maps_planner_hourly_alarm_ms = 3600000
 
   # What each Worker is given, merged into its Terraform-written container by dolphin-maps-moderation.tf.
   dolphin_maps_planner_worker_env = {
@@ -76,7 +73,7 @@ locals {
 
 data "archive_file" "dolphin_maps_planner_placeholder" {
   type             = "zip"
-  output_file_mode = "0664"
+  output_file_mode = "0755"
   source_file      = "${path.module}/dolphin-maps-planner/bootstrap"
   output_path      = "${path.module}/.terraform/dolphin-maps-planner-placeholder.zip"
 }
@@ -203,7 +200,7 @@ resource "aws_cloudwatch_metric_alarm" "dolphin_maps_planner_cost" {
   provider            = aws.dolphin
   for_each            = local.dolphin_maps_planner
   alarm_name          = "${local.dolphin_maps_planner_name}-${each.key}-cost"
-  alarm_description   = "${local.dolphin_maps_planner_name}-${each.key} computed for more than an hour in one hour (about $0.10, $70 a month if it goes on): a loop in the Worker, a leaked key, or real use that has outgrown the estimate in ejc3/aws dolphin-maps-planner.tf. Reserved concurrency caps it."
+  alarm_description   = "${local.dolphin_maps_planner_name}-${each.key} used more than ${each.value.alarm_minutes} compute-minutes in one hour. Check Worker invocation volume against the estimate in ejc3/aws dolphin-maps-planner.tf."
   namespace           = "AWS/Lambda"
   metric_name         = "Duration"
   dimensions          = { FunctionName = aws_lambda_function.dolphin_maps_planner[each.key].function_name }
@@ -211,7 +208,7 @@ resource "aws_cloudwatch_metric_alarm" "dolphin_maps_planner_cost" {
   period              = 3600
   evaluation_periods  = 1
   comparison_operator = "GreaterThanThreshold"
-  threshold           = local.dolphin_maps_planner_hourly_alarm_ms
+  threshold           = each.value.alarm_minutes * 60000
   treat_missing_data  = "notBreaching"
   alarm_actions       = [data.aws_sns_topic.dolphin_alerts.arn]
 }

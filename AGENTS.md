@@ -1928,10 +1928,12 @@ in the Dolphin account (`aws.dolphin`, us-west-1), arm64, 2048 MB, 90 s: `dolphi
   ever logged: keep X-Ray, dead-letter queues, payload logging and a function URL off.
 - **Cost** at an assumed 6 to 42 s an answer: under $0.02 a month for 10, $0.16 to $1.12 for 1,000, $16 to $112 for 100,000.
   Reserved concurrency (4 and 1) is the cap: about $280 and $70 a month if every slot were busy all month. Alarms on
-  `dolphin-alerts`: `-cost` (over an hour of computing in an hour) and `-errors` (three failures in an hour). A refused question is
+  `dolphin-alerts`: `-cost` (over 30 compute-minutes per hour in staging or 60 in production) and `-errors` (three failures in an hour). A refused question is
   an answer, not an error.
 - **Code** comes from dolphin-maps' `deploy-planner.yml` on main, staging first, through the role `dolphin-maps-planner-deploy`
-  (replace these two functions' code; ask staging's). Its repository variables are the output `dolphin_maps_planner`.
+  (replace these two functions' code; ask staging's). For first deployment, set `AWS_PLANNER_DEPLOY_ROLE_ARN` and
+  `PLANNER_FUNCTION_STAGE` from the `dolphin_maps_planner` output. Verify staging's measured cold and warm answers before
+  setting `PLANNER_FUNCTION_PROD` for a production deploy. Load each Worker's secrets after its function passes deployment.
 - **Rotation:** `terraform apply -replace='aws_iam_access_key.dolphin_maps_planner_worker["prod"]'` (or `["stage"]`), then the
   matching loader (`scripts/workers-prod-secrets.sh dolphin-maps`, `scripts/workers-stage-secrets.sh dolphin-maps`) after a deploy has finished.
 
