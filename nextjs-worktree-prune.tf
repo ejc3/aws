@@ -5,11 +5,12 @@
 # container account; fcvm-metal-arm has no nextjs-ct and cleans only ubuntu
 # (--host-only). Each host's units, entry point and lock carry its own name;
 # the scripts stay in /usr/local/lib/nextjs-worktree-prune, the path the driver
-# loads its worker from.
+# loads its worker from. --steady retires finished worktrees every hour, a few at
+# a time, instead of waiting for the disk to fill.
 locals {
   worktree_prune_jobs = {
-    nextjs = { name = "nextjs-worktree-prune", args = "--apply", what = "Next.js" }
-    fcvm   = { name = "fcvm-worktree-prune", args = "--apply --host-only", what = "fcvm-metal-arm" }
+    nextjs = { name = "nextjs-worktree-prune", args = "--apply --steady", what = "Next.js" }
+    fcvm   = { name = "fcvm-worktree-prune", args = "--apply --host-only --idle-days 14", what = "fcvm-metal-arm" }
   }
   worktree_prune_install = { for key, job in local.worktree_prune_jobs : key => <<-SH
         set -eu
@@ -34,7 +35,7 @@ locals {
         ENTRY
         cat > "$d/service" <<'UNIT'
         [Unit]
-        Description=Prune merged ${job.what} Git worktrees under disk pressure
+        Description=Retire finished ${job.what} Git worktrees
 
         [Service]
         Type=oneshot
@@ -111,9 +112,8 @@ resource "aws_ssm_association" "nextjs_worktree_prune" {
 }
 
 # fcvm-metal-arm's ~/src fills its one root disk with agents' linked worktrees.
-# Same installer and safety rules; only the ubuntu account, no machinectl. Its
-# --host-only run then also clears idle worktrees' ignored node_modules, .next
-# and target (the worker's build pass); the Next.js job never runs that pass.
+# Same installer and safety rules; only the ubuntu account, no machinectl, and
+# still only under disk pressure and after 14 idle days.
 resource "aws_ssm_association" "fcvm_arm_worktree_prune" {
   count = var.enable_firecracker_instance ? 1 : 0
 
