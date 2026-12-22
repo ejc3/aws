@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""scripts/family-outside.py against a real TLS server on this machine, and what family-outside.tf promises of it."""
+
+import contextlib
+import http.server
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import re
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("family_outside", ROOT / "scripts/family-outside.py")
+outside = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(outside)
+TF = (ROOT / "family-outside.tf").read_text()
+
+API = {"site": "staging", "service": "api", "host": "family.example.com", "path": "/healthz", "status": 200,
+       "says": {"family": "on"}}
+SYNC = {**API, "service": "sync", "path": "/sync/v1/connect", "status": 404,
+        "says": {"error": "Not Found", "statusCode": 404}}
+
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    given = {}
+
+    def do_GET(self):
+        status, body = self.given[self.path]
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class Dual(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+class FamilyOutside(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.dir.cleanup)
+        cls.cert, key = f"{cls.dir.name}/cert.pem", f"{cls.dir.name}/key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", key,
+                        "-out", cls.cert, "-subj", "/CN=family.example.com",
+                        "-addext", "subjectAltName=DNS:family.example.com"], check=True, capture_output=True)
+        cls.server = Dual(("::", 0), Answers)
+        served = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        served.load_cert_chain(cls.cert, key)
+        cls.server.socket = served.wrap_socket(cls.server.socket, server_side=True)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.server.server_close)
+        cls.addClassCleanup(cls.server.shutdown)
+
+    def setUp(self):
+        Answers.given = {"/healthz": (200, b'{"ok":true,"family":"on"}'),
+                         "/sync/v1/connect": (404, b'{"error":"Not Found","statusCode":404}')}
+
+    def run_it(self, network="IPv4", targets=(API, SYNC), address=None, port=None, trusted=True):
+        """The metric lines of one run, with the host's address made up."""
+        address = address or {"IPv4": "127.0.0.1", "IPv6": "::1"}[network]
+        asked = []
+
+        def look_up(host, _port, kind, _type):
+            asked.append((host, _port, kind))
+            place = (address, port or self.port) + ((0, 0) if kind == socket.AF_INET6 else ())
+            return [(kind, socket.SOCK_STREAM, 0, "", place)]
+
+        context = ssl.create_default_context(cafile=self.cert if trusted else None)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, NETWORK=network, TARGETS=json.dumps(targets)), \
+                mock.patch.object(outside.socket, "getaddrinfo", look_up), \
+                mock.patch.object(outside.ssl, "create_default_context", lambda: context), \
+                contextlib.redirect_stdout(out):
+            outside.handler({})
+        kind = {"IPv4": socket.AF_INET, "IPv6": socket.AF_INET6}[network]
+        self.assertEqual(asked, [("family.example.com", 443, kind)] * len(targets))
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def answered(self, **how):
+        return [line["Answered"] for line in self.run_it(**how)]
+
+    def test_both_answer_over_each_network(self):
+        for network in ("IPv4", "IPv6"):
+            lines = self.run_it(network)
+            self.assertEqual([(l["Site"], l["Service"], l["Network"], l["Answered"]) for l in lines],
+                             [("staging", "api", network, 1), ("staging", "sync", network, 1)])
+            self.assertNotIn("Wrong", lines[0])
+
+    def test_the_metric_is_the_one_the_alarms_watch(self):
+        told = self.run_it()[0]["_aws"]["CloudWatchMetrics"][0]
+        self.assertIn(f'namespace           = "{told["Namespace"]}"', TF)
+        self.assertIn(f'metric_name         = "{told["Metrics"][0]["Name"]}"', TF)
+        dimensions = re.search(r"dimensions = \{(.*?)\}", TF, re.S).group(1)
+        self.assertEqual(re.findall(r"^\s*(\w+)\s*=", dimensions, re.M), told["Dimensions"][0])
+
+    def test_one_that_is_away_does_not_hide_the_other(self):
+        Answers.given["/sync/v1/connect"] = (502, b"<html>bad gateway</html>")
+        self.assertEqual(self.answered(), [1, 0])
+        Answers.given["/healthz"] = (200, b'{"ok":true,"family":"off"}')
+        self.assertEqual(self.answered(), [0, 0])
+
+    def test_the_tunnels_own_404_is_not_the_sync_service(self):
+        Answers.given["/sync/v1/connect"] = (404, b"")
+        self.assertEqual(self.answered(), [1, 0])
+
+    def test_nobody_listens(self):
+        with socket.socket() as taken:  # bound and not listening: refused
+            taken.bind(("127.0.0.1", 0))
+            lines = self.run_it(port=taken.getsockname()[1])
+        self.assertEqual([l["Answered"] for l in lines], [0, 0])
+        self.assertIn("ConnectionRefusedError", lines[0]["Wrong"])
+
+    def test_no_address_of_that_kind(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, NETWORK="IPv6", TARGETS=json.dumps([API])), \
+                mock.patch.object(outside.socket, "getaddrinfo", side_effect=socket.gaierror("no AAAA")), \
+                contextlib.redirect_stdout(out):
+            outside.handler({})
+        self.assertEqual(json.loads(out.getvalue())["Answered"], 0)
+
+    def test_ipv4_written_as_ipv6_is_not_ipv6(self):
+        lines = self.run_it("IPv6", address="::ffff:127.0.0.1")
+        self.assertEqual([l["Answered"] for l in lines], [0, 0])
+        self.assertIn("IPv4 written as IPv6", lines[0]["Wrong"])
+
+    def test_a_certificate_nobody_trusts(self):
+        self.assertEqual(self.answered(trusted=False), [0, 0])
+
+    def test_the_ipv6_function_has_no_way_out_over_ipv4(self):
+        self.assertNotRegex(re.sub(r"#.*", "", TF), r"0\.0\.0\.0/0|aws_internet_gateway|nat_gateway")
+
+    def test_silence_is_a_failure_and_only_the_one_alarm_sends(self):
+        single = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside" \{.*?\n\}', TF, re.S).group(0)
+        whole = re.search(r'resource "aws_cloudwatch_composite_alarm" "family_outside" \{.*?\n\}', TF, re.S).group(0)
+        self.assertIn('treat_missing_data  = "breaching"', single)
+        self.assertNotIn("_actions", single)
+        for which in ("alarm_actions", "ok_actions"):
+            self.assertRegex(whole, which + r"\s+= \[aws_sns_topic\.cost_alerts\.arn\]")
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)
