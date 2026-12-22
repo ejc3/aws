@@ -503,5 +503,76 @@ class OldRunTests(unittest.TestCase):
         self.assertNotIn("quiet/" + LABS, pool.dynamo.state)
 
 
+class Fleet:
+    """EC2's listing as a decision may see it: as it was when the call began, without the hosts launched less than `lag()`
+    seconds before (EC2 can take a while to list a launch), and taking `seconds(hosts, live only)` to answer."""
+
+    def __init__(self, pool, seconds, lag=lambda: 0.0):
+        self.pool, self.seconds, self.lag, self.lags, self.base = pool, seconds, lag, {}, 0
+        inner = pool.ec2.get_paginator
+        fleet = self
+
+        class Pages:
+            def paginate(self, **kwargs):
+                live_only = any(f["Name"] == "instance-state-name" for f in kwargs.get("Filters", []))
+                at, seen = pool.clock.now, []
+                for page in inner("describe_instances").paginate(**kwargs):
+                    for r in page["Reservations"]:
+                        seen += [dict(i, State=dict(i["State"])) for i in r["Instances"]
+                                 if at - i["LaunchTime"].timestamp() >= fleet.lags.setdefault(i["InstanceId"], fleet.lag())]
+                pool.clock.sleep(fleet.seconds(fleet.base + len(seen), live_only))
+                yield {"Reservations": [{"Instances": seen}]}
+        pool.ec2.get_paginator = lambda name: Pages()
+
+
+class RaceTests(unittest.TestCase):
+    """Decisions run at once: ten deliveries, a tick and a reconcile, each call of random length, so that they interleave
+    differently for each seed. No schedule may put up more hosts than the cap, or a second host for a job whose own host
+    is still free or runs it (#1465: the fleet is listed before the decision lock)."""
+    CAP = 6
+
+    def race(self, seed):
+        dice = random.Random(seed)
+        pool = Pool(self, cap=self.CAP)
+        Fleet(pool, lambda hosts, live_only: dice.uniform(0.1, 6) if dice.random() < 0.85 else dice.uniform(20, 100), lag=lambda: dice.choice((0, 0, 3, 15, 35)))
+        faults, launch = [], pool.ec2.run_instances
+
+        def checked(**kw):
+            job = int(next(t["Value"] for t in kw["TagSpecifications"][0]["Tags"] if t["Key"] == "JobId"))
+            for i in pool.ec2.instances:
+                host, tags = i["InstanceId"], {t["Key"]: t["Value"] for t in i["Tags"]}
+                if host in pool.live() and tags["JobId"] == str(job) and getattr(pool.runners.get(host), "id", job) == job:
+                    faults.append(f"second host for job {job} at {pool.t():.1f}; {host} is its own")
+            answer = launch(**kw)
+            if len(pool.live()) > self.CAP:
+                faults.append(f"{len(pool.live())} hosts live at {pool.t():.1f}")
+            return answer
+        pool.ec2.run_instances = checked
+        latency = {name: 0.0 for name in LATENCY}
+        for n in range(30):
+            at = dice.choice((5, 5, 40, 70, 100)) + dice.random()
+            job = pool.add(Job(n + 1, dice.choice(("lq", "lq", "l")), at, dice.choice((1, 5, 20, 90))))
+            if dice.random() < 0.3:   # GitHub's delivery, twice
+                event = {"repo": job.repo, "action": "queued", "workflow_job": {"id": job.id, "run_id": job.run, "labels": job.labels}}
+                pool.clock.at(pool.epoch + at + dice.uniform(2, 60), lambda event=event: pool.invoke("deliver", event))
+        pool.slots["poll"] = 2   # live they take turns; here they may meet
+        pool.schedule(360)
+        slept = pool.clock.sleep
+        pool.clock.sleep = lambda seconds: slept(seconds if seconds else dice.uniform(0.01, 0.8))
+        with mock.patch.dict(LATENCY, latency), mock.patch.dict(globals(), GITHUB_SECONDS=0.0, RUN_INSTANCES_SECONDS=0.0, BOOT_SECONDS=12):
+            pool.run(360)
+        return faults, len(pool.ec2.launched), pool
+
+    def test_no_interleaving_passes_the_cap_or_launches_twice_for_a_job(self):
+        launched = 0
+        for seed in range(int(os.environ.get("RACES", "12"))):
+            faults, hosts, pool = self.race(seed)
+            self.assertEqual(faults, [], f"seed {seed}")
+            # A listing that outlasts the round fails the round's bucket update, as it should: nothing else may fail.
+            self.assertEqual([l for l in pool.lines("FAILED") if "reconcile failed for budget dolphin" not in l[2]], [], f"seed {seed}")
+            launched += hosts
+        self.assertGreater(launched, 12 * self.CAP, "the pool filled and refilled")
+
+
 if __name__ == "__main__":
     unittest.main(buffer=True)

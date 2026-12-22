@@ -2198,8 +2198,9 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
         if not lane:
             return 'production lane busy', None, None
         try:
+            # A claim whose host is listed is judged by the host, above: it may outlive it (HOST_SETTLED_SECONDS).
             fresh_claims = active_claims(repo)
-            if any(v[0].startswith('prod-') for v in fresh_claims.values()):
+            if any(v[0].startswith('prod-') and not claim_host(v[0], listed) for v in fresh_claims.values()):
                 return 'production lane busy', None, None
             nonce = claim(repo, job_id, need, production=True)
         finally:
@@ -2217,7 +2218,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
             fresh_running = current(live, fresh_listed)
             if any(tag(i, 'JobId') == job_id and i['InstanceId'] not in busy for i in fresh_running):
                 return 'exists', None, None
-            fresh_held = {i.get('ClientToken') or '' for i in fresh_running}
+            fresh_held = {i.get('ClientToken') or '' for i in fresh_listed + fresh_running}   # an ended host's claim too
             kvm_hosts = {i['InstanceId'] for i in fresh_running if tag(i, 'Size') == KVM_SIZE}
             fresh_kvm_unseen = {
                 job for job, (c_nonce, _) in fresh_claims.items()
@@ -2322,7 +2323,7 @@ def group_capacity_check(repo, cfg, group, repos, group_listed, running, unseen,
     cap = int(budget_groups()[group]['throttled_vcpus']) if throttled else DOLPHIN_GROUP_MAX_VCPUS
     hosts = {i['InstanceId']: i for i in group_listed if i.get('State', {}).get('Name') in LIVE_STATES}
     hosts.update({i['InstanceId']: i for i in running})
-    # A claim is backed once its own host is listed in ANY state, as release() judges it: one whose host already ended
+    # A claim is backed once its own host is listed in ANY state, as decide() judges it: one whose host already ended
     # is not more vCPUs in use (counting it held the group back until its own repo next ran).
     tokens = {i.get('ClientToken') or '' for i in list(group_listed) + list(running)}
     used = sum(host_vcpus(i, repos.get(tag(i, 'Repo')) or cfg) for i in hosts.values())

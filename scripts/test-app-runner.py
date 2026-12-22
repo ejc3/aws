@@ -1208,6 +1208,92 @@ class ParallelDeliveryTests(unittest.TestCase):
         self.assertEqual({k for k in app.fake_dynamo.items if k[0] == "__decide__"}, set(), "the lock is dropped")
         self.assertEqual(self.lock_refusals(app), [1], "a decision that never got the lock is counted")
 
+    @contextlib.contextmanager
+    def after_listing(self, app, ec2, others):
+        """The fleet as a decision sees it when `others(clock)` runs between EC2's answer and the decision: its listing is
+        from before them (#1465). `clock` moves the invocation's clock and the date together."""
+        t, listing = [0.0], ec2.get_paginator
+        start = app.now()
+
+        def paginator(name):
+            real = listing(name)
+
+            def paginate(**kw):
+                pages = [{"Reservations": [{"Instances": [dict(i, State=dict(i["State"])) for i in r["Instances"]]}
+                                           for r in page["Reservations"]]} for page in real.paginate(**kw)]
+                if not ran:
+                    ran.append(True)
+                    others(t)
+                return pages
+            return types.SimpleNamespace(paginate=paginate)
+        ran = []
+        ec2.get_paginator = paginator
+        run = ec2.run_instances
+
+        def launched_now(**kw):
+            before = len(ec2.instances)
+            answer = run(**kw)
+            for i in ec2.instances[before:]:
+                i["LaunchTime"] = app.now()
+            return answer
+        ec2.run_instances = launched_now
+        with mock.patch.object(app.time, "monotonic", lambda: 1000.0 + t[0]), \
+                mock.patch.object(app.time, "sleep", lambda s: t.__setitem__(0, t[0] + s)), \
+                mock.patch.object(app, "now", lambda: start + timedelta(seconds=t[0])), \
+                contextlib.redirect_stdout(io.StringIO()):
+            yield
+
+    def other(self, app, job, busy=frozenset()):
+        """A decision of another invocation, which holds no listing of ours."""
+        held = dict(app.LISTINGS)
+        app.LISTINGS.clear()
+        try:
+            return app.ensure_runner(COLTON, REPOS[COLTON], app.config()[1], "PAT", str(job), "xl", [], busy=busy)[0]
+        finally:
+            app.LISTINGS.clear()
+            app.LISTINGS.update(held)
+
+    def test_a_claim_outlives_every_listing_that_does_not_show_its_host(self):
+        # The cap is 3 and one host runs. While this decision holds a listing with that one, two others launch, and the
+        # second lists the first's host. Its claim must stay: nothing else shows this decision that host.
+        app, ec2, *_ = load_app()
+        ec2.instances.append(instance("i-old", COLTON, "100", 1))
+        seen = []
+        with self.after_listing(app, ec2, lambda t: seen.extend([self.other(app, 8), self.other(app, 9)])):
+            last = self.deliver(app, 7)
+        self.assertEqual(seen, ["launched", "launched"])
+        self.assertEqual((last["outcome"], len(ec2.launched)), ("cap", 2), "a third would be over the cap of 3")
+
+    def test_a_jobs_claim_is_not_replaced_while_a_listing_may_lack_its_host(self):
+        # As above, but the second launch would be for the same job, whose host is known to run another job.
+        app, ec2, *_ = load_app()
+        ec2.instances.append(instance("i-old", COLTON, "100", 1))
+        seen = []
+
+        def others(t):
+            seen.append(self.other(app, 8))
+            seen.append(self.other(app, 8, busy=frozenset({ec2.instances[-1]["InstanceId"]})))
+        with self.after_listing(app, ec2, others):
+            self.deliver(app, 7)
+        self.assertEqual(seen, ["launched", "claimed"])
+        self.assertLessEqual(1 + len(ec2.launched), 3, "over the cap of 3")
+
+    def test_a_listing_too_old_to_count_with_is_read_again(self):
+        # EC2 takes 62 s to answer. By then the first of the two hosts launched meanwhile is settled and its claim gone.
+        app, ec2, *_ = load_app()
+        ec2.instances.append(instance("i-old", COLTON, "100", 1))
+        seen = []
+
+        def others(t):
+            seen.append(self.other(app, 8))
+            t[0] += 62
+            seen.append(self.other(app, 9))
+        with self.after_listing(app, ec2, others):
+            last = self.other(app, 7)   # as a round decides, with minutes to go
+        self.assertEqual(seen, ["launched", "launched"])
+        self.assertNotIn((COLTON, "8"), app.fake_dynamo.items, "the case this is about")
+        self.assertEqual((last, len(ec2.launched)), ("cap", 2))
+
     def test_a_delivery_waits_for_the_lock_and_then_decides(self):
         app, ec2, *_ = load_app()
         other = app.take_lock("repo:" + COLTON)
@@ -3606,6 +3692,10 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
                 self.assertEqual(launch(20, "l"), "cap")
                 self.assertFalse(ec2.terminated)
                 self.assertEqual(len(ec2.launched), 1)
+                # Its claim outlives it (#1465), and holds the lane no longer than the host did.
+                dedicated["State"]["Name"] = "terminated"
+                self.assertIn((DOLPHIN, "1"), app.fake_dynamo.items)
+                self.assertEqual(launch(2, app.PROD_SIZE), "launched")
 
     def test_production_job_must_be_the_deploy_from_the_main_workflow(self):
         app, _ = self.load()
