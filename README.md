@@ -4360,11 +4360,48 @@ email.
 
 `family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
 `modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
-hour ago. Off by default. Turn on in
-this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
-first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then
-`family_staging_sign_in_events_enabled`, or the API may not send its codes. To see it once: ask staging for a sign-in code
-for the SES mailbox simulator's bounce address (in SES's documentation) three times.
+hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's own Telegram bot).
+
+**By hand on the jumpboxes, before the change that switches it on is merged.** Without these two values every plan of this repository fails:
+
+1. The bot's token and the owner's chat are here already, in `family/telegram-bot` and `alerts/telegram`. In a chat with one person Telegram's number for it is the
+   same for every bot. This puts both into one secret in Family's staging account and shows only its ARN:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+       --role-session-name family-alerts --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     [ -n "$st" ] || { echo "no session in the Family account" >&2; return 1; }
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   value() { aws secretsmanager get-secret-value --region us-west-1 --secret-id "$1" --query SecretString --output text; }
+   { value family/telegram-bot && value alerts/telegram; } |
+     jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
+       | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | tr -d '\n' |
+     family secretsmanager create-secret --region us-west-1 --name family-alerts/telegram \
+       --secret-string file:///dev/stdin --query ARN --output text
+   ```
+
+   If it says nothing, one of the two has no value, or the owner's chat is a group: then ask the owner.
+2. On **both** jumpboxes, in `terraform.tfvars` (git-ignored, mode 0600): `family_staging_alert_telegram_secret_arn`, the ARN from step 1, and `family_prod_alert_email`,
+   the owner's address. It is the same one that production's alarms will use.
+
+**Then, in this order:**
+
+3. **Tell the owner first,** and then apply. Amazon sends one mail, "Subscription Confirmation". The owner passes its link on **without clicking it**, and the
+   jumpbox confirms with the token in it, in the Family account: `family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true
+   --topic-arn <the ARN in the link> --token <the token in the link>`. A subscription confirmed by a click can be ended by anybody who has one of its mails. On Telegram two messages may come at once, that an
+   alarm is OK, and one before them that the backup is not being checked.
+4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
+   then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
+   write first.
+5. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
+6. **Only then** `family_staging_sign_in_events_enabled`, in a change of its own. The plan refuses it while the API may not send with the new settings.
+   To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
+
+**Back,** in the opposite order: step 6's switch off, then dolphin-labs' stack without the output, then this one off.
 
 ### Family, seen from outside
 

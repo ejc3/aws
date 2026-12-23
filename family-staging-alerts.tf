@@ -17,7 +17,7 @@
 
 variable "family_staging_alerts_enabled" {
   type        = bool
-  default     = false
+  default     = true # the owner agreed on 2026-12-23: staging's alarms, under $3 a month, by email and Family's own Telegram bot
   description = "Create Family staging's alert path and the alarms on its sign-in mail."
 }
 
