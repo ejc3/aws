@@ -4413,7 +4413,8 @@ hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's 
 **In this order:**
 
 1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
-2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They come from `family/telegram-bot` and `alerts/telegram` in this account. **The first has to be filled once, by the owner:** the
+   token from the chat with @BotFather, put in on the jumpbox. And the owner presses Start in the chat with the bot, or it may not write. In a chat with one person,
    Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
 
    ```bash

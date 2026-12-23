@@ -4,8 +4,8 @@
 #
 #   scripts/family-alerts-secret.sh production|backup
 #
-# Both values are in this account already, in family/telegram-bot and alerts/telegram: in a chat with one person, Telegram's number for it
-# is the same for every bot. They go through pipes, and never into an argument, a file or onto the screen. It can be run again at any time.
+# Both values come from this account: family/telegram-bot, which the owner fills once with the token from @BotFather, and alerts/telegram. In a
+# chat with one person, Telegram's number for it is the same for every bot. They go through pipes, and never into an argument, a file or onto the screen. It can be run again at any time.
 set -euo pipefail
 { set +x; } 2>/dev/null
 case "${1:-}:$#" in
