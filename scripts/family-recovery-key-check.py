@@ -2,11 +2,13 @@
 """After Family's recovery key is made, and each time its two rules go back on: is anything there that was put in while they were off?
 
 The rules keep the approval function and its role as they are, and Terraform doesn't see what is added beside them: a second function
-with the same role, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
+with the same role, other code in the function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
 queue in front of it. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
-  python3 scripts/family-recovery-key-check.py family-stage        on an administration machine, with AWS_PROFILE or credentials for the
-                                                                  role this repository applies with in the copies' account
+  python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -r .stage.approver_code)"
+
+on an administration machine, with credentials for the role this repository applies with in the copies' account. The second argument is the
+digest of the reviewed code.
 Ends with 0 only if it could look at everything and found nothing.
 """
 import re
@@ -36,7 +38,7 @@ def absent(call, **asked):
     return False
 
 
-def check(aws, name):
+def check(aws, name, code):
     function, found = f"{name}-recovery-approver", []
     holders = [one["FunctionName"] for one in pages(aws.list_functions, "Functions", FunctionVersion="ALL") if one["Role"].endswith(f":role/{function}")]
     if function not in holders:
@@ -55,26 +57,35 @@ def check(aws, name):
     if not absent(aws.get_function_event_invoke_config, FunctionName=function):
         found.append("its answers may be sent somewhere")
     held = aws.get_function_configuration(FunctionName=function)
+    if held["CodeSha256"] != code:
+        found.append("its code is not the reviewed one")
+    settings = {"Handler": "approver.handler", "Runtime": "python3.13", "PackageType": "Zip"}
+    odd = [key for key, value in settings.items() if held.get(key) != value]
+    variables = (held.get("Environment") or {}).get("Variables") or {}
+    if variables != {"TABLE": f"{name}-recovery-approvals", "RESTORE_ROLE": f"{held['Role'].rsplit('/', 1)[0]}/{name}-key-copies-restore"}:
+        odd.append("Environment")
+    if odd:
+        found.append(f"its settings are not the reviewed ones: {', '.join(odd)}")
     if held.get("Layers"):
         found.append("other code runs beside it (a layer)")
     return found
 
 
 def main(arguments, client=None):
-    if len(arguments) != 1 or not re.fullmatch(r"family-(stage|prod)", arguments[0]):
-        print("usage: family-recovery-key-check.py family-stage|family-prod", file=sys.stderr)
+    if len(arguments) != 2 or not re.fullmatch(r"family-(stage|prod)", arguments[0]) or not re.fullmatch(r"[A-Za-z0-9+/]{43}=", arguments[1]):
+        print("usage: family-recovery-key-check.py family-stage|family-prod <digest of the reviewed code>", file=sys.stderr)
         return 2
     if client is None:
         import boto3
         client = boto3.client("lambda", region_name=REGION)
     try:
-        found = check(client, arguments[0])
+        found = check(client, *arguments)
     except Exception as error:
         print(f"NOT CHECKED: {error}. Don't rely on the rules until this has run.", file=sys.stderr)
         return 1
     for line in found:
         print(f"FOUND: {line}")
-    print("Take the rules off, remove it, put them on and check again." if found else "Nothing was put in beside the approval function.")
+    print("Take the rules off, remove it, put them on and check again." if found else "The approval function is the reviewed one, and nothing was put in beside it.")
     return 1 if found else 0
 
 

@@ -7,6 +7,7 @@ output "recovery_key" {
     operator_role  = local.role_arns.operator
     key_end_role   = local.role_arns.key_end
     approver       = local.function_arn
+    approver_code  = data.archive_file.approver.output_base64sha256 # what scripts/family-recovery-key-check.py compares with
   }
 }
 

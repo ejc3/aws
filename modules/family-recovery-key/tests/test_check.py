@@ -19,6 +19,14 @@ class Failed(Exception):
         self.response = {"Error": {"Code": code}}
 
 
+CODE = "A" * 43 + "="
+
+
+def held(**changed):
+    return {"CodeSha256": CODE, "Handler": "approver.handler", "Runtime": "python3.13", "PackageType": "Zip", "Role": ROLE, "Environment": {"Variables": {
+        "TABLE": "family-stage-recovery-approvals", "RESTORE_ROLE": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}}, **changed}
+
+
 def aws(**changed):
     none = Failed("ResourceNotFoundException")
     calls = {
@@ -26,18 +34,18 @@ def aws(**changed):
                            {"Functions": [{"FunctionName": FUNCTION, "Role": ROLE}]}],
         "get_policy": none, "list_versions_by_function": [{"Versions": [{"Version": "$LATEST"}]}], "list_aliases": [{"Aliases": []}],
         "list_function_url_configs": [{"FunctionUrlConfigs": []}], "list_event_source_mappings": [{"EventSourceMappings": []}],
-        "get_function_event_invoke_config": none, "get_function_configuration": [{}], **changed}
+        "get_function_event_invoke_config": none, "get_function_configuration": [held()], **changed}
     return mock.Mock(spec=list(calls), **{f"{name}.side_effect": answer for name, answer in calls.items()})
 
 
 def run(client, *arguments):
     with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
-        return check.main(arguments or ["family-stage"], client), out.getvalue()
+        return check.main(arguments or ["family-stage", CODE], client), out.getvalue()
 
 
 class CheckTests(unittest.TestCase):
     def test_nothing_beside_it_is_the_only_all_clear(self):
-        self.assertEqual(run(aws()), (0, "Nothing was put in beside the approval function.\n"))
+        self.assertEqual(run(aws()), (0, "The approval function is the reviewed one, and nothing was put in beside it.\n"))
 
     def test_each_thing_that_could_be_put_in_is_found(self):
         second = [{"Functions": [{"FunctionName": FUNCTION, "Role": ROLE}, {"FunctionName": "planted", "Role": ROLE}]}]
@@ -46,7 +54,10 @@ class CheckTests(unittest.TestCase):
                 ({"list_versions_by_function": [{"Versions": [{"Version": "$LATEST"}, {"Version": "1"}]}]}, "versions: $LATEST, 1"),
                 ({"list_aliases": [{"Aliases": [{}]}]}, "an alias"), ({"list_function_url_configs": [{"FunctionUrlConfigs": [{}]}]}, "a web address"),
                 ({"list_event_source_mappings": [{"EventSourceMappings": [{}]}]}, "in front of it"),
-                ({"get_function_event_invoke_config": [{}]}, "sent somewhere"), ({"get_function_configuration": [{"Layers": [{}]}]}, "a layer")):
+                ({"get_function_event_invoke_config": [{}]}, "sent somewhere"), ({"get_function_configuration": [held(Layers=[{}])]}, "a layer"),
+                ({"get_function_configuration": [held(CodeSha256="B" * 43 + "=")]}, "code is not the reviewed one"),
+                ({"get_function_configuration": [held(Handler="other.handler")]}, "reviewed ones: Handler"),
+                ({"get_function_configuration": [held(Environment={"Variables": {"TABLE": "x"}})]}, "reviewed ones: Environment")):
             code, said = run(aws(**changed))
             self.assertEqual(code, 1, words)
             self.assertIn(words, said)
@@ -58,7 +69,13 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(code, 1, name)
             self.assertIn("NOT CHECKED", said)
         self.assertEqual(run(aws(list_functions=[{"Functions": []}]))[0], 1)
-        self.assertEqual(run(aws(), "family-other")[0], 2)
+        for arguments in (("family-other", CODE), ("family-stage",), ("family-stage", ""), ("family-stage", "null")):
+            self.assertEqual(run(aws(), *arguments)[0], 2)
+
+    def test_the_settings_are_the_modules(self):
+        main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
+        for line in ('handler          = "approver.handler"', 'runtime          = "python3.13"', "TABLE = aws_dynamodb_table.approvals.name, RESTORE_ROLE = local.role_arns.restore"):
+            self.assertIn(line, main)
 
 
 if __name__ == "__main__":

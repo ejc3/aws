@@ -299,7 +299,9 @@ class WatchTests(unittest.TestCase):
 
     def test_one_odd_name_is_said_and_hides_nothing_else(self):
         for name in ("deletions/tomorrow/asked/group.g1/x", f"deletions/20261230T101500Z/postponed/group.g1/{7:032x}", "deletions/x", "copies/g000001/set/x",
-                     "copies", "copies/g000001", f"copies/{G1}/serves-{7:032x}"):
+                     "copies", "copies/g000001", f"copies/{G1}/serves-{7:032x}", f"copies/{G1}/set/{1:012}-{2:012}/{7:032x}",
+                     f"copies/{G1}/entry/{1:012}-{2:012}/{7:032x}", f"copies/{G1}/part/{1:012}-{7:032x}/0001/{7:032x}",
+                     f"deletions/20261399T999999Z/asked/group.g1/{7:032x}", f"deletions/２０２６1230T101500Z/asked/group.g1/{7:032x}"):
             b = self.healthy()
             b.put(name, days(1))
             b.record("asked", NOW - hours(2), days(7), "group.late")

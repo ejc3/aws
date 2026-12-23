@@ -29,8 +29,8 @@ LOCKED = 10 * DAY
 INVENTORY_OLD = 3 * DAY
 
 
-KNOWN = re.compile(r"copies/g\d{6}/(entry/\d{12}-\d{12}|part/\d{12}-[0-9a-f]{32}/\d{4}|set/\d{12}-\d{12}|serves(?=/))[-/][0-9a-f]{32}"
-                   r"|deletions/\d{8}T\d{6}Z/(asked|cancelled|done)/[^/]+/[0-9a-f]{32}|canary/\d{8}")
+KNOWN = re.compile(r"copies/g\d{6}/(entry/\d{12}-\d{12}-|part/\d{12}-[0-9a-f]{32}/\d{4}-|set/\d{12}-\d{12}-|serves/)[0-9a-f]{32}"
+                   r"|deletions/(?P<due>\d{8}T\d{6}Z)/(asked|cancelled|done)/[^/]+/[0-9a-f]{32}|canary/\d{8}", re.ASCII)
 
 
 class CannotTell(Exception):
@@ -52,8 +52,20 @@ def listing(s3, bucket):
     return found
 
 
+def due_time(text):
+    return datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+
+
+def is_known(name):
+    found = KNOWN.fullmatch(name)
+    try:
+        return bool(found) and (not found["due"] or bool(due_time(found["due"])))
+    except ValueError:  # the thirteenth month
+        return False
+
+
 def known(objects):
-    return [o for o in objects if KNOWN.fullmatch(o[0])]
+    return [o for o in objects if is_known(o[0])]
 
 
 def newest_sets(objects, at):
@@ -70,7 +82,7 @@ def newest_sets(objects, at):
 
 def kept_on_purpose(name, sets, at):
     parts = name.split("/")
-    if not KNOWN.fullmatch(name) or parts[0] != "copies" or parts[1] not in sets:
+    if not is_known(name) or parts[0] != "copies" or parts[1] not in sets:
         return False
     date, first, own = sets[parts[1]]
     if not STOPPED < at - date <= KEPT_UNTIL:
@@ -102,7 +114,7 @@ def late_deletions(objects, now):
         if name.startswith("deletions/") and not marker:
             _, due, state, target, _ = name.split("/")
             (asked if state == "asked" else ended).add((due, target))
-    return sum(now - datetime.strptime(due, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc) > DELETION_LATE for due, _ in asked - ended)
+    return sum(now - due_time(due) > DELETION_LATE for due, _ in asked - ended)
 
 
 def restorable_hours(objects, now):
