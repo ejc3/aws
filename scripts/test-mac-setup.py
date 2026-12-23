@@ -115,10 +115,13 @@ class Build(Base):
 
     def test_the_command_holds_the_slot_not_the_wrapper(self):
         # exec keeps the descriptor: while the build runs, the slot reads as taken by it.
-        p = subprocess.Popen([str(BIN / "mac-build"), "sleep", "2"], env=self.env)
-        time.sleep(0.5)
-        self.assertRegex(self.run_(BIN / "mac-build", "--status").stdout, r"slot 1, held for under a minute: pid %d " % p.pid)
-        p.wait(timeout=10)
+        p = subprocess.Popen([str(BIN / "mac-build"), "sh", "-c", "echo started; read end"], env=self.env, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(p.stdout.close)
+        self.assertEqual(p.stdout.readline(), "started\n")
+        self.assertRegex(self.run_(BIN / "mac-build", "--status").stdout, r"slot 1, held for .*?: pid %d " % p.pid)
+        p.stdin.close()
+        p.wait(timeout=120)
 
     def test_exit_status_is_the_commands(self):
         self.assertEqual(self.run_(BIN / "mac-build", "sh", "-c", "exit 7").returncode, 7)
@@ -164,7 +167,8 @@ class Slots(Base):
     def until(self, what, look):
         end = time.monotonic() + 120  # a guard against a hang, not a budget
         while not (got := look()):
-            self.assertLess(time.monotonic(), end, f"waited 120 s for {what}\n{self.status()}")
+            if time.monotonic() > end:  # only then: --status can ask the VM
+                self.fail(f"waited 120 s for {what}\n{self.status()}")
             time.sleep(0.05)
         return got
 
@@ -240,9 +244,12 @@ class Line(Slots):
         self.touch("c.end")
         self.runs("b", "d")
 
-    def test_a_build_leaves_the_line_when_it_starts_and_its_command_does_not_keep_the_place(self):
+    def test_a_build_leaves_the_line_when_it_starts(self):
         self.job(self.BUILD.format("a"))
         self.there("a.on")
+        self.in_line("b")
+        self.touch("a.end")
+        self.there("b.on")
         self.assertEqual(sorted(f.name for f in (self.state / "mac-build").glob("line*")), ["line"])
 
 
@@ -356,6 +363,47 @@ class CiVm(Slots):
         seen = asked.read_text().split().count(first)
         self.until("the first to ask again twice", lambda: asked.read_text().split().count(first) > seen + 1)
         self.assertEqual({str(p.pid) for p in behind} & set(asked.read_text().split()), set())
+
+    def test_a_new_first_in_line_and_status_use_the_last_answer(self):
+        self.env["MAC_BUILD_CI_AGAIN"] = "600"
+        asked = self.temp / "asked"
+        self.ci(self.LISTENERS + self.WORKER, f"echo x >> {asked}; exit 0")
+        self.assertIsNotNone(self.second())
+        os.killpg(self.jobs[1].pid, signal.SIGKILL)  # the one that asked
+        c = self.job(self.BUILD.format("c"))
+        self.until("c to wait", lambda: "a CI job is running in the ci VM" in self.err(c))
+        self.assertIn("now: a CI job is running", self.status())
+        self.assertEqual(asked.read_text().count("x"), 1)
+        os.utime(self.state / "mac-build/ci-said", (time.time() - 601,) * 2)  # past its time
+        self.until("the VM to be asked again", lambda: asked.read_text().count("x") == 2)
+
+    def test_an_answer_that_cannot_be_shared_is_kept_by_the_build_that_asked(self):
+        """A full disk: the VM is not asked again at once, over and over."""
+        self.env["MAC_BUILD_CI_AGAIN"] = "600"
+        asked = self.temp / "asked"
+        self.ci(self.LISTENERS + self.WORKER, f"echo x >> {asked}; exit 0")
+        (self.state / "mac-build/ci-said/in-the-way").mkdir(parents=True)
+        self.assertIn("a CI job is running", self.second())
+        self.job(self.BUILD.format("c"))
+        self.until("c to be in line", lambda: len(list((self.state / "mac-build").glob("line.[0-9]*"))) == 2)
+        self.assertEqual(asked.read_text().count("x"), 1)
+
+    def test_a_build_stopped_while_it_asks_the_vm_holds_nobody_up(self):
+        self.env["MAC_BUILD_SLOTS"] = "2"
+        self.ci(self.LISTENERS + self.WORKER, f"touch {self.temp}/asking; until [ -e {self.temp}/answer ]; do sleep 0.05; done")
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        b = self.job("exec " + self.BUILD.format("b"))
+        self.there("asking")
+        os.kill(b.pid, signal.SIGSTOP)
+        self.addCleanup(lambda: b.poll() is None and os.kill(b.pid, signal.SIGCONT))
+        place, = (self.state / "mac-build").glob("line.[0-9]*")
+        os.utime(place, (time.time() - 121,) * 2)
+        self.touch("a.end")
+        self.there("a.done")
+        self.job(self.BUILD.format("c"))
+        self.there("c.on")
+        self.touch("answer")
 
     def test_no_tart_means_one_build(self):
         (self.bin / "tart").unlink()

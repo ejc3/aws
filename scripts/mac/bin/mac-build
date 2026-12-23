@@ -4,7 +4,7 @@
 #
 # At most MAC_BUILD_SLOTS (default 2) heavy builds at once on this Mac. COMMAND runs once it
 # holds a slot (an flock on ~/.local/state/mac-build/slot.N, held by COMMAND and its children and
-# released when they exit, however they exit). First come, first served: only the first in line looks for a slot.
+# released when they exit, however they exit). First come, first served: only the first in line takes a slot.
 # Waiting is reported on stderr: why, how many are ahead, and who holds each slot and for how long, again when another
 # holder takes over. Nested builds
 # (MAC_BUILD_SLOT already set) run at once in their parent's slot. A waiting build is this script; it becomes COMMAND
@@ -43,26 +43,39 @@ my $ci_vm;
 if (!$sim && open(my $f, '<', "$ENV{HOME}/.config/mac-setup/ci-vm")) { chomp($ci_vm = <$f> // '') }
 
 # What CI does in that VM: 'idle', or why a second build must wait. Only a list of the VM's processes that shows the
-# runners themselves is an answer. Asking takes about 5 seconds, so 'idle' serves for 10, and an answer that makes the
-# build wait for 30: each `tart exec` leaves a socket open in the VM's process for good. On 2026-12-23 that process ran
-# out of open files, after two hours in which every waiting build asked for itself. Now only the first in line does.
-my ($ci_said, $ci_asked);
-my $ci_again = ($ENV{MAC_BUILD_CI_AGAIN} // '') =~ /^(\d+)$/ ? $1 : 30;
-sub ci {
-    return $ci_said if defined $ci_asked && time - $ci_asked < ($ci_said eq 'idle' ? 10 : $ci_again);
+# runners themselves is an answer. Asking takes about 5 seconds. Every build and --status share the last answer, in
+# ci-said: 'idle' for 10 seconds, one that makes a build wait for 2 minutes. In tart before 2.42.0 each `tart exec` leaves
+# a connection open in the VM's process, which ends when it can open no more: on 2026-12-23 the mini's did, after two
+# hours in which every waiting build asked for itself.
+my $ci_again = ($ENV{MAC_BUILD_CI_AGAIN} // '') =~ /^(\d+)$/ ? $1 : 120;
+my ($own, $own_at) = ('', 0);    # this build's own answer, for a disk too full to share it
+sub ci_said {
+    my @said = ([$own, $own_at]);
+    if (open(my $f, '<', "$dir/ci-said")) { unshift @said, [<$f> // '', (stat $f)[9] // 0] }
+    for (@said) {
+        my ($said, $at) = @$_;
+        my $age = time - $at;
+        return $said if length $said && $age >= 0 && $age <= ($said eq 'idle' ? 10 : $ci_again);
+    }
+    return;
+}
+
+sub ask_ci {
     my ($out, $ok) = ('', 0);
     my $pid = open(my $ps, '-|');
     if (defined $pid && !$pid) {
         alarm(($ENV{MAC_BUILD_CI_TIMEOUT} // '') =~ /^(\d+)$/ ? $1 : 20);    # kept across exec: ends a hung call
         open(STDIN, '<', '/dev/null'); open(STDERR, '>', '/dev/null');
+        POSIX::close($_) for 3 .. 1023;    # no lock of this build's outlives it in there
         exec { "$ENV{HOME}/.local/bin/tart" } 'tart', 'exec', $ci_vm, '/bin/ps', '-axo', 'command=' or POSIX::_exit(127);
     }
     if ($pid) { local $/; $out = <$ps> // ''; $ok = close($ps) }
-    $ci_said = $out =~ m{/Runner\.Worker }                ? 'a CI job is running'
-             : $ok && $out =~ m{/Runner\.Listener }       ? 'idle'
-             :                                              'cannot tell whether a CI job is running';
-    $ci_asked = time;
-    return $ci_said;
+    my $said = $out =~ m{/Runner\.Worker }          ? 'a CI job is running'
+             : $ok && $out =~ m{/Runner\.Listener } ? 'idle'
+             :                                        'cannot tell whether a CI job is running';
+    ($own, $own_at) = ($said, time);
+    if (open(my $f, '>', "$dir/ci-said.$$")) { print $f $said; close $f; rename("$dir/ci-said.$$", "$dir/ci-said") }
+    return $said;
 }
 
 # Every process: pid => [parent, start time, command]. A pid with its start time names one process for good.
@@ -113,6 +126,7 @@ sub places {
 sub line_up {
     sysopen(my $l, "$dir/line", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/line: $!\n";
     flock($l, LOCK_EX) or die "mac-build: lock $dir/line: $!\n";
+    unlink glob("$dir/line.new.*");    # of builds that ended in here: this lock is ours
     # Locked before it has its name: whoever sees an unlocked place takes its build for ended.
     my $new = "$dir/line.new.$$";
     sysopen($place, $new, O_RDWR | O_CREAT, 0600) or die "mac-build: $new: $!\n";
@@ -122,8 +136,8 @@ sub line_up {
     syswrite($place, substr(sprintf("pid %d since %s: %s", $$, scalar localtime, join(' ', @ARGV)), 0, 200) . "\n");
     # Never a number that was used before: another build may be clearing that one away.
     $number = ((sort { $b <=> $a } (<$l> // '') =~ /^(\d+)$/ ? $1 : 0, places())[0]) + 1;
-    truncate($l, 0); seek($l, 0, 0);
-    syswrite($l, "$number\n");
+    seek($l, 0, 0);
+    syswrite($l, "$number\n");    # over the old one, which is never longer
     rename($new, "$dir/line.$number") or die "mac-build: $dir/line.$number: $!\n";
 }
 
@@ -163,7 +177,7 @@ if (@ARGV && $ARGV[0] eq '--status') {
     }
     my $in_line = 0;
     print 'waiting, ' . ++$in_line . ": $_" for ahead_of(9**15);
-    print "one build at a time while CI runs in the $ci_vm VM; now: " . ci() . "\n" if defined $ci_vm;
+    print "one build at a time while CI runs in the $ci_vm VM; now: " . (ci_said() // ask_ci()) . "\n" if defined $ci_vm;
     exit 0;
 }
 @ARGV or do { print STDERR "usage: mac-build COMMAND [ARGS...] | mac-build --boot DEVICE COMMAND [ARGS...] | mac-build --status\n"; exit 2 };
@@ -247,10 +261,15 @@ until ($held) {
         elsif (!$free) { ($free, $slot) = ($fh, $n) }
         last if $free && !defined $ci_vm;
     }
-    if ($free && $taken && defined $ci_vm && ci() ne 'idle') {
-        $why = "the running build (" . ci() . " in the $ci_vm VM: one build at a time)";
-        close $free;
-        undef $free;
+    if ($free && $taken && defined $ci_vm) {
+        my $ci = ci_said();
+        # Nobody waits at the gate for the answer: a build stopped while it asks would hold them all.
+        unless (defined $ci) { close $free; close $gate; ask_ci(); next }
+        if ($ci ne 'idle') {
+            $why = "the running build ($ci in the $ci_vm VM: one build at a time)";
+            close $free;
+            undef $free;
+        }
     }
     $held = $free;
     if ($held) {
