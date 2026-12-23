@@ -128,7 +128,7 @@ class FamilyOutside(unittest.TestCase):
         self.assertEqual(line["Answered"], int(api))  # the rules never count as an outage
         for of in (line, other):  # what a line declares as a metric is what it carries
             declared = [m["Name"] for told in of["_aws"]["CloudWatchMetrics"][1:] for m in told["Metrics"]]
-            self.assertEqual(sorted(declared), sorted(k for k in of if k.startswith(("Rules", "Sweep", "Certificate"))))
+            self.assertEqual(sorted(declared), sorted(k for k in of if k.startswith(("Rules", "Sweep", "Slot", "Certificate"))))
         self.assertEqual([k for k in other if k.startswith("Rules")], [])
         return {k: v for k, v in line.items() if k.startswith("Rules")}
 
@@ -171,6 +171,14 @@ class FamilyOutside(unittest.TestCase):
         self.assertIsNone(self.sweep_said("starting"))
         for bad in ("late", None, "a word nobody has heard of"):
             self.assertEqual(self.sweep_said(bad), 1, bad)
+
+    def test_a_replication_slot_nobody_reads(self):
+        for word, unread in (("ok", 0), ("unused", 1), ("unknown", 1), (None, None)):
+            body = {"family": "on", **({} if word is None else {"replicationSlots": word})}
+            Answers.given["/healthz"] = (200, json.dumps(body).encode())
+            self.assertEqual(self.run_it(targets=({**API, "rules": True},))[0].get("SlotUnread"), unread, word)
+        tf = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_slot" \{.*?\n\}', TF, re.S).group(0)
+        self.assertIn('metric_name         = "SlotUnread"', tf)
 
     def test_the_certificates_days_are_counted_even_when_the_answer_is_wrong(self):
         self.assertEqual([l["CertificateDays"] for l in self.run_it()], [1, 1])  # made for 2 days, a moment ago

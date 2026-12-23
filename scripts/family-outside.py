@@ -7,6 +7,7 @@ target carries the metric Answered (1 or 0, CloudWatch's embedded metric format)
 The API also says whether its database's access rules are as they were set (databaseRules: ok, differs or unknown). An
 answer adds RulesUnclear and, when the API can tell, RulesDiffer, each 1 or 0. No answer adds neither: Answered tells of that.
 It says the same way whether its sweep of what is due for deletion runs (sweep: ok, starting or late): SweepLate, 1 or 0.
+And whether a replication slot is left unread (replicationSlots): SlotUnread, 1 or 0, once the API says the word.
 Every connection that gets as far as a checked certificate adds CertificateDays, the whole days it has left.
 
 It reads two public addresses, signs in nowhere and holds no secret. A run that fails altogether writes no metric, and
@@ -72,6 +73,13 @@ def sweep(said):
     return {} if state == "starting" else {"SweepLate": int(state != "ok")}
 
 
+def slots(said):
+    """The metric for a replication slot nobody reads (replicationSlots: ok, unused or unknown)."""
+    if "replicationSlots" not in said:  # not every API that is live says it yet (dolphin-labs #8861)
+        return {}
+    return {"SlotUnread": int(said["replicationSlots"] != "ok")}
+
+
 def handler(event, context=None):
     network = os.environ["NETWORK"]
     for target in json.loads(os.environ["TARGETS"]):
@@ -79,7 +87,7 @@ def handler(event, context=None):
         try:
             wrong, said = ask(target, network, found)
             if not wrong and target.get("rules"):
-                found.update(**rules(said), **sweep(said))
+                found.update(**rules(said), **sweep(said), **slots(said))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             wrong = f"{type(error).__name__}: {error}"
         print(json.dumps({

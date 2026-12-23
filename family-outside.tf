@@ -22,9 +22,10 @@
 #
 # THE DELETION SWEEP AND THE CERTIFICATE: /healthz says whether what is due for deletion is being deleted (sweep): an alarm
 # after 5 readings in a row that are not ok. "starting" counts for neither. The checks also count the days the public
-# certificate has left, and speak under 14 and again under 7: it renews itself well before that.
+# certificate has left, and speak under 14 and again under 7: it renews itself well before that. A replication slot nobody
+# reads (replicationSlots) fills the database's disk: an alarm after 15 readings in a row that are not ok.
 #
-# COST: about $5 a month (8 metrics, 9 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
+# COST: about $5 a month (9 metrics, 10 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
 
 locals {
   family_outside_site = "staging"
@@ -305,6 +306,22 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_certificate" {
   comparison_operator = "LessThanThreshold"
   threshold           = tonumber(each.key)
   treat_missing_data  = "ignore" # no connection, no certificate to read: the alarm on silence speaks
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_slot" {
+  alarm_name          = "family-${local.family_outside_site}-slot-unread"
+  alarm_description   = "A replication slot of Family's ${local.family_outside_site} database has not been read for 15 minutes, or the API cannot tell. Is zero-cache running? An unread slot fills the disk."
+  namespace           = "FamilyOutside"
+  metric_name         = "SlotUnread"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 15
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # away, or an API that does not say it: neither late nor all clear
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
   dimensions          = { Site = local.family_outside_site }
