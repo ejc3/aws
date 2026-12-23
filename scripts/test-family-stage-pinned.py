@@ -2,6 +2,7 @@
 """Family staging's releases by exact image (family-stage-api/pinned.py), against a stand-in for ECS that goes back by itself."""
 import copy
 import datetime
+import decimal
 import json
 import re
 import sys
@@ -24,6 +25,15 @@ class NotThere(Exception):
     pass
 
 
+def stored(value):
+    """What the journal gives back for what was put into it: boto3's table turns every number into a Decimal."""
+    if isinstance(value, dict):
+        return {k: stored(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [stored(v) for v in value]
+    return decimal.Decimal(value) if type(value) is int else value
+
+
 class Stage:
     """ECS, ECR, the journal and Terraform's parameter, as far as the function uses them."""
 
@@ -31,11 +41,12 @@ class Stage:
         ParameterNotFound = NotThere
 
     def __init__(self):
-        self.now, self.count, self.definitions, self.items, self.parameter = 1000, 0, {}, {}, None
+        self.now, self.count, self.definitions, self.items, self.parameter = 1000.5, 0, {}, {}, None
         self.gone = set()      # digests no longer in the repository
         self.updates = []      # what ECS was asked to start
         self.lose = None       # None, "request" or "answer"
         self.stale = 0         # describe_services answers from before the last change, this many times
+        self.no_tags = False   # whether reading a definition's tags is refused
         self.running = None    # the digest a task's moving tag was resolved to
         self.deployment = self.before = None
 
@@ -78,8 +89,13 @@ class Stage:
                               "deployments": [copy.deepcopy(shown), {"id": "old", "status": "ACTIVE"}]}]}
 
     def describe_task_definition(self, taskDefinition, include):
-        assert include == ["TAGS"]
-        return copy.deepcopy(self.definitions[taskDefinition])
+        found = copy.deepcopy(self.definitions[taskDefinition])
+        if include != ["TAGS"]:
+            assert include == []
+            del found["tags"]
+        elif self.no_tags:
+            raise PermissionError("ecs:ListTagsForResource")
+        return found
 
     def register_task_definition(self, tags, **config):
         assert not {"status", "revision", "registeredBy", "taskDefinitionArn"} & config.keys()
@@ -125,7 +141,7 @@ class Stage:
     def get_item(self, Key, ConsistentRead):
         assert ConsistentRead
         found = self.items.get(Key["stage"])
-        return {"Item": copy.deepcopy(found)} if found else {}
+        return {"Item": stored(found)} if found else {}
 
     def put_item(self, Item):
         self.items[Item["stage"]] = copy.deepcopy(Item)
@@ -348,6 +364,12 @@ class FromTheMovingTag(Case):
         with self.assertRaisesRegex(RuntimeError, "one running"):
             self.settings()
 
+    def test_which_way_it_goes_does_not_depend_on_reading_tags(self):
+        self.stage.no_tags = True
+        self.assertFalse(self.api.is_pinned())
+        self.stage.deploy(self.stage.terraform(A, "one"))
+        self.assertTrue(self.api.is_pinned())
+
     def test_it_fails_and_the_tag_still_works(self):
         self.stage.terraform(B, "one")
         self.settings()
@@ -458,6 +480,14 @@ class ForgottenSettings(Case):
         self.stage.parameter = None
         self.assertTrue(self.api.settings()["waiting"])
 
+    def test_settings_that_failed_and_still_stand_there_count_as_waiting(self):
+        self.pin()
+        self.stage.terraform(A, "two")
+        self.api.apply_settings({"action": "settings", "task_definition": self.stage.parameter})
+        self.assertFalse(self.api.settings()["waiting"])
+        self.stage.deployment["rolloutState"] = "FAILED"
+        self.assertTrue(self.api.settings()["waiting"])
+
     def test_before_staging_is_pinned_no_parameter_is_no_alarm_but_a_forgotten_change_is(self):
         self.stage.deploy(self.stage.terraform(A, "one", image=f"{REPO}:family-stage"))
         self.stage.parameter = None
@@ -550,6 +580,69 @@ class Back(Case):
         self.assertEqual(self.config()["containerDefinitions"][0]["image"], f"{REPO}@{IMAGE[B]}")
         self.prove(C, B)
         self.refused("isn't known")  # the next one back is Terraform's first, not C
+
+    def test_a_lost_request_is_checked_again_before_it_is_sent_again(self):
+        self.pin()
+        self.ship(B)
+        self.ship(C)
+        self.prove(B, C)
+        event, self.stage.lose = {"action": "back", "from": self.live()}, "request"
+        with self.assertRaises(TimeoutError):
+            self.api.back(event)
+        self.stage.now += 300
+        self.prove(B, C, passed=False)
+        with self.assertRaisesRegex(ValueError, "Nothing proves"):
+            self.api.back(event)
+        self.assertEqual(len(self.stage.updates), 3)
+
+    def test_a_way_back_that_failed_unanswered_is_not_started_again(self):
+        self.pin()
+        self.ship(B)
+        self.ship(C)
+        self.prove(B, C)
+        event, self.stage.lose = {"action": "back", "from": self.live()}, "answer"
+        with self.assertRaises(TimeoutError):
+            self.api.back(event)
+        self.stage.failed_and_went_back()
+        self.stage.now += 300
+        with self.assertRaisesRegex(ValueError, "isn't known"):
+            self.api.back(event)  # B failed, and what ran before it is Terraform's first, of no known version
+        self.assertEqual(len(self.stage.updates), 3)
+
+    def test_out_of_a_release_whose_answer_got_lost(self):
+        self.pin()
+        self.ship(B)
+        self.stage.lose = "answer"
+        with self.assertRaises(TimeoutError):
+            self.api.release(self.event(C))
+        self.stage.came_up()
+        self.prove(B, C)
+        self.back()
+        self.assertEqual(self.config()["containerDefinitions"][0]["image"], f"{REPO}@{IMAGE[B]}")
+
+    def test_never_to_what_was_left_also_when_ecs_returned_to_it(self):
+        self.pin()
+        self.ship(B)
+        self.ship(C)
+        self.prove(B, C)
+        self.back()
+        self.stage.failed_and_went_back()  # B doesn't come up, and ECS returns to C
+        self.ship(D)
+        self.prove(C, B)
+        self.prove(C, D)
+        self.refused("isn't known")
+
+    def test_not_out_of_something_started_by_hand_that_has_not_come_up(self):
+        self.pin()
+        self.ship(B)
+        self.ship(C)
+        self.api.release(self.event(C))  # seen as up
+        self.prove(B, C)
+        copied = {k: v for k, v in self.config().items() if k in pinned.TASK_FIELDS}
+        self.stage.deploy(self.stage.add(copied, []))
+        with self.assertRaisesRegex(RuntimeError, "wasn't started here"):
+            self.back()
+        self.assertEqual(len(self.stage.updates), 2)
 
     def test_asked_twice_it_goes_back_once(self):
         self.pin()
@@ -678,7 +771,7 @@ class Terraform(unittest.TestCase):
         self.assertEqual(actions - {"dynamodb:LeadingKeys", "ecs:CreateAction", "iam:PassedToService"}, {
             "logs:CreateLogStream", "logs:PutLogEvents", "ecr:BatchGetImage", "ecr:PutImage", "ecs:DescribeServices",
             "ecs:UpdateService", "ecs:RegisterTaskDefinition", "ecs:TagResource", "ecs:ListTasks", "ecs:DescribeTasks",
-            "ecs:DescribeTaskDefinition", "iam:PassRole", "ssm:GetParameter", "dynamodb:GetItem", "dynamodb:PutItem"})
+            "ecs:DescribeTaskDefinition", "ecs:ListTagsForResource", "iam:PassRole", "ssm:GetParameter", "dynamodb:GetItem", "dynamodb:PutItem"})
         # Only the two actions that take no resource have none, each with a condition.
         self.assertEqual(len(re.findall(r'Resource\s*= "\*"\n\s*Condition', policy)), 2)
         self.assertEqual(len(re.findall(r'Resource\s*= "\*"', policy)), 2)

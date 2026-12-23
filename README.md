@@ -138,14 +138,14 @@ registers that and starts it. Nothing else can be put into a release.
 |---|---|---|
 | release | main's workflow | as above. Refused if no definition has ever come up, and while settings or a way back are still rolling out |
 | `settings` | alias `operator` | starts the definition Terraform registered last (parameter `/family/stage-settings`). Refused if it names another API image than the one running |
-| `back` | alias `operator` | the definition before the one named in `from`, with its own image and settings. Refused unless a proof says that its version works on the database as every version started since has left it, also one that never came up |
+| `back` | alias `operator` | the definition before the one named in `from`, with its own image and settings. Refused unless a proof says that its version works on the database as every version started since has left it, also one that never came up. Refused too while something started by hand is still coming up |
 | `status` | alias `operator` | what runs, what `back` would do or why not, and whether settings wait |
 
 - **The proofs** are items `runs-on#<older commit>#<newer commit>` with `passed = true` in `family-stage-api-receipt`, for
   the test in dolphin-labs #8269 to write. Until that test exists there are none, and `back` refuses every other version.
   Settings alone can always be taken back, since the version stays the same.
 - **ECS going back by itself** after three failed starts doesn't ask this function. That test has to pass before a release starts.
-- **`family-stage-settings-waiting`** goes off when staging hasn't run Terraform's newest settings for 3 hours in a row, or
+- **`family-stage-settings-waiting`** goes off when staging hasn't run Terraform's newest settings for 3 hours in a row (also when they failed), or
   when the hourly look has stopped. Start them with `settings`; to drop a change instead, apply Terraform
   without it and start that. After a release, Terraform needs the running digest first: `settings` names it when it refuses.
 

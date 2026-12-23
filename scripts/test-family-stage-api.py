@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise stage releases with persisted receipts and simulated SDK failures."""
 import copy
+import decimal
 import importlib.util
 import re
 import sys
@@ -25,7 +26,7 @@ class StageRelease(unittest.TestCase):
         self.deployment = "ecs-svc/100"
         self.rollout = "COMPLETED"
         self.running_image = REPO + ":family-stage"
-        self.now = 1000
+        self.now = 1000.5  # a float, as time.time() is: a Decimal can't be taken from one
         self.delays = []
         self.event = {"commit": COMMIT, "digest": DIGEST, "run_number": 20}
         self.ecr, self.ecs, self.table = Mock(), Mock(), Mock()
@@ -39,7 +40,8 @@ class StageRelease(unittest.TestCase):
 
     def read(self, **args):
         self.assertEqual(args, {"Key": {"stage": "family"}, "ConsistentRead": True})
-        return {"Item": copy.deepcopy(self.record)}
+        # boto3's table gives every number back as a Decimal.
+        return {"Item": {k: decimal.Decimal(v) if type(v) is int else v for k, v in self.record.items()}}
 
     def write(self, Item):
         self.record = copy.deepcopy(Item)

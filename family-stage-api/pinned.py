@@ -56,9 +56,9 @@ class Pinned:
             raise ValueError("Expected one primary Family staging deployment")
         return found[0]
 
-    def definition(self, arn):
-        """A definition that can still be started, its API image and its tags."""
-        answer = self.ecs.describe_task_definition(taskDefinition=arn, include=["TAGS"])
+    def definition(self, arn, include=("TAGS",)):
+        """A definition, its API image and its tags."""
+        answer = self.ecs.describe_task_definition(taskDefinition=arn, include=list(include))
         found = answer["taskDefinition"]
         if found["family"] != FAMILY or found["taskDefinitionArn"] != arn:
             raise ValueError("Expected a task definition of Family staging")
@@ -73,7 +73,8 @@ class Pinned:
         return digest if name == self.repo_uri and DIGEST.fullmatch(digest) else None
 
     def is_pinned(self):
-        return self.digest(self.definition(self.service()["taskDefinition"])[1]) is not None
+        # Without the tags: a release by tag must not come to depend on being allowed to read them.
+        return self.digest(self.definition(self.service()["taskDefinition"], include=())[1]) is not None
 
     def startable(self, arn):
         found, image, _ = self.definition(arn)
@@ -101,10 +102,12 @@ class Pinned:
                 # ECS went back by itself, or somebody moved the service by hand.
                 _, image, tags = self.definition(arn)
                 digest = self.digest(image)
-                known = [e["commit"] for e in history if e["task_definition"] == arn]
+                known = [e for e in history if e["task_definition"] == arn]
                 if digest:
+                    # What an operator left stays left, also when ECS returned to it because the way back failed.
                     history.append({"task_definition": arn, "digest": digest,
-                                    "commit": known[-1] if known else tags.get("FamilyCommit")})
+                                    "commit": known[-1]["commit"] if known else tags.get("FamilyCommit"),
+                                    **({"left": True} if known and known[-1].get("left") else {})})
             if history and history[-1]["task_definition"] == arn:
                 history[-1]["up"] = True
         return {**record, **KEY, "history": history[-HISTORY:]}
@@ -121,7 +124,7 @@ class Pinned:
                 return current
             if current["id"] != change["baseline"]:
                 return None  # something newer took its place
-        if self.now() - change["attempted_at"] < PROPAGATION_SECONDS:
+        if self.now() - int(change["attempted_at"]) < PROPAGATION_SECONDS:  # the journal gives numbers back as Decimal
             raise RuntimeError("The ECS submission is uncertain; retry after its five-minute propagation window")
         return None
 
@@ -226,6 +229,7 @@ class Pinned:
         done = self.repeated(record, event, current)
         if done:
             return done
+        current = self.service()
         if current["taskDefinition"] == arn and current.get("rolloutState") == "COMPLETED":
             return {**event, "deployment_id": current["id"]}
         if current.get("rolloutState") == "IN_PROGRESS":
@@ -260,10 +264,16 @@ class Pinned:
         done = self.repeated(record, event, current)
         if done:
             return done
+        if "change" in record and "deployment_id" not in record["change"]:
+            found = self.settle(record["change"])  # an earlier request whose answer was lost may be what runs now
+            if found:
+                self.acknowledge(record, found["id"])
+        current = self.service()
         if current["taskDefinition"] != event["from"]:
             raise ValueError(f"Family staging runs {current['taskDefinition']}, not {event['from']}")
-        if "change" in record and "deployment_id" not in record["change"] and self.settle(record["change"]):
-            raise RuntimeError("Something else has just started on Family staging; look again")
+        if current["taskDefinition"] not in {e["task_definition"] for e in record["history"]}:
+            raise RuntimeError("What runs wasn't started here and hasn't come up yet, so what it does to the database isn't "
+                               "known; look again when it is done")
         target = self.way_back(record, current)
         for entry in record["history"]:
             if entry["task_definition"] == event["from"]:
@@ -309,8 +319,12 @@ class Pinned:
         found = self.settle(change)
         if found:
             return {**event, "deployment_id": self.acknowledge(record, found["id"])}
-        entry = [e for e in record["history"] if e["task_definition"] == change["target"]][-1]
-        return {**event, "deployment_id": self.start(record, event, change["target"], entry["commit"], entry["digest"], self.service())}
+        # Not on its way: asked anew, with every check, as something else may run by now.
+        last = record["history"][-1]
+        if self.service()["id"] == change["baseline"] and last["task_definition"] == change["target"] and not last.get("up"):
+            record["history"] = record["history"][:-1]  # ECS never got it, so this start never was
+        del record["change"]
+        return None
 
     # ---------------------------------------------------------------- what is said about it
 
@@ -325,13 +339,14 @@ class Pinned:
     def settings(self):
         """Whether Terraform's newest settings are the ones that run. An answer it can't give counts as "waiting"."""
         registered, since = self.registered()
-        arn = self.service()["taskDefinition"]
+        current = self.service()
+        arn = current["taskDefinition"]
         _, image, tags = self.definition(arn)
         if not registered:
             # Before staging is pinned Terraform starts its definitions itself, and says none here.
             return {"waiting": self.digest(image) is not None, "registered": None, "running": arn}
         running = tags.get("SettingsFrom", arn)
-        waiting = running != registered
+        waiting = running != registered or current.get("rolloutState") == "FAILED"
         return {"waiting": waiting, "registered": registered, "running": running, **({"since": since} if waiting else {})}
 
     def status(self):

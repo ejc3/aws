@@ -113,7 +113,7 @@ def release(event, ecr, ecs, receipts, repo_uri, *, now=time.time, sleep=time.sl
                 current = primary(observed)
                 if current["id"] != baseline:
                     break
-            if current["id"] == baseline and now() - prior["attempted_at"] < ECS_PROPAGATION_SECONDS:
+            if current["id"] == baseline and now() - int(prior["attempted_at"]) < ECS_PROPAGATION_SECONDS:
                 raise RuntimeError("The ECS submission is uncertain; retry after its five-minute propagation window")
         if current["id"] == baseline or current.get("rolloutState") == "FAILED":
             baseline = current["id"]

@@ -149,6 +149,11 @@ resource "aws_iam_role_policy" "family_stage_api_release" {
         Effect    = "Allow", Action = "ecs:DescribeTaskDefinition", Resource = "*"
         Condition = { StringEquals = { "aws:RequestedRegion" = var.aws_region } }
       },
+      # Its tags say which commit it is and where its settings come from.
+      {
+        Effect   = "Allow", Action = "ecs:ListTagsForResource"
+        Resource = local.family_api_definitions
+      },
       {
         Effect    = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = aws_dynamodb_table.family_stage_api_receipts.arn
         Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["family"] } }
