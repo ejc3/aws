@@ -6,7 +6,7 @@
 # Worker `<site>-stage`. Rebuilding a Worker, or rotating a value, is: edit the container, run the script.
 #
 #   workers-stage/imagine   workers-stage/remote-claw   workers-stage/nest-step   workers-stage/colton-games
-#   workers-stage/family-identity (one to three names, made by scripts/family-identity-stage-key.mjs: family-identity-stage.tf)
+#   workers-stage/family-identity (one to five names, made by scripts/family-identity-stage-key.mjs: family-identity-stage.tf)
 #
 # Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps) keep theirs in the Dolphin account under the same names
 # (dolphin-labs-hq/dolphin-aws, secrets.tf; the first two moved 2026-10-11, step 1 of its docs/secrets-migration.md;

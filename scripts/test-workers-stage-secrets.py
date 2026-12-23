@@ -223,6 +223,8 @@ class LoaderTests(unittest.TestCase):
     def test_family_identity_takes_its_signing_key_and_nothing_else(self):
         key = {"kid": "example", "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}
         whole = {"AWS_FEDERATION_SIGNING_KEYS": json.dumps([key])}
+        account = "parent-" + "a1" * 16 + "@family-smoke.invalid SAMPTE23SAMPTE23"
+        accounts = account + "\n" + account.replace("parent", "other").replace("a1", "b2")
         for bad, why in (
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
@@ -232,6 +234,13 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "APP_TOKEN_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
             ({**whole, "COPIES_SIGNING_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
             ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 64 + ":" + "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "CHECK_ACCOUNTS": account}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": f"{account}\n{account}\n{account}"}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": accounts.replace("family-smoke.invalid", "example.com")}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": accounts.replace("SAMPTE23", "SAMPLE01")}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "REVIEW_ADDRESS": "example"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com b@example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": account.split()[0]}, "not one address that mail can reach"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
@@ -239,13 +248,19 @@ class LoaderTests(unittest.TestCase):
             r, out = self.run_loader("family-identity", stage_json=json.dumps(bad))
             self.assertNotEqual(r.returncode, 0, out)
             self.assertIn(why, out)
+            self.assertNotIn("a1a1", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
         seed = "example:" + "ab" * 32
-        for more in ({"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed}):
+        checks = {"CHECK_ACCOUNTS": accounts, "REVIEW_ADDRESS": "abab@example.com"}
+        for more in (
+            {"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed},
+            checks, {"APP_TOKEN_KEY": seed, **checks},
+        ):
             r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, **more}))
             self.assertEqual(r.returncode, 0, out)
             self.assertEqual(json.loads(self.stdin.read_text()), {**whole, **more})
-            self.assertNotIn("abab", out)
+            for shown in ("abab", "a1a1", "SAMPTE23"):
+                self.assertNotIn(shown, out)
         r, out = self.run_loader("family-identity", stage_json=json.dumps(whole))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), whole)

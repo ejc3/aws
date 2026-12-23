@@ -18,7 +18,8 @@
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
-# tokens and the copies of Family's keys are signed with; the load refuses any other name.
+# tokens and the copies of Family's keys are signed with, the checks' accounts and App Review's address; the load refuses any
+# other name.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
@@ -188,15 +189,22 @@ if sys.argv[1] == "lights-mcp":
     if missing:
         sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "family-identity":
-    # The federation signing key, the two others if they are there, and nothing else (family-identity-stage.tf). The deploy
+    # The federation signing key, the others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
     # KMS (KEY_WRAP_KEY).
-    added = {"APP_TOKEN_KEY": "app-token", "COPIES_SIGNING_KEY": "copies"}
+    seed = (r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
+    check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
+    added = {
+        "APP_TOKEN_KEY": ("app-token", *seed),
+        "COPIES_SIGNING_KEY": ("copies", *seed),
+        "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
+        "REVIEW_ADDRESS": ("review", r"[^@\s]+@[^@\s]+\.(?!invalid$)[^@\s.]+", "one address that mail can reach"),
+    }
     if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
-        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % " and ".join(added))
-    for name, word in added.items():
-        if name in merged and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", merged[name]):
-            sys.exit("%s is not a name and an Ed25519 seed (scripts/family-identity-stage-key.mjs %s makes it)" % (name, word))
+        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % ", ".join(added))
+    for name, (word, form, what) in added.items():
+        if name in merged and not re.fullmatch(form, merged[name]):
+            sys.exit("%s is not %s (scripts/family-identity-stage-key.mjs %s makes it)" % (name, what, word))
     try:
         keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
         whole = bool(keys) and all(k["kid"] and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
