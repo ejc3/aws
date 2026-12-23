@@ -387,9 +387,9 @@ agents can use the staging site as the person who connects them.
 Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the site's "Connect an Agent" lists the
 houses of the person who signed in and no other.
 
-To withdraw it, take the address off the site first, once no site deploy is running: `npx wrangler@4.147.0 secret delete
-LIGHTS_MCP_URL --name lights-stage`, with the account id and the token that `scripts/workers-stage-secrets.sh` uses (the loader
-never deletes a name). `/api/health` then says `agentServer: off`. Set `lights_mcp_stage_routed = false` and apply straight
+To withdraw it, take the address off the site first, once no site deploy is running: `wrangler secret delete
+LIGHTS_MCP_URL --name lights-stage`, with the wrangler version, account id and token that `scripts/workers-stage-secrets.sh` uses
+(the loader never deletes a name). `/api/health` then says `agentServer: off`. Set `lights_mcp_stage_routed = false` and apply straight
 after: until then the container still holds the name, and loading `lights` would put it back.
 The first switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
 `terraform apply -replace=random_password.constellation_lights_service`, then load `lights`, `lights-mcp` and
