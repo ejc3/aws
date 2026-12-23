@@ -8,7 +8,7 @@
 # it. It goes to the topic of the other security messages (cost-alerts: the email, and Telegram). This part is the organization's
 # rules, for all of Family's accounts. The accounts' own roles and mail are family-watch-accounts.tf.
 #
-#   AWS records calls to Organizations in us-east-1, whoever makes them and from wherever
+#   AWS records calls to Organizations and IAM in us-east-1, whoever makes them and from wherever
 #     -> the rule there -> the bus here -> the function -> the topic
 #
 # EXPECTED OR NOT: scripts/family-announce.sh says beforehand what will be changed, for at most two hours. Whoever applies a reviewed
@@ -58,6 +58,8 @@ locals {
     "DisablePolicyType", "EnablePolicyType",
     "CloseAccount", "MoveAccount", "RemoveAccountFromOrganization",
     "DeleteResourcePolicy", "PutResourcePolicy",
+    # IAM's, and recorded in us-east-1 too: they make it possible to take on root's powers in the other accounts.
+    "EnableOrganizationsRootCredentialsManagement", "EnableOrganizationsRootSessions",
   ]
   # Where an event waits that was not reported.
   family_watch_queues = {
@@ -68,7 +70,7 @@ locals {
   family_watch_pattern = jsonencode({
     "$or" = [
       {
-        source        = ["aws.organizations"]
+        source        = ["aws.organizations", "aws.iam"]
         "detail-type" = ["AWS API Call via CloudTrail"]
         detail        = { eventName = local.family_watch_organization_events }
       },

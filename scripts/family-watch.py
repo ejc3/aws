@@ -4,16 +4,18 @@ The organization's rules are what stops a key of Family's from being deleted or 
 administers the account. Taking one off is one call in the main account, and nothing said so before.
 
 What arrives, by EventBridge:
-  - CloudTrail's record of a change to an organization rule, or of an account being moved or closed, made in the main account. It is
-    reported if it concerns one of Family's accounts, a group they are in, or the whole organization. So is a refused try, whose
-    record often doesn't say for which account: then the message says so.
+  - CloudTrail's record of a change to an organization rule, of an account being moved or closed, or of the main account being given
+    the root user's powers in the others, made in the main account. It is reported if it concerns one of Family's accounts, a group
+    they are in, or the whole organization. So is a refused try, whose record often doesn't say for which account: then the message
+    says so.
   - a probe that this function sends itself every hour along the same way. When it arrives, the function looks at everything it needs
     to report a change, reports what got stuck on the way, and only then counts the probe. An alarm notices when none is counted
     (family-watch.tf). The probe doesn't show that AWS still writes its records: other alarms watch the trail.
 
 The message says who, what and when, and whether it was announced. An announcement is the parameter ANNOUNCED, which
 scripts/family-announce.sh writes for at most two hours. "Expected" is only said of something that the jumpbox did in that time, and
-never of an account being closed, moved or taken out, of a whole kind of rule being switched off, or of the right to change the rules.
+never of an account being closed, moved or taken out, of a whole kind of rule being switched off, of the right to change the rules, or
+of root's powers.
 A call of the jumpbox's that failed for another reason than being refused changed nothing and is not reported: Terraform tries again.
 
 Family's rules are the ones Terraform names in OURS. The words for one say what it is meant to do, and not that its text still does it.
@@ -38,7 +40,11 @@ LONGEST = datetime.timedelta(hours=2)
 PROBE = "family.watch"
 QUEUES = json.loads(os.environ.get("QUEUES", "[]") or "[]")  # [[Region, URL]]: where an undelivered event waits
 A_RULE = os.environ.get("A_RULE", "")  # one there is, to see that rules can be looked up
-NEVER_EXPECTED = {"CloseAccount", "DeleteResourcePolicy", "DisablePolicyType", "MoveAccount", "PutResourcePolicy", "RemoveAccountFromOrganization"}
+NEVER_EXPECTED = {"CloseAccount", "DeleteResourcePolicy", "DisablePolicyType", "EnableOrganizationsRootCredentialsManagement",
+                  "EnableOrganizationsRootSessions", "MoveAccount", "PutResourcePolicy", "RemoveAccountFromOrganization"}
+# Two calls in the main account without which nobody there can take on the root user's powers in another account.
+ROOT_POWERS = {"EnableOrganizationsRootSessions": "to take on the root user's powers, from the main account, in",
+               "EnableOrganizationsRootCredentialsManagement": "to manage, from the main account, how the root user signs in to"}
 REFUSED = ("AccessDenied", "Unauthorized")
 LATE = datetime.timedelta(hours=1)
 UNSEEN = "an account that AWS's record doesn't name"
@@ -160,6 +166,8 @@ def change(detail, org):
         return did.format(where), name
     if name in ("PutResourcePolicy", "DeleteResourcePolicy"):
         return "changed who else may change the rules for every account, Family's among them", name
+    if name in ROOT_POWERS:
+        return f"made it possible {ROOT_POWERS[name]} every account of the organization, Family's among them", name
     return f"did something to the organization that this check doesn't know ({name})", str(name)
 
 
@@ -221,7 +229,7 @@ def message(detail, org, ssm, now=None):
 def tried(text):
     """The same words after "tried to"."""
     for past, now in (("TOOK", "take"), ("SWITCHED", "switch"), ("CLOSED", "close"), ("switched", "switch"), ("rewrote", "rewrite"),
-                      ("moved", "move"), ("changed", "change"), ("did", "do")):
+                      ("moved", "move"), ("changed", "change"), ("made", "make"), ("did", "do")):
         if re.match(rf"{past}\b", text):
             return (now + text[len(past):]).replace("OFF", "off").replace(" OUT ", " out ")
     return text  # "put" is the same
