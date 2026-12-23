@@ -13,7 +13,7 @@ case "${1:-}:$#" in
   backup:1) POINTER=/infra/family-backup ;;
   *) echo "usage: family-alerts-secret.sh production|backup" >&2; exit 2 ;;
 esac
-unset ACCOUNT ID SECRET TOKEN # an exported name would hand its new value to every program below
+unset ACCOUNT ID SECRET TOKEN line # an exported name would hand its new value to every program below
 
 ACCOUNT=$(aws ssm get-parameter --region us-west-1 --name "$POINTER" --query Parameter.Value --output text | jq -r .account_id)
 [[ "$ACCOUNT" =~ ^[0-9]{12}$ ]] || { echo "no account in $POINTER" >&2; exit 1; }
@@ -31,5 +31,6 @@ there() (
 )
 { value family/telegram-bot && value alerts/telegram; } |
   jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
-    | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | there ||
-  { echo "nothing was put: one of the two has no value, the owner's chat is a group, or the secret isn't there yet" >&2; exit 1; }
+    | select((.bot_token | type == "string" and test("\\A[0-9]{1,20}:[A-Za-z0-9_-]{1,128}\\z")) and (.chat_id | test("\\A[1-9][0-9]{0,23}\\z")))' | there ||
+  { echo "nothing was put: one of the two has no value or not a whole one, the owner's chat is a group, or the secret isn't there yet" >&2; exit 1; }
+echo "now look at every alarm once (README.md, runbook, step 1): one that went off before this told nobody"

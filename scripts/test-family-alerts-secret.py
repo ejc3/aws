@@ -47,6 +47,11 @@ class Wiring(unittest.TestCase):
             self.assertRegex(secret, rf"aws = aws\.family_{account}\b")
             self.assertRegex(secret, rf"account_id\s+= module\.family_{account}_account\.account_id")
 
+    def test_a_value_is_whole_by_the_functions_own_measure(self):
+        delivery = (ROOT / "modules/family-alerts/delivery.py").read_text()
+        self.assertIn('[0-9]{1,20}:[A-Za-z0-9_-]{1,128}', delivery)
+        self.assertIn('[0-9]{1,20}:[A-Za-z0-9_-]{1,128}', SCRIPT.read_text())
+
     def test_the_names_are_the_ones_used_elsewhere(self):
         module = (ROOT / "modules/family-alerts-secret/main.tf").read_text()
         self.assertNotIn("aws_secretsmanager_secret_version", module)
@@ -79,7 +84,8 @@ class Script(unittest.TestCase):
     def test_both_go_into_the_accounts_own_secret(self):
         for which, (pointer, account) in ACCOUNTS.items():
             code, said, put, log = self.run_it(which)
-            self.assertEqual((code, said), (0, "family-alerts/telegram"))
+            self.assertEqual((code, said.splitlines()[0]), (0, "family-alerts/telegram"))
+            self.assertIn("look at every alarm once", said)
             self.assertEqual(put, json.dumps({"bot_token": TOKEN, "chat_id": CHAT}, separators=(",", ":")))
             self.assertIn(f"arn:aws:iam::{account}:role/FamilyAccountBootstrapRole", log)
             self.assertEqual([l.split()[0] for l in log.splitlines() if "put-secret-value" in l], ["ASIAFAMILY/-"])
@@ -88,7 +94,8 @@ class Script(unittest.TestCase):
     def test_nothing_is_put_and_it_says_so(self):
         bot, chat = {"family/telegram-bot": {"TELEGRAM_BOT_TOKEN": TOKEN}}, {"alerts/telegram": {"chat_id": CHAT}}
         for case in (dict(held=bot), dict(held=chat), dict(held={}), dict(held={**bot, "alerts/telegram": {"chat_id": "-100" + CHAT}}),
-                     dict(held={**bot, "alerts/telegram": {}}), dict(SESSION=""), dict(MISSING="1"), dict(POINTERS='{"/infra/family-prod": null}')):
+                     dict(held={**bot, "alerts/telegram": {}}), dict(held={**bot, "alerts/telegram": {"chat_id": CHAT + "\n"}}),
+                     *(dict(held={**chat, "family/telegram-bot": {"TELEGRAM_BOT_TOKEN": bad}}) for bad in ("", TOKEN + "\n", "synthetic-token")), dict(SESSION=""), dict(MISSING="1"), dict(POINTERS='{"/infra/family-prod": null}')):
             code, said, put, _ = self.run_it("production", **case)
             self.assertNotEqual(code, 0, case)
             self.assertEqual((said, put), ("", ""), case)
@@ -96,7 +103,7 @@ class Script(unittest.TestCase):
             self.assertEqual(self.run_it(*args)[0], 2)
 
     def test_names_the_caller_exported_hand_nothing_on(self):
-        self.assertEqual(self.run_it("backup", ID="x", SECRET="x", TOKEN="x", ACCOUNT="x")[0], 0)
+        self.assertEqual(self.run_it("backup", ID="x", SECRET="x", TOKEN="x", ACCOUNT="x", line="x")[0], 0)
 
 
 if __name__ == "__main__":
