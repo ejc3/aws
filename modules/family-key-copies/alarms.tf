@@ -10,6 +10,7 @@ locals {
   service_alarms = {
     deletion-late = { metric = "DeletionLateSeconds", over = local.hour, says = "A deletion of a household or an account is more than an hour late. Its key still opens what it sealed." }
     wipe-owed     = { metric = "WipeOwedSeconds", over = local.hour, says = "The lock of a destroyed key has not been wiped in both Regions for more than an hour." }
+    lock-faults   = { metric = "LockFaults", over = 0, says = "A lock on one of Family's keys is missing in both Regions, or doesn't open its key. The last copy that has the key ends 11 days later: repair it before." }
     key-waits     = { metric = "KeyWaitsSeconds", over = 600, says = "Somebody has been waiting for a new key for more than 10 minutes, such as for a new household." }
     not-copied    = { metric = "OldestUnconfirmedSeconds", over = 600, says = "Changes to Family's keys have not been copied out of Cloudflare for more than 10 minutes." }
   }

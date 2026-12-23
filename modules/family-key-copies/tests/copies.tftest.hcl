@@ -136,7 +136,7 @@ run "every_alarm_is_there_and_says_nothing_until_armed" {
   assert {
     condition = toset(concat([aws_cloudwatch_metric_alarm.quiet.alarm_name],
       [for a in merge(aws_cloudwatch_metric_alarm.service, aws_cloudwatch_metric_alarm.watch) : a.alarm_name], [for a in aws_cloudwatch_metric_alarm.silence : a.alarm_name])) == toset([
-      for n in ["quiet", "deletion-late", "wipe-owed", "key-waits", "not-copied", "overdue", "deletion-late-seen", "no-daily-set", "lifecycle", "purge-silent", "watch-silent"] :
+      for n in ["quiet", "deletion-late", "wipe-owed", "lock-faults", "key-waits", "not-copied", "overdue", "deletion-late-seen", "no-daily-set", "lifecycle", "purge-silent", "watch-silent"] :
       "family-stage-key-copies-${n}"
     ])
     error_message = "The design's alarms, by the names that modules/family-alerts words."
@@ -152,7 +152,7 @@ run "every_alarm_is_there_and_says_nothing_until_armed" {
       aws_cloudwatch_metric_alarm.quiet.period * aws_cloudwatch_metric_alarm.quiet.evaluation_periods == 900 && aws_cloudwatch_metric_alarm.quiet.treat_missing_data == "breaching" &&
       alltrue([for a in aws_cloudwatch_metric_alarm.silence : a.treat_missing_data == "breaching"]) &&
       { for k, a in merge(aws_cloudwatch_metric_alarm.service, aws_cloudwatch_metric_alarm.watch) : k => a.threshold } == {
-        deletion-late = 3600, wipe-owed = 3600, key-waits = 600, not-copied = 600, overdue = 0, deletion-late-seen = 0, no-daily-set = 26, lifecycle = 0
+        deletion-late = 3600, wipe-owed = 3600, lock-faults = 0, key-waits = 600, not-copied = 600, overdue = 0, deletion-late-seen = 0, no-daily-set = 26, lifecycle = 0
       }
     )
     error_message = "Silence is an alarm, and the limits are the design's."
