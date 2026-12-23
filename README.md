@@ -1476,29 +1476,38 @@ codes in brackets are its names for the same steps (A for this repository, O for
 each part say more: "Family production sign-in email", "Family production API releases", "Family production connector", "Family
 production backup and recovery" and "Family key broker (A7)".
 
-| Step | What | Needs | A month | Is the change written? |
-| --- | --- | --- | --- | --- |
-| 1 | Alerts of the production account (A6) | the accounts (A1) | $3.60 | yes |
-| 2 | Alerts of the backup account (A6) | 1 | $3.60 | yes |
-| 3 | The mail identity (A4) | 1 | $0.20 | yes |
-| 4 | Amazon's approval to mail anybody (W5) | 3 | $0 | yes, the request's text |
-| 5 | The release role and function (A2) | 1 | $1.50 | yes |
-| 6 | The store for nightly dumps (A5) | 2 | $3.80, and $1.70 for each GB in a dump | yes |
-| 7 | The database's own storage key | the accounts (A1) | $2 | no |
-| 8 | The tunnel, with no public address yet (A3) | the accounts (A1) | $0.40, and $0.40 for sync's | yes, but for sync's own |
-| 9 | The app's stack, its task stopped (O3) | 3, 7, 8 | about $70 | yes, in dolphin-labs; its alarms are dolphin-labs-hq/dolphin-labs#8877 |
-| 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size, see there | yes |
-| 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | #1539 |
-| 12 | The erasure ledger (A5) | 6 | about $1 | the table; its writer comes with O4 |
-| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | about $25 | the start, yes; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
-| 14 | The public address (A3, W7) | 13, and the launch list | $0, and the watcher's | no |
+| Step | What | Needs | Adds a month | Sum so far | The change |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Alerts of the production account (A6) | the accounts (A1) | $3.60 | $3.60 | written |
+| 2 | Alerts and a budget of the backup account (A6) | 1 | $3.60 | $7.20 | written, the budget is #1546 |
+| 3 | The mail identity (A4) | 1 | $0.20 | $7.40 | written |
+| 4 | Amazon's approval to mail anybody (W5) | 3 | $0 | $7.40 | the request's text is written |
+| 5 | The release role and function (A2) | 1 | $1.50 | $8.90 | written |
+| 6 | The store for nightly dumps (A5) | 2 | $3.80 | $12.70 | written |
+| 7 | The database's own storage key | the accounts (A1) | $2 | $14.70 | #1541 |
+| 8 | Two tunnels, with no public address yet (A3) | the accounts (A1) | $0.80 | $15.50 | written, sync's own is #1544 |
+| 9 | The app's stack, its task stopped (O3) | 3, 7, 8 | $71 | $86.50 | written in dolphin-labs; its alarms are dolphin-labs-hq/dolphin-labs#8877 |
+| 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $86.50 | written |
+| 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $90.50 | #1539 |
+| 12 | The erasure ledger (A5) | 6 | $1 | $91.50 | the table is written; its writer comes with O4 |
+| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.50 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
+| 14 | The public address (A3, W7) | 13, and the launch list | $8 | $139.50 | #1545; its watcher comes in a change of its own |
+
+**With everything on, about $140 a month,** and three things on top that depend on size and use:
+
+- each GB in a nightly dump, $1.70 a month, and each GB of the second Region's copy, about $0.10 to keep and $0.02 to send;
+- mails, $0.10 to $0.16 for a thousand;
+- the copies of the encryption keys (#1525, #1526, #1528, #1532), about $6.50, once they come to production.
 
 **Why this order.** The alerts come first, so that what follows is watched. Mail comes next because Amazon takes days to answer.
 Steps 5 to 8 don't wait for each other. Step 11 can come as soon as production's identity service has an issuer. It and step 12
 have to be there before anybody's household is.
 
-Costs are from AWS's price list for us-west-1 and us-west-2, read on 2026-12-23, and leave free allowances out. Those of steps 9
-and 13 are from PRODUCTION.md, section 8.
+Costs are computed, not measured. They are from AWS's price list for us-west-1 and us-west-2, read on 2026-12-23, and leave free
+allowances out. Step 9 is the database in two zones ($62), its storage ($5.50), its backups ($1) and six secrets ($2.40). Step 13 is the running
+task and its address ($23), the calls that use the keys ($3) and the logs ($1), from PRODUCTION.md, section 8, and about $13 for the
+sync server as a service of its own (dolphin-labs-hq/dolphin-labs#8006). Step 14 is the watcher in two Regions. Cloudflare's Workers plan,
+$5 a month for the whole account, isn't in it.
 
 ### The same for every step
 
@@ -1552,7 +1561,7 @@ and 13 are from PRODUCTION.md, section 8.
 The same in the backup account, with a Telegram secret and a confirmation mail of its own.
 
 - **Switch:** `family_backup_alerts_enabled`, with `family_backup_alert_telegram_secret_arn`. The address is step 1's.
-- **The plan:** 43 to add, all in the backup account.
+- **The plan:** 44 to add, all in the backup account: step 1's 43, and a budget of $10 a month (#1546) that mails the owner at 80% spent.
 - **Only the owner, how it works, what to expect:** as in step 1.
 - **Back:** until step 6 is on, the switch off. After that it stays on.
 
@@ -1623,51 +1632,51 @@ soon as step 3 is checked.
 ### 7. The database's own storage key
 
 The database and its copy in the second Region get a key of their own, apart from the key broker's
-([decided on 2026-12-02](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585#issuecomment-7348132612)). **This change is still to be written:**
-a key in the production account in us-west-1 with a replica in us-west-2. They refuse to be deleted, as the broker's do. Two roles
-may let the database service use them: `family-prod-terraform`, which makes the database in step 9, and
-`FamilyAccountBootstrapRole`, which starts the copying in step 10 and restores from it.
+([decided on 2026-12-02](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585#issuecomment-7348132612)). **It has to be there before the
+database is:** a database's key can't be changed afterwards.
 
-- **The plan should show** the two keys, their aliases and policies, and nothing else.
-- **It works when** both roles can run `aws kms describe-key` on both keys. Step 9 shows the rest: the database names the first as its key.
+- **Switch:** `family_prod_database_key_enabled` (#1541).
+- **The plan:** 6 to add: the key, its replica in us-west-2, an alias for each, a rule on the production account and its attachment.
+- **It works when** the checks in "Family production database key" (#1541) pass: both keys are enabled, and switching one off is refused. That the database
+  service works with them shows in step 9, and in step 10 for the second Region, both before anybody's data is there.
 - **Only the owner:** the yes.
-- **Cost:** $2.
-- **Back:** before step 9, a reviewed change can have them deleted, after a wait of 7 to 30 days. After it, never: without them the database and
-  its copies can't be read.
+- **Cost:** $2, and up to $4 more after two years, since each year's new key material is counted.
+- **Back:** before step 9, a reviewed change can take the rule off and have the keys deleted, after a wait of 7 to 30 days. After it, never:
+  without them the database and its copies can't be read.
 
-### 8. The tunnel, with no public address yet
+### 8. Two tunnels, with no public address yet
 
-- **Switch:** `family_production_tunnel_enabled` in `family-production-ingress.tf`.
-- **First:** sync gets a tunnel and an address of its own, so that a release doesn't take Family offline
-  (dolphin-labs-hq/dolphin-labs#8006). Staging's is #1529. **Production's is still to be written.** It is better to have both before the
-  app's first start than to change the routes under it.
-- **The plan:** 4 to add (the tunnel, its routes, the secret and its value) and `/infra/family-prod` changed in place, before sync's part
-  is added. No DNS record.
-- **It works when** `/infra/family-prod` names the host and the secret, and Cloudflare lists the tunnel as inactive. It connects at the first
+One for the API and one for the sync server, so that a release of the API doesn't interrupt anybody's live connection
+(dolphin-labs-hq/dolphin-labs#8006).
+
+- **Switch:** `family_production_tunnel_enabled` in `family-production-ingress.tf`, for both, with #1544 merged first. It is better to have both
+  before the app's first start than to change the routes under it.
+- **The plan:** 8 to add (two tunnels, their lists of paths, two secrets and their values) and `/infra/family-prod` changed in place. No
+  DNS record.
+- **It works when** `/infra/family-prod` names both hosts and both secrets, and Cloudflare lists both tunnels as inactive. They connect at the first
   start, step 13.
 - **Only the owner:** the yes.
 - **Cost:** $0.40 for each tunnel's secret.
-- **Back:** before step 9, the switch off. After it, the app's task is stopped first. AWS keeps the deleted secret for 7 days. To
-  switch the tunnel on again in that time, restore the secret and import it into Terraform's state before the apply.
+- **Back:** before step 9, the switch off. After it, the app's tasks are stopped first. AWS keeps a deleted secret for 7 days. To switch on
+  again in that time, restore the secrets and import them into Terraform's state before the apply.
 
 ### 9. The app's stack, its task stopped
 
 This one is dolphin-labs' (`apps/family/infra/apps/family-prod`), applied from a jumpbox with `apps/family/scripts/apply.sh family-prod`, in
 two runs: without the `production` block, which makes only the secrets' containers, and then with it and `task_count = 0`.
 
-- **It takes** the settings of steps 3 and 8 from `/infra/family-prod`, step 7's key, and the digests of the images that staging proved.
+- **It takes** the settings of steps 3 and 8 from `/infra/family-prod`, step 7's key (`terraform output family_prod_database_key`), and the digests of the images that staging proved.
   `family-prod.tfvars.example` lists them all.
 - **Only the owner:** the yes, the Sign in with Apple key (W3), the token key and its offline copy (W4), and the most that the database's
   storage may grow to.
 - **It works when** the follow-up plan is empty, the service wants no task, and the database is in two zones with step 7's key.
 - **Its alarms** come with dolphin-labs-hq/dolphin-labs#8877 and send to step 1's topic.
-- **Cost:** about $70, though nothing runs: that is the database.
+- **Cost:** about $71, though nothing runs: that is the database.
 - **Back:** the task stays stopped, and the database goes on costing. It refuses to be deleted, so ending it is a reviewed change of its own.
 
 ### 10. The database's copy in the second Region
 
-- **Switch:** `family_regional_rds_backup_enabled`, with step 7's keys in `family_rds_recovery_storage_keys`. Without step 6 it does
-  nothing.
+- **Switch:** `family_regional_rds_backup_enabled`. It takes step 7's keys by itself (#1541). Without step 6 it does nothing.
 - **The plan:** 1 to add. It fails unless the database is there, encrypted with step 7's key, in two zones and kept for 7 days.
 - **It works when** `aws rds describe-db-instance-automated-backups --region us-west-2` shows it as `replicating`, with a latest restorable
   time in the last hour, and a restore from it has worked. **Name the restored database `family-scratch-<date>`,** with no deletion protection
@@ -1731,38 +1740,56 @@ Nobody can reach production yet. This is where the checks happen that need a run
   repository, staging's receipt for that very commit, and `{"phase":"drained"}` from step 5's function. Then `task_count = 1`, with step 9's script.
 - **Only the owner:** the yes.
 - **It works when:**
-  - the task is healthy and Cloudflare lists the tunnel as connected;
+  - the tasks are healthy and Cloudflare lists both tunnels as connected;
   - the dump job has written one dump of made-up content, was refused reading, deleting and changing its lock, and the dump is in us-west-2;
   - the snapshot hold from step 5's list has been seen;
   - each alarm of the app and the database has gone off once on purpose, and cleared.
-- **Cost:** about $25 on top of step 9.
+- **Cost:** about $40 on top of step 9, $13 of it for the sync server as a service of its own.
 - **Back:** `task_count = 0`. The data stays.
 
 ### 14. The public address
 
 From here people can reach production. So this is the owner's go (W7), and only with every line of
-dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address itself. **The change is still to be written.** It holds:
+dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address itself.
 
-- the DNS records of `family-api.dolphin-labs.dev` and of sync's address, leading to the tunnels;
-- for each of the two hosts exactly, a Cloudflare Access application of the kind "Bypass", which asks for no Cloudflare sign-in. That was
-  decided for the API's host on dolphin-labs-hq/dolphin-labs#3630, and sync's needs the same;
-- the rate limit on the sign-in paths;
-- the outside watcher for production, in two Regions. Its alarms are not in the production account, so it needs its own way to the
-  owner, as staging's has (#1522), and not step 1's topic.
-
-What to look at:
-
-- **The plan should show** only those. The previews' rule and staging don't change.
+- **Switch:** `local.family_production_public_enabled` in `family-production-public.tf` (#1545). The outside watcher for production hangs on it
+  too, in a change of its own. It asks the API's host and sync's, from two Regions, and tells the owner the way staging's does (#1522).
+- **First:** the token that Terraform uses for Cloudflare gets the right to set rate limits on this zone.
+- **The plan:** 6 to add from #1545: the limit on sign-in calls, two DNS records, for exactly these two hosts an Access application of the kind "Bypass",
+  which asks for no Cloudflare sign-in, and their policy. Besides that only the watcher's. The previews' rule doesn't change.
+- **For staging:** the limit goes by path and holds for the whole zone, so staging's sign-in calls get it too.
 - **It works when,** before anybody is told of the address:
-  - from networks outside the cloud, over IPv4 and over a real IPv6 address, `/healthz` says 200 and `family: on`, and `/family/native/login` says 404;
+  - the checks in "Family production connector" pass from networks outside the cloud, over IPv4 and over a real IPv6 address;
   - the mail tests in "Family production sign-in email" pass, the last of them with an address nobody has verified;
   - a phone signs in and syncs;
   - the release workflow's `confirm_bootstrap` has recorded the running version (dolphin-labs-hq/dolphin-labs#7639, after #7638), and the
     rollback from step 5's list has been seen;
   - the watcher has been made to go off once, and has cleared.
-- **Only the owner:** the go, and the watcher's confirmation mail.
-- **Cost:** $0 for the address. The watcher is about $4 for each Region.
-- **Back:** take the DNS records away. Family is gone from outside within minutes, and nothing is lost.
+- **Only the owner:** the go, the token's new right, and the watcher's confirmation mail if its second Region isn't on yet.
+- **Cost:** $0 for the addresses, and about $4 for the watcher in each Region.
+- **Back:** the switch off. Family is gone from outside within minutes, and nothing is lost.
+
+### What only the owner can do
+
+One line for each action. The minutes are estimates of the owner's own time, without the waiting. No key or token is ever
+sent to an agent or written in a message.
+
+| When | What | How long |
+| --- | --- | --- |
+| each step | say yes to it, after the plan has been summed up | 2 minutes |
+| 1 | say that Family's existing Telegram bot and chat are to be used for alarms, or make a new bot and put its token into the secret on a jumpbox | 1 minute, or 10 |
+| 1, 2, 11, 14 | pass on the link from Amazon's confirmation mail, **without clicking it** (step 14 only if a new address is subscribed) | 2 minutes each |
+| 1, 2 | say that the test message arrived, by mail and on Telegram | 1 minute each |
+| 4 | read and approve the request to Amazon, and name the contact address | 10 minutes |
+| 4 | answer Amazon, if it asks | 10 minutes, within days |
+| 9 | make the Sign in with Apple key in Apple's developer account, and put it into production's secret on a jumpbox (PRODUCTION.md, section 5) | 15 minutes |
+| 9 | make the key that signs people's sessions, put it into production's secret on a jumpbox, and keep a copy in the password manager | 15 minutes |
+| 9 | say how large the database's storage may grow at most | 2 minutes |
+| 11 | confirm the address of production's identity service | 1 minute |
+| 12 | make the key of the list of deletions, put it into its secret on a jumpbox, and say where a copy is kept | 15 minutes |
+| before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
+| 14 | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
+| 14 | go through the launch list and say go | 30 minutes |
 
 ## Family production backup and recovery
 
