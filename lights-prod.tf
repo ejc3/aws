@@ -162,6 +162,13 @@ resource "aws_secretsmanager_secret_version" "lights_prod" {
   secret_id     = aws_secretsmanager_secret.workers_prod["lights/terraform"].id
   secret_string = jsonencode(local.lights_prod_worker_env)
 
+  # A loader can read the new secret version as soon as it exists, and the receipts settings change nothing this version
+  # depends on by reference when they are routed. So it waits for the key's grant and the mail rule by name.
+  depends_on = [
+    aws_iam_user_policy.lights_vision_worker_prod_receipts,
+    cloudflare_email_routing_rule.lights_receipts_prod,
+  ]
+
   lifecycle {
     precondition {
       condition     = alltrue([for k, v in local.lights_prod_worker_env : can(regex("^[A-Z][A-Z0-9_]*$", k)) && trimspace(v) != ""])

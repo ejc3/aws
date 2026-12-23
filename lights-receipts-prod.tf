@@ -28,13 +28,15 @@
 #      in production's container. The output's precondition refuses a plan with this one on and the first off.
 #
 # ORDER:
-#   1. Apply.
-#   2. dolphin-labs' lights-receipts.yml deploys the real code to LIGHTS_RECEIPTS_FUNCTION_PROD (it has to learn that
-#      variable first), run by hand (a dispatch redeploys what is live), and checks that the update finished and the
-#      handler is right. The stand-in has that handler too, and the deploy role may not invoke the function, so see that
-#      the run updated production's function; step 4 is the proof that it reads a receipt.
-#   3. A one-line pull request sets local.lights_prod_receipts_routed = true. Apply. Until step 4's loader, lights-prod
-#      has no settings and refuses the address's mail ("Receipts by email is not set up here.").
+#   1. Apply. Each of the two new alarms sends one OK mail when first evaluated.
+#   2. LIGHTS_RECEIPTS_FUNCTION_PROD now exists: start dolphin-labs' lights-receipts.yml by hand, once
+#      (`gh workflow run lights-receipts.yml --ref main` there; no run of its own would find anything new). The workflow
+#      has to know the variable (its branch lights-receipts-prod-deploy): it then fails unless each function reports the
+#      CodeSha256 of the bundle it sent, so a run that passes and names lights-receipts-prod has put the code there.
+#   3. A one-line pull request sets local.lights_prod_receipts_routed = true. Apply. The mail rule's precondition refuses
+#      this while the function still reports the stand-in's hash (it compares with the stand-in as it is in the
+#      repository, which is why that file must not change; it cannot tell a good bundle from a bad one). Until step 4's
+#      loader, lights-prod has no settings and refuses the address's mail ("Receipts by email is not set up here.").
 #   4. After a lights-prod deploy has finished (env.production already binds RECEIPTS):
 #      scripts/workers-prod-secrets.sh lights. Then take an address in the app and mail a real receipt to it: its items
 #      showing in the inbox is the proof.
@@ -80,6 +82,14 @@ resource "cloudflare_email_routing_rule" "lights_receipts_prod" {
   actions  = [{ type = "worker", value = [local.lights_prod_worker] }]
 
   depends_on = [cloudflare_email_routing_dns.dolphin, terraform_data.lights_receipts_subaddressing]
+
+  # Never to the stand-in: code_sha256 is what Lambda reports the function holds, read at each plan.
+  lifecycle {
+    precondition {
+      condition     = aws_lambda_function.lights_receipts_prod[0].code_sha256 != data.archive_file.lights_receipts_placeholder.output_base64sha256
+      error_message = "lights-receipts-prod still holds Terraform's stand-in code. Deploy the parser (dolphin-labs' lights-receipts.yml, run by hand) before lights_prod_receipts_routed."
+    }
+  }
 }
 
 # The raw-mail bucket is lights-prod.tf's (private, no r2.dev domain, prevent_destroy). Staging's backstop, on it. Not
@@ -192,10 +202,6 @@ resource "aws_lambda_function_url" "lights_receipts_prod" {
   count              = local.lights_prod_receipts_enabled ? 1 : 0
   function_name      = aws_lambda_function.lights_receipts_prod[0].function_name
   authorization_type = "AWS_IAM"
-
-  # The secret version names this URL, and a loader can read it as soon as it exists: so the URL, and with it the
-  # container, waits for the key's grant and for the mail rule the other settings name.
-  depends_on = [aws_iam_user_policy.lights_vision_worker_prod_receipts, cloudflare_email_routing_rule.lights_receipts_prod]
 }
 
 # Production's key may call this function, through its URL only.

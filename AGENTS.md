@@ -2121,7 +2121,8 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   the four settings; refused without the first). Until routed, Cloudflare refuses `lights-receipts+...` as any unknown
   address. dolphin-labs' `lights-receipts.yml` deploys the code (role `dolphin-labs-lights-receipts`, both functions;
   `LIGHTS_RECEIPTS_FUNCTION_PROD` names production's). Order: apply; that workflow deploys the real code to production's
-  function; a one-line pull request turns routed on; apply; `scripts/workers-prod-secrets.sh lights` after a deploy; mail
+  function (run it by hand once the variable appears); a one-line pull request turns routed on (refused
+  while the function reports the stand-in's hash); apply; `scripts/workers-prod-secrets.sh lights` after a deploy; mail
   a real receipt as the proof (the header of `lights-receipts-prod.tf`).
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
