@@ -193,6 +193,7 @@ module "family_prod_account" {
     api_path_regex        = "^/(family/v1/|healthz$)"
     denied_path_regex     = "^/family/(native|zero)/"
     sync_port             = 4848
+    sync_hostname         = local.family_production_sync_host
   } : null
   recovery = {
     region       = local.family_recovery_region
@@ -230,7 +231,11 @@ module "family_backup_account" {
     allow_buckets          = true
     dynamodb_replica_table = local.family_backup_storage_enabled && local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   }
-  depends_on = [terraform_data.family_production_addresses, aws_iam_role_policy.family_bootstrap_pin]
+  # Comes with the account's alerts (family-production-backup.tf): from then on something runs there. A small number, so that a store that
+  # grows is noticed; dolphin-labs docs/family/PRODUCTION.md has what each part should cost.
+  monthly_budget_usd = var.family_backup_alerts_enabled ? 10 : null
+  budget_email       = local.browser_manager_owner
+  depends_on         = [terraform_data.family_production_addresses, aws_iam_role_policy.family_bootstrap_pin]
 }
 
 import {
