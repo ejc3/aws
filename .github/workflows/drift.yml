@@ -115,6 +115,12 @@ jobs:
           terraform -chdir=modules/family-key-locks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-locks test -no-color
 
+      - name: "Family production database key: who may let RDS use it, and that nobody can end it (rendered policies, mocked plans)"
+        run: |
+          python3 -S -B scripts/test-family-database-key.py
+          terraform -chdir=modules/family-database-key init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-database-key test -no-color
+
       - name: Saved plans reject intervening coordinator releases (synthetic SSM only)
         run: python3 -S -B scripts/test-fcvm-stale-plan.py
 

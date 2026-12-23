@@ -21,15 +21,6 @@ provider "aws" {
   }
 }
 
-variable "family_rds_recovery_storage_keys" {
-  type = object({
-    primary_arn  = string
-    recovery_arn = string
-  })
-  default     = null
-  description = "Operator-approved storage keys used by Family PostgreSQL and regional recovery."
-}
-
 # The backup account's own alerts, on the same channels as production's (family-production-alerts.tf). Dump storage cannot
 # be switched on without them.
 variable "family_backup_alerts_enabled" {
@@ -72,7 +63,7 @@ module "family_backup" {
   recovery_region        = local.family_recovery_region
   bootstrap_role_name    = local.family_production_appliers.bootstrap_role_name
   enable_rds_replication = local.family_regional_rds_backup_enabled
-  rds_storage_keys       = var.family_rds_recovery_storage_keys
+  rds_storage_keys       = one(module.family_prod_database_key[*].keys)
   alarm_topic_arn        = one(module.family_backup_alerts[*].ingress_topic_arn)
   ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   depends_on             = [aws_organizations_policy_attachment.family_backup_ledger]

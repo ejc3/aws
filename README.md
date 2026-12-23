@@ -1516,12 +1516,8 @@ only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days 
 with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. Before anything real is
 stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
 
-The RDS storage key decision remains open on
-[Family A7](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585).
-A5 creates neither the RDS storage keys nor the broker keys. After the owner records
-the approved key choice and O3 creates the encrypted Multi-AZ PostgreSQL instance,
-supply the approved production primary and Oregon recovery storage key ARNs in
-`family_rds_recovery_storage_keys`. Set `family_regional_rds_backup_enabled`
+The database has a storage key of its own, "Family production database key" below. A5 creates neither that key nor
+the broker's. After O3 creates the encrypted Multi-AZ PostgreSQL instance under it, set `family_regional_rds_backup_enabled`
 in the reviewed enablement change.
 The plan compares the configured primary ARN with the existing DB's storage key,
 verifies seven-day automated backups, and directs the copy to the recovery ARN.
@@ -1610,6 +1606,27 @@ and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/usergu
 describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
+
+### Family production database key
+
+`family-production-database-key.tf` makes the key that production's database is stored under, with a replica in us-west-2 for the
+database's copy there ([decided on 2026-12-02](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585#issuecomment-7348132612): a key of its own, apart from the key
+broker's). It is off: `family_prod_database_key_enabled` is false.
+
+**It comes before the database.** RDS can't change the key of a database that is there. Two roles may let RDS use it, and nobody can
+read anything with it directly: `family-prod-terraform`, which makes the database, and the role this repository applies with, which
+starts the copy in us-west-2 and restores from it. Nobody can delete it or switch it off. The key's own policy and a rule on
+the production account both say so. Whoever could, could end the database and every copy of it.
+
+1. Set the switch in a reviewed change. The plan adds six things: the key, its replica, an alias for each, the rule and its attachment.
+   Nothing changes or goes. $2 a month, and $1 more for each of the first two years' new key material in each Region.
+2. As the role this repository applies with: `aws kms describe-key --key-id alias/family-prod-database` in both Regions says `Enabled`, and
+   `aws kms disable-key` is refused in both.
+3. `terraform output family_prod_database_key` has the two ARNs. The first is `production.kms_key_arn` of the app's production stack. The
+   database's copy takes the second by itself.
+4. After the stack is applied, `aws rds describe-db-instances` names the first ARN as the database's `KmsKeyId`, before it holds anything. If
+   it names another key, the database is made again while that is still easy.
+5. The first copy in us-west-2 and the first restore from it show that the replica works. Nothing offline can.
 
 ## Access and trust boundaries
 
