@@ -2402,7 +2402,14 @@ set, in its own account:
   `docs/IDENTITY.md`'s rotate-and-destroy bound (PRODUCTION.md, "Encryption keys"). Terraform's 30-day deletion window
   and `prevent_destroy` cover only Terraform's own requests. Production adds a replica in the recovery Region. The alias
   is `alias/family-<env>-key-broker`.
-- **The key policies.** Both keys enforce the same use and retention rules; only production's primary allows
+- **The finding key.** A second multi-Region key, `alias/family-<env>-key-broker-find`, an HMAC key. The identity service
+  stores a fingerprint of an address or a sign-in provider's id in place of the thing itself, and makes it with
+  `GenerateMac` under this key (`services/identity/src/finder.ts`; dolphin-labs#7729). Without the key, everybody
+  would look new and get a second account, so every rule that keeps the wrapping key keeps this one. Its policy is the
+  wrapping key's, with one other use: the broker role may call `GenerateMac` with `HMAC_SHA_256`. `VerifyMac`, which
+  answers a guess, is for nobody. KMS rotates no HMAC key; old fingerprints end by a secret of the service's own,
+  replaced weekly.
+- **The key policies.** The wrapping keys enforce the same use and retention rules; only production's primary allows
   replication, and only to the recovery Region.
   - No account-root statement: the key policy does not delegate access to the account's IAM policies.
   - The broker role may call `Encrypt` and `Decrypt` only, and only with the context `{"dolphin-identity": "root/*"}`
@@ -2435,7 +2442,8 @@ set, in its own account:
   identity instance's own federation issuer, never the directory's person, app, device or model tokens. The trust pins
   `aud` and `sub`. IAM reads `aud` from a token's `azp` claim when it has one, so the issuer signs these tokens with one
   `aud` and no `azp`, and the trust also requires the token's own audience (`oaud`) to match whenever IAM sets it. A
-  guard policy on the role refuses it everything but `kms:Encrypt` and `kms:Decrypt` on its own keys. Sessions are
+  guard policy on the role refuses it everything but `kms:Encrypt` and `kms:Decrypt` on its wrapping keys and
+  `kms:GenerateMac` on its finding keys. Sessions are
   capped at one hour. KMS knows the role by its unique id, so the role has `prevent_destroy` and the guard refuses its
   deletion.
 - **No grants, and no AWS service (proposed).** Neither key encrypts the database. RDS uses a key through grants, which

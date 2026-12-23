@@ -1,7 +1,8 @@
 # A7 of the Family production plan (dolphin-labs-hq/dolphin-labs docs/family/PRODUCTION.md A7, ENCRYPTION.md 5.3):
 # the identity broker's AWS side, from modules/family-key-broker. Per environment, in that environment's own
-# account: a multi-Region KMS key that wraps the identity instance's root keys, the one role that may use it (only
-# Encrypt and Decrypt, only with the root-key encryption context), assumable only with a token from the instance's
+# account: a multi-Region KMS key that wraps the identity instance's root keys, another that people are found by (an
+# HMAC key), the one role that may use them (Encrypt and Decrypt with the root-key encryption context on the first,
+# GenerateMac on the second), assumable only with a token from the instance's
 # own AWS-federation issuer, never with a person's token. No principal can delete or disable the key, the
 # administering role included: the key policy says so, and a service control policy from this (the management)
 # account says so again, out of reach of the account's own administrators. A second one keeps the broker role, its
