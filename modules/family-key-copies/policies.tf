@@ -330,7 +330,7 @@ locals {
         # The promise of 37 days rests on these reaching somebody: the alarms here, and the way to the owner in the next two.
         Sid       = "TheAlarmsChangeOnlyFromHere"
         Effect    = "Deny"
-        Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
+        Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
         Resource  = "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.prefix}-*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },

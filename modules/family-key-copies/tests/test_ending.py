@@ -136,6 +136,31 @@ class PurgeTests(unittest.TestCase):
         self.assertFalse(any(old in n for n in b.names()))
         self.assertEqual(len(b.objects), 3)
 
+    def test_a_generation_keeps_its_newest_serves_as_long_as_it_has_a_set(self):
+        b = Bucket()
+        old, newest = b.serves(days(13)), b.serves(days(12))
+        b.whole_set(1, 9, hours(1))  # the first after 12 days without: the service writes the next `serves` only after it
+        run(b)
+        self.assertEqual({old, newest} & set(b.objects), {newest})
+        self.assertEqual(watch.overdue(watch.listing(b, "b"), b.now + days(3)), 0)
+        b.now += days(21)
+        run(b)
+        self.assertEqual(set(b.objects), {newest})
+        run(b)
+        self.assertEqual(b.objects, {})  # and only one run longer than the last set
+        b.serves(days(13))
+        self.assertEqual(watch.overdue(watch.listing(b, "b"), b.now), 1)
+
+    def test_nothing_is_kept_past_21_days_of_its_own(self):
+        b = Bucket()
+        own = b.whole_set(100, 120, days(19))
+        late_part = b.put(f"copies/{G1}/part/{100:012}-{own}/0009-{9:032x}", days(21) + hours(1))
+        late_entry, kept = b.entry(120, 130, days(25)), b.entry(120, 130, days(19))
+        self.assertEqual(watch.overdue(watch.listing(b, "b"), b.now), 1)
+        self.assertEqual(watch.overdue(watch.listing(b, "b"), b.now + hours(24)), 2)
+        run(b)
+        self.assertEqual({late_part, late_entry, kept} & set(b.objects), {kept})
+
     def test_each_generation_is_judged_by_itself(self):
         b = Bucket()
         old = b.whole_set(100, 120, days(15), g=G1)

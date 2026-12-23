@@ -229,9 +229,9 @@ whether that happens, and compares its own listing with S3's inventory. Their al
    administering role: `put-object` under `copies/`, `get-object`, `delete-object` with and without a version,
    `put-object-retention`, `put-object-legal-hold` and `put-bucket-replication`. A refusal counts only beside the same
    call being allowed where it should be: the service's first copy arrives.
-4. S3's first inventory takes up to 48 hours, and the watcher reports nothing before it. When `NewestSetHours`
-   (`Family/CopiesWatch`) and `Heartbeat` (`Family/Copies`) have values, set `family_key_copies_stage_armed`. Until then the alarms change
-   colour and tell nobody.
+4. S3's first inventory takes up to 48 hours, and until it comes the watcher tells its numbers and then fails. When **all twelve alarms are
+   OK**, set `family_key_copies_stage_armed`. Not before: an alarm that is already on when it is armed tells nobody, since CloudWatch acts
+   only when one changes.
 5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
 6. On the 12th day, see that the first copies are gone. Until then nothing shows that S3 lets the purge delete a version: each one is
    still locked. If it doesn't, the alarm "Old copies of the encryption keys are not being deleted" comes within a day.
@@ -290,7 +290,8 @@ which reads staging's records from the moment this is on and tells the owner of 
 1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else. Then run the
    check above.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
-3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the alarm that followed.
+3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
+   follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
    KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one.
 
 **To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
@@ -305,6 +306,15 @@ unset session
 ```
 
 If the answer is lost, the approval is spent: make another.
+
+**To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
+administration machine, and with the 30 days written out, since a request without them is refused:
+
+```bash
+aws kms schedule-key-deletion --pending-window-in-days 30 --key-id "$(terraform output -json family_recovery_key | jq -r .stage.arn)"
+```
+
+From then on no copy can be opened. It can be called off for 30 days (above), and the copies themselves end within 20.
 
 ### Family web staging
 
