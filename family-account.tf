@@ -79,6 +79,9 @@ module "family_account" {
     login_path       = "/family/native/login"
     api_path_regex   = "^/(family/(v1|native)/|healthz$)"
     login_policy_ids = [cloudflare_zero_trust_access_policy.cc_games_allowed.id]
+    # zero-cache's own address, for when it runs as a service of its own (dolphin-labs docs/family/PRODUCTION.md).
+    # Nothing answers there before the app's own Terraform starts its connector.
+    sync_hostname = "family-live-stage.dolphin-labs.dev"
   }
   # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
   # the Family account from sign-in@ this subdomain; its task role may send from that address only.
