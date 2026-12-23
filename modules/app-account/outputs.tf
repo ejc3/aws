@@ -1,6 +1,10 @@
 output "account_id" {
   value = local.account_id
 }
+output "organizational_unit_id" {
+  description = "The group the account is in: the organization's rules for the account are on it."
+  value       = aws_organizations_organizational_unit.this.id
+}
 output "terraform_role_arn" {
   value = aws_iam_role.terraform.arn
 }

@@ -2532,6 +2532,24 @@ set, in its own account:
   - `modules/family-key-broker/tests` holds mocked plans of the production and staging shapes and the refused inputs.
     CI initializes it with the provider the root's init installed from the root's lock file (`-plugin-dir`).
 
+### Family's protections are watched (family-watch.tf)
+
+A change to one of the organization's rules on a Family account, or moving, closing or taking out such an account, sends the owner one plain
+sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-labs #8592). It goes by the way of the other security messages.
+
+- **Before an apply that changes such a rule,** run `scripts/family-announce.sh "<what will change, with the pull request>" [minutes]` on the
+  jumpbox. Without it the owner is told that nobody announced it, on their phone. `--clear` ends it early. Announce only what the reviewed
+  change does: the owner compares the words with what was done.
+- **A new rule on a Family account** needs words in `RULES` in `scripts/family-watch.py`; a test fails without them.
+- **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
+  1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK.
+  2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
+     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
+     Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.
+  3. The owner confirms that they arrived, by mail and Telegram.
+- **It reports and stops nothing.** Whoever administers this account can switch it off, as every alarm here.
+- **Tests,** in `drift.yml`: `scripts/test-family-watch.py`.
+
 ### The locks on Family's keys (family-key-locks.tf, modules/family-key-locks)
 
 README "Family key locks" says what they are for, the order to apply them in and the checks after.
