@@ -33,6 +33,16 @@ variable "sender" {
   }
 }
 
+variable "configuration_set_arn" {
+  type        = string
+  default     = null
+  description = "The configuration set the identity sends with, if it has one: SES asks for a right on it beside the identity's."
+  validation {
+    condition     = var.configuration_set_arn == null || can(regex("^arn:aws:ses:[a-z]{2}-[a-z]+-[1-9]:${var.account_id}:configuration-set/[A-Za-z0-9_-]+$", var.configuration_set_arn))
+    error_message = "configuration_set_arn must be one SES configuration set in account_id."
+  }
+}
+
 variable "federation" {
   type = object({
     oidc_provider_arn = string
@@ -80,7 +90,7 @@ locals {
         Sid       = "SendFromTheOneAddress"
         Effect    = "Allow"
         Action    = "ses:SendEmail"
-        Resource  = var.sender.identity_arn
+        Resource  = compact([var.sender.identity_arn, var.configuration_set_arn])
         Condition = { StringEquals = { "ses:FromAddress" = var.sender.from } }
       },
       {

@@ -104,6 +104,8 @@ jobs:
 
       - name: Dolphin relay deploy credentials stay in a main-only environment
         run: python3 -S -B scripts/test-dolphin-relay.py
+      - name: "Family production's public addresses: off, two exact hosts, the limit before the record before the bypass (family-production-public.tf)"
+        run: python3 -S -B scripts/test-family-production-public.py
       - name: Family answers from outside, over IPv4 and IPv6, or the owner hears of it (family-outside.tf)
         run: |
           python3 -S -B scripts/test-family-outside.py
@@ -131,6 +133,8 @@ jobs:
         run: python3 -S -B scripts/test-family-stage-check.py
       - name: "Family staging's checking account: administration only, main-only in dolphin-labs, its values in no file or output (family-stage-check-account.tf)"
         run: python3 -S -B scripts/test-family-stage-check-account.py
+      - name: "Family staging's alarms: on, and the Telegram secret put together without anybody seeing it (family-staging-alerts.tf)"
+        run: python3 -S -B scripts/test-family-staging-alerts.py
       - name: "Family staging identity: all of its hostname behind Access but the two federation documents AWS reads, and a signing key made once and never shown (family-identity-stage.tf)"
         run: |
           python3 -S -B scripts/test-family-identity-stage.py

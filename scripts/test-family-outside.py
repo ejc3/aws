@@ -128,7 +128,7 @@ class FamilyOutside(unittest.TestCase):
         self.assertEqual(line["Answered"], int(api))  # the rules never count as an outage
         for of in (line, other):  # what a line declares as a metric is what it carries
             declared = [m["Name"] for told in of["_aws"]["CloudWatchMetrics"][1:] for m in told["Metrics"]]
-            self.assertEqual(sorted(declared), sorted(k for k in of if k.startswith(("Rules", "Sweep", "Slot", "Certificate"))))
+            self.assertEqual(sorted(declared), sorted(k for k in of if k.startswith(("Rules", "Sweep", "Slot", "Visitor", "Certificate"))))
         self.assertEqual([k for k in other if k.startswith("Rules")], [])
         return {k: v for k, v in line.items() if k.startswith("Rules")}
 
@@ -179,6 +179,19 @@ class FamilyOutside(unittest.TestCase):
             self.assertEqual(self.run_it(targets=({**API, "rules": True},))[0].get("SlotUnread"), unread, word)
         tf = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_slot" \{.*?\n\}', TF, re.S).group(0)
         self.assertIn('metric_name         = "SlotUnread"', tf)
+
+    def test_the_word_on_visitor_addresses(self):
+        for word, bad in (("on", 0), ("off", 0), ("checking", 1), ("misconfigured", 1), ("refused", 1), ("new word", 1), (None, None)):
+            body = {"family": "on", **({} if word is None else {"visitorAddress": word})}
+            Answers.given["/healthz"] = (200, json.dumps(body).encode())
+            self.assertEqual(self.run_it(targets=({**API, "rules": True},))[0].get("VisitorAddressBad"), bad, word)
+        tf = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_visitor" \{.*?\n\}', TF, re.S).group(0)
+        self.assertIn('metric_name         = "VisitorAddressBad"', tf)
+        for setting in (r"evaluation_periods\s+= 10", r'statistic\s+= "Maximum"', r"threshold\s+= 1",
+                        r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"',
+                        r"alarm_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]", r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]",
+                        r"dimensions\s+= \{ Site = local\.family_outside_site \}"):
+            self.assertRegex(tf, setting + r"(\n| +#)")
 
     def test_the_certificates_days_are_counted_even_when_the_answer_is_wrong(self):
         self.assertEqual([l["CertificateDays"] for l in self.run_it()], [1, 1])  # made for 2 days, a moment ago
