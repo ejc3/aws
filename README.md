@@ -257,6 +257,7 @@ root user, its apply role, and the role this repository applies with.
 | | change, delete or replace the approval function, or put anything in front of it | nobody |
 | | call that function | the role `family-<env>-recovery-operator`, from an administration machine |
 | | write an approval, or delete or reconfigure their table | the function writes them |
+| | delete, mask or shorten the function's log, or write into it | the function writes it |
 | | take the restore's role with the function's role, from any other function | this one function |
 | `family-<env>-recovery-key-outsiders` (resource control policy, on the key) | the first three, for callers from every account, this repository's management account included | the same as above |
 

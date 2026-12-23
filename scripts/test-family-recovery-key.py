@@ -208,6 +208,15 @@ class RecoveryKeyTests(unittest.TestCase):
                 self.assertEqual(decide(self.r["inside_rule"], who, f"dynamodb:{action}", resource=TABLE), "Deny", (who, action))
         self.assertEqual(decide(self.r["table_policy"], MANAGEMENT, "dynamodb:PutItem", resource=TABLE), "Deny")
 
+    def test_the_functions_log_stays_and_only_it_writes_there(self):
+        log = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-recovery-approver"
+        for who in HERE:
+            for action in ("DeleteLogGroup", "DeleteLogStream", "PutRetentionPolicy", "AssociateKmsKey", "PutDataProtectionPolicy", "PutTransformer"):
+                self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=f"{log}:*"), "Deny", (who, action))
+                self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=f"{log}2:*"), "NoGrant")
+            self.assertEqual(decide(self.r["inside_rule"], who, "logs:PutLogEvents", resource=f"{log}:log-stream:x"), "NoGrant" if who == APPROVER else "Deny", who)
+            self.assertEqual(decide(self.r["inside_rule"], who, "logs:FilterLogEvents", resource=f"{log}:*"), "NoGrant")
+
     def test_the_rules_reach_nothing_else_and_fit(self):
         other_key = KEY.replace("0123", "4567")
         for who in HERE:

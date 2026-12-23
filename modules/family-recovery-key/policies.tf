@@ -13,6 +13,7 @@ locals {
     key_end  = "${local.prefix}-key-end"
   }
   role_arns    = { for k, name in local.roles : k => "arn:aws:iam::${var.account_id}:role/${name}" }
+  approver_log = "${local.arn.logs}:log-group:/aws/lambda/${local.prefix}-approver"
   function_arn = "${local.arn.lambda}:function:${local.prefix}-approver"
   table_arn    = "${local.arn.dynamodb}:table/${local.prefix}-approvals"
 
@@ -166,7 +167,7 @@ locals {
         Resource  = local.role_arns.restore
         Condition = { ArnEquals = { "lambda:SourceFunctionArn" = local.function_arn } }
       },
-      { Sid = "ItsOwnLog", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${local.arn.logs}:log-group:/aws/lambda/${local.prefix}-approver:*" },
+      { Sid = "ItsOwnLog", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${local.approver_log}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.approver_actions, Resource = "*" },
     ]
   })
@@ -270,6 +271,21 @@ locals {
         Effect    = "Deny"
         Action    = local.approval_writes
         Resource  = local.table_arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.approver } }
+      },
+      {
+        # Who approved and who took a session is written here.
+        Sid    = "TheFunctionsLogStays"
+        Effect = "Deny"
+        Action = ["logs:AssociateKmsKey", "logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:DeleteRetentionPolicy", "logs:PutDataProtectionPolicy",
+        "logs:PutRetentionPolicy", "logs:PutTransformer"]
+        Resource = [local.approver_log, "${local.approver_log}:*"]
+      },
+      {
+        Sid       = "OnlyTheFunctionWritesItsLog"
+        Effect    = "Deny"
+        Action    = "logs:PutLogEvents"
+        Resource  = "${local.approver_log}:*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.approver } }
       },
       {
