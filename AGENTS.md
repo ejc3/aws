@@ -2364,12 +2364,15 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Grants:** two statements per app in `assume-constellation-terraform` (assume the role, read the pointer; fcvm-arm's pin)
   and two in `nextjs-dev-fcvm-parity.tf`; members' sessions deny `sts:AssumeRole` and every app pointer
   (`OwnerOnlyApplyPointers` in `nextjs-ct-user-data.tf`, one statement for all of them).
-- **Staging host (optional):** a remote-managed tunnel whose token goes into the app's account as `<app>/nonprod/tunnel`, one
+- **Staging host (optional):** `modules/app-stage-host` makes it, in Cloudflare only, so that it outlives the app's account;
+  `modules/app-account` takes its values (`stage_host`), writes the tunnel's token into the app's account as
+  `<app>/nonprod/tunnel` and puts the rest in the pointer. It is a remote-managed tunnel, one
   hostname, Access on the sign-in path only (also required at the connector), the API's own paths bypassed for its tokens,
   zero-cache for the rest, a 404 for anything else. `login_path` must be a plain path, so no metacharacter can make the
   connector's Access rule miss. Family: `family-sync-stage.dolphin-labs.dev`, sign-in at `/family/native/login` for the
   family allowlist, `^/(family/(v1|native)/|healthz$)` to the API on :8081, zero-cache on :4848; the API's `/family/zero/*`
-  (zero-cache's calls on the task's localhost) is never routed.
+  (zero-cache's calls on the task's localhost) is never routed. The sync connection's path is defined once
+  (`modules/app-account/sync-path.tf`, which the host module links to), for this tunnel and production's.
 - **Sending domain (optional, `email.tf`):** an SES domain identity in the app's account with Easy DKIM and a custom MAIL
   FROM (`bounce.<domain>`), their records in the zone, and the From address in the pointer (`email`). Nothing here can
   send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
@@ -2387,8 +2390,8 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   `scripts/test-family-mcp-stage.py`.
 - **First apply** of a new account: the account first (`-target=module.<app>_account.aws_organizations_account.this`), then
   everything, as for every account.
-- **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against
-  its real routes.
+- **Tests:** `scripts/test-app-account.py` (offline) pins both modules and Family's calls, including Family's regexes against
+  its real routes; each module's mocked plans run in CI.
 
 ### Family's staging identity hostname (family-identity-stage.tf)
 

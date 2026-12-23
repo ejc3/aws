@@ -451,7 +451,7 @@ locals {
     region         = var.region
     state_bucket   = aws_s3_bucket.state.bucket
     terraform_role = aws_iam_role.terraform.arn
-    stage          = var.stage == null ? null : local.stage_pointer
+    stage          = var.stage_host == null ? null : local.stage_pointer
     email          = local.email_pointer
   }
   pointer = merge(

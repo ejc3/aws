@@ -13,22 +13,15 @@ variables {
     pinned_role_arn      = "arn:aws:iam::111122223333:role/example-admin"
     applier_instance_arn = "arn:aws:ec2:us-west-1:111122223333:instance/i-0123456789abcdef0"
   }
-  stage = {
-    cloudflare_account_id = "0123456789abcdef0123456789abcdef"
-    zone_id               = "0123456789abcdef0123456789abcdef"
-    hostname              = "family-sync-stage.example.com"
-    team_name             = "example-team"
-    access_issuer         = "https://example-team.cloudflareaccess.com"
-    idp_ids               = ["example-idp"]
-    api_port              = 8081
-    zero_port             = 4848
-    login_path            = "/family/native/login"
-    api_path_regex        = "^/(family/(v1|native)/|healthz$)"
-    login_policy_ids      = ["example-policy"]
+  stage_host = {
+    hostname           = "family-sync-stage.example.com"
+    access_team_domain = "https://example-team.cloudflareaccess.com"
+    access_aud         = "example-audience"
+    tunnel_token       = "example-token"
   }
 }
 
-run "staging_keeps_its_existing_login_and_connector" {
+run "staging_keeps_its_token_and_pointer_in_the_account" {
   command = plan
 
   assert {
@@ -37,36 +30,13 @@ run "staging_keeps_its_existing_login_and_connector" {
       length(aws_secretsmanager_secret.production_tunnel) == 0 &&
       !contains(keys(local.pointer), "ingress") &&
       aws_secretsmanager_secret.tunnel[0].name == "example-family/nonprod/tunnel" &&
-      cloudflare_dns_record.stage[0].name == "family-sync-stage.example.com" &&
-      cloudflare_zero_trust_access_application.login[0].domain == "family-sync-stage.example.com/family/native/login" &&
-      cloudflare_zero_trust_tunnel_cloudflared_config.stage[0].config.ingress[0].origin_request.access.required
+      nonsensitive(aws_secretsmanager_secret_version.tunnel[0].secret_string) == jsonencode({ TUNNEL_TOKEN = "example-token" }) &&
+      local.stage_pointer.hostname == "family-sync-stage.example.com" &&
+      local.stage_pointer.access_aud == "example-audience" &&
+      local.stage_pointer.access_team_domain == "https://example-team.cloudflareaccess.com" &&
+      local.stage_pointer.tunnel_secret_name == "example-family/nonprod/tunnel"
     )
-    error_message = "Staging retains its original DNS, secret, Access sign-in path and connector check."
-  }
-}
-
-run "staging_routes_the_apps_paths_and_refuses_the_rest" {
-  command = plan
-
-  assert {
-    condition = alltrue([
-      for request in [
-        { path = "/family/native/login", service = "http://localhost:8081" },
-        { path = "/family/v1/households", service = "http://localhost:8081" },
-        { path = "/healthz", service = "http://localhost:8081" },
-        { path = "/sync/v53/connect", service = "http://localhost:4848" },
-        { path = "/", service = "http_status:404" },
-        { path = "/unknown", service = "http_status:404" },
-        { path = "/sync/v53", service = "http_status:404" },
-        { path = "/sync/v53/connect/unknown", service = "http_status:404" },
-        { path = "/unknown/sync/v53/connect", service = "http_status:404" },
-        { path = "/family/zero/query", service = "http_status:404" },
-        ] : [
-        for rule in cloudflare_zero_trust_tunnel_cloudflared_config.stage[0].config.ingress : rule.service
-        if(rule.hostname == null || rule.hostname == "family-sync-stage.example.com") && (rule.path == null || can(regex(rule.path, request.path)))
-      ][0] == request.service
-    ])
-    error_message = "The API's paths reach the API, the sync connection reaches zero-cache, and every other path is a 404."
+    error_message = "Staging retains its original secret and pointer."
   }
 }
 
@@ -74,8 +44,8 @@ run "dormant_production_routes_and_pointer" {
   command = plan
 
   variables {
-    app   = "family-prod"
-    stage = null
+    app        = "family-prod"
+    stage_host = null
     production_tunnel = {
       cloudflare_account_id = "0123456789abcdef0123456789abcdef"
       hostname              = "family-api.example.com"
@@ -112,9 +82,7 @@ run "dormant_production_routes_and_pointer" {
 
   assert {
     condition = (
-      length(cloudflare_dns_record.stage) == 0 &&
-      length(cloudflare_zero_trust_access_application.login) == 0 &&
-      length(cloudflare_zero_trust_access_application.public) == 0 &&
+      length(aws_secretsmanager_secret.tunnel) == 0 &&
       alltrue([
         for rule in cloudflare_zero_trust_tunnel_cloudflared_config.production[0].config.ingress :
         rule.origin_request == null

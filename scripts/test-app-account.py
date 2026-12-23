@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks for modules/app-account (one member account per app, ejc3/constellation docs/APP-ACCOUNTS.md) and its
-first caller, family-account.tf: as test-astryx-account.py pins Astryx. The account is never closed or replaced by
+first caller, family-account.tf, and for modules/app-stage-host (the staging host's Cloudflare half): as
+test-astryx-account.py pins Astryx. The account is never closed or replaced by
 Terraform; its OU is fenced to one region; one exact apply role trusts fcvm-arm (pinned) and the owner's container only,
 and member containers cannot read its pointer; state is for the appliers; on Cloudflare only the sign-in path is behind
 Access (checked again at the connector), the API gets exactly its own paths, zero-cache the rest, and the API's
@@ -14,6 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent
 MOD = ROOT / "modules" / "app-account"
 ACCOUNT = (MOD / "account.tf").read_text()
 STAGE = (MOD / "stage.tf").read_text()
+HOST_MOD = ROOT / "modules" / "app-stage-host"
+HOST = (HOST_MOD / "stage.tf").read_text()
+HOST_VARS = (HOST_MOD / "variables.tf").read_text()
+HOST_OUT = (HOST_MOD / "outputs.tf").read_text()
 EMAIL = (MOD / "email.tf").read_text()
 VARS = (MOD / "variables.tf").read_text()
 OUT = (MOD / "outputs.tf").read_text()
@@ -59,7 +64,7 @@ class AccountTests(unittest.TestCase):
         self.assertIn("can(local.people.family_account)", PEOPLE)
         self.assertRegex(FAMILY, r"\n  email\s+= local\.family_account_email\n")
         self.assertIn("sensitive   = true", block('variable "email"', VARS))
-        for text in (ACCOUNT, STAGE, VARS, OUT, FAMILY):
+        for text in (ACCOUNT, STAGE, VARS, OUT, HOST, HOST_VARS, HOST_OUT, FAMILY):
             self.assertNotRegex(text, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}")
 
     def test_the_provider_goes_through_the_access_role_of_that_account(self):
@@ -120,7 +125,7 @@ class ApplyRoleTests(unittest.TestCase):
         self.assertIn("module.family_account.pointer_name", deny)
 
     def test_nothing_gives_a_dev_box_the_organization_or_the_access_role(self):
-        for text in (FAMILY, ACCOUNT, STAGE):
+        for text in (FAMILY, ACCOUNT, STAGE, HOST):
             self.assertNotIn("organizations:*", text)
         self.assertNotRegex(PARITY + CONST, r"OrganizationAccountAccessRole[^\n]*family")
 
@@ -138,8 +143,10 @@ class StateAndPointerTests(unittest.TestCase):
         self.assertEqual(keys, {"account_id", "region", "state_bucket", "terraform_role", "stage", "email"})
         stage = block("stage_pointer = local.stage_on ? {", STAGE)
         self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "site_access_aud", "tunnel_secret_name"})
-        self.assertIn("site_access_aud    = var.stage.site_access_aud", stage)
+        self.assertIn("site_access_aud    = var.stage_host.site_access_aud", stage)
         self.assertRegex(VARS, r"site_access_aud\s*= optional\(string\)")
+        self.assertRegex(HOST_VARS, r"site_access_aud\s*= optional\(string\)")
+        self.assertIn("value = var.stage.site_access_aud", block('output "site_access_aud"', HOST_OUT))
         email = EMAIL.split("  email_pointer =", 1)[1].split("\n}", 1)[0]
         self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", email, re.M)), {"identity_arn", "from", "configuration_set_arn"})
 
@@ -274,22 +281,22 @@ class ProductionAccountTests(unittest.TestCase):
 
 class StageTests(unittest.TestCase):
     def test_access_covers_only_the_login_path_and_admits_the_family_allowlist(self):
-        login = block('resource "cloudflare_zero_trust_access_application" "login"', STAGE)
+        login = block('resource "cloudflare_zero_trust_access_application" "login"', HOST)
         self.assertIn("domain           = local.login_path", login)
         self.assertIn('destinations     = [{ type = "public", uri = local.login_path }]', login)
         self.assertIn("policies         = [for i, id in var.stage.login_policy_ids : { id = id, precedence = i + 1 }]", login)
         self.assertIn("login_policy_ids = [cloudflare_zero_trust_access_policy.cc_games_allowed.id]", FAMILY)
 
     def test_the_rest_of_the_host_bypasses_for_the_apis_own_token(self):
-        public = block('resource "cloudflare_zero_trust_access_application" "public"', STAGE)
+        public = block('resource "cloudflare_zero_trust_access_application" "public"', HOST)
         self.assertIn("domain       = var.stage.hostname", public)
-        self.assertIn('decision   = "bypass"', block('resource "cloudflare_zero_trust_access_policy" "public"', STAGE))
+        self.assertIn('decision   = "bypass"', block('resource "cloudflare_zero_trust_access_policy" "public"', HOST))
 
     def test_the_connector_requires_access_on_the_login_path_then_the_api_then_zero_cache_then_404(self):
-        config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "stage"', STAGE)
+        config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "stage"', HOST)
         login_rule = config[config.index("# The sign-in"):config.index("path     = var.stage.api_path_regex")]
         self.assertIn("required  = true", login_rule)
-        self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.login[0].aud]", login_rule)
+        self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.login.aud]", login_rule)
         order = [config.index(s) for s in ('path     = "^${replace(var.stage.login_path', "path     = var.stage.api_path_regex",
                                              'path     = local.sync_path_regex\n        service  = "http://localhost:${var.stage.zero_port}"',
                                              '[{ service = "http_status:404" }]')]
@@ -298,7 +305,7 @@ class StageTests(unittest.TestCase):
         self.assertIn('zero_port        = 4848', FAMILY)
 
     def test_the_login_path_is_a_plain_path(self):
-        self.assertIn('can(regex("^/[A-Za-z0-9/_-]+$", var.stage.login_path))', VARS)
+        self.assertIn('can(regex("^/[A-Za-z0-9/_-]+$", var.stage.login_path))', HOST_VARS)
         self.assertRegex(family_setting("login_path"), r"^/[A-Za-z0-9/_-]+$")
 
     def test_familys_regexes_route_exactly_its_api_paths_and_never_zero_caches_calls(self):
@@ -321,7 +328,7 @@ class StageTests(unittest.TestCase):
             self.assertFalse(api.search(path), path)
 
     def test_the_hostname_appears_only_after_access_and_the_rules(self):
-        dns = block('resource "cloudflare_dns_record" "stage"', STAGE)
+        dns = block('resource "cloudflare_dns_record" "stage"', HOST)
         for dep in ("cloudflare_zero_trust_access_application.login,", "cloudflare_zero_trust_access_application.public,",
                     "cloudflare_zero_trust_tunnel_cloudflared_config.stage,"):
             self.assertIn(dep, dns)
@@ -332,8 +339,161 @@ class StageTests(unittest.TestCase):
         version = block('resource "aws_secretsmanager_secret_version" "tunnel"', STAGE)
         self.assertIn("provider                = aws.app", secret)
         self.assertIn("provider      = aws.app", version)
-        self.assertEqual(STAGE.count("cloudflared_token.stage[0].token"), 1)
+        # One way out of the host module, one way in here: the secret's value, under the same name and key.
+        self.assertEqual(HOST.count("cloudflared_token.stage.token") + HOST_OUT.count("cloudflared_token.stage.token"), 1)
+        output = block('output "tunnel_token"', HOST_OUT)
+        self.assertIn("value     = data.cloudflare_zero_trust_tunnel_cloudflared_token.stage.token", output)
+        self.assertIn("sensitive = true", output)
+        self.assertIn("tunnel_token       = module.family_stage_host.tunnel_token", FAMILY)
+        self.assertEqual(STAGE.count("var.stage_host.tunnel_token"), 1)
+        self.assertIn('name                    = "${var.app}/nonprod/tunnel"', secret)
+        self.assertIn("secret_string = jsonencode({ TUNNEL_TOKEN = var.stage_host.tunnel_token })", version)
         self.assertNotIn("token", OUT)
+
+
+# The staging host's Cloudflare objects as modules/app-account declared them (less `count` and `[0]`). A moved
+# object plans no change only while its arguments stay these.
+HOST_BLOCKS = {
+    "cloudflare_zero_trust_access_application.login": r'''
+  account_id       = var.stage.cloudflare_account_id
+  name             = "${var.ou_name} staging sign-in"
+  type             = "self_hosted"
+  domain           = local.login_path
+  destinations     = [{ type = "public", uri = local.login_path }]
+  session_duration = "12h"
+  allowed_idps     = var.stage.idp_ids
+  policies         = [for i, id in var.stage.login_policy_ids : { id = id, precedence = i + 1 }]
+''',
+    "cloudflare_zero_trust_access_policy.public": r'''
+  account_id = var.stage.cloudflare_account_id
+  name       = "${var.ou_name} staging (public; the API's own token)"
+  decision   = "bypass"
+  include    = [{ everyone = {} }]
+''',
+    "cloudflare_zero_trust_access_application.public": r'''
+  account_id   = var.stage.cloudflare_account_id
+  name         = "${var.ou_name} staging (public; the API's own token)"
+  type         = "self_hosted"
+  domain       = var.stage.hostname
+  destinations = [{ type = "public", uri = var.stage.hostname }]
+  policies     = [{ id = cloudflare_zero_trust_access_policy.public.id, precedence = 1 }]
+''',
+    "cloudflare_zero_trust_tunnel_cloudflared.stage": r'''
+  account_id = var.stage.cloudflare_account_id
+  name       = "${var.app}-stage"
+  config_src = "cloudflare"
+''',
+    "cloudflare_zero_trust_tunnel_cloudflared_config.stage": r'''
+  account_id = var.stage.cloudflare_account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.stage.id
+  config = {
+    ingress = concat(
+      [
+        {
+          # The sign-in: behind Access, and the connector checks the Access token too.
+          hostname = var.stage.hostname
+          path     = "^${replace(var.stage.login_path, ".", "\\.")}"
+          service  = "http://localhost:${var.stage.api_port}"
+          origin_request = {
+            access = {
+              required  = true
+              team_name = var.stage.team_name
+              aud_tag   = [cloudflare_zero_trust_access_application.login.aud]
+            }
+          }
+        },
+        {
+          hostname = var.stage.hostname
+          path     = var.stage.api_path_regex
+          service  = "http://localhost:${var.stage.api_port}"
+        },
+      ],
+      var.stage.zero_port == null ? [] : [{
+        hostname = var.stage.hostname
+        path     = local.sync_path_regex
+        service  = "http://localhost:${var.stage.zero_port}"
+      }],
+      [{ service = "http_status:404" }],
+    )
+  }
+''',
+    "cloudflare_dns_record.stage": r'''
+  zone_id = var.stage.zone_id
+  name    = var.stage.hostname
+  type    = "CNAME"
+  content = "${cloudflare_zero_trust_tunnel_cloudflared.stage.id}.cfargotunnel.com"
+  proxied = true
+  ttl     = 1
+  comment = "${var.app} staging (${var.app} account); ${var.stage.login_path} behind Access"
+  # The URL exists only after its Access applications and the tunnel's rules do.
+  depends_on = [
+    cloudflare_zero_trust_access_application.login,
+    cloudflare_zero_trust_access_application.public,
+    cloudflare_zero_trust_tunnel_cloudflared_config.stage,
+  ]
+''',
+    "data.cloudflare_zero_trust_tunnel_cloudflared_token.stage": r'''
+  account_id = var.stage.cloudflare_account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.stage.id
+''',
+}
+
+
+def declared(text):
+    """The addresses of the Cloudflare resources and data sources a .tf file declares."""
+    return [("data." if kind == "data" else "") + f"{typ}.{name}"
+            for kind, typ, name in re.findall(r'^(resource|data) "(cloudflare_\w+)" "(\w+)"', text, re.M)]
+
+
+def normal(body):
+    return [" ".join(line.split()) for line in body.splitlines() if line.strip()]
+
+
+class StageHostMoveTests(unittest.TestCase):
+    def test_every_cloudflare_object_is_in_the_host_module_with_the_same_arguments(self):
+        found = [a for path in sorted(HOST_MOD.glob("*.tf")) for a in declared(path.read_text())]
+        self.assertEqual(sorted(found), sorted(HOST_BLOCKS))
+        for address, body in HOST_BLOCKS.items():
+            parts = address.split(".")
+            kind = "data" if parts[0] == "data" else "resource"
+            actual = block(f'{kind} "{parts[-2]}" "{parts[-1]}"', HOST)
+            self.assertEqual(normal(actual[actual.index("{") + 1:-1]), normal(body), address)
+        self.assertIn('login_path = "${var.stage.hostname}${var.stage.login_path}"', HOST)
+        self.assertNotIn('"aws_', "".join(path.read_text() for path in HOST_MOD.glob("*.tf")))
+
+    def test_each_resource_is_moved_once_and_nothing_else_is(self):
+        root = "".join(path.read_text() for path in sorted(ROOT.glob("*.tf")))
+        moves = [(source, target) for source, target in
+                 re.findall(r"^moved \{\s*from\s*=\s*(\S+)\s+to\s*=\s*(\S+)\s*\}", root, re.M)
+                 if "module.family_stage_host" in source + target or re.match(r"module\.family_account\.cloudflare_", source)]
+        resources = [a for a in HOST_BLOCKS if not a.startswith("data.")]
+        self.assertEqual(sorted(moves), sorted((f"module.family_account.{a}[0]", f"module.family_stage_host.{a}") for a in resources))
+
+    def test_the_names_cloudflare_has_are_built_from_the_same_values(self):
+        for module in ("family_account", "family_stage_host"):
+            call = block(f'module "{module}"', FAMILY)
+            self.assertRegex(call, r'(?m)^\s+app\s+= "family"$')
+            self.assertRegex(call, r'(?m)^\s+ou_name\s+= "Family"$')
+        # The host outlives the account: its call takes nothing from the account's.
+        self.assertNotIn("module.family_account", block('module "family_stage_host"', FAMILY))
+
+    def test_the_account_module_keeps_no_cloudflare_object_for_a_stage(self):
+        self.assertEqual(declared(STAGE), [])
+        left = [a for path in sorted(MOD.glob("*.tf")) for a in declared(path.read_text())]
+        self.assertEqual([a for a in left if not re.search(r"\.(production|sender\w*)$", a)], [])
+        call = block("stage_host = {", block('module "family_account"', FAMILY))
+        for key in ("hostname", "access_team_domain", "access_aud", "site_access_aud", "tunnel_token"):
+            self.assertRegex(call, rf"(?m)^\s+{key}\s+= module\.family_stage_host\.{key}$")
+
+    def test_the_sync_path_has_one_definition_for_both_tunnels(self):
+        link = HOST_MOD / "sync-path.tf"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), MOD / "sync-path.tf")
+        definitions = [path for path in ROOT.glob("**/*.tf")
+                       if not path.is_symlink() and ".terraform" not in path.parts
+                       and re.search(r"(?m)^\s*sync_path_regex\s*=", path.read_text())]
+        self.assertEqual(definitions, [MOD / "sync-path.tf"])
+        self.assertIn("path     = local.sync_path_regex", (MOD / "production-tunnel.tf").read_text())
 
 
 class EmailTests(unittest.TestCase):

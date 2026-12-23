@@ -4,9 +4,10 @@
 # first), from modules/app-account: the account and its OU, guardrails (us-west-1 only, but for one
 # table in us-west-2, no leaving
 # the organization, no IAM users or keys), its state bucket and apply role `family-terraform`, a
-# budget, the /infra/family pointer, its staging host, and the SES sending domain for its sign-in
-# codes. What runs in the account is dolphin-labs-hq/dolphin-labs's (apps/family/infra/apps/family,
-# from apps/family/infra/modules/app), applied there with that role.
+# budget, the /infra/family pointer, and the SES sending domain for its sign-in codes. Its staging host
+# is modules/app-stage-host, called below; the account holds the host's connector token. What runs in the
+# account is dolphin-labs-hq/dolphin-labs's (apps/family/infra/apps/family, from
+# apps/family/infra/modules/app), applied there with that role.
 #
 # First apply, as for every account: the provider alias below needs the account id, so apply the
 # account first (-target=module.family_account.aws_organizations_account.this), then everything.
@@ -59,6 +60,24 @@ module "family_account" {
   # The task and Postgres: about $43 a month with the task on (dolphin-labs docs/family/APP-ACCOUNTS.md).
   monthly_budget_usd = 60
   budget_email       = local.browser_manager_owner
+  stage_host = {
+    hostname           = module.family_stage_host.hostname
+    access_team_domain = module.family_stage_host.access_team_domain
+    access_aud         = module.family_stage_host.access_aud
+    site_access_aud    = module.family_stage_host.site_access_aud
+    tunnel_token       = module.family_stage_host.tunnel_token
+  }
+  # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
+  # the Family account from sign-in@ this subdomain; its task role may send from that address only.
+  email_sender = local.family_email_sender
+}
+
+# Family's staging host (Cloudflare only), apart from the account so that it outlives it. It takes nothing
+# from module.family_account.
+module "family_stage_host" {
+  source  = "./modules/app-stage-host"
+  app     = "family"
+  ou_name = "Family"
   stage = {
     cloudflare_account_id = var.cloudflare_account_id
     zone_id               = var.dolphin_zone_id
@@ -80,9 +99,32 @@ module "family_account" {
     api_path_regex   = "^/(family/(v1|native)/|healthz$)"
     login_policy_ids = [cloudflare_zero_trust_access_policy.cc_games_allowed.id]
   }
-  # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
-  # the Family account from sign-in@ this subdomain; its task role may send from that address only.
-  email_sender = local.family_email_sender
+}
+
+# The host was inside module.family_account: the same resources at new addresses.
+moved {
+  from = module.family_account.cloudflare_zero_trust_access_application.login[0]
+  to   = module.family_stage_host.cloudflare_zero_trust_access_application.login
+}
+moved {
+  from = module.family_account.cloudflare_zero_trust_access_policy.public[0]
+  to   = module.family_stage_host.cloudflare_zero_trust_access_policy.public
+}
+moved {
+  from = module.family_account.cloudflare_zero_trust_access_application.public[0]
+  to   = module.family_stage_host.cloudflare_zero_trust_access_application.public
+}
+moved {
+  from = module.family_account.cloudflare_zero_trust_tunnel_cloudflared.stage[0]
+  to   = module.family_stage_host.cloudflare_zero_trust_tunnel_cloudflared.stage
+}
+moved {
+  from = module.family_account.cloudflare_zero_trust_tunnel_cloudflared_config.stage[0]
+  to   = module.family_stage_host.cloudflare_zero_trust_tunnel_cloudflared_config.stage
+}
+moved {
+  from = module.family_account.cloudflare_dns_record.stage[0]
+  to   = module.family_stage_host.cloudflare_dns_record.stage
 }
 
 output "family_terraform" {

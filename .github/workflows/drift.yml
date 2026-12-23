@@ -77,6 +77,11 @@ jobs:
             AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null TF_IN_AUTOMATION=1 \
             terraform -chdir="$fixture" test
 
+      - name: "Verify an app's staging host: its Access sign-in, its connector's routes and 404 (mocked providers)"
+        run: |
+          terraform -chdir=modules/app-stage-host init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/app-stage-host test -no-color
+
       - name: Evaluate runner budget alarm selection with mixed group policies
         run: python3 -S -B scripts/test-runner-budget-alarms.py
 

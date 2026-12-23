@@ -10,7 +10,7 @@ variable "production_tunnel" {
   default = null
 
   validation {
-    condition     = var.production_tunnel == null || var.stage == null
+    condition     = var.production_tunnel == null || var.stage_host == null
     error_message = "The production tunnel belongs in its own app account."
   }
 }
