@@ -38,6 +38,15 @@ locals {
     (account.organizational_unit_id) = name
   }]...)
 
+  # Each organization policy made for one of Family's accounts, by its id. A test fails for one that is missing.
+  family_watch_rules = merge(concat(
+    [for account in values(local.family_watch_accounts) : account.organization_policies],
+    [for broker in module.family_key_broker_stage : broker.organization_policies],
+    [for locks in module.family_key_locks_stage : locks.organization_policies],
+    [{ for policy in concat([aws_organizations_policy.family_snapshots_stay, aws_organizations_policy.family_backup_takes_no_snapshot],
+    aws_organizations_policy.family_backup_ledger) : policy.id => policy.name }],
+  )...)
+
   # A deleted rule is not here: AWS deletes none that is still on an account.
   family_watch_organization_events = [
     "AttachPolicy", "DetachPolicy", "UpdatePolicy",
@@ -265,6 +274,7 @@ resource "aws_lambda_function" "family_watch" {
       PROBE_REGION        = "us-east-1"
       FAMILY              = jsonencode(local.family_watch_places)
       PEOPLE              = jsonencode({ (aws_iam_role.jumpbox_admin[0].name) = "the owner's jumpbox" })
+      OURS                = jsonencode(local.family_watch_rules)
       QUEUES              = jsonencode([for name, queue in local.family_watch_queues : [name == "failed" ? var.aws_region : name, queue.url]])
       A_RULE              = aws_organizations_policy.family_snapshots_stay.id
     }

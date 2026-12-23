@@ -2540,8 +2540,9 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 - **Before an apply that changes such a rule,** run `scripts/family-announce.sh "<what will change, with the pull request>" [minutes]` on the
   jumpbox. Without it the owner is told that nobody announced it, on their phone. `--clear` ends it early. Announce only what the reviewed
   change does: the owner compares the words with what was done. Only the jumpbox's changes can be "Expected", and never closing, moving or
-  taking out an account, or switching off a kind of rule.
-- **A new rule on a Family account** needs words in `RULES` in `scripts/family-watch.py`; a test fails without them.
+  taking out an account, switching off a kind of rule, or changing who may change the rules.
+- **A new rule on a Family account** needs words in `RULES` in `scripts/family-watch.py`, and a place in its module's `organization_policies` or
+  in `family_watch_rules`; a test fails without them.
 - **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
   a change to the pattern. What somebody does inside a Family account (leaving the organization, closing it as root) comes with the
   second part.

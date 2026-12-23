@@ -18,3 +18,8 @@ output "pointer" {
   description = "What the app's repository's backend and provider name (no credentials); also in /infra/<app>"
   value       = local.pointer
 }
+
+# family-watch.tf names these to the owner when one is changed. Every organization policy of this module is here.
+output "organization_policies" {
+  value = { for policy in concat([aws_organizations_policy.guardrails], aws_organizations_policy.recovery, aws_organizations_policy.recovery_ledger) : policy.id => policy.name }
+}

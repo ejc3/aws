@@ -19,12 +19,23 @@ PLACES = {"111111111111": "staging", "ou-ex-stag": "staging", "222222222222": "p
           "333333333333": "backup", "ou-ex-back": "backup"}
 os.environ.update(SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", FAMILY=json.dumps(PLACES),
                   PEOPLE=json.dumps({"example-jumpbox": "the owner's jumpbox"}), A_RULE="p-stay",
+                  OURS=json.dumps({"p-keys": "family-prod-key-broker-key-guard", "p-stay": "family-snapshots-stay"}),
                   QUEUES=json.dumps([["us-east-1", "east"], ["us-west-1", "west"], ["us-west-1", "failed"]]))
 spec = importlib.util.spec_from_file_location("family_watch", ROOT / "scripts" / "family-watch.py")
 watch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch)
 TF = (ROOT / "family-watch.tf").read_text()
 AT = "2026-12-28T20:05:00Z"  # 12:05 in California, a Monday
+NOW = [watch.when("2026-12-28T20:08:00Z")]
+
+
+class Clock(watch.datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW[0]
+
+
+watch.datetime = type("datetime", (), {**vars(watch.datetime), "datetime": Clock})
 
 
 def version(value, at, number=1):
@@ -37,7 +48,7 @@ class Aws:
     def __init__(self, policies=None, targets=None, announced=(), broken=(), waiting=None):
         self.policies, self.targets, self.history, self.broken = policies or {}, targets or {}, list(announced), broken
         self.waiting = {k: list(v) for k, v in (waiting or {}).items()}
-        self.sent, self.metrics, self.entries, self.regions = [], [], [], []
+        self.sent, self.metrics, self.entries, self.regions, self.hidden = [], [], [], [], []
 
     def __call__(self, service, region=None):
         if service in self.broken:
@@ -78,8 +89,12 @@ class Aws:
         self.entries += Entries
         return {"FailedEntryCount": 0}
 
-    def receive_message(self, QueueUrl, **_):
-        return {"Messages": [{"Body": b, "ReceiptHandle": b} for b in self.waiting.get(QueueUrl, [])[:10]]}
+    def receive_message(self, QueueUrl, WaitTimeSeconds=0, **_):
+        if not WaitTimeSeconds:
+            return {}  # as SQS may, with messages there
+        shown = [b for b in self.waiting.get(QueueUrl, []) if b not in self.hidden][:10]
+        self.hidden += shown
+        return {"Messages": [{"Body": b, "ReceiptHandle": b, "MessageId": "example-message"} for b in shown]}
 
     def delete_message(self, QueueUrl, ReceiptHandle):
         self.waiting[QueueUrl].remove(ReceiptHandle)
@@ -105,7 +120,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}), make=aws), "reported")
         subject, text = said(aws)
         self.assertEqual(text.split("\n\n")[0], "The owner's jumpbox TOOK OFF the rule that nobody can delete or switch off the encryption keys, "
-                                                "from Family's production account, Monday at 12:05 Pacific time.")
+                                                "from Family's production account, Monday 28 December at 12:05 Pacific time.")
         self.assertIn("NOBODY ANNOUNCED THIS", text)
         self.assertEqual(subject, "Family: a protection changed. Nobody announced this")
         self.assertIn("DetachPolicy family-prod-key-broker-key-guard, event example-event", text)
@@ -140,7 +155,7 @@ class Watch(unittest.TestCase):
         window = ("2026-12-28T20:00:00Z", "2026-12-28T20:30:00Z")
         stranger = {"type": "AssumedRole", "sessionContext": {"sessionIssuer": {"userName": "example-dev"}}}
         cases = [dict(name="DetachPolicy", who=stranger), dict(name="DetachPolicy", who={"type": "Root"}), dict(name="DetachPolicy", errorCode="AccessDenied")]
-        cases += [dict(name=n) for n in ("CloseAccount", "MoveAccount", "RemoveAccountFromOrganization", "DisablePolicyType")]
+        cases += [dict(name=n) for n in ("CloseAccount", "MoveAccount", "RemoveAccountFromOrganization", "DisablePolicyType", "PutResourcePolicy", "DeleteResourcePolicy")]
         for case in cases:
             with self.subTest(case=case):
                 subject, text = self.told(*window, **case)
@@ -152,11 +167,11 @@ class Watch(unittest.TestCase):
         for asked in ({"policyId": "p-else", "targetId": "999999999999"}, {"policyId": "p-else", "targetId": "ou-ex-other"}):
             for name in ("AttachPolicy", "DetachPolicy"):
                 aws = Aws(POLICIES)
-                self.assertEqual(watch.handler(event(name, asked), make=aws), "not Family's")
+                self.assertEqual(watch.handler(event(name, asked), make=aws), "not reported")
                 self.assertEqual(aws.sent, [])
         for name in ("MoveAccount", "CloseAccount", "RemoveAccountFromOrganization"):
-            self.assertEqual(watch.handler(event(name, {"accountId": "999999999999"}), make=Aws()), "not Family's")
-        self.assertEqual(watch.handler(event("UpdatePolicy", {"policyId": "p-else"}), make=Aws(POLICIES, {"p-else": ["999999999999"]})), "not Family's")
+            self.assertEqual(watch.handler(event(name, {"accountId": "999999999999"}), make=Aws()), "not reported")
+        self.assertEqual(watch.handler(event("UpdatePolicy", {"policyId": "p-else"}), make=Aws(POLICIES, {"p-else": ["999999999999"]})), "not reported")
 
     def test_a_rule_rewritten_while_it_is_off_is_reported(self):
         aws = Aws(POLICIES, {"p-keys": []})
@@ -167,7 +182,7 @@ class Watch(unittest.TestCase):
         targets = {"p-stay": ["999999999999", "ou-ex-back", "222222222222"], "p-else": ["r-ex"]}
         for name, asked, words in (
             ("AttachPolicy", {"policyId": "p-stay", "targetId": "ou-ex-stag"}, "put the rule that no copy of the database leaves the account on Family's staging account (known by its name: whether its text still says so wasn't checked)"),
-            ("DetachPolicy", {"policyId": "p-else", "targetId": "r-ex"}, "TOOK OFF a rule, from every account, Family's among them"),
+            ("DetachPolicy", {"policyId": "p-else", "targetId": "r-ex"}, "TOOK OFF a rule called \"example-other\", from every account, Family's among them"),
             ("UpdatePolicy", {"policyId": "p-stay"}, "rewrote the rule that no copy of the database leaves the account, which holds for Family's backup account and Family's production account"),
             ("UpdatePolicy", {"policyId": "p-else"}, "which holds for every account, Family's among them"),
             ("DisablePolicyType", {"policyType": "SERVICE_CONTROL_POLICY"}, "SWITCHED OFF a whole kind of rule for every account, Family's among them"),
@@ -226,14 +241,59 @@ class Watch(unittest.TestCase):
     def test_what_cannot_be_looked_up_is_reported_all_the_same(self):
         aws = Aws(broken=("organizations", "ssm"))
         watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}), make=aws)
+        self.assertIn("TOOK OFF the rule that nobody can delete or switch off the encryption keys, from Family's production account", said(aws)[1])
+        self.assertIn("couldn't check whether this was announced", said(aws)[1])
+        self.assertNotIn("NOBODY", said(aws)[1])
+        self.assertLessEqual(len(said(aws)[0]), 100)
+        aws = Aws(broken=("organizations",))
+        watch.handler(event("DetachPolicy", {"policyId": "p-gone", "targetId": "222222222222"}), make=aws)
         self.assertIn("TOOK OFF a rule, from Family's production account", said(aws)[1])
         aws = Aws(broken=("organizations",))
         watch.handler(event("UpdatePolicy", {"policyId": "p-keys"}), make=aws)
-        self.assertIn("accounts we couldn't look up", said(aws)[1])
+        self.assertIn("we couldn't look up for which accounts it holds", said(aws)[1])
+
+    def test_another_app_s_rule_is_not_ours_whatever_it_is_called(self):
+        for name in ("example-guardrails", "example-key-broker-key-guard"):
+            aws = Aws({"p-x": name}, {"p-x": ["ou-ex-other"]})
+            self.assertEqual(watch.handler(event("UpdatePolicy", {"policyId": "p-x"}), make=aws), "not reported")
+        aws = Aws({}, {"p-keys": ["ou-ex-other"]})
+        watch.handler(event("UpdatePolicy", {"policyId": "p-keys"}), make=aws)
+        self.assertIn("which is on none of Family's accounts right now", said(aws)[1])
+
+    def test_a_call_that_only_failed(self):
+        stranger = {"type": "AssumedRole", "sessionContext": {"sessionIssuer": {"userName": "example-dev"}}}
+        asked = {"policyId": "p-keys", "targetId": "222222222222"}
+        aws = Aws()
+        self.assertEqual(watch.handler(event("AttachPolicy", asked, errorCode="ConcurrentModificationException"), make=aws), "not reported")  # Terraform tries again
+        watch.handler(event("DetachPolicy", asked, stranger, errorCode="ConcurrentModificationException"), make=aws)
+        self.assertIn("and it didn't work.", said(aws)[1])
+
+    def test_a_late_message_says_so(self):
+        for now, late in (("2026-12-28T21:04:00Z", False), ("2026-12-28T21:06:00Z", True), ("2027-01-05T08:00:00Z", True)):
+            NOW[0] = watch.when(now)
+            try:
+                aws = Aws()
+                watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}), make=aws)
+            finally:
+                NOW[0] = watch.when("2026-12-28T20:08:00Z")
+            self.assertEqual("THIS MESSAGE IS LATE" in said(aws)[1], late, now)
+            self.assertIn("Monday 28 December", said(aws)[1])
+
+    def test_what_has_no_words_is_reported_as_that(self):
+        aws = Aws()
+        broken = event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"})
+        del broken["detail"]["eventTime"]
+        self.assertEqual(watch.handler(broken, make=aws), "reported")
+        self.assertIn("couldn't put it into words", said(aws)[1])
+        self.assertIn("DetachPolicy, event example-event", said(aws)[1])
 
     def test_a_message_that_can_t_be_sent_is_not_lost(self):
         with self.assertRaises(RuntimeError):  # Lambda tries again, then the queue has it
             watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}), make=Aws(POLICIES, broken=("sns",)))
+
+    def known(self, aws):
+        aws.policies = POLICIES
+        return aws
 
     ARRIVED = {"source": "family.watch", "detail-type": "probe", "detail": {}}
 
@@ -261,6 +321,11 @@ class Watch(unittest.TestCase):
         self.assertEqual(watch.handler(self.ARRIVED, make=aws), "probe counted")
         self.assertEqual((len(aws.sent), aws.waiting), (13, {"east": [], "west": [], "failed": []}))
         self.assertTrue(all("TOOK OFF" in m["Message"] for m in aws.sent))
+        # one that makes no sense holds up nothing
+        senseless = {**change, "detail": {"eventName": "DetachPolicy", "requestParameters": {"policyId": "p-keys", "targetId": "222222222222"}}}
+        aws = Aws(waiting={"failed": ["not JSON", "[]", json.dumps(senseless)], "east": [json.dumps(change)]})
+        self.assertEqual((watch.handler(self.ARRIVED, make=Aws(POLICIES)), watch.handler(self.ARRIVED, make=self.known(aws))), ("probe counted",) * 2)
+        self.assertEqual((len(aws.sent), aws.waiting), (4, {"failed": [], "east": []}))
         # and one that still can't be sent stays, and keeps the probe from counting
         aws = Aws(POLICIES, waiting={"east": [json.dumps(change)]})
         aws.publish = lambda **_: (_ for _ in ()).throw(RuntimeError("refused"))
@@ -269,7 +334,7 @@ class Watch(unittest.TestCase):
 
     def test_a_subject_sns_takes(self):
         aws = Aws(POLICIES)
-        watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}, errorCode="x"), make=aws)
+        watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}, errorCode="AccessDenied"), make=aws)
         self.assertLessEqual(len(said(aws)[0]), 100)
         self.assertTrue(said(aws)[0].isascii())
 
@@ -284,10 +349,23 @@ class Watch(unittest.TestCase):
                 names.append(re.sub(r"\$\{.*?\}", "example", name.replace("${local.table_name}", table[1] if table else "")))
         self.assertGreaterEqual(len(names), 10)
         for name in names:
-            text, known, ours = watch.rule("p", lambda: Aws({"p": name}))
+            watch.OURS["p"] = name
+            text, known, ours = watch.rule("p", lambda: Aws())
+            del watch.OURS["p"]
             self.assertTrue(ours)
             self.assertRegex(text, r"^the rule (that|about) ", name)
             self.assertEqual(known, name)
+        # and the function gets every one of them by its id
+        for path in (ROOT / "modules/app-account", ROOT / "modules/family-key-broker", ROOT / "modules/family-key-locks"):
+            made = {n for f in path.glob("*.tf") for n in re.findall(r'^resource "aws_organizations_policy" "(\w+)"', f.read_text(), re.M)}
+            given = re.search(r'^output "organization_policies" \{\n(.*?)^\}', (path / "outputs.tf").read_text(), re.M | re.S)[1]
+            self.assertEqual(set(re.findall(r"aws_organizations_policy\.(\w+)", given)), made, path.name)
+        rules = re.search(r"^  family_watch_rules = merge\((.*?)^  \)\.\.\.\)", TF, re.M | re.S)[1]
+        made = {n for f in ROOT.glob("family*.tf") for n in re.findall(r'^resource "aws_organizations_policy" "(\w+)"', f.read_text(), re.M)}
+        self.assertEqual(set(re.findall(r"aws_organizations_policy\.(\w+)", rules)), made)
+        calls = {n for f in ROOT.glob("family*.tf") for n, src in re.findall(r'^module "(\w+)" \{.*?source\s+= "(.*?)"', f.read_text(), re.M | re.S)
+                 if src in ("./modules/family-key-broker", "./modules/family-key-locks")}
+        self.assertEqual(set(re.findall(r"in module\.(\w+)", rules)), calls)
         ends = [max((e for e in watch.RULES if n.endswith(e)), key=len) for n in names]
         self.assertEqual(sorted(set(watch.RULES) - set(ends)), [], "words for a rule there isn't")
 

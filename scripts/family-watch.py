@@ -13,9 +13,10 @@ What arrives, by EventBridge:
 
 The message says who, what and when, and whether it was announced. An announcement is the parameter ANNOUNCED, which
 scripts/family-announce.sh writes for at most two hours. "Expected" is only said of something that the jumpbox did in that time, and
-never of an account being closed, moved or taken out, or of a whole kind of rule being switched off.
+never of an account being closed, moved or taken out, of a whole kind of rule being switched off, or of the right to change the rules.
+A call of the jumpbox's that failed for another reason than being refused changed nothing and is not reported: Terraform tries again.
 
-A rule is known by its name: the words for it say what it is meant to do, and not that its text still does it.
+Family's rules are the ones Terraform names in OURS. The words for one say what it is meant to do, and not that its text still does it.
 
 If something about an event can't be looked up, the message goes out all the same and says less. A failed send raises, so Lambda
 tries again and then keeps the event, and the next hourly run tries once more.
@@ -31,12 +32,15 @@ ANNOUNCED = os.environ.get("ANNOUNCED_PARAMETER", "")
 PROBE_REGION = os.environ.get("PROBE_REGION", "us-east-1")
 # {"<account or group id>": "production"}; the root counts as every account
 FAMILY = json.loads(os.environ.get("FAMILY", "{}") or "{}")
+OURS = json.loads(os.environ.get("OURS", "{}") or "{}")  # {"<policy id>": "<name>"}: the rules made for Family's accounts
 PEOPLE = json.loads(os.environ.get("PEOPLE", "{}") or "{}")  # {"<role name>": "the jumpbox"}
 LONGEST = datetime.timedelta(hours=2)
 PROBE = "family.watch"
 QUEUES = json.loads(os.environ.get("QUEUES", "[]") or "[]")  # [[Region, URL]]: where an undelivered event waits
 A_RULE = os.environ.get("A_RULE", "")  # one there is, to see that rules can be looked up
-NEVER_EXPECTED = {"CloseAccount", "DisablePolicyType", "MoveAccount", "RemoveAccountFromOrganization"}
+NEVER_EXPECTED = {"CloseAccount", "DeleteResourcePolicy", "DisablePolicyType", "MoveAccount", "PutResourcePolicy", "RemoveAccountFromOrganization"}
+REFUSED = ("AccessDenied", "Unauthorized")
+LATE = datetime.timedelta(hours=1)
 UNSEEN = "an account that AWS's record doesn't name"
 UTC = datetime.timezone.utc
 
@@ -67,10 +71,10 @@ def when(text):
 def clock(moment):
     try:
         import zoneinfo
-        local = moment.astimezone(zoneinfo.ZoneInfo("America/Los_Angeles"))
-        return f"{local:%A} at {local:%H:%M} Pacific time"
+        local, zone = moment.astimezone(zoneinfo.ZoneInfo("America/Los_Angeles")), "Pacific time"
     except Exception:  # noqa: BLE001 - no time zone data: say it in UTC
-        return f"{moment:%A} at {moment:%H:%M} UTC"
+        local, zone = moment, "UTC"
+    return f"{local:%A} {local.day} {local:%B} at {local:%H:%M} {zone}"
 
 
 def who(identity):
@@ -92,13 +96,16 @@ def who(identity):
 
 
 def rule(policy, org):
-    """(what a rule is meant to do, in words; its name; whether it is one of Family's). Known by its name alone."""
+    """(what a rule is meant to do, in words; its name; whether it is one of Family's)."""
+    name = OURS.get(policy)
+    if name:
+        fits = [end for end in RULES if name.endswith(end)]
+        return (f"the rule {RULES[max(fits, key=len)]}" if fits else f'the rule "{name}"'), name, True
     try:
         name = org().describe_policy(PolicyId=policy)["Policy"]["PolicySummary"]["Name"]
+        return f'a rule called "{name}"', name, False
     except Exception:  # noqa: BLE001 - gone, or not to be read: say less
         return "a rule", str(policy), False
-    fits = [end for end in RULES if name.endswith(end)]
-    return (f"the rule {RULES[max(fits, key=len)]}" if fits else "a rule"), name, bool(fits)
 
 
 def places(ids):
@@ -121,15 +128,17 @@ def change(detail, org):
             return f"TOOK OFF {text}, from {where}", known
         return f"put {text} on {where} (known by its name: whether its text still says so wasn't checked)", known
     if name == "UpdatePolicy":
+        text, known, ours = rule(asked.get("policyId"), org)
         try:
             pages = org().get_paginator("list_targets_for_policy").paginate(PolicyId=asked.get("policyId"))
-            where = places([t["TargetId"] for page in pages for t in page["Targets"]])
+            ids = [t["TargetId"] for page in pages for t in page["Targets"]]
         except Exception:  # noqa: BLE001 - better one message too many
-            where = "accounts we couldn't look up"
-        text, known, ours = rule(asked.get("policyId"), org)
+            return f"rewrote {text}; we couldn't look up for which accounts it holds", known
+        where = places(ids)
         if not where and not ours:
             return None
-        return f"rewrote {text}, which " + (f"holds for {where}" if where else "is on no account right now"), known
+        holds = f"holds for {where}" if where else "is on none of Family's accounts right now" if ids else "is on no account right now"
+        return f"rewrote {text}, which {holds}", known
     if name in ("EnablePolicyType", "DisablePolicyType"):
         kind = str(asked.get("policyType") or "")
         did = "SWITCHED OFF a whole kind of rule for" if name == "DisablePolicyType" else "switched on a kind of rule for"
@@ -148,16 +157,16 @@ def change(detail, org):
 
 
 def announced(moment, ssm):
-    """What somebody had said, by then, would happen at this moment, or None. The parameter's history is read, since the event comes
+    """What somebody had said, by then, would happen at this moment; None if nobody did. Raises if that can't be read. The parameter's history is read, since the event comes
     some minutes after the call, and a newer announcement may be there by now."""
+    pages = ssm().get_paginator("get_parameter_history").paginate(Name=ANNOUNCED)
+    said = [v for page in pages for v in page["Parameters"] if v["LastModifiedDate"].astimezone(UTC) <= moment]
     try:
-        pages = ssm().get_paginator("get_parameter_history").paginate(Name=ANNOUNCED)
-        said = [v for page in pages for v in page["Parameters"] if v["LastModifiedDate"].astimezone(UTC) <= moment]
         value = json.loads(max(said, key=lambda v: v["Version"])["Value"])
         start, end = when(value["from"]), when(value["until"])
         if start <= moment <= end and end - start <= LONGEST and str(value["what"]).strip():
             return str(value["what"]).strip()[:200]
-    except Exception:  # noqa: BLE001 - none, or none that can be read: then nobody announced it
+    except (KeyError, TypeError, ValueError):  # none by then, or none that makes sense: nobody announced it
         pass
     return None
 
@@ -168,19 +177,30 @@ def applier(identity):
     return issuer in PEOPLE
 
 
-def message(detail, org, ssm):
+def message(detail, org, ssm, now=None):
     done = change(detail, org)
     if not done:
         return None
     text, known = done
-    moment = when(detail["eventTime"])
-    if detail.get("errorCode"):
-        said = f"{who(detail.get('userIdentity'))} tried to {tried(text)}, {clock(moment)}, and AWS refused it."
+    moment, error, actor = when(detail["eventTime"]), str(detail.get("errorCode") or ""), who(detail.get("userIdentity"))
+    refused = any(word in error for word in REFUSED)
+    if error and not refused and applier(detail.get("userIdentity")):
+        return None
+    if error:
+        said = f"{actor} tried to {tried(text)}, {clock(moment)}, and " + ("AWS refused it." if refused else "it didn't work.")
     else:
-        said = f"{who(detail.get('userIdentity'))} {text}, {clock(moment)}."
-    plan = announced(moment, ssm)
-    thing = "a try to change a protection" if detail.get("errorCode") else "a protection changed"
-    if plan and applier(detail.get("userIdentity")) and not detail.get("errorCode") and detail["eventName"] not in NEVER_EXPECTED:
+        said = f"{actor} {text}, {clock(moment)}."
+    if (now or datetime.datetime.now(UTC)) - moment > LATE:
+        said = f"THIS MESSAGE IS LATE: it got stuck on the way. {said}"
+    thing = "a try to change a protection" if error else "a protection changed"
+    try:
+        plan, unread = announced(moment, ssm), False
+    except Exception:  # noqa: BLE001 - say that, and not that nobody did
+        plan, unread = None, True
+    if unread:
+        subject = f"Family: {thing}. Announced or not: we couldn't check"
+        verdict = "We couldn't check whether this was announced. If you don't know why it happened, have it looked into now."
+    elif plan and applier(detail.get("userIdentity")) and not error and detail["eventName"] not in NEVER_EXPECTED:
         subject, verdict = f"Family: {thing}, as expected", f"Expected: {plan}"
     else:
         subject = f"Family: {thing}. Nobody announced this"
@@ -201,11 +221,19 @@ def tried(text):
 
 
 def report(event, make):
-    out = message(event["detail"], lambda: make("organizations"), lambda: make("ssm"))
+    """Raises only if the message can't be sent. What can't be put into words is reported as that."""
+    detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+    try:
+        out = message(detail, lambda: make("organizations"), lambda: make("ssm"))
+    except Exception as error:  # noqa: BLE001
+        print(json.dumps({"undescribed": detail.get("eventName"), "event": detail.get("eventID"), "why": type(error).__name__}))
+        out = ("Family: something changed that we can't describe",
+               "Something was changed in the organization's rules, and this check couldn't put it into words. Have it looked into now.\n\n"
+               f"For whoever looks into it: {detail.get('eventName')}, event {detail.get('eventID') or event.get('id')}.")
     if not out:
-        return "not Family's"
+        return "not reported"
     make("sns").publish(TopicArn=TOPIC, Subject=out[0][:100], Message=out[1])
-    print(json.dumps({"reported": event["detail"].get("eventName"), "event": event["detail"].get("eventID")}))
+    print(json.dumps({"reported": detail.get("eventName"), "event": detail.get("eventID")}))
     return "reported"
 
 
@@ -218,19 +246,31 @@ def ready(make):
 
 
 def unstick(make):
-    """Reports what EventBridge couldn't deliver, or this function couldn't report before. Each goes once it is reported."""
+    """Reports what EventBridge couldn't deliver, or this function couldn't send before. Each goes once it is sent. One that can't be
+    sent holds up no other; it stays, and so the probe doesn't count."""
+    failed = 0
     for region, url in QUEUES:
         queue = make("sqs", region)
         for _ in range(10):
-            waiting = queue.receive_message(QueueUrl=url, MaxNumberOfMessages=10, VisibilityTimeout=60).get("Messages") or []
+            # with a wait SQS asks all its servers; without one it may say that there is nothing when there is
+            waiting = queue.receive_message(QueueUrl=url, MaxNumberOfMessages=10, VisibilityTimeout=120, WaitTimeSeconds=2).get("Messages") or []
             for one in waiting:
-                body = json.loads(one["Body"])
-                event = body.get("requestPayload") or body  # Lambda keeps the event in an envelope, EventBridge as it was
-                if event.get("source") != PROBE and event.get("detail"):
-                    report(event, make)
-                queue.delete_message(QueueUrl=url, ReceiptHandle=one["ReceiptHandle"])
+                try:
+                    body = json.loads(one["Body"])
+                    event = body.get("requestPayload") or body  # Lambda keeps the event in an envelope, EventBridge as it was
+                except (AttributeError, ValueError):
+                    event = {"id": one.get("MessageId")}
+                try:
+                    if event.get("source") != PROBE:
+                        report(event, make)
+                    queue.delete_message(QueueUrl=url, ReceiptHandle=one["ReceiptHandle"])
+                except Exception as error:  # noqa: BLE001
+                    failed += 1
+                    print(json.dumps({"stuck": one.get("MessageId"), "why": type(error).__name__}))
             if not waiting:
                 break
+    if failed:
+        raise RuntimeError(f"{failed} changes still can't be reported")
 
 
 def handler(event, _context=None, make=client):
