@@ -596,8 +596,9 @@ After it, from networks outside the cloud, over IPv4 and over a real IPv6 addres
 - another name under `dolphin-labs.dev` still asks for the previews' sign-in;
 - more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
 
-Before the website's sign-in opens in production, it gets a way of its own to the API: its Worker calls the same paths for all its visitors, and
-they can share one count. Staging's website shares one from the day of the switch.
+The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
+by which the API knows the visitor. So before the website's sign-in opens in production, those calls get a path of their own under `/family/v1/` that the API
+serves only with that signature. Staging's website shares one count from the day of the switch.
 
 To close it again: the switch off. The records go, and the data stays.
 

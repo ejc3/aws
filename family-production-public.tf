@@ -17,8 +17,8 @@
 # one adds its path to the expression. Only Family has these paths. Its staging has them too, and gets the same limit.
 #
 # THE WEBSITE signs people in through its Worker, which calls these paths for all its visitors, so they can share one count. Staging's does from
-# the day of the switch, which is plenty for a test site. Production's gets a way of its own to the API (a service binding) before its
-# sign-in opens.
+# the day of the switch, which is plenty for a test site. Production's gets a path of its own, served only with the
+# Worker's signature, before its sign-in opens (README).
 #
 # TO CLOSE AGAIN: the switch off. The records go, and Family can't be reached from outside within minutes. Nothing is lost.
 #
