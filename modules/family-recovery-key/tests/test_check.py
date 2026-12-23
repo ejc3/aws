@@ -67,6 +67,9 @@ class CheckTests(unittest.TestCase):
                 ({"get_function_configuration": [held(LoggingConfig={"LogFormat": "Text", "LogGroup": "/example"})]}, "reviewed ones: LoggingConfig"),
                 ({"get_function_configuration": [held(LoggingConfig={"LogFormat": "JSON", "ApplicationLogLevel": "FATAL", "LogGroup": f"/aws/lambda/{FUNCTION}"})]},
                  "reviewed ones: LoggingConfig"),
+                ({"get_function_configuration": [held(LoggingConfig={"LogFormat": "Text", "SystemLogLevel": "WARN", "LogGroup": f"/aws/lambda/{FUNCTION}"})]},
+                 "reviewed ones: LoggingConfig"),
+                ({"get_function_configuration": [held(CapacityProviderConfig={"x": "y"})]}, "reviewed ones: CapacityProviderConfig"),
                 ({"get_function_configuration": [held(VpcConfig={"VpcId": "vpc-example"})]}, "reviewed ones: VpcConfig"),
                 ({"get_function_configuration": [held(DeadLetterConfig={"TargetArn": "x"}, SomethingNew="x")]}, "reviewed ones: DeadLetterConfig"),
                 ({"get_function_configuration": [held(Environment={"Variables": {"TABLE": "x"}})]}, "reviewed ones: Environment")):
@@ -85,6 +88,8 @@ class CheckTests(unittest.TestCase):
         code, said = run(aws(get_function_configuration=[held(SomethingNew="x")]))
         self.assertEqual(code, 1)
         self.assertIn("doesn't know: SomethingNew", said)
+        code, said = run(aws(get_function_configuration=[held(LoggingConfig={"LogFormat": "Text", "LogGroup": f"/aws/lambda/{FUNCTION}", "New": "x"})]))
+        self.assertIn("doesn't know: LoggingConfig.New", said)
         self.assertNotIn("Take the rules off", said)
 
     def test_what_it_could_not_look_at_is_no_all_clear(self):
