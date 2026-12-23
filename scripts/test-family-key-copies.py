@@ -244,6 +244,17 @@ class KeyCopiesTests(unittest.TestCase):
                 self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm), "NoGrant" if who == ADMIN else "Deny", (who, action))
                 self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm.replace("key-copies", "example")), "NoGrant")
 
+    def test_the_way_to_the_owner_changes_only_from_here(self):
+        for who in HERE:
+            want = "NoGrant" if who == ADMIN else "Deny"
+            for topic in ("family-alerts", "family-alerts-email", "family-alerts-delivery-health"):
+                for action in ("Unsubscribe", "Subscribe", "SetTopicAttributes", "DeleteTopic"):
+                    self.assertEqual(self.guard(who, f"sns:{action}", f"arn:aws:sns:us-west-1:{ACCOUNT}:{topic}"), want, (who, action))
+            for name in ("email", "telegram"):
+                self.assertEqual(self.guard(who, "lambda:UpdateFunctionCode", f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-alerts-{name}"), want, who)
+                self.assertEqual(self.guard(who, "iam:PutRolePolicy", f"arn:aws:iam::{ACCOUNT}:role/family-alerts-{name}"), want, who)
+            self.assertEqual(self.guard(who, "sns:Publish", f"arn:aws:sns:us-west-1:{ACCOUNT}:family-alerts"), "NoGrant")
+
     def test_the_buckets_policy_grants_nothing_and_wants_tls(self):
         self.assertEqual({s["Effect"] for s in self.r["bucket_policy"]["Statement"]}, {"Deny"})
         plain = {"aws:SecureTransport": "false", **NEW}

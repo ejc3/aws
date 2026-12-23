@@ -1038,6 +1038,10 @@ class Mail(Base):
         self.assertIn("couldn't look into Family's production account", self.one(aws)[1])
         self.assertEqual(self.paused, [])
 
+    def test_what_our_own_alarms_count_is_no_finding(self):
+        ours = re.search(r"matching_event_types = \[(.*?)\]", (ROOT / "family-staging-alerts.tf").read_text())[1]
+        self.assertLessEqual(set(re.findall(r'"(\w+)"', ours)), acc.REPORTS_ALLOWED)
+
     def test_the_older_way_of_reporting_on_mail(self):
         aws = Aws()
         aws.addresses = {"production": {"a.example": {"BounceTopic": "arn:example:bounces", "HeadersInBounceNotificationsEnabled": False, "ForwardingEnabled": True},

@@ -327,11 +327,18 @@ locals {
         }
       },
       {
-        # The promise of 37 days rests on these reaching somebody.
+        # The promise of 37 days rests on these reaching somebody: the alarms here, and the way to the owner in the next two.
         Sid       = "TheAlarmsChangeOnlyFromHere"
         Effect    = "Deny"
         Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
         Resource  = "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.prefix}-*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
+      },
+      {
+        Sid       = "TheWayToTheOwnerStays"
+        Effect    = "Deny"
+        Action    = ["sns:AddPermission", "sns:DeleteTopic", "sns:RemovePermission", "sns:SetTopicAttributes", "sns:Subscribe", "sns:Unsubscribe"]
+        Resource  = "arn:aws:sns:${var.region}:${var.account_id}:family-alerts*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
@@ -340,15 +347,15 @@ locals {
         Effect = "Deny"
         Action = ["events:DeleteRule", "events:DisableRule", "events:Put*", "events:RemoveTargets",
         "lambda:Add*", "lambda:Create*", "lambda:Delete*", "lambda:Put*", "lambda:Remove*", "lambda:Update*"]
-        Resource = [for a in ["events:${var.region}:${var.account_id}:rule/", "lambda:${var.region}:${var.account_id}:function:"] :
-        "arn:aws:${a}${local.prefix}-*"]
+        Resource = concat([for a in ["events:${var.region}:${var.account_id}:rule/", "lambda:${var.region}:${var.account_id}:function:"] :
+        "arn:aws:${a}${local.prefix}-*"], ["arn:aws:lambda:${var.region}:${var.account_id}:function:family-alerts-*"])
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
         Sid       = "TheRolesChangeOnlyFromHere"
         Effect    = "Deny"
         Action    = local.role_actions
-        Resource  = "arn:aws:iam::${var.account_id}:role/${local.prefix}-*"
+        Resource  = [for r in [local.prefix, "family-alerts"] : "arn:aws:iam::${var.account_id}:role/${r}-*"]
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
     ]
