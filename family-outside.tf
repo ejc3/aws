@@ -20,7 +20,11 @@
 # the API can't tell. While Family is away they stay as they are, and the alarm above speaks. Only "ok" clears the first.
 # An API that doesn't say the word counts as one that can't tell: it must be live there (dolphin-labs #8359) before the apply.
 #
-# COST: about $4 a month (6 metrics, 6 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
+# THE DELETION SWEEP AND THE CERTIFICATE: /healthz says whether what is due for deletion is being deleted (sweep): an alarm
+# after 5 readings in a row that are not ok. "starting" counts for neither. The checks also count the days the public
+# certificate has left, and speak under 14 and again under 7: it renews itself well before that.
+#
+# COST: about $5 a month (8 metrics, 9 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
 
 locals {
   family_outside_site = "staging"
@@ -268,6 +272,39 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_rules" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
   treat_missing_data  = "ignore" # Family is away: those minutes count for neither
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_sweep" {
+  alarm_name          = "family-${local.family_outside_site}-sweep-late"
+  alarm_description   = "Family's ${local.family_outside_site} has not swept what is due for deletion, 5 readings in a row, or the API doesn't say. Read the API's log for the sweep's error."
+  namespace           = "FamilyOutside"
+  metric_name         = "SweepLate"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # away or just started: those minutes count for neither
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_certificate" {
+  for_each            = toset(["14", "7"])
+  alarm_name          = "family-${local.family_outside_site}-certificate-under-${each.key}-days"
+  alarm_description   = "The public certificate of Family's ${local.family_outside_site} has under ${each.key} days left and has not renewed. Look at the certificate of ${local.family_outside_host} in Cloudflare."
+  namespace           = "FamilyOutside"
+  metric_name         = "CertificateDays"
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 5
+  comparison_operator = "LessThanThreshold"
+  threshold           = tonumber(each.key)
+  treat_missing_data  = "ignore" # no connection, no certificate to read: the alarm on silence speaks
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
   dimensions          = { Site = local.family_outside_site }
