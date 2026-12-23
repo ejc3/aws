@@ -42,7 +42,8 @@ class AccessTests(unittest.TestCase):
         bypass = block(TF, POLICY, "family_identity_stage_federation")
         self.assertIn('decision   = "bypass"', bypass)
         self.assertIn("everyone = {}", bypass)
-        self.assertEqual(len(re.findall(r'decision\s*= "bypass"', code(TF))), 1)
+        # the other is the switch's below
+        self.assertEqual(len(re.findall(r'decision\s*= "bypass"', code(TF))), 2)
         self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_federation.id"), 1)
 
     def test_the_whole_host_is_protected_and_before_it_is_routed(self):
@@ -76,7 +77,8 @@ class AccessTests(unittest.TestCase):
     def test_no_other_access_application_in_the_stack_names_this_host(self):
         apps = re.findall(r'^resource "%s" "(\w+)" \{\n(.*?)^\}' % ACCESS, code(EVERYTHING), re.M | re.S)
         naming = [name for name, body in apps if "family_identity_stage_hostname" in body or "family-identity-stage" in body]
-        self.assertEqual(sorted(naming), ["family_identity_stage_federation", "family_identity_stage_host"])
+        self.assertEqual(sorted(naming), ["family_identity_stage_federation", "family_identity_stage_host",
+                                          "family_identity_stage_operator", "family_identity_stage_people"])
 
     def test_the_check_token_opens_this_hostname_alone(self):
         policy = block(TF, POLICY, "family_identity_stage_check")
@@ -84,6 +86,30 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(re.findall(r"token_id = (\S+)", policy), [TOKEN + ".id"])
         self.assertEqual(code(EVERYTHING).count(TOKEN + ".id"), 1)
         self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_check.id"), 1)
+
+
+class PeopleTests(unittest.TestCase):
+    """The service's own routes without the Access sign-in: off until the owner says yes."""
+    SWITCH = "count      = local.family_identity_stage_answers_people ? 1 : 0"
+
+    def test_it_is_off(self):
+        self.assertEqual(re.findall(r"family_identity_stage_answers_people = (\w+)", code(EVERYTHING)), ["false"])
+
+    def test_on_it_opens_the_services_own_routes_and_nothing_else(self):
+        policy = block(TF, POLICY, "family_identity_stage_people")
+        app = block(TF, ACCESS, "family_identity_stage_people")
+        for made in (policy, app):
+            self.assertIn(self.SWITCH, made)
+        self.assertIn('decision   = "bypass"', policy)
+        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/v1"] * 2)
+        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_people[0].id"), 1)
+
+    def test_the_operators_routes_stay_behind_the_sign_in_and_are_protected_first(self):
+        app = block(TF, ACCESS, "family_identity_stage_operator")
+        self.assertRegex(app, r"count\s+= local\.family_identity_stage_answers_people \? 1 : 0")
+        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/v1/operator"] * 2)
+        self.assertRegex(app, r"policies\s+= " + re.escape(ACCESS) + r"\.family_identity_stage_host\.policies\n")
+        self.assertIn(f"depends_on = [{ACCESS}.family_identity_stage_operator]", block(TF, ACCESS, "family_identity_stage_people"))
 
 
 class GitHubTests(unittest.TestCase):

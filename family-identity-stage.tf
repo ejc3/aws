@@ -34,6 +34,11 @@ locals {
     "aws-federation/.well-known/jwks.json",
     "aws-federation/.well-known/openid-configuration",
   ]
+  # Off until the owner says yes. On, the service's own routes (/v1/...) skip the Access sign-in, since a phone and
+  # Family's website can't sign in there: people sign in at the service itself. It answers only the routes that its own
+  # setting opens (dolphin-labs services/identity, OPEN_ROUTES), and each refuses a caller with no credential of its own or
+  # is one of the few by which somebody signs in. The operators' routes stay behind Access, and so does the rest.
+  family_identity_stage_answers_people = false
 }
 
 # The deploy's check token, admitted to this hostname alone. It is not Family staging's (family-stage-check.tf), which only
@@ -140,6 +145,48 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_feder
     { id = cloudflare_zero_trust_access_policy.family_identity_stage_federation.id, precedence = 1 },
   ]
   # The rest of the host is behind Access before any of it is not.
+  depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
+}
+
+# The service's own routes, for people's apps (local.family_identity_stage_answers_people).
+resource "cloudflare_zero_trust_access_policy" "family_identity_stage_people" {
+  count      = local.family_identity_stage_answers_people ? 1 : 0
+  account_id = var.cloudflare_account_id
+  name       = "Family staging identity: people's apps (public)"
+  decision   = "bypass"
+  include = [{
+    everyone = {}
+  }]
+}
+
+resource "cloudflare_zero_trust_access_application" "family_identity_stage_people" {
+  count      = local.family_identity_stage_answers_people ? 1 : 0
+  account_id = var.cloudflare_account_id
+  name       = "Family staging identity: people's apps (public)"
+  type       = "self_hosted"
+  domain     = "${local.family_identity_stage_hostname}/v1"
+  destinations = [
+    { type = "public", uri = "${local.family_identity_stage_hostname}/v1" },
+  ]
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.family_identity_stage_people[0].id, precedence = 1 },
+  ]
+  # What stays shut below it is protected first. Access takes the application with the longest path.
+  depends_on = [cloudflare_zero_trust_access_application.family_identity_stage_operator]
+}
+
+# An operator's recovery takes over an account: behind the sign-in as the host is, whatever is open above it.
+resource "cloudflare_zero_trust_access_application" "family_identity_stage_operator" {
+  count            = local.family_identity_stage_answers_people ? 1 : 0
+  account_id       = var.cloudflare_account_id
+  name             = "Family staging identity: operators (protected)"
+  type             = "self_hosted"
+  domain           = "${local.family_identity_stage_hostname}/v1/operator"
+  session_duration = "24h"
+  destinations = [
+    { type = "public", uri = "${local.family_identity_stage_hostname}/v1/operator" },
+  ]
+  policies   = cloudflare_zero_trust_access_application.family_identity_stage_host.policies
   depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
 }
 

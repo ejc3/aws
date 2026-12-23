@@ -2398,6 +2398,9 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Two paths are open, by name:** the federation issuer's `openid-configuration` and `jwks.json`, which AWS reads and
   which hold public keys only. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
   before the service refuses every caller with no credential on each route itself, with a test per route.
+- **`local.family_identity_stage_answers_people` is off.** On, `/v1/...` skips the Access sign-in, since phones and Family's website can't
+  sign in there, and `/v1/operator/...` stays behind it. **Only on the owner's word,** and in this order: dolphin-labs' check after a
+  deploy expects it (today it fails when an open route answers without Access), then this. Switching it off again is the way back.
 - **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS` and nothing else.** The loader refuses any other name.
   Whoever holds that key can use staging's broker role, so it exists in the container and the Worker only.
 - **The check's service token** opens this hostname and no other.
