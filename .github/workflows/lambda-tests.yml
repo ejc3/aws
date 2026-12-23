@@ -300,7 +300,9 @@ jobs:
       - name: Mac mini simulator runner routing
         run: python3 -S -B scripts/test-mac-vm-runners.py
       - name: Tart upgrade of the mini's CI VM (never during a job or a build, and its way back; offline)
-        run: python3 -S -B scripts/test-mac-tart-upgrade.py
+        run: |
+          command -v zsh >/dev/null || sudo apt-get install -y --no-install-recommends zsh  # the guest's shell
+          python3 -S -B scripts/test-mac-tart-upgrade.py
       - name: The shared ios-simulator label on exactly the two Macs' listeners (offline)
         run: python3 -S -B scripts/test-simulator-listeners.py
       - name: The bare-metal label on exactly the non-VM Macs (offline)

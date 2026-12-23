@@ -2505,8 +2505,10 @@ ssh -o ProxyCommand='cloudflared access ssh --hostname %h' admin@skevh-mac-ssh.c
   free and macOS's memory killer, jetsam, killed its daemons in a loop until it hung (2026-11-22, #999). The
   `JetsamEvent-*.ips` reports in `/Library/Logs/DiagnosticReports` list each process's resident size.
   **Tart upgrades:** `scripts/mac-tart-upgrade.sh mini` moves the ci VM to the version pinned in it. It restarts the VM, so
-  it needs the owner's word, and it refuses (exit 75, nothing changed) while a CI job runs in the VM or a build holds a
-  slot; `--check` only looks. The version before stays as `~/Applications/tart-previous.app`, and `--back` returns to it.
+  it needs the owner's word, and it refuses (exit 75, nothing changed) while a CI job runs in the VM, a build holds a
+  slot or the VM gives no answer; `--check` only looks. The version before stays as `~/Applications/tart-previous.app`,
+  and `--back` returns to it (`--back-from-silent` when the VM no longer answers). Its log on the mini is
+  `~/Library/Logs/mac-tart-upgrade.log`; a second run finishes one that stopped halfway.
   Before 2.42.0 every `tart exec` left a connection open in the VM's process, which ends when it can open no more
   (dolphin-labs-hq/dolphin-labs#7964).
 - Inside each VM, its own connector as the guest's `admin` (`com.ccgames.mac-vm-<vm>.cloudflared`), keys-only sshd.
