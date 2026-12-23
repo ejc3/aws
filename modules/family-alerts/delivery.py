@@ -1,4 +1,4 @@
-"""Produce a fixed operational alert from a CloudWatch SNS event of Family's production or backup account."""
+"""Produce a fixed operational alert from a CloudWatch SNS event of one of Family's accounts."""
 
 import datetime
 import json
@@ -9,9 +9,21 @@ import urllib.request
 CATEGORIES = {
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
+    "family-staging-backup-stale": "The database's backup is old, or nothing is checking it",
+    "family-staging-mail-bounced": "Sign-in codes are bouncing",
+    # The app's own alarms (dolphin-labs apps/family/infra/modules/app/alarms.tf).
+    **{f"family-{env}-{name}": words for env in ("staging", "prod") for name, words in (
+        ("task-stopped", "A server task stopped"),
+        ("deployment-failed", "A release failed"),
+        ("slot-lag", "The database's replication slot is far behind"),
+        ("wal-disk", "The database's log is filling its disk"),
+        ("code-not-sent", "A sign-in code could not be sent"),
+    )},
     **{f"family-backup-dump-overdue-{region}": f"Database dump past its deletion date ({region})"
        for region in ("us-west-1", "us-west-2")},
     **{f"family-backup-dump-unwatched-{region}": f"Nobody is checking old database dumps ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-backup-dump-missing-{region}": f"No database dump for more than 30 hours ({region})"
        for region in ("us-west-1", "us-west-2")},
     "family-prod-snapshot-notice": "Database snapshot due for deletion. Late copies can expire now. Set the incident reason in family-snapshot-hold. If the original date is unknown or the database is not family-prod, also set family-snapshot-owner-until to the approved end date",
     "family-prod-snapshot-held": "Database snapshot on incident hold. A known-age family-prod snapshot's ordinary hold ends at 28 days. For other snapshots or longer holds, check the owner's approved end date",

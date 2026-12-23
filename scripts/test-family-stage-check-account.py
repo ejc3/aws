@@ -24,11 +24,17 @@ def block(kind, name):
 class Account(unittest.TestCase):
     def test_what_family_accepts_and_nobody_guesses(self):
         # dolphin-labs apps/family/server/src/family/check-account.ts: 24 letters and digits or more, and 8 digits.
-        self.assertRegex(block("random_password", "family_stage_check_name"), r"length\s+= 32\n\s+upper\s+= false\n\s+special = false")
-        self.assertRegex(block("random_password", "family_stage_check_code"),
-                         r"length\s+= 8\n\s+upper\s+= false\n\s+lower\s+= false\n\s+special = false")
+        for suffix in ("", "_teen"):
+            self.assertRegex(block("random_password", f"family_stage_check{suffix}_name"),
+                             r"length\s+= 32\n\s+upper\s+= false\n\s+special = false")
+            self.assertRegex(block("random_password", f"family_stage_check{suffix}_code"),
+                             r"length\s+= 8\n\s+upper\s+= false\n\s+lower\s+= false\n\s+special = false")
         self.assertIn('"check-${random_password.family_stage_check_name.result}@family-smoke.invalid"', TF)
-        self.assertIn('FAMILY_CHECK = "${local.family_stage_check_address} ${local.family_stage_check_code}"', TF)
+        self.assertIn('"teen-${random_password.family_stage_check_teen_name.result}@family-smoke.invalid"', TF)
+        self.assertIn(
+            'FAMILY_CHECK = "${local.family_stage_check_address} ${local.family_stage_check_code}\\n${local.family_stage_check_teen_address} ${local.family_stage_check_teen_code}"',
+            TF,
+        )
 
     def test_only_administration_reads_it_and_the_rule_is_there_first(self):
         policy = block("aws_secretsmanager_secret_policy", "family_stage_check")
@@ -40,20 +46,21 @@ class Account(unittest.TestCase):
 
     def test_dolphin_labs_gets_it_in_the_main_only_environment_in_two_parts(self):
         # GitHub masks a secret as a whole, and a check uses the address and the code apart.
-        for part in ("address", "code"):
-            given = block("github_actions_environment_secret", f"family_stage_check_{part}")
-            self.assertIn(f'"FAMILY_STAGE_CHECK_{part.upper()}"', given)
-            self.assertRegex(given, rf"plaintext_value = local\.family_stage_check_{part}\n")
-            self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", given)
-            self.assertIn("github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main", given)
+        for suffix in ("", "_teen"):
+            for part in ("address", "code"):
+                given = block("github_actions_environment_secret", f"family_stage_check{suffix}_{part}")
+                self.assertIn(f'"FAMILY_STAGE_CHECK{suffix.upper()}_{part.upper()}"', given)
+                self.assertRegex(given, rf"plaintext_value = local\.family_stage_check{suffix}_{part}\n")
+                self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", given)
+                self.assertIn("github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main", given)
         self.assertRegex(OTHERS["dolphin-labs-ci-logs.tf"], r'dolphin_labs_cloudflare_deploy_main" \{(?s:.)*?branch_pattern = "main"')
 
     def test_nowhere_else_and_no_address_of_its_own(self):
         for name, text in OTHERS.items():
-            self.assertNotRegex(text, r"family_stage_check_(address|code|name)\b", name)
+            self.assertNotRegex(text, r"family_stage_check(_teen)?_(address|code|name)\b", name)
         self.assertNotIn('output "', TF)
         self.assertNotRegex(TF, r'resource "cloudflare_')
-        self.assertNotRegex(TF + SECTION, r"check-[a-z0-9]{24}|@family-smoke\.invalid \d{8}")
+        self.assertNotRegex(TF + SECTION, r"(check|teen)-[a-z0-9]{24}|@family-smoke\.invalid \d{8}")
 
 
 class Commands(unittest.TestCase):

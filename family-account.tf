@@ -79,10 +79,20 @@ module "family_account" {
     login_path       = "/family/native/login"
     api_path_regex   = "^/(family/(v1|native)/|healthz$)"
     login_policy_ids = [cloudflare_zero_trust_access_policy.cc_games_allowed.id]
+    # zero-cache's own address, for when it runs as a service of its own (dolphin-labs docs/family/PRODUCTION.md).
+    # Nothing answers there before the app's own Terraform starts its connector.
+    sync_hostname = "family-live-stage.dolphin-labs.dev"
   }
   # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
   # the Family account from sign-in@ this subdomain; its task role may send from that address only.
-  email_sender = local.family_email_sender
+  # With the staging mail events on, the identity uses their configuration set (family-staging-alerts.tf); else null.
+  email_sender = merge(local.family_email_sender, {
+    configuration_set = one([
+      for set in aws_sesv2_configuration_set.family_staging : { name = set.configuration_set_name, arn = set.arn }
+      # Read through the permission check, so that the identity waits for it.
+      if var.family_staging_sign_in_events_enabled && alltrue(data.aws_iam_principal_policy_simulation.family_staging_task_email[*].all_allowed)
+    ])
+  })
 }
 
 output "family_terraform" {
