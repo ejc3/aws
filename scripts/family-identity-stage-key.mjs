@@ -120,9 +120,12 @@ const gh = (args) => spawnSync("gh", ["api", ...args], { encoding: "utf8" });
 const knows = (check, name) =>
   check.split("\n").some((line) => line === `const ${name} = "${name}";` || (/^\s*mayHold: \[/.test(line) && line.includes(`"${name}"`)));
 
-/** Why it can't be ruled out that a deploy is running, or null. By state: a run that is started again keeps its old place in the list. */
+/**
+ * Why it can't be ruled out that a deploy is running, or null. By state: a run that is started again keeps its old place in the list. In the
+ * order that a run goes through them, so one that moves on between two questions is seen at the later one.
+ */
 function deploying(ask) {
-  for (const state of ["in_progress", "queued", "waiting", "pending", "requested"]) {
+  for (const state of ["requested", "waiting", "pending", "queued", "in_progress"]) {
     const runs = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?status=${state}&per_page=1`, "--jq", ".total_count"]);
     if (runs.status !== 0) return `could not see whether a deploy is running: ${runs.stderr.trim()}`;
     if (runs.stdout.trim() !== "0") return `a ${DEPLOY} run is going on: wait for its end`;

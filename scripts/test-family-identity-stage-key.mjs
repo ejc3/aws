@@ -266,17 +266,20 @@ test("App Review's address is the one that people/addresses has, and is shown no
   assert.throws(() => reviewAddress(() => people(undefined)));
 });
 
+/** What neither side takes. */
+const REFUSED = [
+  ...["@example..com", "@example.com.", "@example.com,", "@example.com:80", "@exa_mple.com", "@192.0.2.1", "@localhost", "@example.com/x"].map((d) => `a${d}`),
+  ...["a..b", ".a", "a.", "a,b", '"a"', "<a", "a".repeat(65), ""].map((l) => `${l}@example.com`),
+  ...["@x.invalid", "@family-smoke.example.com"].map((d) => `a${d}`),
+];
+
 test("an address is taken as the service takes it, and one it would refuse is refused here", () => {
   for (const [given, taken] of [
     [" Review+Example@Example.COM ", "review+example@example.com"],
     ["a@b\u00fccher.example", "a@xn--bcher-kva.example"],
   ])
     assert.equal(reviewable(given), taken);
-  for (const bad of [
-    ...["a@b..com", "<a@b.com>", "a@b.com.", "a@b.com:80", "a@192.0.2.1", "a@localhost", "a@b/c.com", `${"a".repeat(65)}@b.com`, '"a"@b.com', "a..b@c.com", ".a@c.com", "a,b@c.com", "a@b.com,", "a@b_c.com"],
-    ...["a@x.invalid", "a@family-smoke.example.com", undefined, null, 5, ["a@b.com"]],
-  ])
-    assert.equal(reviewable(bad), null, String(bad));
+  for (const bad of [...REFUSED, undefined, null, 5, ["a@example.com"]]) assert.equal(reviewable(bad), null, String(bad));
 });
 
 /** GitHub, with runs in these states before the load and after it, and how many moved since. */
@@ -293,6 +296,23 @@ const hub = ({ before = {}, after = {}, moved = "0", fails } = {}) => {
   return { asked, ask, state, run };
 };
 
+/** In the order that a run goes through them. */
+const STATES = ["requested", "waiting", "pending", "queued", "in_progress"];
+
+test("a deploy that moves on while it is asked for is not missed", () => {
+  // it goes one state further with each question, from wherever it is
+  for (let start = 0; start < STATES.length; start++) {
+    let at = start;
+    const ask = ([url]) => {
+      const here = url.includes(`status=${STATES[Math.min(at++, STATES.length - 1)]}&`);
+      return ok(`${here ? 1 : 0}\n`);
+    };
+    let loaded = false;
+    assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask), /run is going on/);
+    assert.equal(loaded, false);
+  }
+});
+
 test("a load says that it may be lost if a deploy ran before it or moved meanwhile", () => {
   const at = Date.parse("2026-01-02T03:04:05.678Z");
   const good = hub();
@@ -300,7 +320,7 @@ test("a load says that it may be lost if a deploy ran before it or moved meanwhi
   // everything that moved from a minute before it on
   assert.ok(good.asked.some((a) => a.includes('.updated_at >= "2026-01-02T03:03:05Z"')));
   // in whichever state it is, also one that was started again and stands far down the list
-  for (const state of ["in_progress", "queued", "waiting", "pending", "requested"]) {
+  for (const state of STATES) {
     const busy = hub({ before: { [state]: 1 } });
     assert.throws(() => load(busy.run(0), busy.ask), /run is going on.*nothing was loaded/);
     assert.equal(busy.state.loaded, false);
@@ -315,18 +335,15 @@ test("a load says that it may be lost if a deploy ran before it or moved meanwhi
   assert.throws(() => load(broken.run(1), broken.ask), /the load failed/);
 });
 
-/** The loader's own pattern, so that neither side takes an address that the other refuses. */
-test("the loader takes every address that is made here", () => {
+/** By the loader's own pattern. */
+test("the loader takes every address that is made here, and none that isn't", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("./workers-stage-secrets.sh", import.meta.url)), "utf8");
   const pattern = new RegExp(`^(?:${/"REVIEW_ADDRESS": \("review", r"(.+?)", "/.exec(source)[1]})$`);
-  for (const a of ["a@b.co", "review+example@mail.example.com", "a.b_c'd@x-y.example", "a@xn--bcher-kva.example", `${"a".repeat(64)}@b.example`]) {
+  for (const a of ["a@example.com", "review+example@mail.example.com", "a.b_c'd@x-y.example", "a@xn--bcher-kva.example", `${"a".repeat(64)}@b.example`]) {
     assert.equal(reviewable(a), a);
     assert.match(a, pattern);
   }
-  for (const bad of ["a@example.com,", "a@exa_mple.com", "a@b..com", "a@b.invalid", "a@family-smoke.example.com", "a@192.0.2.1"]) {
-    assert.equal(reviewable(bad), null, bad);
-    assert.doesNotMatch(bad, pattern);
-  }
+  for (const bad of [...REFUSED, "A@example.com"]) assert.doesNotMatch(bad, pattern);
 });
 
 test("an argument it does not know makes nothing", () => {
