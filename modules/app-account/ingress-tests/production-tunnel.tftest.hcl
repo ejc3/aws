@@ -101,6 +101,13 @@ run "dormant_production_routes_and_pointer" {
         { host = "family-api.example.com", path = "/sync/v53/connect/unknown", service = "http_status:404" },
         { host = "family-api.example.com", path = "/unknown/sync/v53/connect", service = "http_status:404" },
         { host = "family-api.example.com", path = "/family/unknown", service = "http_status:404" },
+        # A path that isn't in its plain form reaches nobody. Dots inside a name are a name's.
+        { host = "family-api.example.com", path = "/family/v1/../native/login", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/family/v1/../zero/query", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/family/v1/./households", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/family/v1/..", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/family/v1/..\\zero\\query", service = "http_status:404" },
+        { host = "family-api.example.com", path = "/family/v1/files/a..b.json", service = "http://localhost:8081" },
         { host = "unrouted.example.com", path = "/healthz", service = "http_status:404" },
         ] : [
         for rule in cloudflare_zero_trust_tunnel_cloudflared_config.production[0].config.ingress : rule.service
@@ -151,7 +158,7 @@ run "without_a_name_production_sync_stays_on_the_first_tunnel" {
       length(cloudflare_zero_trust_tunnel_cloudflared.production_sync) == 0 &&
       length(aws_secretsmanager_secret.production_sync_tunnel) == 0 &&
       [for rule in cloudflare_zero_trust_tunnel_cloudflared_config.production[0].config.ingress : rule.service] ==
-      ["http://localhost:8081", "http_status:404", "http://localhost:4848", "http_status:404"]
+      ["http_status:404", "http://localhost:8081", "http_status:404", "http://localhost:4848", "http_status:404"]
     )
     error_message = "Only production_tunnel.sync_hostname makes the second tunnel."
   }
@@ -204,6 +211,11 @@ run "production_syncs_own_tunnel_reaches_it_alone_and_the_first_no_longer_does" 
         { path = "/family/native/login", service = "http_status:404" },
         { path = "/family/zero/query", service = "http_status:404" },
         { path = "/sync/v53/connect", service = "http_status:404" },
+        { path = "/family/v1/../native/login", service = "http_status:404" },
+        { path = "/family/v1/../zero/query", service = "http_status:404" },
+        { path = "/family/v1/./households", service = "http_status:404" },
+        { path = "/family/v1/..", service = "http_status:404" },
+        { path = "/family/v1/..\\zero\\query", service = "http_status:404" },
         { path = "/", service = "http_status:404" },
         ] : [
         for rule in cloudflare_zero_trust_tunnel_cloudflared_config.production[0].config.ingress : rule.service

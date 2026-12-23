@@ -570,7 +570,8 @@ jumpbox uses the secret name for the app stack's reviewed
 execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
-and `/healthz` to the API, and every other path is a 404. On
+and `/healthz` to the API. Every other path is a 404, and so is one that isn't in its plain form
+(with `.` or `..` for a segment, or a backslash). On
 `family-live.dolphin-labs.dev`, only the sync connection (`/sync/v<number>/connect`)
 and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
@@ -582,15 +583,22 @@ Until they are opened, both production hostnames follow the preview wildcard, be
 things for the address, and eleven alarms for the outside watcher, whose two functions change in place
 (`family-outside-production.tf`; with the second region on, five more alarms and its two functions). For the address: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
 hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
-their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it, the provider token needs
-Zone WAF write on this zone.
+their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
+
+- the provider token gets Zone WAF write on this zone;
+- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one, it is imported first;
+- no preview on the dev box is published as `family-api` or `family-live`, and none is while the records spread, since both names led there.
 
 After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
 
-- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404;
+- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404,
+  and so is `curl --path-as-is` with a path that isn't in its plain form;
 - `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
 - another name under `dolphin-labs.dev` still asks for the previews' sign-in;
 - more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
+
+Before the website's sign-in opens in production, it gets a way of its own to the API: its Worker calls the same paths for all its visitors, and
+they can share one count. Staging's website shares one from the day of the switch.
 
 To close it again: the switch off. The records go, and the data stays.
 
