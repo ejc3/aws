@@ -8,3 +8,8 @@ output "locks" {
     table_arns = [aws_dynamodb_table.first.arn, aws_dynamodb_table.second.arn]
   }
 }
+
+# family-watch.tf names these to the owner when one is changed. Every organization policy of this module is here.
+output "organization_policies" {
+  value = { for policy in [aws_organizations_policy.guard, aws_organizations_policy.outsiders] : policy.id => policy.name }
+}

@@ -19,3 +19,8 @@ output "broker" {
 output "alarm_topic_statement" {
   value = local.alarm_topic_statement
 }
+
+# family-watch.tf names these to the owner when one is changed. Every organization policy of this module is here.
+output "organization_policies" {
+  value = { for policy in [aws_organizations_policy.identity_guard, aws_organizations_policy.key_guard] : policy.id => policy.name }
+}

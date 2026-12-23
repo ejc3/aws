@@ -4,6 +4,9 @@ Runs every minute, once from a network with IPv4 and once from one with IPv6 onl
 connects over exactly that kind of address, checks the certificate, and compares the answer. One line of log for each
 target carries the metric Answered (1 or 0, CloudWatch's embedded metric format) and, for a 0, what was wrong.
 
+The API also says whether its database's access rules are as they were set (databaseRules: ok, differs or unknown). An
+answer adds RulesUnclear and, when the API can tell, RulesDiffer, each 1 or 0. No answer adds neither: Answered tells of that.
+
 It reads two public addresses, signs in nowhere and holds no secret. A run that fails altogether writes no metric, and
 the alarms count a missing minute as a failed one.
 """
@@ -21,7 +24,7 @@ KINDS = {"IPv4": socket.AF_INET, "IPv6": socket.AF_INET6}
 
 
 def ask(target, network):
-    """What is wrong with this target over this network, or None."""
+    """What is wrong with this target over this network, or None; and what it said."""
     found = socket.getaddrinfo(target["host"], 443, KINDS[network], socket.SOCK_STREAM)
     with socket.socket(KINDS[network], socket.SOCK_STREAM) as plain:
         plain.settimeout(PATIENCE)
@@ -29,7 +32,7 @@ def ask(target, network):
         # Over "IPv6" to ::ffff:a.b.c.d is IPv4 in disguise, and says nothing about IPv6.
         peer = ipaddress.ip_address(plain.getpeername()[0])
         if network == "IPv6" and peer.ipv4_mapped:
-            return "the address is IPv4 written as IPv6"
+            return "the address is IPv4 written as IPv6", {}
         with ssl.create_default_context().wrap_socket(plain, server_hostname=target["host"]) as secure:
             connection = http.client.HTTPConnection(target["host"])
             connection.sock = secure
@@ -37,22 +40,35 @@ def ask(target, network):
             answer = connection.getresponse()
             body = answer.read(65536)
     if answer.status != target["status"]:
-        return f"status {answer.status}, not {target['status']}"
+        return f"status {answer.status}, not {target['status']}", {}
     try:
         said = json.loads(body)
     except ValueError:
         said = None
     if not isinstance(said, dict):
-        return "the answer is not JSON"
+        return "the answer is not JSON", {}
     wrong = [key for key, value in target["says"].items() if said.get(key) != value]
-    return f"the answer's {', '.join(wrong)} is not as expected" if wrong else None
+    return (f"the answer's {', '.join(wrong)} is not as expected" if wrong else None), said
+
+
+def rules(said):
+    """The metrics for what the API said of its database's access rules."""
+    state = said.get("databaseRules")
+    if state in ("ok", "differs"):
+        return {"RulesUnclear": 0, "RulesDiffer": int(state == "differs")}
+    # Any other word, or none, means that nobody could look; "off" from an API that is on too. That says nothing about
+    # whether they differ, so a restart gives no all-clear.
+    return {"RulesUnclear": 1}
 
 
 def handler(event, context=None):
     network = os.environ["NETWORK"]
     for target in json.loads(os.environ["TARGETS"]):
+        found = {}
         try:
-            wrong = ask(target, network)
+            wrong, said = ask(target, network)
+            if not wrong and target.get("rules"):
+                found = rules(said)
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             wrong = f"{type(error).__name__}: {error}"
         print(json.dumps({
@@ -62,11 +78,16 @@ def handler(event, context=None):
                     "Namespace": "FamilyOutside",
                     "Dimensions": [["Site", "Service", "Network"]],
                     "Metrics": [{"Name": "Answered"}],
-                }],
+                }] + ([{  # the same database whichever network asked
+                    "Namespace": "FamilyOutside",
+                    "Dimensions": [["Site"]],
+                    "Metrics": [{"Name": name} for name in found],
+                }] if found else []),
             },
             "Site": target["site"],
             "Service": target["service"],
             "Network": network,
             "Answered": 0 if wrong else 1,
+            **found,
             **({"Wrong": wrong} if wrong else {}),
         }))

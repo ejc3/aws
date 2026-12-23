@@ -136,12 +136,15 @@ class DolphinBootstrapTests(unittest.TestCase):
         self.assertIn("Resource  = aws_iam_role.dolphin_terraform.arn", stmt)
         self.assertIn('"ec2:SourceInstanceARN" = local.constellation_applier_instance_arn', stmt)
 
-    def test_nextjs_dev_may_assume_that_role_and_nothing_else(self):
+    def test_nextjs_dev_may_assume_that_role_and_the_controllers_reader_and_nothing_else(self):
         pol = block(BOOT, 'resource "aws_iam_role_policy" "nextjs_dev_dolphin_terraform"')
         self.assertIn("role = aws_iam_role.nextjs_dev.id", pol)
-        self.assertEqual(pol.count("Effect"), 1)
-        self.assertIn('Action   = "sts:AssumeRole"', pol)
-        self.assertIn("Resource = aws_iam_role.dolphin_terraform.arn", pol)
+        self.assertEqual(pol.count("Effect"), 2)
+        self.assertEqual(re.findall(r"Action\s+= (.*)", pol), ['"sts:AssumeRole"'] * 2)
+        self.assertEqual(re.findall(r"Resource\s+= (.*)", pol), [
+            "aws_iam_role.dolphin_terraform.arn",
+            '"arn:aws:iam::${local.dolphin_account_id}:role/dolphin-ci-controller-read"',
+        ])
         self.assertNotIn("*", pol)
 
     def test_nothing_in_the_management_account_trusts_the_dolphin_account(self):

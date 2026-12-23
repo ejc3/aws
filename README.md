@@ -2028,7 +2028,9 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   app (Chrome above all: a relaunch can sign App Store Connect out).
 - **`mac-build`**: at most two heavy builds at once (`MAC_BUILD_SLOTS`). Shims named `swift`, `xcodebuild` and
   `xcrun` send `swift build|test|run`, xcodebuild actions and their `xcrun` forms through it, so every agent's builds
-  take a slot without asking; a third waits and says so once. `mac-build --status` shows who holds the slots. Four
+  take a slot without asking; a third waits and says so once. Waiting builds go first come, first
+  served; a place in line ends with its build. `mac-build --status` shows who holds the slots and who waits (a build
+  stopped for two minutes is left out). Four
   parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`. `simctl boot` (and
   `simctl bootstatus -b`) takes a slot too, held by a small background process until that simulator is shut down, the
   scripts that booted it have ended, or no build has used it for 30 minutes. That script's own builds run in the same slot, one
@@ -4272,6 +4274,13 @@ message for the whole outage. A release takes staging away for about 2 minutes a
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery.
+
+The API also says whether its database's access rules are as they were set. Two more alarms read that:
+`family-staging-database-rules-differ` goes off at the first reading that they aren't, and
+`family-staging-database-rules-unclear` after 5 readings in a row, one a minute, in which the API couldn't tell or didn't
+say. Minutes in which Family is away count for neither, so a release or an outage leaves both as they are. The first clears
+only when an API says `ok`. Each may send one recovery at its first reading. What to do is in dolphin-labs
+`docs/family/PRODUCTION.md`, "A database rule changed".
 
 ## Backups, safety, and cost controls
 

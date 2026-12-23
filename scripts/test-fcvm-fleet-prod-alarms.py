@@ -130,9 +130,10 @@ class LogAlarmTests(unittest.TestCase):
         "state-not-written": ["state not written", "the last state was not stored"],
         "state-write-lost": ["FLEET_STATE_WRITE_LOST"],
         "state-unreadable": ["FLEET_STATE_UNREADABLE"],
-        "coordinator-degraded": ["listing the GPU hosts failed", "terminating GPU hosts failed", "launching GPU hosts failed",
-                                 "EC2 refused a GPU host launch", "asking a lost GPU host launch again failed",
-                                 "text check failed"],
+        # Every host class's scale component, as staging's filter (fcvm-fleet-alarms.tf), then the text check.
+        "coordinator-degraded": [p.replace("NOUN", noun) for noun in ("GPU host", "renders host", "Starts host") for p in (
+            "listing the NOUNs failed", "terminating NOUNs failed", "launching NOUNs failed", "EC2 refused a NOUN launch",
+            "asking a lost NOUN launch again failed")] + ["text check failed"],
         "certificate-renewal-failed": ["certificate renewal failed", "the renewed certificate was not stored",
                                        "the certificate secret could not be read"],
         "agent-refused": ["fleet-agent-refused"],
@@ -145,21 +146,27 @@ class LogAlarmTests(unittest.TestCase):
     def test_patterns_are_strings_the_coordinator_writes_at_the_pinned_revision(self):
         revision, source = FIXTURE.read_text().split("\n", 1)
         self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        # hosts.rs words its lines from the class's noun ("listing the {}s failed", cfg.class.noun()).
+        nouns = re.findall(r'HostClass::\w+ => "([^"]+)"', source)
+        self.assertEqual(nouns, ["GPU host", "renders host", "Starts host"])
+        written = [t.replace("{}", noun) for t in re.findall(r'"([^"]*\{\}[^"]*)", cfg\.class\.noun\(\)', source) for noun in nouns]
         for name, want in self.PHRASES.items():
             pattern = field(log_entry(name), "pattern")
             self.assertEqual(re.findall(r'\\"([^"\\]+)\\"', pattern), want, name)
+            # CloudWatch Logs refuses a filter pattern over 1,024 characters.
+            self.assertLessEqual(len(pattern.replace('\\"', '"')), 1024, name)
             for phrase in want:
                 if name == "forced-sleep" and phrase == "budget":
                     continue
-                self.assertIn('"' + phrase, source, f"{name}: {phrase!r} is missing from ejc3/fcvm at {revision}")
+                self.assertTrue('"' + phrase in source or phrase in written, f"{name}: {phrase!r} is missing from ejc3/fcvm at {revision}")
         # The two markers are tracing fields, so they are logged as marker="<value>" at these sites.
-        for site in ("agents.rs:138:                marker = AGENT_REFUSED_MARKER,",
-                     "live.rs:267:                marker = super::agents::AGENT_REFUSED_MARKER,",
-                     "live.rs:864:                            marker = SITEVERIFY_ERROR_MARKER,"):
+        for site in ("agents.rs:293:                marker = AGENT_REFUSED_MARKER,",
+                     "live.rs:276:                marker = super::agents::AGENT_REFUSED_MARKER,",
+                     "live.rs:956:                            marker = SITEVERIFY_ERROR_MARKER,"):
             self.assertIn(site, source)
         # "budget" is the value of the fleet asleep line's reason field (spend.rs: BUDGET), and no other field there.
-        self.assertIn("mod.rs:328:                reason = ?f.power.reason,", source)
-        self.assertIn("mod.rs:330:                \"fleet asleep\"", source)
+        self.assertIn("mod.rs:358:                reason = ?f.power.reason,", source)
+        self.assertIn("mod.rs:360:                \"fleet asleep\"", source)
 
     def test_alternatives_and_conjunctions_are_written_as_intended(self):
         for name, want in self.PHRASES.items():

@@ -1810,6 +1810,7 @@ class StateVersionRecoveryTests(unittest.TestCase):
 
 
 PROD = (ROOT / "fcvm-fleet-prod.tf").read_text() if (ROOT / "fcvm-fleet-prod.tf").exists() else ""
+PROD_CLASSES = (ROOT / "fcvm-fleet-prod-renders.tf").read_text() if (ROOT / "fcvm-fleet-prod-renders.tf").exists() else ""
 PROD_DNS = (ROOT / "fcvm-fleet-prod-dns.tf").read_text() if (ROOT / "fcvm-fleet-prod-dns.tf").exists() else ""
 PROD_BC = (ROOT / "fcvm-fleet-prod-broadcast.tf").read_text() if (ROOT / "fcvm-fleet-prod-broadcast.tf").exists() else ""
 DEV_PROD = (ROOT / "fcvm-dev-prod.tf").read_text()
@@ -1924,9 +1925,12 @@ class ProdStackTests(unittest.TestCase):
     staging's resources render exactly as before."""
 
     PROD_FILES = {"fcvm-fleet-prod.tf": PROD, "fcvm-fleet-prod-dns.tf": PROD_DNS, "fcvm-fleet-prod-broadcast.tf": PROD_BC,
-                  "fcvm-fleet-prod-drills.tf": (ROOT / "fcvm-fleet-prod-drills.tf").read_text()}
+                  "fcvm-fleet-prod-drills.tf": (ROOT / "fcvm-fleet-prod-drills.tf").read_text(), "fcvm-fleet-prod-renders.tf": PROD_CLASSES}
     GATES = (r"local\.fcvm_fleet_prod", r"2 \* local\.fcvm_fleet_prod", r"local\.fcvm_fleet_prod_broadcast",
-             r"var\.fcvm_fleet_prod_enabled \? .+ : 0", r"length\(aws_iam_policy\.fcvm_fleet_prod_coordinator_java\)")
+             r"var\.fcvm_fleet_prod_enabled \? .+ : 0", r"length\(aws_iam_policy\.fcvm_fleet_prod_coordinator_(java|renders)\)",
+             # The renders and Starts classes: nothing while prod's own pointer, itself behind the switch, names no image.
+             r"length\(local\.fcvm_fleet_prod_renders_amis\) > 0 \? 1 : 0", r"length\(aws_iam_role\.fcvm_fleet_prod_renders\)",
+             r"length\(local\.fcvm_fleet_prod_class_purposes\) > 0 \? 1 : 0")
 
     def stack(self, name):
         return TF.split("fcvm_fleet_stacks = {", 1)[1].split("\n  }\n", 1)[0].split(f"{name} = {{", 1)[1].split("\n    }", 1)[0]
@@ -2480,7 +2484,7 @@ class RendersHostTests(unittest.TestCase):
         self.assertIn("len(self.templates) == 4", publish)
 
     # ------------------------------------------------------------------------------------------- staging
-    def test_staging_alone_has_the_class_and_only_in_us_east_1(self):
+    def test_each_stack_has_the_class_in_us_east_1_only(self):
         east = block('module "fcvm_fleet_east1"')
         self.assertRegex(east, r'\n  renders_amis\s+= local\.fcvm_fleet_renders_east1_amis\n')
         self.assertRegex(east, r"\n  renders_agent_args\s+= local\.fcvm_fleet_renders_agent_args\n")
@@ -2490,10 +2494,7 @@ class RendersHostTests(unittest.TestCase):
         self.assertRegex(TF, r'\n  fcvm_fleet_renders_type\s+= "m8gd.metal-24xl"\n')
         for region in ("east2", "west2"):
             self.assertNotIn("renders", block('module "fcvm_fleet_%s"' % region), region)
-        # Production adopts it later by passing the same inputs: until then nothing of it is in the prod files.
-        for name in ("fcvm-fleet-prod.tf", "fcvm-fleet-prod-dns.tf", "fcvm-fleet-prod-broadcast.tf", "fcvm-fleet-prod-ci.tf",
-                     "fcvm-fleet-prod-alarms.tf", "fcvm-fleet-prod-drills.tf", "fcvm-dev-prod.tf"):
-            self.assertNotRegex(tf_code((ROOT / name).read_text()), r"renders_|fcvm-fleet-renders|FLEET_RENDERS|" + re.escape(self.renders_type()), name)
+        # Production's has the same inputs (ProdHostClassTests).
 
     def test_the_image_is_the_renders_pointers_and_an_empty_pointer_means_no_class(self):
         # The renders track's own pointer, never the pair's: a renders publication writes only it.
@@ -2834,16 +2835,13 @@ class StartsHostTests(unittest.TestCase):
         self.assertNotIn("starts", block('output "image_templates"', MOD))
 
     # ------------------------------------------------------------------------------------------- staging
-    def test_staging_alone_has_the_class_and_only_in_us_east_1(self):
+    def test_each_stack_has_the_class_in_us_east_1_only(self):
         self.assertRegex(TF, r'\n  fcvm_fleet_starts_type\s+= "%s"\n' % re.escape(self.TYPE))
         east = block('module "fcvm_fleet_east1"')
         self.assertRegex(east, r"\n  starts_enabled\s+= local\.fcvm_active_renders_image_has_starts\n")
         self.assertRegex(east, r"\n  starts_instance_type\s+= local\.fcvm_fleet_starts_type\n")
         for region in ("east2", "west2"):
             self.assertNotIn("starts_", block('module "fcvm_fleet_%s"' % region), region)
-        for name in ("fcvm-fleet-prod.tf", "fcvm-fleet-prod-dns.tf", "fcvm-fleet-prod-broadcast.tf", "fcvm-fleet-prod-ci.tf",
-                     "fcvm-fleet-prod-alarms.tf", "fcvm-fleet-prod-drills.tf", "fcvm-dev-prod.tf"):
-            self.assertNotRegex(tf_code((ROOT / name).read_text()), r"starts_|fcvm-fleet-starts|FLEET_STARTS|" + re.escape(self.TYPE), name)
 
     def test_the_class_waits_for_a_release_whose_public_listener_requires_admission(self):
         # Which pointers pass is decided in scripts/test-fcvm-fleet-starts.py. Here: both conditions read the one release,
@@ -2889,6 +2887,94 @@ class StartsHostTests(unittest.TestCase):
         guard = (ROOT / "linux-ip-options.tf").read_text()
         for body in re.findall(r'resource "aws_ssm_association" "linux_ip_options_fleet_\w+" \{(.*?)\n\}', guard, re.S):
             self.assertIn('"%s"' % self.PURPOSE, re.search(r'key    = "tag:Purpose"\n    values = \[([^\]]*)\]', body).group(1))
+
+
+class ProdHostClassTests(unittest.TestCase):
+    """fcvm-fleet-prod-renders.tf: production's renders and Starts hosts, from production's own pointer, with production's
+    own role, secrets and templates. Which pointers make which class, and who may launch what, are decided in
+    scripts/test-fcvm-fleet-starts.py."""
+
+    CI = (ROOT / "fcvm-fleet-prod-ci.tf").read_text()
+
+    def test_the_pointer_starts_empty_and_never_from_staging(self):
+        # Staging's pointer moves before staging's smokes have run, so its value is no evidence.
+        pointer = block('resource "aws_ssm_parameter" "fcvm_fleet_prod_ami_renders_release"', PROD_CLASSES)
+        self.assertIn('name        = "${local.fcvm_prod_ami_release_parameter}-renders"', pointer)
+        value = pointer.split("value = jsonencode({", 1)[1].split("})", 1)[0]
+        for line in ("generation   = 0", "renders_amis = {}", "build        = null", "previous     = null"):
+            self.assertIn(line, value)
+        self.assertIn("ignore_changes  = [value]", pointer)
+        self.assertIn("prevent_destroy = true", pointer)
+        code = tf_code(PROD_CLASSES)
+        for staging in ("fcvm_ami_renders_release", "fcvm_active_renders", "fcvm_fleet_renders_east1_amis", "fcvm_fleet_renders_ingress_open"):
+            self.assertNotIn(staging, code)
+        # Staging's schema check, whose condition is the same text.
+        check = lambda text: re.search(r"condition = \(\n(.*?)\n\s+\)\n", text, re.S)[1].split()
+        self.assertEqual(check(pointer), check(block('data "aws_ssm_parameter" "fcvm_ami_renders_release"', RendersHostTests.RELEASE)))
+        guard = block('ephemeral "aws_ssm_parameter" "fcvm_fleet_prod_ami_renders_release_guard"', PROD_CLASSES)
+        self.assertIn("self.version == aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release[0].version", guard)
+
+    def test_the_region_module_gets_prods_values_and_stagings_types(self):
+        given = dict(re.findall(r"\n  ((?:renders|starts)_\w+)\s+= (.+)", block('module "fcvm_fleet_prod_east1"', PROD)))
+        self.assertEqual(given, {
+            "renders_amis": "local.fcvm_fleet_prod_renders_amis",
+            "renders_release_parameter_version": "one(ephemeral.aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release_guard[*].version)",
+            "renders_agent_args": "local.fcvm_fleet_prod_renders_agent_args",
+            "renders_ingress_open": "local.fcvm_fleet_prod_renders_ingress_open",
+            "renders_instance_type": "local.fcvm_fleet_renders_type",
+            "renders_profile_name": "one(aws_iam_instance_profile.fcvm_fleet_prod_renders[*].name)",
+            "starts_enabled": "local.fcvm_fleet_prod_starts_enabled",
+            "starts_instance_type": "local.fcvm_fleet_starts_type"})
+        self.assertEqual(set(given), {k for k, _ in re.findall(r"\n  ((?:renders|starts)_\w+)\s+= (.+)", block('module "fcvm_fleet_east1"'))})
+
+    def test_the_agents_differ_from_stagings_only_in_their_stack(self):
+        stage = RendersHostTests.args("fcvm_fleet_renders_agent_args")
+        prod = re.findall(r'^    "(--[^"]+)",$', PROD_CLASSES.split("fcvm_fleet_prod_renders_agent_args = ", 1)[1].split("\n  ])", 1)[0], re.M)
+        flag = lambda a: a.split(" ", 1)[0]
+        self.assertEqual([flag(a) for a in stage], [flag(a) for a in prod])
+        self.assertEqual({flag(s): p for s, p in zip(stage, prod) if s != p}, {
+            "--dial": "--dial wss://${local.fcvm_dev_agent_prod_path}",
+            "--access-secret": "--access-secret ${aws_secretsmanager_secret.fcvm_fleet_prod_agent_access[0].name}",
+            "--tls-secret": "--tls-secret ${aws_secretsmanager_secret.fcvm_fleet_prod_tls[0].name}"})
+
+    def test_the_hosts_role_reads_prods_secrets_and_the_store_and_its_certificate_policy_admits_it(self):
+        role = block('resource "aws_iam_role_policy" "fcvm_fleet_prod_renders"', PROD_CLASSES)
+        self.assertEqual(re.findall(r"\n\s+Resource = (.+)", role), [
+            "[aws_secretsmanager_secret.fcvm_fleet_prod_tls[0].arn, aws_secretsmanager_secret.fcvm_fleet_prod_agent_access[0].arn]",
+            '"${aws_s3_bucket.fcvm_fleet_assets.arn}/factory/*/renders/store/*"'])
+        self.assertEqual(re.findall(r'\n\s+Action   = "(.+)"', role), ["secretsmanager:GetSecretValue", "s3:GetObject"])
+        self.assertIn("], aws_iam_role.fcvm_fleet_prod_renders[*].arn) } }", block('resource "aws_secretsmanager_secret_policy" "fcvm_fleet_prod_tls"', PROD))
+        self.assertNotIn("local.fcvm_fleet_secret_arn", PROD_CLASSES)
+        self.assertNotRegex(tf_code(PROD_CLASSES), r"aws_iam_role\.fcvm_fleet_renders\b|local\.fcvm_fleet_(renders|starts)_(templates|template_arns|referenced_arns|subnets)\b")
+
+    def test_the_coordinator_gets_the_same_variables_as_stagings_only_with_a_class(self):
+        pick = lambda text: re.search(r'\], \[for v in \[\n(.*?)\n\s+\] : v if v\.value != ""\n', text, re.S)[1].split()
+        prod = pick(block('resource "aws_ecs_task_definition" "fcvm_fleet_prod_coordinator"', PROD))
+        self.assertEqual(prod, [w.replace("local.fcvm_fleet_", "local.fcvm_fleet_prod_") for w in pick(block('resource "aws_ecs_task_definition" "fcvm_fleet_coordinator"'))])
+        self.assertIn("aws_iam_role_policy_attachment.fcvm_fleet_prod_coordinator_renders,", block('resource "aws_ecs_service" "fcvm_fleet_prod_coordinator"', PROD))
+
+    def test_the_smoke_is_told_of_a_class_exactly_when_the_coordinator_is(self):
+        variables = block('resource "github_actions_environment_variable" "fcvm_prod"', self.CI)
+        for name, local in (("PROD_PAGES_HOST", "renders"), ("PROD_STARTS_HOST", "starts")):
+            self.assertRegex(variables, r"\n    %s\s+= tostring\(length\(local\.fcvm_fleet_prod_%s_templates\) > 0\)\n" % (name, local))
+
+    def test_both_image_collectors_may_read_prods_pointer(self):
+        # publish.py retain_renders and dispatch.py renders_references: a refused read would stop their collection.
+        pipeline = (ROOT / "fcvm-fleet-ami-pipeline.tf").read_text()
+        arn = "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}"
+        self.assertIn(f'Action = "ssm:GetParameter", Resource = [for track in ["", "-renders"] : "{arn}${{track}}"] }}',
+                      block('resource "aws_iam_role_policy" "fcvm_ami_publish_fleet"', pipeline))
+        self.assertIn(f'"{arn}-renders"] }}', block('resource "aws_iam_role_policy" "fcvm_ami_broker_fleet"', pipeline))
+
+    def test_the_ceiling_the_budget_and_the_quotas_count_both_stacks(self):
+        self.assertRegex(PROD, r"\n  fcvm_fleet_prod_daily_spend_usd = 750\n")
+        self.assertIn('fcvm_fleet_budget_purposes  = ["fcvm-fleet-host", "fcvm-fleet-tile", "fcvm-fleet-renders", "fcvm-fleet-starts"]', BUDGET)
+        prod = block('resource "aws_budgets_budget" "fcvm_fleet_prod_daily"', BUDGET)
+        self.assertIn("values        = local.fcvm_fleet_budget_purposes", prod)
+        # Two stacks, each a host and a replacement beside one shutting down: 96 vCPUs in either market, 192 on spot.
+        account = (ROOT / "fcvm-fleet-account.tf").read_text()
+        self.assertRegex(account, r"\n  fcvm_fleet_standard_vcpus = %d\n" % (2 * 2 * 96))
+        self.assertRegex(account, r"\n  fcvm_fleet_spot_standard_vcpus = local\.fcvm_fleet_standard_vcpus \+ 4 \* 192\n")
 
 
 class LambdaLaneEnableTests(unittest.TestCase):

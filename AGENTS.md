@@ -1754,8 +1754,8 @@ Available if a task needs them; neither needs a key on disk.
   and admins read it (`dolphin-maps-loop.tf`; the functions get `PEMS_SECRET_ID`). Export it with the same `eval "$(aws secretsmanager
   get-secret-value ... | jq -r 'to_entries[] | ...')"` as Browserbase. Never onto a command line, into a file in a repo or a commit.
 - **Ball Don't Lie** (sports schedules: games-worth-watching's key, shared with dolphin-maps' games loop). `balldontlie/api-key`
-  (us-west-1; JSON, `BALLDONTLIE_API_KEY`); dev-server-role may read and put it, admins read it (`dolphin-maps-balldontlie.tf`, which
-  also makes it dolphin-maps' `data-push` environment secret once it has a value). Five calls a minute between every user of the
+  (us-west-1; JSON, `BALLDONTLIE_API_KEY`); dev-server-role may read and put it, nextjs-dev-role (ejc3 and skevh containers only) and admins read it
+  (`dolphin-maps-balldontlie.tf`, which also makes it dolphin-maps' `data-push` environment secret once it has a value). Five calls a minute between every user of the
   key: read the `x-ratelimit-*` headers. Export it with the same `eval "$(aws secretsmanager get-secret-value ... | jq -r
   'to_entries[] | ...')"` as Browserbase. Never onto a command line, into a file in a repo or a commit.
 - **dolphin-maps' MusicKit key** (Apple Music developer tokens). `dolphin-maps/musickit` (us-west-1; JSON, `MUSICKIT_KEY_ID`,
@@ -1985,7 +1985,8 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   provider `aws.dolphin` through OrganizationAccountAccessRole); dolphin-aws must never manage either.
 - **Applied from nextjs-dev and fcvm-metal-arm only, never CI.** Role `dolphin-terraform` in the Dolphin account
   (AdministratorAccess there, one-hour sessions) trusts exactly `nextjs-dev-role`, which has one inline policy
-  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on exactly that role, and dev-server-role pinned to fcvm-arm's
+  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on `dolphin-ci-controller-read` (dolphin-aws's,
+  reads the CI controller's logs and code: use it to look, never the apply role), and dev-server-role pinned to fcvm-arm's
   instance (`ec2:SourceInstanceARN`; fcvm-x86 shares the role and cannot), granted in `assume-constellation-terraform`
   because dev-server-role has no room for another policy (owner, 2026-10-22). dolphin-aws's provider and backend both `assume_role` it from the instance role, so
   there is no login step; `scripts/apply.sh` there plans and applies origin/main from a throwaway worktree. GitHub holds no
@@ -2239,7 +2240,7 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   region without one. Only us-east-1 yet: the release gate's placement and a critical release's retirement of old-image
   hosts, and Windows, Minecraft and potato modes (a copy region's bootstrap and IPv4 ports serve the GPU slots and
   phones). Prod's image release refuses copy regions until it has a copy step of its own.
-- **Renders hosts** (staging only): a second host class for the "One VM per page" mode, one CPU-only `m8gd.metal-24xl`
+- **Renders hosts** (staging; production's are below): a second host class for the "One VM per page" mode, one CPU-only `m8gd.metal-24xl`
   per stack while the fleet is awake, launched by the coordinator as a GPU host is (`FLEET_RENDERS_TEMPLATES`,
   `FLEET_RENDERS_SUBNETS`). Its template (`fcvm-fleet-renders-arm64`, instances tagged `Purpose=fcvm-fleet-renders`),
   security group (443 over both families, nothing else, and only from the release
@@ -2252,7 +2253,7 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   only what names the stack (`--dial`, `--access-secret`, `--tls-secret`, `--secret-region`, `--spot-notice-url`,
   `--store-ready-file`); the image owns every frame-socket option that is the same on every renders host, including the
   IPv6 prefix, and the renders role is in the staging certificate's resource policy.
-- **Starts host** (staging only): a third host class, one `c9gd.metal-48xl` that serves Starts mode at 1,000 verified VM
+- **Starts host** (staging; production's is below): a third host class, one `c9gd.metal-48xl` that serves Starts mode at 1,000 verified VM
   starts a second. It boots the renders image in its Starts role: its user data writes the same stack arguments to
   `/etc/fcvm-fleet/starts-agent.env` and starts `fcvm-fleet-starts-agent.service`, and the image's `starts.env` sets the rate.
   The coordinator (`FLEET_STARTS_TEMPLATES`, `FLEET_STARTS_SUBNETS`) launches it when a viewer opens Starts mode and
@@ -2267,6 +2268,16 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   the budget (`fcvm_fleet_budget_purposes`) and the guard associations (`linux-ip-options.tf`, whose five values per target
   are now all used). `scripts/test-fcvm-fleet-starts.py` renders the coordinator's policies and decides launches, and
   `terraform -chdir=modules/fcvm-fleet-region test` checks when each class exists (`drift.yml`'s `validate` job runs both).
+- **Production's renders and Starts hosts** (`fcvm-fleet-prod-renders.tf`): the same two classes, types and opening
+  generations, with prod's own VPC, groups, role (`fcvm-fleet-prod-renders`), templates and pointer,
+  `/fcvm-fleet/prod/ami-release-renders`. The pointer is created empty, never at staging's release: the publisher moves
+  staging's pointer before staging's smokes have run on the image. ejc3/fcvm's `fleet-prod-renders-promote.yml` smokes Pages
+  and Starts on staging and then calls the prod image release function (`renders-status`, `promote-renders`,
+  `rollback-renders`; `publish.py`, `ProdRendersPublisher`), which moves prod only while prod sleeps and only to the
+  release every staging renders and Starts host runs. `record-renders` keeps, per release, which classes prod's own smoke
+  passed on. `local.fcvm_fleet_prod_classes` says which classes exist, and is off for both until a promotion has recorded
+  an image; the apply that changes it restarts prod's coordinator (turning one off: let its host end first). `PROD_PAGES_HOST` and `PROD_STARTS_HOST`, environment variables in ejc3/fcvm set from the coordinator's own
+  lists, make the prod smoke require each class.
 - The coordinator's task role may launch EC2 only from the tile and host templates (hosts through `ec2:CreateFleet`),
   referencing only their AMIs and the fleet's subnets and group (by exact ARN), only as each template's own types and
   tagged `Purpose=fcvm-fleet-tile` or `fcvm-fleet-host`; terminate only instances so tagged; pass only the host and tile
@@ -2528,6 +2539,30 @@ set, in its own account:
     the policy text, not a live refusal.
   - `modules/family-key-broker/tests` holds mocked plans of the production and staging shapes and the refused inputs.
     CI initializes it with the provider the root's init installed from the root's lock file (`-plugin-dir`).
+
+### Family's protections are watched (family-watch.tf)
+
+A change to one of the organization's rules on a Family account, or moving, closing or taking out such an account, sends the owner one plain
+sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-labs #8592). It goes by the way of the other security messages.
+
+- **Before an apply that changes such a rule,** run `scripts/family-announce.sh "<what will change, with the pull request>" [minutes]` on the
+  jumpbox. Without it the owner is told that nobody announced it, on their phone. `--clear` ends it early. Announce only what the reviewed
+  change does: the owner compares the words with what was done. Only the jumpbox's changes can be "Expected", and never closing, moving or
+  taking out an account, switching off a kind of rule, or changing who may change the rules.
+- **A new rule on a Family account** needs words in `RULES` in `scripts/family-watch.py`, and a place in its module's `organization_policies` or
+  in `family_watch_rules`; a test fails without them.
+- **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
+  a change to the pattern. What somebody does inside a Family account (leaving the organization, closing it as root) comes with the
+  second part.
+- **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
+  1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
+     then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
+  2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
+     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
+     Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.
+  3. The owner confirms that they arrived, by mail and Telegram.
+- **It reports and stops nothing.** Whoever administers this account can switch it off, as every alarm here.
+- **Tests,** in `drift.yml`: `scripts/test-family-watch.py`.
 
 ### The locks on Family's keys (family-key-locks.tf, modules/family-key-locks)
 
