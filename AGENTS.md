@@ -2568,6 +2568,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   - Everything else, never "Expected": at once if something went through or the root user did something, otherwise once an hour. A
     change by an applying role in a session that the jumpbox wasn't seen to take is here, after 15 minutes if no record of the taking came.
     What went through comes first, then root, then refused tries, with a count.
+  - What can end this check's sight or the rules there (`GRAVE` in the script: a trail stopped, deleted or changed, leaving the
+    organization, closing the account, `AssumeRoot`) is at the top of its message, and the six an hour don't hold it back.
 - **If a message comes again every hour,** the table takes no marks: the log of `family-watch-accounts-send` says why.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
 - **After a jumpbox is replaced,** its takings of an applying role are reported until this repository is applied again: the functions know the

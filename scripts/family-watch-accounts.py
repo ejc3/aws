@@ -9,7 +9,7 @@ sender  runs every 5 minutes, one at a time, and makes at most two messages for 
           apply  what the jumpbox applied, once nothing new has come for 15 minutes, or after an hour. "Expected" only if all of it
                  lies in a time that scripts/family-announce.sh named.
           rest   everything else, never "Expected": once an hour, but at the next run if something went through or root did something.
-        At most 6 an hour for an account. What is held back is in the next one.
+        At most 6 an hour for an account, and what is held back is in the next one. Only something grave (GRAVE) is held back by nothing.
 
 What matters: any change in IAM, the mail service (never a send) or CloudTrail; anybody but the jumpbox taking on an applying role;
 anybody taking on a role that IAM Identity Center gives a person; root's powers taken from the main account (AssumeRoot), and anything
@@ -109,6 +109,8 @@ WORDS = {
         "LeaveOrganization": ("take", "TOOK", "{place} OUT of the organization, so none of its rules hold there"),
     },
 }
+# First in a message, and held back by no limit: these can end what this check sees, or the rules that hold there.
+GRAVE = {"StopLogging", "DeleteTrail", "UpdateTrail", "PutEventSelectors", "LeaveOrganization", "CloseAccount", "AssumeRoot"}
 SIGN_INS = {
     "ConsoleLogin": ("sign in", "signed in", "to AWS's website"),
     "CheckMfa": ("enter", "entered", "a second sign-in code"),
@@ -301,14 +303,15 @@ def target(record):
 
 
 def describe(record, account, found):
-    """The row for one record. rank: 0 for what went through, 1 for what root did or tried, 2 for any other try."""
+    """The row for one record. rank: -1 for what is grave and went through, 0 for anything else that did, 1 for what root did or
+    tried, 2 for any other try."""
     identity, call = record.get("userIdentity") or {}, f"{record.get('eventName')} ({record.get('eventSource')})"
     base, past, rest = done(record, account)
     root = identity.get("type") == "Root"
     if root and found["error"] and signed_in(record):
         root, rest = False, rest + " as the root user"  # anybody can try that
     row = {"at": watch.when(record["eventTime"]).isoformat(), "who": actor(record, account), "what": f"{past} {rest}", "call": call,
-           "rank": 1 if root else 2 if found["error"] else 0, "targets": []}
+           "rank": -1 if record.get("eventName") in GRAVE and not found["error"] else 1 if root else 2 if found["error"] else 0, "targets": []}
     if found["error"]:
         row.update(what=f"tried to {base} {rest}, and " + ("AWS refused it" if found["refused"] else "it didn't work"),
                    same=digest(f"{caller(identity)} {call} {found['refused']}"), targets=target(record))
@@ -464,7 +467,7 @@ def compose(account, kind, rows, make):
         subject = f"Family: an apply changed {account}"
         head = f"The owner's jumpbox applied {len(rows):,} change{'s' * (len(rows) > 1)} in Family's {account} account, {span}:"
     else:
-        what = ("something done", "the root user at work", "refused or failed tries")[min(row["rank"] for row in rows)]
+        what = {-1: "something SERIOUS done", 0: "something done", 1: "the root user at work", 2: "refused or failed tries"}[rows[0]["rank"]]
         subject, head = f"Family: {what} in {account}", f"In Family's {account} account, {span}:"
     if any(row["seen"] - watch.when(row["at"]).timestamp() > HOUR or now().timestamp() - row["seen"] > HOUR + QUIET for row in rows):
         head = f"THIS MESSAGE IS LATE, or part of it: it got stuck on the way. {head}"
@@ -494,7 +497,9 @@ def tell(account, make):
 
     def message(kind):
         rows = sorted(waiting[kind], key=lambda row: (row["rank"], row["at"]))[:LARGEST]
-        if not rows or not due[kind] or len(sends) >= MOST:
+        if len(sends) >= MOST:
+            rows = [row for row in rows if row["rank"] < 0]
+        if not rows or not due[kind]:
             return
         subject, text = compose(account, kind, rows, make)
         sends.append({"at": stamp, "kind": kind, "rows": [row["id"] for row in rows]})

@@ -633,7 +633,7 @@ class Sender(Base):
         self.assertLess(aws.calls.count("put_item"), 60)
         self.assertEqual(runs(aws, 55), [0])
         subject, text = self.one(aws)
-        self.assertEqual(subject, "Family: something done in production. Nobody announced this")
+        self.assertEqual(subject, "Family: something SERIOUS done in production. Nobody announced this")
         self.assertEqual(text.split("\n")[1:3], [
             '- Somebody using "example-stranger" STOPPED AWS\'s record of what is done',
             '- Somebody using "example-stranger" tried to delete the role "role-0", and AWS refused it (3,000 times, at "role-0", "role-1", '
@@ -727,6 +727,32 @@ class Sender(Base):
         arrive(aws, record("CreateRole"), account=BACK)  # the other account has its own six
         send(aws)
         self.assertEqual(len(aws.sent), 14)  # and the hour is over for this one
+
+    def test_what_is_grave_comes_first_and_no_noise_holds_it_back(self):
+        grave = [("StopLogging", "cloudtrail"), ("DeleteTrail", "cloudtrail"), ("UpdateTrail", "cloudtrail"), ("PutEventSelectors", "cloudtrail"),
+                 ("LeaveOrganization", "organizations"), ("CloseAccount", "account"), ("AssumeRoot", "sts")]
+        for name, service in grave:
+            with self.subTest(name):
+                clock_at("20:06:00")
+                aws, noise = Aws(), lambda n: [record("CreateRole", eid=f"n-{n}-{i}", asked={"roleName": f"role-{n}-{i}"}, at="19:00:00") for i in range(20)]
+                for n in range(6):
+                    arrive(aws, *noise(n), n=n)
+                    send(aws)
+                    later(5)
+                self.assertEqual(len(aws.sent), 6)
+                arrive(aws, *noise(6), record(name, service, eid="grave", asked={}, at="20:35:00"), n=6)
+                self.assertEqual(runs(aws, 10), [0])  # the seventh in this hour, and only once
+                self.assertIn("something SERIOUS done in production", aws.sent[6]["Subject"])
+                self.assertIn(f"the first of these: {name} ", texts(aws)[6])
+                self.assertNotIn("role-6-", texts(aws)[6])  # the noise still waits
+                clock_at("21:12:00")  # five left of the hour: the seventh counted too
+                self.assertEqual(runs(aws, 5), [0])
+                self.assertIn("role-6-0", texts(aws)[7])
+        clock_at("20:06:00")
+        aws = Aws()
+        arrive(aws, *noise(0), record("StopLogging", "cloudtrail", eid="tried", asked={}, errorCode="AccessDenied"))
+        send(aws)
+        self.assertNotIn("SERIOUS", aws.sent[0]["Subject"])  # a refused try ended nothing
 
     def test_an_apply_is_one_message_once_nothing_new_came_for_a_quarter_of_an_hour(self):
         aws = Aws(announced=[announcement()])
