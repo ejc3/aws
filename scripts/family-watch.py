@@ -63,10 +63,10 @@ RULES = {
 PATIENCE = {"connect_timeout": 2, "read_timeout": 5, "retries": {"total_max_attempts": 2, "mode": "standard"}}
 
 
-def client(service, region=None):
+def client(service, region=None, **keys):
     import boto3  # lazily: the offline tests run without it
     from botocore.config import Config
-    return boto3.client(service, region_name=region, config=Config(**PATIENCE))
+    return boto3.client(service, region_name=region, config=Config(**PATIENCE), **keys)
 
 
 def when(text):
@@ -256,10 +256,18 @@ def ready(make):
 
 
 def unstick(make):
-    """Reports what EventBridge couldn't deliver, or this function couldn't send before. Each goes once it is sent. One that can't be
-    sent holds up no other; it stays, and so the probe doesn't count."""
+    """Reports what EventBridge couldn't deliver, or this function couldn't send before. While one is left, the probe doesn't count."""
+    def again(event):
+        if event.get("source") != PROBE and not event.get("probe"):
+            report(event, make)
+    drain(QUEUES, again, make)
+
+
+def drain(queues, again, make):
+    """Gives every waiting event to again(). Each goes once that returns. One that fails holds up no other; it stays, and this raises.
+    family-watch-accounts.py tries its own queue with this too."""
     failed = 0
-    for region, url in QUEUES:
+    for region, url in queues:
         queue = make("sqs", region)
         for _ in range(10):
             # with a wait SQS asks all its servers; without one it may say that there is nothing when there is
@@ -271,8 +279,7 @@ def unstick(make):
                 except (AttributeError, ValueError):
                     event = {"id": one.get("MessageId")}
                 try:
-                    if event.get("source") != PROBE and not event.get("probe"):
-                        report(event, make)
+                    again(event)
                     queue.delete_message(QueueUrl=url, ReceiptHandle=one["ReceiptHandle"])
                 except Exception as error:  # noqa: BLE001
                     failed += 1
