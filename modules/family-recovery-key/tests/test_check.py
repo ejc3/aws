@@ -23,7 +23,8 @@ CODE = "A" * 43 + "="
 
 
 def held(**changed):
-    return {"CodeSha256": CODE, "Handler": "approver.handler", "Runtime": "python3.13", "PackageType": "Zip", "Role": ROLE, "Environment": {"Variables": {
+    return {"CodeSha256": CODE, "Handler": "approver.handler", "Runtime": "python3.13", "PackageType": "Zip", "Role": ROLE, "Version": "$LATEST",
+            "LoggingConfig": {"LogFormat": "Text", "LogGroup": f"/aws/lambda/{FUNCTION}"}, "VpcConfig": {"SubnetIds": [], "VpcId": ""}, "Environment": {"Variables": {
         "TABLE": "family-stage-recovery-approvals", "RESTORE_ROLE": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}}, **changed}
 
 
@@ -57,6 +58,9 @@ class CheckTests(unittest.TestCase):
                 ({"get_function_event_invoke_config": [{}]}, "sent somewhere"), ({"get_function_configuration": [held(Layers=[{}])]}, "a layer"),
                 ({"get_function_configuration": [held(CodeSha256="B" * 43 + "=")]}, "code is not the reviewed one"),
                 ({"get_function_configuration": [held(Handler="other.handler")]}, "reviewed ones: Handler"),
+                ({"get_function_configuration": [held(LoggingConfig={"LogGroup": "/example"})]}, "reviewed ones: LoggingConfig"),
+                ({"get_function_configuration": [held(VpcConfig={"VpcId": "vpc-example"})]}, "reviewed ones: VpcConfig"),
+                ({"get_function_configuration": [held(DeadLetterConfig={"TargetArn": "x"}, SomethingNew="x")]}, "reviewed ones: DeadLetterConfig, SomethingNew"),
                 ({"get_function_configuration": [held(Environment={"Variables": {"TABLE": "x"}})]}, "reviewed ones: Environment")):
             code, said = run(aws(**changed))
             self.assertEqual(code, 1, words)

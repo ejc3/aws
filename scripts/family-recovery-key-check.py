@@ -17,6 +17,12 @@ import sys
 REGION = "us-west-1"
 
 
+# What AWS says of every function and what decides nothing here. Anything else that is set is said, also what AWS adds one day.
+PLAIN = {"Architectures", "CodeSha256", "CodeSize", "Description", "Environment", "EphemeralStorage", "FunctionArn", "FunctionName", "Handler",
+         "LastModified", "LastUpdateStatus", "LoggingConfig", "MemorySize", "PackageType", "ResponseMetadata", "RevisionId", "Role", "Runtime",
+         "RuntimeVersionConfig", "SnapStart", "State", "Timeout", "TracingConfig", "Version"}
+
+
 def pages(call, key, **asked):
     marker = {}
     while True:
@@ -64,6 +70,11 @@ def check(aws, name, code):
     variables = (held.get("Environment") or {}).get("Variables") or {}
     if variables != {"TABLE": f"{name}-recovery-approvals", "RESTORE_ROLE": f"{held['Role'].rsplit('/', 1)[0]}/{name}-key-copies-restore"}:
         odd.append("Environment")
+    if (held.get("LoggingConfig") or {}).get("LogGroup") != f"/aws/lambda/{function}":
+        odd.append("LoggingConfig")
+    if (held.get("VpcConfig") or {}).get("VpcId"):
+        odd.append("VpcConfig")
+    odd += sorted(key for key, value in held.items() if value and key not in PLAIN | {"Layers", "VpcConfig"})
     if odd:
         found.append(f"its settings are not the reviewed ones: {', '.join(odd)}")
     if held.get("Layers"):
