@@ -70,6 +70,99 @@ run "staging_routes_the_apps_paths_and_refuses_the_rest" {
   }
 }
 
+run "without_a_name_sync_has_no_address_of_its_own" {
+  command = plan
+
+  assert {
+    condition = (
+      length(cloudflare_zero_trust_tunnel_cloudflared.sync) == 0 &&
+      length(cloudflare_dns_record.sync) == 0 &&
+      length(cloudflare_zero_trust_access_application.sync) == 0 &&
+      length(aws_secretsmanager_secret.sync_tunnel) == 0
+    )
+    error_message = "Only stage.sync_hostname makes the second address."
+  }
+}
+
+run "syncs_own_address_reaches_zero_cache_alone" {
+  command = plan
+
+  variables {
+    stage = {
+      cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+      zone_id               = "0123456789abcdef0123456789abcdef"
+      hostname              = "family-sync-stage.example.com"
+      sync_hostname         = "family-live-stage.example.com"
+      team_name             = "example-team"
+      access_issuer         = "https://example-team.cloudflareaccess.com"
+      idp_ids               = ["example-idp"]
+      api_port              = 8081
+      zero_port             = 4848
+      login_path            = "/family/native/login"
+      api_path_regex        = "^/(family/(v1|native)/|healthz$)"
+      login_policy_ids      = ["example-policy"]
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for request in [
+        { path = "/sync/v53/connect", service = "http://localhost:4848" },
+        { path = "/", service = "http://localhost:4848" },
+        { path = "/healthz", service = "http_status:404" },
+        { path = "/keepalive", service = "http_status:404" },
+        { path = "/statz", service = "http_status:404" },
+        { path = "/sync/v53", service = "http_status:404" },
+        { path = "/sync/v53/connect/unknown", service = "http_status:404" },
+        { path = "/family/v1/households", service = "http_status:404" },
+        { path = "/family/zero/query", service = "http_status:404" },
+        { path = "/family/native/login", service = "http_status:404" },
+        ] : [
+        for rule in cloudflare_zero_trust_tunnel_cloudflared_config.sync[0].config.ingress : rule.service
+        if(rule.hostname == null || rule.hostname == "family-live-stage.example.com") && (rule.path == null || can(regex(rule.path, request.path)))
+      ][0] == request.service
+    ])
+    error_message = "The second address carries the sync connection and the bare address, and every other path is a 404."
+  }
+
+  # Until every client uses it, the first address stays as it is, the sync connection included.
+  assert {
+    condition = (
+      [for rule in cloudflare_zero_trust_tunnel_cloudflared_config.stage[0].config.ingress : rule.service] ==
+      ["http://localhost:8081", "http://localhost:8081", "http://localhost:4848", "http_status:404"] &&
+      aws_secretsmanager_secret.tunnel[0].name == "example-family/nonprod/tunnel" &&
+      aws_secretsmanager_secret.sync_tunnel[0].name == "example-family/nonprod/sync-tunnel" &&
+      cloudflare_dns_record.sync[0].name == "family-live-stage.example.com" &&
+      cloudflare_zero_trust_access_application.sync[0].domain == "family-live-stage.example.com" &&
+      cloudflare_zero_trust_tunnel_cloudflared.sync[0].name != cloudflare_zero_trust_tunnel_cloudflared.stage[0].name
+    )
+    error_message = "The second address has a tunnel, a secret and an Access application of its own, and changes nothing of the first."
+  }
+}
+
+run "the_two_addresses_differ" {
+  command = plan
+
+  variables {
+    stage = {
+      cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+      zone_id               = "0123456789abcdef0123456789abcdef"
+      hostname              = "family-sync-stage.example.com"
+      sync_hostname         = "family-sync-stage.example.com"
+      team_name             = "example-team"
+      access_issuer         = "https://example-team.cloudflareaccess.com"
+      idp_ids               = ["example-idp"]
+      api_port              = 8081
+      zero_port             = 4848
+      login_path            = "/family/native/login"
+      api_path_regex        = "^/(family/(v1|native)/|healthz$)"
+      login_policy_ids      = ["example-policy"]
+    }
+  }
+
+  expect_failures = [var.stage]
+}
+
 run "dormant_production_routes_and_pointer" {
   command = plan
 
