@@ -2416,10 +2416,10 @@ README "Family staging's visitor key" has the order. Rules:
 - **Two paths are open, by name:** the federation issuer's `openid-configuration` and `jwks.json`, which AWS reads and
   which hold public keys only. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
   before the service refuses every caller with no credential on each route itself, with a test per route.
-- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` too, and nothing else.** The loader
+- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` and `COPIES_SIGNING_KEY`, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
-  staging's Family, so both exist in the container and the Worker only.
-- **`APP_TOKEN_KEY` is made and loaded only once the service that is deployed names it** in its `scripts/deploy-check.mjs` (tag
+  staging's Family. The third is what a restore knows the service's own copies by. All exist in the container and the Worker only.
+- **The two later ones are made and loaded only once the service that is deployed names them** in its `scripts/deploy-check.mjs` (tag
   `release/deploy-family-identity` in dolphin-labs), and while no deploy runs. The key script holds to that: an older check refuses every
   deploy of a Worker that holds a secret it doesn't know.
 - **The check's service token** opens this hostname and no other.
@@ -2650,6 +2650,25 @@ README "Family key locks" says what they are for, the order to apply them in and
   tables it names. An account with a recovery Region uses `recovery` instead.
 - **Tests,** in `drift.yml`: `scripts/test-family-key-locks.py` decides each request against the rendered policies,
   offline, and `modules/family-key-locks/tests` holds mocked plans.
+
+### The copies of Family's keys (family-key-copies.tf, modules/family-key-copies)
+
+README "Family key copies" says what they are, the order and the checks after an apply.
+
+- **The names are the service's** (dolphin-labs `services/identity`): `copies/g<generation>/{entry,part,set,serves}/...` and
+  `deletions/<due>/<state>/<target>/...`. `canary/` is the watcher's own. Nothing may be written anywhere else, because nothing would
+  end it there.
+- **Whatever a restore needs has to be written again within 11 days,** the `serves` object too: the service writes a new one after
+  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped.
+- **A changed lock counts for new objects only.** An object keeps the lock it came with, and nobody can shorten that. So a
+  longer lock by mistake breaks the 37-day promise for whatever was written under it: never raise it above 10 days without
+  the design changing first.
+- **The copier's subject is `<worker>:copier`,** by equality, and the module refuses any other. The key broker's and the lock tables' roles
+  name theirs the same way. An account has one federation provider for an issuer, so staging uses the broker's.
+- **S3 can require a new name (`s3:if-none-match`), but not SHA-256 in particular:** there is no condition key for the
+  checksum's kind. It only refuses a locked object without any checksum.
+- **Tests,** in `drift.yml`: `scripts/test-family-key-copies.py` decides each request against the rendered policies,
+  offline, and `modules/family-key-copies/tests` holds mocked plans.
 
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
 

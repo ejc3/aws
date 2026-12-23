@@ -58,6 +58,7 @@ RULES = {
     "family-backup-erasure-ledger": "that the backup account copies no table but the list of deletions",
     "-key-broker-identity-guard": "about who may change the key service",
     "-key-broker-key-guard": "that nobody can delete or switch off the encryption keys",
+    "-key-copies-guard": "that nobody can read, remove or keep longer the copies of the encryption keys",
     "-key-locks-guard": "that nobody can copy or empty the tables that lock the keys",
     "-key-locks-outsiders": "that no other account can reach the tables that lock the keys",
     "-mail-settings-guard": "that only a reviewed apply may change how mail is sent",

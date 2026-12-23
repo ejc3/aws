@@ -17,8 +17,8 @@
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
-# family-identity (Worker family-identity-stage) holds the federation signing key and, once its routes are to open, the key
-# that app tokens are signed with; the load refuses any other name.
+# family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
+# tokens and the copies of Family's keys are signed with; the load refuses any other name.
 # family (Worker family-stage) holds the one key that scripts/family-visitor-key.sh makes, and which that script loads.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
@@ -194,13 +194,15 @@ if sys.argv[1] == "family":
     if set(merged) != {"FAMILY_VISITOR_KEY"} or not re.fullmatch(r"[0-9a-f]{64}", merged["FAMILY_VISITOR_KEY"]):
         sys.exit("workers-stage/family must hold FAMILY_VISITOR_KEY, one key, and nothing else (scripts/family-visitor-key.sh makes it)")
 if sys.argv[1] == "family-identity":
-    # The federation signing key, the app-token key if there is one, and nothing else (family-identity-stage.tf). The deploy
+    # The federation signing key, the two others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
     # KMS (KEY_WRAP_KEY).
-    if set(merged) - {"APP_TOKEN_KEY"} != {"AWS_FEDERATION_SIGNING_KEYS"}:
-        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold APP_TOKEN_KEY, and nothing else")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", merged.get("APP_TOKEN_KEY", "none:" + "0" * 64)):
-        sys.exit("APP_TOKEN_KEY is not a name and an Ed25519 seed (scripts/family-identity-stage-key.mjs app-token makes it)")
+    added = {"APP_TOKEN_KEY": "app-token", "COPIES_SIGNING_KEY": "copies"}
+    if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
+        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % " and ".join(added))
+    for name, word in added.items():
+        if name in merged and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", merged[name]):
+            sys.exit("%s is not a name and an Ed25519 seed (scripts/family-identity-stage-key.mjs %s makes it)" % (name, word))
     try:
         keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
         whole = bool(keys) and all(k["kid"] and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
