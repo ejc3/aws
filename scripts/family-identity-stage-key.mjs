@@ -17,8 +17,8 @@ const AT = ["--region", "us-west-1", "--secret-id", CONTAINER];
 
 // The CLI opens /dev/stdin by name, which Linux allows on a pipe and not on the socket Node gives a child: `cat` makes the
 // pipe. The value is only ever on stdin; the arguments, which hold none of it, reach the shell as "$@".
-const aws = (args, input) =>
-  spawnSync("sh", ["-c", 'cat | aws secretsmanager "$@"', "aws", ...args], { input: input ?? "", encoding: "utf8" });
+export const aws = (args, input, env) =>
+  spawnSync("sh", ["-c", 'cat | aws secretsmanager "$@"', "aws", ...args], { input: input ?? "", encoding: "utf8", env: { ...process.env, ...env } });
 
 // Secrets Manager stores a second value under one token only if it is the same value, so of two runs at once the later is
 // refused rather than replacing a key the Worker may already hold.
@@ -53,10 +53,13 @@ export function publicHalf(key) {
   return `${kid}:${Buffer.from(x, "base64url").toString("hex")}`;
 }
 
+/** The label of a value that is not the current one yet. */
+const NEXT = "FAMILY_IDENTITY_NEXT";
+
 /** The keys that are added beside the federation key, by the word that asks for each. */
 export const ADDED = {
-  "app-token": { name: "APP_TOKEN_KEY", what: "an app-token key", token: "family-identity-stage-first-app-token-key" },
-  copies: { name: "COPIES_SIGNING_KEY", what: "a key that signs the copies", token: "family-identity-stage-first-copies-key", shown: true },
+  "app-token": { name: "APP_TOKEN_KEY", what: "an app-token key" },
+  copies: { name: "COPIES_SIGNING_KEY", what: "a key that signs the copies", shown: true },
 };
 
 const REPO = "repos/dolphin-labs-hq/dolphin-labs";
@@ -76,16 +79,23 @@ export function tooEarly(name, ask = gh) {
   return runs.stdout.trim() === "0" ? null : `a ${DEPLOY} run is going on: wait for its end`;
 }
 
-/** Stores one of `ADDED` beside what the container holds, which it reads and puts back as it is. Unless that key is there. */
+/**
+ * Stores one of `ADDED` beside what the container holds, which it reads and puts back as it is. Unless that key is there.
+ * The new value first has a label of its own. It becomes the current one only if the current one is still the one that was read, which
+ * Secrets Manager checks and does in one step: of two runs at once, for two keys or one, the later is refused and loses nobody's key.
+ */
 export async function add(which, run = aws, early = tooEarly) {
-  const { name, what, token, shown } = ADDED[which];
+  const { name, what, shown } = ADDED[which];
   const why = early(name);
   if (why) throw new Error(`${why}; nothing was made`);
-  const got = run(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
+  const got = run(["get-secret-value", ...AT, "--query", "[VersionId, SecretString]", "--output", "json"]);
   if (got.status !== 0) throw new Error(`could not read ${CONTAINER}: ${got.stderr.trim()}`);
+  let read;
   let held;
   try {
-    held = JSON.parse(got.stdout);
+    let value;
+    [read, value] = JSON.parse(got.stdout);
+    held = JSON.parse(value);
   } catch {
     held = null; // said below, without the value
   }
@@ -94,10 +104,13 @@ export async function add(which, run = aws, early = tooEarly) {
   if (Object.hasOwn(held, name)) return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
   const key = newSeedKey();
   const put = run(
-    ["put-secret-value", ...AT, "--client-request-token", token, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"],
+    ["put-secret-value", ...AT, "--version-stages", NEXT, "--secret-string", "file:///dev/stdin", "--query", "VersionId", "--output", "text"],
     JSON.stringify({ ...held, [name]: key }),
   );
   if (put.status !== 0) throw new Error(`could not store the key: ${put.stderr.trim()}`);
+  const current = run(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", put.stdout.trim(), "--remove-from-version-id", read]);
+  if (current.status !== 0)
+    throw new Error(`the key is not in use, since the container could not be changed, or was changed by somebody else meanwhile. Run this again: ${current.stderr.trim()}`);
   return `${CONTAINER}: ${what} is stored beside what was there. Next: scripts/workers-stage-secrets.sh family-identity${half(key)}`;
 }
 
