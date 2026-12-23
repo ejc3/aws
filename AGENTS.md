@@ -2559,6 +2559,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an AWS
   service does by itself. Staging's account is not read, but for the daily look at its mail.
 - **What one apply changes is one message,** about 15 minutes after its last change (an hour after its first at the latest).
+  An apply is a session of an applying role that the jumpbox took; the function notes each as it reads of it. What such a role
+  changes in any other session comes in a message of its own.
   Announce before the apply: "Expected" needs every change to fall in the announced time, two hours at most. Everything
   else comes at once and is never "Expected". A failed call of an apply's that wasn't refused is left out.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
@@ -2571,7 +2573,9 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 - **Trying it after an apply, without harm.** The coordinator of Family's work is told before anything is set off on purpose,
   and tells the owner. All of it from a jumpbox:
   1. Within 15 minutes `Collected` in `Family/Watch` has a value, and `TrailRead` for `production` and `backup` once each has
-     a new record. The four `family-watch-accounts-*` alarms are OK.
+     a new record. The four `family-watch-accounts-*` alarms are OK. Then set `local.family_watch_accounts_armed = true` in
+     `family-watch-accounts.tf`, in a change of its own, and apply it: until then the three alarms about silence tell nobody
+     (the one on the failure queue does from the start).
   2. One message at once: in a `family-prod-terraform` session, `aws iam create-user --user-name family-watch-test`. The
      guardrails refuse it, nothing is made, and the message says a try was refused.
   3. One message for an apply: in the same session, `aws iam create-policy` with the name `family-watch-test` and a policy

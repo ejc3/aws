@@ -33,6 +33,10 @@ locals {
     production = [local.family_production_appliers.bootstrap_role_name, basename(module.family_prod_account.terraform_role_arn)]
     backup     = [local.family_production_appliers.bootstrap_role_name, basename(module.family_backup_account.terraform_role_arn)]
   }
+  # Whether the three alarms about silence tell anybody. Off for the first apply: with no record read and no run counted yet they
+  # would go off at once, on the owner's phone. On in the next change, once TrailRead of both accounts and Collected have values.
+  family_watch_accounts_armed = false
+
   family_watch_mail_readers = {
     production = aws_iam_role.family_watch_mail_read_production.arn
     staging    = aws_iam_role.family_watch_mail_read_staging.arn
@@ -206,7 +210,7 @@ data "archive_file" "family_watch_accounts" {
   }
 }
 
-# What was sent, for a day, and what an apply has changed until its message is sent.
+# What was sent and the sessions the jumpbox took, for a day, and what an apply has changed until its message is sent.
 resource "aws_dynamodb_table" "family_watch_accounts" {
   name         = "family-watch-accounts"
   billing_mode = "PAY_PER_REQUEST"
@@ -379,6 +383,8 @@ resource "aws_cloudwatch_event_target" "family_watch_accounts" {
   target_id = "family-watch-accounts"
   arn       = aws_lambda_function.family_watch_accounts.arn
   input     = jsonencode({ (each.key) = true })
+  # Not before the daily look has what it looks with.
+  depends_on = [aws_iam_role_policy.family_watch_mail_read_production, aws_iam_role_policy.family_watch_mail_read_staging]
 }
 
 resource "aws_lambda_permission" "family_watch_accounts_runs" {
@@ -405,6 +411,7 @@ resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_unread" {
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  actions_enabled     = local.family_watch_accounts_armed
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
 }
@@ -421,11 +428,13 @@ resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_collect" {
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  actions_enabled     = local.family_watch_accounts_armed
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
 }
 
-# One file that can't be read says nothing to the alarm above, since others are read. It waits here.
+# One file that can't be read says nothing to the alarm above, since others are read. It waits here. On from the first apply:
+# only a failure puts anything in the queue. No message when it clears, so that a new one doesn't announce that it is fine.
 resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_failed" {
   alarm_name          = "family-watch-accounts-failed"
   alarm_description   = "Something about Family's accounts could not be read or sent after three tries, so a change there may not have been reported. It is tried every hour; the function's log says why. See family-watch-accounts.tf."
@@ -439,5 +448,4 @@ resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_failed" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = [aws_sns_topic.cost_alerts.arn]
 }
