@@ -8,6 +8,7 @@ The API also says whether its database's access rules are as they were set (data
 answer adds RulesUnclear and, when the API can tell, RulesDiffer, each 1 or 0. No answer adds neither: Answered tells of that.
 It says the same way whether its sweep of what is due for deletion runs (sweep: ok, starting or late): SweepLate, 1 or 0.
 And whether a replication slot is left unread (replicationSlots): SlotUnread, 1 or 0, once the API says the word.
+And the API's word on visitor addresses (visitorAddress): VisitorAddressBad, 1 unless it is on or off.
 Every connection that gets as far as a checked certificate adds CertificateDays, the whole days it has left.
 
 It reads two public addresses, signs in nowhere and holds no secret. A run that fails altogether writes no metric, and
@@ -80,6 +81,14 @@ def slots(said):
     return {"SlotUnread": int(said["replicationSlots"] != "ok")}
 
 
+def visitors(said):
+    """The metric for the API's word on the visitor addresses the website sends it (visitorAddress)."""
+    if "visitorAddress" not in said:  # an API from before the word
+        return {}
+    # "checking" lasts seconds after a start; the alarm's many readings tell one that stays.
+    return {"VisitorAddressBad": int(said["visitorAddress"] not in ("on", "off"))}
+
+
 def handler(event, context=None):
     network = os.environ["NETWORK"]
     for target in json.loads(os.environ["TARGETS"]):
@@ -87,7 +96,7 @@ def handler(event, context=None):
         try:
             wrong, said = ask(target, network, found)
             if not wrong and target.get("rules"):
-                found.update(**rules(said), **sweep(said), **slots(said))
+                found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             wrong = f"{type(error).__name__}: {error}"
         print(json.dumps({

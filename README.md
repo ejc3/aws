@@ -230,6 +230,30 @@ organization's trail records every read and write of a lock (the lock's id, neve
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.
 
+### Family key copies
+
+`family-key-copies.tf` holds the copies of the keys that Family's identity service stores, outside Cloudflare
+(`docs/family/KEY-COPIES.md` in dolphin-labs-hq/dolphin-labs, step 4). The service writes each copy sealed, as a new
+object in one bucket, and one line a minute to one log. Staging's copies are in Family's staging account; production's
+will be in the backup account. So staging does not show that a restore works with the main account gone.
+
+A copy is locked for 10 days, and nobody can remove it before. No copy may be kept longer than the design says either, so
+there is no replica, no backup and no legal hold, and nobody lengthens a copy's lock. A service control policy refuses those to
+everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
+new copies among them, by a reviewed apply.
+
+It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
+
+**Don't switch it on, or have the service write, before the purge and the recovery key are here.** Until then only S3's
+own lifecycle rules would end a copy, and they have no deadline.
+
+1. Apply with the variable set. The guard comes first, then the rest.
+2. Give the service the `family_key_copies` output, by a pull request in dolphin-labs.
+3. Check that `aws s3api get-object-lock-configuration` says COMPLIANCE and 10 days, and that these are refused to the
+   administering role: `put-object` under `copies/`, `get-object`, `delete-object` with and without a version,
+   `put-object-retention`, `put-object-legal-hold` and `put-bucket-replication`. A refusal counts only beside the same
+   call being allowed where it should be: the service's first copy arrives.
+
 ### Family identity mail
 
 `family-identity-mail.tf` makes the role with which Family's identity service sends its sign-in codes on staging. It may make
@@ -4399,11 +4423,62 @@ email.
 
 `family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
 `modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
-hour ago. Off by default. Turn on in
-this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
-first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then
-`family_staging_sign_in_events_enabled`, or the API may not send its codes. To see it once: ask staging for a sign-in code
-for the SES mailbox simulator's bounce address (in SES's documentation) three times.
+hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's own Telegram bot).
+
+**In this order:**
+
+1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+   Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+       --role-session-name family-alerts --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     [ -n "$st" ] || { echo "no session in the Family account" >&2; return 1; }
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   value() { aws secretsmanager get-secret-value --region us-west-1 --secret-id "$1" --query SecretString --output text; }
+   { value family/telegram-bot && value alerts/telegram; } |
+     jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
+       | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | tr -d '\n' |
+     family secretsmanager put-secret-value --region us-west-1 --secret-id family-alerts/telegram \
+       --secret-string file:///dev/stdin --query Name --output text
+   ```
+
+   It answers `family-alerts/telegram`. If it says anything else, one of the two has no value, or the owner's chat is a group: then ask the owner.
+3. **The confirmation mail.** Amazon sends the owner one mail, "AWS Notification - Subscription Confirmation". **The owner doesn't click the link in it,** but copies it and
+   gives it to whoever works on the jumpbox, never into an issue or a pull request. A subscription confirmed by a click can be ended by anybody who has one of its mails.
+   The jumpbox confirms it, in the same shell, with the `TopicArn` and the `Token` from the link:
+
+   ```bash
+   family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true --topic-arn "$TOPIC" --token "$TOKEN"
+   ```
+
+   The link is good for two days, and then Amazon ends the waiting subscription by itself: apply again, and a new mail comes. If the link was clicked, end that
+   subscription (`family sns unsubscribe`) and apply again.
+   `family sns get-subscription-attributes` has to say `ConfirmationWasAuthenticated: true`.
+4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
+   then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
+   write first.
+5. **Look at every alarm once.** One that went off before both ways worked told nobody, and CloudWatch says nothing again while it stays on:
+
+   ```bash
+   family cloudwatch describe-alarms --region us-west-1 --alarm-name-prefix family- --query 'MetricAlarms[?StateValue!=`OK`].[AlarmName,StateValue]' --output text
+   ```
+
+   It has to answer nothing, 20 minutes after the apply at the latest. Otherwise look for the cause. If it is a real one, set that alarm to `OK` as in step 4: CloudWatch then finds
+   it still on and tells the owner.
+6. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
+   Where Terraform's outputs can't be read, both ARNs follow from the account number in `/infra/family`: the topic `family-alerts` and the configuration set
+   `family-staging-sign-in`, in us-west-1.
+7. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
+   no longer send sign-in codes.** The plan refuses it while the API may not send with the new settings.
+   To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
+
+**Back,** in the opposite order: step 7's switch off, then dolphin-labs' stack without the output, then this one off.
 
 ### Family, seen from outside
 
@@ -4412,6 +4487,9 @@ over IPv4 and once over IPv6. After 5 failed or missing minutes in a row, `famil
 message for the whole outage. A release takes staging away for about 2 minutes and stays under that.
 It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
 14 days left, and again under 7.
+
+When the API says `visitorAddress` is neither on nor off for 10 minutes, `family-staging-visitor-address` says so (an
+API without the word counts for neither; its first reading may send one recovery).
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
