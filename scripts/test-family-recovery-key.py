@@ -229,6 +229,21 @@ class RecoveryKeyTests(unittest.TestCase):
         self.assertLessEqual(self.r["inside_size"], 5120)
         self.assertLessEqual(self.r["outside_size"], 5120)
 
+    def test_the_rule_on_the_key_reaches_that_key_of_the_one_account(self):
+        # A resource control policy binds callers from everywhere, so what it names has to be exact (scripts/test-dolphin-region-scp.py).
+        policy, other = self.r["outside_rule"], "444455556666"
+        self.assertEqual({s["Resource"] for s in policy["Statement"]}, {KEY})
+        everyday = [("kms:Decrypt", KEY.replace(ACCOUNT, other)), ("kms:Decrypt", KEY[:-1] + "0"), ("kms:PutKeyPolicy", KEY.replace("us-west-1", "us-west-2")),
+                    ("s3:GetObject", "arn:aws:s3:::example/key"), ("sts:AssumeRole", RESTORE), ("dynamodb:GetItem", TABLE)]
+        for account in (ACCOUNT, other):
+            for action, resource in everyday:
+                self.assertEqual(decide(policy, f"arn:aws:iam::{account}:role/example-ordinary", action, resource=resource,
+                                        extra={"aws:PrincipalAccount": account}), "NoGrant", (account, action, resource))
+        # and both rules are attached to that account, once
+        main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
+        self.assertEqual(re.findall(r"target_id\s+= (\S+)", main), ["var.account_id"])
+        self.assertEqual(main.count("aws_organizations_policy.outsiders.id"), 1)
+
     def test_the_rules_come_last_and_the_key_is_never_destroyed(self):
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
         # what names the key is unknown to a mocked plan, so it is read here
