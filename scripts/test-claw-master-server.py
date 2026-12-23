@@ -146,10 +146,7 @@ class ServiceTests(unittest.TestCase):
     def test_held_back_subscriptions_reach_the_server_safely(self):
         # The reserve map renders PROFILE=N[ last-resort] lines; the owner's first one drains normally to 70% and keeps its last 30% for when every other one is out (owner, 2026-11-23).
         body = re.search(r"claw_master_profile_reserve = \{(.*?)\n  \}", TF, re.S).group(1)
-        # Until 2026-12-24 11:59 pm PT the subscriptions with no banked limit reset are last resort from 0%, so the pool
-        # drains the ones with a reset to claim; after it Colton's goes back to reserve = 30.
-        for p in ("claude-colton-renewed-20261213", "claude-connor-2-renewed-20261219", "claude-extra-20261126c", "claude-thao-apple"):
-            self.assertRegex(body, r'"%s"\s+= \{ reserve = 100, last_resort = true \}' % re.escape(p))
+        self.assertIn('"claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }', body)
         self.assertIn('" last-resort"', TF)
         # Colin shares from the start of the week. Connor can use his own reserve during the first five days.
         self.assertNotRegex(body, r'"claude-colin(?:-|")')
