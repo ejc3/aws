@@ -34,6 +34,8 @@
 # lock needs the bucket's configuration rights, which neither has. After that the release removes what belongs neither to
 # the live version nor to the one before it. There is no expiry rule, on purpose: R2 counts an object's age from its
 # upload, so a rule would also take the files of a version that is still live after a quiet month.
+# Each object's name begins with a short name of the public key, so a new key never meets what the old one left locked.
+# A file that a faulty release wrote stays for those 30 days too; it is unsigned or never asked for, so never served.
 #
 # Staging only. Production gets a bucket, a token and a signing key of its own, in its own file; none of these is shared.
 #
