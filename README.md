@@ -582,18 +582,22 @@ Until they are opened, both production hostnames follow the preview wildcard, be
 `family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
 things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
 hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
-their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it, the provider token needs
-Zone WAF write on this zone.
+their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
+
+- the provider token gets Zone WAF write on this zone;
+- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one, it is imported first;
+- no preview on the dev box is published as `family-api` or `family-live`, and none is while the records spread, since both names led there.
 
 After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
 
-- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404;
+- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404,
+  and so is `curl --path-as-is` with a path that isn't in its plain form;
 - `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
 - another name under `dolphin-labs.dev` still asks for the previews' sign-in;
 - more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
 
-Before the website's sign-in goes to production: its Worker calls the same paths for all its visitors. See from two networks at once whether
-one visitor's 60 calls stop the other's. If they do, the website needs another way to the API first.
+Before the website's sign-in opens in production, it gets a way of its own to the API: its Worker calls the same paths for all its visitors, and
+they can share one count. Staging's website shares one from the day of the switch.
 
 To close it again: the switch off. The records go, and the data stays.
 

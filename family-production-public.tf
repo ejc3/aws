@@ -16,10 +16,9 @@
 # Free plan has ONE such rule for a zone, by path alone, over 10 s. So it is this zone's rule for all its projects: the next that needs
 # one adds its path to the expression. Only Family has these paths. Its staging has them too, and gets the same limit.
 #
-# THE WEBSITE'S SIGN-IN, before there is one in production: its Worker calls these paths itself for everybody who signs in there. The website's
-# host, family.dolphin-labs.dev, is in this zone too. Whether the limit then counts the visitor's address or one that all of them share isn't
-# documented, and this plan has no field to tell a Worker's calls apart. So it is tried first (README), and if they share one, the
-# website goes another way to the API or the limit changes.
+# THE WEBSITE signs people in through its Worker, which calls these paths for all its visitors, so they can share one count. Staging's does from
+# the day of the switch, which is plenty for a test site. Production's gets a way of its own to the API (a service binding) before its
+# sign-in opens.
 #
 # TO CLOSE AGAIN: the switch off. The records go, and Family can't be reached from outside within minutes. Nothing is lost.
 #
@@ -27,7 +26,7 @@
 # the Access applications need nothing new.
 
 locals {
-  # The owner's go, in a change of its own. The outside watcher's production targets hang on it too.
+  # The owner's go, in a change of its own.
   family_production_public_enabled = false
 
   family_production_public_hosts = local.family_production_public_enabled ? {
@@ -78,7 +77,7 @@ resource "cloudflare_zero_trust_access_application" "family_production_public" {
   policies = [
     { id = cloudflare_zero_trust_access_policy.family_production_public[0].id, precedence = 1 },
   ]
-  # Before its own record, the name leads to the previews' tunnel, which must never be public.
+  # Before its own record, the name leads to the previews' tunnel, which must never be public. README has what to look at there first.
   depends_on = [cloudflare_dns_record.family_production]
 }
 

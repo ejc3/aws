@@ -50,11 +50,8 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(rule.count("expression"), 1)
         expression = re.search(r'expression\s+= "(.*)"\n', rule)[1].replace('\\"', '"')
         self.assertEqual(expression, '(starts_with(http.request.uri.path, "/family/v1/native/"))')
-        for setting in ("period              = 10", "mitigation_timeout  = 10", '"ip.src", "cf.colo.id"', 'action      = "block"'):
+        for setting in ("period              = 10\n", "requests_per_period = 60\n", "mitigation_timeout  = 10\n", '"ip.src", "cf.colo.id"', 'action      = "block"'):
             self.assertIn(setting, rule)
-        # the health checks and the sync connection are never counted
-        for path in ("/healthz", "/", "/sync/v53/connect", "/family/v1/households"):
-            self.assertFalse(path.startswith("/family/v1/native/"))
         # a zone has one ruleset of this kind: a second in this repository would fight over it
         zone = [p.name for p in ROOT.glob("*.tf") for body in re.findall(r'^resource "cloudflare_ruleset" "\w+" \{\n(.*?)^\}', p.read_text(), re.M | re.S)
                 if "http_ratelimit" in body and "var.dolphin_zone_id" in body]
