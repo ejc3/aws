@@ -193,6 +193,7 @@ module "family_prod_account" {
     api_path_regex        = "^/(family/v1/|healthz$)"
     denied_path_regex     = "^/family/(native|zero)/"
     sync_port             = 4848
+    sync_hostname         = local.family_production_sync_host
   } : null
   recovery = {
     region       = local.family_recovery_region

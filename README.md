@@ -559,28 +559,41 @@ public path application after the authenticated responses match the two digests.
 
 The jumpbox can enable `family_production_tunnel_enabled` in a reviewed change
 after production account setup (A1) and the owner's provisioning approval (W2).
-The switch defaults off. Enabling it creates the remote-managed tunnel and
-writes `TUNNEL_TOKEN` to `family-prod/prod/tunnel` in the production account.
-Once the secret version exists, the `ingress` object in `/infra/family-prod`
-contains the declared hostname and secret name only. The designated production
+The switch defaults off. Enabling it creates two remote-managed tunnels, one for the
+API and one for the sync server, so that a release of one doesn't interrupt the
+other. Their `TUNNEL_TOKEN`s go to `family-prod/prod/tunnel` and
+`family-prod/prod/sync-tunnel` in the production account.
+Once the secret versions exist, the `ingress` object in `/infra/family-prod`
+contains the two declared hostnames and secret names only. The designated production
 jumpbox uses the secret name for the app stack's reviewed
 `production.tunnel_secret_name` input (O3). The app stack grants its task
 execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
-and `/healthz` to the API, returns HTTP 404 for `/family/native/` and
-`/family/zero/`, and sends the remaining paths to zero-cache. The last rule
-returns 404 for other hosts. Staging and the pinned legal Worker keep their
+and `/healthz` to the API, and every other path is a 404. On
+`family-live.dolphin-labs.dev`, only the sync connection (`/sync/v<number>/connect`)
+and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
 
-The production hostname follows the preview wildcard during connector
-preparation. DNS cutover, rate limiting on `/family/v1/native/`, and public
-activation require the owner's Access decision and a separate reviewed
-Terraform change applied by the jumpbox. After authorized rollout, verify
-HTTP 200 and Family enabled at `/healthz` from networks outside the cloud over
-IPv4 and IPv6, and HTTP 404 at `/family/native/login`. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
-Disabling the switch is an owner-approved teardown. The jumpbox stops the
+**Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
+`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
+hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
+their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it, the provider token needs
+Zone WAF write on this zone.
+
+After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
+
+- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404;
+- `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
+- another name under `dolphin-labs.dev` still asks for the previews' sign-in;
+- more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
+
+To close it again: the switch off. The records go, and the data stays.
+
+Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets
 Manager keeps the secret pending deletion for seven days. To reprovision
 during that window, the jumpbox follows a reviewed recovery plan to restore
