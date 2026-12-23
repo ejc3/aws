@@ -2240,7 +2240,7 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   region without one. Only us-east-1 yet: the release gate's placement and a critical release's retirement of old-image
   hosts, and Windows, Minecraft and potato modes (a copy region's bootstrap and IPv4 ports serve the GPU slots and
   phones). Prod's image release refuses copy regions until it has a copy step of its own.
-- **Renders hosts** (staging only): a second host class for the "One VM per page" mode, one CPU-only `m8gd.metal-24xl`
+- **Renders hosts** (staging; production's are below): a second host class for the "One VM per page" mode, one CPU-only `m8gd.metal-24xl`
   per stack while the fleet is awake, launched by the coordinator as a GPU host is (`FLEET_RENDERS_TEMPLATES`,
   `FLEET_RENDERS_SUBNETS`). Its template (`fcvm-fleet-renders-arm64`, instances tagged `Purpose=fcvm-fleet-renders`),
   security group (443 over both families, nothing else, and only from the release
@@ -2253,7 +2253,7 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   only what names the stack (`--dial`, `--access-secret`, `--tls-secret`, `--secret-region`, `--spot-notice-url`,
   `--store-ready-file`); the image owns every frame-socket option that is the same on every renders host, including the
   IPv6 prefix, and the renders role is in the staging certificate's resource policy.
-- **Starts host** (staging only): a third host class, one `c9gd.metal-48xl` that serves Starts mode at 1,000 verified VM
+- **Starts host** (staging; production's is below): a third host class, one `c9gd.metal-48xl` that serves Starts mode at 1,000 verified VM
   starts a second. It boots the renders image in its Starts role: its user data writes the same stack arguments to
   `/etc/fcvm-fleet/starts-agent.env` and starts `fcvm-fleet-starts-agent.service`, and the image's `starts.env` sets the rate.
   The coordinator (`FLEET_STARTS_TEMPLATES`, `FLEET_STARTS_SUBNETS`) launches it when a viewer opens Starts mode and
@@ -2268,6 +2268,16 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   the budget (`fcvm_fleet_budget_purposes`) and the guard associations (`linux-ip-options.tf`, whose five values per target
   are now all used). `scripts/test-fcvm-fleet-starts.py` renders the coordinator's policies and decides launches, and
   `terraform -chdir=modules/fcvm-fleet-region test` checks when each class exists (`drift.yml`'s `validate` job runs both).
+- **Production's renders and Starts hosts** (`fcvm-fleet-prod-renders.tf`): the same two classes, types and opening
+  generations, with prod's own VPC, groups, role (`fcvm-fleet-prod-renders`), templates and pointer,
+  `/fcvm-fleet/prod/ami-release-renders`. The pointer is created empty, never at staging's release: the publisher moves
+  staging's pointer before staging's smokes have run on the image. ejc3/fcvm's `fleet-prod-renders-promote.yml` smokes Pages
+  and Starts on staging and then calls the prod image release function (`renders-status`, `promote-renders`,
+  `rollback-renders`; `publish.py`, `ProdRendersPublisher`), which moves prod only while prod sleeps and only to the
+  release every staging renders and Starts host runs. `record-renders` keeps, per release, which classes prod's own smoke
+  passed on. `local.fcvm_fleet_prod_classes` says which classes exist, and is off for both until a promotion has recorded
+  an image; the apply that changes it restarts prod's coordinator (turning one off: let its host end first). `PROD_PAGES_HOST` and `PROD_STARTS_HOST`, environment variables in ejc3/fcvm set from the coordinator's own
+  lists, make the prod smoke require each class.
 - The coordinator's task role may launch EC2 only from the tile and host templates (hosts through `ec2:CreateFleet`),
   referencing only their AMIs and the fleet's subnets and group (by exact ARN), only as each template's own types and
   tagged `Purpose=fcvm-fleet-tile` or `fcvm-fleet-host`; terminate only instances so tagged; pass only the host and tile
