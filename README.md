@@ -1491,7 +1491,7 @@ production backup and recovery" and "Family key broker (A7)".
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $90.50 | #1539 |
 | 12 | The erasure ledger (A5) | 6 | $1 | $91.50 | the table is written; its writer comes with O4 |
 | 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.50 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
-| 14 | The public address (A3, W7) | 13, and the launch list | $8 | $139.50 | #1545; its watcher comes in a change of its own |
+| 14 | The public address (A3, W7) | 13, and the launch list | $7 | $138.50 | #1545, its watcher is #1547 |
 
 **With everything on, about $140 a month,** and three things on top that depend on size and use:
 
@@ -1636,7 +1636,8 @@ The database and its copy in the second Region get a key of their own, apart fro
 database is:** a database's key can't be changed afterwards.
 
 - **Switch:** `family_prod_database_key_enabled` (#1541).
-- **The plan:** 6 to add: the key, its replica in us-west-2, an alias for each, a rule on the production account and its attachment.
+- **The plan:** 6 to add: the key, its replica in us-west-2, an alias for each, a rule on the production account and its attachment. The function
+  `family-watch` changes in place, because it learns the rule's name.
 - **It works when** the checks in "Family production database key" (#1541) pass: both keys are enabled, and switching one off is refused. That the database
   service works with them shows in step 9, and in step 10 for the second Region, both before anybody's data is there.
 - **Only the owner:** the yes.
@@ -1753,10 +1754,11 @@ From here people can reach production. So this is the owner's go (W7), and only 
 dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address itself.
 
 - **Switch:** `local.family_production_public_enabled` in `family-production-public.tf` (#1545). The outside watcher for production hangs on it
-  too, in a change of its own. It asks the API's host and sync's, from two Regions, and tells the owner the way staging's does (#1522).
+  too (#1547). It asks the API's host and sync's, from two Regions, and tells the owner the way staging's does (#1522).
 - **First:** the token that Terraform uses for Cloudflare gets the right to set rate limits on this zone.
 - **The plan:** 6 to add from #1545: the limit on sign-in calls, two DNS records, for exactly these two hosts an Access application of the kind "Bypass",
-  which asks for no Cloudflare sign-in, and their policy. Besides that only the watcher's. The previews' rule doesn't change.
+  which asks for no Cloudflare sign-in, and their policy. #1547 adds eleven alarms and changes
+  the watcher's two functions in place; with the second Region on, five more alarms and its two functions. The previews' rule doesn't change.
 - **For staging:** the limit goes by path and holds for the whole zone, so staging's sign-in calls get it too.
 - **It works when,** before anybody is told of the address:
   - the checks in "Family production connector" pass from networks outside the cloud, over IPv4 and over a real IPv6 address;
@@ -1766,7 +1768,8 @@ dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address it
     rollback from step 5's list has been seen;
   - the watcher has been made to go off once, and has cleared.
 - **Only the owner:** the go, the token's new right, and the watcher's confirmation mail if its second Region isn't on yet.
-- **Cost:** $0 for the addresses, and about $4 for the watcher in each Region.
+- **Expect** one message from the watcher that production isn't answering, and its end, while the new records spread.
+- **Cost:** $0 for the addresses, about $5 for the watcher, and $2 more with its second Region.
 - **Back:** the switch off. Family is gone from outside within minutes, and nothing is lost.
 
 ### What only the owner can do
