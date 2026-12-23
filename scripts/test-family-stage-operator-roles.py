@@ -99,7 +99,8 @@ READING_LOGS = [(action, LOGS + group + end)
                 for group in ("/family/nonprod", "/aws/lambda/family-stage-api-release")
                 for action, end in (("logs:FilterLogEvents", ":*"), ("logs:DescribeLogStreams", ":*"),
                                     ("logs:GetLogEvents", ":log-stream:api/api/abc"))]
-NUMBERS = [("cloudwatch:GetMetricData", "*", HERE)]
+ALARMS = f"arn:aws:cloudwatch:{REGION}:{STAGE}:alarm:"
+NUMBERS = [("cloudwatch:GetMetricData", "*", HERE), ("cloudwatch:DescribeAlarms", ALARMS + "*")]
 RELEASING = [
     ("ecs:RegisterTaskDefinition", ecs("task-definition/family:12")),
     ("ecs:DeregisterTaskDefinition", "*", HERE),
@@ -152,7 +153,9 @@ REFUSED = [
     ("ecr:GetAuthorizationToken", "*"), ("lambda:InvokeFunction", f"arn:aws:lambda:{REGION}:{STAGE}:function:family-stage-api-release"),
     # Numbers of another Region, and anything with an alarm or a metric but reading its values.
     ("cloudwatch:GetMetricData", "*", ELSEWHERE), ("cloudwatch:PutMetricData", "*", HERE), ("cloudwatch:SetAlarmState", "*", HERE),
-    ("cloudwatch:DisableAlarmActions", "*", HERE), ("cloudwatch:DeleteAlarms", "*", HERE), ("cloudwatch:DescribeAlarms", "*", HERE),
+    ("cloudwatch:DisableAlarmActions", "*", HERE), ("cloudwatch:DeleteAlarms", "*", HERE), ("cloudwatch:DescribeAlarms", ALARMS.replace(REGION, "us-east-1") + "*"),
+    ("cloudwatch:DescribeAlarms", ALARMS.replace(STAGE, OTHER) + "*"), ("cloudwatch:PutMetricAlarm", ALARMS + "family-staging-memory"),
+    ("cloudwatch:DeleteAlarms", ALARMS + "family-staging-memory"),
     # Other logs, and changing any.
     ("logs:GetLogEvents", LOGS + "/aws/rds/instance/family/postgresql:log-stream:a"),
     ("logs:GetLogEvents", LOGS.replace(STAGE, OTHER) + "/family/nonprod:log-stream:a"),
