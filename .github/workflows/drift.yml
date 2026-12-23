@@ -62,6 +62,11 @@ jobs:
           terraform -chdir=modules/family-scratch-expiry init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-scratch-expiry test -no-color
 
+      - name: Verify who may write to and read Family's test inbox (mocked providers)
+        run: |
+          terraform -chdir=modules/family-test-inbox init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-test-inbox test -no-color
+
       - name: Verify CI privilege boundaries
         run: python3 scripts/test-ci-security.py
 
