@@ -1,10 +1,10 @@
 # zero-cache's own address in staging, for an app that runs it as a service of its own beside its API: a second tunnel,
 # whose connector runs in zero-cache's task. Everything that reaches a tunnel goes to any of its connectors, so one tunnel
-# cannot serve two different tasks. The first address (stage.tf) goes on carrying the sync connection until every client
-# uses this one.
+# cannot serve two different tasks. The first address (stage.tf) goes on carrying the sync connection for as long as
+# zero-cache runs in the first tunnel's task too: every client has to use this one before the two are parted.
 #
-# It carries two paths and nothing else: the connection every Zero client opens, and "/", which zero-cache answers
-# with 200 and no content of anyone's, for the check from outside AWS.
+# It carries two paths and nothing else: the connection every Zero client opens, and "/", for the check from outside AWS.
+# zero-cache answers that with 200 and one word once it serves, and not at all before, so the check needs a time limit.
 
 locals {
   sync_on = local.stage_on && try(var.stage.sync_hostname, null) != null

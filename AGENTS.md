@@ -2372,8 +2372,8 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   (zero-cache's calls on the task's localhost) is never routed.
   With `sync_hostname`, zero-cache has an address of its own too (`stage-sync.tf`): a second tunnel whose connector runs in
   zero-cache's own task, its token in `<app>/nonprod/sync-tunnel`, carrying the sync connection and `/` (for the outside
-  check) and nothing else. Family: `family-live-stage.dolphin-labs.dev`. The first address keeps its sync route until every
-  client has moved.
+  check) and nothing else. Family: `family-live-stage.dolphin-labs.dev`. The first address's sync route works only while both
+  run in one task, so every client moves to the new address first.
 - **Sending domain (optional, `email.tf`):** an SES domain identity in the app's account with Easy DKIM and a custom MAIL
   FROM (`bounce.<domain>`), their records in the zone, and the From address in the pointer (`email`). Nothing here can
   send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
