@@ -4380,11 +4380,62 @@ email.
 
 `family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
 `modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
-hour ago. Off by default. Turn on in
-this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
-first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then
-`family_staging_sign_in_events_enabled`, or the API may not send its codes. To see it once: ask staging for a sign-in code
-for the SES mailbox simulator's bounce address (in SES's documentation) three times.
+hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's own Telegram bot).
+
+**In this order:**
+
+1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+   Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+       --role-session-name family-alerts --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     [ -n "$st" ] || { echo "no session in the Family account" >&2; return 1; }
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   value() { aws secretsmanager get-secret-value --region us-west-1 --secret-id "$1" --query SecretString --output text; }
+   { value family/telegram-bot && value alerts/telegram; } |
+     jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
+       | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | tr -d '\n' |
+     family secretsmanager put-secret-value --region us-west-1 --secret-id family-alerts/telegram \
+       --secret-string file:///dev/stdin --query Name --output text
+   ```
+
+   It answers `family-alerts/telegram`. If it says anything else, one of the two has no value, or the owner's chat is a group: then ask the owner.
+3. **The confirmation mail.** Amazon sends the owner one mail, "AWS Notification - Subscription Confirmation". **The owner doesn't click the link in it,** but copies it and
+   gives it to whoever works on the jumpbox, never into an issue or a pull request. A subscription confirmed by a click can be ended by anybody who has one of its mails.
+   The jumpbox confirms it, in the same shell, with the `TopicArn` and the `Token` from the link:
+
+   ```bash
+   family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true --topic-arn "$TOPIC" --token "$TOKEN"
+   ```
+
+   The link is good for two days, and then Amazon ends the waiting subscription by itself: apply again, and a new mail comes. If the link was clicked, end that
+   subscription (`family sns unsubscribe`) and apply again.
+   `family sns get-subscription-attributes` has to say `ConfirmationWasAuthenticated: true`.
+4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
+   then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
+   write first.
+5. **Look at every alarm once.** One that went off before both ways worked told nobody, and CloudWatch says nothing again while it stays on:
+
+   ```bash
+   family cloudwatch describe-alarms --region us-west-1 --alarm-name-prefix family- --query 'MetricAlarms[?StateValue!=`OK`].[AlarmName,StateValue]' --output text
+   ```
+
+   It has to answer nothing, 20 minutes after the apply at the latest. Otherwise look for the cause. If it is a real one, set that alarm to `OK` as in step 4: CloudWatch then finds
+   it still on and tells the owner.
+6. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
+   Where Terraform's outputs can't be read, both ARNs follow from the account number in `/infra/family`: the topic `family-alerts` and the configuration set
+   `family-staging-sign-in`, in us-west-1.
+7. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
+   no longer send sign-in codes.** The plan refuses it while the API may not send with the new settings.
+   To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
+
+**Back,** in the opposite order: step 7's switch off, then dolphin-labs' stack without the output, then this one off.
 
 ### Family, seen from outside
 

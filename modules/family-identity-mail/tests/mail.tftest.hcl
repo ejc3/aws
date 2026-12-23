@@ -26,7 +26,7 @@ run "one_call_from_one_address" {
     condition = jsondecode(aws_iam_role_policy.mail.policy).Statement == jsondecode(jsonencode([
       {
         Sid       = "SendFromTheOneAddress", Effect = "Allow", Action = "ses:SendEmail"
-        Resource  = "arn:aws:ses:us-west-1:111122223333:identity/mail.example.com"
+        Resource  = ["arn:aws:ses:us-west-1:111122223333:identity/mail.example.com"]
         Condition = { StringEquals = { "ses:FromAddress" = "sign-in@mail.example.com" } }
       },
       { Sid = "NothingElse", Effect = "Deny", NotAction = "ses:SendEmail", Resource = "*" },
@@ -40,6 +40,25 @@ run "one_call_from_one_address" {
     } && length(jsondecode(aws_iam_role.mail.assume_role_policy).Statement) == 1
     error_message = "Only the service's own federation token takes the role."
   }
+}
+
+run "with_a_configuration_set_a_right_on_both_and_still_one_address" {
+  command = plan
+  variables { configuration_set_arn = "arn:aws:ses:us-west-1:111122223333:configuration-set/example" }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.mail.policy).Statement[0] == jsondecode(jsonencode({
+      Sid       = "SendFromTheOneAddress", Effect = "Allow", Action = "ses:SendEmail"
+      Resource  = ["arn:aws:ses:us-west-1:111122223333:identity/mail.example.com", "arn:aws:ses:us-west-1:111122223333:configuration-set/example"]
+      Condition = { StringEquals = { "ses:FromAddress" = "sign-in@mail.example.com" } }
+    }))
+    error_message = "The set is one more thing to send with, not one more address."
+  }
+}
+
+run "any_configuration_set_is_refused" {
+  command = plan
+  variables { configuration_set_arn = "arn:aws:ses:us-west-1:111122223333:configuration-set/*" }
+  expect_failures = [var.configuration_set_arn]
 }
 
 run "another_domains_address_is_refused" {
