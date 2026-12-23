@@ -12,7 +12,7 @@
 // more, the old public half comes out.
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { newSeedKey, publicHalf } from "./family-identity-stage-key.mjs";
+import { aws as secretsManager, newSeedKey, publicHalf } from "./family-identity-stage-key.mjs";
 
 export const CONTAINER = "constellation/nonprod/family-note";
 export const NAME = "FAMILY_NOTE_KEY";
@@ -21,8 +21,7 @@ const AT = ["--region", "us-west-1", "--secret-id", CONTAINER];
 const FIRST = "family-note-key-first-value-stage";
 const FORM = /^[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}:[0-9a-f]{64}$/;
 
-const run = (command, args, { input, env } = {}) =>
-  spawnSync(command, args, { input, encoding: "utf8", env: { ...process.env, ...env } });
+const run = (command, args) => spawnSync(command, args, { encoding: "utf8" });
 
 /** `kid:seed:public`, as Family's API takes it, all in hex. */
 export function newNoteKey() {
@@ -44,7 +43,7 @@ export function told(value) {
 }
 
 /** The AWS CLI as the administering role in the Family account, or why not. */
-export function inFamily(sh = run) {
+export function inFamily(sh = run, secrets = secretsManager) {
   const out = sh("terraform", ["output", "-json", "family_terraform"]);
   let account;
   try {
@@ -59,23 +58,28 @@ export function inFamily(sh = run) {
   if (got.status !== 0) throw new Error(`no session in the Family account: ${got.stderr.trim()}`);
   const { AccessKeyId, SecretAccessKey, SessionToken } = JSON.parse(got.stdout).Credentials;
   const env = { AWS_ACCESS_KEY_ID: AccessKeyId, AWS_SECRET_ACCESS_KEY: SecretAccessKey, AWS_SESSION_TOKEN: SessionToken, AWS_PROFILE: undefined };
-  return (args, input) => sh("aws", ["secretsmanager", ...args], { input, env });
+  return (args, input) => secrets(args, input, env);
 }
 
 const NEXT = (half) => `Its public half, for FAMILY_NOTE_KEYS in dolphin-labs' services/identity/wrangler.jsonc: ${half}`;
 
-/** Makes the key and stores it, unless there is one. */
+/**
+ * Makes the key and stores it, unless there is one. Whether there is one is asked without reading it, since the container lets only
+ * those read it whom dolphin-labs' settings name, which this role need not be.
+ */
 export async function make(aws) {
-  const got = aws(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
-  if (got.status === 0) {
+  const held = aws(["describe-secret", ...AT, "--query", "length(keys(VersionIdsToStages || `{}`))", "--output", "text"]);
+  if (held.status !== 0 && /ResourceNotFoundException/.test(held.stderr))
+    throw new Error(`${CONTAINER} is not there: dolphin-labs' apply of Family's stack makes it first; nothing was made`);
+  if (held.status !== 0) throw new Error(`could not read ${CONTAINER}: ${held.stderr.trim()}`);
+  if (held.stdout.trim() !== "0") {
+    const got = aws(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
+    if (got.status !== 0)
+      return `${CONTAINER} already has a value; nothing was made. It can't be read from here, so its public half can't be shown: ${got.stderr.trim()}`;
     const half = told(got.stdout);
     if (!half) throw new Error(`${CONTAINER} holds something that is no note key; nothing was made`);
     return `${CONTAINER} already has its key; nothing was made. ${NEXT(half)}`;
   }
-  // a container that is there and empty is "can't find the specified secret value"
-  if (!/ResourceNotFoundException/.test(got.stderr)) throw new Error(`could not read ${CONTAINER}: ${got.stderr.trim()}`);
-  if (!/secret value for staging label/.test(got.stderr))
-    throw new Error(`${CONTAINER} is not there: dolphin-labs' apply of Family's stack makes it first; nothing was made`);
   const value = JSON.stringify({ [NAME]: newNoteKey() });
   const put = aws(
     ["put-secret-value", ...AT, "--client-request-token", FIRST, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"],

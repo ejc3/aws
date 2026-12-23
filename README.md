@@ -388,7 +388,8 @@ setting that is no secret.
 
 1. dolphin-labs' release and its apply of Family's stack make the container. **Not from a jumpbox,** as for the checking account above.
 2. On the primary jumpbox, in the applied checkout: `node scripts/family-note-key.mjs`. It makes the key once and prints the public half.
-   Asked again, it prints it again and makes nothing. Before step 1 it says that the container isn't there.
+   Asked again, it makes nothing, and prints it again only if this role may read the container, which dolphin-labs' private settings
+   say. So take the half from the first run. Before step 1 it says that the container isn't there.
 3. The public half goes into `FAMILY_NOTE_KEYS` of dolphin-labs' `services/identity/wrangler.jsonc`, by a pull request there.
 
 Replacing it isn't built. The order is in the script's head: the new public half in beside the old one, then the new key here, then the

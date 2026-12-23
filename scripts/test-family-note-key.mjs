@@ -2,17 +2,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { webcrypto } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CONTAINER, inFamily, make, NAME, newNoteKey, told } from "./family-note-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
-const EMPTY = failed(
-  "An error occurred (ResourceNotFoundException) when calling the GetSecretValue operation: Secrets Manager can't find the specified secret value for staging label: AWSCURRENT",
-);
 const MISSING = failed(
-  "An error occurred (ResourceNotFoundException) when calling the GetSecretValue operation: Secrets Manager can't find the specified secret.",
+  "An error occurred (ResourceNotFoundException) when calling the DescribeSecret operation: Secrets Manager can't find the specified secret.",
 );
 
 test("the key signs what its public half checks, and is new each time", async () => {
@@ -29,8 +29,8 @@ test("the key signs what its public half checks, and is new each time", async ()
 
 test("into an empty container it goes once, on stdin, and only its public half is shown", async () => {
   const calls = [];
-  const said = await make((args, input) => (calls.push([args, input]), args[0] === "get-secret-value" ? EMPTY : ok()));
-  assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value"]);
+  const said = await make((args, input) => (calls.push([args, input]), args[0] === "describe-secret" ? ok("0\n") : ok()));
+  assert.deepEqual(calls.map(([args]) => args[0]), ["describe-secret", "put-secret-value"]);
   const [args, input] = calls[1];
   assert.ok(args.includes(CONTAINER) && args.includes("file:///dev/stdin"));
   assert.match(args[args.indexOf("--client-request-token") + 1], /^[a-z-]{32,64}$/);
@@ -51,17 +51,24 @@ test("a key that is there stays, and nothing is made where it can't be stored; n
     [ok(JSON.stringify({ [NAME]: `${kid}:${seed}:${other}` })), /is no note key/],
     [ok(`not json ${seed}`), /is no note key/],
     [ok("null"), /is no note key/],
+    [failed("AccessDeniedException"), /already has a value; nothing was made.*can't be shown: AccessDenied/],
+  ]) {
+    const calls = [];
+    const said = await make((args) => (calls.push(args[0]), args[0] === "describe-secret" ? ok("1\n") : answer)).catch((e) => e.message);
+    assert.match(said, outcome);
+    assert.equal(said.includes(seed), false);
+    assert.deepEqual(calls, ["describe-secret", "get-secret-value"]);
+  }
+  for (const [answer, outcome] of [
     [MISSING, /is not there: dolphin-labs' apply/],
     [failed("AccessDeniedException"), /could not read .*AccessDenied/],
   ]) {
     const calls = [];
-    const said = await make((args) => (calls.push(args[0]), answer)).catch((e) => e.message);
-    assert.match(said, outcome);
-    assert.equal(said.includes(seed), false);
-    assert.deepEqual(calls, ["get-secret-value"]);
+    await assert.rejects(make((args) => (calls.push(args[0]), answer)), outcome);
+    assert.deepEqual(calls, ["describe-secret"]);
   }
   await assert.rejects(
-    make((args) => (args[0] === "get-secret-value" ? EMPTY : failed("example refusal"))),
+    make((args) => (args[0] === "describe-secret" ? ok("0") : failed("example refusal"))),
     /could not store the key: example refusal/,
   );
 });
@@ -69,22 +76,21 @@ test("a key that is there stays, and nothing is made where it can't be stored; n
 test("it works in the Family account alone, with credentials in the environment and never as arguments", () => {
   const session = { Credentials: { AccessKeyId: "example-id", SecretAccessKey: "example-secret", SessionToken: "example-session" } };
   const calls = [];
-  const sh = (command, args, more) => {
-    calls.push([command, args, more]);
-    if (command === "terraform") return ok('{"account_id":"111122223333"}');
-    return args[0] === "sts" ? ok(JSON.stringify(session)) : ok("example");
+  const sh = (command, args) => {
+    calls.push([command, args]);
+    return ok(command === "terraform" ? '{"account_id":"111122223333"}' : JSON.stringify(session));
   };
-  assert.equal(inFamily(sh)(["get-secret-value"], "example-input").stdout, "example");
+  let env;
+  const secrets = (args, input, with_) => ((env = with_), ok(`${args} ${input}`));
+  assert.equal(inFamily(sh, secrets)(["get-secret-value"], "example-input").stdout, "get-secret-value example-input");
   assert.ok(calls[1][1].includes("arn:aws:iam::111122223333:role/OrganizationAccountAccessRole"));
-  const [command, args, { input, env }] = calls[2];
-  assert.deepEqual([command, args, input], ["aws", ["secretsmanager", "get-secret-value"], "example-input"]);
   assert.deepEqual(env, {
     AWS_ACCESS_KEY_ID: "example-id",
     AWS_SECRET_ACCESS_KEY: "example-secret",
     AWS_SESSION_TOKEN: "example-session",
     AWS_PROFILE: undefined,
   });
-  assert.equal(JSON.stringify(calls.map(([c, a]) => [c, a])).includes("example-secret"), false);
+  assert.equal(JSON.stringify(calls).includes("example-secret"), false);
   for (const answer of [failed("no state"), ok("{}"), ok("not json"), ok('{"account_id":"1"}')])
     assert.throws(() => inFamily(() => answer), /does not say which account/);
   assert.throws(() => inFamily((c) => (c === "terraform" ? ok('{"account_id":"111122223333"}') : failed("denied"))), /no session .*denied/);
@@ -94,4 +100,32 @@ test("an argument stops it before anything is read", () => {
   const file = fileURLToPath(new URL("./family-note-key.mjs", import.meta.url));
   const { status, stderr } = spawnSync(process.execPath, [file, "--help"], { encoding: "utf8", env: { PATH: "/nonexistent" } });
   assert.deepEqual([status, stderr.trim()], [1, "usage: family-note-key.mjs"]);
+});
+
+test("run as it is on the jumpbox, the CLI can open its stdin, in the Family account, and gets the whole value", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "family-note-key-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // opens /dev/stdin by name, as the AWS CLI does for file:///dev/stdin
+  const stub = `#!/bin/sh
+printf '%s\\n' "$*" >> "${dir}/args"
+case "$1 $2" in
+  "sts assume-role") echo '{"Credentials":{"AccessKeyId":"example-id","SecretAccessKey":"example-secret","SessionToken":"example-session"}}' ;;
+  "secretsmanager describe-secret") echo 0 ;;
+  "secretsmanager put-secret-value")
+    printf '%s %s' "$AWS_SECRET_ACCESS_KEY" "\${AWS_PROFILE-none}" > "${dir}/who"
+    python3 -c 'import sys; sys.stdout.write(open("/dev/stdin").read())' > "${dir}/value" ;;
+esac
+`;
+  fs.writeFileSync(path.join(dir, "aws"), stub, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "terraform"), `#!/bin/sh\necho '{"account_id":"111122223333"}'\n`, { mode: 0o755 });
+  const file = fileURLToPath(new URL("./family-note-key.mjs", import.meta.url));
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, AWS_PROFILE: "example-profile" };
+  const r = spawnSync(process.execPath, [file], { encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, "who"), "utf8"), "example-secret none");
+  const value = fs.readFileSync(path.join(dir, "value"), "utf8");
+  const [, seed, half] = JSON.parse(value)[NAME].split(":");
+  assert.ok(told(value) && r.stdout.includes(half));
+  const shown = r.stdout + r.stderr + fs.readFileSync(path.join(dir, "args"), "utf8");
+  for (const secret of [seed, "example-secret"]) assert.equal(shown.includes(secret), false);
 });
