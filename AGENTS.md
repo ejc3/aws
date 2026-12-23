@@ -2111,6 +2111,18 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
   in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
   `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
+- **Lights' receipts by email** (`lights-receipts.tf` staging, `lights-receipts-prod.tf` production): a person forwards a
+  receipt to their own address, Email Routing hands it to the site's Worker, the Worker keeps the raw mail in R2 and calls
+  a parser Lambda through an `AWS_IAM` function URL. Each site has its own of all of it: `receipts+<token>` to
+  `lights-stage`, `lights-receipts+<token>` to `lights-prod`, both on dolphin-labs.dev; functions `lights-receipts-stage`
+  and `lights-receipts-prod`; buckets `lights-receipts` and `lights-receipts-prod` (raw mail gone at 90 days at the latest);
+  each Worker's key invokes its own function only. Production has two switches: `local.lights_prod_receipts_enabled`
+  (on: the function, grant, deploy variable and alarms) and `local.lights_prod_receipts_routed` (off: the mail rule and
+  the four settings; refused without the first). Until routed, Cloudflare refuses `lights-receipts+...` as any unknown
+  address. dolphin-labs' `lights-receipts.yml` deploys the code (role `dolphin-labs-lights-receipts`, both functions;
+  `LIGHTS_RECEIPTS_FUNCTION_PROD` names production's). Order: apply; that workflow deploys the real code to production's
+  function; a one-line pull request turns routed on; apply; `scripts/workers-prod-secrets.sh lights` after a deploy; mail
+  a real receipt as the proof (the header of `lights-receipts-prod.tf`).
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging

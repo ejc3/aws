@@ -19,6 +19,8 @@
 #                              Bedrock for the line items against a strict JSON schema, and returns them. It stores
 #                              nothing and logs only ids, sizes, timings and outcomes.
 #
+# This file is STAGING's. Production's own parser, address and settings are lights-receipts-prod.tf's.
+#
 # WHY NOT A SUBDOMAIN AND A CATCH-ALL. Cloudflare's Email Routing docs (developers.cloudflare.com/email-routing/setup/
 # subdomains/, checked 2026-11-30): "Catch-all rules are only available for the apex domain". A subdomain such as
 # receipts.dolphin-labs.dev takes literal rules only, and is added in the dashboard (no documented API). A catch-all on
