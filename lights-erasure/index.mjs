@@ -660,7 +660,7 @@ async function oldestOwedMs(url, from) {
     throw new Error("the site did not say how old its oldest owed record is");
   return seconds * 1e3;
 }
-function metricLine(site, r, now) {
+function metricLine(site, r, now, dryRun = false) {
   const count = (state) => r.records.filter((x) => x.state === state).length;
   const metrics = {
     Runs: 1,
@@ -687,11 +687,17 @@ function metricLine(site, r, now) {
       ]
     },
     Site: site,
+    dryRun,
     ...metrics,
     late: r.late,
     refused: r.refused,
     records: r.records.filter((x) => x.state !== "gone" || x.removed)
   });
+}
+function looksOnly() {
+  const v = setting("ERASURE_DRY_RUN");
+  if (v !== "0" && v !== "1") throw new Error("ERASURE_DRY_RUN is not 1 (look only) or 0 (remove)");
+  return v === "1";
 }
 async function handler(_event, context) {
   const from = {
@@ -703,6 +709,7 @@ async function handler(_event, context) {
     retries: 7,
     firstWaitMs: 200
   };
+  const dryRun = looksOnly();
   const day = 864e5;
   const days = (name) => {
     const n = amount(name);
@@ -721,7 +728,7 @@ async function handler(_event, context) {
     },
     publicKey: setting("ERASURE_PUBLIC_KEY"),
     now: Date.now,
-    dryRun: process.env.ERASURE_DRY_RUN === "1",
+    dryRun,
     ...hold === void 0 ? {} : { holdMs: hold },
     ...warn === void 0 ? {} : { warnMs: warn },
     ...health ? { oldestOwedMs: () => oldestOwedMs(health, from) } : {},
@@ -729,7 +736,7 @@ async function handler(_event, context) {
     // Two minutes kept for the last listing and the report.
     ...left === void 0 ? {} : { stopAt: Date.now() + left - 12e4 }
   });
-  console.log(metricLine(setting("ERASURE_SITE"), report, Date.now()));
+  console.log(metricLine(setting("ERASURE_SITE"), report, Date.now(), dryRun));
   if (needsAPerson(report)) throw new Error("an erasure needs a person: see the line above");
   return report;
 }
