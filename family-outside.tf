@@ -15,13 +15,19 @@
 # nothing. One alarm over them does, so that an outage is one message, by the path of the other sites' alarms
 # (cost-alerts: the email, and Telegram through alert-telegram.tf).
 #
-# COST: about $3 a month (4 metrics, 4 alarms and the one over them). No NAT, no public IPv4 address, no endpoint.
+# THE DATABASE'S ACCESS RULES: /healthz also says whether they are as they were set (databaseRules; dolphin-labs #7803). Two
+# alarms of their own, so that the message says which it is: at once when they differ, and after 5 minutes in which the API
+# can't tell. While Family is away they stay as they are, and the alarm above speaks.
+#
+# COST: about $4 a month (6 metrics, 6 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
 
 locals {
   family_outside_site = "staging"
   family_outside_host = "family-sync-stage.dolphin-labs.dev"
+  # "required" once the API running there says databaseRules (dolphin-labs #8359): from then on, not saying it is an alarm too.
+  family_outside_rules = "optional"
   family_outside_targets = {
-    api = { path = "/healthz", status = 200, says = { family = "on" } }
+    api = { path = "/healthz", status = 200, says = { family = "on" }, rules = local.family_outside_rules }
     # Any version number does: no plain request is a sync connection.
     sync = { path = "/sync/v1/connect", status = 404, says = { error = "Not Found", statusCode = 404 } }
   }
@@ -242,4 +248,28 @@ resource "aws_cloudwatch_composite_alarm" "family_outside" {
   alarm_rule        = join(" OR ", [for key in sort(keys(aws_cloudwatch_metric_alarm.family_outside)) : "ALARM(\"${aws_cloudwatch_metric_alarm.family_outside[key].alarm_name}\")"])
   alarm_actions     = [aws_sns_topic.cost_alerts.arn]
   ok_actions        = [aws_sns_topic.cost_alerts.arn]
+}
+
+locals {
+  family_outside_rules_alarms = {
+    differ  = { metric = "RulesDiffer", minutes = 1, says = "are not as they were set. Treat it as urgent" }
+    unclear = { metric = "RulesUnclear", minutes = 5, says = "could not be checked for 5 minutes, or the API doesn't say" }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_rules" {
+  for_each            = local.family_outside_rules_alarms
+  alarm_name          = "family-${local.family_outside_site}-database-rules-${each.key}"
+  alarm_description   = "The database's access rules on Family's ${local.family_outside_site} ${each.value.says}. What to do: dolphin-labs docs/family/PRODUCTION.md, \"A database rule changed\"."
+  namespace           = "FamilyOutside"
+  metric_name         = each.value.metric
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = each.value.minutes
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # Family is away: neither better nor worse
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
 }
