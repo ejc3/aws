@@ -692,6 +692,10 @@ existing configuration.
 Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
 **Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
+The same file holds a limit on new connections for the sync address, for staging first, off
+(`local.family_stage_sync_limit_enabled`): switched on, the plan adds the zone's rate-limiting rule (or changes it), with one
+threshold of 300 requests per address in 10 s for the sync address and the sign-in calls. It needs Zone WAF write on the zone.
+
 `family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
 things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
 hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and

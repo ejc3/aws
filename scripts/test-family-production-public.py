@@ -24,8 +24,10 @@ class PublicTests(unittest.TestCase):
         self.assertIn("family_production_public_hosts = local.family_production_public_enabled ? {", CODE)
         for kind, name in (("cloudflare_dns_record", "family_production"), ("cloudflare_zero_trust_access_application", "family_production_public")):
             self.assertRegex(block(kind, name), r"for_each\s+= local\.family_production_public_hosts\n")
-        for kind, name in (("cloudflare_zero_trust_access_policy", "family_production_public"), ("cloudflare_ruleset", "family_production_sign_in_limit")):
-            self.assertRegex(block(kind, name), r"count\s+= local\.family_production_public_enabled \? 1 : 0\n")
+        self.assertRegex(block("cloudflare_zero_trust_access_policy", "family_production_public"), r"count\s+= local\.family_production_public_enabled \? 1 : 0\n")
+        self.assertRegex(block("cloudflare_ruleset", "family_production_sign_in_limit"), r"count\s+= local\.family_rate_limit_on \? 1 : 0\n")
+        self.assertIn("family_rate_limit_on = local.family_production_public_enabled || local.family_stage_sync_limit_enabled", CODE)
+        self.assertRegex(CODE, r"family_stage_sync_limit_enabled = false\n")
 
     def test_two_hosts_and_no_other(self):
         self.assertEqual(re.findall(r"host = local\.(\w+), tunnel = module\.family_prod_account\.production_tunnels\.(\w+)", CODE),
@@ -48,10 +50,15 @@ class PublicTests(unittest.TestCase):
     def test_the_limit_is_one_the_free_plan_has_and_reaches_only_sign_in(self):
         rule = block("cloudflare_ruleset", "family_production_sign_in_limit")
         self.assertEqual(rule.count("expression"), 1)
-        expression = re.search(r'expression\s+= "(.*)"\n', rule)[1].replace('\\"', '"')
-        self.assertEqual(expression, '(starts_with(http.request.uri.path, "/family/v1/native/"))')
-        for setting in ("period              = 10\n", "requests_per_period = 60\n", "mitigation_timeout  = 10\n", '"ip.src", "cf.colo.id"', 'action      = "block"'):
+        self.assertIn('expression  = join(" or ", local.family_rate_limit_paths)\n', rule)
+        paths = re.findall(r'"\(starts_with\(http\.request\.uri\.path, \\"([^"\\]+)\\"\)\)"', CODE)
+        self.assertEqual(paths, ["/family/v1/native/", "/sync/v"])
+        # the sign-in calls alone and 60, until the sync switch is on
+        self.assertIn('local.family_stage_sync_limit_enabled ? ["(starts_with(http.request.uri.path, \\"/sync/v\\"))"] : [],', CODE)
+        self.assertIn("family_rate_limit_requests = local.family_stage_sync_limit_enabled ? 300 : 60\n", CODE)
+        for setting in ("period              = 10\n", "requests_per_period = local.family_rate_limit_requests\n", "mitigation_timeout  = 10\n", '"ip.src", "cf.colo.id"', 'action      = "block"'):
             self.assertIn(setting, rule)
+        expression = '(starts_with(http.request.uri.path, "%s"))' % paths[0]
         # the website's own sign-in calls, which the API serves only with the Worker's signature (dolphin-labs): the tunnel carries them, and
         # they stay out of the limit, since they come for all its visitors
         limited = re.search(r'starts_with\(http\.request\.uri\.path, "([^"]+)"\)', expression)[1]
