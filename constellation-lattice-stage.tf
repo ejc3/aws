@@ -34,6 +34,12 @@ locals {
     "${local.lattice_stage_hostname}/lattice/v1/*",
   ]
   lattice_stage_bypass_regex = "^/lattice/(live$|v1/)"
+  # Costume Party moves to its own account (issue #1212; dolphin-costume.tf). true from the day of the move on: the
+  # connector itself answers 503 on Costume Party's paths here. That stops new requests only: a phone already in a party
+  # keeps its connection, and goes on being told that its changes are saved. So the task behind it is replaced after
+  # this and before the copy ends (the order is in ejc3/constellation, infra/aws/costume-move.tf). Its health page stays
+  # open: there is no other way to ask the task what still waits to be saved.
+  costume_moved_out = false
   lattice_stage_pointer = {
     hostname           = local.lattice_stage_hostname
     api_port           = local.lattice_stage_api_port
@@ -107,7 +113,18 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage" {
   account_id = var.cloudflare_account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.lattice_stage.id
   config = {
-    ingress = [
+    ingress = concat(local.costume_moved_out ? [
+      {
+        hostname = local.lattice_stage_hostname
+        path     = "^/lattice/v1/costume/healthz$"
+        service  = "http://localhost:${local.lattice_stage_api_port}"
+      },
+      {
+        hostname = local.lattice_stage_hostname
+        path     = "^/lattice/v1/costume(/|$)"
+        service  = "http_status:503"
+      },
+      ] : [], [
       {
         hostname = local.lattice_stage_hostname
         path     = local.lattice_stage_bypass_regex
@@ -125,7 +142,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage" {
         }
       },
       { service = "http_status:404" },
-    ]
+    ])
   }
 }
 

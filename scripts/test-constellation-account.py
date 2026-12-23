@@ -145,12 +145,33 @@ class LatticeStageTests(unittest.TestCase):
 
     def test_the_tunnel_reaches_only_the_task_local_api(self):
         config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage"', LATTICE)
-        self.assertEqual(set(re.findall(r'service  = "([^"]+)"', config)), {"http://localhost:${local.lattice_stage_api_port}"})
+        self.assertEqual(set(re.findall(r'service  = "([^"]+)"', config)),
+                         {"http://localhost:${local.lattice_stage_api_port}", "http_status:503"})
         self.assertIn('{ service = "http_status:404" }', config)
+
+    def test_costume_party_closes_by_itself_and_only_when_it_has_moved(self):
+        # Off, until a pull request on the day turns it on (this test passes either way). When on, two rules before all others: Costume Party's health page still answers, the rest of its
+        # paths is refused, and no other app's path is touched.
+        config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage"', LATTICE)
+        self.assertRegex(LATTICE, r"(?m)^  costume_moved_out = (false|true)$")
+        first = re.search(r"ingress = concat\(local\.costume_moved_out \? \[\n(.*?)\n\s+\] : \[\], \[", config, re.S).group(1)
+        rules = [re.findall(r'(\w+) += "?(.+?)"?$', rule, re.M) for rule in first.split("},") if rule.strip()]
+        self.assertEqual(rules, [
+            [("hostname", "local.lattice_stage_hostname"), ("path", "^/lattice/v1/costume/healthz$"), ("service", "http://localhost:${local.lattice_stage_api_port}")],
+            [("hostname", "local.lattice_stage_hostname"), ("path", "^/lattice/v1/costume(/|$)"), ("service", "http_status:503")]])
+
+        def answers(path):
+            """The first rule that takes the path, as the connector does it; None: the rules of every other day."""
+            return next((dict(rule)["service"] for rule in rules if re.search(dict(rule)["path"], path)), None)
+        for path in ("/lattice/v1/costume", "/lattice/v1/costume/healthz/x", "/lattice/v1/costume/rooms/a/live", "/lattice/v1/costume/me/data/deletion"):
+            self.assertEqual(answers(path), "http_status:503", path)
+        self.assertEqual(answers("/lattice/v1/costume/healthz"), "http://localhost:${local.lattice_stage_api_port}")
+        for path in ("/lattice/v1/holdem/healthz", "/lattice/live", "/lattice/native/login", "/lattice/v1/costumes", "/x/lattice/v1/costume"):
+            self.assertIsNone(answers(path), path)
 
     def test_the_connector_requires_access_except_on_the_bypassed_paths(self):
         config = block('resource "cloudflare_zero_trust_tunnel_cloudflared_config" "lattice_stage"', LATTICE)
-        rules = config[config.index("ingress = ["):]
+        rules = config[config.index("] : [], ["):]
         first, second = rules.split("      {\n        hostname")[1:3]
         self.assertIn("path     = local.lattice_stage_bypass_regex", first)
         self.assertNotIn("origin_request", first)
