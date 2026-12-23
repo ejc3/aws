@@ -69,10 +69,12 @@ def render():
     inputs = {
         "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "admin_role_arn": ADMIN,
         "federation": {"oidc_provider_arn": broker.PROVIDER, "audience": "sts.amazonaws.com", "subject": "example-directory:copier"},
+        "alarm_topic_arn": f"arn:aws:sns:us-west-1:{ACCOUNT}:family-alerts", "armed": False,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
-    names = ["copier_trust", "copier_policy", "bucket_policy", "guard_policy"]
-    expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names) + ", size = length(local.guard_policy) })\n")
+    names = ["copier_trust", "copier_policy", "bucket_policy", "guard_policy", "function_trust", "inventory_policy"]
+    expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names) 
+                  + ", functions = { for k, p in local.function_role_policies : k => jsondecode(p) }, size = length(local.guard_policy) })\n")
     with tempfile.TemporaryDirectory(prefix="family-key-copies-test-") as tmp:
         Path(tmp, "main.tf").write_text(text + "locals {\n" + body + "}\n")
         out = subprocess.run(["terraform", "console", "-no-color"], input=expression, capture_output=True, text=True,
@@ -183,6 +185,56 @@ class KeyCopiesTests(unittest.TestCase):
             self.assertEqual(self.guard(who, "logs:PutLogEvents", f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:example:log-stream:x"), "NoGrant")
         self.assertLessEqual(self.r["size"], 5120)
 
+    def test_the_purge_deletes_and_can_read_nothing(self):
+        mine = self.r["functions"]["purge"]
+        self.assertEqual(decide(mine, PURGE, "s3:ListBucketVersions", resource=BUCKET), "Allow")
+        for name in COPIES:
+            self.assertEqual(decide(mine, PURGE, "s3:DeleteObjectVersion", resource=name), "Allow")
+            for action in (*READS, *NEVER, "s3:PutObject", "s3:GetObjectTagging"):
+                self.assertEqual(decide(mine, PURGE, action, resource=name, extra=NEW), "Deny", action)
+        self.assertEqual(decide(mine, PURGE, "s3:DeleteObjectVersion", resource=CANARY), "NoGrant")  # it leaves the watcher's
+        for action in ("kms:Decrypt", "sts:AssumeRole", "lambda:UpdateFunctionCode", "dynamodb:GetItem", *RULES):
+            self.assertEqual(decide(mine, PURGE, action, resource="*"), "Deny", action)
+
+    def test_the_watcher_lists_and_can_delete_and_read_no_copy(self):
+        mine, lists = self.r["functions"]["watch"], f"arn:aws:s3:::family-stage-key-copies-inventory-{ACCOUNT}"
+        self.assertEqual(decide(mine, WATCH, "s3:ListBucketVersions", resource=BUCKET), "Allow")
+        self.assertEqual(decide(mine, WATCH, "s3:PutObject", resource=CANARY, extra=NEW), "Allow")
+        self.assertEqual(self.guard(WATCH, "s3:PutObject", CANARY, NEW), "NoGrant")
+        self.assertEqual(decide(mine, WATCH, "s3:ListBucket", resource=lists), "Allow")
+        self.assertEqual(decide(mine, WATCH, "s3:GetObject", resource=f"{lists}/x"), "Allow")
+        for name in COPIES:
+            for action in ("s3:DeleteObjectVersion", "s3:DeleteObject", "s3:GetObjectVersion", "s3:PutObjectRetention"):
+                self.assertEqual(decide(mine, WATCH, action, resource=name), "Deny", action)
+            for action in ("s3:GetObject", "s3:PutObject"):
+                self.assertEqual(decide(mine, WATCH, action, resource=name, extra=NEW), "NoGrant", action)
+        for action in ("kms:Decrypt", "sts:AssumeRole", "cloudwatch:PutMetricData", "s3:PutBucketPolicy"):
+            self.assertEqual(decide(mine, WATCH, action, resource="*"), "Deny", action)
+
+    def test_only_lambda_takes_their_roles_and_only_s3_writes_the_inventory(self):
+        trust, lists = self.r["function_trust"], f"arn:aws:s3:::family-stage-key-copies-inventory-{ACCOUNT}/x"
+        self.assertEqual(decide(trust, "lambda.amazonaws.com", "sts:AssumeRole"), "Allow")
+        for who in EVERYONE:
+            self.assertEqual(decide(trust, who, "sts:AssumeRole"), "NoGrant", who)
+        by_s3 = {"aws:SourceArn": BUCKET, "aws:SourceAccount": ACCOUNT, "s3:x-amz-acl": "bucket-owner-full-control"}
+        policy = self.r["inventory_policy"]
+        self.assertEqual(decide(policy, "s3.amazonaws.com", "s3:PutObject", resource=lists, extra=by_s3), "Allow")
+        for change in ({"aws:SourceArn": "arn:aws:s3:::example"}, {"aws:SourceAccount": "444455556666"}):
+            self.assertEqual(decide(policy, "s3.amazonaws.com", "s3:PutObject", resource=lists, extra={**by_s3, **change}), "NoGrant")
+
+    def test_the_functions_and_their_schedules_change_only_from_here(self):
+        for name in ("purge", "watch"):
+            function = f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-stage-key-copies-{name}"
+            rule = f"arn:aws:events:us-west-1:{ACCOUNT}:rule/family-stage-key-copies-{name}"
+            for who in HERE:
+                want = "NoGrant" if who == ADMIN else "Deny"
+                for action in ("UpdateFunctionCode", "UpdateFunctionConfiguration", "DeleteFunction", "AddPermission", "PutFunctionConcurrency", "CreateFunction"):
+                    self.assertEqual(self.guard(who, f"lambda:{action}", function), want, (who, action))
+                for action in ("DisableRule", "DeleteRule", "PutRule", "PutTargets", "RemoveTargets"):
+                    self.assertEqual(self.guard(who, f"events:{action}", rule), want, (who, action))
+                self.assertEqual(self.guard(who, "lambda:InvokeFunction", function), "NoGrant")
+                self.assertEqual(self.guard(who, "lambda:UpdateFunctionCode", function.replace("family-stage-key-copies", "example")), "NoGrant")
+
     def test_the_buckets_policy_grants_nothing_and_wants_tls(self):
         self.assertEqual({s["Effect"] for s in self.r["bucket_policy"]["Statement"]}, {"Deny"})
         plain = {"aws:SecureTransport": "false", **NEW}
@@ -220,7 +272,7 @@ class KeyCopiesTests(unittest.TestCase):
 
     def test_nothing_keeps_a_second_copy(self):
         main = (ROOT / "modules/family-key-copies/main.tf").read_text()
-        self.assertEqual(main.count('resource "aws_s3_bucket" '), 1)
+        self.assertEqual(main.count('resource "aws_s3_bucket" '), 1)  # ending.tf has one for S3's list of names
         for word in ("aws_s3_bucket_replication", "aws_backup", "aws_s3_bucket_notification"):
             self.assertNotIn(word, main)
         for kind, name in (("aws_s3_bucket", "copies"), ("aws_cloudwatch_log_group", "minutes"), ("aws_organizations_policy", "guard"),

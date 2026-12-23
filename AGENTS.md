@@ -2630,7 +2630,11 @@ README "Family key copies" says what they are, the order and the checks after an
   name theirs the same way. An account has one federation provider for an issuer, so staging uses the broker's.
 - **S3 can require a new name (`s3:if-none-match`), but not SHA-256 in particular:** there is no condition key for the
   checksum's kind. It only refuses a locked object without any checksum.
-- **Tests,** in `drift.yml`: `scripts/test-family-key-copies.py` decides each request against the rendered policies,
+- **`purge.py` and `watch.py` were written apart and share nothing.** Never let one import the other or a common file: a mistake in
+  a shared rule would be in both. A test runs one after the other over the same bucket and has them agree.
+- **The watcher looks for lifecycle at 26 days, not 24.** S3 counts a rule's days from the next midnight, for the object and again
+  for the version behind its marker, so a 21-day rule that works ends a version between day 22 and day 24.
+- **Tests,** in `drift.yml`: `modules/family-key-copies/tests/test_ending.py` runs both functions, `scripts/test-family-key-copies.py` decides each request against the rendered policies,
   offline, and `modules/family-key-copies/tests` holds mocked plans.
 
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)

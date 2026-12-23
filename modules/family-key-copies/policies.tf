@@ -6,8 +6,8 @@ locals {
   bucket_arn = "arn:aws:s3:::${local.bucket}"
   issuer     = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
 
-  # The names are the design's (dolphin-labs docs/family/KEY-COPIES.md, "Who may do what"). Only the copier exists yet: the
-  # others come with the purge, the watcher and the recovery key, and until then nobody deletes or reads a copy.
+  # The names are the design's (dolphin-labs docs/family/KEY-COPIES.md, "Who may do what"). The restore's role comes with the
+  # recovery key, and until then nobody reads a copy.
   role_arns = { for r in ["copier", "purge", "watch", "restore"] : r => "arn:aws:iam::${var.account_id}:role/${local.prefix}-${r}" }
 
   # Where objects may be: the copies, the deletion records, and the watcher's own small objects, which show that S3's
@@ -18,6 +18,10 @@ locals {
   log_stream   = "directory"
   log_arn      = "arn:aws:logs:${var.region}:${var.account_id}:log-group:${local.log_group}"
   metric_space = "Family/Copies"
+
+  # S3's own list of the copies' names, for the watcher. It holds no copy.
+  inventory_bucket = "${local.prefix}-inventory-${var.account_id}"
+  inventory_arn    = "arn:aws:s3:::${local.inventory_bucket}"
 
   read_actions = [
     "s3:GetObject",
@@ -105,6 +109,61 @@ locals {
         Resource  = "*"
       },
     ]
+  })
+
+  # What the two functions may do. The purge deletes and can read no copy. The watcher lists, and can delete nothing.
+  function_log_actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+  function_policies = {
+    purge = [
+      { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucketVersions"], Resource = [local.bucket_arn] },
+      { Sid = "DeleteAVersion", Effect = "Allow", Action = ["s3:DeleteObjectVersion"], Resource = local.copy_paths },
+    ]
+    watch = [
+      { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucketVersions"], Resource = [local.bucket_arn] },
+      { Sid = "ItsOwnObjectADay", Effect = "Allow", Action = ["s3:PutObject"], Resource = [local.canary_path] },
+      { Sid = "ListTheInventory", Effect = "Allow", Action = ["s3:ListBucket"], Resource = [local.inventory_arn] },
+      { Sid = "ReadTheInventory", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${local.inventory_arn}/*"] },
+    ]
+  }
+  function_role_policies = { for f, statements in local.function_policies : f => jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(statements, [
+      {
+        Sid      = "ItsOwnLog"
+        Effect   = "Allow"
+        Action   = local.function_log_actions
+        Resource = ["arn:aws:logs:${var.region}:${var.account_id}:log-group:/aws/lambda/${local.prefix}-${f}:*"]
+      },
+      {
+        Sid       = "NothingElse"
+        Effect    = "Deny"
+        NotAction = concat(local.function_log_actions, flatten(statements[*].Action))
+        Resource  = ["*"]
+      },
+    ])
+  }) }
+  function_trust = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  inventory_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "S3WritesTheInventory"
+      Effect    = "Allow"
+      Principal = { Service = "s3.amazonaws.com" }
+      Action    = "s3:PutObject"
+      Resource  = "${local.inventory_arn}/*"
+      Condition = {
+        ArnEquals    = { "aws:SourceArn" = local.bucket_arn }
+        StringEquals = { "aws:SourceAccount" = var.account_id, "s3:x-amz-acl" = "bucket-owner-full-control" }
+      }
+    }]
   })
 
   # The bucket's own policy grants nothing. S3's lifecycle rules are not held back by it.
@@ -250,6 +309,16 @@ locals {
           StringEquals = { "cloudwatch:namespace" = local.metric_space }
           ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.copier }
         }
+      },
+      {
+        # Whoever could change the purge's code, or stop it, could keep a copy or end one early.
+        Sid    = "TheFunctionsChangeOnlyFromHere"
+        Effect = "Deny"
+        Action = ["events:DeleteRule", "events:DisableRule", "events:Put*", "events:RemoveTargets",
+        "lambda:Add*", "lambda:Create*", "lambda:Delete*", "lambda:Put*", "lambda:Remove*", "lambda:Update*"]
+        Resource = [for a in ["events:${var.region}:${var.account_id}:rule/", "lambda:${var.region}:${var.account_id}:function:"] :
+        "arn:aws:${a}${local.prefix}-*"]
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
         Sid       = "TheRolesChangeOnlyFromHere"
