@@ -198,7 +198,7 @@ if sys.argv[1] == "family-identity":
         "APP_TOKEN_KEY": ("app-token", *seed),
         "COPIES_SIGNING_KEY": ("copies", *seed),
         "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
-        "REVIEW_ADDRESS": ("review", r"[^@\s]+@[^@\s]+\.(?!invalid$)[^@\s.]+", "one address that mail can reach"),
+        "REVIEW_ADDRESS": ("review", r"[^@\s]{1,64}@(?!family-smoke\.)([a-z0-9-]+\.)+(?!invalid$|[0-9]+$)[a-z0-9-]{1,63}", "one address that mail can reach"),
     }
     if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
         sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % ", ".join(added))

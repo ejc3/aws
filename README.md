@@ -406,15 +406,17 @@ copy is the service's own. Asked again, it prints it again and makes nothing.
 ```bash
 node scripts/family-identity-stage-key.mjs checks &&
   node scripts/family-identity-stage-key.mjs review &&
-  scripts/workers-stage-secrets.sh family-identity
+  node scripts/family-identity-stage-key.mjs load
 ```
 
 - **`checks`** makes two accounts, a parent and somebody who isn't one: addresses where no mail can come, each with a code that doesn't change. Nobody types or
   sees either.
 - **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"). Whoever knows it can
   sign in with it, since its code is shown in the app, so the account behind it is a made-up household's and nobody's.
-- **If somebody has learned a check's code:** `checks anew`, and load again. The addresses stay, and whoever signed in with an old code is out within an hour. What to
-  clean up in its household is in dolphin-labs' document. After another address in `people/addresses`: `review anew`, and load again.
+- **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
+  values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
+- **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
+  clean up in its household is in dolphin-labs' document. After another address in `people/addresses`: `review anew`, then `load`.
 - **Nothing outside the Worker has the checks' codes yet.** The check that signs in with them comes with dolphin-labs' first open routes, and gets them then.
 
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates

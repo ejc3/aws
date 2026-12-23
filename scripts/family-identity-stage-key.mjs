@@ -4,7 +4,8 @@
 //   node scripts/family-identity-stage-key.mjs copies       beside it, the key it signs the copies of Family's keys with
 //   node scripts/family-identity-stage-key.mjs checks       beside it, the two accounts that a release's checks sign in as
 //   node scripts/family-identity-stage-key.mjs review       beside it, the address that App Review signs in with
-// The last two take `anew` after them: new codes for the same two accounts, or the address as people/addresses has it now.
+//   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it
+// `checks` and `review` take `anew` after them: new codes for the same two accounts, or the address as people/addresses has it now.
 // Run it on the primary jumpbox, after the apply that makes the container (family-identity-stage.tf has the
 // order). The first key signs one thing, the broker's tokens to AWS STS (family-key-broker.tf). The second signs what tells
 // Family's API who is asking, once dolphin-labs opens routes there. The third shows whoever restores that a copy is the
@@ -73,18 +74,28 @@ export function checkAccounts(old) {
 
 const PEOPLE = ["--region", "us-west-1", "--secret-id", "people/addresses"];
 
+/** An address as the service takes it for App Review (dolphin-labs services/identity/src/address.ts, stage-codes.ts), or null. */
+export function reviewable(v) {
+  if (typeof v !== "string" || v.length > 254) return null;
+  const [, local, name] = /^([^@\s"<>]{1,64})@([^@\s"<>/\\:?#%[\]]{1,189})$/.exec(v.normalize("NFC").trim().toLowerCase()) ?? [];
+  if (!name || !URL.canParse(`http://${name}`)) return null;
+  const domain = new URL(`http://${name}`).hostname;
+  // a name with a dot in it and no IP address. Its code is shown to whoever asks, and none of the checks' ever is
+  if (!/^[^.]+(\.[^.]+)*\.(?!\d+$)[^.]{1,63}$/.test(domain) || domain.endsWith(".invalid") || domain.startsWith("family-smoke.")) return null;
+  return `${local}@${domain}`;
+}
+
 /** App Review's address, which staging's review account already has (README "Family web staging"). Nobody types it here. */
 export function reviewAddress(run = aws) {
   const got = run(["get-secret-value", ...PEOPLE, "--query", "SecretString", "--output", "text"]);
   if (got.status !== 0) throw new Error(`could not read people/addresses: ${got.stderr.trim()}`);
   let address;
   try {
-    address = JSON.parse(got.stdout).family_stage_smoke.review_email;
+    address = reviewable(JSON.parse(got.stdout).family_stage_smoke.review_email);
   } catch {
     address = null; // said below, without what was read
   }
-  // its code is shown to whoever asks, and none of the checks' ever is
-  if (typeof address !== "string" || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address) || /\.invalid$/i.test(address))
+  if (!address)
     throw new Error("people/addresses has no family_stage_smoke.review_email that can be used; nothing was made");
   return address;
 }
@@ -119,6 +130,27 @@ export function tooEarly(name, ask = gh) {
   const runs = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=20`, "--jq", '[.workflow_runs[] | select(.status != "completed")] | length']);
   if (runs.status !== 0) return `could not see whether a deploy is running: ${runs.stderr.trim()}`;
   return runs.stdout.trim() === "0" ? null : `a ${DEPLOY} run is going on: wait for its end`;
+}
+
+const LOADER = "scripts/workers-stage-secrets.sh";
+const loader = () => spawnSync(LOADER, ["family-identity"], { cwd: new URL("..", import.meta.url), stdio: "inherit" });
+
+/**
+ * Loads the container into the Worker. A deploy that uploads meanwhile can lose the new values, and the Worker's list of names would not
+ * show it, since an old value has the same name. So none may be running before, and none may have moved since.
+ */
+export function load(run = loader, ask = gh, now = Date.now) {
+  const runs = (which) => {
+    const got = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=20`, "--jq", `[.workflow_runs[] | select(${which})] | length`]);
+    return got.status === 0 && got.stdout.trim() === "0";
+  };
+  if (!runs('.status != "completed"')) throw new Error(`a ${DEPLOY} run is going on, or GitHub didn't say whether one is; nothing was loaded`);
+  // GitHub's clock and this one may differ
+  const began = new Date(now() - 60_000).toISOString().replace(/\.\d+/, "");
+  if (run().status !== 0) throw new Error("the load failed: the Worker has what it had, or some of the new values. Run this again");
+  if (!runs(`.status != "completed" or .updated_at >= "${began}"`))
+    throw new Error(`a ${DEPLOY} run moved meanwhile, or GitHub didn't say whether one did, so the new values may be lost. Once it has ended, run this again`);
+  return "loaded, and no deploy came in between";
 }
 
 /**
@@ -157,15 +189,15 @@ export async function add(which, run = aws, early = tooEarly, again = false) {
   const current = run(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", put.stdout.trim(), "--remove-from-version-id", read]);
   if (current.status !== 0)
     throw new Error(`the key is not in use, since the container could not be changed, or was changed by somebody else meanwhile. Run this again: ${current.stderr.trim()}`);
-  return `${CONTAINER}: ${what} ${again ? "is stored anew" : "is stored beside what was there"}. Next: scripts/workers-stage-secrets.sh family-identity${half(key)}`;
+  return `${CONTAINER}: ${what} ${again ? "is stored anew" : "is stored beside what was there"}. Next: node scripts/family-identity-stage-key.mjs load${half(key)}`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [, , which, anew, more] = process.argv;
-    const fits = which === undefined || (Object.hasOwn(ADDED, which) && (anew === undefined || (anew === "anew" && ADDED[which].anew)));
-    if (!fits || more !== undefined) throw new Error("usage: family-identity-stage-key.mjs [app-token | copies | checks [anew] | review [anew]]");
-    console.log(await (which === undefined ? make() : add(which, aws, tooEarly, anew === "anew")));
+    const fits = which === undefined || (which === "load" && anew === undefined) || (Object.hasOwn(ADDED, which) && (anew === undefined || (anew === "anew" && ADDED[which].anew)));
+    if (!fits || more !== undefined) throw new Error("usage: family-identity-stage-key.mjs [app-token | copies | checks [anew] | review [anew] | load]");
+    console.log(await (which === undefined ? make() : which === "load" ? load() : add(which, aws, tooEarly, anew === "anew")));
   } catch (error) {
     console.error(error.message);
     process.exit(1);

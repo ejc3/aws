@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ADDED, add, checkAccounts, CONTAINER, make, newSeedKey, newValue, publicHalf, reviewAddress, tooEarly } from "./family-identity-stage-key.mjs";
+import { ADDED, add, checkAccounts, CONTAINER, load, make, newSeedKey, newValue, publicHalf, reviewable, reviewAddress, tooEarly } from "./family-identity-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const NOW = () => null;
@@ -266,9 +266,42 @@ test("App Review's address is the one that people/addresses has, and is shown no
   assert.throws(() => reviewAddress(() => people(undefined)));
 });
 
+test("an address is taken as the service takes it, and one it would refuse is refused here", () => {
+  for (const [given, taken] of [
+    [" Review+Example@Example.COM ", "review+example@example.com"],
+    ["a@b\u00fccher.example", "a@xn--bcher-kva.example"],
+  ])
+    assert.equal(reviewable(given), taken);
+  for (const bad of [
+    ...["a@b..com", "<a@b.com>", "a@b.com.", "a@b.com:80", "a@192.0.2.1", "a@localhost", "a@b/c.com", `${"a".repeat(65)}@b.com`, '"a"@b.com'],
+    ...["a@x.invalid", "a@family-smoke.example.com", undefined, null, 5, ["a@b.com"]],
+  ])
+    assert.equal(reviewable(bad), null, String(bad));
+});
+
+test("a load says that it may be lost if a deploy ran before it or moved meanwhile", () => {
+  const at = Date.parse("2026-01-02T03:04:05.678Z");
+  /** GitHub as asked before and after. */
+  const hub = (...answers) => {
+    const asked = [];
+    return { asked, ask: (args) => (asked.push(args), answers[asked.length - 1]) };
+  };
+  let loads = 0;
+  const run = (status = 0) => () => (loads++, { status });
+  const good = hub(ok("0\n"), ok("0\n"));
+  assert.match(load(run(), good.ask, () => at), /^loaded/);
+  assert.equal(loads, 1);
+  // everything that moved from a minute before it on
+  assert.ok(good.asked[1].at(-1).includes('.updated_at >= "2026-01-02T03:03:05Z"'));
+  for (const before of [ok("1\n"), ok(""), failed("example 403")]) assert.throws(() => load(run(), hub(before).ask), /nothing was loaded/);
+  assert.equal(loads, 1);
+  assert.throws(() => load(run(1), hub(ok("0")).ask), /the load failed/);
+  for (const after of [ok("1\n"), ok(""), failed("example 403")]) assert.throws(() => load(run(), hub(ok("0"), after).ask), /may be lost.*run this again/);
+});
+
 test("an argument it does not know makes nothing", () => {
   const script = fileURLToPath(new URL("./family-identity-stage-key.mjs", import.meta.url));
-  for (const args of [["app"], ["toString"], ["app-token", "more"], ["copies", "app-token"], ["app-token", "anew"], ["anew"], ["checks", "new"], ["review", "anew", "more"]]) {
+  for (const args of [["app"], ["toString"], ["app-token", "more"], ["copies", "app-token"], ["app-token", "anew"], ["anew"], ["checks", "new"], ["review", "anew", "more"], ["load", "anew"]]) {
     const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, PATH: "/nonexistent" } });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /^usage:/);
