@@ -67,7 +67,8 @@ resource "cloudflare_zero_trust_access_application" "lights_mcp_stage_oidc" {
     scopes        = ["openid", "email", "profile"]
   }
 
-  # The family allowlist and nothing else, as the staging site itself (constellation-stage-smoke.tf). The policy attachment MUST be declared here; see cc_games_dev in cloudflare.tf.
+  # The family allowlist and nothing else, as the staging site itself (constellation-stage-smoke.tf).
+  # The policy attachment MUST be declared here; see cc_games_dev in cloudflare.tf.
   policies = [
     {
       id         = cloudflare_zero_trust_access_policy.cc_games_allowed.id
@@ -140,6 +141,17 @@ resource "github_actions_environment_variable" "lights_mcp_stage_kv" {
   environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   variable_name = "LIGHTS_MCP_STAGE_KV_ID"
   value         = cloudflare_workers_kv_namespace.lights_mcp_stage_oauth[0].id
+}
+
+# Its address, once it has one: from then on every deploy checks the server from outside.
+resource "github_actions_environment_variable" "lights_mcp_stage_url" {
+  count         = local.lights_mcp_stage_route ? 1 : 0
+  provider      = github.dolphin_labs_ci
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  variable_name = "LIGHTS_MCP_STAGE_URL"
+  value         = "https://${local.lights_mcp_stage_hostname}"
+  depends_on    = [cloudflare_zero_trust_access_application.lights_mcp_stage_public]
 }
 
 # Switch 2: the hostname, once the Worker exists and its OAuth gate is checked. Wrangler never routes it (the deploy

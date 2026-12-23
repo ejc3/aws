@@ -52,7 +52,8 @@ class GateTests(unittest.TestCase):
         found = {(kind, name): body for kind, name, body in resources(TF)}
         routed = {("cloudflare_workers_custom_domain", "lights_mcp_stage"),
                   ("cloudflare_zero_trust_access_policy", "lights_mcp_stage_public"),
-                  ("cloudflare_zero_trust_access_application", "lights_mcp_stage_public")}
+                  ("cloudflare_zero_trust_access_application", "lights_mcp_stage_public"),
+                  ("github_actions_environment_variable", "lights_mcp_stage_url")}
         self.assertTrue(routed <= set(found))
         for key, body in found.items():
             gates = re.findall(r"(?m)^  count\s+= local\.(lights_mcp_stage_enabled|lights_mcp_stage_route) \? 1 : 0$", body)
