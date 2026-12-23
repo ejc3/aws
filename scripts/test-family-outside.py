@@ -309,6 +309,7 @@ class FamilyOutside(unittest.TestCase):
 
 
 SECOND = (ROOT / "family-outside-second.tf").read_text()
+PRODUCTION = (ROOT / "family-outside-production.tf").read_text()
 
 
 class TheSecondWatcher(unittest.TestCase):
@@ -356,6 +357,31 @@ class TheSecondWatcher(unittest.TestCase):
     def test_its_network_is_logged_and_it_alarms_on_no_rules_it_does_not_publish(self):
         self.assertIn("vpc-flow", self.blocks("aws_flow_log")[0])
         self.assertIn("rules = false", SECOND)
+
+
+class Production(unittest.TestCase):
+    """family-outside-production.tf: nothing until production is open, then what staging's watcher does."""
+
+    def test_nothing_until_it_is_open_to_the_public(self):
+        public = (ROOT / "family-production-public.tf").read_text()
+        self.assertRegex(public, r"(?m)^\s*family_production_public_enabled\s*= false$")
+        resources = re.findall(r'^resource "\w+" "\w+" \{.*?^\}', PRODUCTION, re.S | re.M)
+        self.assertEqual(len(resources), 6)
+        for body in resources:  # each is made per check, per word or by count, all hanging on the switch
+            self.assertRegex(body, r"(for_each\s+= .*family_outside_production_(checks|words)|family_production_public_enabled)")
+        for name in ("asks", "checks", "words"):
+            made = re.search(r"family_outside_production_%s = .*?(?=\n  family_|\n  #|\n\})" % name, PRODUCTION, re.S).group(0)
+            self.assertIn("if local.family_production_public_enabled", made, name)
+
+    def test_it_asks_production_and_sends_as_staging_does(self):
+        self.assertIn("local.family_outside_production_asks", TF)
+        self.assertIn('path = "/sync/v1/connect"', PRODUCTION)
+        self.assertIn("host = local.family_production_sync_host", PRODUCTION)
+        self.assertNotIn("family_prod_alerts", PRODUCTION)
+        for metric in re.findall(r'metric = "(\w+)"', PRODUCTION):
+            self.assertIn(metric, (ROOT / "scripts/family-outside.py").read_text())
+        # the names the message words are keyed on (modules/family-alerts/delivery.py)
+        self.assertEqual(len(re.findall(r'alarm_name\s+= "family-prod-not-answering"', PRODUCTION)), 2)
 
 
 if __name__ == "__main__":

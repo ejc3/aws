@@ -4300,6 +4300,9 @@ service) and its certificate under 14 and 7 days. The token lasts a year; `terra
 its own (`family-website-staging-not-answering`), renewed by `terraform apply
 -replace=cloudflare_zero_trust_access_service_token.family_outside_website`.
 
+`family-outside-production.tf` adds production's API and sync hosts, from the apply that opens them
+(`local.family_production_public_enabled`); until then it is empty.
+
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
 
