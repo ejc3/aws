@@ -200,14 +200,19 @@ HEADLINES = {
     "UpdatePolicy": ("a rule was rewritten", "rewrite a rule"),
     "EnablePolicyType": ("a kind of rule was switched on", "switch on a kind of rule"),
     "DisablePolicyType": ("a whole kind of rule was switched off", "switch off a whole kind of rule"),
-    "MoveAccount": ("the account was moved", "move the account"),
-    "RemoveAccountFromOrganization": ("the account was taken out", "take the account out"),
-    "CloseAccount": ("the account was closed", "close the account"),
+    "MoveAccount": ("an account was moved", "move an account"),
+    "RemoveAccountFromOrganization": ("an account was taken out", "take an account out"),
+    "CloseAccount": ("an account was closed", "close an account"),
     "PutResourcePolicy": ("who may change the rules was changed", "change who may change the rules"),
     "DeleteResourcePolicy": ("who may change the rules was changed", "change who may change the rules"),
     "EnableOrganizationsRootSessions": ("root's powers were opened", "open root's powers"),
     "EnableOrganizationsRootCredentialsManagement": ("root's powers were opened", "open root's powers"),
 }
+
+
+def plain(text):
+    """Somebody's words as SNS takes them in a subject: one line of ASCII."""
+    return " ".join(text.encode("ascii", "replace").decode().split())
 
 
 def headline(detail, error, refused):
@@ -216,7 +221,8 @@ def headline(detail, error, refused):
     target = str(asked.get("targetId" if name in ("AttachPolicy", "DetachPolicy") else "accountId") or "")
     where = f"Family {FAMILY[target]}" if target in FAMILY else "Family"
     done, tried_to = HEADLINES.get(name, ("something was changed", "change something"))
-    every = " every account" if target.startswith("r-") else ""
+    about_one = name in ("AttachPolicy", "DetachPolicy", "MoveAccount", "RemoveAccountFromOrganization", "CloseAccount")
+    every = " every account" if target.startswith("r-") else " (AWS doesn't say where)" if about_one and not target else ""
     if error:
         return f"{where}: a {'refused' if refused else 'failed'} try to {tried_to}{every}"
     return f"{where}: {done}{every}"
@@ -246,7 +252,9 @@ def message(detail, org, ssm, now=None):
         subject = f"{thing}. Announced? We couldn't check"
         verdict = "We couldn't check whether this was announced. If you don't know why it happened, have it looked into now."
     elif plan and applier(detail.get("userIdentity")) and not error and detail["eventName"] not in NEVER_EXPECTED:
-        subject, verdict = f"{thing}, as announced", f"Expected: {plan}"
+        # What was announced beside what was done, since nothing here compares the two: that is for whoever reads it.
+        subject, verdict = f"{thing}. Announced: {plain(plan)}", f"Expected: {plan}"
+        subject = subject if len(subject) <= 100 else subject[:97] + "..."
     else:
         subject = f"{thing}, and nobody announced it"
         verdict = "NOBODY ANNOUNCED THIS. If you don't know why it happened, have it looked into now."
