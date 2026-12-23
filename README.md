@@ -135,12 +135,40 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family staging: looking, and testing a release
+
+Two roles in the Family account do the everyday work on staging, so that `family-terraform` (administrator there) stays for
+reviewed Terraform applies (`family-stage-operator-roles.tf`). Only the owner's nextjs-ct container, and the host it runs
+on, can take them.
+
+- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, and the logs of the task
+  and of the release function. It changes nothing.
+- **`family-stage-release`** also registers and deregisters task definitions of the family `family`, points that one service
+  at one, and passes the task's own two roles. It reads no logs. **Whoever holds it decides what staging's task runs, so it
+  reaches what that task can, indirectly: staging's secrets, its database and its mail.** IAM can't prevent that. Don't give
+  it to anyone who may not see them. It can also change the service's count, deployment settings and network. Register a
+  definition without tags, and name its full ARN with the revision when you update the service.
+
+Neither can itself read secrets, Terraform's state or the database, move the release tag, open a shell in the task, or reach
+production. Staging's outside alarms are in this repository's account, readable there without either role.
+
+```bash
+A=$(aws ssm get-parameter --name /infra/family --query Parameter.Value --output text | jq -r .account_id)
+# The container's own credentials, as a profile to start from; it has no instance metadata.
+aws configure set profile.box.credential_process "env -u AWS_PROFILE aws configure export-credentials --format process"
+aws configure set profile.family-stage-read.role_arn "arn:aws:iam::${A}:role/family-stage-read"
+aws configure set profile.family-stage-read.source_profile box
+aws --profile family-stage-read --region us-west-1 ecs describe-services --cluster family --services family \
+  --query 'services[0].deployments[].[status,rolloutState,failedTasks,taskDefinition]' --output table
+```
+
 ### Family key broker (A7)
 
 A7 is a step of the Family production plan (`docs/family/PRODUCTION.md` in dolphin-labs-hq/dolphin-labs; A1 there is
 the production accounts, A6 the alert topic, K1 the identity service's first deployment). `family-key-broker.tf`
 holds, per environment, in that environment's own account: the KMS key that encrypts ("wraps") the root keys of
-Family's identity instance, the federation provider and the one role allowed to use the key, and two service control
+Family's identity instance, a second one that people are found by (the instance stores a fingerprint of an address,
+never the address), the federation provider and the one role allowed to use the keys, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
 Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is
@@ -201,6 +229,16 @@ organization's trail records every read and write of a lock (the lock's id, neve
 
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.
+
+### Family identity mail
+
+`family-identity-mail.tf` makes the role with which Family's identity service sends its sign-in codes on staging. It may make
+one call, `ses:SendEmail`, from the one address that Family's API sends from today (`family-account.tf`, `email_sender`). The service
+takes the role with the federation token it already has for its key and its locks, so there is no credential to place.
+
+1. Apply it any time after the key broker. It adds a role and its policy, and changes nothing that exists.
+2. Give the service the `family_identity_mail` output: `AWS_MAIL_ROLE_ARN`, `AWS_MAIL_REGION` and `MAIL_FROM` in
+   `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Until then it sends nothing.
 
 ### Family web staging
 
@@ -319,6 +357,21 @@ Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identit
 
 4. Run dolphin-labs' `deploy-family-identity` workflow again. Its check now runs against the hostname and fails closed.
 
+**Later, before dolphin-labs opens the first route there:** the key that people's app tokens are signed with, beside the federation
+key, which stays as it is.
+
+```bash
+node scripts/family-identity-stage-key.mjs app-token &&
+  scripts/workers-stage-secrets.sh family-identity &&
+  npx --yes wrangler@4.147.0 secret list --name family-identity-stage   # names only: both keys
+```
+
+The first command makes nothing while the service that is deployed doesn't know the key yet, since its check would then refuse every later
+deploy, nor while a deploy is running, which could lose it. Then try again later. If a deploy started in between, list the names again after it,
+and load again if one is missing.
+
+It opens nothing by itself: which routes exist is a setting in dolphin-labs.
+
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
@@ -364,6 +417,36 @@ that approval. Remove the scratch fixture afterwards.
 To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes first, then the hostname. The first
 switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
 `terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
+
+### Lights staging MCP
+
+`lights-mcp-stage.tf` prepares Lights' remote MCP Worker, `lights-mcp-stage` (dolphin-labs `apps/lights/mcp`), so that AI
+agents can use the staging site as the person who connects them.
+
+1. **Apply** (`lights_mcp_stage_enabled` is on). It creates the Access for SaaS (OIDC) application, which admits the family
+   allowlist (`cc_games_allowed`) only, the `lights-mcp-stage-oauth` KV namespace with its id as `LIGHTS_MCP_STAGE_KV_ID`
+   in dolphin-labs' main-only `cloudflare-deploy` environment, and `workers-stage/lights-mcp` (administration only, every
+   value Terraform's). Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false. Then
+   run `scripts/workers-stage-secrets.sh lights-mcp`. It refuses the load unless all eight names are present.
+3. Check the OAuth gate before routing: the application's only policy is `cc_games_allowed`, and a browser signed in
+   outside the allowlist is refused at the application's authorization URL.
+4. **`lights_mcp_stage_routed = true`**, apply. The hostname `lights-mcp-stage.dolphin-labs.dev` goes to the Worker, then an
+   exact-host Access bypass. The site's container gains `LIGHTS_MCP_URL`: run `scripts/workers-stage-secrets.sh lights`
+   after a site deploy has finished, and `/api/health` says `agentServer: on`. The deploy environment gains
+   `LIGHTS_MCP_STAGE_URL`, so start dolphin-labs' workflow again (`gh workflow run deploy-lights-mcp.yml --ref main`): its last
+   step asks the server from outside and must pass.
+
+Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the site's "Connect an Agent" lists the
+houses of the person who signed in and no other.
+
+To withdraw it, take the address off the site first, once no site deploy is running: `wrangler secret delete
+LIGHTS_MCP_URL --name lights-stage`, with the wrangler version, account id and token that `scripts/workers-stage-secrets.sh` uses
+(the loader never deletes a name). `/api/health` then says `agentServer: off`. Set `lights_mcp_stage_routed = false` and apply straight
+after: until then the container still holds the name, and loading `lights` would put it back.
+The first switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
+`terraform apply -replace=random_password.constellation_lights_service`, then load `lights`, `lights-mcp` and
+`constellation-mcp` with `scripts/workers-stage-secrets.sh`, one after the other.
 
 ### Family production sign-in email
 
