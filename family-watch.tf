@@ -263,7 +263,7 @@ resource "aws_lambda_function" "family_watch" {
   handler          = "index.handler"
   runtime          = "python3.12"
   architectures    = ["arm64"]
-  timeout          = 60
+  timeout          = 120
   memory_size      = 128
   filename         = data.archive_file.family_watch.output_path
   source_code_hash = data.archive_file.family_watch.output_base64sha256

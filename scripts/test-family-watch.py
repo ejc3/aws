@@ -313,6 +313,28 @@ class Watch(unittest.TestCase):
             self.assertEqual(aws.metrics, [])
         self.assertEqual(watch.handler({"probe": True}, make=Aws(broken=("events",))), "probe failed")
 
+    def test_the_rule_it_looks_up_may_be_gone(self):
+        class Gone(Exception):
+            response = {"Error": {"Code": "PolicyNotFoundException"}}
+
+        def raising(error):
+            def call(**_):
+                raise error
+            return call
+        aws = Aws()
+        aws.describe_policy = raising(Gone())
+        self.assertEqual(watch.handler(self.ARRIVED, make=aws), "probe counted")
+        aws.describe_policy = raising(RuntimeError("AWS doesn't answer"))
+        self.assertEqual(watch.handler(self.ARRIVED, make=aws), "probe failed")
+
+    def test_services_that_hang_leave_time_for_the_message(self):
+        """Four lookups and the message, each tried twice and answered by none, inside the function's time and the queue's."""
+        waits, seconds = watch.PATIENCE, int(re.search(r"^  timeout\s+= (\d+)", TF, re.M)[1])
+        self.assertLess(5 * waits["retries"]["total_max_attempts"] * (waits["connect_timeout"] + waits["read_timeout"] + 2), seconds)
+        hidden = int(re.search(r"VisibilityTimeout=(\d+)", (ROOT / "scripts/family-watch.py").read_text())[1])
+        self.assertGreater(hidden, seconds)
+        self.assertGreater(waits["read_timeout"], int(re.search(r"WaitTimeSeconds=(\d+)", (ROOT / "scripts/family-watch.py").read_text())[1]))
+
     def test_what_got_stuck_is_reported_by_the_next_hour(self):
         change = event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"})
         stuck = {"east": [json.dumps(change)], "west": [json.dumps(self.ARRIVED)],
@@ -326,6 +348,15 @@ class Watch(unittest.TestCase):
         aws = Aws(waiting={"failed": ["not JSON", "[]", json.dumps(senseless)], "east": [json.dumps(change)]})
         self.assertEqual((watch.handler(self.ARRIVED, make=Aws(POLICIES)), watch.handler(self.ARRIVED, make=self.known(aws))), ("probe counted",) * 2)
         self.assertEqual((len(aws.sent), aws.waiting), (4, {"failed": [], "east": []}))
+        # a probe that got lost is no change
+        lost = [json.dumps({"requestPayload": {"probe": True}}), json.dumps({"requestPayload": self.ARRIVED})]
+        aws = Aws(POLICIES, waiting={"failed": lost})
+        self.assertEqual(watch.handler(self.ARRIVED, make=aws), "probe counted")
+        self.assertEqual((aws.sent, aws.waiting), ([], {"failed": []}))
+        # while a lookup fails, what waits is reported all the same
+        aws = Aws(broken=("ssm", "organizations"), waiting={"east": [json.dumps(change)]})
+        self.assertEqual(watch.handler(self.ARRIVED, make=aws), "probe failed")
+        self.assertEqual((len(aws.sent), aws.waiting, aws.metrics), (1, {"east": []}, []))
         # and one that still can't be sent stays, and keeps the probe from counting
         aws = Aws(POLICIES, waiting={"east": [json.dumps(change)]})
         aws.publish = lambda **_: (_ for _ in ()).throw(RuntimeError("refused"))

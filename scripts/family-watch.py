@@ -59,9 +59,14 @@ RULES = {
 }
 
 
+# A service that takes the call and doesn't answer must cost seconds: all lookups and the message fit in the function's two minutes.
+PATIENCE = {"connect_timeout": 2, "read_timeout": 5, "retries": {"total_max_attempts": 2, "mode": "standard"}}
+
+
 def client(service, region=None):
     import boto3  # lazily: the offline tests run without it
-    return boto3.client(service, region_name=region) if region else boto3.client(service)
+    from botocore.config import Config
+    return boto3.client(service, region_name=region, config=Config(**PATIENCE))
 
 
 def when(text):
@@ -241,8 +246,13 @@ def ready(make):
     """Raises unless everything a report needs answers now."""
     make("sns").get_topic_attributes(TopicArn=TOPIC)
     make("ssm").get_parameter_history(Name=ANNOUNCED, MaxResults=1)
-    make("organizations").describe_policy(PolicyId=A_RULE)
-    make("organizations").list_targets_for_policy(PolicyId=A_RULE, MaxResults=1)
+    organizations = make("organizations")
+    try:
+        organizations.describe_policy(PolicyId=A_RULE)
+        organizations.list_targets_for_policy(PolicyId=A_RULE, MaxResults=1)
+    except Exception as error:  # noqa: BLE001
+        if (getattr(error, "response", None) or {}).get("Error", {}).get("Code") != "PolicyNotFoundException":
+            raise  # that the rule is gone is an answer
 
 
 def unstick(make):
@@ -253,7 +263,7 @@ def unstick(make):
         queue = make("sqs", region)
         for _ in range(10):
             # with a wait SQS asks all its servers; without one it may say that there is nothing when there is
-            waiting = queue.receive_message(QueueUrl=url, MaxNumberOfMessages=10, VisibilityTimeout=120, WaitTimeSeconds=2).get("Messages") or []
+            waiting = queue.receive_message(QueueUrl=url, MaxNumberOfMessages=10, VisibilityTimeout=180, WaitTimeSeconds=2).get("Messages") or []
             for one in waiting:
                 try:
                     body = json.loads(one["Body"])
@@ -261,7 +271,7 @@ def unstick(make):
                 except (AttributeError, ValueError):
                     event = {"id": one.get("MessageId")}
                 try:
-                    if event.get("source") != PROBE:
+                    if event.get("source") != PROBE and not event.get("probe"):
                         report(event, make)
                     queue.delete_message(QueueUrl=url, ReceiptHandle=one["ReceiptHandle"])
                 except Exception as error:  # noqa: BLE001
@@ -280,8 +290,10 @@ def handler(event, _context=None, make=client):
             answer = make("events", PROBE_REGION).put_events(Entries=[{"Source": PROBE, "DetailType": "probe", "Detail": "{}"}])
             return "probe not taken" if answer.get("FailedEntryCount") else "probe sent"
         if event.get("source") == PROBE:
-            ready(make)
-            unstick(make)
+            try:
+                unstick(make)  # first: a report goes out with less while a lookup fails
+            finally:
+                ready(make)
             make("cloudwatch").put_metric_data(Namespace="Family/Watch", MetricData=[{"MetricName": "ProbeArrived", "Value": 1, "Unit": "Count"}])
             return "probe counted"
     except Exception as error:  # noqa: BLE001
