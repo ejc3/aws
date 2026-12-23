@@ -176,9 +176,16 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_peopl
   depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
 
   lifecycle {
+    # Signing in and one's own account, by name. All others are refused, the ones added to the service later too: under v1/groups, for
+    # one, lies destroying a household.
     precondition {
-      condition     = can(regex("^v1/[a-z]+(/[a-z-]+)*$", each.value)) && !can(regex("^v1/(operator|keys|rows|family)(/|$)", each.value))
-      error_message = "An address of the service under v1/, by its own name: no wildcard, and none of an operator, a key, an app's rows or Family's server."
+      condition     = can(regex("^v1/(signin|signup|refresh|signout|stepup|tokens|me|notices|sessions|birth|emails)(/[a-z-]+)*$", each.value))
+      error_message = "Only an address for signing in or for one's own account may be named here. Another is a reviewed change of this rule."
+    }
+    # or taking one off the list would leave it open under the other
+    precondition {
+      condition     = !anytrue([for other in local.family_identity_stage_people_paths : startswith(each.value, "${other}/")])
+      error_message = "This address lies under another one on the list, which opens it already."
     }
   }
 }

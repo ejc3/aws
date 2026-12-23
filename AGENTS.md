@@ -2410,7 +2410,8 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   website can't sign in there. It is empty. The owner agreed on 2026-12-23: staging only, only the few that the app needs, one by one. Each
   still checks a person's own sign-in or a mailed code, with limits on how often anyone may try. **Before one is named:** dolphin-labs has it open,
   its refusals are tested on staging behind the sign-in, the limits per visitor and per address are proven, and its check after a deploy expects
-  it. Production, an operator's or a key's address is a new question to the owner, and a precondition refuses the latter two. Taking a name off
+  it. Production, or an address of an operator, a key or a household, is a new question to the owner. Preconditions refuse all but signing in
+  and one's own account, and an address that lies under another on the list. Taking a name off
   the list is the way back.
 - **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` too, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
