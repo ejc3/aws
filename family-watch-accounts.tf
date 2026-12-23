@@ -4,24 +4,21 @@
 # outside. Inside the accounts, a change of whom a role trusts or of what it may do opens production, and one setting of the mail
 # service keeps a copy of every message sent, sign-in codes included. Nothing told anybody of either.
 #
-# WHAT:
-#   the organization's trail writes what was done -> S3 names each new file of the two accounts -> scripts/family-watch-accounts.py
-#     -> one plain sentence, on the topic of the other security messages. What one apply changes comes as one message.
-#   a try in the main account at one of their applying roles that AWS refused is recorded only there -> part one's bus -> the same
-#   function. A flood of refused or failed tries is a few messages and, after the hour, a count.
-#   two rules of the organization refuse changes of mail settings by anybody but an apply (production), and keeping copies of mail
+# WHAT: the organization's trail writes a file -> S3 names it -> family-watch-accounts-read keeps what matters in a table
+#   -> every 5 minutes family-watch-accounts-send makes at most two messages an account of it, on the topic of the other security
+#   messages (scripts/family-watch-accounts.py says what matters, and when a message goes).
+#   Two rules of the organization refuse changes of mail settings by anybody but an apply (production), and keeping copies of mail
 #   by anybody at all (production and staging). A daily look into both says so if something keeps mail or passes it on all the same.
-# It is all in the main account, where the record is, so that nobody in Family's accounts can silence it. The two roles it looks
-# with list and describe what is set up in the mail service, and nothing else.
+# All of it is in the main account, where the record is, so that nobody in Family's accounts can silence it.
 #
-# IF THIS STOPS: a file it can't deal with waits in its own queue, is tried every hour, and an alarm is on while one waits.
-# Another alarm goes off when no file of an account was read for 6 hours (the jumpbox's plans make records all the time), and one
-# when the run that sends an apply's message hasn't worked for an hour.
+# IF THIS STOPS: every hour the sender takes on a role without any rights in both accounts. AWS records that there, and the reader
+# counts that very record. No such record for 4 hours is an alarm, whichever part of the way failed. Another alarm sees that the sender
+# hasn't worked for an hour, and one that a file waits in the queue for what failed, where it is tried every hour.
 #
 # It reports; the two rules above are all that it stops. Whoever administers the main account can switch it all off.
 #
-# COST: about $1.50 a month: 3 metrics ($0.90), 4 alarms ($0.40), and under $0.30 for the function, its table, its queue, reading
-# the files and decrypting them, at up to some tens of thousands of files a month.
+# COST: about $2 a month, computed: 3 metrics ($0.90), 4 alarms on 5 metrics ($0.50), listening to the queue ($0.26), and under $0.40 for
+# the functions, the table, reading the files and decrypting them, at up to some tens of thousands of files a month.
 
 locals {
   family_watch_trail = {
@@ -35,54 +32,18 @@ locals {
     production = [local.family_production_appliers.bootstrap_role_name, basename(module.family_prod_account.terraform_role_arn)]
     backup     = [local.family_production_appliers.bootstrap_role_name, basename(module.family_backup_account.terraform_role_arn)]
   }
-  # Whether the three alarms about silence tell anybody. Off for the first apply: with no record read and no run counted yet they
-  # would go off at once, on the owner's phone. On in the next change, once TrailRead of both accounts and Collected have values.
+  # Whether the three alarms about silence tell anybody. Off for the first apply: with nothing counted yet they would go off at once,
+  # on the owner's phone. On in the next change, once HeartbeatRead of both accounts and SenderRan have values.
   family_watch_accounts_armed = false
 
-  # By name, not from the roles: the roles are made after the notification, and the function comes before it.
+  # By name, not from the roles: they are made after the trail is being read, and the functions come before that.
+  family_watch_heartbeat_name   = "family-watch-heartbeat"
+  family_watch_heartbeats       = { for name, id in local.family_watch_trail : name => "arn:aws:iam::${id}:role/${local.family_watch_heartbeat_name}" }
   family_watch_mail_reader_name = "family-watch-mail-read"
   family_watch_mail_readers = {
     production = "arn:aws:iam::${module.family_prod_account.account_id}:role/${local.family_watch_mail_reader_name}"
     staging    = "arn:aws:iam::${module.family_account.account_id}:role/${local.family_watch_mail_reader_name}"
   }
-
-  # ---------------------------------------------------------------- refused tries from the main account
-  # In us-west-1, where the applies and the work are, and us-east-1, the old global endpoint's. A try through another Region's
-  # STS endpoint is recorded there, and is not seen.
-  # AWS puts a refused try in the main account's records only. The role or account they were at is in errorMessage, and often nowhere
-  # else. EventBridge gives a rule reading calls, which these are, only in this state, on both buses.
-  family_watch_tries_state = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
-  family_watch_applying_role_arns = flatten([for name, id in local.family_watch_trail :
-  [for role in local.family_watch_appliers[name] : "arn:aws:iam::${id}:role/${role}"]])
-  family_watch_root_arns = [for id in values(local.family_watch_trail) : "arn:aws:iam::${id}:root"]
-  # An AssumeRole only if AWS refused it or it failed. An AssumeRoot of either account however it went: its target is named by
-  # account or by root's ARN.
-  family_watch_tries_pattern = jsonencode({
-    source        = ["aws.sts"]
-    "detail-type" = ["AWS API Call via CloudTrail"]
-    detail = {
-      "$or" = [
-        {
-          eventName    = ["AssumeRole"]
-          errorCode    = [{ exists = true }]
-          errorMessage = [for arn in local.family_watch_applying_role_arns : { wildcard = "*${arn}*" }]
-        },
-        {
-          eventName         = ["AssumeRole"]
-          errorCode         = [{ exists = true }]
-          requestParameters = { roleArn = local.family_watch_applying_role_arns }
-        },
-        {
-          eventName         = ["AssumeRoot"]
-          requestParameters = { targetPrincipal = concat(values(local.family_watch_trail), local.family_watch_root_arns) }
-        },
-        {
-          eventName    = ["AssumeRoot"]
-          errorMessage = [for arn in local.family_watch_root_arns : { wildcard = "*${arn}*" }]
-        },
-      ]
-    }
-  })
 
   # ---------------------------------------------------------------- the two rules about mail
   # What production's apply uses: these two roles. Family's service itself only sends (ses:SendEmail).
@@ -211,13 +172,13 @@ resource "aws_organizations_policy_attachment" "family_mail_keeps_no_copy" {
   target_id = each.value
 }
 
-# ---------------------------------------------------------------- the roles the daily look is made with
+# ---------------------------------------------------------------- the roles the sender takes on in Family's accounts
 locals {
-  family_watch_mail_read_trust = jsonencode({
+  family_watch_sender_trust = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { AWS = aws_iam_role.family_watch_accounts.arn }
+      Principal = { AWS = aws_iam_role.family_watch_accounts["send"].arn }
       Action    = "sts:AssumeRole"
     }]
   })
@@ -244,10 +205,10 @@ locals {
 resource "aws_iam_role" "family_watch_mail_read_production" {
   provider           = aws.family_prod
   name               = local.family_watch_mail_reader_name
-  description        = "Lets the main account's family-watch-accounts see whether copies of mail are kept (ejc3/aws family-watch-accounts.tf)"
-  assume_role_policy = local.family_watch_mail_read_trust
-  # After the trail is being read: making a role in production is itself reported, and the record of the apply's session has to
-  # be read for it to be known as the apply's.
+  description        = "Lets the main account's family-watch-accounts-send see whether copies of mail are kept (ejc3/aws family-watch-accounts.tf)"
+  assume_role_policy = local.family_watch_sender_trust
+  # After the trail is being read: making a role in production is itself reported, and the record of the apply's session has to be
+  # read for it to be known as the jumpbox's.
   depends_on = [aws_s3_bucket_notification.security_audit]
 }
 
@@ -261,8 +222,8 @@ resource "aws_iam_role_policy" "family_watch_mail_read_production" {
 resource "aws_iam_role" "family_watch_mail_read_staging" {
   provider           = aws.family
   name               = local.family_watch_mail_reader_name
-  description        = "Lets the main account's family-watch-accounts see whether copies of mail are kept (ejc3/aws family-watch-accounts.tf)"
-  assume_role_policy = local.family_watch_mail_read_trust
+  description        = "Lets the main account's family-watch-accounts-send see whether copies of mail are kept (ejc3/aws family-watch-accounts.tf)"
+  assume_role_policy = local.family_watch_sender_trust
 }
 
 resource "aws_iam_role_policy" "family_watch_mail_read_staging" {
@@ -272,7 +233,50 @@ resource "aws_iam_role_policy" "family_watch_mail_read_staging" {
   policy   = local.family_watch_mail_read_policy
 }
 
-# ---------------------------------------------------------------- the function
+# Without any rights: that AWS records the taking of it is all it is for.
+resource "aws_iam_role" "family_watch_heartbeat_production" {
+  provider           = aws.family_prod
+  name               = local.family_watch_heartbeat_name
+  description        = "No rights. The main account's family-watch-accounts-send takes it on every hour, to see that this is recorded (ejc3/aws family-watch-accounts.tf)"
+  assume_role_policy = local.family_watch_sender_trust
+  depends_on         = [aws_s3_bucket_notification.security_audit]
+}
+
+resource "aws_iam_role" "family_watch_heartbeat_backup" {
+  provider           = aws.family_backup
+  name               = local.family_watch_heartbeat_name
+  description        = "No rights. The main account's family-watch-accounts-send takes it on every hour, to see that this is recorded (ejc3/aws family-watch-accounts.tf)"
+  assume_role_policy = local.family_watch_sender_trust
+  depends_on         = [aws_s3_bucket_notification.security_audit]
+}
+
+# ---------------------------------------------------------------- the table
+# A row for each thing to tell, by account and event id, for 14 days. While it isn't told it is in the index too, by account. Beside
+# them who took each session of an applying role, and what the last hour's messages held.
+resource "aws_dynamodb_table" "family_watch_accounts" {
+  name         = "family-watch-accounts"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
+  attribute {
+    name = "id"
+    type = "S"
+  }
+  attribute {
+    name = "untold"
+    type = "S"
+  }
+  global_secondary_index {
+    name            = "untold"
+    hash_key        = "untold"
+    projection_type = "ALL"
+  }
+  ttl {
+    attribute_name = "expires"
+    enabled        = true
+  }
+}
+
+# ---------------------------------------------------------------- the two functions, from one zip
 data "archive_file" "family_watch_accounts" {
   type        = "zip"
   output_path = "${path.module}/.terraform/family-watch-accounts.zip"
@@ -286,29 +290,60 @@ data "archive_file" "family_watch_accounts" {
   }
 }
 
-# What was sent and the applying roles' sessions, for a day; what an apply has changed until its message is sent; and what was
-# counted in an hour until that is said.
-resource "aws_dynamodb_table" "family_watch_accounts" {
-  name         = "family-watch-accounts"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "pk"
-  range_key    = "sk"
-  attribute {
-    name = "pk"
-    type = "S"
-  }
-  attribute {
-    name = "sk"
-    type = "S"
-  }
-  ttl {
-    attribute_name = "expires"
-    enabled        = true
+locals {
+  family_watch_accounts_functions = {
+    read = {
+      handler = "index.reader"
+      memory  = 1024 # a file can hold 50 MB unpacked
+      timeout = 300
+      only    = null
+      rights = [
+        {
+          Effect   = "Allow"
+          Action   = "s3:GetObject"
+          Resource = [for prefix in values(local.family_watch_trail_prefixes) : "${aws_s3_bucket.security_audit.arn}/${prefix}*"]
+        },
+        {
+          # Only as S3 reading a file for this role.
+          Effect    = "Allow"
+          Action    = "kms:Decrypt"
+          Resource  = aws_kms_key.security_cloudtrail.arn
+          Condition = { StringEquals = { "kms:ViaService" = "s3.${var.aws_region}.amazonaws.com" } }
+        },
+        { Effect = "Allow", Action = "dynamodb:PutItem", Resource = aws_dynamodb_table.family_watch_accounts.arn },
+        {
+          Effect   = "Allow"
+          Action   = ["sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:SendMessage"]
+          Resource = aws_sqs_queue.family_watch_accounts_failed.arn
+        },
+      ]
+    }
+    send = {
+      handler = "index.sender"
+      memory  = 512
+      timeout = 240
+      only    = 1 # one run at a time: what it reads of the last hour's messages and writes back is then its own
+      rights = [
+        {
+          Effect   = "Allow"
+          Action   = ["dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"]
+          Resource = [aws_dynamodb_table.family_watch_accounts.arn, "${aws_dynamodb_table.family_watch_accounts.arn}/index/untold"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = "sts:AssumeRole"
+          Resource = concat(values(local.family_watch_mail_readers), values(local.family_watch_heartbeats))
+        },
+        { Effect = "Allow", Action = "ssm:GetParameterHistory", Resource = aws_ssm_parameter.family_watch_announced.arn },
+        { Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:Publish"], Resource = aws_sns_topic.cost_alerts.arn },
+      ]
+    }
   }
 }
 
 resource "aws_iam_role" "family_watch_accounts" {
-  name = "family-watch-accounts"
+  for_each = toset(["read", "send"])
+  name     = "family-watch-accounts-${each.key}"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -320,46 +355,18 @@ resource "aws_iam_role" "family_watch_accounts" {
 }
 
 resource "aws_cloudwatch_log_group" "family_watch_accounts" {
-  name              = "/aws/lambda/family-watch-accounts"
+  for_each          = toset(["read", "send"])
+  name              = "/aws/lambda/family-watch-accounts-${each.key}"
   retention_in_days = 90
 }
 
 resource "aws_iam_role_policy" "family_watch_accounts" {
-  name = "read-the-two-accounts-records-and-report"
-  role = aws_iam_role.family_watch_accounts.id
+  for_each = local.family_watch_accounts_functions
+  name     = "what-it-does"
+  role     = aws_iam_role.family_watch_accounts[each.key].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = "s3:GetObject"
-        Resource = [for prefix in values(local.family_watch_trail_prefixes) : "${aws_s3_bucket.security_audit.arn}/${prefix}*"]
-      },
-      {
-        # Only as S3 reading a file for this role.
-        Effect    = "Allow"
-        Action    = "kms:Decrypt"
-        Resource  = aws_kms_key.security_cloudtrail.arn
-        Condition = { StringEquals = { "kms:ViaService" = "s3.${var.aws_region}.amazonaws.com" } }
-      },
-      { Effect = "Allow", Action = "sts:AssumeRole", Resource = values(local.family_watch_mail_readers) },
-      { Effect = "Allow", Action = "ssm:GetParameterHistory", Resource = aws_ssm_parameter.family_watch_announced.arn },
-      { Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:Publish"], Resource = aws_sns_topic.cost_alerts.arn },
-      {
-        Effect   = "Allow"
-        Action   = ["sqs:DeleteMessage", "sqs:ReceiveMessage", "sqs:SendMessage"]
-        Resource = aws_sqs_queue.family_watch_accounts_failed.arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["sqs:DeleteMessage", "sqs:ReceiveMessage"]
-        Resource = aws_sqs_queue.family_watch_accounts_east.arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"]
-        Resource = aws_dynamodb_table.family_watch_accounts.arn
-      },
+    Statement = concat(each.value.rights, [
       {
         Effect    = "Allow"
         Action    = "cloudwatch:PutMetricData"
@@ -369,24 +376,22 @@ resource "aws_iam_role_policy" "family_watch_accounts" {
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.family_watch_accounts.arn}:*"
+        Resource = "${aws_cloudwatch_log_group.family_watch_accounts[each.key].arn}:*"
       },
-    ]
+    ])
   })
 }
 
 resource "aws_lambda_function" "family_watch_accounts" {
-  function_name = "family-watch-accounts"
-  role          = aws_iam_role.family_watch_accounts.arn
-  handler       = "index.handler"
-  runtime       = "python3.12"
-  architectures = ["arm64"]
-  timeout       = 120
-  memory_size   = 256
-  # One run at a time: what a run reads from the table and writes back (an hour's count, what is being sent) is then its own.
-  # What arrives meanwhile waits in Lambda's queue and is tried again, for up to 6 hours (below). The clock can't starve the
-  # files: its runs take at most 2 minutes of every 5, and 2 of every hour.
-  reserved_concurrent_executions = 1
+  for_each                       = local.family_watch_accounts_functions
+  function_name                  = "family-watch-accounts-${each.key}"
+  role                           = aws_iam_role.family_watch_accounts[each.key].arn
+  handler                        = each.value.handler
+  runtime                        = "python3.12"
+  architectures                  = ["arm64"]
+  timeout                        = each.value.timeout
+  memory_size                    = each.value.memory
+  reserved_concurrent_executions = each.value.only
   filename                       = data.archive_file.family_watch_accounts.output_path
   source_code_hash               = data.archive_file.family_watch_accounts.output_base64sha256
   environment {
@@ -399,20 +404,20 @@ resource "aws_lambda_function" "family_watch_accounts" {
       JUMPBOXES           = jsonencode([for arn in local.family_admin_instances : basename(arn)])
       MAIL_READERS        = jsonencode(local.family_watch_mail_readers)
       MAIL_REGION         = local.family_primary_region
+      HEARTBEAT           = local.family_watch_heartbeat_name
       TABLE               = aws_dynamodb_table.family_watch_accounts.name
-      FAILED_QUEUE        = aws_sqs_queue.family_watch_accounts_failed.url
-      EAST_QUEUE          = aws_sqs_queue.family_watch_accounts_east.url
       PEOPLE              = jsonencode({ (aws_iam_role.jumpbox_admin[0].name) = "the owner's jumpbox" })
     }
   }
-  tags       = { Name = "family-watch-accounts" }
+  tags       = { Name = "family-watch-accounts-${each.key}" }
   depends_on = [aws_cloudwatch_log_group.family_watch_accounts, aws_iam_role_policy.family_watch_accounts]
 }
 
+# ---------------------------------------------------------------- the reader: each new file, and what failed
 resource "aws_lambda_permission" "family_watch_accounts_trail" {
   statement_id   = "AllowTheTrailBucket"
   action         = "lambda:InvokeFunction"
-  function_name  = aws_lambda_function.family_watch_accounts.function_name
+  function_name  = aws_lambda_function.family_watch_accounts["read"].function_name
   principal      = "s3.amazonaws.com"
   source_arn     = aws_s3_bucket.security_audit.arn
   source_account = data.aws_caller_identity.current.account_id
@@ -425,7 +430,7 @@ resource "aws_s3_bucket_notification" "security_audit" {
     for_each = local.family_watch_trail_prefixes
     content {
       id                  = "family-watch-${lambda_function.key}"
-      lambda_function_arn = aws_lambda_function.family_watch_accounts.arn
+      lambda_function_arn = aws_lambda_function.family_watch_accounts["read"].arn
       events              = ["s3:ObjectCreated:*"]
       filter_prefix       = lambda_function.value
       filter_suffix       = ".json.gz"
@@ -434,194 +439,85 @@ resource "aws_s3_bucket_notification" "security_audit" {
   depends_on = [aws_lambda_permission.family_watch_accounts_trail]
 }
 
-# What could not be dealt with after three tries, until an hourly run does it.
-resource "aws_sqs_queue" "family_watch_accounts_failed" {
-  name                      = "family-watch-accounts-failed"
-  message_retention_seconds = 1209600
-  sqs_managed_sse_enabled   = true
-}
-
 resource "aws_lambda_function_event_invoke_config" "family_watch_accounts" {
-  function_name                = aws_lambda_function.family_watch_accounts.function_name
+  function_name                = aws_lambda_function.family_watch_accounts["read"].function_name
   maximum_retry_attempts       = 2
-  maximum_event_age_in_seconds = 21600 # as long as Lambda allows: one that found the function busy is not given up
+  maximum_event_age_in_seconds = 21600
   destination_config {
     on_failure { destination = aws_sqs_queue.family_watch_accounts_failed.arn }
   }
 }
 
-# ---------------------------------------------------------------- the main account's refused tries, by part one's bus
-resource "aws_cloudwatch_event_rule" "family_watch_tries_east" {
-  provider      = aws.dr
-  name          = "family-watch-tries"
-  description   = "Refused tries at Family's applying roles, and takings of root there, to the bus family-watch in ${var.aws_region}"
-  event_pattern = local.family_watch_tries_pattern
-  state         = local.family_watch_tries_state
+# What couldn't be dealt with after three tries. The reader gets it back from here, each by itself. One that fails again stays, hidden
+# for an hour, and is then tried again, for 14 days.
+resource "aws_sqs_queue" "family_watch_accounts_failed" {
+  name                       = "family-watch-accounts-failed"
+  message_retention_seconds  = 1209600
+  visibility_timeout_seconds = 3600
+  sqs_managed_sse_enabled    = true
 }
 
-resource "aws_cloudwatch_event_rule" "family_watch_tries_home" {
-  name          = "family-watch-tries"
-  description   = "Refused tries at Family's applying roles, and takings of root there, to the bus family-watch"
-  event_pattern = local.family_watch_tries_pattern
-  state         = local.family_watch_tries_state
+resource "aws_lambda_event_source_mapping" "family_watch_accounts_failed" {
+  event_source_arn = aws_sqs_queue.family_watch_accounts_failed.arn
+  function_name    = aws_lambda_function.family_watch_accounts["read"].arn
+  batch_size       = 1
 }
 
-resource "aws_iam_role" "family_watch_tries_forward" {
-  name = "family-watch-tries-forward"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "events.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-      Condition = {
-        StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
-        ArnEquals = { "aws:SourceArn" = [aws_cloudwatch_event_rule.family_watch_tries_east.arn,
-        aws_cloudwatch_event_rule.family_watch_tries_home.arn] }
-      }
-    }]
-  })
-}
-
-resource "aws_iam_role_policy" "family_watch_tries_forward" {
-  name = "to-the-family-watch-bus"
-  role = aws_iam_role.family_watch_tries_forward.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = "events:PutEvents"
-      Resource = aws_cloudwatch_event_bus.family_watch.arn
-    }]
-  })
-}
-
-resource "aws_cloudwatch_event_target" "family_watch_tries_east" {
-  provider  = aws.dr
-  rule      = aws_cloudwatch_event_rule.family_watch_tries_east.name
-  target_id = "family-watch-bus"
-  arn       = aws_cloudwatch_event_bus.family_watch.arn
-  role_arn  = aws_iam_role.family_watch_tries_forward.arn
-  dead_letter_config { arn = aws_sqs_queue.family_watch_accounts_east.arn }
-  depends_on = [aws_iam_role_policy.family_watch_tries_forward, aws_sqs_queue_policy.family_watch_accounts_east]
-}
-
-resource "aws_cloudwatch_event_target" "family_watch_tries_home" {
-  rule      = aws_cloudwatch_event_rule.family_watch_tries_home.name
-  target_id = "family-watch-bus"
-  arn       = aws_cloudwatch_event_bus.family_watch.arn
-  role_arn  = aws_iam_role.family_watch_tries_forward.arn
-  dead_letter_config { arn = aws_sqs_queue.family_watch_accounts_failed.arn }
-  depends_on = [aws_iam_role_policy.family_watch_tries_forward, aws_sqs_queue_policy.family_watch_accounts_failed]
-}
-
-resource "aws_cloudwatch_event_rule" "family_watch_tries" {
-  name           = "family-watch-tries"
-  event_bus_name = aws_cloudwatch_event_bus.family_watch.name
-  event_pattern  = local.family_watch_tries_pattern
-  state          = local.family_watch_tries_state
-}
-
-resource "aws_cloudwatch_event_target" "family_watch_tries" {
-  event_bus_name = aws_cloudwatch_event_bus.family_watch.name
-  rule           = aws_cloudwatch_event_rule.family_watch_tries.name
-  target_id      = "family-watch-accounts"
-  arn            = aws_lambda_function.family_watch_accounts.arn
-  dead_letter_config { arn = aws_sqs_queue.family_watch_accounts_failed.arn }
-  depends_on = [aws_sqs_queue_policy.family_watch_accounts_failed]
-}
-
-resource "aws_lambda_permission" "family_watch_accounts_tries" {
-  statement_id  = "AllowEventBridge-tries"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.family_watch_accounts.function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.family_watch_tries.arn
-}
-
-resource "aws_sqs_queue_policy" "family_watch_accounts_failed" {
-  queue_url = aws_sqs_queue.family_watch_accounts_failed.url
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "events.amazonaws.com" }
-      Action    = "sqs:SendMessage"
-      Resource  = aws_sqs_queue.family_watch_accounts_failed.arn
-      Condition = { ArnEquals = { "aws:SourceArn" = [aws_cloudwatch_event_rule.family_watch_tries_home.arn,
-      aws_cloudwatch_event_rule.family_watch_tries.arn] } }
-    }]
-  })
-}
-
-resource "aws_sqs_queue" "family_watch_accounts_east" {
-  provider                  = aws.dr
-  name                      = "family-watch-accounts-undelivered"
-  message_retention_seconds = 1209600
-  sqs_managed_sse_enabled   = true
-}
-
-resource "aws_sqs_queue_policy" "family_watch_accounts_east" {
-  provider  = aws.dr
-  queue_url = aws_sqs_queue.family_watch_accounts_east.url
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "events.amazonaws.com" }
-      Action    = "sqs:SendMessage"
-      Resource  = aws_sqs_queue.family_watch_accounts_east.arn
-      Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.family_watch_tries_east.arn } }
-    }]
-  })
-}
-
-# ---------------------------------------------------------------- what runs by the clock
+# ---------------------------------------------------------------- the sender's clock
 locals {
-  family_watch_accounts_runs = {
-    collect = "rate(5 minutes)" # send the message of an apply that has gone quiet
-    retry   = "rate(1 hour)"    # try again what waits in the queue
-    mail    = "rate(1 day)"     # are copies of mail being kept
+  family_watch_accounts_clock = {
+    messages  = "rate(5 minutes)"
+    heartbeat = "rate(1 hour)" # take on the role without rights
+    mail      = "rate(1 day)"  # are copies of mail being kept
   }
+  # A run for each account, so that one that fails is tried again alone.
+  family_watch_accounts_runs = merge(
+    { messages = { rule = "messages", input = {} } },
+    { for name, arn in local.family_watch_heartbeats : "heartbeat-${name}" => { rule = "heartbeat", input = { heartbeat = arn } } },
+    { for name in keys(local.family_watch_mail_readers) : "mail-${name}" => { rule = "mail", input = { mail = name } } },
+  )
 }
 
 resource "aws_cloudwatch_event_rule" "family_watch_accounts" {
-  for_each            = local.family_watch_accounts_runs
+  for_each            = local.family_watch_accounts_clock
   name                = "family-watch-accounts-${each.key}"
   schedule_expression = each.value
 }
 
 resource "aws_cloudwatch_event_target" "family_watch_accounts" {
   for_each  = local.family_watch_accounts_runs
-  rule      = aws_cloudwatch_event_rule.family_watch_accounts[each.key].name
-  target_id = "family-watch-accounts"
-  arn       = aws_lambda_function.family_watch_accounts.arn
-  input     = jsonencode({ (each.key) = true })
-  # Not before the daily look has what it looks with.
-  depends_on = [aws_iam_role_policy.family_watch_mail_read_production, aws_iam_role_policy.family_watch_mail_read_staging]
+  rule      = aws_cloudwatch_event_rule.family_watch_accounts[each.value.rule].name
+  target_id = each.key
+  arn       = aws_lambda_function.family_watch_accounts["send"].arn
+  input     = jsonencode(each.value.input)
+  # Not before there is what it looks with and takes on.
+  depends_on = [
+    aws_iam_role.family_watch_heartbeat_backup, aws_iam_role.family_watch_heartbeat_production,
+    aws_iam_role_policy.family_watch_mail_read_production, aws_iam_role_policy.family_watch_mail_read_staging,
+  ]
 }
 
-resource "aws_lambda_permission" "family_watch_accounts_runs" {
-  for_each      = local.family_watch_accounts_runs
+resource "aws_lambda_permission" "family_watch_accounts_clock" {
+  for_each      = local.family_watch_accounts_clock
   statement_id  = "AllowEventBridge-${each.key}"
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.family_watch_accounts.function_name
+  function_name = aws_lambda_function.family_watch_accounts["send"].function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.family_watch_accounts[each.key].arn
 }
 
 # ---------------------------------------------------------------- is it still looking
-resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_unread" {
+resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_heartbeat" {
   for_each            = local.family_watch_trail
-  alarm_name          = "family-watch-accounts-${each.key}-unread"
-  alarm_description   = "No record of Family's ${each.key} account was read for 6 hours, so what is done there may not be reported. The jumpbox's plans make records all the time. See family-watch-accounts.tf."
+  alarm_name          = "family-watch-accounts-${each.key}-unseen"
+  alarm_description   = "What is done in Family's ${each.key} account may not be reported now. This check takes on a role there every hour, and has read no record of that for 4 hours. See family-watch-accounts.tf."
   namespace           = "Family/Watch"
-  metric_name         = "TrailRead"
+  metric_name         = "HeartbeatRead"
   dimensions          = { Account = each.key }
   statistic           = "Sum"
   period              = 3600
-  evaluation_periods  = 6
-  datapoints_to_alarm = 6
+  evaluation_periods  = 4
+  datapoints_to_alarm = 4
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
@@ -630,11 +526,11 @@ resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_unread" {
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
 }
 
-resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_collect" {
-  alarm_name          = "family-watch-accounts-collect-silent"
-  alarm_description   = "What an apply changes in Family's accounts may not be reported now: the run that sends that message has not worked for an hour. See family-watch-accounts.tf."
+resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_sender" {
+  alarm_name          = "family-watch-accounts-sender-silent"
+  alarm_description   = "What is done in Family's production and backup accounts may not be reported now: the run that sends the messages has not worked for an hour. See family-watch-accounts.tf."
   namespace           = "Family/Watch"
-  metric_name         = "Collected"
+  metric_name         = "SenderRan"
   statistic           = "Sum"
   period              = 900
   evaluation_periods  = 4
@@ -647,19 +543,33 @@ resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_collect" {
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
 }
 
-# One file that can't be read says nothing to the alarm above, since others are read. It waits here. On from the first apply:
-# only a failure puts anything in the queue. No message when it clears, so that a new one doesn't announce that it is fine.
+# On from the first apply: only a failure puts anything in the queue. No message when it clears, so that a new one doesn't announce
+# that it is fine. What is being tried, or hidden until it is tried again, counts too.
 resource "aws_cloudwatch_metric_alarm" "family_watch_accounts_failed" {
   alarm_name          = "family-watch-accounts-failed"
-  alarm_description   = "Something about Family's accounts could not be read or sent after three tries, so a change there may not have been reported. It is tried every hour; the function's log says why. See family-watch-accounts.tf."
-  namespace           = "AWS/SQS"
-  metric_name         = "ApproximateNumberOfMessagesVisible"
-  dimensions          = { QueueName = aws_sqs_queue.family_watch_accounts_failed.name }
-  statistic           = "Maximum"
-  period              = 3600
+  alarm_description   = "A record of what was done in Family's accounts could not be read or kept after three tries, so a change there may not have been reported. It is tried every hour; the log of family-watch-accounts-read says why. See family-watch-accounts.tf."
   evaluation_periods  = 1
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  metric_query {
+    id          = "waiting"
+    expression  = "visible + hidden"
+    label       = "files that wait"
+    return_data = true
+  }
+  dynamic "metric_query" {
+    for_each = { visible = "ApproximateNumberOfMessagesVisible", hidden = "ApproximateNumberOfMessagesNotVisible" }
+    content {
+      id = metric_query.key
+      metric {
+        namespace   = "AWS/SQS"
+        metric_name = metric_query.value
+        dimensions  = { QueueName = aws_sqs_queue.family_watch_accounts_failed.name }
+        stat        = "Maximum"
+        period      = 3600
+      }
+    }
+  }
 }
