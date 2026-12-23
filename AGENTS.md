@@ -2370,6 +2370,10 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   connector's Access rule miss. Family: `family-sync-stage.dolphin-labs.dev`, sign-in at `/family/native/login` for the
   family allowlist, `^/(family/(v1|native)/|healthz$)` to the API on :8081, zero-cache on :4848; the API's `/family/zero/*`
   (zero-cache's calls on the task's localhost) is never routed.
+  With `sync_hostname`, zero-cache has an address of its own too (`stage-sync.tf`): a second tunnel whose connector runs in
+  zero-cache's own task, its token in `<app>/nonprod/sync-tunnel`, carrying the sync connection and `/` (for the outside
+  check) and nothing else. Family: `family-live-stage.dolphin-labs.dev`. The first address keeps its sync route until every
+  client has moved.
 - **Sending domain (optional, `email.tf`):** an SES domain identity in the app's account with Easy DKIM and a custom MAIL
   FROM (`bounce.<domain>`), their records in the zone, and the From address in the pointer (`email`). Nothing here can
   send: the app's repository grants its task role `ses:SendEmail` on that identity, From that address only. Family:
