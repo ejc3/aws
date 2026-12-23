@@ -2624,7 +2624,8 @@ README "Family key copies" says what they are, the order and the checks after an
   `deletions/<due>/<state>/<target>/...`. `canary/` is the watcher's own. Nothing may be written anywhere else, because nothing would
   end it there.
 - **Whatever a restore needs has to be written again within 11 days,** the `serves` object too: the service writes a new one after
-  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped.
+  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped. One exception: a generation's
+  newest `serves`, which holds no key, stays as long as the generation has a whole set.
 - **A changed lock counts for new objects only.** An object keeps the lock it came with, and nobody can shorten that. So a
   longer lock by mistake breaks the 37-day promise for whatever was written under it: never raise it above 10 days without
   the design changing first.

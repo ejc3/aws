@@ -229,9 +229,9 @@ whether that happens, and compares its own listing with S3's inventory. Their al
    administering role: `put-object` under `copies/`, `get-object`, `delete-object` with and without a version,
    `put-object-retention`, `put-object-legal-hold` and `put-bucket-replication`. A refusal counts only beside the same
    call being allowed where it should be: the service's first copy arrives.
-4. S3's first inventory takes up to 48 hours, and the watcher reports nothing before it. When `NewestSetHours`
-   (`Family/CopiesWatch`) and `Heartbeat` (`Family/Copies`) have values, set `family_key_copies_stage_armed`. Until then the alarms change
-   colour and tell nobody.
+4. S3's first inventory takes up to 48 hours, and until it comes the watcher tells its numbers and then fails. When **all twelve alarms are
+   OK**, set `family_key_copies_stage_armed`. Not before: an alarm that is already on when it is armed tells nobody, since CloudWatch acts
+   only when one changes.
 5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
 
 ### Family web staging
