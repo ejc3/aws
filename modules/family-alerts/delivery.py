@@ -9,7 +9,6 @@ import urllib.request
 CATEGORIES = {
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
-    "family-staging-mail-rejected": "A sign-in code was refused by the mail service",
     "family-staging-mail-bounced": "Sign-in codes are bouncing",
     "family-staging-mail-delayed": "Sign-in codes are delayed",
     # The app's own alarms (dolphin-labs apps/family/infra/modules/app/alarms.tf).
