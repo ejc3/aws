@@ -240,7 +240,7 @@ class KeyCopiesTests(unittest.TestCase):
     def test_the_alarms_change_only_from_here(self):
         alarm = f"arn:aws:cloudwatch:us-west-1:{ACCOUNT}:alarm:family-stage-key-copies-overdue"
         for who in HERE:
-            for action in ("DeleteAlarms", "DisableAlarmActions", "PutMetricAlarm", "SetAlarmState"):
+            for action in ("DeleteAlarms", "DisableAlarmActions", "PutAlarmMuteRule", "PutMetricAlarm", "SetAlarmState"):
                 self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm), "NoGrant" if who == ADMIN else "Deny", (who, action))
                 self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm.replace("key-copies", "example")), "NoGrant")
 

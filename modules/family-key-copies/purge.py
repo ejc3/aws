@@ -20,6 +20,8 @@ COPY_ENDS = timedelta(days=11)
 RECORD_ENDS = timedelta(days=45)
 SETS_HAVE_STOPPED = timedelta(days=2)
 KEPT_ENDS = timedelta(days=20)
+# Nothing outlasts this by its own date either. A part is a little older than its set's manifest, never days.
+NOTHING_AFTER = timedelta(days=21)
 AT_ONCE = 16
 
 HEX, NUMBER = "[0-9a-f]{32}", "[0-9]{12}"
@@ -62,11 +64,24 @@ def is_kept(name, kept):
     return False
 
 
+def newest_serves(copies):
+    """The newest object that says a generation serves, for each that still has a whole set. It holds no key, and without it no
+    restore takes the generation, so it goes with the last set and not before."""
+    whole = {found[1] for name, _, _, marker in copies if not marker and (found := SET.fullmatch(name))}
+    newest = {}
+    for name, version, date, marker in copies:
+        found = SERVES.fullmatch(name)
+        if found and not marker and found[1] in whole:
+            newest[found[1]] = max(newest.get(found[1], (date, version)), (date, version))
+    return {version for _, version in newest.values()}
+
+
 def due(s3, bucket, now):
     copies = list(listed(s3, bucket, COPIES))
-    kept = sets_to_keep(copies, now)
+    kept, serving = sets_to_keep(copies, now), newest_serves(copies)
     # A marker hides a copy and holds none. A name this doesn't know ends like any other copy.
-    ending = [c for c in copies if now - c[2] > COPY_ENDS and (c[3] or not is_kept(c[0], kept))]
+    ending = [c for c in copies if now - c[2] > COPY_ENDS and c[1] not in serving
+              and (c[3] or now - c[2] > NOTHING_AFTER or not is_kept(c[0], kept))]
     ending += [r for r in listed(s3, bucket, RECORDS) if now - r[2] > RECORD_ENDS]
     return ending, kept
 
@@ -87,7 +102,8 @@ def purge(s3, bucket, now):
     with ThreadPoolExecutor(AT_ONCE) as pool:
         refused = Counter(code for code in pool.map(lambda copy: delete(s3, bucket, copy), ending) if code)
     # An answer is not proof: S3 is asked again what is there.
-    left = len(due(s3, bucket, now)[0]) if ending else 0
+    asked = {version for _, version, _, _ in ending}
+    left = sum(version in asked for prefix in (COPIES, RECORDS) for _, version, _, _ in listed(s3, bucket, prefix)) if ending else 0
     print(json.dumps({"ended": len(ending) - left, "left": left, "refused": refused, "keptGenerations": sorted(kept)}))
     if left or refused:
         raise RuntimeError(f"{left} copies or records past their day are still there; refused: {dict(refused)}")

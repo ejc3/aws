@@ -21,6 +21,8 @@ RECORD_OVERDUE = 47 * DAY
 STOPPED = 2 * DAY
 # how long the purge keeps a last set. overdue() gives it a day more, since it comes four times a day.
 KEPT_UNTIL = 20 * DAY
+# and nothing, by its own date, for longer than this
+AT_MOST = 21 * DAY
 DELETION_LATE = timedelta(hours=1)
 # S3 counts lifecycle days to the next midnight, twice here (the object, then the version behind its marker), and comes some
 # time after: a rule of 21 days that works ends a version when it is 23 to 24 days old, or somewhat older.
@@ -80,12 +82,22 @@ def newest_sets(objects, at):
     return sets
 
 
-def kept_on_purpose(name, sets, at):
+def still_serving(objects):
+    """The purge leaves the newest `serves` of a generation as long as that has a whole set: it holds no key."""
+    sets, newest = newest_sets(objects, max((o[2] for o in objects), default=None)), {}
+    for name, version, date, marker in objects:
+        parts = name.split("/")
+        if not marker and parts[0] == "copies" and parts[2] == "serves" and parts[1] in sets and date >= newest.get(parts[1], (date,))[0]:
+            newest[parts[1]] = (date, version)
+    return {version for _, version in newest.values()}
+
+
+def kept_on_purpose(name, own_date, sets, at):
     parts = name.split("/")
     if not is_known(name) or parts[0] != "copies" or parts[1] not in sets:
         return False
     date, first, own = sets[parts[1]]
-    if not STOPPED < at - date <= KEPT_UNTIL:
+    if not STOPPED < at - date <= KEPT_UNTIL or at - own_date > AT_MOST:
         return False
     if parts[2] == "entry":
         return parts[3].split("-")[1] > first
@@ -95,15 +107,15 @@ def kept_on_purpose(name, sets, at):
 def overdue(objects, now):
     """How many versions and markers should be gone. A new set lets go of an old one, and the purge then has a day for it."""
     reasons = [(newest_sets(known(objects), at), at) for at in (now, now - DAY)]
-    count = 0
-    for name, _, date, marker in objects:
-        if name.startswith("canary/"):
+    serving, count = still_serving(known(objects)), 0
+    for name, version, date, marker in objects:
+        if name.startswith("canary/") or version in serving:
             continue
         age = now - date
         if name.startswith("deletions/"):
             count += age >= RECORD_OVERDUE
         elif age >= COPY_OVERDUE:
-            count += marker or not any(kept_on_purpose(name, sets, at) for sets, at in reasons)
+            count += marker or not any(kept_on_purpose(name, date, sets, at) for sets, at in reasons)
     return count
 
 
