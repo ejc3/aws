@@ -12,6 +12,8 @@ import { ADDED, add, CONTAINER, make, newSeedKey, newValue, publicHalf, tooEarly
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const NOW = () => null;
+/** What the CLI prints of a value: its version and itself. */
+const current = (value, version = "example-version-1") => ok(`${JSON.stringify([version, value])}\n`);
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
 
 test("the value is one P-256 key that signs, under the one name the Worker takes", async () => {
@@ -67,22 +69,62 @@ test("each further key goes in beside what is there, on stdin, and is never show
   for (const [which, { name }] of Object.entries(ADDED)) {
     const held = { ...JSON.parse(await newValue()), OTHER: "example" };
     const calls = [];
-    const run = (args, input) => (calls.push([args, input]), args[0] === "get-secret-value" ? ok(`${JSON.stringify(held)}\n`) : ok());
+    const answers = { "get-secret-value": current(JSON.stringify(held)), "put-secret-value": ok("example-version-2\n") };
+    const run = (args, input) => (calls.push([args, input]), answers[args[0]] ?? ok());
     const said = await add(which, run, NOW);
-    assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value"]);
+    assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value", "update-secret-version-stage"]);
     for (const [args] of calls) assert.ok(args.includes(CONTAINER));
     const [args, input] = calls[1];
     const { [name]: key, ...rest } = JSON.parse(input);
     assert.deepEqual(rest, held);
     assert.match(key, /^family-stage-\d{4}-\d{2}-\d{2}:[0-9a-f]{64}$/);
-    assert.match(args[args.indexOf("--client-request-token") + 1], /^[a-z-]{32,64}$/);
-    const shown = JSON.stringify([calls[0], args, said]);
+    // not the current value until the next call, which names the one that was read
+    assert.equal(args[args.indexOf("--version-stages") + 1], "FAMILY_IDENTITY_NEXT");
+    assert.deepEqual(calls[2][0].slice(-6), [
+      ...["--version-stage", "AWSCURRENT"],
+      ...["--move-to-version-id", "example-version-2", "--remove-from-version-id", "example-version-1"],
+    ]);
+    const shown = JSON.stringify([calls[0], args, calls[2], said]);
     for (const secret of [key.split(":")[1], JSON.parse(held.AWS_FEDERATION_SIGNING_KEYS)[0].jwk.d]) assert.equal(shown.includes(secret), false);
     assert.equal(said.includes(publicHalf(key)), which === "copies");
   }
   assert.notEqual(newSeedKey(), newSeedKey());
-  // Secrets Manager refuses a second value under one token: each key has its own
-  assert.equal(new Set(Object.values(ADDED).map((a) => a.token)).size, 2);
+});
+
+test("of two runs at once the later is refused, and no key is lost", async () => {
+  // Secrets Manager as far as these calls go
+  const versions = { v1: JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: "example" }) };
+  let at = "v1";
+  let made = 1;
+  const store = (args, input) => {
+    const value = (name) => args[args.indexOf(name) + 1];
+    if (args[0] === "get-secret-value") return current(versions[at], at);
+    if (args[0] === "put-secret-value") {
+      versions[`v${++made}`] = input;
+      return ok(`v${made}\n`);
+    }
+    if (value("--remove-from-version-id") !== at) return failed("example: that version is not the current one");
+    at = value("--move-to-version-id");
+    return ok();
+  };
+  for (const [first, second] of [["app-token", "copies"], ["copies", "app-token"], ["copies", "copies"]]) {
+    at = "v1";
+    // the second runs from start to end between the first one's reading and its writing
+    let other;
+    const interrupted = (args, input) => {
+      if (args[0] === "put-secret-value") other ??= add(second, store, NOW);
+      return store(args, input);
+    };
+    await assert.rejects(add(first, interrupted, NOW), /not in use.*Run this again/);
+    assert.match(await other, /is stored/);
+    const kept = JSON.parse(versions[at])[ADDED[second].name];
+    assert.ok(kept);
+    // asked again, the first has its turn, and the other's key is still the same
+    assert.match(await add(first, store, NOW), first === second ? /already has/ : /is stored/);
+    const now = JSON.parse(versions[at]);
+    assert.equal(now[ADDED[second].name], kept);
+    assert.ok(now[ADDED[first].name] && now.AWS_FEDERATION_SIGNING_KEYS);
+  }
 });
 
 test("the public half is the one that checks what the key signs", async () => {
@@ -102,10 +144,10 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
   for (const which of Object.keys(ADDED)) {
     const there = newSeedKey();
     for (const [answer, outcome] of [
-      [ok(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/],
-      [ok(JSON.stringify({ OTHER: secret })), /does not hold the federation key/],
-      [ok(`not json ${secret}`), /does not hold the federation key/],
-      [ok("null"), /does not hold the federation key/],
+      [current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/],
+      [current(JSON.stringify({ OTHER: secret })), /does not hold the federation key/],
+      [current(`not json ${secret}`), /does not hold the federation key/],
+      [current("null"), /does not hold the federation key/],
       [failed("AccessDeniedException"), /could not read .*AccessDenied/],
     ]) {
       const calls = [];
@@ -114,7 +156,7 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
       for (const s of [secret, there.split(":")[1]]) assert.equal(said.includes(s), false);
       assert.deepEqual(calls, ["get-secret-value"]);
     }
-    const refusing = (args) => (args[0] === "get-secret-value" ? ok(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret })) : failed("example refusal"));
+    const refusing = (args) => (args[0] === "get-secret-value" ? current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret })) : failed("example refusal"));
     await assert.rejects(add(which, refusing, NOW), /could not store the key: example refusal/);
   }
 });
