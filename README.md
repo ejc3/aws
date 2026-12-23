@@ -269,8 +269,8 @@ refused, since Terraform doesn't wait for the rules to be gone. The owner is tol
 (`family-watch.tf`), so announce it first (`scripts/family-announce.sh`). While they are off, the key's own policy still lets only the
 restore's role open a copy.
 
-**Before switching it on:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
-of every use of this key. Without that part a use is written in the organization's log and nobody is told.
+**Before switching it on:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
+which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
 1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
