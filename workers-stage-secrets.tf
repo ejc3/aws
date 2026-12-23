@@ -6,6 +6,7 @@
 # Worker `<site>-stage`. Rebuilding a Worker, or rotating a value, is: edit the container, run the script.
 #
 #   workers-stage/imagine   workers-stage/remote-claw   workers-stage/nest-step   workers-stage/colton-games
+#   workers-stage/family (one name, made by scripts/family-visitor-key.sh, off: local.family_visitor_key_enabled)
 #   workers-stage/family-identity (one or two names, made by scripts/family-identity-stage-key.mjs: family-identity-stage.tf)
 #
 # Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps) keep theirs in the Dolphin account under the same names
@@ -47,10 +48,15 @@
 
 locals {
   workers_stage_secret_sites = toset(["colton-games", "family-identity", "imagine", "nest-step", "remote-claw"])
+
+  # Family's staging website: one name, FAMILY_VISITOR_KEY, which scripts/family-visitor-key.sh makes and also gives to Family's API
+  # (README.md, "Family staging's visitor key"). Off, there is no container.
+  family_visitor_key_enabled      = false
+  workers_stage_secret_containers = setunion(local.workers_stage_secret_sites, local.family_visitor_key_enabled ? ["family"] : [])
 }
 
 resource "aws_secretsmanager_secret" "workers_stage" {
-  for_each = local.workers_stage_secret_sites
+  for_each = local.workers_stage_secret_containers
 
   name                    = "workers-stage/${each.key}"
   description             = "Runtime secrets of the ${each.key}-stage Worker (JSON: variable name -> value). Value set out of band and loaded with scripts/workers-stage-secrets.sh; see workers-stage-secrets.tf."
@@ -59,7 +65,7 @@ resource "aws_secretsmanager_secret" "workers_stage" {
 }
 
 resource "aws_secretsmanager_secret_policy" "workers_stage" {
-  for_each = local.workers_stage_secret_sites
+  for_each = local.workers_stage_secret_containers
 
   secret_arn = aws_secretsmanager_secret.workers_stage[each.key].arn
   policy = jsonencode({
