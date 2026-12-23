@@ -248,7 +248,8 @@ class KeyCopiesTests(unittest.TestCase):
         for who in HERE:
             want = "NoGrant" if who == ADMIN else "Deny"
             for topic in ("family-alerts", "family-alerts-email", "family-alerts-delivery-health"):
-                for action in ("Unsubscribe", "Subscribe", "SetTopicAttributes", "DeleteTopic"):
+                for action in ("Unsubscribe", "Subscribe", "SetTopicAttributes", "SetSubscriptionAttributes", "PutDataProtectionPolicy", "AddPermission",
+                               "RemovePermission", "DeleteTopic"):
                     self.assertEqual(self.guard(who, f"sns:{action}", f"arn:aws:sns:us-west-1:{ACCOUNT}:{topic}"), want, (who, action))
             for name in ("email", "telegram"):
                 self.assertEqual(self.guard(who, "lambda:UpdateFunctionCode", f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-alerts-{name}"), want, who)
