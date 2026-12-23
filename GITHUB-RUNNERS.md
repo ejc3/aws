@@ -930,7 +930,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   | `l` / `lq` / `lp` | `c7a/c7i/c8i/c6a/c6i.8xlarge` | 32 | 1 job/VM (`lq` merge queue/main, `lp` priority deploys), ~35–55 s boot, powers off on exit | $0.832–$0.895/h (~$0.0144/min) |
   | `xl` | `c7a/c7i/c8i/c6a/c6i.16xlarge` | 64 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $1.188–$1.276/h (~$0.0205/min) |
 
-  Note on short (seconds-long) jobs (#1292): `s` launches one ephemeral 8-vCPU VM per job (1-minute EC2 billing minimum, ~$0.0035/job, ~40 s cold boot). For `dolphin-labs-hq/dolphin-labs`'s high-volume seconds-long jobs (`head review`, `review decision`, `changes`, tip checks), use the dedicated **warm tiny pool** (`runner-warm-tiny.tf`, label `[self-hosted, Linux, X64, dolphin, tiny]`):
+  Note on short (seconds-long) jobs (#1292): `s` launches one ephemeral 8-vCPU VM per job (1-minute EC2 billing minimum, ~$0.0035/job, ~40 s cold boot). For `dolphin-labs-hq/dolphin-labs`'s high-volume seconds-long jobs (`head review`, `review decision`, `changes`, tip checks), there is a dedicated **warm tiny pool** (`runner-warm-tiny.tf`, label `[self-hosted, Linux, X64, dolphin, tiny]`), **off since December 2026** (`warm_tiny_hosts = 0`): no job used it, and a job that names its label waits for good. Set `warm_tiny_hosts` to 2 to bring it back:
 
   | Label | Hosts & types | Slots | Lifecycle & pickup | Measured `us-west-1` spot (2026-12-08) |
   | --- | --- | ---: | --- | --- |
