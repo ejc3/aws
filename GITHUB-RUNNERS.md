@@ -1326,7 +1326,7 @@ The `build and deploy dolphin-labs-prod` job uses the `dolphin-production` runne
 `cloudflare-stage.yml` on `refs/heads/main`. The controller verifies the live job and run before
 launching one 32-vCPU Spot runner. Production can start while CI is throttled or a sibling
 repository holds a reservation. A second production job waits for the first host to exit.
-The usual Dolphin bucket pays for the host, and the 32-host / 1024-vCPU shared ceiling includes it.
+The usual Dolphin bucket pays for the host, and the 48-host / 1024-vCPU shared ceiling includes it.
 At full burst the pool reserves room for that one host. Staging and ordinary CI share the usual queue.
 
 **Sizing.** Across 4,032 matched five-minute CloudWatch samples from November 2 to November 16, 2026,
@@ -1335,7 +1335,9 @@ vCPUs**, and 66% of samples had no hosts. These are live host counts in `GitHubA
 booting hosts and excluding jobs still queued or using GitHub-hosted runners. Start with a shared
 burst ceiling of **24 hosts and 768 vCPUs** and keep the existing Dolphin budget and throttling. Raised to **32 hosts and
 1024 vCPUs** on 2026-12-04 (#1248), the dolphin group's doubled burst ceiling: at 24 the pool stopped at 23 hosts with
-CI and the merge queue waiting. Above that ceiling sits each region's Standard spot quota, which every app pool
+CI and the merge queue waiting. Hosts raised to **48** (vCPUs still 1024) after dolphin-labs#8430: from 2026-12-19 to
+12-23 the 32-host backstop refused launches about 4.3 hours a day with a median 688 vCPUs in use, because a pool of mixed
+`s` and `l` hosts averaged 22.9 vCPUs a host and ran out of hosts long before vCPUs. Above that ceiling sits each region's Standard spot quota, which every app pool
 shares: at 1,148 vCPUs us-west-1's refused the pool's launches (`MaxSpotInstanceCountExceeded`) the same day (#1250), and
 `app_runner_spot_quota` in `runner-app.tf` asks for 3,072, every app pool at its peak plus the metal boxes; AWS granted
 1,600 (#1259). `github-app-runner-spot-quota-usage` fires when us-west-1's spot vCPUs in use pass 80% of the quota as

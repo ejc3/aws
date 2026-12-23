@@ -4432,9 +4432,11 @@ class DolphinOrganizationPoolTests(unittest.TestCase):
 
     def test_the_pool_backstop_is_the_doubled_burst_ceiling(self):
         # #1248: the backstop must not sit below the dolphin group's burst ceiling (runner-app.tf), or doubling that
-        # ceiling changes nothing.
+        # ceiling changes nothing. dolphin-labs#8430: the host backstop is 48, so a pool of mixed `s` and `l` hosts
+        # (22.9 vCPUs a host while at the cap, 2026-12-19 to 12-23) reaches the 1,024-vCPU ceiling before it runs out of hosts.
         app = self.load()[0]
-        self.assertEqual((app.DOLPHIN_GROUP_MAX_HOSTS, app.DOLPHIN_GROUP_MAX_VCPUS), (32, 1024))
+        self.assertEqual((app.DOLPHIN_GROUP_MAX_HOSTS, app.DOLPHIN_GROUP_MAX_VCPUS), (48, 1024))
+        self.assertGreater(app.DOLPHIN_GROUP_MAX_HOSTS * 22.9, app.DOLPHIN_GROUP_MAX_VCPUS)
         tf = (ROOT / "runner-app.tf").read_text()
         self.assertIn("burst_max_vcpus = 1024", tf)
 

@@ -112,7 +112,11 @@ PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch
 # 1024 vCPUs is the group's burst ceiling. The spot vCPU quota of each runner region (runner-app.tf, Ohio's in
 # ohio-pbox.tf) is shared with the other app runners and fcvm's runners, so it can refuse first: the walk then goes on
 # to the next region (launch()).
-DOLPHIN_GROUP_MAX_HOSTS = 32
+# Hosts raised from 32 to 48 (vCPUs unchanged) after dolphin-labs#8430: from 2026-12-19 to 12-23 the 32-host backstop refused
+# launches about 4.3 hours a day while the pool held a median 688 vCPUs (mean host 22.9 vCPUs: its `s` jobs take a whole
+# host each), so the host count, not the vCPU ceiling or the budget, was what stopped it. 48 hosts at that mean size is
+# about 1,100 vCPUs, so the vCPU ceiling and the budget bucket bind first again.
+DOLPHIN_GROUP_MAX_HOSTS = 48
 DOLPHIN_GROUP_MAX_VCPUS = 1024
 ORG_GROUP_TAG = 'RunnerGroup'
 ORG_RUNNERS_PATH = f'/orgs/{DOLPHIN_ORG}/actions/runners'
