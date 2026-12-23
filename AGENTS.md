@@ -2555,7 +2555,7 @@ set, in its own account:
 ### Family's protections are watched (family-watch.tf)
 
 A change to one of the organization's rules on a Family account, or moving, closing or taking out such an account, sends the owner one plain
-sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-labs #8592). It goes by the way of the other security messages.
+sentence: who, what, when, and whether it was announced; the subject alone says what happened (dolphin-labs #8592). It goes by the way of the other security messages.
 
 - **Before an apply that changes such a rule,** run `scripts/family-announce.sh "<what will change, with the pull request>" [minutes]` on the
   jumpbox. Without it the owner is told that nobody announced it, on their phone. `--clear` ends it early. Announce only what the reviewed
@@ -2565,7 +2565,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   in `family_watch_rules`; a test fails without them.
 - **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
   a change to the pattern. What somebody does inside a Family account is the next points.
-- **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
+- **After the first apply,** in this order (the first half of step 2 was done on 2026-12-23, before arming; its second half,
+  with an announcement, is still to do). The coordinator of Family's work tells the owner ten minutes before step 2:
   1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
      then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
      **Right after that apply, look at the alarm once more:** CloudWatch tells only of a change, so one that went off before it was armed

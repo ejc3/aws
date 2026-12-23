@@ -193,6 +193,35 @@ def applier(identity):
     return issuer in PEOPLE
 
 
+# The subject, which may be all that somebody reads on a phone: what happened, and the same after "a try to".
+HEADLINES = {
+    "AttachPolicy": ("a rule was put on", "put a rule on"),
+    "DetachPolicy": ("a rule was taken off", "take a rule off"),
+    "UpdatePolicy": ("a rule was rewritten", "rewrite a rule"),
+    "EnablePolicyType": ("a kind of rule was switched on", "switch on a kind of rule"),
+    "DisablePolicyType": ("a whole kind of rule was switched off", "switch off a whole kind of rule"),
+    "MoveAccount": ("the account was moved", "move the account"),
+    "RemoveAccountFromOrganization": ("the account was taken out", "take the account out"),
+    "CloseAccount": ("the account was closed", "close the account"),
+    "PutResourcePolicy": ("who may change the rules was changed", "change who may change the rules"),
+    "DeleteResourcePolicy": ("who may change the rules was changed", "change who may change the rules"),
+    "EnableOrganizationsRootSessions": ("root's powers were opened", "open root's powers"),
+    "EnableOrganizationsRootCredentialsManagement": ("root's powers were opened", "open root's powers"),
+}
+
+
+def headline(detail, error, refused):
+    """What happened and to which of Family's accounts, if the record names one, for the subject."""
+    name, asked = detail.get("eventName"), detail.get("requestParameters") or {}
+    target = str(asked.get("targetId" if name in ("AttachPolicy", "DetachPolicy") else "accountId") or "")
+    where = f"Family {FAMILY[target]}" if target in FAMILY else "Family"
+    done, tried_to = HEADLINES.get(name, ("something was changed", "change something"))
+    every = " every account" if target.startswith("r-") else ""
+    if error:
+        return f"{where}: a {'refused' if refused else 'failed'} try to {tried_to}{every}"
+    return f"{where}: {done}{every}"
+
+
 def message(detail, org, ssm, now=None):
     done = change(detail, org)
     if not done:
@@ -208,18 +237,18 @@ def message(detail, org, ssm, now=None):
         said = f"{actor} {text}, {clock(moment)}."
     if (now or datetime.datetime.now(UTC)) - moment > LATE:
         said = f"THIS MESSAGE IS LATE: it got stuck on the way. {said}"
-    thing = "a try to change a protection" if error else "a protection changed"
+    thing = headline(detail, error, refused)
     try:
         plan, unread = announced(moment, ssm), False
     except Exception:  # noqa: BLE001 - say that, and not that nobody did
         plan, unread = None, True
     if unread:
-        subject = f"Family: {thing}. Announced or not: we couldn't check"
+        subject = f"{thing}. Announced? We couldn't check"
         verdict = "We couldn't check whether this was announced. If you don't know why it happened, have it looked into now."
     elif plan and applier(detail.get("userIdentity")) and not error and detail["eventName"] not in NEVER_EXPECTED:
-        subject, verdict = f"Family: {thing}, as expected", f"Expected: {plan}"
+        subject, verdict = f"{thing}, as announced", f"Expected: {plan}"
     else:
-        subject = f"Family: {thing}. Nobody announced this"
+        subject = f"{thing}, and nobody announced it"
         verdict = "NOBODY ANNOUNCED THIS. If you don't know why it happened, have it looked into now."
         if plan:
             verdict += f" Something else was announced for that time: {plan}"
