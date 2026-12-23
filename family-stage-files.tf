@@ -17,24 +17,30 @@
 #                           writes a release's files before it deploys. Secrets of dolphin-labs' main-only
 #                           `cloudflare-deploy` environment (dolphin-labs-ci-logs.tf). As dolphin-labs-media.tf: the key
 #                           id is the token's id, the secret the SHA-256 of its value.
-#   FAMILY_FILES_SIGNING_KEY  The release signs each file with this (Ed25519, PKCS#8), in the same environment. The Worker
-#                           has the public half and serves nothing from the bucket that it did not sign. So writing to
-#                           the bucket alone (another credential of this account with R2 rights) puts no script into a
-#                           page.
+#   FAMILY_FILES_SIGNING_KEY  The release signs each file with this (Ed25519, PKCS#8), in the same environment: a fixed
+#                           text naming this use and this site, the file's path, and the SHA-256 of its contents. The
+#                           Worker has the public half and serves nothing from the bucket that is not signed so.
 #   FAMILY_FILES_PUBLIC_KEY   The public half, a variable there: the deploy hands it to the Worker.
 #
-# The token reads and writes objects in this one bucket and reaches no other. Reading is needed to compare: a name that
-# is there is never written again, and the same name with other contents stops the release.
+# WHO CAN WRITE HERE: this token, and also whoever holds the Workers deploy token (workers-deploy.tf), which can bind any
+# bucket of this account to a Worker. So the signature, not the token's scope, is what keeps a planted script out of a
+# family's page. It is no boundary against the whole `cloudflare-deploy` environment: its deploy token can replace the
+# Worker itself. The private key and the token's value are also in Terraform's state, as this repository's other keys are.
 #
-# No expiry rule here, on purpose: R2 counts an object's age from its upload, so a rule would also take the files of a
-# version that is still live after a quiet month. The release removes what is older than 30 days and belongs neither to
-# the live version nor to the one before it.
+# The token reads as well as writes, to compare: a name that is there is never written again. The same name with other
+# contents that this key signed stops the release; one it did not sign is not ours, is never served, and stops nothing.
+#
+# The lock keeps every object as it was written for 30 days, against this token and a Worker's binding alike; changing the
+# lock needs the bucket's configuration rights, which neither has. After that the release removes what belongs neither to
+# the live version nor to the one before it. There is no expiry rule, on purpose: R2 counts an object's age from its
+# upload, so a rule would also take the files of a version that is still live after a quiet month.
 #
 # Staging only. Production gets a bucket, a token and a signing key of its own, in its own file; none of these is shared.
 #
 # ROTATE the token: terraform apply -replace=cloudflare_account_token.family_stage_files_r2
 # ROTATE the signing key: terraform apply -replace=tls_private_key.family_stage_files. The files signed before are then
-# refused until the next release signs its own; a page open since before that shows its "didn't load" notice.
+# refused, and a page of a version before that says that a part of it is missing. NEVER sign what is already in the
+# bucket: that would bless whatever somebody put there. This key signs for this site only and is shared with nothing.
 
 resource "cloudflare_r2_bucket" "family_stage_files" {
   account_id = var.cloudflare_account_id
@@ -46,6 +52,17 @@ resource "cloudflare_r2_managed_domain" "family_stage_files" {
   account_id  = var.cloudflare_account_id
   bucket_name = cloudflare_r2_bucket.family_stage_files.name
   enabled     = false
+}
+
+resource "cloudflare_r2_bucket_lock" "family_stage_files" {
+  account_id  = var.cloudflare_account_id
+  bucket_name = cloudflare_r2_bucket.family_stage_files.name
+  rules = [{
+    id        = "keep-as-written-30-days"
+    enabled   = true
+    prefix    = ""
+    condition = { type = "Age", max_age_seconds = 30 * 24 * 3600 }
+  }]
 }
 
 resource "cloudflare_account_token" "family_stage_files_r2" {

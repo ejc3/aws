@@ -19,7 +19,17 @@ def block(kind, name):
 class FilesTests(unittest.TestCase):
     def test_bucket_has_no_public_address(self):
         self.assertIn("enabled     = false", block("cloudflare_r2_managed_domain", "family_stage_files"))
-        self.assertNotIn("cloudflare_r2_custom_domain", CODE)
+        # Nor from another file: no custom domain and no CORS rule names this bucket anywhere.
+        for tf in ROOT.glob("*.tf"):
+            for m in re.finditer(r'^resource "(cloudflare_r2_custom_domain|cloudflare_r2_bucket_cors)" .*?^\}', tf.read_text(), re.M | re.S):
+                self.assertNotRegex(m.group(0), r"family.stage.files", tf.name)
+
+    def test_nothing_is_changed_or_deleted_for_30_days(self):
+        lock = block("cloudflare_r2_bucket_lock", "family_stage_files")
+        self.assertIn("bucket_name = cloudflare_r2_bucket.family_stage_files.name", lock)
+        self.assertRegex(lock, r"enabled\s+= true")
+        self.assertRegex(lock, r'prefix\s+= ""')
+        self.assertIn('type = "Age", max_age_seconds = 30 * 24 * 3600', lock)
 
     def test_no_expiry_rule_that_would_take_a_live_versions_files(self):
         self.assertNotIn("cloudflare_r2_bucket_lifecycle", CODE)
@@ -45,8 +55,10 @@ class FilesTests(unittest.TestCase):
         self.assertIn("public_key_pem", block("github_actions_environment_variable", "family_stage_files_public_key"))
         self.assertNotIn("output ", CODE)
 
-    def test_nothing_is_shared_with_production(self):
-        self.assertNotRegex(CODE, r"prod")
+    def test_the_signing_key_is_used_in_this_file_only(self):
+        for tf in ROOT.glob("*.tf"):
+            if tf.name != "family-stage-files.tf":
+                self.assertNotIn("tls_private_key.family_stage_files", tf.read_text(), tf.name)
 
 
 if __name__ == "__main__":
