@@ -191,7 +191,7 @@ class FamilyOutside(unittest.TestCase):
                         r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"',
                         r"alarm_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]", r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]",
                         r"dimensions\s+= \{ Site = local\.family_outside_site \}"):
-            self.assertRegex(tf, setting + r"\n")
+            self.assertRegex(tf, setting + r"(\n| +#)")
 
     def test_the_certificates_days_are_counted_even_when_the_answer_is_wrong(self):
         self.assertEqual([l["CertificateDays"] for l in self.run_it()], [1, 1])  # made for 2 days, a moment ago
