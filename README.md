@@ -642,18 +642,23 @@ public path application after the authenticated responses match the two digests.
 
 The jumpbox can enable `family_production_tunnel_enabled` in a reviewed change
 after production account setup (A1) and the owner's provisioning approval (W2).
-The switch defaults off. Enabling it creates the remote-managed tunnel and
-writes `TUNNEL_TOKEN` to `family-prod/prod/tunnel` in the production account.
-Once the secret version exists, the `ingress` object in `/infra/family-prod`
-contains the declared hostname and secret name only. The designated production
-jumpbox uses the secret name for the app stack's reviewed
-`production.tunnel_secret_name` input (O3). The app stack grants its task
-execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
+The switch defaults off. Enabling it creates two remote-managed tunnels, one for the
+API and one for the sync server, so that a release of one doesn't interrupt the
+other. Their `TUNNEL_TOKEN`s go to `family-prod/prod/tunnel` and
+`family-prod/prod/sync-tunnel` in the production account.
+Once the secret versions exist, the `ingress` object in `/infra/family-prod`
+contains the two declared hostnames and secret names only. The app stack (O3) takes
+both secret names and runs a connector for each: `ingress.tunnel_secret_name` is its
+reviewed `production.tunnel_secret_name` input, and `ingress.sync_tunnel_secret_name`
+is the sync service's. It grants its task execution roles access to those secrets.
+**The switch waits until the app stack has the second connector** (dolphin-labs-hq/dolphin-labs#8006): with
+only the first, no client could sync, since the API's tunnel carries no sync connection. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
-and `/healthz` to the API, returns HTTP 404 for `/family/native/` and
-`/family/zero/`, and sends the remaining paths to zero-cache. The last rule
-returns 404 for other hosts. Staging and the pinned legal Worker keep their
+and `/healthz` to the API. Every other path is a 404, and so is one that isn't in its plain form
+(with `.` or `..` for a segment, or a backslash). On
+`family-live.dolphin-labs.dev`, only the sync connection (`/sync/v<number>/connect`)
+and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
 
 The production hostname follows the preview wildcard during connector
