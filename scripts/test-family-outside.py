@@ -32,7 +32,10 @@ SYNC = {**API, "service": "sync", "path": "/sync/v1/connect", "status": 404,
 class Answers(http.server.BaseHTTPRequestHandler):
     given = {}
 
+    sent = {}
+
     def do_GET(self):
+        Answers.sent = dict(self.headers)
         status, body = self.given[self.path]
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
@@ -198,6 +201,47 @@ class FamilyOutside(unittest.TestCase):
     def sweep_line(self):
         Answers.given["/healthz"] = (200, b'{"family":"on","databaseRules":"ok","sweep":"ok"}')
         return self.run_it(targets=({**API, "rules": True},))[0]
+
+    def identity(self, status=200, expected=False, **words):
+        said = {"directory": "ok", "wrapping": "ok", "locks": "ok", "finding": "off", "index": "off", "dates": "ok", **words}
+        Answers.given["/health"] = (status, json.dumps(said).encode())
+        target = {**API, "site": "identity-staging", "service": "identity", "path": "/health", "says": {}, "promises": True, "closing": expected,
+                  "headers": {"CF-Access-Client-Secret": "example-secret"}}
+        return self.run_it(targets=(target,))[0]
+
+    def test_the_identity_service(self):
+        well = self.identity()
+        self.assertEqual((well["Answered"], well["PromiseLate"]), (1, 0))
+        self.assertEqual(Answers.sent["CF-Access-Client-Secret"], "example-secret")
+        unwell = self.identity(503, locks="failed")
+        self.assertEqual(unwell["Answered"], 0)
+        self.assertIn("locks=failed", unwell["Wrong"])
+        self.assertNotIn("PromiseLate", unwell)
+        for words, late in (({"index": "late"}, 1), ({"index": "failed"}, 1), ({"dates": "failed"}, 1), ({"dates": "waiting"}, 0)):
+            line = self.identity(**words)
+            self.assertEqual((line["Answered"], line["PromiseLate"]), (1, late), words)
+
+    def test_a_household_not_closed(self):
+        for word, open_ in (("ok", 0), ("late", 1), ("failed", 1)):
+            self.assertEqual(self.identity(householdClosing=word)["HouseholdOpen"], open_, word)
+        for word in ("off", "a word nobody knows"):
+            self.assertNotIn("HouseholdOpen", self.identity(householdClosing=word))
+        self.assertNotIn("HouseholdOpen", self.identity())
+        for words in ({"householdClosing": "off"}, {}):
+            self.assertEqual(self.identity(expected=True, **words)["HouseholdOpen"], 1, words)
+
+    def test_the_token_is_never_logged(self):
+        for line in (self.identity(), self.identity(503), self.identity(302)):
+            self.assertNotIn("example-secret", json.dumps(line))
+        with mock.patch.object(outside.http.client.HTTPConnection, "request",
+                               side_effect=ValueError("Invalid header value b'example-secret'")):
+            self.assertNotIn("example-secret", json.dumps(self.identity()))
+
+    def test_the_identity_alarms_watch_what_is_published(self):
+        tf = (ROOT / "family-outside-identity.tf").read_text()
+        metrics = {m["Name"] for told in self.identity(householdClosing="ok")["_aws"]["CloudWatchMetrics"] for m in told["Metrics"]}
+        self.assertEqual(metrics, set(re.findall(r'metric_name         = "(\w+)"', tf)))
+        self.assertNotIn("family_outside_asks_here", SECOND)  # the token stays in the first region
 
     def test_nobody_listens(self):
         with socket.socket() as taken:  # bound and not listening: refused

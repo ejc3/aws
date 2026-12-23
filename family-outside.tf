@@ -181,7 +181,7 @@ resource "aws_lambda_function" "family_outside" {
   environment {
     variables = {
       NETWORK = each.key
-      TARGETS = local.family_outside_asks
+      TARGETS = local.family_outside_asks_here
     }
   }
 
