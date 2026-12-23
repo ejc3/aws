@@ -3,26 +3,31 @@
 #
 # WHY: family-outside.tf runs in us-west-1, which is Family's region. A us-west-1 outage would take Family, that watcher
 # and its way to the owner away together. This copy reads nothing in us-west-1: its functions, alarms, topics, Telegram
-# and email functions (modules/family-alerts) and its copy of the Telegram secret are all in the second region.
+# and email functions (modules/family-alerts) and its own Telegram secret are all in the second region.
 #
-# WHO WATCHES IT: its alarms count a missing minute as a failed one, so a function that stops is told of from here. The
-# us-west-1 watcher stays, so an outage of this region is told of from there.
+# THE SECRET: a second one, not a copy of alerts/telegram, so that its access rule is its own and the first is not
+# touched. Its value is the same bot token and chat id, put there out of band once, from a 0600 file:
+#   aws secretsmanager put-secret-value --region <second region> --secret-id alerts/telegram-outside --secret-string file://<file>
 #
-# MESSAGES: one when Family stops answering and one when it answers again (CloudWatch acts on a change of state). A
-# release takes staging away for about 2 minutes, under the 5 an alarm needs.
+# WHO WATCHES IT: its alarms count a missing minute as a failed one, so a function that stops is told of from here. If
+# the whole second region is away, nobody is told of that; the us-west-1 watcher still tells of Family.
+#
+# MESSAGES: from each watcher, one when Family stops answering and one when it answers again (CloudWatch acts on a
+# change of state), so with both on, an outage is two of each. A release takes staging away for about 2 minutes, under
+# the 5 an alarm needs.
 #
 # OFF until family_outside_second_region is set. Turning it on subscribes the owner's address (one confirmation email,
 # to be announced first).
 #
-# COST: about $4 a month, as the first one; plus $0.40 a month for the secret's copy.
+# COST: about $4 a month, as the first one, and $0.40 for its secret.
 
 variable "family_outside_second_region" {
   type        = string
   default     = null
   description = "The second region the outside watcher runs in, e.g. us-east-2. Null: it is not created."
   validation {
-    condition     = var.family_outside_second_region == null || !contains(["us-west-1", "us-west-2"], coalesce(var.family_outside_second_region, "-"))
-    error_message = "The second watcher is outside Family's region and its backup region."
+    condition     = var.family_outside_second_region == null ? true : can(regex("^[a-z]{2}-[a-z]+-[0-9]$", var.family_outside_second_region)) && !contains(["us-west-1", "us-west-2"], var.family_outside_second_region)
+    error_message = "The second watcher is a region outside Family's region and its backup region."
   }
 }
 
@@ -45,6 +50,8 @@ data "aws_availability_zones" "outside_second" {
   count    = local.family_outside_second
   provider = aws.outside_second
   state    = "available"
+  # Lambda does not run in this one's networks.
+  exclude_zone_ids = ["use1-az3"]
 }
 
 # ------------------------------------------------------------ a network with IPv6 only on its way out
@@ -54,6 +61,19 @@ resource "aws_vpc" "outside_second" {
   cidr_block                       = var.family_outside_second_cidr
   assign_generated_ipv6_cidr_block = true
   tags                             = { Name = "family-outside" }
+}
+
+# Every VPC's traffic goes to the audit bucket (security-monitoring.tf); this one's too.
+resource "aws_flow_log" "outside_second" {
+  count                    = local.family_outside_second
+  provider                 = aws.outside_second
+  vpc_id                   = aws_vpc.outside_second[0].id
+  traffic_type             = "ALL"
+  log_destination_type     = "s3"
+  log_destination          = "${aws_s3_bucket.security_audit.arn}/vpc-flow"
+  max_aggregation_interval = 600
+  tags                     = { Name = "family-outside-flow-log", Managed = "terraform" }
+  depends_on               = [aws_s3_bucket_policy.security_audit]
 }
 
 resource "aws_default_security_group" "outside_second" {
@@ -188,7 +208,8 @@ resource "aws_lambda_function" "outside_second" {
   environment {
     variables = {
       NETWORK = each.key
-      TARGETS = local.family_outside_asks
+      # Whether it answers, and nothing else: the database's rules are the us-west-1 watcher's to alarm on.
+      TARGETS = jsonencode([for target in jsondecode(local.family_outside_asks) : merge(target, { rules = false })])
     }
   }
 
@@ -237,6 +258,32 @@ resource "aws_lambda_function_event_invoke_config" "outside_second" {
 }
 
 # ------------------------------------------------------------ the way to the owner, in this region
+resource "aws_secretsmanager_secret" "outside_second" {
+  count                   = local.family_outside_second
+  provider                = aws.outside_second
+  name                    = "alerts/telegram-outside"
+  description             = "Telegram bot token and chat id for the second outside watcher (JSON bot_token, chat_id); value supplied out of band."
+  recovery_window_in_days = 7
+  tags                    = { Name = "alerts/telegram-outside" }
+}
+
+resource "aws_secretsmanager_secret_policy" "outside_second" {
+  count      = local.family_outside_second
+  provider   = aws.outside_second
+  secret_arn = aws_secretsmanager_secret.outside_second[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheWatchersTelegramFunctionCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = "*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/family-alerts-telegram"]) } }
+    }]
+  })
+}
+
 module "family_outside_alerts" {
   count  = local.family_outside_second
   source = "./modules/family-alerts"
@@ -247,7 +294,7 @@ module "family_outside_alerts" {
   account_name        = "outside watcher"
   region              = var.family_outside_second_region
   email_endpoint      = data.aws_ssm_parameter.alert_email.value
-  telegram_secret_arn = one([for copy in aws_secretsmanager_secret.alert_telegram.replica : replace(aws_secretsmanager_secret.alert_telegram.arn, ":${var.aws_region}:", ":${copy.region}:") if copy.region == var.family_outside_second_region])
+  telegram_secret_arn = aws_secretsmanager_secret.outside_second[0].arn
 }
 
 # ------------------------------------------------------------ the alarms

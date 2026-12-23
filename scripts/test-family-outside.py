@@ -237,15 +237,18 @@ class TheSecondWatcher(unittest.TestCase):
 
     def test_it_asks_what_the_first_asks(self):
         for text in (TF, SECOND):
-            self.assertRegex(text, r"TARGETS = local\.family_outside_asks")
+            self.assertIn("local.family_outside_asks", text)
 
-    def test_the_telegram_secret_is_copied_there_and_its_policy_holds_on_the_copy(self):
-        secret = (ROOT / "alert-telegram.tf").read_text()
-        self.assertIn('dynamic "replica"', secret)
-        policy = secret[secret.index('resource "aws_secretsmanager_secret_policy"'):]
-        policy = policy[: policy.index('resource "aws_dynamodb_table"')]
+    def test_its_telegram_secret_is_its_own_with_one_reader_and_no_value_here(self):
+        policy = self.blocks("aws_secretsmanager_secret_policy")[0]
+        self.assertEqual(re.findall(r"role/([\w-]+)", policy), ["family-alerts-telegram"])
         self.assertRegex(policy, r'Resource\s+= "\*"')
-        self.assertIn("role/family-alerts-telegram", policy)
+        self.assertNotIn("aws_secretsmanager_secret_version", SECOND)
+        self.assertNotIn("replica", SECOND)
+
+    def test_its_network_is_logged_and_it_alarms_on_no_rules_it_does_not_publish(self):
+        self.assertIn("vpc-flow", self.blocks("aws_flow_log")[0])
+        self.assertIn("rules = false", SECOND)
 
 
 if __name__ == "__main__":
