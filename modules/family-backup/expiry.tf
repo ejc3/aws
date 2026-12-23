@@ -179,6 +179,30 @@ resource "aws_cloudwatch_metric_alarm" "dump_unwatched" {
   }
 }
 
+variable "dumps_expected" {
+  type        = bool
+  default     = false
+  description = "Whether the nightly dump runs. Until it does, there is none to miss."
+}
+
+# A night without a finished dump, in either Region: the job failed or never ran, or the copy to the second Region stopped.
+# It runs once a day, so a dump is up to 24 hours old, and the watcher looks every 6.
+resource "aws_cloudwatch_metric_alarm" "dump_missing" {
+  for_each            = var.dumps_expected ? local.dump_buckets : {}
+  alarm_name          = "family-backup-dump-missing-${each.key}"
+  alarm_description   = "The newest finished dump of Family's database in ${each.value} is more than 30 hours old, or there is none."
+  namespace           = "Family/Backup"
+  metric_name         = "NewestDumpHours"
+  dimensions          = { Bucket = each.value }
+  statistic           = "Maximum"
+  period              = 43200
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 30
+  treat_missing_data  = "breaching"
+  alarm_actions       = [var.alarm_topic_arn]
+}
+
 # The purge's own failures, days before a dump is too old.
 resource "aws_cloudwatch_metric_alarm" "dump_purge_failed" {
   alarm_name          = "family-backup-dump-purge-failed"

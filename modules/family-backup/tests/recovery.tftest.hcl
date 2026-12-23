@@ -331,3 +331,30 @@ run "there_is_no_dump_storage_without_somebody_to_tell" {
   }
   expect_failures = [var.alarm_topic_arn]
 }
+
+run "a_night_without_a_dump_is_noticed_once_dumps_are_expected" {
+  command = plan
+
+  variables {
+    dumps_expected = true
+  }
+
+  assert {
+    condition = (
+      toset([for a in values(aws_cloudwatch_metric_alarm.dump_missing) : a.dimensions.Bucket]) == toset(values(local.dump_buckets)) &&
+      alltrue([for a in values(aws_cloudwatch_metric_alarm.dump_missing) :
+        a.metric_name == "NewestDumpHours" && a.threshold == 30 && a.comparison_operator == "GreaterThanThreshold" &&
+      a.treat_missing_data == "breaching" && a.alarm_actions == toset([var.alarm_topic_arn])])
+    )
+    error_message = "Each Region's bucket has an alarm for a dump that is too old or missing, to the topic that reaches the owner."
+  }
+}
+
+run "no_dump_is_missed_before_there_are_any" {
+  command = plan
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.dump_missing) == 0
+    error_message = "Until the nightly dump runs, its absence is no alarm."
+  }
+}

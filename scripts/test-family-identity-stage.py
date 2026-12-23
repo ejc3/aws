@@ -42,7 +42,7 @@ class AccessTests(unittest.TestCase):
         bypass = block(TF, POLICY, "family_identity_stage_federation")
         self.assertIn('decision   = "bypass"', bypass)
         self.assertIn("everyone = {}", bypass)
-        # the other is the switch's below
+        # the other is for the addresses named one by one, below
         self.assertEqual(len(re.findall(r'decision\s*= "bypass"', code(TF))), 2)
         self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_federation.id"), 1)
 
@@ -78,7 +78,7 @@ class AccessTests(unittest.TestCase):
         apps = re.findall(r'^resource "%s" "(\w+)" \{\n(.*?)^\}' % ACCESS, code(EVERYTHING), re.M | re.S)
         naming = [name for name, body in apps if "family_identity_stage_hostname" in body or "family-identity-stage" in body]
         self.assertEqual(sorted(naming), ["family_identity_stage_federation", "family_identity_stage_host",
-                                          "family_identity_stage_operator", "family_identity_stage_people"])
+                                          "family_identity_stage_people"])
 
     def test_the_check_token_opens_this_hostname_alone(self):
         policy = block(TF, POLICY, "family_identity_stage_check")
@@ -89,27 +89,30 @@ class AccessTests(unittest.TestCase):
 
 
 class PeopleTests(unittest.TestCase):
-    """The service's own routes without the Access sign-in: off until the owner says yes."""
-    SWITCH = "count      = local.family_identity_stage_answers_people ? 1 : 0"
+    """The service's own addresses without the Access sign-in, each by itself. The owner agreed to it for staging on 2026-12-23."""
 
-    def test_it_is_off(self):
-        self.assertEqual(re.findall(r"family_identity_stage_answers_people = (\w+)", code(EVERYTHING)), ["false"])
+    def test_none_is_open_yet(self):
+        self.assertEqual(re.findall(r"family_identity_stage_people_paths = (.*)", code(EVERYTHING)), ["[]"])
 
-    def test_on_it_opens_the_services_own_routes_and_nothing_else(self):
+    def test_one_that_is_named_opens_itself_alone(self):
         policy = block(TF, POLICY, "family_identity_stage_people")
         app = block(TF, ACCESS, "family_identity_stage_people")
-        for made in (policy, app):
-            self.assertIn(self.SWITCH, made)
+        self.assertIn("count      = length(local.family_identity_stage_people_paths) > 0 ? 1 : 0", policy)
         self.assertIn('decision   = "bypass"', policy)
-        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/v1"] * 2)
+        self.assertIn("for_each   = toset(local.family_identity_stage_people_paths)", app)
+        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/${each.value}"] * 2)
         self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_people[0].id"), 1)
+        self.assertEqual(code(EVERYTHING).count("family_identity_stage_people_paths"), 3)
 
-    def test_the_operators_routes_stay_behind_the_sign_in_and_are_protected_first(self):
-        app = block(TF, ACCESS, "family_identity_stage_operator")
-        self.assertRegex(app, r"count\s+= local\.family_identity_stage_answers_people \? 1 : 0")
-        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/v1/operator"] * 2)
-        self.assertRegex(app, r"policies\s+= " + re.escape(ACCESS) + r"\.family_identity_stage_host\.policies\n")
-        self.assertIn(f"depends_on = [{ACCESS}.family_identity_stage_operator]", block(TF, ACCESS, "family_identity_stage_people"))
+    def test_what_the_owner_was_not_asked_is_refused(self):
+        app = block(TF, ACCESS, "family_identity_stage_people")
+        whole, never = re.findall(r'regex\("([^"]*)", each\.value\)', app)
+        ok = lambda path: bool(re.search(whole, path)) and not re.search(never, path)
+        for path in ("v1/signin", "v1/signin/email/start", "v1/me", "v1/refresh"):
+            self.assertTrue(ok(path), path)
+        for path in ("", "v1", "v1/", "/v1/me", "v1/*", "health", "aws-federation", "v1/me/", "v1/../health", "v1/operator",
+                     "v1/operator/recovery/start", "v1/keys", "v1/keys/request", "v1/rows/read", "v1/family/closed", "V1/me"):
+            self.assertFalse(ok(path), path)
 
 
 class GitHubTests(unittest.TestCase):

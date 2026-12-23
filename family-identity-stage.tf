@@ -34,11 +34,12 @@ locals {
     "aws-federation/.well-known/jwks.json",
     "aws-federation/.well-known/openid-configuration",
   ]
-  # Off until the owner says yes. On, the service's own routes (/v1/...) skip the Access sign-in, since a phone and
-  # Family's website can't sign in there: people sign in at the service itself. It answers only the routes that its own
-  # setting opens (dolphin-labs services/identity, OPEN_ROUTES), and each refuses a caller with no credential of its own or
-  # is one of the few by which somebody signs in. The operators' routes stay behind Access, and so does the rest.
-  family_identity_stage_answers_people = false
+  # The service's own addresses that answer without the Access sign-in, since a phone and Family's website can't sign in there:
+  # people sign in at the service itself. Each is named here by itself, in a reviewed change, once dolphin-labs has it open and tested
+  # behind the sign-in. None yet. The owner agreed on 2026-12-23 to this for staging only, for the few addresses that the app needs.
+  # Any other use (production, an operator's or a key's address) is a new question to the owner, and is refused below.
+  # Access matches a path and what is under it, so name the longest one that does.
+  family_identity_stage_people_paths = []
 }
 
 # The deploy's check token, admitted to this hostname alone. It is not Family staging's (family-stage-check.tf), which only
@@ -148,9 +149,9 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_feder
   depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
 }
 
-# The service's own routes, for people's apps (local.family_identity_stage_answers_people).
+# The service's own addresses for people's apps, one application each (local.family_identity_stage_people_paths).
 resource "cloudflare_zero_trust_access_policy" "family_identity_stage_people" {
-  count      = local.family_identity_stage_answers_people ? 1 : 0
+  count      = length(local.family_identity_stage_people_paths) > 0 ? 1 : 0
   account_id = var.cloudflare_account_id
   name       = "Family staging identity: people's apps (public)"
   decision   = "bypass"
@@ -160,34 +161,26 @@ resource "cloudflare_zero_trust_access_policy" "family_identity_stage_people" {
 }
 
 resource "cloudflare_zero_trust_access_application" "family_identity_stage_people" {
-  count      = local.family_identity_stage_answers_people ? 1 : 0
+  for_each   = toset(local.family_identity_stage_people_paths)
   account_id = var.cloudflare_account_id
-  name       = "Family staging identity: people's apps (public)"
+  name       = "Family staging identity: /${each.value} (public)"
   type       = "self_hosted"
-  domain     = "${local.family_identity_stage_hostname}/v1"
+  domain     = "${local.family_identity_stage_hostname}/${each.value}"
   destinations = [
-    { type = "public", uri = "${local.family_identity_stage_hostname}/v1" },
+    { type = "public", uri = "${local.family_identity_stage_hostname}/${each.value}" },
   ]
   policies = [
     { id = cloudflare_zero_trust_access_policy.family_identity_stage_people[0].id, precedence = 1 },
   ]
-  # What stays shut below it is protected first. Access takes the application with the longest path.
-  depends_on = [cloudflare_zero_trust_access_application.family_identity_stage_operator]
-}
-
-# An operator's recovery takes over an account: behind the sign-in as the host is, whatever is open above it.
-resource "cloudflare_zero_trust_access_application" "family_identity_stage_operator" {
-  count            = local.family_identity_stage_answers_people ? 1 : 0
-  account_id       = var.cloudflare_account_id
-  name             = "Family staging identity: operators (protected)"
-  type             = "self_hosted"
-  domain           = "${local.family_identity_stage_hostname}/v1/operator"
-  session_duration = "24h"
-  destinations = [
-    { type = "public", uri = "${local.family_identity_stage_hostname}/v1/operator" },
-  ]
-  policies   = cloudflare_zero_trust_access_application.family_identity_stage_host.policies
+  # The rest of the host is behind Access before any of it is not.
   depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^v1/[a-z]+(/[a-z-]+)*$", each.value)) && !can(regex("^v1/(operator|keys|rows|family)(/|$)", each.value))
+      error_message = "An address of the service under v1/, by its own name: no wildcard, and none of an operator, a key, an app's rows or Family's server."
+    }
+  }
 }
 
 # dolphin-labs' main-only `cloudflare-deploy` environment (dolphin-labs-ci-logs.tf). The address is set last: it is what

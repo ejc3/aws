@@ -1,0 +1,93 @@
+# Mocked plans: no credentials, no network.
+mock_provider "aws" {
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111122223333" }
+  }
+}
+
+variables {
+  name       = "family-stage"
+  account_id = "111122223333"
+  sender = {
+    identity_arn = "arn:aws:ses:us-west-1:111122223333:identity/mail.example.com"
+    from         = "sign-in@mail.example.com"
+  }
+  federation = {
+    oidc_provider_arn = "arn:aws:iam::111122223333:oidc-provider/identity.example.com/aws-federation"
+    audience          = "sts.amazonaws.com"
+    subject           = "example-directory"
+  }
+}
+
+run "one_call_from_one_address" {
+  command = plan
+  assert {
+    condition = jsondecode(aws_iam_role_policy.mail.policy).Statement == jsondecode(jsonencode([
+      {
+        Sid       = "SendFromTheOneAddress", Effect = "Allow", Action = "ses:SendEmail"
+        Resource  = "arn:aws:ses:us-west-1:111122223333:identity/mail.example.com"
+        Condition = { StringEquals = { "ses:FromAddress" = "sign-in@mail.example.com" } }
+      },
+      { Sid = "NothingElse", Effect = "Deny", NotAction = "ses:SendEmail", Resource = "*" },
+    ]))
+    error_message = "The role may send from the one address, and nothing else."
+  }
+  assert {
+    condition = jsondecode(aws_iam_role.mail.assume_role_policy).Statement[0].Condition.StringEquals == {
+      "identity.example.com/aws-federation:aud" = "sts.amazonaws.com"
+      "identity.example.com/aws-federation:sub" = "example-directory"
+    } && length(jsondecode(aws_iam_role.mail.assume_role_policy).Statement) == 1
+    error_message = "Only the service's own federation token takes the role."
+  }
+}
+
+run "another_domains_address_is_refused" {
+  command = plan
+  variables {
+    sender = { identity_arn = "arn:aws:ses:us-west-1:111122223333:identity/mail.example.com", from = "sign-in@example.com" }
+  }
+  expect_failures = [var.sender]
+}
+
+run "any_address_is_refused" {
+  command = plan
+  variables {
+    sender = { identity_arn = "arn:aws:ses:us-west-1:111122223333:identity/mail.example.com", from = "*@mail.example.com" }
+  }
+  expect_failures = [var.sender]
+}
+
+run "another_accounts_domain_is_refused" {
+  command = plan
+  variables {
+    sender = { identity_arn = "arn:aws:ses:us-west-1:444455556666:identity/mail.example.com", from = "sign-in@mail.example.com" }
+  }
+  expect_failures = [var.sender]
+}
+
+run "a_wildcard_subject_is_refused" {
+  command = plan
+  variables {
+    federation = {
+      oidc_provider_arn = "arn:aws:iam::111122223333:oidc-provider/identity.example.com/aws-federation"
+      audience          = "sts.amazonaws.com"
+      subject           = "example-*"
+    }
+  }
+  expect_failures = [var.federation]
+}
+
+run "a_provider_in_another_account_is_refused" {
+  command = plan
+  variables {
+    account_id = "444455556666"
+    sender     = { identity_arn = "arn:aws:ses:us-west-1:444455556666:identity/mail.example.com", from = "sign-in@mail.example.com" }
+    federation = {
+      oidc_provider_arn = "arn:aws:iam::444455556666:oidc-provider/identity.example.com/aws-federation"
+      audience          = "sts.amazonaws.com"
+      subject           = "example-directory"
+    }
+  }
+  expect_failures = [aws_iam_role.mail]
+}
