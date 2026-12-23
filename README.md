@@ -271,9 +271,14 @@ refused, since Terraform doesn't wait for the rules to be gone. The owner is tol
 (`family-watch.tf`), so announce it first (`scripts/family-announce.sh`). While they are off, the key's own policy still lets only the
 restore's role open a copy, but the function and the roles are as open to the account's administrators as any other.
 
-**So each time the rules go on, the first time too,** run `python3 scripts/family-recovery-key-check.py family-stage` as the role this
-repository applies with. It looks for what somebody could have put beside the function while the rules were off, which Terraform
-doesn't see, and changes nothing. Until it says that there is nothing, don't rely on the rules.
+**So each time the rules go on, the first time too,** run, as the role this repository applies with:
+
+```bash
+python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -r .stage.approver_code)"
+```
+
+It compares the function with the reviewed one and looks for what somebody could have put beside it while the rules were off,
+which Terraform doesn't show. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **While the key waits for its end, apply nothing here.** To Terraform such a key looks gone. The plan then fails on `terraform_data.one_key`,
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
