@@ -14,3 +14,16 @@ output "recovery_key" {
 output "organization_policies" {
   value = { for policy in [aws_organizations_policy.guard, aws_organizations_policy.outsiders] : policy.id => policy.name }
 }
+
+# What scripts/family-watch-accounts.py tells the owner everything about, by the names that AWS's records have.
+output "watched" {
+  value = {
+    key     = aws_kms_key.recovery.arn
+    restore = local.roles.restore
+    names = concat(
+      values(local.roles),
+      ["${local.prefix}-approver", "${local.prefix}-approvals", var.copies.bucket],
+      [for f in ["copier", "purge", "watch"] : "${var.name}-key-copies-${f}"],
+    )
+  }
+}

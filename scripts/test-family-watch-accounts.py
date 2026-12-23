@@ -25,13 +25,19 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
-MGMT, PROD, BACK, STRANGE = "100000000001", "222222222222", "333333333333", "999999999999"
+MGMT, PROD, BACK, STRANGE, STAGE = "100000000001", "222222222222", "333333333333", "999999999999", "444444444444"
+RECOVERY = f"arn:aws:kms:us-west-1:{STAGE}:key/01234567-89ab-4cde-8123-456789abcdef"
+RESTORE = "family-stage-key-copies-restore"
 BOOT = "FamilyAccountBootstrapRole"
 JUMP = "AROAEXAMPLEJUMPBOX"
 os.environ.update(
     SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", 
-    ACCOUNTS=json.dumps({PROD: "production", BACK: "backup"}),
-    APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"]}),
+    ACCOUNTS=json.dumps({PROD: "production", BACK: "backup", STAGE: "staging"}), NARROW=json.dumps(["staging"]),
+    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "restore": RESTORE, "names": [
+        RESTORE, "family-stage-recovery-approver", "family-stage-recovery-operator", "family-stage-recovery-approvals", "family-stage-key-copies-purge",
+        "family-stage-key-copies-copier", f"family-stage-key-copies-{STAGE}"]}}),
+    APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"],
+                         "staging": ["OrganizationAccountAccessRole"]}),
     JUMPBOX_ID=JUMP, JUMPBOXES=json.dumps(["i-primary", "i-second"]), TABLE="example-table", HEARTBEAT="example-heartbeat",
     MAIL_READERS=json.dumps({"production": "arn:example:prod-reader", "staging": "arn:example:staging-reader"}), MAIL_REGION="us-west-1")
 
@@ -511,6 +517,112 @@ class Words(Base):
         subject, text = self.one(aws)
         self.assertIn("Announced or not: we couldn't check", subject)
         self.assertNotIn("NOBODY", text)
+
+
+def restoring(approval="approval-0123"):
+    """Who opens a copy: the restore's role, in the session that the approval function made."""
+    who = role(RESTORE, STAGE, approval or "example-session")
+    who["sessionContext"].update({"sourceIdentity": approval} if approval else {})
+    return who
+
+
+def on_key(name, identity=None, key=RECOVERY, **more):
+    return record(name, "kms", identity or role("example-stranger", STAGE),
+                  **{"asked": {"keyId": key}, "resources": [{"type": "AWS::KMS::Key", "ARN": key, "accountId": STAGE}], **more})
+
+
+class KeyCopies(Base):
+    """The key that opens the copies of Family's encryption keys, and what guards them."""
+
+    def staging(self, *records, **aws):
+        return self.told(*records, account=STAGE, **aws)
+
+    def test_a_restore_is_one_message_with_a_count(self):
+        records = [on_key("Decrypt", restoring(), eid=f"d-{n}", readOnly=True) for n in range(700)]
+        aws = Aws()
+        arrive(aws, *records, account=STAGE)
+        self.assertEqual(len(rows(aws)), 1)  # all in one minute
+        self.assertTrue(send(aws))
+        subject, text = self.one(aws)
+        self.assertEqual(subject, "Family: something done in staging. Nobody announced this")
+        self.assertIn(f'"{RESTORE}"', text)
+        self.assertIn("OPENED copies of Family's encryption keys, with an approval (700 times)", text)
+
+    def test_a_use_without_an_approval_is_serious_and_held_back_by_nothing(self):
+        aws = Aws()
+        for n in range(7):  # more than an hour's messages
+            arrive(aws, on_key("Decrypt", restoring(None), eid=f"d-{n}", readOnly=True), account=STAGE, n=n)
+            self.assertTrue(send(aws))
+        self.assertEqual(len(aws.sent), 7)
+        self.assertEqual(aws.sent[0]["Subject"], "Family: something SERIOUS done in staging. Nobody announced this")
+        self.assertNotIn("with an approval", texts(aws)[0])
+
+    def test_what_happens_to_the_key(self):
+        for name, says, serious in (
+                ("PutKeyPolicy", "CHANGED who may use the key that opens", True), ("DisableKey", "SWITCHED OFF the key that opens", True),
+                ("ScheduleKeyDeletion", "ASKED FOR the end of the key that opens", True), ("CreateGrant", "LENT somebody the key", True), ("ReEncrypt", "SEALED copies", True),
+                ("CancelKeyDeletion", "called off the end", False), ("EnableKey", "switched on the key", False), ("TagResource", 'made the call "TagResource" on the key', False)):
+            aws = Aws()
+            arrive(aws, on_key(name), account=STAGE)
+            send(aws)
+            subject, text = self.one(aws)
+            self.assertIn(says, text, name)
+            self.assertEqual("SERIOUS" in subject, serious, name)
+            (tried,) = self.staging(on_key(name, errorCode="AccessDenied", resources=[], asked=None,
+                                           errorMessage=f"not authorized to perform: kms:{name} on resource: {RECOVERY} with an explicit deny in a service control policy"))
+            self.assertIn("AWS refused it", tried, name)
+
+    def test_looking_at_the_key_and_using_another_are_nobody_s_news(self):
+        for name in ("DescribeKey", "GetKeyPolicy", "GetPublicKey", "ListResourceTags", "ListGrants"):
+            self.assertEqual(self.staging(on_key(name, readOnly=True)), [])
+        for name in ("Decrypt", "PutKeyPolicy", "DisableKey"):
+            self.assertEqual(self.staging(on_key(name, key=RECOVERY[:-1] + "0")), [])
+
+    def test_the_restore_s_role_and_what_guards_the_copies(self):
+        asked = {"roleArn": f"arn:aws:iam::{STAGE}:role/{RESTORE}", "sourceIdentity": "approval-0123"}
+        (text,) = self.staging(record("AssumeRole", "sts", role("family-stage-recovery-approver", STAGE), asked=asked, readOnly=True))
+        self.assertIn("took on the role that opens the copies", text)
+        for one, says in ((record("UpdateAssumeRolePolicy", asked={"roleName": RESTORE}), "changed who may take on the role"),
+                          (record("UpdateFunctionCode20150331v2", "lambda", asked={"functionName": "family-stage-recovery-approver"}), '"family-stage-recovery-approver" (UpdateFunctionCode)'),
+                          (record("UpdateFunctionConfiguration20150331v2", "lambda", asked={"functionName": f"arn:aws:lambda:us-west-1:{STAGE}:function:family-stage-key-copies-purge"}), 'purge" (UpdateFunctionConfiguration)'),
+                          (record("PutBucketPolicy", "s3", asked={"bucketName": f"family-stage-key-copies-{STAGE}"}), "(PutBucketPolicy)"),
+                          (record("DeleteTable", "dynamodb", asked={"tableName": "family-stage-recovery-approvals"}), 'approvals" (DeleteTable)')):
+            (text,) = self.staging(one)
+            self.assertIn(says, text)
+            self.assertIn("NOBODY ANNOUNCED THIS", text)
+
+    def test_nothing_else_in_staging_is_told(self):
+        """Decided: changes of roles there are not reported."""
+        self.assertEqual(self.staging(
+            record("CreateRole", asked={"roleName": "example-new-role"}), record("AttachRolePolicy"), refused(1), sign_in("ConsoleLogin", "Success"),
+            record("CreateEmailIdentity", "ses", asked={"emailIdentity": "example.invalid"}), record("StopLogging", "cloudtrail", asked={"name": "x"}),
+            assume("OrganizationAccountAccessRole", role("example-stranger", STAGE)), record("PutBucketPolicy", "s3", asked={"bucketName": "example"}),
+            record("AssumeRole", "sts", SERVICE, asked={"roleArn": f"arn:aws:iam::{STAGE}:role/family-stage-key-copies-purge"}, readOnly=True),
+            record("AssumeRoleWithWebIdentity", "sts", {"type": "WebIdentityUser"}, asked={"roleArn": f"arn:aws:iam::{STAGE}:role/family-stage-key-copies-copier"}, readOnly=True),
+            record("GetBucketPolicy", "s3", asked={"bucketName": f"family-stage-key-copies-{STAGE}"}, readOnly=True)), [])
+
+    def test_an_announced_apply_is_expected_but_never_a_grave_change(self):
+        applier = {**role("OrganizationAccountAccessRole", STAGE), "accessKeyId": KEY}
+        aws = Aws(announced=[announcement()])
+        arrive(aws, assume("OrganizationAccountAccessRole"), record("PutRolePolicy", identity=applier, asked={"roleName": RESTORE}), account=STAGE)
+        self.assertEqual(runs(aws, 20), [15])
+        self.assertIn("as expected", aws.sent[0]["Subject"])
+        aws = Aws(announced=[announcement()])
+        arrive(aws, assume("OrganizationAccountAccessRole"), on_key("PutKeyPolicy", applier), account=STAGE)
+        send(aws)
+        self.assertIn("SERIOUS", aws.sent[0]["Subject"])
+        self.assertIn("NOBODY ANNOUNCED THIS", texts(aws)[0])
+
+    def test_the_other_accounts_are_read_as_before(self):
+        self.assertEqual(self.told(on_key("Decrypt", readOnly=True)), [])  # production has no such key yet
+        self.assertEqual(len(self.told(record("CreateRole"))), 1)
+
+    def test_the_reader_is_given_what_the_module_names(self):
+        self.assertRegex(TF, r'KEY_COPIES\s+= jsonencode\(\{ for recovery in module\.family_recovery_key_stage : "staging" => recovery\.watched \}\)')
+        self.assertIn('{ for name in keys(module.family_recovery_key_stage) : "staging" => module.family_account.account_id }', TF)
+        given = re.search(r'output "watched" \{(.*?)\n\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.S)[1]
+        for word in ("key     = aws_kms_key.recovery.arn", "restore = local.roles.restore", "values(local.roles)", "-approver", "-approvals", "var.copies.bucket", '"purge"', '"watch"', '"copier"'):
+            self.assertIn(word, given)
 
 
 class Reader(Base):
