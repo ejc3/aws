@@ -2565,16 +2565,18 @@ sentence: who, what, when, and whether it was announced; the subject alone says 
   in `family_watch_rules`; a test fails without them.
 - **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
   a change to the pattern. What somebody does inside a Family account is the next points.
-- **After the first apply,** in this order (the first half of step 2 was done on 2026-12-23, and `family_watch_armed` is true
-  since. Still to do: the look at the alarm right after that apply, and the second half of step 2, with an announcement). The coordinator of Family's work tells the owner ten minutes before step 2:
+- **After the first apply,** in this order (the first half of step 2 was done on 2026-12-23, and `family_watch_armed` is true since. Still
+  to do: the look at the alarm right after that apply, and the second half of step 2, with an announcement). The coordinator of Family's
+  work tells the owner ten minutes before step 2:
   1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
      then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
      **Right after that apply, look at the alarm once more:** CloudWatch tells only of a change, so one that went off before it was armed
      says nothing. If it isn't OK, repair the watch, see the alarm go to OK, and make it go off once on purpose (`aws cloudwatch
      set-alarm-state --alarm-name family-watch-silent --state-value ALARM --state-reason "a test"`), so that a message has arrived.
   2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
-     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
-     Two messages say so. Then the same with an announcement: two messages say "Expected", and their subjects "Announced:" with its words. Delete the policy.
+     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an
+     announcement. Two messages say so. Then the same with an announcement: two messages say "Expected", and their subjects "Announced:"
+     with its words. Delete the policy.
   3. The owner confirms that they arrived, by mail and Telegram.
 - **It reports and stops nothing.** Whoever administers this account can switch it off, as every alarm here.
 - **Root's powers from the main account:** `EnableOrganizationsRootSessions` and `EnableOrganizationsRootCredentialsManagement`, the two IAM
