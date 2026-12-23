@@ -3,7 +3,8 @@
 #
 # TWO SWITCHES, turned on in this order, because the API's task may send on a configuration set only once it has been told:
 #   1. family_staging_alerts_enabled: the alert topics with email and Telegram (modules/family-alerts), the configuration
-#      set, and its alarms. One confirmation email goes to the owner: announce it first.
+#      set, and its alarms. One confirmation email goes to the owner: announce it first. The owner passes its link on and doesn't
+#      click it (README.md, "Family staging's alarms").
 #   2. dolphin-labs apps/family/infra/apps/family, applied with alerts_topic_arn (this file's output; its own alarms) and
 #      sign_in.ses_configuration_set_arn (the set's ARN).
 #   3. family_staging_sign_in_events_enabled: the sending identity uses the set, and the alarms on mail see something.
@@ -17,7 +18,7 @@
 
 variable "family_staging_alerts_enabled" {
   type        = bool
-  default     = false
+  default     = true # the owner agreed on 2026-12-23: staging's alarms, under $3 a month, by email and Family's own Telegram bot
   description = "Create Family staging's alert path and the alarms on its sign-in mail."
 }
 
@@ -31,10 +32,49 @@ variable "family_staging_sign_in_events_enabled" {
   }
 }
 
-variable "family_staging_alert_telegram_secret_arn" {
-  type        = string
-  default     = null
-  description = "Exact ARN, in Family's staging account, of the owner-provisioned Telegram target secret."
+# The bot's token and the owner's chat. Terraform makes the empty container, and the value is put in right after the apply by the
+# command in README, "Family staging's alarms". So no plan needs a private value, and none is in the state.
+resource "aws_secretsmanager_secret" "family_staging_alert_telegram" {
+  count                   = var.family_staging_alerts_enabled ? 1 : 0
+  provider                = aws.family
+  name                    = "family-alerts/telegram"
+  description             = "Family's Telegram bot and the owner's chat, for staging's alarms (JSON bot_token, chat_id). Value put by README, Family staging's alarms."
+  recovery_window_in_days = 0 # README's command makes the value again at any time, and the name has to be free if the switch goes off and on
+}
+
+# As the two secrets it is made from: the function reads it, the jumpbox's role fills it, and nobody else in the account does either.
+resource "aws_secretsmanager_secret_policy" "family_staging_alert_telegram" {
+  count      = var.family_staging_alerts_enabled ? 1 : 0
+  provider   = aws.family
+  secret_arn = aws_secretsmanager_secret.family_staging_alert_telegram[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OnlyTheFunctionAndAdministrationRead"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for role in ["OrganizationAccountAccessRole", "family-alerts-telegram"] : "arn:aws:iam::${module.family_account.account_id}:role/${role}"] } }
+      },
+      {
+        Sid       = "OnlyAdministrationChanges"
+        Effect    = "Deny"
+        Principal = "*"
+        Action = [
+          "secretsmanager:DeleteResourcePolicy",
+          "secretsmanager:PutResourcePolicy",
+          "secretsmanager:PutSecretValue",
+          "secretsmanager:UpdateSecret",
+          "secretsmanager:UpdateSecretVersionStage",
+        ]
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole" } }
+      },
+    ]
+  })
+  block_public_policy = true
 }
 
 module "family_staging_alerts" {
@@ -46,8 +86,8 @@ module "family_staging_alerts" {
   account_id          = module.family_account.account_id
   account_name        = "staging"
   region              = local.family_primary_region
-  email_endpoint      = var.family_prod_alert_email # the same owner
-  telegram_secret_arn = var.family_staging_alert_telegram_secret_arn
+  email_endpoint      = local.browser_manager_owner # as the account's budget
+  telegram_secret_arn = aws_secretsmanager_secret.family_staging_alert_telegram[0].arn
 }
 
 resource "aws_sesv2_configuration_set" "family_staging" {

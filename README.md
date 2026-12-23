@@ -487,6 +487,10 @@ and load again if one is missing.
 
 It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 
+**The same for the key that signs the copies of Family's encryption keys,** once the copies are to be switched on: `copies` in place of
+`app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
+copy is the service's own. Asked again, it prints it again and makes nothing.
+
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
@@ -776,14 +780,34 @@ and `/healthz` to the API. Every other path is a 404, and so is one that isn't i
 and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
 
-The production hostname follows the preview wildcard during connector
-preparation. DNS cutover, rate limiting on `/family/v1/native/`, and public
-activation require the owner's Access decision and a separate reviewed
-Terraform change applied by the jumpbox. After authorized rollout, verify
-HTTP 200 and Family enabled at `/healthz` from networks outside the cloud over
-IPv4 and IPv6, and HTTP 404 at `/family/native/login`. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
-Disabling the switch is an owner-approved teardown. The jumpbox stops the
+**Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
+`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
+hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
+their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
+
+- the provider token gets Zone WAF write on this zone;
+- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one, it is imported first;
+- no preview on the dev box is published as `family-api` or `family-live`, and none is while the records spread, since both names led there.
+
+After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
+
+- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404,
+  and so is `curl --path-as-is` with a path that isn't in its plain form;
+- `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
+- another name under `dolphin-labs.dev` still asks for the previews' sign-in;
+- more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
+
+The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
+by which the API knows the visitor. So before the website's sign-in opens in production, those calls move to `/family/v1/site/email/`, outside the limit, which the API
+serves only with that signature and limits for each visitor (planned in dolphin-labs, not there yet). Staging's website shares one count from the day of the switch.
+
+To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
+whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
+
+Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets
 Manager keeps the secret pending deletion for seven days. To reprovision
 during that window, the jumpbox follows a reviewed recovery plan to restore
@@ -4475,11 +4499,62 @@ email.
 
 `family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
 `modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
-hour ago. Off by default. Turn on in
-this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
-first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then
-`family_staging_sign_in_events_enabled`, or the API may not send its codes. To see it once: ask staging for a sign-in code
-for the SES mailbox simulator's bounce address (in SES's documentation) three times.
+hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's own Telegram bot).
+
+**In this order:**
+
+1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+   Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+       --role-session-name family-alerts --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     [ -n "$st" ] || { echo "no session in the Family account" >&2; return 1; }
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   value() { aws secretsmanager get-secret-value --region us-west-1 --secret-id "$1" --query SecretString --output text; }
+   { value family/telegram-bot && value alerts/telegram; } |
+     jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
+       | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | tr -d '\n' |
+     family secretsmanager put-secret-value --region us-west-1 --secret-id family-alerts/telegram \
+       --secret-string file:///dev/stdin --query Name --output text
+   ```
+
+   It answers `family-alerts/telegram`. If it says anything else, one of the two has no value, or the owner's chat is a group: then ask the owner.
+3. **The confirmation mail.** Amazon sends the owner one mail, "AWS Notification - Subscription Confirmation". **The owner doesn't click the link in it,** but copies it and
+   gives it to whoever works on the jumpbox, never into an issue or a pull request. A subscription confirmed by a click can be ended by anybody who has one of its mails.
+   The jumpbox confirms it, in the same shell, with the `TopicArn` and the `Token` from the link:
+
+   ```bash
+   family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true --topic-arn "$TOPIC" --token "$TOKEN"
+   ```
+
+   The link is good for two days, and then Amazon ends the waiting subscription by itself: apply again, and a new mail comes. If the link was clicked, end that
+   subscription (`family sns unsubscribe`) and apply again.
+   `family sns get-subscription-attributes` has to say `ConfirmationWasAuthenticated: true`.
+4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
+   then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
+   write first.
+5. **Look at every alarm once.** One that went off before both ways worked told nobody, and CloudWatch says nothing again while it stays on:
+
+   ```bash
+   family cloudwatch describe-alarms --region us-west-1 --alarm-name-prefix family- --query 'MetricAlarms[?StateValue!=`OK`].[AlarmName,StateValue]' --output text
+   ```
+
+   It has to answer nothing, 20 minutes after the apply at the latest. Otherwise look for the cause. If it is a real one, set that alarm to `OK` as in step 4: CloudWatch then finds
+   it still on and tells the owner.
+6. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
+   Where Terraform's outputs can't be read, both ARNs follow from the account number in `/infra/family`: the topic `family-alerts` and the configuration set
+   `family-staging-sign-in`, in us-west-1.
+7. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
+   no longer send sign-in codes.** The plan refuses it while the API may not send with the new settings.
+   To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
+
+**Back,** in the opposite order: step 7's switch off, then dolphin-labs' stack without the output, then this one off.
 
 ### Family, seen from outside
 
@@ -4488,6 +4563,9 @@ over IPv4 and once over IPv6. After 5 failed or missing minutes in a row, `famil
 message for the whole outage. A release takes staging away for about 2 minutes and stays under that.
 It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
 14 days left, and again under 7.
+
+When the API says `visitorAddress` is neither on nor off for 10 minutes, `family-staging-visitor-address` says so (an
+API without the word counts for neither; its first reading may send one recovery).
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.

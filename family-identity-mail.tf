@@ -12,6 +12,8 @@ module "family_identity_mail_stage" {
   name       = "family-stage"
   account_id = module.family_account.account_id
   sender     = module.family_account.pointer.email
+  # Once the address sends with a configuration set, SES asks for a right on both. The role has it from the moment the set exists.
+  configuration_set_arn = one(aws_sesv2_configuration_set.family_staging[*].arn)
   federation = {
     oidc_provider_arn = each.value.broker.oidc_provider_arn
     audience          = each.value.broker.audience

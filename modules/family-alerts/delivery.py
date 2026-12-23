@@ -30,6 +30,7 @@ CATEGORIES = {
     # The app's own alarms (dolphin-labs apps/family/infra/modules/app/alarms.tf).
     **{f"family-{env}-{name}": words for env in ("staging", "prod") for name, words in (
         ("task-stopped", "A server task stopped"),
+        ("memory", "A server is over 60 percent of its memory"),
         ("deployment-failed", "A release failed"),
         ("slot-lag", "The database's replication slot is far behind"),
         ("wal-disk", "The database's log is filling its disk"),
