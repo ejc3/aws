@@ -26,14 +26,15 @@
 #   gpubox test hosts and the AMI builders; other workloads can exhaust the regional quota before a coordinator reaches its cap.
 # - The renders host class ("One VM per page", working id renders) is behind neither switch but behind its image: a
 #   CPU-only arm64 host of its own per stack (local.fcvm_fleet_renders_type), woken and put to sleep with the fleet, spot
-#   first and on demand when spot is refused, in us-east-1. Staging only. Nothing of it exists until the renders pointer
+#   first and on demand when spot is refused, in us-east-1. Staging's here; production's, from a pointer of its own, are
+#   in fcvm-fleet-prod-renders.tf. Nothing of it exists until the renders pointer
 #   (/fcvm-fleet/ami-release-renders, the image factory's renders track) names a renders image in us-east-1
 #   (local.fcvm_active_renders_amis, fcvm-fleet-ami-release.tf): no launch template, security group, role or instance
 #   profile, no fcvm-fleet-coordinator-renders policy, no FLEET_RENDERS_* variables, and the task role's type and
 #   Purpose lists as they were. An m8gd.metal-24xl is $5.53536 an hour on demand in us-east-1 (AWS Price List,
 #   2026-11-25).
 # - The Starts host class (?mode=starts at 1,000 verified VM starts a second): one local.fcvm_fleet_starts_type host that
-#   boots the renders image in its Starts role, in us-east-1, staging only. The coordinator runs it only while a viewer
+#   boots the renders image in its Starts role, in us-east-1. The coordinator runs it only while a viewer
 #   watches Starts and for 120 s after the last one, and on SPOT ONLY: when spot is refused the GPU host's own Starts
 #   board serves, so the coordinator never asks on demand and its role refuses this template there. Nothing of it exists
 #   until the renders pointer names an image with the role (local.fcvm_active_renders_image_has_starts). Spot was $2.19 to

@@ -2278,6 +2278,25 @@ class RendersTrackTests(unittest.TestCase):
             self.factory.collect_renders_images()
         self.assertIn(again, self.ec2.images)
 
+    def test_the_renders_collection_keeps_what_production_runs_and_its_previous(self):
+        image = self.seal_in(RENDERS_BUILD, "renders-build")
+        self.time = NOW + 86400
+        self.fleet_ssm.values["/release-renders"] = {"renders_amis": {}, "previous": None}
+        def release(n, original):
+            return {"version": 1, "track": "renders", "generation": n, "renders_amis": {"us-west-2": {"arm64": original}, "us-east-1": {"arm64": "ami-" + "8" * 17}}}
+        other = "ami-" + "7" * 17
+        for prod in ({**release(2, image), "previous": release(1, other)}, {**release(2, other), "previous": release(1, image)}):
+            self.fleet_ssm.values["/prod/release-renders"] = prod
+            self.factory.collect_renders_images()
+            self.assertEqual(self.ec2.deleted_images, [])
+        self.fleet_ssm.values["/prod/release-renders"] = {**release(2, other), "previous": None}
+        with self.assertRaisesRegex(Exception, "production renders release does not say what it runs"):
+            self.factory.collect_renders_images()
+        self.assertEqual(self.ec2.deleted_images, [])
+        self.fleet_ssm.values["/prod/release-renders"] = {**release(2, other), "previous": release(1, other)}
+        self.factory.collect_renders_images()
+        self.assertEqual(self.ec2.deleted_images, [image])
+
     def seal_in(self, build, slot, fresh=False):
         if fresh:
             self.ec2.launches.clear()

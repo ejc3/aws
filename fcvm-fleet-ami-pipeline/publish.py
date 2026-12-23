@@ -95,6 +95,32 @@ def production_image_ids(release, compute):
     return ids
 
 
+def production_renders_images(release):
+    """The image ids production's renders pointer pins: its release's and the previous one's, in every region they
+    name. An empty pointer (generation 0) pins none; one that does not say what prod runs refuses."""
+    ids = set()
+    for bundle in (release, release.get("previous") if isinstance(release, dict) else None):
+        if isinstance(bundle, dict) and bundle.get("generation") == 0 and bundle.get("renders_amis") == {}:
+            return ids
+        catalog = bundle.get("renders_amis") if isinstance(bundle, dict) else None
+        need(isinstance(catalog, dict) and catalog and bundle.get("version") == 1 and bundle.get("track") == "renders"
+             and type(bundle.get("generation")) is int and all(isinstance(arches, dict) and arches for arches in catalog.values())
+             and all(isinstance(image, str) and IMAGE.fullmatch(image) for arches in catalog.values() for image in arches.values()),
+             "the production renders release does not say what it runs; preserving images")
+        ids.update(image for arches in catalog.values() for image in arches.values())
+    return ids
+
+
+def renders_templates(value, region, taken):
+    """Whether `value` is a stack's renders templates in `region`: none, the renders class's, or that and the Starts
+    class's after it, and none of `taken`."""
+    return (isinstance(value, list)
+            and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"} and t["arch"] == "arm64"
+                    and t["region"] == region and re.fullmatch(r"lt-[0-9a-f]{17}", str(t["id"])) for t in value)
+            and [t["kind"] for t in value] == list(RENDERS_CLASSES)[:len(value)]
+            and len({t["id"] for t in value}) == len(value) and not {t["id"] for t in value} & taken)
+
+
 def execution_lease_seconds(build):
     minutes = build.get("timeoutInMinutes")
     need(type(minutes) is int and minutes in EXECUTION_TIMEOUT_MINUTES,
@@ -223,13 +249,7 @@ class Publisher:
              and value["project"] != self.env["PROJECT_NAME"]
              and isinstance(value["release_parameter"], str) and value["release_parameter"].startswith("/")
              and value["release_parameter"] != self.env["RELEASE_PARAMETER"]
-             and isinstance(value["templates"], list)
-             and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"}
-                     and t["arch"] == "arm64" and t["region"] == self.env["COMPUTE_REGION"]
-                     and re.fullmatch(r"lt-[0-9a-f]{17}", str(t["id"])) for t in value["templates"])
-             and [t["kind"] for t in value["templates"]] == list(RENDERS_CLASSES)[:len(value["templates"])]
-             and len({t["id"] for t in value["templates"]}) == len(value["templates"])
-             and not {t["id"] for t in value["templates"]} & {t["id"] for t in self.templates + self.copy_templates},
+             and renders_templates(value["templates"], self.env["COMPUTE_REGION"], {t["id"] for t in self.templates + self.copy_templates}),
              "renders track configuration is outside its fixed scope")
         return value
 
@@ -734,14 +754,14 @@ class Publisher:
         for kind, image_id in config["images"].items():
             self.check_validated_image(kind, image_id)
 
-    def check_validated_image(self, kind, image_id):
+    def check_validated_image(self, kind, image_id, architecture="x86_64"):
         rows = self.client("ec2", True).describe_images(ImageIds=[image_id])["Images"]
         need(len(rows) == 1, "reviewed image is missing")
         image = rows[0]
         tags = {item["Key"]: item["Value"] for item in image.get("Tags", [])}
         need(image.get("ImageId") == image_id and image.get("OwnerId") == self.env["FLEET_ACCOUNT"]
              and image.get("Public") is False and image.get("State") == "available"
-             and image.get("Architecture") == "x86_64" and image.get("RootDeviceType") == "ebs"
+             and image.get("Architecture") == architecture and image.get("RootDeviceType") == "ebs"
              and all(tags.get(key) == value for key, value in {
                  "Purpose": "fcvm-fleet", "FleetImageKind": kind, "FleetImageValidated": "true",
                  "GuardHelperSHA256": self.env["GUARD_SHA256"]}.items()),
@@ -2005,15 +2025,19 @@ class Publisher:
             return age >= HANDMADE_DAYS * 86400
         return False
 
-    def prod_release(self):
-        """The AMIs pinned by production. Only an absent pointer leaves nothing pinned."""
+    def prod_pointer(self, name):
+        """A production release pointer, or None while there is none."""
         try:
-            value = self.load(self.env["PROD_RELEASE_PARAMETER"], True)
+            return self.load(name, True)
         except Exception as error:
             if getattr(error, "response", {}).get("Error", {}).get("Code") == "ParameterNotFound":
-                return {}
+                return None
             raise
-        return production_image_ids(value, self.env["COMPUTE_REGION"])
+
+    def prod_release(self):
+        """The AMIs pinned by production. Only an absent pointer leaves nothing pinned."""
+        value = self.prod_pointer(self.env["PROD_RELEASE_PARAMETER"])
+        return {} if value is None else production_image_ids(value, self.env["COMPUTE_REGION"])
 
     def retain(self, release, record):
         """Deregister the retirable images (retirable()) that nothing needs, and delete their snapshots.
@@ -2453,8 +2477,10 @@ class Publisher:
 
     def retain_renders(self, release):
         """Remove the renders images nothing needs: kept are the active and previous renders releases (both
-        regions), every class's template's default image, and what instances and Spot requests use."""
-        keep = set()
+        regions), production's two (ProdRendersPublisher), every class's template's default image, and what
+        instances and Spot requests use."""
+        prod = self.prod_pointer(self.env["PROD_RELEASE_PARAMETER"] + "-renders")
+        keep = set() if prod is None else production_renders_images(prod)
         for bundle in (release, release.get("previous") or {}):
             for arches in (bundle.get("renders_amis") or {}).values():
                 keep.update(arches.values())
@@ -2532,6 +2558,7 @@ class ProdPublisher(Publisher):
     """
     QUIET_SECONDS = 300
     ATTEMPTS = 5
+    STATUS, PROMOTE, ROLLBACK = "prod-status", "promote-prod", "rollback-prod"
 
     def __init__(self, env=None, clients=None, clock=time.time, sleep=time.sleep):
         # Never the staging bundle: its TEMPLATES_JSON names staging's templates.
@@ -2566,6 +2593,8 @@ class ProdPublisher(Publisher):
         required = {start + datetime.timedelta(seconds=i) for i in range(0, self.QUIET_SECONDS, 60)}
         if len(stamps) != len(values) or not required.issubset(stamps):
             return "no-power-data"
+        if not self.templates:
+            return None
         arguments = {"Filters": [{"Name": "tag:aws:ec2launchtemplate:id", "Values": sorted(t["id"] for t in self.templates)},
                                  {"Name": "instance-state-name", "Values": ["pending", "running"]}]}
         for _ in range(20):
@@ -2700,16 +2729,15 @@ class ProdPublisher(Publisher):
         reason = self.asleep()
         if reason:
             return {"status": "held", "reason": reason}
-        self.attempt("rollback-prod", receipt, pointer_version)
+        self.attempt(self.ROLLBACK, receipt, pointer_version)
         after = self.move(before, previous, self.asleep_fence)
         return {"status": "rolled_back", **self.gate_receipt(after)}
 
     def prod_event(self, event):
-        actions = {"prod-status": {"action"}, "promote-prod": {"action", "receipt"},
-                   "rollback-prod": {"action", "receipt"}}
+        actions = {self.STATUS: {"action"}, self.PROMOTE: {"action", "receipt"}, self.ROLLBACK: {"action", "receipt"}}
         need(isinstance(event, dict) and event.get("action") in actions and set(event) == actions[event["action"]],
-             "the prod release takes prod-status, or promote-prod/rollback-prod of an exact receipt")
-        if event["action"] == "prod-status":
+             f"the prod release takes {self.STATUS}, or {self.PROMOTE}/{self.ROLLBACK} of an exact receipt")
+        if event["action"] == self.STATUS:
             return self.status()
         receipt = event["receipt"]
         need(isinstance(receipt, dict) and set(receipt) == {"generation", "build_id"}
@@ -2717,15 +2745,100 @@ class ProdPublisher(Publisher):
              and isinstance(receipt["build_id"], str) and len(receipt["build_id"]) <= 200,
              "a prod release names an exact receipt")
         with self.publication_lock():
-            if event["action"] == "promote-prod":
+            if event["action"] == self.PROMOTE:
                 return self.promote_prod(receipt)
             return self.rollback_prod(receipt)
 
 
+class ProdRendersPublisher(ProdPublisher):
+    """Prod's renders release: `renders-status`, `promote-renders` and `rollback-renders`, on the pointer beside
+    the pair's (`<RELEASE_PARAMETER>-renders`) and prod's renders and Starts templates (RENDERS_TEMPLATES_JSON).
+
+    The renders track has no release gate. Staging runs each release from its publication on, and what verifies
+    it is staging's Pages and Starts smokes, which ejc3/fcvm's fleet-prod-renders-promote.yml runs between
+    renders-status and promote-renders. This class answers for what makes those smokes a proof of one image:
+    at both ends the receipt is the release staging runs, and every staging renders and Starts host runs its
+    image. Staging's templates move before its pointer, so a host launched in between runs it too.
+
+    Everything else is the pair's: the backend lock, the journal, the transaction and its rollback, asleep
+    only, and versions that change only the image. The pointer starts empty. The first promotion writes it, and
+    the classes' templates come with the next Terraform apply."""
+    STATUS, PROMOTE, ROLLBACK = "renders-status", "promote-renders", "rollback-renders"
+
+    def __init__(self, env=None, clients=None, clock=time.time, sleep=time.sleep):
+        super().__init__(env, clients, clock, sleep)
+        templates = json.loads(self.env["RENDERS_TEMPLATES_JSON"])
+        need(renders_templates(templates, self.env["COMPUTE_REGION"], {t["id"] for t in self.templates}),
+             "prod's renders template configuration is outside its fixed scope")
+        self.templates = templates
+        self.env.update({name: self.env[name] + "-renders" for name in ("RELEASE_PARAMETER", "STAGE_RELEASE_PARAMETER")})
+
+    def images(self, release):
+        """Each class's image, which is the release's one; None from a pointer that names none."""
+        arches = (release.get("renders_amis") or {}).get(self.env["COMPUTE_REGION"]) or {"arm64": None}
+        need(release.get("track") == "renders" and set(arches) == {"arm64"}, "a renders release names one arm64 image")
+        return dict.fromkeys(RENDERS_CLASSES, arches["arm64"])
+
+    def check_validated_image(self, kind, image_id):
+        need(IMAGE.fullmatch(str(image_id)), "that renders release names no image")
+        super().check_validated_image("renders", image_id, "arm64")
+
+    def stage_on_release(self, stage):
+        """Whether every staging renders and Starts host, a stopping one included, runs `stage`'s image."""
+        image = self.images(stage)["renders"]
+        arguments = {"Filters": [{"Name": "tag:Purpose", "Values": [purpose for purpose, _ in RENDERS_CLASSES.values()]},
+                                 {"Name": "instance-state-name", "Values": ["pending", "running", "stopping", "stopped", "shutting-down"]}]}
+        for _ in range(20):
+            page = self.client("ec2", True).describe_instances(**arguments)
+            for instance in (item for reservation in page["Reservations"] for item in reservation["Instances"]):
+                tags = {tag["Key"]: tag["Value"] for tag in instance.get("Tags", [])}
+                if tags.get("Fleet") != self.env["METRIC_FLEET"] and instance.get("ImageId") != image:
+                    return False
+            if not page.get("NextToken"):
+                return True
+            arguments["NextToken"] = page["NextToken"]
+        raise Refused("the renders host inventory exceeds its fixed bound")
+
+    def status(self):
+        stage, (prod, _) = self.load(self.env["STAGE_RELEASE_PARAMETER"], True), self.prod()
+        reason = self.asleep()
+        return {"status": "ok", "stage": self.gate_receipt(stage), "stage_on_release": self.stage_on_release(stage),
+                "prod": self.gate_receipt(prod), "previous": self.gate_receipt(prod.get("previous") or {}),
+                "asleep": reason is None, "reason": reason}
+
+    def promote_prod(self, receipt):
+        def staging():
+            """Staging's release and why it cannot be promoted, if it cannot."""
+            stage = self.load(self.env["STAGE_RELEASE_PARAMETER"], True)
+            if self.gate_receipt(stage) != receipt:
+                return stage, "staging-runs-another-release"
+            return stage, None if self.stage_on_release(stage) else "staging-runs-another-image"
+
+        stage, reason = staging()
+        before, pointer_version = self.prod()
+        if reason is None and self.gate_receipt(before) == receipt and self.images(before) == self.images(stage):
+            return {"status": "unchanged", **receipt}
+        reason = reason or self.asleep()
+        if reason:
+            return {"status": "held", "reason": reason}
+        need(stage.get("version") == 1 and stage.get("guard_sha256") == self.env["GUARD_SHA256"]
+             and SHA.fullmatch(str(stage.get("source_sha", ""))), "staging renders release schema is incompatible")
+        self.attempt(self.PROMOTE, receipt, pointer_version)
+
+        def fence():
+            self.asleep_fence()
+            need(staging()[1] is None, "staging's renders release or its hosts changed during the publication")
+
+        self.move(before, stage, fence)
+        return {"status": "promoted", **receipt}
+
+
 def prod_handler(event, context):
-    """The prod image release function: prod-status, promote-prod and rollback-prod (ProdPublisher)."""
+    """The prod image release function: the pair's actions (ProdPublisher) and the renders track's (ProdRendersPublisher)."""
     try:
-        return ProdPublisher().prod_event(event)
+        renders = isinstance(event, dict) and event.get("action") in (
+            ProdRendersPublisher.STATUS, ProdRendersPublisher.PROMOTE, ProdRendersPublisher.ROLLBACK)
+        return (ProdRendersPublisher if renders else ProdPublisher)().prod_event(event)
     except Refused as refusal:
         return {"status": "refused", "reason": str(refusal)}
     except Busy:
