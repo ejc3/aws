@@ -4270,11 +4270,11 @@ email.
 `family-outside.tf` asks Family's public staging address every minute whether its API and its sync service answer, once
 over IPv4 and once over IPv6. After 5 failed or missing minutes in a row, `family-staging-not-answering` goes off: one
 message for the whole outage. A release takes staging away for about 2 minutes and stays under that.
-It also speaks when the deletion sweep the API reports is late for 5 minutes, and when the public certificate has under
+It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
 14 days left, and again under 7.
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
-arrive it may send one ALARM and one recovery.
+arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
 
 The API also says whether its database's access rules are as they were set. Two more alarms read that:
 `family-staging-database-rules-differ` goes off at the first reading that they aren't, and

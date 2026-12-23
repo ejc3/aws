@@ -187,6 +187,13 @@ class FamilyOutside(unittest.TestCase):
             self.assertRegex(alarm, r'treat_missing_data\s+= "ignore"')
             for which in ("alarm_actions", "ok_actions"):
                 self.assertRegex(alarm, which + r"\s+= \[aws_sns_topic\.cost_alerts\.arn\]")
+            self.assertRegex(alarm, r"dimensions\s+= \{ Site = local\.family_outside_site \}")
+            self.assertRegex(alarm, r"evaluation_periods\s+= 5\n")
+            wanted = {"sweep": ("Maximum", "GreaterThanOrEqualToThreshold", "1"),
+                      "certificate": ("Minimum", "LessThanThreshold", r"tonumber\(each\.key\)")}[name]
+            for setting, value in zip(("statistic", "comparison_operator", "threshold"), wanted):
+                self.assertRegex(alarm, setting + r'\s+= "?' + value + r'"?\n')
+        self.assertIn('for_each            = toset(["14", "7"])', TF)
 
     def sweep_line(self):
         Answers.given["/healthz"] = (200, b'{"family":"on","databaseRules":"ok","sweep":"ok"}')

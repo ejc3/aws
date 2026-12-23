@@ -279,7 +279,7 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_rules" {
 
 resource "aws_cloudwatch_metric_alarm" "family_outside_sweep" {
   alarm_name          = "family-${local.family_outside_site}-sweep-late"
-  alarm_description   = "Family's ${local.family_outside_site} has not swept what is due for deletion, 5 readings in a row, or the API doesn't say. Read the API's log for the sweep's error."
+  alarm_description   = "Family's ${local.family_outside_site} has not swept what is due for deletion, 5 readings in a row, or the API doesn't say. The API's log says only 'family: the deletion sweep failed' for a failed run, without the cause, and nothing for one that stopped."
   namespace           = "FamilyOutside"
   metric_name         = "SweepLate"
   statistic           = "Maximum"
