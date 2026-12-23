@@ -4,16 +4,21 @@ The organization's rules are what stops a key of Family's from being deleted or 
 administers the account. Taking one off is one call in the main account, and nothing said so before.
 
 What arrives, by EventBridge:
-  - CloudTrail's record of a change to an organization rule, or of an account being moved or closed. It is reported if it
-    concerns one of Family's accounts, a group they are in, or the whole organization. A refused try is reported too.
-  - a probe that this function sends itself every hour along the same way. Its arrival is counted, and an alarm notices
-    when none arrives (family-watch.tf).
+  - CloudTrail's record of a change to an organization rule, or of an account being moved or closed, made in the main account. It is
+    reported if it concerns one of Family's accounts, a group they are in, or the whole organization. So is a refused try, whose
+    record often doesn't say for which account: then the message says so.
+  - a probe that this function sends itself every hour along the same way. When it arrives, the function looks at everything it needs
+    to report a change, reports what got stuck on the way, and only then counts the probe. An alarm notices when none is counted
+    (family-watch.tf). The probe doesn't show that AWS still writes its records: other alarms watch the trail.
 
-The message says who, what and when, and whether somebody said beforehand that this would happen: an announcement is the
-parameter ANNOUNCED, which scripts/family-announce.sh writes for at most two hours. Without one it says "Nobody announced this".
+The message says who, what and when, and whether it was announced. An announcement is the parameter ANNOUNCED, which
+scripts/family-announce.sh writes for at most two hours. "Expected" is only said of something that the jumpbox did in that time, and
+never of an account being closed, moved or taken out, or of a whole kind of rule being switched off.
+
+A rule is known by its name: the words for it say what it is meant to do, and not that its text still does it.
 
 If something about an event can't be looked up, the message goes out all the same and says less. A failed send raises, so Lambda
-tries again and then keeps the event in a queue that has an alarm.
+tries again and then keeps the event, and the next hourly run tries once more.
 """
 
 import datetime
@@ -29,6 +34,10 @@ FAMILY = json.loads(os.environ.get("FAMILY", "{}") or "{}")
 PEOPLE = json.loads(os.environ.get("PEOPLE", "{}") or "{}")  # {"<role name>": "the jumpbox"}
 LONGEST = datetime.timedelta(hours=2)
 PROBE = "family.watch"
+QUEUES = json.loads(os.environ.get("QUEUES", "[]") or "[]")  # [[Region, URL]]: where an undelivered event waits
+A_RULE = os.environ.get("A_RULE", "")  # one there is, to see that rules can be looked up
+NEVER_EXPECTED = {"CloseAccount", "DisablePolicyType", "MoveAccount", "RemoveAccountFromOrganization"}
+UNSEEN = "an account that AWS's record doesn't name"
 UTC = datetime.timezone.utc
 
 # What each rule is for, after "the rule", by the end of its name. The longest that fits wins.
@@ -36,7 +45,7 @@ RULES = {
     "-guardrails": "about the basic limits (which Regions may be used, and no machine users)",
     "-recovery": "about what may be done in the second Region",
     "-recovery-ledger": "about the second copy of the deletion list",
-    "family-backup-erasure-ledger": "that the list of deletions can't be changed",
+    "family-backup-erasure-ledger": "that the backup account copies no table but the list of deletions",
     "-key-broker-identity-guard": "about who may change the key service",
     "-key-broker-key-guard": "that nobody can delete or switch off the encryption keys",
     "-key-locks-guard": "that nobody can copy or empty the tables that lock the keys",
@@ -83,13 +92,13 @@ def who(identity):
 
 
 def rule(policy, org):
-    """What a rule is for, in words, and its name for whoever looks into it."""
+    """(what a rule is meant to do, in words; its name; whether it is one of Family's). Known by its name alone."""
     try:
         name = org().describe_policy(PolicyId=policy)["Policy"]["PolicySummary"]["Name"]
     except Exception:  # noqa: BLE001 - gone, or not to be read: say less
-        return "a rule", str(policy)
+        return "a rule", str(policy), False
     fits = [end for end in RULES if name.endswith(end)]
-    return (f"the rule {RULES[max(fits, key=len)]}" if fits else "a rule"), name
+    return (f"the rule {RULES[max(fits, key=len)]}" if fits else "a rule"), name, bool(fits)
 
 
 def places(ids):
@@ -104,51 +113,59 @@ def change(detail, org):
     """(what was done, its technical name), or None if it isn't Family's concern."""
     name, asked = detail.get("eventName"), detail.get("requestParameters") or {}
     if name in ("AttachPolicy", "DetachPolicy"):
-        where = places([asked.get("targetId")])
+        where = places([asked["targetId"]]) if asked.get("targetId") else UNSEEN
         if not where:
             return None
-        text, known = rule(asked.get("policyId"), org)
-        return (f"put {text} on {where}" if name == "AttachPolicy" else f"TOOK OFF {text}, from {where}"), known
+        text, known, _ = rule(asked.get("policyId"), org)
+        if name == "DetachPolicy":
+            return f"TOOK OFF {text}, from {where}", known
+        return f"put {text} on {where} (known by its name: whether its text still says so wasn't checked)", known
     if name == "UpdatePolicy":
         try:
             pages = org().get_paginator("list_targets_for_policy").paginate(PolicyId=asked.get("policyId"))
             where = places([t["TargetId"] for page in pages for t in page["Targets"]])
         except Exception:  # noqa: BLE001 - better one message too many
             where = "accounts we couldn't look up"
-        if not where:
+        text, known, ours = rule(asked.get("policyId"), org)
+        if not where and not ours:
             return None
-        text, known = rule(asked.get("policyId"), org)
-        return f"rewrote {text}, which holds for {where}", known
+        return f"rewrote {text}, which " + (f"holds for {where}" if where else "is on no account right now"), known
     if name in ("EnablePolicyType", "DisablePolicyType"):
         kind = str(asked.get("policyType") or "")
         did = "SWITCHED OFF a whole kind of rule for" if name == "DisablePolicyType" else "switched on a kind of rule for"
         return f"{did} every account, Family's among them", kind
     if name in ("MoveAccount", "RemoveAccountFromOrganization", "CloseAccount"):
-        where = places([asked.get("accountId")])
+        where = places([asked["accountId"]]) if asked.get("accountId") else UNSEEN
         if not where:
             return None
         did = {"MoveAccount": "moved {} to another group, where other rules may hold",
                "RemoveAccountFromOrganization": "TOOK {} OUT of the organization, so none of its rules hold there",
                "CloseAccount": "CLOSED {}"}[name]
         return did.format(where), name
-    if name == "LeaveOrganization":
-        where = places([detail.get("recipientAccountId"), (detail.get("userIdentity") or {}).get("accountId")])
-        return (f"TOOK {where} OUT of the organization, so none of its rules hold there", name) if where else None
-    if name in ("RegisterDelegatedAdministrator", "PutResourcePolicy", "DeleteResourcePolicy"):
+    if name in ("PutResourcePolicy", "DeleteResourcePolicy"):
         return "changed who else may change the rules for every account, Family's among them", name
     return f"did something to the organization that this check doesn't know ({name})", str(name)
 
 
 def announced(moment, ssm):
-    """What somebody said beforehand would happen now, or None."""
+    """What somebody had said, by then, would happen at this moment, or None. The parameter's history is read, since the event comes
+    some minutes after the call, and a newer announcement may be there by now."""
     try:
-        value = json.loads(ssm().get_parameter(Name=ANNOUNCED)["Parameter"]["Value"])
+        pages = ssm().get_paginator("get_parameter_history").paginate(Name=ANNOUNCED)
+        said = [v for page in pages for v in page["Parameters"] if v["LastModifiedDate"].astimezone(UTC) <= moment]
+        value = json.loads(max(said, key=lambda v: v["Version"])["Value"])
         start, end = when(value["from"]), when(value["until"])
         if start <= moment <= end and end - start <= LONGEST and str(value["what"]).strip():
             return str(value["what"]).strip()[:200]
     except Exception:  # noqa: BLE001 - none, or none that can be read: then nobody announced it
         pass
     return None
+
+
+def applier(identity):
+    """The jumpbox, which is what applies a reviewed change."""
+    issuer = (((identity or {}).get("sessionContext") or {}).get("sessionIssuer") or {}).get("userName")
+    return issuer in PEOPLE
 
 
 def message(detail, org, ssm):
@@ -162,13 +179,14 @@ def message(detail, org, ssm):
     else:
         said = f"{who(detail.get('userIdentity'))} {text}, {clock(moment)}."
     plan = announced(moment, ssm)
-    if plan:
-        subject, verdict = "Family: a protection changed, as expected", f"Expected: {plan}"
+    thing = "a try to change a protection" if detail.get("errorCode") else "a protection changed"
+    if plan and applier(detail.get("userIdentity")) and not detail.get("errorCode") and detail["eventName"] not in NEVER_EXPECTED:
+        subject, verdict = f"Family: {thing}, as expected", f"Expected: {plan}"
     else:
-        subject = "Family: a protection changed. Nobody announced this"
+        subject = f"Family: {thing}. Nobody announced this"
         verdict = "NOBODY ANNOUNCED THIS. If you don't know why it happened, have it looked into now."
-    if detail.get("errorCode"):
-        subject = subject.replace("a protection changed", "a try to change a protection")
+        if plan:
+            verdict += f" Something else was announced for that time: {plan}"
     record = f"For whoever looks into it: {detail.get('eventName')} {known}, event {detail.get('eventID')}."
     return subject, f"{said}\n\n{verdict}\n\n{record}"
 
@@ -182,19 +200,51 @@ def tried(text):
     return text  # "put" is the same
 
 
-def handler(event, _context=None, make=client):
-    if event.get("probe"):
-        entry = {"Source": PROBE, "DetailType": "probe", "Detail": "{}"}
-        answer = make("events", PROBE_REGION).put_events(Entries=[entry])
-        if answer.get("FailedEntryCount"):
-            raise RuntimeError("the probe was not taken")
-        return "probe sent"
-    if event.get("source") == PROBE:
-        make("cloudwatch").put_metric_data(Namespace="Family/Watch", MetricData=[{"MetricName": "ProbeArrived", "Value": 1, "Unit": "Count"}])
-        return "probe arrived"
+def report(event, make):
     out = message(event["detail"], lambda: make("organizations"), lambda: make("ssm"))
     if not out:
         return "not Family's"
     make("sns").publish(TopicArn=TOPIC, Subject=out[0][:100], Message=out[1])
     print(json.dumps({"reported": event["detail"].get("eventName"), "event": event["detail"].get("eventID")}))
     return "reported"
+
+
+def ready(make):
+    """Raises unless everything a report needs answers now."""
+    make("sns").get_topic_attributes(TopicArn=TOPIC)
+    make("ssm").get_parameter_history(Name=ANNOUNCED, MaxResults=1)
+    make("organizations").describe_policy(PolicyId=A_RULE)
+    make("organizations").list_targets_for_policy(PolicyId=A_RULE, MaxResults=1)
+
+
+def unstick(make):
+    """Reports what EventBridge couldn't deliver, or this function couldn't report before. Each goes once it is reported."""
+    for region, url in QUEUES:
+        queue = make("sqs", region)
+        for _ in range(10):
+            waiting = queue.receive_message(QueueUrl=url, MaxNumberOfMessages=10, VisibilityTimeout=60).get("Messages") or []
+            for one in waiting:
+                body = json.loads(one["Body"])
+                event = body.get("requestPayload") or body  # Lambda keeps the event in an envelope, EventBridge as it was
+                if event.get("source") != PROBE and event.get("detail"):
+                    report(event, make)
+                queue.delete_message(QueueUrl=url, ReceiptHandle=one["ReceiptHandle"])
+            if not waiting:
+                break
+
+
+def handler(event, _context=None, make=client):
+    """A probe that fails is only written to the log: it isn't counted, and that is what the alarm sees."""
+    try:
+        if event.get("probe"):
+            answer = make("events", PROBE_REGION).put_events(Entries=[{"Source": PROBE, "DetailType": "probe", "Detail": "{}"}])
+            return "probe not taken" if answer.get("FailedEntryCount") else "probe sent"
+        if event.get("source") == PROBE:
+            ready(make)
+            unstick(make)
+            make("cloudwatch").put_metric_data(Namespace="Family/Watch", MetricData=[{"MetricName": "ProbeArrived", "Value": 1, "Unit": "Count"}])
+            return "probe counted"
+    except Exception as error:  # noqa: BLE001
+        print(json.dumps({"probe": "failed", "why": type(error).__name__, "text": str(error)[:300]}))
+        return "probe failed"
+    return report(event, make)

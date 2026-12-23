@@ -14,12 +14,17 @@
 # EXPECTED OR NOT: scripts/family-announce.sh says beforehand what will be changed, for at most two hours. Whoever applies a reviewed
 # change to these rules runs it first. The words are part of the message, so that the owner can compare.
 #
-# IF THIS STOPS: the function sends itself a probe along the whole way every hour, and an alarm goes off when three are missing.
-# Another goes off for an event that could not be reported.
+# IF THIS STOPS: the function sends itself a probe along the same way every hour. When it arrives, the function looks at everything a
+# report needs, and reports what got stuck on the way: an event that EventBridge couldn't deliver, or that it couldn't send before. Only
+# then the probe counts, and an alarm goes off when three are missing. The probe does not show that AWS still writes its records, nor
+# that the pattern for them is right: the trail has alarms of its own (security-forward-audit), and AGENTS.md has a try after a change.
+#
+# NOT HERE: what somebody does inside one of Family's accounts, such as leaving the organization or closing it as its root user. AWS
+# records that in that account. It comes with the second part, which reads the organization's trail.
 #
 # It reports; it stops nothing. Whoever administers this account can switch it off, as every alarm here.
 #
-# COST: under a dollar a month (2 alarms, 1 metric).
+# COST: under a dollar a month (1 alarm, 1 metric).
 
 locals {
   family_watch_accounts = {
@@ -37,9 +42,15 @@ locals {
   family_watch_organization_events = [
     "AttachPolicy", "DetachPolicy", "UpdatePolicy",
     "DisablePolicyType", "EnablePolicyType",
-    "CloseAccount", "LeaveOrganization", "MoveAccount", "RemoveAccountFromOrganization",
-    "DeleteResourcePolicy", "PutResourcePolicy", "RegisterDelegatedAdministrator",
+    "CloseAccount", "MoveAccount", "RemoveAccountFromOrganization",
+    "DeleteResourcePolicy", "PutResourcePolicy",
   ]
+  # Where an event waits that was not reported.
+  family_watch_queues = {
+    us-east-1        = aws_sqs_queue.family_watch_undelivered_source
+    (var.aws_region) = aws_sqs_queue.family_watch_undelivered
+    failed           = aws_sqs_queue.family_watch_failed
+  }
   family_watch_pattern = jsonencode({
     "$or" = [
       {
@@ -111,12 +122,13 @@ resource "aws_iam_role_policy" "family_watch_forward" {
 }
 
 resource "aws_cloudwatch_event_target" "family_watch_forward" {
-  provider   = aws.dr
-  rule       = aws_cloudwatch_event_rule.family_watch_source.name
-  target_id  = "family-watch-bus"
-  arn        = aws_cloudwatch_event_bus.family_watch.arn
-  role_arn   = aws_iam_role.family_watch_forward.arn
-  depends_on = [aws_iam_role_policy.family_watch_forward]
+  provider  = aws.dr
+  rule      = aws_cloudwatch_event_rule.family_watch_source.name
+  target_id = "family-watch-bus"
+  arn       = aws_cloudwatch_event_bus.family_watch.arn
+  role_arn  = aws_iam_role.family_watch_forward.arn
+  dead_letter_config { arn = aws_sqs_queue.family_watch_undelivered_source.arn }
+  depends_on = [aws_iam_role_policy.family_watch_forward, aws_sqs_queue_policy.family_watch_undelivered_source]
 }
 
 resource "aws_cloudwatch_event_rule" "family_watch" {
@@ -130,6 +142,51 @@ resource "aws_cloudwatch_event_target" "family_watch" {
   rule           = aws_cloudwatch_event_rule.family_watch.name
   target_id      = "family-watch"
   arn            = aws_lambda_function.family_watch.arn
+  dead_letter_config { arn = aws_sqs_queue.family_watch_undelivered.arn }
+  depends_on = [aws_sqs_queue_policy.family_watch_undelivered]
+}
+
+# What EventBridge can't deliver waits here, in the Region of its rule, until the next hourly run reports it.
+resource "aws_sqs_queue" "family_watch_undelivered_source" {
+  provider                  = aws.dr
+  name                      = "family-watch-undelivered"
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+}
+
+resource "aws_sqs_queue_policy" "family_watch_undelivered_source" {
+  provider  = aws.dr
+  queue_url = aws_sqs_queue.family_watch_undelivered_source.url
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = aws_sqs_queue.family_watch_undelivered_source.arn
+      Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.family_watch_source.arn } }
+    }]
+  })
+}
+
+resource "aws_sqs_queue" "family_watch_undelivered" {
+  name                      = "family-watch-undelivered"
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+}
+
+resource "aws_sqs_queue_policy" "family_watch_undelivered" {
+  queue_url = aws_sqs_queue.family_watch_undelivered.url
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = aws_sqs_queue.family_watch_undelivered.arn
+      Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.family_watch.arn } }
+    }]
+  })
 }
 
 # ---------------------------------------------------------------- the function
@@ -162,9 +219,14 @@ resource "aws_iam_role_policy" "family_watch" {
         Action   = ["organizations:DescribePolicy", "organizations:ListTargetsForPolicy"]
         Resource = "*"
       },
-      { Effect = "Allow", Action = "ssm:GetParameter", Resource = aws_ssm_parameter.family_watch_announced.arn },
-      { Effect = "Allow", Action = "sns:Publish", Resource = aws_sns_topic.cost_alerts.arn },
+      { Effect = "Allow", Action = "ssm:GetParameterHistory", Resource = aws_ssm_parameter.family_watch_announced.arn },
+      { Effect = "Allow", Action = ["sns:GetTopicAttributes", "sns:Publish"], Resource = aws_sns_topic.cost_alerts.arn },
       { Effect = "Allow", Action = "sqs:SendMessage", Resource = aws_sqs_queue.family_watch_failed.arn },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:DeleteMessage", "sqs:ReceiveMessage"]
+        Resource = [for queue in local.family_watch_queues : queue.arn]
+      },
       {
         Effect    = "Allow"
         Action    = "events:PutEvents"
@@ -192,7 +254,7 @@ resource "aws_lambda_function" "family_watch" {
   handler          = "index.handler"
   runtime          = "python3.12"
   architectures    = ["arm64"]
-  timeout          = 30
+  timeout          = 60
   memory_size      = 128
   filename         = data.archive_file.family_watch.output_path
   source_code_hash = data.archive_file.family_watch.output_base64sha256
@@ -203,6 +265,8 @@ resource "aws_lambda_function" "family_watch" {
       PROBE_REGION        = "us-east-1"
       FAMILY              = jsonencode(local.family_watch_places)
       PEOPLE              = jsonencode({ (aws_iam_role.jumpbox_admin[0].name) = "the owner's jumpbox" })
+      QUEUES              = jsonencode([for name, queue in local.family_watch_queues : [name == "failed" ? var.aws_region : name, queue.url]])
+      A_RULE              = aws_organizations_policy.family_snapshots_stay.id
     }
   }
   tags       = { Name = "family-watch" }
@@ -218,7 +282,7 @@ resource "aws_lambda_permission" "family_watch" {
   source_arn    = each.value
 }
 
-# What could not be reported after three tries, kept for two weeks.
+# What could not be reported after three tries, until the next hourly run tries again.
 resource "aws_sqs_queue" "family_watch_failed" {
   name                      = "family-watch-failed"
   message_retention_seconds = 1209600
@@ -249,7 +313,7 @@ resource "aws_cloudwatch_event_target" "family_watch_probe" {
 
 resource "aws_cloudwatch_metric_alarm" "family_watch_silent" {
   alarm_name          = "family-watch-silent"
-  alarm_description   = "Nobody would hear of a change to Family's protections now. The hourly test of that alarm has not arrived for three hours. See family-watch.tf."
+  alarm_description   = "A change to Family's protections may not be reported now. The hourly test of that has failed for three hours: something it needs doesn't answer, or a change could not be sent. See family-watch.tf."
   namespace           = "Family/Watch"
   metric_name         = "ProbeArrived"
   statistic           = "Sum"
@@ -261,19 +325,4 @@ resource "aws_cloudwatch_metric_alarm" "family_watch_silent" {
   treat_missing_data  = "breaching"
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
-}
-
-resource "aws_cloudwatch_metric_alarm" "family_watch_failed" {
-  alarm_name          = "family-watch-unreported"
-  alarm_description   = "A change to Family's protections could not be reported. It waits in the queue family-watch-failed. See family-watch.tf."
-  namespace           = "AWS/SQS"
-  metric_name         = "ApproximateNumberOfMessagesVisible"
-  dimensions          = { QueueName = aws_sqs_queue.family_watch_failed.name }
-  statistic           = "Maximum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 0
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
 }
