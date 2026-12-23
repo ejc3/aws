@@ -166,6 +166,42 @@ policies and the guards both refuse it, and only the management account can lift
 environment's administering role. AGENTS.md, "The Family key broker", has the checks after an apply and the
 break-glass steps.
 
+### Family key locks
+
+`family-key-locks.tf` holds the locks on the keys that Family's identity service stores (`docs/family/KEY-COPIES.md` in
+dolphin-labs-hq/dolphin-labs). Each key is encrypted once more under a random lock, and the locks are in two DynamoDB
+tables and nowhere else, one in us-west-1 and one in us-west-2. The service destroys a key by wiping its lock, so
+these tables must keep nothing of a wiped lock: no stream, point-in-time recovery, backup, replica or expiry. One role
+may read or write a lock, one at a time. A service control policy holds all of this against the account's own
+administrators, this repository's administering role included. A resource control policy refuses everyone outside the
+account, whatever a table's own policy says. AWS exempts the roles it links to its own services from such policies; the
+tables' own policies still refuse those every read and write. That kind of policy has to be on for the
+organization first ("Organization policy types"), as a change of its own.
+
+It is on wherever the environment's key broker is on, whose federation provider it trusts. Two things outside its own
+file come with it: the staging account's guardrail admits DynamoDB in us-west-2 for this one table, and the
+organization's trail records every read and write of a lock (the lock's id, never the lock).
+
+1. Apply it with the key broker, or after, so its federation documents are already public. Apply the account's guardrail first
+   (`-target=module.family_account.aws_organizations_policy.guardrails`), and wait until it holds: as the administering
+   role, `aws dynamodb describe-table --region us-west-2 --table-name family-stage-key-locks` must answer
+   `ResourceNotFoundException`, several times in a row, and not `AccessDeniedException`. Then apply the rest. A table
+   made while the old guardrail still held in places can be saved as tainted, and `prevent_destroy` then stops every
+   plan. If that happens, check the table as in step 3, then run `terraform untaint` on it.
+   If a first try stopped after a table was made, `describe-table` answers `ACTIVE` for it instead: that also shows that the
+   guardrail holds. Check it as in step 3, see that `terraform state list` has it (import it if not), and apply again.
+2. Give the service the `family_key_locks` output: `AWS_LOCKS_ROLE_ARN`, `AWS_LOCKS_TABLE` and `AWS_LOCKS_REGIONS` in
+   `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Its deploy refuses KMS settings without them.
+3. Check, in both Regions, that `aws dynamodb describe-table --table-name family-stage-key-locks` shows deletion
+   protection and no stream, that `describe-continuous-backups` shows point-in-time recovery `DISABLED`, and that these
+   are refused to the administering role: `scan`, `get-item`, `update-table`, `update-continuous-backups`, `create-backup`,
+   a `transact-write-items` with a condition check, and `iam update-assume-role-policy` on the role. Check that the
+   audit bucket has this account's events for the two tables, and, from the management account, that `aws organizations
+   list-policies-for-target --target-id <account> --filter RESOURCE_CONTROL_POLICY` lists `family-stage-key-locks-outsiders`.
+
+The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
+reviewed change. Losing both loses every key they lock.
+
 ### Family web staging
 
 Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms

@@ -281,6 +281,7 @@ resource "aws_kms_key" "security_cloudtrail" {
           # use security_account_ids separately for principal access.
           StringLike = { "kms:EncryptionContext:aws:cloudtrail:arn" = [for account in concat(local.security_account_ids, [
             aws_organizations_account.dolphin.id,
+            module.family_account.account_id,
             module.family_prod_account.account_id,
             module.family_backup_account.account_id,
           ]) : "arn:aws:cloudtrail:*:${account}:trail/*"] }
@@ -338,6 +339,23 @@ resource "aws_cloudtrail" "security" {
         "arn:aws:s3:::ejc3-terraform-state/",
         "arn:aws:s3:::ejc3-dev-scripts/",
       ]
+    }
+  }
+  # Every read, write and wipe of a lock on a Family key (family-key-locks.tf). The event has the lock's id, and never
+  # the lock.
+  advanced_event_selector {
+    name = "Family key locks"
+    field_selector {
+      field  = "eventCategory"
+      equals = ["Data"]
+    }
+    field_selector {
+      field  = "resources.type"
+      equals = ["AWS::DynamoDB::Table"]
+    }
+    field_selector {
+      field  = "resources.ARN"
+      equals = local.family_key_lock_tables
     }
   }
   depends_on = [aws_organizations_organization.security, aws_s3_bucket_policy.security_audit, aws_s3_bucket_object_lock_configuration.security_audit]

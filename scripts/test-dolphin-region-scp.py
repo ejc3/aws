@@ -26,7 +26,7 @@ class DolphinRegionScpTests(unittest.TestCase):
         # One on the root or on an OU would reach every project. This does not try to read Terraform: the words, or a
         # policy whose type is not written out, may be in these files alone. A file is added here in the change that
         # brings its policy, with a test of its own that it names one account and only that account's resources.
-        reviewed = {"security-organization.tf", "dolphin-costume-archive.tf"}  # the second: test-dolphin-costume.py
+        reviewed = {"security-organization.tf", "dolphin-costume-archive.tf", "modules/family-key-locks/main.tf"}  # dolphin-costume-archive.tf: test-dolphin-costume.py
         texts = {str(p.relative_to(ROOT)): p.read_text() for pattern in ("*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json")
                  for p in ROOT.rglob(pattern) if ".terraform" not in p.parts}
         self.assertEqual({name for name, text in texts.items() if re.search("resource_control_policy", text, re.I)}, reviewed)
