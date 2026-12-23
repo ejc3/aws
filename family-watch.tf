@@ -47,6 +47,10 @@ locals {
     aws_organizations_policy.family_backup_ledger) : policy.id => policy.name }],
   )...)
 
+  # Whether the alarm below tells anybody. Off for the first apply: with no probe yet it would go off at once, on the owner's phone.
+  # On in the next change, once ProbeArrived has values.
+  family_watch_armed = false
+
   # A deleted rule is not here: AWS deletes none that is still on an account.
   family_watch_organization_events = [
     "AttachPolicy", "DetachPolicy", "UpdatePolicy",
@@ -333,6 +337,7 @@ resource "aws_cloudwatch_metric_alarm" "family_watch_silent" {
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  actions_enabled     = local.family_watch_armed
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
 }

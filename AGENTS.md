@@ -2547,7 +2547,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   a change to the pattern. What somebody does inside a Family account (leaving the organization, closing it as root) comes with the
   second part.
 - **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
-  1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK.
+  1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
+     then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
   2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
      `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
      Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.

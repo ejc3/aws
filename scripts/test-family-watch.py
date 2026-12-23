@@ -412,6 +412,7 @@ class Watch(unittest.TestCase):
         for rule in ("family_watch_forward", "family_watch"):
             self.assertIn("dead_letter_config { arn = aws_sqs_queue.family_watch_undelivered", block("aws_cloudwatch_event_target", rule))
         self.assertIn('treat_missing_data  = "breaching"', block("aws_cloudwatch_metric_alarm", "family_watch_silent"))
+        self.assertRegex(block("aws_cloudwatch_metric_alarm", "family_watch_silent"), r"actions_enabled\s+= local\.family_watch_armed\n")
         self.assertIn("on_failure { destination = aws_sqs_queue.family_watch_failed.arn }", block("aws_lambda_function_event_invoke_config", "family_watch"))
 
 
