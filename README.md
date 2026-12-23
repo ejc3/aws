@@ -1600,7 +1600,7 @@ soon as step 3 is checked.
 - **What it starts:** each staging release then tries a production run, which ends "skipped" for as long as production is stopped
   (dolphin-labs-hq/dolphin-labs#7639, which also needs the `family-prod-smoke` environment, #7638).
 - **Only the owner:** the yes. After that, releases go out without one.
-- **Back:** leave the switch on, because two of its tables refuse to be deleted. To stop releases, disable the workflow
+- **Back:** leave the switch on, because its two tables refuse to be deleted. To stop releases, disable the workflow
   `family-deploy-api-prod.yml` in GitHub. That takes nobody offline.
 
 ### 6. The store for nightly dumps
