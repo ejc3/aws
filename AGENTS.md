@@ -2055,20 +2055,30 @@ an administrator. Rules from this account keep them out. This file is the first 
   `family-prod*`, **in any case** (IAM takes `Family-Prod` for the same name). There should be nothing. If a role had the name, delete it
   and wait 12 hours, the longest a session lasts.
 - **After it, from the jumpbox:** read the trust, the attached policies and the inline policies of both roles, and compare them with this
-  file and with the answers in #1511. List the names once more. The next plan is empty.
-- **To change `family-prod-app-terraform` itself,** make the change by hand as that role, with the document of the reviewed change; the next
-  plan is then empty. The set-up role is refused. **A replaced jumpbox** can't take the role on, since the role trusts instances: apply once
-  with the names policy taken off, change the trust, and apply again with it back.
-- **Trying it, after an apply. Nothing here does harm if a rule is missing:**
+  file and with the answers in #1511. List the names once more. Look in the trail for any `AssumeRole` of `family-prod-app-terraform` by
+  anything but a jumpbox: a policy can take some seconds to hold everywhere. The next plan is empty.
+- **To change `family-prod-app-terraform` itself,** make the change by hand as that role, with the document of the reviewed change; the set-up
+  role is refused. For a changed trust or policy the next plan is then empty. A new policy also needs an `import` block in that change, which
+  only reads; without it Terraform tries to make the policy again and is refused. Later these resources move to a provider that takes on the
+  role itself.
+- **A replaced jumpbox** can't take the role on, since the role trusts instances, and the apply that replaces it stops at the role. If the
+  other jumpbox is on, it changes the trust by hand as above. If not, apply once with the names policy taken off, which also changes the
+  trust, put the policy back, and read both roles again as after the first apply.
+- **Trying it, after an apply. Nothing here does harm if a rule is missing.** Each refusal has to say **"explicit deny in a service control
+  policy"**, or in 2 **"explicit deny in a resource control policy"**. Any other answer proves nothing or shows that the rule is missing.
   1. From the jumpbox, as `family-prod-app-terraform`: make a role `family-prod-decoy` with no rights that trusts `dolphin-terraform`.
-  2. From a dev box, as `dolphin-terraform`: `aws sts assume-role` of that decoy. The refusal must say **"explicit deny in a resource
-     control policy"**. Any other refusal proves nothing.
-  3. The same way: `aws dynamodb describe-table --table-name family-prod-decoy`, and `aws iam delete-role-policy --policy-name decoy` on
-     `family-prod-decoy` and on `OrganizationAccountAccessRole`, which have no policy of that name. Each refusal must say **"explicit deny in
-     a service control policy"**; `ResourceNotFound` or `NoSuchEntity` means that the rule is missing. Once more with the role's name in
-     small letters, `organizationaccountaccessrole`: AWS doesn't say which spelling it checks.
-  4. Dolphin's own work goes on: `scripts/apply.sh --plan-only` of dolphin-aws succeeds, and its next DSQL backup job too.
-  5. From the jumpbox: taking on both roles still works. Delete the decoy.
+  2. From a dev box, as `dolphin-terraform`, like everything up to 5: `aws sts assume-role` of that decoy.
+  3. Names: `aws dynamodb describe-table --table-name family-prod-decoy`, and `aws iam delete-role-policy --policy-name decoy` on
+     `family-prod-decoy` and on `OrganizationAccountAccessRole`, which have no policy of that name.
+  4. What acts under another name, all with made-up things: `aws ecs run-task --cluster family-prod-decoy --task-definition example:1`,
+     `aws ecs create-service --cluster example --service-name example --task-definition family-prod-decoy:1`,
+     `aws lambda create-event-source-mapping --function-name family-prod-decoy --event-source-arn <a queue that doesn't exist>`, and
+     `aws ssm get-parameters-by-path --path / --recursive --query 'length(Parameters)'`, which prints a number at most.
+  5. Spelling: 3's `delete-role-policy` again on `FAMILY-PROD-DECOY` and `organizationaccountaccessrole`. Read what `NoSuchEntity` names here.
+     No such **role**: AWS didn't take it for the real one, which is safe. No such **policy**: it found the real role, and the rule can be
+     walked around by spelling.
+  6. Dolphin's own work goes on: `scripts/apply.sh --plan-only` of dolphin-aws plans without an access error, and its next DSQL backup succeeds.
+  7. From the jumpbox: taking on both roles still works. Delete the decoy.
 - **Way back:** take the names policy off, then the other. Neither binds this account, so nobody is locked out.
 - **Tests,** in `drift.yml`: `scripts/test-dolphin-family-names.py` decides each request against the rendered policies, offline, and takes
   each rule and each place for a name out once to see that it is needed.

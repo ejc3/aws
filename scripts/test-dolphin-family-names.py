@@ -108,6 +108,12 @@ class NamesTests(unittest.TestCase):
                  for a in ("lambda:CreateEventSourceMapping", "lambda:UpdateEventSourceMapping", "lambda:DeleteEventSourceMapping")]
         cases += [(a, f"arn:aws:ecs:us-west-1:{DOLPHIN}:task-definition/example:1", {"ecs:cluster": cluster}, {"ecs:cluster": theirs})
                   for a in ("ecs:RunTask", "ecs:StartTask")]
+        # in a cluster and a service of the caller's own
+        for key, actions in (("task-definition", ("ecs:CreateService", "ecs:UpdateService", "ecs:CreateTaskSet",
+                                                  "ecs:CreateExpressGatewayService", "ecs:UpdateExpressGatewayService")),
+                             ("daemon-task-definition", ("ecs:CreateDaemon", "ecs:UpdateDaemon"))):
+            definition, theirs = (f"arn:aws:ecs:us-west-1:{DOLPHIN}:{key}/{n}:5" for n in ("family-prod", "dolphin-example"))
+            cases += [(a, f"arn:aws:ecs:us-west-1:{DOLPHIN}:service/dolphin/example", {f"ecs:{key}": definition}, {f"ecs:{key}": theirs}) for a in actions]
         for action, thing, ours, not_ours in cases:
             for who in INSIDE:
                 self.assertEqual(decide(self.r["names"], who, action, resource=thing, extra=ours), "Deny", (who, action))
@@ -216,7 +222,10 @@ class NamesTests(unittest.TestCase):
             "names": [(INSIDE[0], "rds:DeleteDBInstance", THINGS["rds:DeleteDBInstance"], {}),
                       (INSIDE[0], "ssm:GetParametersByPath", f"arn:aws:ssm:us-west-1:{DOLPHIN}:parameter/", {}),
                       (INSIDE[0], "lambda:CreateEventSourceMapping", "*", {"lambda:FunctionArn": THINGS["lambda:UpdateFunctionCode"]}),
-                      (INSIDE[0], "ecs:RunTask", "*", {"ecs:cluster": THINGS["ecs:ExecuteCommand"]}), (TASK, "iam:PutRolePolicy", ADMIN, {}),
+                      (INSIDE[0], "ecs:RunTask", "*", {"ecs:cluster": THINGS["ecs:ExecuteCommand"]}),
+                      (INSIDE[0], "ecs:CreateService", "*", {"ecs:task-definition": THINGS["ecs:RegisterTaskDefinition"]}),
+                      (INSIDE[0], "ecs:CreateDaemon", "*",
+                       {"ecs:daemon-task-definition": f"arn:aws:ecs:us-west-1:{DOLPHIN}:daemon-task-definition/family-prod:1"}), (TASK, "iam:PutRolePolicy", ADMIN, {}),
                       (INSIDE[0], "iam:PassRole", TASK, {}),
                       (INSIDE[0], "iam:UpdateAssumeRolePolicy", SETUP, {})],
             "roles": [(INSIDE[0], "sts:AssumeRole", TASK, {"aws:PrincipalAccount": DOLPHIN}),

@@ -15,13 +15,14 @@
 # dolphin-region-scp.tf warns that an exemption by role name is a bypass, since an administrator there can rewrite a role's trust and
 # take it on. That is why both come together: the first refuses the rewriting, the second the taking on.
 #
-# ORDER. First who may take the roles on, before there is one. Then the role, with its rights. Then the names. So at no moment can
-# anybody else take it on, and a session taken on early can't outlive the change. AGENTS.md, "Family's production in the Dolphin
+# ORDER. First who may take the roles on, before there is one. Then the role, with its rights. Then the names. So nobody else can take
+# it on early and keep that session. AWS may need some seconds to apply a policy, so the trail is looked at afterwards. AGENTS.md, "Family's production in the Dolphin
 # account", has what to look at before and after, and how the role is changed later.
 #
 # NOT COVERED, and to be closed before production holds data:
 #   - what is known by an id and not by a name: networks, databases by their resource id, keys; and account-wide settings and mail;
-#   - ecs:DeregisterTaskDefinition, which AWS ties to no name;
+#   - ecs:DeregisterTaskDefinition and ecs:DescribeTaskDefinition, which AWS ties to no name. So anybody there can read production's
+#     task definitions: no secret goes into a plain setting of theirs;
 #   - S3 access points with another name on a production bucket: each bucket gets a policy of its own that refuses all but
 #     production's roles;
 #   - AWS Config's recorder there runs as an ordinary role, so it will not see production's things. It moves to AWS's own role first.
@@ -95,13 +96,35 @@ locals {
         }
       },
       {
-        # A task is started by its definition's name, whatever the cluster.
+        # A single task is started by its definition's name, whatever the cluster.
         Sid      = "NobodysTaskInProductionsCluster"
         Effect   = "Deny"
         Action   = ["ecs:RunTask", "ecs:StartTask"]
         Resource = "*"
         Condition = {
           ArnLike    = { "ecs:cluster" = "arn:aws:ecs:*:${local.dolphin_family_inputs.account}:cluster/family-prod*" }
+          ArnNotLike = { "aws:PrincipalArn" = "${local.dolphin_family_prefix}/family-prod-*" }
+        }
+      },
+      {
+        # And a service of somebody's own must not run production's definition, with its secrets, in a network they pick: AWS checks
+        # the name of the service there, and the definition only by this key.
+        Sid      = "ProductionsTaskInNobodysService"
+        Effect   = "Deny"
+        Action   = ["ecs:CreateExpressGatewayService", "ecs:CreateService", "ecs:CreateTaskSet", "ecs:UpdateExpressGatewayService", "ecs:UpdateService"]
+        Resource = "*"
+        Condition = {
+          ArnLike    = { "ecs:task-definition" = "arn:aws:ecs:*:${local.dolphin_family_inputs.account}:task-definition/family-prod*" }
+          ArnNotLike = { "aws:PrincipalArn" = "${local.dolphin_family_prefix}/family-prod-*" }
+        }
+      },
+      {
+        Sid      = "ProductionsTaskInNobodysDaemon"
+        Effect   = "Deny"
+        Action   = ["ecs:CreateDaemon", "ecs:UpdateDaemon"]
+        Resource = "*"
+        Condition = {
+          ArnLike    = { "ecs:daemon-task-definition" = "arn:aws:ecs:*:${local.dolphin_family_inputs.account}:daemon-task-definition/family-prod*" }
           ArnNotLike = { "aws:PrincipalArn" = "${local.dolphin_family_prefix}/family-prod-*" }
         }
       },
