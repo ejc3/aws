@@ -26,7 +26,8 @@
 # the Access applications need nothing new.
 
 locals {
-  # The owner's go, in a change of its own.
+  # The owner's go, in a change of its own. The outside watcher's production targets hang on it too
+  # (family-outside-production.tf).
   family_production_public_enabled = false
 
   family_production_public_hosts = local.family_production_public_enabled ? {
