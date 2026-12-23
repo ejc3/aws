@@ -1932,7 +1932,8 @@ Production starts with the sync server at 0.5 vCPU and 2 GB, as the owner approv
 
 - **When,** whichever comes first:
   - before Family is opened to everybody;
-  - 30 households are connected at the same moment;
+  - 30 households are connected at the same moment: the alarm `family-prod-sync-connections`, 150 connections for 5 minutes. It comes with a change on top of
+    dolphin-labs-hq/dolphin-labs#8877 and counts only once the sync server's image of dolphin-labs-hq/dolphin-labs#9095 runs. **Until then only the memory alarm watches;**
   - the alarm on its memory goes off: over 60 percent for 5 minutes (dolphin-labs-hq/dolphin-labs#8877, and its words in #1566).
 
   The measurements and the threshold are in dolphin-labs' `docs/family/LOAD-TEST.md` and `PRODUCTION.md`, "Sizing" (dolphin-labs-hq/dolphin-labs#9156).
