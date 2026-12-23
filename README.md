@@ -290,7 +290,8 @@ of every use of this key. Without that part a use is written in the organization
 1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else. Then run the
    check above.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
-3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the alarm that followed.
+3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
+   follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
    KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one.
 
 **To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
@@ -305,6 +306,15 @@ unset session
 ```
 
 If the answer is lost, the approval is spent: make another.
+
+**To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
+administration machine, and with the 30 days written out, since a request without them is refused:
+
+```bash
+aws kms schedule-key-deletion --pending-window-in-days 30 --key-id "$(terraform output -json family_recovery_key | jq -r .stage.arn)"
+```
+
+From then on no copy can be opened. It can be called off for 30 days (above), and the copies themselves end within 20.
 
 ### Family web staging
 
