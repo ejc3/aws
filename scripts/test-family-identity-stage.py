@@ -52,7 +52,12 @@ class AccessTests(unittest.TestCase):
         self.assertIn("prevent_destroy = true", host)
         stage = policies(block(STAGE, ACCESS, "workers_stage"))
         self.assertTrue(stage)
-        self.assertEqual(policies(host), stage + [("family_identity_stage_check", "4")])
+        self.assertEqual(policies(host), stage + [("family_identity_stage_check", "4"), ("family_outside_identity", "5")])
+        watcher = (ROOT / "family-outside-identity.tf").read_text()  # the outside watcher's, admitted nowhere else
+        self.assertIn('decision         = "non_identity"', watcher)
+        self.assertEqual(re.findall(r"token_id = (\S+)", watcher),
+                         ["cloudflare_zero_trust_access_service_token.family_outside_identity.id"])
+        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_outside_identity.id"), 1)
         domain = block(TF, "cloudflare_workers_custom_domain", "family_identity_stage")
         self.assertIn("service    = local.family_identity_stage_worker", domain)
         before = domain.split("depends_on = [", 1)[1].split("]", 1)[0]
