@@ -89,7 +89,8 @@ module "family_account" {
   email_sender = merge(local.family_email_sender, {
     configuration_set = one([
       for set in aws_sesv2_configuration_set.family_staging : { name = set.configuration_set_name, arn = set.arn }
-      if var.family_staging_sign_in_events_enabled
+      # Read through the permission check, so that the identity waits for it.
+      if var.family_staging_sign_in_events_enabled && alltrue(data.aws_iam_principal_policy_simulation.family_staging_task_email[*].all_allowed)
     ])
   })
 }

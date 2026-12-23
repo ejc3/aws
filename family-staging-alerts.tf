@@ -10,9 +10,10 @@
 #      The plan fails unless the API's task role may already send on the set: a dolphin-labs checkout from before these
 #      inputs drops them without a word, and every code would then be refused.
 # To undo, in the opposite order: switch 3 off before the staging stack ever stops naming the set.
-# Each new alarm sends one "OK" as it is made: announce those with the confirmation email.
+# Each new alarm sends one "OK" as it is made, and the backup alarm may send an ALARM first, before the first check has
+# run: announce those with the confirmation email.
 #
-# COST: under $2 a month (2 alarms, a few custom metrics, two functions that run only for a message).
+# COST: under $3 a month (2 alarms, a few custom metrics, two functions that run only for a message).
 
 variable "family_staging_alerts_enabled" {
   type        = bool
@@ -62,8 +63,9 @@ resource "aws_sesv2_configuration_set_event_destination" "family_staging" {
   event_destination_name = "counts"
 
   event_destination {
-    enabled              = true
-    matching_event_types = ["BOUNCE", "DELIVERY_DELAY"]
+    enabled = true
+    # Bounces alone: CloudWatch takes no delivery delays from a configuration set.
+    matching_event_types = ["BOUNCE"]
     # Counts by set only: no address and no message reaches CloudWatch.
     cloud_watch_destination {
       dimension_configuration {
@@ -80,7 +82,6 @@ resource "aws_sesv2_configuration_set_event_destination" "family_staging" {
 locals {
   family_staging_mail_alarms = !var.family_staging_alerts_enabled ? {} : {
     bounced = { metric = "Bounce", count = 3, minutes = 15, says = "3 sign-in codes or more bounced within 15 minutes" }
-    delayed = { metric = "DeliveryDelay", count = 3, minutes = 15, says = "3 sign-in codes or more were delayed within 15 minutes" }
   }
 }
 
@@ -98,6 +99,125 @@ resource "aws_cloudwatch_metric_alarm" "family_staging_mail" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = each.value.count
   treat_missing_data  = "notBreaching" # no event, no metric
+  alarm_actions       = [module.family_staging_alerts[0].ingress_topic_arn]
+  ok_actions          = [module.family_staging_alerts[0].ingress_topic_arn]
+}
+
+# ------------------------------------------------------------ the database's backup, grown old
+# RDS publishes no metric for it, so a function asks every five minutes (scripts/family-backup-age.py).
+locals {
+  family_staging_database = "family" # the instance dolphin-labs's staging stack makes
+  family_staging_backup   = var.family_staging_alerts_enabled ? 1 : 0
+}
+
+data "archive_file" "family_staging_backup" {
+  type        = "zip"
+  output_path = "${path.module}/.terraform/family-backup-age.zip"
+  source {
+    filename = "index.py"
+    content  = file("${path.module}/scripts/family-backup-age.py")
+  }
+}
+
+resource "aws_iam_role" "family_staging_backup" {
+  count    = local.family_staging_backup
+  provider = aws.family
+  name     = "family-backup-age"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_cloudwatch_log_group" "family_staging_backup" {
+  count             = local.family_staging_backup
+  provider          = aws.family
+  name              = "/aws/lambda/family-backup-age"
+  retention_in_days = 30
+}
+
+resource "aws_iam_role_policy" "family_staging_backup" {
+  count    = local.family_staging_backup
+  provider = aws.family
+  name     = "family-backup-age"
+  role     = aws_iam_role.family_staging_backup[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "rds:DescribeDBInstances"
+        Resource = "arn:aws:rds:${local.family_primary_region}:${module.family_account.account_id}:db:${local.family_staging_database}"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.family_staging_backup[0].arn}:*"
+      },
+    ]
+  })
+}
+
+resource "aws_lambda_function" "family_staging_backup" {
+  count            = local.family_staging_backup
+  provider         = aws.family
+  function_name    = "family-backup-age"
+  role             = aws_iam_role.family_staging_backup[0].arn
+  handler          = "index.handler"
+  runtime          = "python3.12"
+  architectures    = ["arm64"]
+  timeout          = 30
+  memory_size      = 128
+  filename         = data.archive_file.family_staging_backup.output_path
+  source_code_hash = data.archive_file.family_staging_backup.output_base64sha256
+  environment {
+    variables = { INSTANCE = local.family_staging_database }
+  }
+  depends_on = [aws_cloudwatch_log_group.family_staging_backup, aws_iam_role_policy.family_staging_backup]
+}
+
+resource "aws_cloudwatch_event_rule" "family_staging_backup" {
+  count               = local.family_staging_backup
+  provider            = aws.family
+  name                = "family-backup-age"
+  schedule_expression = "rate(5 minutes)"
+}
+
+resource "aws_cloudwatch_event_target" "family_staging_backup" {
+  count    = local.family_staging_backup
+  provider = aws.family
+  rule     = aws_cloudwatch_event_rule.family_staging_backup[0].name
+  arn      = aws_lambda_function.family_staging_backup[0].arn
+}
+
+resource "aws_lambda_permission" "family_staging_backup" {
+  count         = local.family_staging_backup
+  provider      = aws.family
+  statement_id  = "AllowEventBridge"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.family_staging_backup[0].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.family_staging_backup[0].arn
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_staging_backup" {
+  count               = local.family_staging_backup
+  provider            = aws.family
+  alarm_name          = "family-staging-backup-stale"
+  alarm_description   = "Family's staging database can be restored to no moment newer than an hour ago, or nothing says. Look at the instance in RDS (Family staging account, us-west-1) and at the log of the function family-backup-age."
+  namespace           = "FamilyBackup"
+  metric_name         = "BackupAgeMinutes"
+  dimensions          = { Instance = local.family_staging_database }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 3
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 60
+  treat_missing_data  = "breaching"
   alarm_actions       = [module.family_staging_alerts[0].ingress_topic_arn]
   ok_actions          = [module.family_staging_alerts[0].ingress_topic_arn]
 }
