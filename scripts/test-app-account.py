@@ -199,7 +199,9 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn('family_recovery_region = "us-west-2"', PRODUCTION)
         prod = block('module "family_prod_account"', PRODUCTION)
         backup = block('module "family_backup_account"', PRODUCTION)
-        self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
+        # The broker's calls join only with production's broker, which is off (test-family-key-broker.py).
+        self.assertRegex(prod, r"concat\(local\.family_recovery_kms_actions, local\.family_recovery_postgres_actions, local\.family_recovery_instance_backup_actions,\s+"
+                               r"local\.family_key_broker_prod_on \? local\.family_key_broker_recovery_actions : \[\]\)")
         self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance", "rds:DeleteDBInstanceAutomatedBackup", "rds:DescribeDBInstanceAutomatedBackups"])', backup)
         self.assertNotIn('"rds:CreateDBInstance"', prod)
         self.assertRegex(backup, r"\ballow_buckets\s*=\s*true\b")
@@ -237,7 +239,11 @@ class ProductionAccountTests(unittest.TestCase):
         guard = block('resource "aws_organizations_policy" "family_backup_ledger"', source)
         self.assertIn('"dynamodb:CreateTableReplica"', guard)
         self.assertIn(':${module.family_backup_account.account_id}:table/${local.family_erasure_ledger_name}', guard)
-        self.assertNotIn("dynamodb_replica_table", block('module "family_prod_account"', PRODUCTION))
+        # Production may have one table there, the identity service's lock, and only with its broker; never the ledger.
+        prod = block('module "family_prod_account"', PRODUCTION)
+        self.assertEqual(re.findall(r"dynamodb_replica_table = (.*)", prod),
+                         ['local.family_key_broker_prod_on ? "family-prod-key-locks" : null'])
+        self.assertNotIn("family_erasure_ledger_name", prod)
         self.assertNotIn("dynamodb_replica_table", FAMILY)
 
     def test_account_bootstrap_follows_guards_and_audit(self):

@@ -42,7 +42,11 @@ locals {
       # The service has no person, app, device or model tokens yet. When K2 turns them on, this is their issuer.
       person_token_issuers = ["https://family-identity-stage.dolphin-labs.dev"]
     }
+    # Production's identity service is not chosen yet: no issuer, no subject. Null creates nothing below, changes no
+    # policy and adds nothing to the trail; an object like staging's, with its own values, switches all of it on.
+    prod = null
   }
+  family_key_broker_prod_on = local.family_key_broker_federation.prod != null
 
   # What the replicas need in the recovery Region beyond A1's KMS actions: their alarm's rule and target (the role it
   # passes is IAM's, which the region guardrail exempts, and EnableRule to restore a disabled one), the broker's own
@@ -89,9 +93,51 @@ module "family_key_broker_stage" {
   person_token_issuers = each.value.person_token_issuers
 }
 
+# Production: the same module with production's names, in its account and the recovery Region (family-production-accounts.tf
+# admits the key and the second lock table there once this is on).
+#
+# Its key alarm has a topic of its own, by email: family-alerts (modules/family-alerts) takes only CloudWatch alarms,
+# and this alarm is an event that a role publishes.
+resource "aws_sns_topic" "family_prod_key_alarm" {
+  count    = local.family_key_broker_prod_on ? 1 : 0
+  provider = aws.family_prod
+  name     = "family-prod-key-alarm"
+}
+
+resource "aws_sns_topic_subscription" "family_prod_key_alarm" {
+  count     = local.family_key_broker_prod_on ? 1 : 0
+  provider  = aws.family_prod
+  topic_arn = aws_sns_topic.family_prod_key_alarm[0].arn
+  protocol  = "email"
+  endpoint  = var.family_prod_alert_email
+}
+module "family_key_broker_prod" {
+  for_each = local.family_key_broker_prod_on ? { prod = local.family_key_broker_federation.prod } : {}
+  source   = "./modules/family-key-broker"
+  providers = {
+    aws         = aws # the management account: the account guard
+    aws.primary = aws.family_prod
+    aws.replica = aws.family_prod_recovery
+  }
+  name               = "family-prod"
+  account_id         = module.family_prod_account.account_id
+  primary_region     = local.family_primary_region
+  replica_region     = local.family_recovery_region
+  key_admin_role_arn = "arn:aws:iam::${module.family_prod_account.account_id}:role/${local.family_production_appliers.bootstrap_role_name}"
+  federation = {
+    issuer_url = each.value.issuer_url
+    audience   = each.value.audience
+    subject    = each.value.subject
+  }
+  person_token_issuers = each.value.person_token_issuers
+  alarm_topic_arn      = aws_sns_topic.family_prod_key_alarm[0].arn
+  depends_on           = [module.family_prod_account]
+}
+
 output "family_key_broker" {
   description = "What K1 configures the identity instance with, per environment (no credentials)."
   value = {
     stage = try(module.family_key_broker_stage["stage"].broker, null)
+    prod  = try(module.family_key_broker_prod["prod"].broker, null)
   }
 }

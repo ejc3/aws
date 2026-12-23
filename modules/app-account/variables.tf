@@ -62,6 +62,8 @@ variable "recovery" {
     peer_vpc_arn           = string
     allow_buckets          = optional(bool, false)
     dynamodb_replica_table = optional(string)
+    # More calls on that one table there, for a table that is not a replica of a ledger.
+    dynamodb_table_actions = optional(list(string), [])
   })
   default     = null
   description = "Additional region with the listed recovery actions, a single authorized VPC peer and optional bucket creation."

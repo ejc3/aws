@@ -7,7 +7,7 @@ locals {
 
   second_region       = try(var.second_region_tables.region, "none")
   recovery_table_name = try(var.recovery.dynamodb_replica_table, null)
-  recovery_table_actions = local.recovery_table_name == null ? [] : [
+  recovery_table_actions = local.recovery_table_name == null ? [] : concat([
     "dynamodb:BatchWriteItem",
     "dynamodb:CreateTable",
     "dynamodb:CreateTableReplica",
@@ -22,7 +22,7 @@ locals {
     "dynamodb:UpdateContinuousBackups",
     "dynamodb:UpdateItem",
     "dynamodb:UpdateTable",
-  ]
+  ], var.recovery.dynamodb_table_actions)
 }
 
 resource "aws_organizations_organizational_unit" "this" {
