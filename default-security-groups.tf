@@ -111,3 +111,11 @@ resource "aws_default_security_group" "dolphin_build" {
   provider = aws.dolphin
   vpc_id   = each.value
 }
+
+# The network of the outside watcher's second region (family-outside-second.tf): none unless that region is set.
+resource "aws_default_security_group" "outside_second" {
+  count    = local.family_outside_second
+  provider = aws.outside_second
+  vpc_id   = aws_vpc.outside_second[0].id
+  tags     = { Name = "family-outside-default-closed" }
+}

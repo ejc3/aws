@@ -10,8 +10,13 @@ It says the same way whether its sweep of what is due for deletion runs (sweep: 
 And whether a replication slot is left unread (replicationSlots): SlotUnread, 1 or 0, once the API says the word.
 Every connection that gets as far as a checked certificate adds CertificateDays, the whole days it has left.
 
-It reads two public addresses, signs in nowhere and holds no secret. A run that fails altogether writes no metric, and
-the alarms count a missing minute as a failed one.
+The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
+alone (a redirect is never followed) and are never logged. It is healthy at 200; at 503 the log says which words are not
+ok. Its answer also says whether it keeps a promise about deleted people: PromiseLate, 1 or 0 (index late or failed, or
+dates failed), though the service still answers. And whether a household whose access was ended is still open at Family
+(householdClosing): HouseholdOpen, 1 or 0.
+
+It signs in nowhere else. A run that fails altogether writes no metric, and the alarms count a missing minute as a failed one.
 """
 
 import http.client
@@ -24,6 +29,7 @@ import time
 
 PATIENCE = 8  # seconds for each step; a phone's person has given up long before
 KINDS = {"IPv4": socket.AF_INET, "IPv6": socket.AF_INET6}
+HEALTH_WORDS = ("directory", "wrapping", "locks", "finding", "index", "dates")  # the identity service's /health
 
 
 def ask(target, network, found):
@@ -41,15 +47,18 @@ def ask(target, network, found):
             found["CertificateDays"] = int((ends - time.time()) // 86400)
             connection = http.client.HTTPConnection(target["host"])
             connection.sock = secure
-            connection.request("GET", target["path"], headers={"User-Agent": "uptime-check", "Connection": "close"})
+            connection.request("GET", target["path"], headers={"User-Agent": "uptime-check", "Connection": "close",
+                                                              **target.get("headers", {})})
             answer = connection.getresponse()
             body = answer.read(65536)
-    if answer.status != target["status"]:
-        return f"status {answer.status}, not {target['status']}", {}
     try:
         said = json.loads(body)
     except ValueError:
         said = None
+    if answer.status != target["status"]:
+        words = said if target.get("promises") and isinstance(said, dict) else {}
+        unwell = ", ".join(f"{key}={str(words[key])[:20]}" for key in HEALTH_WORDS if words.get(key, "ok") not in ("ok", "off", "waiting"))
+        return f"status {answer.status}, not {target['status']}" + (f" ({unwell})" if unwell else ""), {}
     if not isinstance(said, dict):
         return "the answer is not JSON", {}
     wrong = [key for key, value in target["says"].items() if said.get(key) != value]
@@ -73,6 +82,23 @@ def sweep(said):
     return {} if state == "starting" else {"SweepLate": int(state != "ok")}
 
 
+def promises(said):
+    """The metric for what the identity service says of deleted people's fingerprints and dates."""
+    return {"PromiseLate": int(said.get("index") in ("late", "failed") or said.get("dates") == "failed")}
+
+
+def closing(said, expected):
+    """The metric for households whose access was ended and that Family has not closed (the identity service's word)."""
+    state = said.get("householdClosing")
+    if state in ("ok", "late", "failed"):
+        return {"HouseholdOpen": int(state != "ok")}
+    # "off" (Family's key is not set), no field, or a word nobody knows: bad once the key is meant to be set. Before
+    # that, "off" says nothing is waiting, and clears an alarm.
+    if expected:
+        return {"HouseholdOpen": 1}
+    return {"HouseholdOpen": 0} if state == "off" else {}
+
+
 def slots(said):
     """The metric for a replication slot nobody reads (replicationSlots: ok, unused or unknown)."""
     if "replicationSlots" not in said:  # not every API that is live says it yet (dolphin-labs #8861)
@@ -88,8 +114,12 @@ def handler(event, context=None):
             wrong, said = ask(target, network, found)
             if not wrong and target.get("rules"):
                 found.update(**rules(said), **sweep(said), **slots(said))
+            if target.get("promises"):
+                if not wrong:
+                    found.update(**promises(said), **closing(said, target.get("closing", False)))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
-            wrong = f"{type(error).__name__}: {error}"
+            # An error about a header would quote it, and the token is one.
+            wrong = f"{type(error).__name__}: {error}" if not target.get("headers") else type(error).__name__
         print(json.dumps({
             "_aws": {
                 "Timestamp": int(time.time() * 1000),
