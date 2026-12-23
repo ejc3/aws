@@ -37,9 +37,9 @@ make_path($dir, { mode => 0700 });
 my $limit = $sim ? $ENV{CI_SIM_SLOTS} : $ENV{MAC_BUILD_SLOTS};
 my $slots = ($limit // '2') =~ /^([1-9]\d*)$/ ? $1 : 2;
 
-# The VM that runs CI here, if one does. An empty file still means there is one.
+# The VM that runs CI here, if one does. An empty file still means there is one. Closed by Perl: hold_simulator says why.
 my $ci_vm;
-if (!$sim && open(my $f, '<', "$ENV{HOME}/.config/mac-setup/ci-vm")) { chomp($ci_vm = <$f> // '') }
+if (!$sim && open(my $f, '<', "$ENV{HOME}/.config/mac-setup/ci-vm")) { chomp($ci_vm = <$f> // ''); close $f }
 
 # What CI does in that VM: 'idle', or why a second build must wait. Only a list of the VM's processes that shows the
 # runners themselves is an answer. Asking takes about 5 seconds, so one answer serves for 10.
@@ -232,7 +232,10 @@ sub hold_simulator {
     # Nothing of the caller's stays open: a pipe or a lock of its own would hang it.
     my %keep = map { fileno($_) => 1 } $held, $admission;
     open(my $null, '+<', '/dev/null'); POSIX::dup2(fileno $null, $_) for 0 .. 2;
-    close $null;    # by Perl, which counts its handles on each descriptor: a later one there would never be closed
+    # By Perl, which counts its handles on each descriptor: a later one there would never be closed. So a file still open
+    # from the top of this script would keep join.N locked from the first look on: every build of the script would be
+    # refused its own simulator's slot, and the slot never given back (#1493).
+    close $null;
     for my $fd (3 .. 1023) { POSIX::close($fd) unless $keep{$fd} }
     $SIG{HUP} = 'IGNORE';
     truncate($held, 0); seek($held, 0, 0);

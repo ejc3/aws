@@ -358,6 +358,25 @@ esac
         self.assertIn("xcodebuild slot=1 again", self.calls())
         self.assertNotIn("waiting", self.err(p))
 
+    def test_beside_a_ci_vm_a_late_build_joins_and_the_slot_is_given_back(self):
+        """The holder has looked a few times before the script builds, as on the mini (#1493)."""
+        conf = self.temp / ".config/mac-setup"
+        conf.mkdir(parents=True)
+        (conf / "ci-vm").write_text("ci\n")
+        tart = self.bin / "tart"
+        tart.write_text("#!/bin/sh\necho /x/bin/Runner.Listener run; echo /x/bin/Runner.Worker spawnclient 1 2\n")
+        tart.chmod(0o755)
+        self.env["MAC_BUILD_SLOTS"] = "2"
+        p = self.job(f"xcrun simctl boot {self.A}; touch $T/up; {self.WAIT.format('go')} xcodebuild test; touch $T/built; "
+                     f"xcrun simctl shutdown {self.A}; {self.WAIT.format('end')}")
+        self.there("up")
+        self.looked()
+        self.touch("go")
+        self.there("built")
+        self.assertIn("xcodebuild slot=1 test", self.calls())
+        self.free()
+        self.assertIsNone(p.poll(), "the script still runs: the slot came free with the simulator")
+
     def test_two_builds_of_one_script_take_turns_in_that_slot(self):
         turn = "mac-build sh -c 'mkdir $T/turn || touch $T/overlap; sleep 0.3; rmdir $T/turn'"
         p = self.job(f"xcrun simctl boot {self.A}; {turn} & {turn} & {turn}; wait")
