@@ -31,6 +31,8 @@ ISSUER = "https://identity.example.com/aws-federation"
 PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/identity.example.com/aws-federation"
 PRIMARY_ARN = f"arn:aws:kms:us-west-1:{ACCOUNT}:key/mrk-0123456789abcdef0123456789abcdef"
 REPLICA_ARN = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/mrk-0123456789abcdef0123456789abcdef"
+FIND_ARN = f"arn:aws:kms:us-west-1:{ACCOUNT}:key/mrk-fedcba9876543210fedcba9876543210"
+FIND_REPLICA_ARN = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/mrk-fedcba9876543210fedcba9876543210"
 TOPIC = f"arn:aws:sns:us-west-1:{ACCOUNT}:example-alerts"
 ROOT_CONTEXT = {"dolphin-identity": "root/7/group/g1"}
 # Everyone who must not touch the key: the workload's own apply role, a dev box role, the account root, a backup
@@ -63,9 +65,11 @@ def render(replica):
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     arns = [PRIMARY_ARN, REPLICA_ARN] if replica else [PRIMARY_ARN]
-    text += "locals {\n  key_arns = " + json.dumps(arns) + "\n" + body + "}\n"
+    finds = [FIND_ARN, FIND_REPLICA_ARN] if replica else [FIND_ARN]
+    text += ("locals {\n  key_arns = " + json.dumps(arns) + "\n  find_key_arns = " + json.dumps(finds) + "\n" + body + "}\n")
     expression = (
         "jsonencode({ primary = jsondecode(local.key_policies.primary), replica = jsondecode(local.key_policies.replica),"
+        " find = jsondecode(local.find_key_policies.primary), find_replica = jsondecode(local.find_key_policies.replica),"
         " trust = jsondecode(local.trust_policy), guard = jsondecode(local.broker_guard_policy),"
         " pattern = jsondecode(local.guard_event_pattern), forward_trust = try(jsondecode(local.forward_trust_policy), null),"
         " forward = try(jsondecode(local.forward_policy), null), replica_rule = local.replica_guard_rule_arn,"
@@ -227,6 +231,68 @@ class KeyPolicyTests(unittest.TestCase):
                     self.assertEqual(s["Effect"], "Deny")
 
 
+class FindingKeyTests(unittest.TestCase):
+    """The key that people are found by: the wrapping key's rules, with GenerateMac as its one use."""
+    MAC = {"kms:MacAlgorithm": "HMAC_SHA_256"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prod, cls.stage = render(replica=True), render(replica=False)
+        cls.pairs = [(cls.prod["find"], BROKER), (cls.prod["find_replica"], BROKER), (cls.stage["find"], STAGE_BROKER)]
+
+    def test_only_its_own_broker_makes_a_fingerprint_and_nobody_verifies_one(self):
+        for policy, broker in self.pairs:
+            self.assertEqual(decide(policy, broker, "kms:GenerateMac", extra=self.MAC), "Allow")
+            self.assertEqual(decide(policy, broker, "kms:GenerateMac", extra={"kms:MacAlgorithm": "HMAC_SHA_512"}), "NoGrant")
+            self.assertEqual(decide(policy, broker, "kms:GenerateMac"), "NoGrant")
+            other = STAGE_BROKER if broker == BROKER else BROKER
+            for who in [ADMIN, other, *OTHERS]:
+                for action in ("kms:GenerateMac", "kms:VerifyMac"):
+                    with self.subTest(who=who, action=action):
+                        self.assertEqual(decide(policy, who, action, extra=self.MAC), "Deny")
+            for action in ("kms:VerifyMac", "kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey"):
+                self.assertNotEqual(decide(policy, broker, action, context=ROOT_CONTEXT, extra=self.MAC), "Allow", action)
+
+    def test_every_other_rule_is_the_wrapping_keys(self):
+        for find, wrap in (("find", "primary"), ("find_replica", "replica")):
+            for r in (self.prod, self.stage):
+                uses = {"BrokerMakesFingerprints", "BrokerWrapsAndUnwrapsRootKeys", "NoUseButTheBroker"}
+                rest = lambda policy: [s for s in policy["Statement"] if s["Sid"] not in uses]
+                self.assertEqual(rest(r[find]), rest(r[wrap]))
+                self.assertEqual(len(r[find]["Statement"]), len(r[wrap]["Statement"]))
+                deny = next(s for s in r[find]["Statement"] if s["Sid"] == "NoUseButTheBroker")
+                was = next(s for s in r[wrap]["Statement"] if s["Sid"] == "NoUseButTheBroker")
+                self.assertEqual({k: v for k, v in deny.items() if k != "Action"}, {k: v for k, v in was.items() if k != "Action"})
+                self.assertLess(set(was["Action"]), set(deny["Action"]))
+
+    def test_the_wrapping_key_makes_no_fingerprint(self):
+        for policy, broker in ((self.prod["primary"], BROKER), (self.stage["primary"], STAGE_BROKER)):
+            self.assertNotEqual(decide(policy, broker, "kms:GenerateMac", extra=self.MAC), "Allow")
+
+    def test_nobody_deletes_disables_or_grants_on_it_and_it_is_the_brokers_alone(self):
+        for policy, broker in self.pairs:
+            for who in [ADMIN, broker, *OTHERS]:
+                for action in ("kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:CreateGrant"):
+                    self.assertEqual(decide(policy, who, action), "Deny", (who, action))
+        for r, arns in ((self.prod, (FIND_ARN, FIND_REPLICA_ARN)), (self.stage, (FIND_ARN,))):
+            for arn in arns:
+                for action in ("kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:CreateGrant"):
+                    self.assertEqual(decide(r["key_guard"], ADMIN, action, resource=arn), "Deny", (arn, action))
+                self.assertEqual(decide(r["key_guard"], ADMIN, "kms:PutKeyPolicy", resource=arn,
+                                        extra={"kms:BypassPolicyLockoutSafetyCheck": "true"}), "Deny")
+
+    def test_the_role_makes_fingerprints_under_these_keys_and_uses_neither_for_the_others_job(self):
+        guard, stage = self.prod["guard"], self.stage["guard"]
+        for arn in (FIND_ARN, FIND_REPLICA_ARN):
+            self.assertNotEqual(decide(guard, BROKER, "kms:GenerateMac", resource=arn), "Deny")
+            for action in ("kms:Decrypt", "kms:Encrypt", "kms:VerifyMac"):
+                self.assertEqual(decide(guard, BROKER, action, resource=arn), "Deny", action)
+        for arn in (PRIMARY_ARN, REPLICA_ARN):
+            self.assertEqual(decide(guard, BROKER, "kms:GenerateMac", resource=arn), "Deny")
+        self.assertNotEqual(decide(stage, STAGE_BROKER, "kms:GenerateMac", resource=FIND_ARN), "Deny")
+        self.assertEqual(decide(stage, STAGE_BROKER, "kms:GenerateMac", resource=FIND_REPLICA_ARN), "Deny")
+
+
 class FederationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -251,7 +317,7 @@ class FederationTests(unittest.TestCase):
         self.assertEqual(len(trust["Statement"]), 1)
         self.assertEqual(trust["Statement"][0]["Principal"], {"Federated": PROVIDER})
 
-    def test_the_role_can_do_nothing_but_the_two_calls_on_its_own_keys(self):
+    def test_the_role_can_do_nothing_but_wrap_and_unwrap_on_its_wrapping_keys(self):
         guard = self.r["guard"]
         for key in (PRIMARY_ARN, REPLICA_ARN):
             for action in ("kms:Encrypt", "kms:Decrypt"):
@@ -460,7 +526,8 @@ class ModuleShapeTests(unittest.TestCase):
             self.assertRegex(block(MAIN, header), r"depends_on\s+= \[aws_organizations_policy_attachment\.identity_guard\]", header)
         self.assertRegex(block(MAIN, 'resource "aws_iam_role" "broker"'), r"depends_on\s+= \[aws_iam_openid_connect_provider\.federation\]")
         outputs = (MOD / "outputs.tf").read_text()
-        self.assertRegex(outputs, r"key_arns\s+= local\.key_arns\n")
+        self.assertRegex(outputs, r"\n    key_arns\s+= local\.key_arns\n")
+        self.assertRegex(outputs, r"\n    find_key_arns\s+= local\.find_key_arns\n")
         self.assertRegex(outputs, r"encryption_context = local\.encryption_context\n")
 
     def test_the_context_is_a_constant_matching_the_wrapper(self):
@@ -491,17 +558,21 @@ class ModuleShapeTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^locals \{", POLICIES, re.M)), 1)
         body = re.search(r"^locals \{\n(.*?)^\}", POLICIES, re.M | re.S)[1]
         self.assertNotRegex(body, r"\b(aws_[a-z_]+|data)\.[a-z_]+")
-        self.assertEqual(set(re.findall(r"local\.key_arns", POLICIES)), {"local.key_arns"})
+        self.assertEqual(set(re.findall(r"local\.\w*key_arns", POLICIES)), {"local.key_arns", "local.find_key_arns"})
+        self.assertIn("find_key_arns = concat([aws_kms_key.find.arn], aws_kms_replica_key.find[*].arn)", MAIN)
         self.assertIn("key_arns = concat([aws_kms_key.primary.arn], aws_kms_replica_key.replica[*].arn)", MAIN)
         for resource, local in (("aws_kms_key\" \"primary", "local.key_policies.primary"),
                                 ("aws_kms_replica_key\" \"replica", "local.key_policies.replica"),
+                                ("aws_kms_key\" \"find", "local.find_key_policies.primary"),
+                                ("aws_kms_replica_key\" \"find", "local.find_key_policies.replica"),
                                 ("aws_iam_role\" \"broker", "local.trust_policy"),
                                 ("aws_iam_role_policy\" \"broker_guard", "local.broker_guard_policy")):
             block = MAIN[MAIN.index(f'resource "{resource}"'):]
             self.assertIn(local, block[:block.index("\n}\n")], resource)
 
     def test_keys_are_never_destroyed_by_terraform(self):
-        for header in ('resource "aws_kms_key" "primary"', 'resource "aws_kms_replica_key" "replica"'):
+        for header in ('resource "aws_kms_key" "primary"', 'resource "aws_kms_replica_key" "replica"',
+                       'resource "aws_kms_key" "find"', 'resource "aws_kms_replica_key" "find"'):
             block = MAIN[MAIN.index(header):]
             block = block[:block.index("\n}\n")]
             self.assertIn("prevent_destroy = true", block)
@@ -568,11 +639,11 @@ class WiringTests(unittest.TestCase):
     # Refused there on purpose: deleting or disabling a key, and removing the alias (its name never changes).
     RECOVERY_REFUSED = {"kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DeleteAlias"}
 
-    def test_the_recovery_region_actions_are_the_replicas_alarm_and_the_two_undo_calls(self):
+    def test_the_recovery_region_actions_are_the_replicas_alarm_the_two_undo_calls_and_the_finding_keys_use(self):
         actions = re.search(r"family_key_broker_recovery_actions = \[(.*?)\]", WIRING, re.S)[1]
         actions = re.findall(r'"([^"]+)"', actions)
         self.assertEqual(actions, sorted(actions))
-        self.assertEqual([a for a in actions if not a.startswith("events:")], ["kms:CancelKeyDeletion", "kms:EnableKey"])
+        self.assertEqual([a for a in actions if not a.startswith("events:")], ["kms:CancelKeyDeletion", "kms:EnableKey", "kms:GenerateMac"])
         for never in (*self.RECOVERY_REFUSED, "kms:CreateGrant", "kms:*", "events:*"):
             self.assertNotIn(never, actions)
         replica_types = {t for t, body in re.findall(r'^(?:resource|data) "([a-z_]+)" "[a-z_]+" \{\n(.*?)^\}', MAIN, re.M | re.S)
@@ -584,7 +655,12 @@ class WiringTests(unittest.TestCase):
                 with self.subTest(resource=resource, call=call):
                     self.assertTrue(call in allowed or call.startswith(("iam:", "sts:")), call)
         self.assertFalse(self.RECOVERY_REFUSED & allowed)
-        # Break-glass: the two undo calls are A7's to add, and nothing else A7 adds is KMS.
+        # And what the broker itself calls there when the primary Region is away: every use its key policies allow it.
+        used = {a for policy in (render(replica=True)[k] for k in ("replica", "find_replica")) for s in policy["Statement"]
+                if s["Effect"] == "Allow" and BROKER in as_list(s["Principal"]["AWS"]) for a in as_list(s["Action"])}
+        self.assertEqual(used, {"kms:Encrypt", "kms:Decrypt", "kms:GenerateMac"})
+        self.assertLessEqual(used, allowed)
+        # Break-glass: the two undo calls are A7's to add, and the only other KMS call it adds is GenerateMac.
         self.assertFalse({"kms:CancelKeyDeletion", "kms:EnableKey"} & self.A1_RECOVERY_KMS)
 
     def test_a1s_list_is_the_one_this_table_assumes_once_a1_is_on_main(self):

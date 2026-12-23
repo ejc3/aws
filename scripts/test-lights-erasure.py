@@ -99,6 +99,9 @@ class JobTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256((ROOT / "lights-erasure/index.mjs").read_bytes()).hexdigest(), want)
         fn = block('resource "aws_lambda_function"')
         self.assertIn("source_code_hash = data.archive_file.lights_erasure.output_base64sha256", fn)
+        # Looking or removing is said outright, and the job runs with nothing else.
+        self.assertRegex(fn, r'ERASURE_DRY_RUN\s+= each\.value\.dry_run \? "1" : "0"')
+        self.assertIn('if (v !== "0" && v !== "1") throw', (ROOT / "lights-erasure/index.mjs").read_text())
         self.assertNotIn("ignore_changes", fn)
         for name, text in FILES.items():
             for m in re.finditer(r'"lambda:UpdateFunctionCode".*', code(text)):
