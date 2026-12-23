@@ -8,9 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { CONTAINER, make, newValue } from "./family-identity-stage-key.mjs";
+import { addAppToken as add, CONTAINER, make, newAppTokenKey, newValue, tooEarly } from "./family-identity-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
+const addAppToken = (run) => add(run, () => null);
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
 
 test("the value is one P-256 key that signs, under the one name the Worker takes", async () => {
@@ -60,6 +61,73 @@ test("a container with a value is left alone, and a failure stores nothing or sa
   assert.deepEqual(denied, ["describe-secret"]);
   const refusing = (args) => (args[0] === "describe-secret" ? ok("0") : failed("example refusal"));
   await assert.rejects(make(refusing), /could not store the key: example refusal/);
+});
+
+test("the app-token key goes in beside the federation key, on stdin, and is never shown", async () => {
+  const held = JSON.parse(await newValue());
+  const calls = [];
+  const run = (args, input) => (calls.push([args, input]), args[0] === "get-secret-value" ? ok(`${JSON.stringify(held)}\n`) : ok());
+  const said = await addAppToken(run);
+  assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value"]);
+  for (const [args] of calls) assert.ok(args.includes(CONTAINER));
+  const [args, input] = calls[1];
+  const { APP_TOKEN_KEY, ...rest } = JSON.parse(input);
+  assert.deepEqual(rest, held);
+  assert.match(APP_TOKEN_KEY, /^family-stage-\d{4}-\d{2}-\d{2}:[0-9a-f]{64}$/);
+  assert.match(args[args.indexOf("--client-request-token") + 1], /^[a-z-]{32,64}$/);
+  assert.notEqual(newAppTokenKey(), newAppTokenKey());
+  const shown = JSON.stringify([calls[0], args, said]);
+  for (const secret of [APP_TOKEN_KEY.split(":")[1], JSON.parse(held.AWS_FEDERATION_SIGNING_KEYS)[0].jwk.d]) assert.equal(shown.includes(secret), false);
+});
+
+test("no app-token key is made twice, nor where the federation key is not, and no refusal shows a value", async () => {
+  const secret = "example-private-part";
+  for (const [answer, outcome] of [
+    [ok(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, APP_TOKEN_KEY: secret })), /already has an app-token key/],
+    [ok(JSON.stringify({ OTHER: secret })), /does not hold the federation key/],
+    [ok(`not json ${secret}`), /does not hold the federation key/],
+    [ok("null"), /does not hold the federation key/],
+    [failed("AccessDeniedException"), /could not read .*AccessDenied/],
+  ]) {
+    const calls = [];
+    const said = await addAppToken((args) => (calls.push(args[0]), answer)).catch((e) => e.message);
+    assert.match(said, outcome);
+    assert.equal(said.includes(secret), false);
+    assert.deepEqual(calls, ["get-secret-value"]);
+  }
+  const refusing = (args) => (args[0] === "get-secret-value" ? ok(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret })) : failed("example refusal"));
+  await assert.rejects(addAppToken(refusing), /could not store the key: example refusal/);
+});
+
+test("no app-token key is made before the deployed service knows it, or while a deploy runs", async () => {
+  const known = 'const APP_TOKEN_KEY = "APP_TOKEN_KEY";\n';
+  const asking = (check, runs) => (args) => (args[0].includes("/contents/") ? check : runs);
+  assert.equal(tooEarly(asking(ok(`a\n${known}b`), ok("0\n"))), null);
+  for (const [check, runs, why] of [
+    [ok('const SECRETS = ["AWS_FEDERATION_SIGNING_KEYS"];\n// APP_TOKEN_KEY comes later\n'), ok("0"), /does not know APP_TOKEN_KEY yet/],
+    [failed("example 404"), ok("0"), /could not read .*example 404/],
+    [ok(known), ok("1\n"), /run is going on/],
+    [ok(known), ok(""), /run is going on/],
+    [ok(known), failed("example 403"), /could not see .*example 403/],
+  ]) {
+    assert.match(tooEarly(asking(check, runs)), why);
+    const calls = [];
+    await assert.rejects(add((args) => calls.push(args), () => tooEarly(asking(check, runs))), /nothing was made/);
+    assert.deepEqual(calls, []);
+  }
+  // it asks for what was deployed last, not for main
+  const asked = [];
+  tooEarly((args) => (asked.push(args[0]), ok(known)));
+  assert.match(asked[0], /deploy-check\.mjs\?ref=release\/deploy-family-identity$/);
+});
+
+test("an argument it does not know makes nothing", () => {
+  const script = fileURLToPath(new URL("./family-identity-stage-key.mjs", import.meta.url));
+  for (const args of [["app"], ["toString"], ["app-token", "more"]]) {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, PATH: "/nonexistent" } });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^usage:/);
+  }
 });
 
 test("run as it is on the jumpbox, the CLI can open its stdin and gets the whole value", (t) => {

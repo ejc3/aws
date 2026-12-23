@@ -92,6 +92,9 @@ jobs:
       - name: "Family key broker: who may use, administer, delete or disable the keys (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-broker.py
 
+      - name: "Family staging's two everyday roles: what each may do, and that everything else is refused (rendered policies, offline)"
+        run: python3 -S -B scripts/test-family-stage-operator-roles.py
+
       - name: "Family key broker: mocked plans of the production and staging shapes (no credentials)"
         run: |
           # The provider the root's lock file pinned, which the step above installed; nothing from the registry.
@@ -104,6 +107,9 @@ jobs:
           terraform -chdir=modules/fcvm-fleet-region init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/fcvm-fleet-region test -no-color
 
+      - name: "Family's protections: a change to one reaches the owner in one plain sentence (AWS is a stand-in)"
+        run: python3 -S -B scripts/test-family-watch.py
+
       - name: "Family key locks: who may read, write, list or keep a lock (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-locks.py
 
@@ -111,6 +117,11 @@ jobs:
         run: |
           terraform -chdir=modules/family-key-locks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-locks test -no-color
+
+      - name: "Family identity mail: one call from one address, mocked plans (no credentials)"
+        run: |
+          terraform -chdir=modules/family-identity-mail init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-identity-mail test -no-color
 
       - name: Saved plans reject intervening coordinator releases (synthetic SSM only)
         run: python3 -S -B scripts/test-fcvm-stale-plan.py
