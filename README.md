@@ -135,6 +135,28 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family staging: looking, and testing a release
+
+Two roles in the Family account do the everyday work on staging, so that `family-terraform` (administrator there) stays for
+reviewed Terraform applies (`family-stage-operator-roles.tf`). Only the owner's nextjs-ct container can take them.
+
+- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, and the logs of the task
+  and of the release function. It changes nothing.
+- **`family-stage-release`** also registers and deregisters task definitions of the family `family`, points that one service
+  at one, and passes the task's own two roles. It reads no logs. **Whoever holds it decides what staging's task runs, so it
+  reaches staging's secrets indirectly;** IAM can't prevent that. Don't give it to anyone who may not see them.
+
+Neither reads secrets, Terraform's state or the database, moves the release tag, opens a shell in the task, or reaches
+production. Staging's outside alarms are in this repository's account, readable there without either role.
+
+```bash
+A=$(aws ssm get-parameter --name /infra/family --query Parameter.Value --output text | jq -r .account_id)
+aws configure set profile.family-stage-read.role_arn "arn:aws:iam::${A}:role/family-stage-read"
+aws configure set profile.family-stage-read.source_profile box   # the container's own credentials
+aws --profile family-stage-read --region us-west-1 ecs describe-services --cluster family --services family \
+  --query 'services[0].deployments[].[status,rolloutState,failedTasks,taskDefinition]' --output table
+```
+
 ### Family key broker (A7)
 
 A7 is a step of the Family production plan (`docs/family/PRODUCTION.md` in dolphin-labs-hq/dolphin-labs; A1 there is

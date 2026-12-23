@@ -2353,6 +2353,10 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Grants:** two statements per app in `assume-constellation-terraform` (assume the role, read the pointer; fcvm-arm's pin)
   and two in `nextjs-dev-fcvm-parity.tf`; members' sessions deny `sts:AssumeRole` and every app pointer
   (`OwnerOnlyApplyPointers` in `nextjs-ct-user-data.tf`, one statement for all of them).
+- **Family staging without the apply role** (`family-stage-operator-roles.tf`): `family-stage-read` looks (service, rollouts,
+  digests, logs); `family-stage-release` registers task definitions of the family `family` and points that one service at
+  them, which reaches staging's secrets indirectly. Both trust nextjs-dev-role, granted by `nextjs-dev-fcvm-parity.tf` and
+  denied to members. Use `family-terraform` for reviewed applies only.
 - **Staging host (optional):** a remote-managed tunnel whose token goes into the app's account as `<app>/nonprod/tunnel`, one
   hostname, Access on the sign-in path only (also required at the connector), the API's own paths bypassed for its tokens,
   zero-cache for the rest, a 404 for anything else. `login_path` must be a plain path, so no metacharacter can make the
