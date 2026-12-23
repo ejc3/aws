@@ -1904,7 +1904,10 @@ dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address it
 | Secrets | $3.30 | sign-in, sending, the tunnels, the ledger |
 | Logs | $1 | |
 
-**What could wait or be smaller in the first weeks,** with only a few households:
+**Decided by the owner on 2026-12-23:** nothing is made smaller, and steps 9 to 14 wait until about three weeks before the launch. Each step still gets its own yes
+before it is applied.
+
+**What could wait or be smaller in the first weeks,** as it was put to the owner:
 
 | Choice | Saves a month | What it costs |
 | --- | --- | --- |
@@ -1919,15 +1922,11 @@ All of the smaller ones together leave about $73. The database's three need a re
 its two zones. **Not on the list, because they protect people's data:** the keys, the nightly dumps, the copy in the second Region, the
 list of deletions, and the alarms. **Later,** once the size has proved right: a commitment to the database for a year saves $18 a month.
 
-**Proposed:** wait with steps 9 to 14, and leave the rest as decided. If it is to be smaller, then the smaller database in two zones, since
-that puts speed at risk and nobody's data.
-
 **Then, the actions.** One line for each. The minutes are estimates of the owner's own time, without the waiting. No key or token is ever
 sent to an agent or written in a message.
 
 | When | What | How long |
 | --- | --- | --- |
-| before 8 | choose from the table above, or leave everything as decided | 5 minutes |
 | each step | say yes to it, after the plan has been summed up | 2 minutes |
 | 1 | say that Family's existing Telegram bot and chat are to be used for alarms, or make a new bot and put its token into the secret on a jumpbox | 1 minute, or 10 |
 | 1, 2, 11, 14 | pass on the link from Amazon's confirmation mail, **without clicking it** (step 14 only if a new address is subscribed) | 2 minutes each |
