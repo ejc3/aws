@@ -1893,7 +1893,9 @@ Nobody can reach production yet. This is where the checks happen that need a run
   - the snapshot hold from step 5's list has been seen;
   - each alarm of the app and the database has gone off once on purpose, and cleared.
 - **Cost:** about $40 on top of step 9, $13 of it for the sync server as a service of its own.
-  The production account then comes to about $124. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months. The same pull request raises it to $170.
+  The production account then comes to about $124. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months. The same pull request raises it to $200
+  (proposed; the owner says yes with this step), which mails at $160. That leaves room for one server at twice the size, 1 vCPU and 4 GB: about $20 more a month,
+  so about $144. If the size goes up again, so does the budget.
 - **Back:** `task_count = 0`. The data stays.
 
 ### 14. The public address
