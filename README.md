@@ -156,10 +156,17 @@ cannot be switched off by Terraform: the keys, the role and the guards refuse de
 3. For production, which is wired and off:
    - A1 is applied, and `family_prod_alert_email` is set;
    - set `local.family_key_broker_federation.prod` to production's own issuer and subject;
-   - apply first only the production account's recovery and ledger policies (`terraform apply -target=` them), and wait
-     until a `describe-table` in us-west-2 is allowed: applied together, the policies may not yet hold when the second
-     table is made, and Terraform would keep it as tainted, which `prevent_destroy` then refuses in every later plan;
-   - apply the rest; confirm the key alarm's email with authenticated unsubscribe;
+   - `scripts/family-announce.sh` first, and again before the second apply if two hours have passed, or each change is
+     reported as unannounced;
+   - apply first `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery` and
+     `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery_ledger`, and wait until they hold:
+     as production's administering role (not the jumpbox's own), `aws dynamodb describe-table --region us-west-2
+     --table-name family-prod-key-locks` must answer `ResourceNotFoundException` several times in a row. A table made
+     too early is kept as tainted, which `prevent_destroy` refuses in every later plan; check it and `terraform
+     untaint` it, as in "Family key locks";
+   - apply the rest. **Do not click the link in the key alarm's confirmation email**: confirm with its token, as the
+     administering role, `aws sns confirm-subscription --topic-arn <arn> --token <token>
+     --authenticate-on-unsubscribe true`, or the link in any later message can end the subscription;
    - the question of the database's recovery-point key on dolphin-labs#3585 is answered.
 
 Switch staging on first, and production in a later change. Run `terraform plan` from a fresh worktree and check that

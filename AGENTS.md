@@ -2504,6 +2504,8 @@ set, in its own account:
     refused;
   - the alarm fires from a deliberate fault in each Region, and the delivery alarm fires when publishing is refused;
   - each use is in CloudTrail, and both guards are attached to that environment's account only.
+  - In production, any role but the administering one is refused `sns:Unsubscribe`, `sns:SetSubscriptionAttributes` and
+    `sns:SetTopicAttributes` on the key alarm's topic and subscription.
 - **Break-glass.** Under the guards nothing in the account can delete or disable a broker key; these steps are for a
   guard that was lifted or a policy that was changed. Your own undo calls and every reviewed key-policy apply page too:
   check the caller. Act at once: a key pending deletion or disabled already fails every wrap and unwrap, and its caller
@@ -2518,7 +2520,8 @@ set, in its own account:
   4. `PendingDeletion` or `PendingReplicaDeletion`: run `aws kms cancel-key-deletion`, then `aws kms enable-key` (a
      cancelled deletion leaves the key disabled).
   5. `Disabled`: run `aws kms enable-key`.
-  6. From the management account, check that both guards exist and are attached to the account. Then plan and apply
+  6. From the management account, check that both guards (and in production `family-prod-key-alarm-guard`) exist and are
+     attached to the account. Then plan and apply
      reviewed `main` from a fresh worktree and check that the follow-up plan is empty. That puts back both key policies
      and both guards, as long as the key policy still lets the administering role call `PutKeyPolicy`. If it does not
      (every call on the key is refused), stop and escalate to AWS Support: nothing in the account can repair it, and

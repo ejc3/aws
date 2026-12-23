@@ -637,6 +637,13 @@ class WiringTests(unittest.TestCase):
             self.assertIn(f'"{action}"', guard)
         self.assertIn("ArnNotEquals", guard)
         self.assertIn("local.family_production_appliers.bootstrap_role_name", guard)
+        self.assertIn('Effect   = "Deny"', guard)
+        self.assertIn('Resource = [local.family_prod_key_alarm_arn, "${local.family_prod_key_alarm_arn}:*"]', guard)
+        attached = block(WIRING, 'resource "aws_organizations_policy_attachment" "family_prod_key_alarm_guard"')
+        self.assertIn("policy_id = aws_organizations_policy.family_prod_key_alarm_guard[0].id", attached)
+        self.assertIn("target_id = module.family_prod_account.account_id", attached)
+        topic = block(WIRING, 'resource "aws_sns_topic" "family_prod_key_alarm"')
+        self.assertIn("family_key_broker_federation.prod[value] != local.family_key_broker_federation.stage[value]", topic)
 
     def test_production_shares_nothing_with_staging(self):
         prod = block(WIRING, 'module "family_key_broker_prod"') + block((ROOT / "family-key-locks.tf").read_text(), 'module "family_key_locks_prod"')
