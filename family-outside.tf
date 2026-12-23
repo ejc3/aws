@@ -16,8 +16,8 @@
 # (cost-alerts: the email, and Telegram through alert-telegram.tf).
 #
 # THE DATABASE'S ACCESS RULES: /healthz also says whether they are as they were set (databaseRules; dolphin-labs #7803). Two
-# alarms of their own, so that the message says which it is: at once when they differ, and after 5 minutes in which the API
-# can't tell. While Family is away they stay as they are, and the alarm above speaks.
+# alarms of their own, so that the message says which it is: at once when they differ, and after 5 readings in a row in which
+# the API can't tell. While Family is away they stay as they are, and the alarm above speaks. Only "ok" clears the first.
 #
 # COST: about $4 a month (6 metrics, 6 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
 
@@ -253,7 +253,7 @@ resource "aws_cloudwatch_composite_alarm" "family_outside" {
 locals {
   family_outside_rules_alarms = {
     differ  = { metric = "RulesDiffer", minutes = 1, says = "are not as they were set. Treat it as urgent" }
-    unclear = { metric = "RulesUnclear", minutes = 5, says = "could not be checked for 5 minutes, or the API doesn't say" }
+    unclear = { metric = "RulesUnclear", minutes = 5, says = "could not be checked, 5 readings in a row, or the API doesn't say" }
   }
 }
 
@@ -268,7 +268,7 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_rules" {
   evaluation_periods  = each.value.minutes
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
-  treat_missing_data  = "ignore" # Family is away: neither better nor worse
+  treat_missing_data  = "ignore" # Family is away: those minutes count for neither
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
   dimensions          = { Site = local.family_outside_site }
