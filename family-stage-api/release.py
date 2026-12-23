@@ -1,7 +1,15 @@
-"""Promote one immutable commit image and roll only the Family staging service."""
+"""Promote one immutable commit image and roll only the Family staging service.
+
+Two ways, decided by what the service runs: `release` below moves the tag family-stage, for a task definition that names
+the image by that tag; pinned.py starts an exact image, for one that names it by digest. Once staging is pinned, the first
+way goes away (dolphin-labs #8269).
+"""
+import json
 import os
 import re
 import time
+
+import pinned
 
 REPO = "family/api"
 STAGE_TAG = "family-stage"
@@ -16,7 +24,7 @@ def primary(service):
     return deployments[0]
 
 
-def release(event, ecr, ecs, receipts, repo_uri, *, now=time.time, sleep=time.sleep):
+def check_event(event):
     if not isinstance(event, dict) or event.keys() != {"commit", "digest", "run_number"}:
         raise ValueError("Expected only commit, digest and run_number")
     commit, digest, run_number = event["commit"], event["digest"], event["run_number"]
@@ -27,6 +35,10 @@ def release(event, ecr, ecs, receipts, repo_uri, *, now=time.time, sleep=time.sl
     if type(run_number) is not int or not 0 < run_number < 2**63:
         raise ValueError("Expected a positive GitHub workflow run number")
 
+
+def release(event, ecr, ecs, receipts, repo_uri, *, now=time.time, sleep=time.sleep):
+    check_event(event)
+    commit, digest, run_number = event["commit"], event["digest"], event["run_number"]
     key = {"stage": "family"}
     prior = receipts.get_item(Key=key, ConsistentRead=True).get("Item", {})
     if run_number < prior.get("run_number", 0):
@@ -116,11 +128,58 @@ def release(event, ecr, ecs, receipts, repo_uri, *, now=time.time, sleep=time.sl
     return {**event, "deployment_id": record["deployment_id"]}
 
 
+# What each way in may ask for. main's workflow and the hourly look call the function itself; a person calls its alias
+# "operator". So nobody but main's workflow can choose an image, and a person can only start settings that Terraform
+# registered, or go back one step.
+OPERATOR = {"status": {"action"}, "settings": {"action", "task_definition"}, "back": {"action", "from"}}
+
+
+def dispatch(event, qualifier, stage, by_tag):
+    """`stage` is pinned.Pinned; `by_tag` releases by the moving tag."""
+    action = event.get("action") if isinstance(event, dict) else None
+    if qualifier == "operator":
+        if not isinstance(action, str) or event.keys() != OPERATOR.get(action):
+            raise ValueError("An operator may ask for status, settings (with a task_definition) or back (with from)")
+        arn = event.get("task_definition", event.get("from"))
+        if action != "status" and (not isinstance(arn, str) or not re.fullmatch(r"arn:aws:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/family:[1-9][0-9]*", arn)):
+            raise ValueError("Expected the full ARN of one of Family staging's task definitions")
+        return {"status": lambda e: stage.status(), "settings": stage.apply_settings, "back": stage.back}[action](event)
+    if qualifier:
+        raise ValueError("Unknown way in")
+    if event == {"action": "look"}:
+        return stage.settings()
+    check_event(event)
+    answer = stage.release(event) if stage.is_pinned() else by_tag(event)
+    # The release has happened by now. Whatever goes wrong with this question must not turn it red, but it is said.
+    try:
+        settings = stage.settings()
+    except Exception as error:
+        settings = {"waiting": None, "error": type(error).__name__}
+    return {**answer, "settings": settings}
+
+
+def metric(settings, now):
+    """One line of log that CloudWatch reads as the metric SettingsWaiting (family-stage-api.tf has its alarm)."""
+    return json.dumps({
+        "_aws": {"Timestamp": int(now * 1000), "CloudWatchMetrics": [{
+            "Namespace": "FamilyStageRelease", "Dimensions": [[]], "Metrics": [{"Name": "SettingsWaiting"}]}]},
+        "SettingsWaiting": int(settings["waiting"]), "settings": settings,
+    })
+
+
 def handler(event, context):
     import boto3
     from botocore.config import Config
 
     # UpdateService has no client token. The journal handles retries across invocations.
     ecs = boto3.client("ecs", config=Config(retries={"total_max_attempts": 1}))
+    ecr = boto3.client("ecr")
     table = boto3.resource("dynamodb").Table(os.environ["RECEIPT_TABLE"])
-    return release(event, boto3.client("ecr"), ecs, table, os.environ["REPOSITORY_URI"])
+    repo_uri = os.environ["REPOSITORY_URI"]
+    stage = pinned.Pinned(ecr, ecs, boto3.client("ssm"), table, repo_uri, os.environ["SETTINGS_PARAMETER"])
+    # arn:aws:lambda:<region>:<account>:function:<name>[:<alias>]
+    qualifier = ":".join(context.invoked_function_arn.split(":")[7:])
+    answer = dispatch(event, qualifier, stage, lambda e: release(e, ecr, ecs, table, repo_uri))
+    if event == {"action": "look"}:
+        print(metric(answer, time.time()))
+    return answer

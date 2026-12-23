@@ -3,11 +3,13 @@
 import copy
 import importlib.util
 import re
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "family-stage-api"))
 spec = importlib.util.spec_from_file_location("release", ROOT / "family-stage-api/release.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

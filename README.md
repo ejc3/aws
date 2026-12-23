@@ -129,6 +129,26 @@ mutable and point the staging task at it. The release function refuses to roll
 a task that still uses the old fixed tag. To roll back after a failed smoke
 check, revert the change on main and deploy that commit through the same workflow.
 
+**An exact image instead of the moving tag** (`family-stage-api/pinned.py`, dolphin-labs #8269). The function does this as
+soon as staging's task definition names the API's image by digest, which dolphin-labs' Terraform changes; until then it
+releases by the tag, as above. Then a release copies the last definition that came up, changes only the API's image,
+registers that and starts it. Nothing else can be put into a release.
+
+| | Who | What it does |
+|---|---|---|
+| release | main's workflow | as above. Refused if no definition has ever come up, and while settings or a way back are still rolling out |
+| `settings` | alias `operator` | starts the definition Terraform registered last (parameter `/family/stage-settings`). Refused if it names another API image than the one running |
+| `back` | alias `operator` | the definition before the one named in `from`, with its own image and settings. Refused unless a proof says that its version works on the database as every version started since has left it, also one that never came up |
+| `status` | alias `operator` | what runs, what `back` would do or why not, and whether settings wait |
+
+- **The proofs** are items `runs-on#<older commit>#<newer commit>` with `passed = true` in `family-stage-api-receipt`, for
+  the test in dolphin-labs #8269 to write. Until that test exists there are none, and `back` refuses every other version.
+  Settings alone can always be taken back, since the version stays the same.
+- **ECS going back by itself** after three failed starts doesn't ask this function. That test has to pass before a release starts.
+- **`family-stage-settings-waiting`** goes off when staging hasn't run Terraform's newest settings for 3 hours in a row, or
+  when the hourly look has stopped. Start them with `settings`; to drop a change instead, apply Terraform
+  without it and start that. After a release, Terraform needs the running digest first: `settings` names it when it refuses.
+
 **Where it deploys from.** `family-stage-api-ci` trusts one workflow, dolphin-labs' `family-deploy-api.yml`, on
 `main` in its main-only `family-stage` environment, pinned by `job_workflow_ref`. That environment holds
 `FAMILY_STAGE_DEPLOY_ROLE_ARN` (`family-stage-github.tf`). dolphin-labs sends `run_number + 1000` to the release
