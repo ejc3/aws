@@ -599,8 +599,8 @@ After it, from networks outside the cloud, over IPv4 and over a real IPv6 addres
 - more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
 
 The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
-by which the API knows the visitor. So before the website's sign-in opens in production, those calls get a path of their own under `/family/v1/` that the API
-serves only with that signature. Staging's website shares one count from the day of the switch.
+by which the API knows the visitor. So before the website's sign-in opens in production, those calls move to `/family/v1/site/email/`, outside the limit, which the API
+serves only with that signature and limits for each visitor (planned in dolphin-labs, not there yet). Staging's website shares one count from the day of the switch.
 
 To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
 whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
