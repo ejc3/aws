@@ -144,8 +144,8 @@ Family's identity instance, a second one that people are found by (the instance 
 never the address), the federation provider and the one role allowed to use the keys, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
-Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is
-a second call of the same module, added after A1 (the file's header shows it).
+Production adds a replica in the recovery Region and an alarm in both Regions, by email on a topic of its own.
+Staging is on; production is wired and off until its issuer is set.
 
 An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
 cannot be switched off by Terraform: the keys, the role and the guards refuse deletion. Before switching one on:
@@ -153,11 +153,13 @@ cannot be switched off by Terraform: the keys, the role and the guards refuse de
 1. The owner confirms the identity instance's hostname.
 2. K1 serves the issuer's OIDC discovery document and public signing keys where AWS can retrieve them: not behind a
    Cloudflare Access sign-in, and not challenged by Cloudflare's browser or bot checks.
-3. For production:
-   - A1 is applied, and its recovery Region allows `local.family_key_broker_recovery_actions`;
-   - A6's topic exists (an encrypted one needs a key that lets CloudWatch and the module's publish role use it; never
-     `alias/aws/sns`), and its policy carries the module's `alarm_topic_statement`;
-   - the production call is added;
+3. For production, which is wired and off:
+   - A1 is applied, and `family_prod_alert_email` is set;
+   - set `local.family_key_broker_federation.prod` to production's own issuer and subject;
+   - apply first only the production account's recovery and ledger policies (`terraform apply -target=` them), and wait
+     until a `describe-table` in us-west-2 is allowed: applied together, the policies may not yet hold when the second
+     table is made, and Terraform would keep it as tainted, which `prevent_destroy` then refuses in every later plan;
+   - apply the rest; confirm the key alarm's email with authenticated unsubscribe;
    - the question of the database's recovery-point key on dolphin-labs#3585 is answered.
 
 Switch staging on first, and production in a later change. Run `terraform plan` from a fresh worktree and check that

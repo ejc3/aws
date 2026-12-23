@@ -14,16 +14,9 @@
 # reads the issuer's discovery document and keys at every sign-in, so K1 first serves those two, reachable from AWS
 # without a Cloudflare Access sign-in; then an environment is switched on here; then K1 uses the broker.
 #
-# Production, once A1 (ejc3/aws#1206) has landed, is a second call of the same module with A1's names:
-#   providers          = { aws = aws, aws.primary = aws.family_prod, aws.replica = <A1's account in local.family_recovery_region> }
-#   name               = "family-prod"
-#   account_id         = module.family_prod_account.account_id
-#   primary_region     = local.family_primary_region
-#   replica_region     = local.family_recovery_region
-#   key_admin_role_arn = the role A1 applies with there (local.family_production_appliers.bootstrap_role_name)
-#   alarm_topic_arn    = A6's family-alerts topic in the primary Region (its policy takes the module's
-#                        alarm_topic_statement output, for the delivery alarm)
-# and A1's family-prod recovery actions gain local.family_key_broker_recovery_actions.
+# Production is wired below and off: setting local.family_key_broker_federation.prod switches on the broker, the lock
+# tables, what the recovery Region admits, the audit of the locks and the key alarm's own topic (README, "Family key
+# broker", has the order).
 #
 # Neither key serves the database. The proposal (dolphin-labs#3585 asks for the plan's wording to match) is that RDS
 # recovery points, the dump bucket and the backup writer use keys of their own: the broker key refuses every grant,
@@ -97,11 +90,30 @@ module "family_key_broker_stage" {
 # admits the key and the second lock table there once this is on).
 #
 # Its key alarm has a topic of its own, by email: family-alerts (modules/family-alerts) takes only CloudWatch alarms,
-# and this alarm is an event that a role publishes.
+# and this alarm is an event that a role publishes. The email has to be confirmed by hand, with authenticated
+# unsubscribe, or the link in any message ends the subscription.
+locals {
+  # Built, not read from the topic: the module counts on it, so it must be known at plan.
+  family_prod_key_alarm_arn = "arn:aws:sns:${local.family_primary_region}:${module.family_prod_account.account_id}:family-prod-key-alarm"
+}
+
 resource "aws_sns_topic" "family_prod_key_alarm" {
   count    = local.family_key_broker_prod_on ? 1 : 0
   provider = aws.family_prod
   name     = "family-prod-key-alarm"
+
+  lifecycle {
+    prevent_destroy = true
+    precondition {
+      condition = alltrue([for value in ["issuer_url", "subject"] :
+      try(local.family_key_broker_federation.prod[value] != local.family_key_broker_federation.stage[value], true)])
+      error_message = "Production's identity service has its own issuer and subject, never staging's."
+    }
+    precondition {
+      condition     = var.family_prod_alert_email != null
+      error_message = "Production's key alarm needs family_prod_alert_email."
+    }
+  }
 }
 
 resource "aws_sns_topic_subscription" "family_prod_key_alarm" {
@@ -111,6 +123,41 @@ resource "aws_sns_topic_subscription" "family_prod_key_alarm" {
   protocol  = "email"
   endpoint  = var.family_prod_alert_email
 }
+
+# Only the administering role may delete the topic, change who may publish to it or take its subscription away.
+resource "aws_organizations_policy" "family_prod_key_alarm_guard" {
+  count = local.family_key_broker_prod_on ? 1 : 0
+  name  = "family-prod-key-alarm-guard"
+  type  = "SERVICE_CONTROL_POLICY"
+  content = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "OnlyTheAdministeringRoleTouchesTheKeyAlarm"
+      Effect   = "Deny"
+      Action   = ["sns:DeleteTopic", "sns:SetTopicAttributes", "sns:AddPermission", "sns:RemovePermission", "sns:Unsubscribe", "sns:SetSubscriptionAttributes"]
+      Resource = [local.family_prod_key_alarm_arn, "${local.family_prod_key_alarm_arn}:*"]
+      Condition = { ArnNotEquals = {
+        "aws:PrincipalArn" = "arn:aws:iam::${module.family_prod_account.account_id}:role/${local.family_production_appliers.bootstrap_role_name}"
+      } }
+    }]
+  })
+  depends_on = [aws_organizations_organization.security]
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_organizations_policy_attachment" "family_prod_key_alarm_guard" {
+  count     = local.family_key_broker_prod_on ? 1 : 0
+  policy_id = aws_organizations_policy.family_prod_key_alarm_guard[0].id
+  target_id = module.family_prod_account.account_id
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 module "family_key_broker_prod" {
   for_each = local.family_key_broker_prod_on ? { prod = local.family_key_broker_federation.prod } : {}
   source   = "./modules/family-key-broker"
@@ -130,8 +177,8 @@ module "family_key_broker_prod" {
     subject    = each.value.subject
   }
   person_token_issuers = each.value.person_token_issuers
-  alarm_topic_arn      = aws_sns_topic.family_prod_key_alarm[0].arn
-  depends_on           = [module.family_prod_account]
+  alarm_topic_arn      = local.family_prod_key_alarm_arn
+  depends_on           = [module.family_prod_account, aws_sns_topic.family_prod_key_alarm]
 }
 
 output "family_key_broker" {

@@ -45,6 +45,7 @@ locals {
     [for locks in module.family_key_locks_stage : locks.organization_policies],
     [for broker in module.family_key_broker_prod : broker.organization_policies], # none while it is off
     [for locks in module.family_key_locks_prod : locks.organization_policies],
+    [{ for policy in aws_organizations_policy.family_prod_key_alarm_guard : policy.id => policy.name }],
     [{ for policy in concat([aws_organizations_policy.family_snapshots_stay, aws_organizations_policy.family_backup_takes_no_snapshot],
     aws_organizations_policy.family_backup_ledger) : policy.id => policy.name }],
   )...)

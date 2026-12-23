@@ -484,7 +484,10 @@ class AlarmTests(unittest.TestCase):
         self.assertIn("condition     = var.replica_region == null || var.alarm_topic_arn != null", VARS)
         stage = block(WIRING, 'module "family_key_broker_stage"')
         self.assertNotIn("alarm_topic_arn", stage)
-        self.assertIn("alarm_topic_arn      = aws_sns_topic.family_prod_key_alarm[0].arn", block(WIRING, 'module "family_key_broker_prod"'))
+        # The module counts on this ARN: built from known values, never read from the topic, or the plan fails.
+        self.assertIn("alarm_topic_arn      = local.family_prod_key_alarm_arn", block(WIRING, 'module "family_key_broker_prod"'))
+        self.assertIn('family_prod_key_alarm_arn = "arn:aws:sns:${local.family_primary_region}:${module.family_prod_account.account_id}:family-prod-key-alarm"', WIRING)
+        self.assertIn('name     = "family-prod-key-alarm"', block(WIRING, 'resource "aws_sns_topic" "family_prod_key_alarm"'))
 
 
 def block(text, header):
@@ -627,6 +630,13 @@ class WiringTests(unittest.TestCase):
         self.assertIn("local.family_key_broker_prod_on ? local.family_key_broker_recovery_actions : []", account)
         self.assertIn('dynamodb_replica_table = local.family_key_broker_prod_on ? "family-prod-key-locks" : null', account)
         self.assertRegex(account, r"dynamodb_table_actions = local\.family_key_broker_prod_on \? \[[^\]]*\] : \[\]")
+
+    def test_only_the_administering_role_can_silence_productions_key_alarm(self):
+        guard = block(WIRING, 'resource "aws_organizations_policy" "family_prod_key_alarm_guard"')
+        for action in ("sns:DeleteTopic", "sns:SetTopicAttributes", "sns:Unsubscribe"):
+            self.assertIn(f'"{action}"', guard)
+        self.assertIn("ArnNotEquals", guard)
+        self.assertIn("local.family_production_appliers.bootstrap_role_name", guard)
 
     def test_production_shares_nothing_with_staging(self):
         prod = block(WIRING, 'module "family_key_broker_prod"') + block((ROOT / "family-key-locks.tf").read_text(), 'module "family_key_locks_prod"')

@@ -2486,17 +2486,13 @@ set, in its own account:
   3. That environment's federation object is set here and applied: staging first, production in a later change.
   4. The checks after the apply, below.
   5. K1 starts using the broker.
-- **Production, after A1.** Production is a second call of the module with A1's names, shown in the header of
-  `family-key-broker.tf`. The default provider stays the management account (for the guards); `aws.primary` and
-  `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
-  - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
-    calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
-    undo a deletion or a disabling there, and the broker's `GenerateMac` on the finding key. The identity guard keeps that EventBridge opening to the key guard's rule.
-  - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
-    role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
-    cannot take the alarm. When the production call is added, A6's topic policy adds the module's
-    `alarm_topic_statement`, which lets the delivery alarm publish as CloudWatch. The publish role is in the same
-    account and needs no statement unless the topic policy refuses other principals.
+- **Production, wired and off.** `family-key-broker.tf` and `family-key-locks.tf` call the modules a second time, on only
+  once `local.family_key_broker_federation.prod` is set. With it the recovery Region admits
+  `local.family_key_broker_recovery_actions` (the replica alarm's EventBridge calls with `EnableRule`,
+  `CancelKeyDeletion`, `EnableKey` and `GenerateMac`) and the second lock table, and the trail records both tables.
+  The key alarm has its own email topic (family-alerts takes only CloudWatch alarms), guarded so that only the
+  administering role may delete it, change it or unsubscribe it through the API; confirm the email with authenticated
+  unsubscribe. Order in README, "Family key broker".
 - **The administering role.** Never rename, delete or recreate it. KMS knows a role in a key policy by its unique id,
   and with no account-root statement, a key whose only administrator is gone cannot be repaired from inside the
   account. The identity guard refuses its deletion.
