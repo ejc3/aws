@@ -951,7 +951,7 @@ resource "aws_iam_role_policy" "fcvm_ami_publish_fleet" {
     { Sid = "RendersTemplates", Effect = "Allow", Action = ["ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:DeleteLaunchTemplateVersions"],
     Resource = length(local.fcvm_ami_renders_templates) > 0 ? [for template in local.fcvm_ami_renders_templates : "arn:aws:ec2:${template.region}:${local.fcvm_fleet_account_id}:launch-template/${template.id}"] : ["arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:launch-template/none"] },
     { Sid = "RetireOldRendersHosts", Effect = "Allow", Action = "ec2:TerminateInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:instance/*",
-    Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = ["fcvm-fleet-renders", "fcvm-fleet-starts"], "ec2:InstanceType" = [local.fcvm_ami_renders_type, local.fcvm_fleet_starts_type], "aws:RequestedRegion" = local.fcvm_ami_region } } },
+    Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = ["fcvm-fleet-renders", "fcvm-fleet-starts"], "ec2:ResourceTag/Fleet" = local.fcvm_fleet_stage.fleet, "ec2:InstanceType" = [local.fcvm_ami_renders_type, local.fcvm_fleet_starts_type], "aws:RequestedRegion" = local.fcvm_ami_region } } },
     # Read only: retention keeps prod's images (fcvm-fleet-prod-ci.tf). Only the prod release function writes it.
     { Effect = "Allow", Action = "ssm:GetParameter", Resource = [for track in ["", "-renders"] : "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}${track}"] },
     { Sid      = "CopyPublishedImagesOnly", Effect = "Allow", Action = "ec2:CopyImage",

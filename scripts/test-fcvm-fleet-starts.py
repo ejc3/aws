@@ -340,6 +340,17 @@ class ProdDecisions(Decisions):
             with self.subTest(name):
                 self.assertEqual(given(pointer, **options), expected)
 
+    # What this tree switches on: neither class, until a promoted image exists and a change of its own turns them on.
+    SWITCHES = {"pages": False, "starts": False}
+
+    def test_the_switches_of_this_tree_decide_whatever_the_pointer_names(self):
+        said = re.search(r"\n  fcvm_fleet_prod_classes = (\{.*\})\n", PROD_CLASSES)[1]
+        self.assertEqual(evaluate("", said), self.SWITCHES)
+        on = any(self.SWITCHES.values())
+        given = evaluate("locals {\n" + prod_locals({}, published(99), **self.SWITCHES) + "}\n",
+                         "[local.fcvm_fleet_prod_renders_amis, local.fcvm_fleet_prod_starts_enabled]")
+        self.assertEqual(given, [{"arm64": "ami-2"} if on else {}, self.SWITCHES["starts"]])
+
     def test_starts_alone_is_granted_without_the_renders_class(self):
         # local.fcvm_fleet_prod_classes.pages = false: the renders template exists, and the coordinator may not use it.
         alone = render_prod(pages=False)

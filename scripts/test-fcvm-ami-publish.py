@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Credential-free publisher transactions against strict in-memory AWS fakes."""
 import base64
+import contextlib
 import copy
 import inspect
 import re
@@ -3831,6 +3832,20 @@ class PublisherTests(unittest.TestCase):
                 MODULE.Publisher(self.env, {}, config=path)
 
 
+    def test_an_acknowledged_pointer_write_is_the_commit_whatever_a_later_read_does(self):
+        ProdPublisherTests.lose_the_reads_after(self, "/release")
+        with contextlib.suppress(RuntimeError):  # a later step's read may be the one that gets no answer
+            self.publisher().run(self.event)
+        self.assertEqual(self.fleet_ssm.values["/release"]["build_id"], self.build)
+        images = {i["ImageId"] for i in self.ec2.images.values()}
+        live = self.fleet_ssm.values["/release"]
+        for name, kind in zip(self.ids, ("host", "tile", "tile", "tile")):
+            template = self.ec2.templates[name]
+            image = template["versions"][template["default"]]["LaunchTemplateData"]["ImageId"]
+            self.assertEqual(image, live[kind + "_amis"]["us-east-1"]["x86_64"])
+            self.assertIn(image, images)
+        self.assertIsNone(self.ddb.item)
+
     def test_a_paused_factory_build_is_not_promoted_but_reviewed_actions_are(self):
         # A build already running when the factory was paused (fcvm_ami_factory_paused) still
         # finishes and asks to publish; it must not promote. A reviewed action still can.
@@ -4060,6 +4075,17 @@ class RendersPublisherTests(unittest.TestCase):
                 self.assertEqual(self.fleet_ssm.values["/release"], self.pair_release)
                 self.assertEqual((self.ec2.created, self.ec2.tagged, self.west.tagged, self.assets.copies), ([], [], [], []))
 
+    def test_an_acknowledged_pointer_write_is_the_commit_whatever_a_later_read_does(self):
+        self.ec2.copy_state = "available"
+        ProdPublisherTests.lose_the_reads_after(self, "/release-renders")
+        with contextlib.suppress(RuntimeError):
+            self.publisher().run(copy.deepcopy(self.event))
+        live = self.fleet_ssm.values["/release-renders"]
+        self.assertEqual(live["build_id"], self.build)
+        template = self.ec2.templates[RENDERS_TEMPLATE]
+        self.assertEqual(template["versions"][template["default"]]["LaunchTemplateData"]["ImageId"], live["renders_amis"]["us-east-1"]["arm64"])
+        self.assertIsNone(self.ddb.item)
+
     def test_a_failed_renders_promotion_rolls_back_and_is_never_replayed(self):
         self.ec2.fail_select = RENDERS_TEMPLATE
         with self.assertRaisesRegex(MODULE.Refused, "copies are still pending"):
@@ -4208,6 +4234,16 @@ class RendersPublisherTests(unittest.TestCase):
         self.assertIn("local.fcvm_ami_renders_templates", templates)
         self.assertIn('launch-template/none"]', templates)
         retire = re.split(r'Sid\s*= "RetireOldRendersHosts"', fleet, maxsplit=1)[1].split("} },\n", 1)[0]
+        # Staging's hosts only. The tag is the one its templates and its coordinator put on every launch (modules/fcvm-fleet-region,
+        # Fleet = var.fleet; --fleet-name), and which the stack's scope policy requires of a launch.
+        self.assertIn('"ec2:ResourceTag/Fleet" = local.fcvm_fleet_stage.fleet', retire)
+        fleet_tf = (Path(MODULE.__file__).parents[1] / "fcvm-fleet.tf").read_text()
+        self.assertRegex(fleet_tf, r'stage = \{\n\s+fleet\s+= "stage"')
+        self.assertIn('["--fleet-name", local.fcvm_fleet_stage.fleet]', fleet_tf)
+        self.assertRegex(fleet_tf.split('module "fcvm_fleet_east1" {', 1)[1], r"^\s+fleet\s+= local\.fcvm_fleet_stage\.fleet\n")
+        module_tf = (Path(MODULE.__file__).parents[1] / "modules/fcvm-fleet-region/main.tf").read_text()
+        for purpose in ("renders", "starts"):
+            self.assertIn('Purpose = "fcvm-fleet-%s", Fleet = var.fleet }' % purpose, module_tf)
         for condition in ('"ec2:ResourceTag/Purpose" = ["fcvm-fleet-renders", "fcvm-fleet-starts"]',
                           '"ec2:InstanceType" = [local.fcvm_ami_renders_type, local.fcvm_fleet_starts_type]',
                           '"aws:RequestedRegion" = local.fcvm_ami_region'):
@@ -4568,6 +4604,43 @@ class ProdPublisherTests(unittest.TestCase):
             "verified_at": int(datetime.datetime(2026, 11, 19, tzinfo=datetime.timezone.utc).timestamp()),
             "prod": {"generation": 11, "build_id": "factory:old"}, "asleep": True, "reason": None})
 
+    def lose_the_reads_after(self, pointer):
+        """The pointer's write is acknowledged, and the read after it gets no answer."""
+        put, get, lost = self.fleet_ssm.put_parameter, self.fleet_ssm.get_parameter, []
+        def written(**kwargs):
+            answer = put(**kwargs)
+            if kwargs["Name"] == pointer:
+                lost.append(True)
+            return answer
+        def read(**kwargs):
+            if lost and kwargs["Name"] == pointer:
+                lost.clear()
+                raise RuntimeError("no answer")
+            return get(**kwargs)
+        self.fleet_ssm.put_parameter, self.fleet_ssm.get_parameter = written, read
+
+    def test_an_acknowledged_pointer_write_is_the_commit_whatever_a_later_read_does(self):
+        # The templates went back to the old images while the pointer kept the new release, and the next promotion
+        # answered "unchanged".
+        self.lose_the_reads_after("/prod/release")
+        self.assertEqual(self.promote(), {"status": "promoted", **self.receipt})
+        self.assertEqual(self.defaults(self.prod_ids), [self.new["host"]] + [self.new["tile"]] * 3)
+        self.assertEqual(self.fleet_ssm.values["/prod/release"]["generation"], 12)
+        self.assertIsNone(self.ddb.item)
+
+    def test_unchanged_means_that_every_template_is_on_the_release_too(self):
+        rollback = {"action": "rollback-prod", "receipt": self.receipt}
+        self.assertEqual(self.promote()["status"], "promoted")
+        for action in (lambda: self.promote(), lambda: self.publisher().prod_event(rollback)):
+            self.assertIn(action()["status"], ("unchanged", "rolled_back"))
+            drifted = self.ec2.templates[self.prod_ids[2]]
+            data = drifted["versions"][drifted["default"]]["LaunchTemplateData"]
+            image, data["ImageId"] = data["ImageId"], "ami-" + "9" * 17
+            with self.assertRaisesRegex(MODULE.Refused, "disagree"):
+                action()
+            data["ImageId"] = image
+            self.assertEqual(action()["status"], "unchanged")
+
     def test_repeated_promotions_and_rollbacks_get_fresh_journals(self):
         rollback = {"action": "rollback-prod", "receipt": self.receipt}
         for _ in range(3):
@@ -4655,7 +4728,7 @@ class ProdRendersPublisherTests(unittest.TestCase):
             {"Key": "Purpose", "Value": purpose}, {"Key": "Fleet", "Value": fleet},
             {"Key": "aws:ec2launchtemplate:id", "Value": template or self.stage_ids[0]}]}
 
-    def ask(self, action, n=None):
+    def ask(self, action, n=None, **more):
         """The function's answer, through its handler."""
         clients = {("ssm", False, "us-west-1"): self.main_ssm, ("ssm", True, "us-east-1"): self.fleet_ssm,
                    ("dynamodb", False, "us-west-1"): self.ddb, ("ec2", True, "us-east-1"): self.ec2,
@@ -4663,7 +4736,7 @@ class ProdRendersPublisherTests(unittest.TestCase):
         regions = {("ec2", True): "us-east-1", ("ssm", True): "us-east-1", ("ssm", False): "us-west-1", ("dynamodb", False): "us-west-1"}
         def client(_self, service, fleet=False, region=None):
             return clients[(service, fleet, region or regions[(service, fleet)])]
-        event = {"action": action, **({} if n is None else {"receipt": {"generation": n, "build_id": f"renders:{n}" if n else ""}})}
+        event = {"action": action, **({} if n is None else {"receipt": {"generation": n, "build_id": f"renders:{n}" if n else ""}}), **more}
         with mock.patch.object(MODULE.Publisher, "client", client), mock.patch.dict(MODULE.os.environ, self.env, clear=True):
             return MODULE.prod_handler(event, None)
 
@@ -4775,7 +4848,71 @@ class ProdRendersPublisherTests(unittest.TestCase):
         self.assertEqual(self.ask("renders-status"), {
             "status": "ok", "stage": {"generation": 6, "build_id": "renders:6"}, "stage_on_release": True,
             "prod": {"generation": 5, "build_id": "renders:5"}, "previous": {"generation": 0, "build_id": ""},
-            "asleep": True, "reason": None})
+            "smoked": [], "asleep": True, "reason": None})
+
+    def test_an_acknowledged_pointer_write_is_the_commit_whatever_a_later_read_does(self):
+        ProdPublisherTests.lose_the_reads_after(self, "/prod/release-renders")
+        self.assertEqual(self.ask("promote-renders", 6)["status"], "promoted")
+        self.assertEqual(self.defaults(self.prod_ids), [self.images[6]] * 2)
+        self.assertEqual(self.fleet_ssm.values["/prod/release-renders"]["generation"], 6)
+
+    def test_unchanged_means_that_every_template_is_on_the_release_too(self):
+        self.assertEqual(self.ask("promote-renders", 6)["status"], "promoted")
+        self.template(self.prod_ids[1], self.images[5], "prod")
+        for action in ("promote-renders", "rollback-renders"):
+            self.assertEqual(self.ask(action, 6)["status"], "refused")
+
+    def test_a_guard_changed_before_the_first_promotion_does_not_strand_it(self):
+        def guard(value):
+            self.setUp()
+            self.env["GUARD_SHA256"] = value
+            for image in self.ec2.images.values():
+                next(t for t in image["Tags"] if t["Key"] == "GuardHelperSHA256")["Value"] = value
+            self.fleet_ssm.values["/release-renders"]["guard_sha256"] = value
+        guard("d" * 64)
+        self.without_classes()
+        self.assertEqual(self.ask("promote-renders", 6)["status"], "promoted")
+        # Only the empty pointer: one that names an image must carry the guard its image was reviewed with.
+        guard("d" * 64)
+        self.assertEqual(self.ask("promote-renders", 6)["status"], "refused")
+        for changes in ({"generation": 1}, {"renders_amis": {"us-east-1": {"arm64": self.images[5]}}}, {"track": "pair"}, {"version": 2}):
+            with self.subTest(changes=changes):
+                guard("d" * 64)
+                self.without_classes()
+                self.fleet_ssm.values["/prod/release-renders"].update(changes)
+                self.assertEqual(self.ask("promote-renders", 6)["status"], "refused")
+
+    def record(self, n, *classes):
+        return self.ask("record-renders", n, classes=list(classes))
+
+    def test_a_record_says_which_classes_prods_smoke_passed_on_which_release(self):
+        self.assertEqual(self.record(5, "renders", "starts"), {"status": "recorded"})
+        self.assertEqual(self.ask("renders-status")["smoked"], ["renders", "starts"])
+        self.unchanged()
+        # A later smoke that checked one of them takes nothing away.
+        self.assertEqual(self.record(5, "renders"), {"status": "recorded"})
+        self.assertEqual(self.ask("renders-status")["smoked"], ["renders", "starts"])
+        # Another release has none, and the first keeps its own.
+        self.assertEqual(self.ask("promote-renders", 6)["status"], "promoted")
+        self.assertEqual(self.ask("renders-status")["smoked"], [])
+        self.assertEqual(self.record(6, "renders"), {"status": "recorded"})
+        self.assertEqual(self.ask("renders-status")["smoked"], ["renders"])
+        self.assertEqual(self.ask("rollback-renders", 6)["status"], "rolled_back")
+        self.assertEqual(self.ask("renders-status")["smoked"], ["renders", "starts"])
+
+    def test_only_the_release_prod_runs_on_a_class_it_has_can_be_recorded(self):
+        for n, classes in ((6, ["renders"]), (5, []), (5, ["renders", "renders"]), (5, ["wall"]), (5, "renders"), (5, None)):
+            with self.subTest(n=n, classes=classes):
+                self.assertEqual(self.ask("record-renders", n, classes=classes)["status"], "refused")
+        self.assertEqual(self.ask("record-renders", 5)["status"], "refused")
+        templates = self.env["RENDERS_TEMPLATES_JSON"]
+        self.without_classes()
+        self.env["RENDERS_TEMPLATES_JSON"] = templates
+        self.assertEqual(self.record(0, "renders")["status"], "refused")
+        self.with_classes(5, self.empty)
+        self.env["RENDERS_TEMPLATES_JSON"] = "[]"
+        self.assertEqual(self.record(5, "renders")["status"], "refused")
+        self.assertEqual(self.ask("renders-status")["smoked"], [])
 
     def test_the_two_tracks_take_their_own_actions_and_a_held_lock_is_busy(self):
         self.assertEqual(self.ask("prod-status")["prod"], {"generation": 11, "build_id": "factory:old"})

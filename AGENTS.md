@@ -2273,9 +2273,9 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   staging's pointer before staging's smokes have run on the image. ejc3/fcvm's `fleet-prod-renders-promote.yml` smokes Pages
   and Starts on staging and then calls the prod image release function (`renders-status`, `promote-renders`,
   `rollback-renders`; `publish.py`, `ProdRendersPublisher`), which moves prod only while prod sleeps and only to the
-  release every staging renders and Starts host runs. The classes appear at the first apply after the first promotion.
-  `local.fcvm_fleet_prod_classes` turns either class off (the coordinator stops using it at that apply; let its host end
-  first). `PROD_PAGES_HOST` and `PROD_STARTS_HOST`, environment variables in ejc3/fcvm set from the coordinator's own
+  release every staging renders and Starts host runs. `record-renders` keeps, per release, which classes prod's own smoke
+  passed on. `local.fcvm_fleet_prod_classes` says which classes exist, and is off for both until a promotion has recorded
+  an image; the apply that changes it restarts prod's coordinator (turning one off: let its host end first). `PROD_PAGES_HOST` and `PROD_STARTS_HOST`, environment variables in ejc3/fcvm set from the coordinator's own
   lists, make the prod smoke require each class.
 - The coordinator's task role may launch EC2 only from the tile and host templates (hosts through `ec2:CreateFleet`),
   referencing only their AMIs and the fleet's subnets and group (by exact ARN), only as each template's own types and

@@ -11,8 +11,8 @@
 # empty, not at staging's release, because nothing says that staging has verified that one: the publisher moves
 # staging's pointer as soon as an image is built, and staging's Pages and Starts smokes come after. ejc3/fcvm's
 # fleet-prod-renders-promote.yml runs both smokes against the release staging runs and then moves this pointer, through
-# the prod image release function (fcvm-fleet-prod-ci.tf, publish.py ProdRendersPublisher). Until its first promotion
-# this file is the pointer and nothing else; the apply after it creates the classes.
+# the prod image release function (fcvm-fleet-prod-ci.tf, publish.py ProdRendersPublisher). After its first promotion,
+# local.fcvm_fleet_prod_classes turns the classes on; until then this file is the pointer and nothing else.
 #
 # What is shared with staging: the module, the two instance types, the first generation each group may open with
 # (local.fcvm_fleet_renders_first_open_generation, local.fcvm_fleet_starts_first_generation), and the store's parts.
@@ -23,10 +23,12 @@
 # awake. Spot for c9gd.metal-48xl was $2.1176 to $3.2841 an hour on 2026-12-22, $78.82 at most for a day watched.
 
 locals {
-  # Which classes production runs. False takes a class from the coordinator (its variables, its role's grants and the
-  # smoke's check) at the next apply; both false removes the templates, groups and role too. Let the class's host end
-  # first: a coordinator without the class no longer terminates one.
-  fcvm_fleet_prod_classes = { pages = true, starts = true }
+  # Which classes production runs. Both off: neither exists, whatever the pointer names. A change of their own turns
+  # them on once a promotion has recorded an image, since the apply that does it restarts prod's coordinator. False
+  # takes a class from the coordinator (its variables, its role's grants and the smoke's check) at the next apply; both
+  # false removes the templates, groups and role too. Let the class's host end first: a coordinator without the class
+  # no longer terminates one.
+  fcvm_fleet_prod_classes = { pages = false, starts = false }
 
   # Read from the resource, whose state holds the live value after refresh, as the pair's pointer is.
   fcvm_fleet_prod_renders_release = [for p in aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release : jsondecode(nonsensitive(p.value))]

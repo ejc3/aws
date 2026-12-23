@@ -676,6 +676,17 @@ class Publisher:
         need(len(raw.encode()) <= 4000, "publication metadata exceeds its fixed bound")
         self.client("ssm", fleet).put_parameter(Name=name, Type="String", Value=raw, Overwrite=True)
 
+    def commit(self, name, after):
+        """Write the release pointer, which commits the publication: from an acknowledged write on, no failure
+        may put the templates back. Only a write that got no answer is looked up."""
+        try:
+            self.save(name, after, True)
+        except Exception:
+            need(self.load(name, True) == after, "release pointer update was not confirmed")
+        self.committed = True
+        self.transaction["status"] = "committed"
+        self.record()
+
     def prior_transaction(self, build_id=None):
         build_id = self.build_id if build_id is None else build_id
         try:
@@ -1748,14 +1759,7 @@ class Publisher:
             self.retained_tiles(before if host_only else after)
         if host_user_data is not None:
             self.check_reviewed_host_default(after, host_user_data)
-        try:
-            self.save(name, after, True)
-        except Exception:
-            need(self.load(name, True) == after, "release pointer update was not confirmed")
-        need(self.load(name, True) == after, "release pointer update was not confirmed")
-        self.committed = True
-        self.transaction["status"] = "committed"
-        self.record()
+        self.commit(name, after)
         return after
 
     def retire(self, release):
@@ -2403,14 +2407,7 @@ class Publisher:
                  "versions": versions, "build": manifest["images"]["renders"]["build"],
                  "previous": {key: value for key, value in before.items() if key not in ("previous", "build")}}
         self.renders_fence(source, input_sha)
-        try:
-            self.save(name, after, True)
-        except Exception:
-            need(self.load(name, True) == after, "release pointer update was not confirmed")
-        need(self.load(name, True) == after, "release pointer update was not confirmed")
-        self.committed = True
-        self.transaction["status"] = "committed"
-        self.record()
+        self.commit(name, after)
         return after
 
     def retire_renders(self, release):
@@ -2679,15 +2676,15 @@ class ProdPublisher(Publisher):
                  "previous": {k: v for k, v in before.items() if k != "previous"}}
         fence()
         name = self.env["RELEASE_PARAMETER"]
-        try:
-            self.save(name, after, True)
-        except Exception:
-            need(self.load(name, True) == after, "release pointer update was not confirmed")
-        need(self.load(name, True) == after, "release pointer update was not confirmed")
-        self.committed = True
-        self.transaction["status"] = "committed"
-        self.record()
+        self.commit(name, after)
         return after
+
+    def unchanged(self, release):
+        """The answer when prod's pointer already names `release`, whose images every template must boot too."""
+        images = self.images(release)
+        need(all(self.current(t["id"])["LaunchTemplateData"].get("ImageId") == images[t["kind"]] for t in self.templates),
+             "prod release pointer and template default disagree")
+        return {"status": "unchanged", **self.gate_receipt(release)}
 
     def asleep_fence(self):
         reason = self.asleep()
@@ -2699,7 +2696,7 @@ class ProdPublisher(Publisher):
             return {"status": "refused", "reason": "the receipt is not the gate-verified release staging runs"}
         before, pointer_version = self.prod()
         if self.gate_receipt(before) == receipt and self.images(before) == self.images(stage):
-            return {"status": "unchanged", **receipt}
+            return self.unchanged(before)
         reason = self.asleep()
         if reason:
             return {"status": "held", "reason": reason}
@@ -2722,7 +2719,7 @@ class ProdPublisher(Publisher):
             # A replay of a rollback that committed: prod now runs what `receipt` replaced.
             need(isinstance(previous, dict) and self.gate_receipt(previous) == receipt,
                  "prod does not run that receipt")
-            return {"status": "unchanged", **current}
+            return self.unchanged(before)
         need(isinstance(previous, dict) and previous.get("version") == 1
              and previous.get("guard_sha256") == self.env["GUARD_SHA256"]
              and type(previous.get("generation")) is int, "prod has no previous release to roll back to")
@@ -2751,7 +2748,7 @@ class ProdPublisher(Publisher):
 
 
 class ProdRendersPublisher(ProdPublisher):
-    """Prod's renders release: `renders-status`, `promote-renders` and `rollback-renders`, on the pointer beside
+    """Prod's renders release: `renders-status`, `promote-renders`, `rollback-renders` and `record-renders`, on the pointer beside
     the pair's (`<RELEASE_PARAMETER>-renders`) and prod's renders and Starts templates (RENDERS_TEMPLATES_JSON).
 
     The renders track has no release gate. Staging runs each release from its publication on, and what verifies
@@ -2763,7 +2760,7 @@ class ProdRendersPublisher(ProdPublisher):
     Everything else is the pair's: the backend lock, the journal, the transaction and its rollback, asleep
     only, and versions that change only the image. The pointer starts empty. The first promotion writes it, and
     the classes' templates come with the next Terraform apply."""
-    STATUS, PROMOTE, ROLLBACK = "renders-status", "promote-renders", "rollback-renders"
+    STATUS, PROMOTE, ROLLBACK, RECORD = "renders-status", "promote-renders", "rollback-renders", "record-renders"
 
     def __init__(self, env=None, clients=None, clock=time.time, sleep=time.sleep):
         super().__init__(env, clients, clock, sleep)
@@ -2772,6 +2769,38 @@ class ProdRendersPublisher(ProdPublisher):
              "prod's renders template configuration is outside its fixed scope")
         self.templates = templates
         self.env.update({name: self.env[name] + "-renders" for name in ("RELEASE_PARAMETER", "STAGE_RELEASE_PARAMETER")})
+
+    def prod(self):
+        """The empty pointer keeps the guard digest it was created with, and names no image that needs one."""
+        before, version = self.load_versioned(self.env["RELEASE_PARAMETER"], True)
+        if (before.get("version") == 1 and before.get("track") == "renders" and before.get("generation") == 0
+                and before.get("renders_amis") == {}):
+            return before, version
+        return super().prod()
+
+    def smoked(self, receipt):
+        """The classes whose hosts prod's smoke passed on that release, from the record of it in the journal."""
+        self.build_id = "smoked:" + digest(encoded(receipt))
+        return (self.prior_transaction() or {}).get("classes", [])
+
+    def record_smoke(self, event):
+        """Record that prod's smoke passed on the release prod runs, on the hosts of `classes`."""
+        classes, known = event.get("classes"), [t["kind"] for t in self.templates]
+        receipt = self.gate_receipt(self.prod()[0])
+        need(set(event) == {"action", "receipt", "classes"} and isinstance(classes, list) and classes
+             and all(classes.count(kind) == 1 for kind in classes) and all(kind in known for kind in classes)
+             and event["receipt"] == receipt and receipt["generation"] > 0,
+             "a smoke is recorded for the release prod runs, on classes prod has")
+        passed = self.smoked(receipt)
+        self.transaction = {"status": "smoked", "build_id": self.build_id, "receipt": receipt,
+                            "classes": [kind for kind in RENDERS_CLASSES if kind in passed or kind in classes]}
+        self.record()
+        return {"status": "recorded"}
+
+    def prod_event(self, event):
+        if isinstance(event, dict) and event.get("action") == self.RECORD:
+            return self.record_smoke(event)
+        return super().prod_event(event)
 
     def images(self, release):
         """Each class's image, which is the release's one; None from a pointer that names none."""
@@ -2804,6 +2833,7 @@ class ProdRendersPublisher(ProdPublisher):
         reason = self.asleep()
         return {"status": "ok", "stage": self.gate_receipt(stage), "stage_on_release": self.stage_on_release(stage),
                 "prod": self.gate_receipt(prod), "previous": self.gate_receipt(prod.get("previous") or {}),
+                "smoked": self.smoked(self.gate_receipt(prod)),
                 "asleep": reason is None, "reason": reason}
 
     def promote_prod(self, receipt):
@@ -2817,7 +2847,7 @@ class ProdRendersPublisher(ProdPublisher):
         stage, reason = staging()
         before, pointer_version = self.prod()
         if reason is None and self.gate_receipt(before) == receipt and self.images(before) == self.images(stage):
-            return {"status": "unchanged", **receipt}
+            return self.unchanged(before)
         reason = reason or self.asleep()
         if reason:
             return {"status": "held", "reason": reason}
@@ -2837,7 +2867,7 @@ def prod_handler(event, context):
     """The prod image release function: the pair's actions (ProdPublisher) and the renders track's (ProdRendersPublisher)."""
     try:
         renders = isinstance(event, dict) and event.get("action") in (
-            ProdRendersPublisher.STATUS, ProdRendersPublisher.PROMOTE, ProdRendersPublisher.ROLLBACK)
+            ProdRendersPublisher.STATUS, ProdRendersPublisher.PROMOTE, ProdRendersPublisher.ROLLBACK, ProdRendersPublisher.RECORD)
         return (ProdRendersPublisher if renders else ProdPublisher)().prod_event(event)
     except Refused as refusal:
         return {"status": "refused", "reason": str(refusal)}
