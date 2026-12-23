@@ -20,7 +20,6 @@ cd "$(dirname "$0")/.."
 
 RECORD=workers-stage/family
 API=constellation/nonprod/family-visitor
-FIRST=family-staging-visitor-key-first-value # AWS refuses a second first key made under this name, on another jumpbox too
 WAIT=${FAMILY_VISITOR_WAIT:-60}              # the API reads its copy again within 30 seconds
 MODE=${1:-}
 [[ $# == 1 && ( "$MODE" == load || "$MODE" == change ) ]] || { echo "usage: family-visitor-key.sh load|change" >&2; exit 2; }
@@ -97,7 +96,8 @@ KNOWN=$(held family "$API" FAMILY_VISITOR_KEYS)
 if [[ -z "$KEY" ]]; then
   [[ "$MODE" == load ]] || stop "there is no key to change yet: run load"
   new_key
-  put here "$RECORD" FAMILY_VISITOR_KEY "$KEY" --client-request-token "$FIRST"
+  # A name and no secret: AWS refuses a second first key made under it, on another jumpbox too.
+  put here "$RECORD" FAMILY_VISITOR_KEY "$KEY" --client-request-token family-staging-visitor-key-first-value
   echo "made the first key"
 elif [[ "$MODE" == change ]]; then
   if [[ "$KNOWN" != "$KEY" ]]; then
