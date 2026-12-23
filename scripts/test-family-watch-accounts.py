@@ -34,7 +34,7 @@ os.environ.update(
     SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", 
     ACCOUNTS=json.dumps({PROD: "production", BACK: "backup", STAGE: "staging"}), NARROW=json.dumps(["staging"]),
     KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "names": [
-        RESTORE, "family-stage-recovery-approver", "family-stage-recovery-operator", "family-stage-recovery-approvals", "family-stage-key-copies-purge",
+        RESTORE, "family-stage-recovery-approver", "family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-recovery-approvals", "family-stage-key-copies-purge",
         "family-stage-key-copies-copier", f"family-stage-key-copies-{STAGE}"]}}),
     APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"],
                          "staging": ["OrganizationAccountAccessRole"]}),
