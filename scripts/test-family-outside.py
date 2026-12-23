@@ -220,8 +220,10 @@ class TheSecondWatcher(unittest.TestCase):
         self.assertIn('source = "./modules/family-alerts"\n  providers = {\n    aws = aws.outside_second\n  }', SECOND)
 
     def test_it_reads_and_tells_nothing_in_familys_region(self):
+        # (The variable's own rule names Family's regions, to refuse them.)
+        code = re.sub(r'(?ms)#[^\n]*$|^variable "family_outside_second_region" \{.*?^\}', "", SECOND)
         for named in ("cost_alerts", "us-west-1", "aws.family_prod", "aws_sns_topic."):
-            self.assertNotIn(named, re.sub(r"(?m)#.*$", "", SECOND))
+            self.assertNotIn(named, code)
 
     def test_it_cannot_be_put_in_familys_region_or_its_backup_region(self):
         self.assertIn('!contains(["us-west-1", "us-west-2"]', SECOND)
