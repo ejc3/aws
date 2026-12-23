@@ -32,9 +32,9 @@ locals {
     production = [local.family_production_appliers.bootstrap_role_name, basename(module.family_prod_account.terraform_role_arn)]
     backup     = [local.family_production_appliers.bootstrap_role_name, basename(module.family_backup_account.terraform_role_arn)]
   }
-  # Whether the three alarms about silence tell anybody. Off for the first apply: with nothing counted yet they would go off at once,
-  # on the owner's phone. On in the next change, once HeartbeatRead of both accounts and SenderRan have values.
-  family_watch_accounts_armed = false
+  # Whether the three alarms about silence tell anybody. They were off for the first apply, which had nothing counted yet, and were
+  # switched on after HeartbeatRead of both accounts and SenderRan had values.
+  family_watch_accounts_armed = true
 
   # By name, not from the roles: they are made after the trail is being read, and the functions come before that.
   family_watch_heartbeat_name   = "family-watch-heartbeat"

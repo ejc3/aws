@@ -1305,7 +1305,7 @@ class Wiring(unittest.TestCase):
             self.assertIn('treat_missing_data  = "breaching"', alarm)
             self.assertRegex(alarm, r"actions_enabled\s+= local\.family_watch_accounts_armed\n")  # silent until data has arrived once
         self.assertIn("period              = 3600\n  evaluation_periods  = 4\n  datapoints_to_alarm = 4", block("aws_cloudwatch_metric_alarm", "family_watch_accounts_heartbeat"))
-        self.assertIn("family_watch_accounts_armed = false", TF)
+        self.assertIn("family_watch_accounts_armed = true", TF)
         failed = block("aws_cloudwatch_metric_alarm", "family_watch_accounts_failed")
         self.assertIn('treat_missing_data  = "notBreaching"', failed)
         self.assertNotIn("actions_enabled", failed)  # only a failure fills the queue, so it is on from the start
