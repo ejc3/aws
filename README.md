@@ -380,13 +380,18 @@ agents can use the staging site as the person who connects them.
    outside the allowlist is refused at the application's authorization URL.
 4. **`lights_mcp_stage_routed = true`**, apply. The hostname `lights-mcp-stage.dolphin-labs.dev` goes to the Worker, then an
    exact-host Access bypass. The site's container gains `LIGHTS_MCP_URL`: run `scripts/workers-stage-secrets.sh lights`
-   after a site deploy has finished, and `/api/health` says `agentServer: on`.
+   after a site deploy has finished, and `/api/health` says `agentServer: on`. The deploy environment gains
+   `LIGHTS_MCP_STAGE_URL`, so start dolphin-labs' workflow again (`gh workflow run deploy-lights-mcp.yml --ref main`): its last
+   step asks the server from outside and must pass.
 
 Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the site's "Connect an Agent" lists the
 houses of the person who signed in and no other.
 
-To withdraw it, set `lights_mcp_stage_routed = false`, apply, and load the site's secrets again. The first switch stays on
-once the Worker is bound to the KV namespace (`prevent_destroy`).
+To withdraw it, take the address off the site first: `npx wrangler secret delete LIGHTS_MCP_URL --name lights-stage` (the
+loader never deletes a name), and `/api/health` says `agentServer: off`. Then set `lights_mcp_stage_routed = false` and apply.
+The first switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
+`terraform apply -replace=random_password.constellation_lights_service`, then load `lights`, `lights-mcp` and
+`constellation-mcp` with `scripts/workers-stage-secrets.sh`, one after the other.
 
 ### Family production sign-in email
 

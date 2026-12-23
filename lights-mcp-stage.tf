@@ -27,7 +27,8 @@
 #   2. lights_mcp_stage_routed, off until the Worker exists and its OAuth gate is checked (README.md, "Lights staging
 #      MCP"): the hostname, then an exact-host bypass so MCP clients reach it without the *.dolphin-labs.dev GitHub login,
 #      and LIGHTS_MCP_URL in the site's container, which `scripts/workers-stage-secrets.sh lights` then loads.
-#      Setting it false again removes the bypass first, then the hostname.
+#      Setting it false again removes the bypass first, then the hostname; the site's LIGHTS_MCP_URL is then deleted by
+#      hand (README.md), since the loader only adds and updates names.
 # Once the Worker is deployed bound to the KV namespace, switch 1 stays on (prevent_destroy).
 
 locals {
@@ -40,8 +41,9 @@ locals {
   lights_mcp_stage_secrets  = "workers-stage/lights-mcp"
 
   # What the site is told once agents can reach the server: "Connect an Agent" gives this address (lights-vision.tf merges
-  # it into the staging Worker's container). Empty until then, and the page says there is no agent server.
-  lights_mcp_stage_site_secrets = local.lights_mcp_stage_route ? { LIGHTS_MCP_URL = "https://${local.lights_mcp_stage_hostname}/mcp" } : {}
+  # it into the staging Worker's container). Empty until then, and the page says there is no agent server. Read from the bypass, which
+  # follows the hostname, so an apply that could not make either tells the site nothing.
+  lights_mcp_stage_site_secrets = local.lights_mcp_stage_route ? { LIGHTS_MCP_URL = "https://${cloudflare_zero_trust_access_application.lights_mcp_stage_public[0].domain}/mcp" } : {}
 
   # Access for SaaS (OIDC) endpoints are per application, under the team domain and the application's client id.
   lights_mcp_oidc_base = local.lights_mcp_stage_enabled ? "${local.browser_manager_issuer}/cdn-cgi/access/sso/oidc/${cloudflare_zero_trust_access_application.lights_mcp_stage_oidc[0].saas_app.client_id}" : "" # "" not null: the secret's templates below are checked even when count is 0

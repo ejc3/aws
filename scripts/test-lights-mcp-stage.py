@@ -145,7 +145,7 @@ class ContainerTests(unittest.TestCase):
         self.assertEqual(required, set(values))
 
     def test_the_site_hears_of_the_server_only_once_it_is_routed(self):
-        self.assertRegex(TF, r'(?m)^  lights_mcp_stage_site_secrets = local\.lights_mcp_stage_route \? \{ LIGHTS_MCP_URL = "https://\$\{local\.lights_mcp_stage_hostname\}/mcp" \} : \{\}$')
+        self.assertRegex(TF, r'(?m)^  lights_mcp_stage_site_secrets = local\.lights_mcp_stage_route \? \{ LIGHTS_MCP_URL = "https://\$\{cloudflare_zero_trust_access_application\.lights_mcp_stage_public\[0\]\.domain\}/mcp" \} : \{\}$')
         self.assertRegex(VISION, r"secret_string = jsonencode\(merge\([^{]*local\.lights_mcp_stage_site_secrets, \{")
         self.assertEqual(EVERYTHING.count("LIGHTS_MCP_URL ="), 1)
 
