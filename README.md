@@ -372,6 +372,10 @@ and load again if one is missing.
 
 It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 
+**The same for the key that signs the copies of Family's encryption keys,** once the copies are to be switched on: `copies` in place of
+`app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
+copy is the service's own. Asked again, it prints it again and makes nothing.
+
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
