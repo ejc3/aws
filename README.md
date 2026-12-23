@@ -221,7 +221,7 @@ whole daily set up to 20 days when no new one arrives. The watcher, every hour, 
 whether that happens, and compares its own listing with S3's inventory. Their alarms go to the account's `family-alerts`
 topic (`modules/family-alerts`), which has to exist first.
 
-**Don't switch it on, or have the service write, before the recovery key is here.**
+**Don't have the service write before the recovery key is on** ("Family recovery key", below): it seals each copy to that key.
 
 1. Apply with the variable set. The guard comes first, then the rest.
 2. Give the service the `family_key_copies` output, by a pull request in dolphin-labs.
@@ -233,6 +233,50 @@ topic (`modules/family-alerts`), which has to exist first.
    (`Family/CopiesWatch`) and `Heartbeat` (`Family/Copies`) have values, set `family_key_copies_stage_armed`. Until then the alarms change
    colour and tell nobody.
 5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
+
+### Family recovery key
+
+`family-recovery-key.tf` holds the key that opens the copies in "Family key copies" (dolphin-labs-hq/dolphin-labs
+`docs/family/KEY-COPIES.md`, "The recovery key"). The identity service has its public half and seals each copy to it.
+Whoever can use this key and read the bucket can read every family, so nobody has standing use: a restore needs an
+approval, which works once and ends within hours, and its session ends with it.
+
+It is off: `family_recovery_key_stage_enabled` is false. Once on, it stays: without this key the copies can't be opened.
+
+**What an administrator can't do any more, once it is on.** "Administrator" is anybody in the account that holds the copies: its
+root user, its apply role, and the role this repository applies with.
+
+| Rule | Nobody in the account can | Who still can |
+| --- | --- | --- |
+| `family-<env>-recovery-key-guard` (service control policy, on the account) | open a copy with the key | the restore's role, with an approval |
+| | change the key's policy, lend it by a grant, take a grant back, or switch the key off | nobody |
+| | ask for the key's end | the role `family-<env>-recovery-key-end`, from an administration machine, 30 days ahead |
+| | change, delete or pass on the four roles: the restore's, the function's, the operator's, the one for the key's end | nobody |
+| | change, delete or replace the approval function, or put anything in front of it | nobody |
+| | call that function | the role `family-<env>-recovery-operator`, from an administration machine |
+| | write an approval, or delete or reconfigure their table | the function writes them |
+| `family-<env>-recovery-key-outsiders` (resource control policy, on the key) | the first three, for callers from every account, this repository's management account included | the same as above |
+
+What an administrator still can do: call off the key's end and switch it on again, read its policy and public half, and
+everything in the account that isn't named here.
+
+**To change something these rules protect,** or if one is ever in the way: a reviewed pull request, two applies from the
+jumpbox. The first sets `family_recovery_key_stage_rules_on = false`, which takes both rules off the account and leaves them
+written, together with the change. The second sets it to true again. The owner is told each time (`family-watch.tf`), so
+announce it first (`scripts/family-announce.sh`). While the rules are off, the key's own policy still lets only the restore's
+role open a copy.
+
+**Before switching it on:** "Family key copies" is applied, with its purge and watcher.
+
+1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else.
+2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
+3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the alarm that followed.
+   KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one.
+
+**To approve a restore,** on an administration machine, as the operator's role: call the function with
+`{"op": "approve", "minutes": 60}`, then with `{"op": "take", "id": "<the id>"}`. The second answer is the restore's session:
+read it into the environment, never into a file, a command line or a log. If the answer is lost, the approval is spent:
+make another.
 
 ### Family web staging
 

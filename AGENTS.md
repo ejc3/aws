@@ -2637,6 +2637,23 @@ README "Family key copies" says what they are, the order and the checks after an
 - **Tests,** in `drift.yml`: `modules/family-key-copies/tests/test_ending.py` runs both functions, `scripts/test-family-key-copies.py` decides each request against the rendered policies,
   offline, and `modules/family-key-copies/tests` holds mocked plans.
 
+### The key that opens those copies (family-recovery-key.tf, modules/family-recovery-key)
+
+README "Family recovery key" has the table of what nobody can do any more, the order, and how a reviewed change lifts the rules.
+
+- **Never call the approval function to see whether it works, and never take a session** unless a person asked for a restore
+  or a proof on staging. Each use reaches the owner. A session goes into the environment and nowhere else.
+- **The two rules bind the role this repository applies with.** A plan that changes the key's policy, one of the four roles, the
+  function or the approvals' table plans cleanly and fails when applied, until `rules_on` is false in the same change.
+- **The function has no destination, no queue and no permission for a service to call it.** Lambda would put a session into
+  a stored result.
+- **The weekly drill isn't here yet** (KEY-COPIES.md, step 5). Its task must not get a session in its start call: whoever may
+  describe the task could read it. It gets the approval's id and fetches the session once. For that the function has to know its
+  caller: a function URL with IAM sign-in, the task's id and its image compared with the task it started, and one more rule on
+  who may pass the task's role. A direct call has to stay refused then, since a caller could write the URL's fields by hand.
+- **Tests,** in `drift.yml`: `scripts/test-family-recovery-key.py` decides each request against the rendered policies, offline,
+  `modules/family-recovery-key/tests/test_approver.py` runs the function, and the mocked plans are beside it.
+
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
 
 The ej alias on dolphin-labs.dev receives through Cloudflare Email Routing (`dolphin-labs-email.tf`) and sends through
