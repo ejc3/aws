@@ -306,7 +306,7 @@ class Base(unittest.TestCase):
 
     def one(self, aws):
         (message,) = aws.sent
-        self.assertLessEqual(len(message["Subject"]), 100)
+        self.assertLessEqual(len(message["Subject"]), 99)
         self.assertTrue(message["Subject"].isascii())
         return message["Subject"], message["Message"]
 

@@ -255,7 +255,7 @@ def message(detail, org, ssm, now=None):
     elif plan and applier(detail.get("userIdentity")) and not error and detail["eventName"] not in NEVER_EXPECTED:
         # What was announced beside what was done, since nothing here compares the two: that is for whoever reads it.
         subject, verdict = f"{thing}. Announced: {plain(plan)}", f"Expected: {plan}"
-        subject = subject if len(subject) <= 100 else subject[:97] + "..."
+        subject = subject if len(subject) <= 99 else subject[:96] + "..."
     else:
         subject = f"{thing}, and " + ("not as announced" if plan else "nobody announced it")
         verdict = "NOBODY ANNOUNCED THIS. If you don't know why it happened, have it looked into now."
@@ -286,7 +286,7 @@ def report(event, make):
                f"For whoever looks into it: {detail.get('eventName')}, event {detail.get('eventID') or event.get('id')}.")
     if not out:
         return "not reported"
-    make("sns").publish(TopicArn=TOPIC, Subject=out[0][:100], Message=out[1])
+    make("sns").publish(TopicArn=TOPIC, Subject=out[0][:99], Message=out[1])
     print(json.dumps({"reported": detail.get("eventName"), "event": detail.get("eventID")}))
     return "reported"
 

@@ -247,7 +247,7 @@ class Watch(unittest.TestCase):
         self.assertIn("TOOK OFF the rule that nobody can delete or switch off the encryption keys, from Family's production account", said(aws)[1])
         self.assertIn("couldn't check whether this was announced", said(aws)[1])
         self.assertNotIn("NOBODY", said(aws)[1])
-        self.assertLessEqual(len(said(aws)[0]), 100)
+        self.assertLessEqual(len(said(aws)[0]), 99)
         aws = Aws(broken=("organizations",))
         watch.handler(event("DetachPolicy", {"policyId": "p-gone", "targetId": "222222222222"}), make=aws)
         self.assertIn("TOOK OFF a rule, from Family's production account", said(aws)[1])
@@ -384,8 +384,8 @@ class Watch(unittest.TestCase):
                     watch.handler(event(name, asked, who, **error), make=aws)
                     subject = said(aws)[0]
                     with self.subTest(subject):
-                        # SNS takes 100 characters of plain ASCII: nothing may be cut off
-                        self.assertTrue(subject.startswith("LATE: Family") and subject.endswith(ends) and len(subject) <= 100 and subject.isascii())
+                        # SNS takes fewer than 100 characters of plain ASCII: nothing may be cut off
+                        self.assertTrue(subject.startswith("LATE: Family") and subject.endswith(ends) and len(subject) <= 99 and subject.isascii())
 
     def test_the_subject_shows_what_was_announced_beside_what_was_done(self):
         window = ("2026-12-28T20:00:00Z", "2026-12-28T20:30:00Z")
@@ -394,7 +394,7 @@ class Watch(unittest.TestCase):
                          "Family production: a rule was taken off. Announced: put on the new key guard")
         long = self.told(*window, what="caf\u00e9\n\tguard " + "x" * 190)[0]
         self.assertTrue(long.startswith("Family production: a rule was put on. Announced: caf? guard xxx") and long.endswith("x..."), long)
-        self.assertEqual((len(long), long.isascii(), long.isprintable()), (100, True, True))
+        self.assertEqual((len(long), long.isascii(), long.isprintable()), (99, True, True))
         # SNS refuses a subject with a control character in it, and then nobody would hear of the change
         self.assertEqual(self.told(*window, what="a \x1b[31mred\x00 key\x7f guard\u2028#1")[0],
                          "Family production: a rule was put on. Announced: a [31mred key guard?#1")
