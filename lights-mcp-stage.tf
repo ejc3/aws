@@ -27,8 +27,8 @@
 #   2. lights_mcp_stage_routed, off until the Worker exists and its OAuth gate is checked (README.md, "Lights staging
 #      MCP"): the hostname, then an exact-host bypass so MCP clients reach it without the *.dolphin-labs.dev GitHub login,
 #      and LIGHTS_MCP_URL in the site's container, which `scripts/workers-stage-secrets.sh lights` then loads.
-#      Setting it false again removes the bypass first, then the hostname; the site's LIGHTS_MCP_URL is then deleted by
-#      hand (README.md), since the loader only adds and updates names.
+#      Before setting it false again, delete the site's LIGHTS_MCP_URL by hand (README.md), since the loader only adds and
+#      updates names. The apply then removes the bypass first, then the hostname.
 # Once the Worker is deployed bound to the KV namespace, switch 1 stays on (prevent_destroy).
 
 locals {
