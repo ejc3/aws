@@ -1730,7 +1730,8 @@ It keeps the list of what people deleted, so that a restore doesn't bring it bac
   its offline copy is kept.
 - **It works when** a made-up deletion is written, can't be rewritten, and is in both Regions. That a restore from before the deletion
   leaves it out is part of the drill (W6).
-- **Cost:** about $1: the secret, and a table of a few megabytes.
+- **Cost:** about $1: the secret, and a table of a few megabytes. The backup account then comes to about $8.40 before any dumps, so its budget
+  of $10 would mail at 80% in ordinary months. Raise it in the same pull request, to the number the owner says.
 - **Back:** the table refuses to be deleted, and should never be.
 
 ### 13. The first start, still without an address
@@ -1755,7 +1756,8 @@ dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address it
 
 - **Switch:** `local.family_production_public_enabled` in `family-production-public.tf` (#1545). The outside watcher for production hangs on it
   too (#1547). It asks the API's host and sync's, from two Regions, and tells the owner the way staging's does (#1522).
-- **First:** the token that Terraform uses for Cloudflare gets the right to set rate limits on this zone.
+- **First:** the three things that #1545 names: the token that Terraform uses for Cloudflare gets the right to set rate limits on this zone, the zone
+  has no such rule yet, and no preview is published under one of the two names.
 - **The plan:** 6 to add from #1545: the limit on sign-in calls, two DNS records, for exactly these two hosts an Access application of the kind "Bypass",
   which asks for no Cloudflare sign-in, and their policy. #1547 adds eleven alarms and changes
   the watcher's two functions in place; with the second Region on, five more alarms and its two functions. The previews' rule doesn't change.
@@ -1790,6 +1792,7 @@ sent to an agent or written in a message.
 | 9 | say how large the database's storage may grow at most | 2 minutes |
 | 11 | confirm the address of production's identity service | 1 minute |
 | 12 | make the key of the list of deletions, put it into its secret on a jumpbox, and say where a copy is kept | 15 minutes |
+| 12 | say what the backup account's monthly budget becomes ($15 is proposed) | 1 minute |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
 | 14 | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
 | 14 | go through the launch list and say go | 30 minutes |
