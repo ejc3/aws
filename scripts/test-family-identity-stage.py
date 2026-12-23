@@ -102,20 +102,19 @@ class PeopleTests(unittest.TestCase):
         self.assertIn("for_each   = toset(local.family_identity_stage_people_paths)", app)
         self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/${each.value}"] * 2)
         self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_people[0].id"), 1)
-        self.assertEqual(code(EVERYTHING).count("family_identity_stage_people_paths"), 4)
+        self.assertEqual(code(EVERYTHING).count("family_identity_stage_people_paths"), 3)
 
-    def test_what_the_owner_was_not_asked_is_refused(self):
+    def test_only_what_the_owner_agreed_to_may_be_named(self):
         app = block(TF, ACCESS, "family_identity_stage_people")
-        allowed, = re.findall(r'regex\("([^"]*)", each\.value\)', app)
-        ok = lambda path: bool(re.search(allowed, path))
-        for path in ("v1/signin", "v1/signin/email/start", "v1/me", "v1/refresh"):
-            self.assertTrue(ok(path), path)
-        for path in ("", "v1", "v1/", "/v1/me", "v1/*", "health", "aws-federation", "v1/me/", "v1/../health", "v1/operator",
-                     "v1/operator/recovery/start", "v1/keys", "v1/keys/request", "v1/rows/read", "v1/family/closed", "V1/me",
-                     "v1/groups", "v1/account", "v1/account/destroy", "v1/wards", "v1/recovery", "v1/devices", "v1/codes", "v1/identities/link"):
-            self.assertFalse(ok(path), path)
-        # one under another would stay open when it is taken off
-        self.assertIn('!anytrue([for other in local.family_identity_stage_people_paths : startswith(each.value, "${other}/")])', app)
+        self.assertRegex(app, r"precondition \{\n\s+condition     = contains\(local\.family_identity_stage_agreed_paths, each\.value\)\n")
+        agreed = re.search(r'family_identity_stage_agreed_paths = \[for name in \[(.*?)\] : "v1/app/\$\{name\}"\]', code(TF), re.S).group(1)
+        names = re.findall(r'"([^"]*)"', agreed)
+        # signing in and one's own account: nothing for keys or a household
+        self.assertEqual(names, ["signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh",
+                                 "signout", "me", "tokens"])
+        for name in names:
+            self.assertRegex(name, r"\A[a-z]+(-[a-z]+)*\Z")
+            self.assertEqual([other for other in names if other.startswith(name)], [name], "none is the beginning of another")
 
 
 class GitHubTests(unittest.TestCase):

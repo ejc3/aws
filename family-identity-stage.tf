@@ -37,9 +37,13 @@ locals {
   # The service's own addresses that answer without the Access sign-in, since a phone and Family's website can't sign in there:
   # people sign in at the service itself. Each is named here by itself, in a reviewed change, once dolphin-labs has it open and tested
   # behind the sign-in. None yet. The owner agreed on 2026-12-23 to this for staging only, for the few addresses that the app needs.
-  # Any other use (production, an operator's or a key's address) is a new question to the owner, and is refused below.
-  # Access matches a path and what is under it, so name the longest one that does.
+  # Any other use (production, an address for keys or for a household) is a new question to the owner, and is refused below.
+  # Access matches a path and what is under it, so each is one of the app's own, with nothing beneath it.
   family_identity_stage_people_paths = []
+  # What the owner has agreed to so far. A longer list needs their word first.
+  family_identity_stage_agreed_paths = [for name in [
+    "signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens",
+  ] : "v1/app/${name}"]
 }
 
 # The deploy's check token, admitted to this hostname alone. It is not Family staging's (family-stage-check.tf), which only
@@ -176,16 +180,11 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_peopl
   depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
 
   lifecycle {
-    # Signing in and one's own account, by name. All others are refused, the ones added to the service later too: under v1/groups, for
-    # one, lies destroying a household.
+    # The addresses that dolphin-labs keeps for the app, each for one thing, with nothing beneath it (services/identity
+    # src/routes.ts, APP). Those named here are what the owner was asked: signing in, and one's own account.
     precondition {
-      condition     = can(regex("^v1/(signin|signup|refresh|signout|stepup|tokens|me|notices|sessions|birth|emails)(/[a-z-]+)*$", each.value))
-      error_message = "Only an address for signing in or for one's own account may be named here. Another is a reviewed change of this rule."
-    }
-    # or taking one off the list would leave it open under the other
-    precondition {
-      condition     = !anytrue([for other in local.family_identity_stage_people_paths : startswith(each.value, "${other}/")])
-      error_message = "This address lies under another one on the list, which opens it already."
+      condition     = contains(local.family_identity_stage_agreed_paths, each.value)
+      error_message = "Only an address that the owner has agreed to may be named here (family_identity_stage_agreed_paths)."
     }
   }
 }
