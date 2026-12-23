@@ -69,6 +69,12 @@ class GitHubTests(unittest.TestCase):
         self.assertIn("value         = local.family_stage_url", var)
         self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", var)
 
+    def test_the_websites_address_is_the_one_the_check_token_opens(self):
+        var = block(TF, "github_actions_environment_variable", "family_stage_web_url")
+        self.assertIn('variable_name = "FAMILY_STAGE_WEB_URL"', var)
+        self.assertIn('value         = "https://${local.family_stage_hostname}"', var)
+        self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", var)
+
     def test_only_the_deploy_environment_receives_the_private_fixture(self):
         source_policy = block(PEOPLE, "aws_secretsmanager_secret_policy", "people")
         self.assertIn('Action    = "secretsmanager:GetSecretValue"', source_policy)

@@ -85,6 +85,16 @@ resource "github_actions_environment_variable" "family_stage_sync_url" {
   value         = local.family_stage_url
 }
 
+# The website's own address, for the health job and the API's release: they make one signed call through the site and see that the API takes it
+# (dolphin-labs-hq/dolphin-labs#9043). Without it they make none and say so.
+resource "github_actions_environment_variable" "family_stage_web_url" {
+  provider      = github.dolphin_labs_ci
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  variable_name = "FAMILY_STAGE_WEB_URL"
+  value         = "https://${local.family_stage_hostname}"
+}
+
 # The Access service token opens the staging site. The smoke then signs in to Family as the
 # designated synthetic reviewer and checks its household before making any test writes.
 resource "github_actions_environment_secret" "family_stage_smoke_email" {
