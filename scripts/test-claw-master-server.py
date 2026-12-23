@@ -150,7 +150,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('" last-resort"', TF)
         # Colin shares from the start of the week. Connor can use his own reserve during the first five days.
         self.assertNotRegex(body, r'"claude-colin(?:-|")')
-        self.assertIn('"claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }', body)
+        self.assertRegex(body, r'"claude-connor-renewed-20261211"\s+= \{ reserve = 100, first_days = 5, owner = "connor" \}')
         self.assertIn('" first-days ${local.claw_master_profile_reserve[p].first_days}"', TF)
         self.assertIn('" owner ${local.claw_master_profile_reserve[p].owner}"', TF)
         # The file is replaced by one rename (never read half-written) and readable by the server's group only.

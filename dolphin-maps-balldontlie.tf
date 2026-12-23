@@ -7,8 +7,11 @@
 #   balldontlie/api-key   JSON: BALLDONTLIE_API_KEY. Terraform owns the container and who may read it; the value is set out
 #                         of band (put-secret-value from a 0600 file, copied from games-worth-watching's key) and never
 #                         enters git. Readers: the administration set, dev-server-role (the metal boxes: recording
-#                         fixtures, a run by hand), which may also put it, as with dolphin-maps/pems, and the loop
-#                         Lambdas' role (dolphin-maps-loop.tf: the games pass, {"mode": "games"}).
+#                         fixtures, a run by hand), which may also put it, as with dolphin-maps/pems, the loop
+#                         Lambdas' role (dolphin-maps-loop.tf: the games pass, {"mode": "games"}), and nextjs-dev-role
+#                         from the ejc3 and skevh containers only (owner, 2026-12-23; read only: dolphin-labs' in-game
+#                         review and `dolphin fetch balldontlie`), admitted here rather than by an identity policy:
+#                         that role's policies are near IAM's size limits.
 #
 # Once it has a value, set local.dolphin_maps_balldontlie_key_set to true: the key then becomes the BALLDONTLIE_API_KEY of
 # dolphin-maps' data-push environment (main only; the loops' environment, which holds DATA_APP_KEY and the PeMS login).
@@ -16,6 +19,12 @@
 locals {
   dolphin_maps_balldontlie_secret  = "balldontlie/api-key"
   dolphin_maps_balldontlie_key_set = true
+  # On nextjs-ct, only ejc3 and Steve (skevh) may read balldontlie/api-key (owner, 2026-12-23); other member
+  # containers stay denied.
+  dolphin_maps_balldontlie_nextjs_sessions = [
+    local.family_apple_owner_session,
+    "${aws_iam_role.nextjs_dev.unique_id}:ct-skevh",
+  ]
 }
 
 resource "aws_secretsmanager_secret" "balldontlie" {
@@ -29,14 +38,27 @@ resource "aws_secretsmanager_secret_policy" "balldontlie" {
   secret_arn = aws_secretsmanager_secret.balldontlie.arn
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "OnlyAdministrationTheMetalBoxesAndTheLoopCanRead"
-      Effect    = "Deny"
-      Principal = "*"
-      Action    = "secretsmanager:GetSecretValue"
-      Resource  = aws_secretsmanager_secret.balldontlie.arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn, aws_iam_role.dolphin_maps_loop.arn]) } }
-    }]
+    Statement = [
+      {
+        Sid       = "OnlyAdministrationTheMetalBoxesTheLoopAndApprovedNextjsRead"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "secretsmanager:GetSecretValue"
+        Resource  = aws_secretsmanager_secret.balldontlie.arn
+        Condition = merge(
+          { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn, aws_iam_role.dolphin_maps_loop.arn]) } },
+          local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.dolphin_maps_balldontlie_nextjs_sessions } } : {},
+        )
+      },
+      {
+        Sid       = "ApprovedNextjsContainersReadIt"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.nextjs_dev.arn }
+        Action    = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+        Resource  = aws_secretsmanager_secret.balldontlie.arn
+        Condition = { StringEquals = { "aws:userid" = local.dolphin_maps_balldontlie_nextjs_sessions } }
+      },
+    ]
   })
 }
 

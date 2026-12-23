@@ -33,6 +33,13 @@
 #   apart from the GPU hosts. The coordinator launches it as it launches a GPU host (outputs renders_template_names,
 #   renders_subnet_ids). Its template is not in output image_templates, the pair's: the image publisher's renders
 #   track moves it onto each renders release (output renders_image_templates), and Terraform reads the same pointer.
+# - Starts host (optional, off by default): a third host class, one 192-vCPU arm64 metal host (var.starts_instance_type)
+#   that runs only the Starts demo, while someone watches it. It boots the renders image in its Starts role, so it exists
+#   only where the renders class does and var.starts_enabled says that image has the role. A launch template
+#   <prefix>-starts-arm64-<family> like the renders one, with the same image, profile and agent arguments, and a security
+#   group of its own (443 only, both families). Its user data writes starts-agent.env and starts the image's fcvm-fleet-starts-agent.service, and its instances are tagged
+#   Purpose = fcvm-fleet-starts. The coordinator launches it on spot only (outputs starts_template_names,
+#   starts_subnet_ids), and the renders track moves it onto each release with the renders template.
 # - Stack: every template, and every instance and spot request one launches, is tagged Fleet = var.fleet. A stack's
 #   coordinator may act only on instances and spot requests that carry its own Fleet tag (fcvm-fleet.tf,
 #   aws_iam_policy.fcvm_fleet_stack_scope). The network's names and security groups carry var.name_prefix too, so a second
@@ -152,6 +159,12 @@ variable "renders_agent_args" {
   }
 }
 
+variable "renders_ingress_open" {
+  description = "Admit TCP 443 from anywhere to the renders hosts; false leaves their security group with no inbound rule"
+  type        = bool
+  default     = false
+}
+
 variable "renders_profile_name" {
   description = "The renders host's instance profile; only its template uses it"
   type        = string
@@ -169,6 +182,18 @@ variable "renders_instance_type" {
   description = "The renders host's instance type: arm64 metal without a GPU"
   type        = string
   default     = "m8gd.metal-24xl"
+}
+
+variable "starts_enabled" {
+  description = "Create the Starts host class: true only when the renders image in renders_amis has the Starts role"
+  type        = bool
+  default     = false
+}
+
+variable "starts_instance_type" {
+  description = "The Starts host's instance type: arm64 metal without a GPU"
+  type        = string
+  default     = "c9gd.metal-48xl"
 }
 
 variable "potato_host_amis" {
@@ -320,6 +345,15 @@ data "aws_ec2_instance_type_offerings" "renders" {
   }
 }
 
+data "aws_ec2_instance_type_offerings" "starts" {
+  for_each      = toset(local.starts_archs)
+  location_type = "availability-zone"
+  filter {
+    name   = "instance-type"
+    values = [var.starts_instance_type]
+  }
+}
+
 locals {
   region = data.aws_region.current.region
   azs    = sort(data.aws_availability_zones.available.names)
@@ -340,6 +374,11 @@ locals {
   renders_azs     = sort(distinct(flatten([for o in data.aws_ec2_instance_type_offerings.renders : o.locations])))
   renders_subnets = [for az in local.renders_azs : aws_subnet.public[az].id if contains(local.azs, az)]
   renders_on      = var.hosts_enabled && length(local.renders_archs) > 0
+  # The Starts class: the renders image again, in the subnets of the AZs that offer its own type, behind the same gate.
+  starts_archs   = var.starts_enabled ? local.renders_archs : []
+  starts_azs     = sort(distinct(flatten([for o in data.aws_ec2_instance_type_offerings.starts : o.locations])))
+  starts_subnets = [for az in local.starts_azs : aws_subnet.public[az].id if contains(local.azs, az)]
+  starts_on      = var.hosts_enabled && length(local.starts_archs) > 0
   # The subnet a tile launches in when the launch names none. The coordinator names each fleet subnet in turn
   # (FLEET_EC2_SUBNETS, fcvm-fleet.tf); an image older than that launches from the template alone, and an interface
   # without a subnet lands in the default VPC, where the fleet's security group does not exist and the task role may
@@ -491,6 +530,24 @@ locals {
     agent_args='${var.renders_agent_args}'
     printf 'FLEET_AGENT_ARGS=%s\n' "$agent_args" > /etc/fcvm-fleet/agent.env
     systemctl start --no-block fcvm-fleet-renders-agent.service
+    %{endif~}
+  EOT
+  )
+  # The Starts host boots the same image in its other role (ejc3/fcvm fleet/ami/README.md, "The Starts role"): the file
+  # the boot writes chooses it. fcvm-fleet-starts-agent.service runs `fcvm fleet agent $FLEET_AGENT_ARGS
+  # $STARTS_AGENT_ARGS` as root once starts-agent.env exists and agent.env does not. The image's starts.env gives the
+  # second (--starts-only, the rate, the addresses), and the unit takes from the boot only the options that name the
+  # stack, which are the renders host's.
+  starts_user_data = base64encode(<<-EOT
+    #!/bin/bash
+    set -eu
+    ${var.ip_options_bootstrap}
+    echo "fcvm-fleet Starts host booted $(date -u +%FT%TZ)" > /var/log/fcvm-fleet-boot.log
+    %{if var.renders_agent_args != ""~}
+    install -d -m 0755 /etc/fcvm-fleet
+    agent_args='${var.renders_agent_args}'
+    printf 'FLEET_AGENT_ARGS=%s\n' "$agent_args" > /etc/fcvm-fleet/starts-agent.env
+    systemctl start --no-block fcvm-fleet-starts-agent.service
     %{endif~}
   EOT
   )
@@ -679,21 +736,28 @@ resource "aws_launch_template" "host" {
 # on the host's own address, IPv6 at <prefix>::1, ejc3/fcvm fleet/PROTOCOL.md, "The frame socket"). Nothing else in:
 # not the GPU slots' per-place IPv4 ports the fleet group admits, and not the renders frame socket's own IPv4 port
 # behind the front. Only where the class exists.
+#
+# 443 is open only while var.renders_ingress_open, which the caller derives from the released image; else no rule in. One
+# argument for both states: its empty list is what removes a rule, where a group with no ingress leaves the rules a live
+# group has. As an argument it takes every attribute of a rule. The description stays: changing it replaces the group.
 resource "aws_security_group" "renders" {
-  depends_on  = [data.aws_ami.guarded]
+  depends_on  = [data.aws_ami.guarded, var.renders_release_parameter_version]
   count       = length(local.renders_archs) > 0 ? 1 : 0
   name        = "${var.name_prefix}-renders"
   description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"
   vpc_id      = aws_vpc.this.id
 
-  ingress {
+  ingress = [for port in(var.renders_ingress_open ? [443] : []) : {
     description      = "HTTPS"
-    from_port        = 443
-    to_port          = 443
+    from_port        = port
+    to_port          = port
     protocol         = "tcp"
     cidr_blocks      = ["0.0.0.0/0"]
     ipv6_cidr_blocks = ["::/0"]
-  }
+    prefix_list_ids  = []
+    security_groups  = []
+    self             = false
+  }]
 
   egress {
     description      = "All outbound"
@@ -752,6 +816,88 @@ resource "aws_launch_template" "renders" {
     precondition {
       condition     = length(local.renders_user_data) * 3 / 4 - length(regex("=*$", local.renders_user_data)) <= 16384
       error_message = "The Fleet renders host startup script exceeds EC2's 16 KiB user-data limit."
+    }
+  }
+}
+
+# The Starts host's own group: viewers reach its board on 443 over both families (IPv6 at <prefix>::2000, IPv4 through the
+# agent's front on the host's own address), and nothing else comes in: not the board's own IPv4 port behind the front.
+# Every path there that gives content requires the coordinator's admission (ejc3/fcvm#2894), in every image this class can
+# boot (fcvm-fleet-ami-release.tf, fcvm_active_renders_image_has_starts). Apart from the renders group, which is closed
+# until its frame socket does the same.
+resource "aws_security_group" "starts" {
+  depends_on  = [data.aws_ami.guarded]
+  count       = length(local.starts_archs) > 0 ? 1 : 0
+  name        = "${var.name_prefix}-starts"
+  description = "fcvm fleet Starts hosts: TCP 443 in from anywhere, nothing else in"
+  vpc_id      = aws_vpc.this.id
+
+  ingress {
+    description      = "HTTPS"
+    from_port        = 443
+    to_port          = 443
+    protocol         = "tcp"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+
+  egress {
+    description      = "All outbound"
+    from_port        = 0
+    to_port          = 0
+    protocol         = "-1"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+
+  tags = { Name = "${var.name_prefix}-starts", Fleet = var.fleet }
+}
+
+# The Starts host's template: the renders template with the class's own type, user data, group and Purpose. No market here: EC2
+# Fleet takes it from the coordinator's request, and the coordinator's role refuses this template on demand
+# (fcvm-fleet.tf, StartsTemplatesLaunchTaggedSpotOnly).
+resource "aws_launch_template" "starts" {
+  depends_on             = [var.renders_release_parameter_version]
+  update_default_version = true
+  for_each               = toset(local.starts_archs)
+  name                   = "${var.name_prefix}-starts-${each.key}-${split(".", var.starts_instance_type)[0]}"
+  description            = "fcvm fleet Starts host, ${each.key} (${var.starts_instance_type}): CPU only, a delegated IPv6 /80, IMDSv2 hop 1"
+  image_id               = var.renders_amis[each.key]
+  instance_type          = var.starts_instance_type
+  user_data              = local.starts_user_data
+
+  iam_instance_profile {
+    name = var.renders_profile_name
+  }
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  network_interfaces {
+    device_index                = 0
+    security_groups             = [aws_security_group.starts[0].id]
+    associate_public_ip_address = true
+    ipv6_prefix_count           = 1
+    delete_on_termination       = true
+  }
+
+  tag_specifications {
+    resource_type = "instance"
+    tags          = { Name = "fcvm-fleet-starts", Purpose = "fcvm-fleet-starts", Fleet = var.fleet }
+  }
+
+  tags = { Name = "${var.name_prefix}-starts-${each.key}-${split(".", var.starts_instance_type)[0]}", Fleet = var.fleet }
+
+  lifecycle {
+    ignore_changes = [description]
+
+    # EC2 counts decoded bytes, not the base64 length or Unicode characters.
+    precondition {
+      condition     = length(local.starts_user_data) * 3 / 4 - length(regex("=*$", local.starts_user_data)) <= 16384
+      error_message = "The Fleet Starts host startup script exceeds EC2's 16 KiB user-data limit."
     }
   }
 }
@@ -1084,13 +1230,40 @@ output "renders_security_group_ids" {
   value = [for g in aws_security_group.renders : g.id]
 }
 
-# The renders templates the image publisher's renders track moves onto each renders release (fcvm-fleet-ami-pipeline.tf,
-# local.fcvm_ami_renders_templates), whether or not the coordinator is given them.
+# The renders image's templates, the renders host's and the Starts host's, which the image publisher's renders track moves
+# onto each renders release together (fcvm-fleet-ami-pipeline.tf, local.fcvm_ami_renders_templates), whether or not the
+# coordinator is given them.
 output "renders_image_templates" {
-  value = [for arch, template in aws_launch_template.renders : { region = local.region, id = template.id, kind = "renders", arch = arch }]
+  value = concat(
+    [for arch, template in aws_launch_template.renders : { region = local.region, id = template.id, kind = "renders", arch = arch }],
+    [for arch, template in aws_launch_template.starts : { region = local.region, id = template.id, kind = "starts", arch = arch }],
+  )
 }
 
 # The types those templates launch: what the coordinator's task role admits for this class.
 output "renders_types" {
   value = local.renders_on ? [for a in local.renders_archs : local.renders_types[a]] : []
+}
+
+# The Starts class, as the coordinator is given it (FLEET_STARTS_TEMPLATES, FLEET_STARTS_SUBNETS) and as its task role is
+# limited to it.
+output "starts_template_names" {
+  value = local.starts_on ? [for a in local.starts_archs : aws_launch_template.starts[a].name] : []
+}
+
+output "starts_template_arns" {
+  value = local.starts_on ? [for t in aws_launch_template.starts : t.arn] : []
+}
+
+output "starts_subnet_ids" {
+  value = local.starts_subnets
+}
+
+# The class's own group, which a launch from its template references (the coordinator's role names it).
+output "starts_security_group_ids" {
+  value = [for g in aws_security_group.starts : g.id]
+}
+
+output "starts_types" {
+  value = local.starts_on ? [for a in local.starts_archs : var.starts_instance_type] : []
 }

@@ -94,30 +94,50 @@ class ArchiveTests(unittest.TestCase):
         )
         self.assertTrue(1 <= days and 23 + days + 2 <= 30, days)
 
-    def test_only_administration_removes_versions_or_changes_the_rules(self):
+    def test_only_administration_and_the_erasure_job_remove_versions_and_only_administration_changes_the_rules(
+        self,
+    ):
         pol = block('resource "aws_s3_bucket_policy"')
-        for statement in (
-            "DenyInsecureTransport",
-            "OnlyAdministrationRemovesVersionsOrChangesTheRules",
-        ):
-            self.assertRegex(
-                pol, rf'Sid\s+= "{statement}"\s+Effect\s+= "Deny"\s+Principal\s+= "\*"'
-            )
-        for action in (
-            "s3:DeleteObjectVersion",
-            "s3:PutBucketVersioning",
-            "s3:PutLifecycleConfiguration",
-            "s3:PutBucketPolicy",
-            "s3:DeleteBucketPolicy",
-            "s3:DeleteBucket",
-            "s3:PutBucketObjectLockConfiguration",
-        ):
-            self.assertIn('"%s"' % action, pol)
+        parts = {
+            m.group(1): p
+            for p in pol.split("\n      {\n")[1:]
+            if (m := re.search(r'Sid\s+= "(\w+)"', p))
+        }
+        self.assertEqual(
+            sorted(parts),
+            [
+                "DenyInsecureTransport",
+                "OnlyAdministrationAndTheErasureJobRemoveVersions",
+                "OnlyAdministrationChangesTheRules",
+            ],
+        )
+        for statement in parts.values():
+            self.assertRegex(statement, r'Effect\s+= "Deny"\s+Principal\s+= "\*"')
+        versions = parts["OnlyAdministrationAndTheErasureJobRemoveVersions"]
+        rules = parts["OnlyAdministrationChangesTheRules"]
+        self.assertRegex(versions, r'Action\s+= "s3:DeleteObjectVersion"\n')
+        self.assertIn(
+            'Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure["prod"].arn]) } }',
+            versions,
+        )
+        self.assertEqual(
+            re.findall(r'"(s3:\w+)"', rules),
+            [
+                "s3:PutBucketVersioning",
+                "s3:PutLifecycleConfiguration",
+                "s3:PutBucketPolicy",
+                "s3:DeleteBucketPolicy",
+                "s3:DeleteBucket",
+                "s3:PutBucketObjectLockConfiguration",
+            ],
+        )
         self.assertIn(
             'Condition = { ArnNotLike = { "aws:PrincipalArn" = local.lights_gear_photos_archive_admins } }',
-            pol,
+            rules,
         )
-        self.assertIn('"aws:SecureTransport" = "false"', pol)
+        self.assertIn(
+            '"aws:SecureTransport" = "false"', parts["DenyInsecureTransport"]
+        )
 
 
 class KeyTests(unittest.TestCase):

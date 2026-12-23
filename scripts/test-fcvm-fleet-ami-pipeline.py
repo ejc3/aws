@@ -1707,6 +1707,54 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.factory.executor_failure({"logs": {"groupName": "group", "streamName": "stream"}}),
                          ("viewer_path_failed", None, None))
 
+    def test_codebuild_phase_and_executor_exception_fill_failures_outside_builder_phases(self):
+        _, _, fleet_ssm = self.failure_fixture()
+        logs = Mock()
+        logs.get_log_events.return_value = {"events": [
+            {"message": "AttributeError: 'NoneType' object has no attribute 'get' private detail"},
+        ]}
+        orig_client = self.factory.client
+        self.factory.client = lambda service, *args, **kwargs: logs if service == "logs" else orig_client(service, *args, **kwargs)
+        self.factory.publish_failure(
+            {"request_id": INPUT_SHA, "status": "failed", "source_sha": SOURCE_SHA,
+             "message": "factory stopped or reached its fixed deadline"},
+            build={"buildStatus": "FAILED",
+                   "logs": {"groupName": "group", "streamName": "stream"},
+                   "phases": [
+                       {"phaseType": "SUBMITTED", "phaseStatus": "SUCCEEDED"},
+                       {"phaseType": "BUILD", "phaseStatus": "FAILED"},
+                       {"phaseType": "FINALIZING", "phaseStatus": "SUCCEEDED"},
+                   ]})
+        value = fleet_ssm.values["/fcvm-fleet/ami-factory-failure"]
+        self.assertEqual(value["codebuild_phase"], "BUILD")
+        self.assertEqual(value["executor_error"], "executor_exception")
+        self.assertIsNone(value["phase"])
+        self.assertNotIn("private", json.dumps(value))
+
+        # Without a matching Python exception in the log tail, fall back to the failed CodeBuild phase code.
+        logs.get_log_events.return_value = {"events": [{"message": "plain build log line with private text"}]}
+        self.factory.publish_failure(
+            {"request_id": INPUT_SHA, "status": "failed", "source_sha": SOURCE_SHA,
+             "message": "factory stopped or reached its fixed deadline"},
+            build={"buildStatus": "FAILED",
+                   "logs": {"groupName": "group", "streamName": "stream"},
+                   "phases": [
+                       {"phaseType": "DOWNLOAD_SOURCE", "phaseStatus": "FAILED"},
+                       {"phaseType": "UNKNOWN_PHASE", "phaseStatus": "FAILED"},
+                   ]})
+        value = fleet_ssm.values["/fcvm-fleet/ami-factory-failure"]
+        self.assertEqual(value["codebuild_phase"], "DOWNLOAD_SOURCE")
+        self.assertEqual(value["executor_error"], "codebuild_download_source_failed")
+        self.assertNotIn("private", json.dumps(value))
+
+        # A specific executor error is not overwritten by a later generic cleanup exception.
+        logs.get_log_events.return_value = {"events": [
+            {"message": "BuilderCommandFailed: host build failed"},
+            {"message": "OSError: cleanup private detail"},
+        ]}
+        self.assertEqual(self.factory.executor_failure({"logs": {"groupName": "group", "streamName": "stream"}}),
+                         ("builder_command_failed", None, None))
+
     def test_publisher_rollback_reports_once_during_repeated_cleanup(self):
         for lease_expired in (False, True):
             with self.subTest(lease_expired=lease_expired):
@@ -2230,6 +2278,25 @@ class RendersTrackTests(unittest.TestCase):
             self.factory.collect_renders_images()
         self.assertIn(again, self.ec2.images)
 
+    def test_the_renders_collection_keeps_what_production_runs_and_its_previous(self):
+        image = self.seal_in(RENDERS_BUILD, "renders-build")
+        self.time = NOW + 86400
+        self.fleet_ssm.values["/release-renders"] = {"renders_amis": {}, "previous": None}
+        def release(n, original):
+            return {"version": 1, "track": "renders", "generation": n, "renders_amis": {"us-west-2": {"arm64": original}, "us-east-1": {"arm64": "ami-" + "8" * 17}}}
+        other = "ami-" + "7" * 17
+        for prod in ({**release(2, image), "previous": release(1, other)}, {**release(2, other), "previous": release(1, image)}):
+            self.fleet_ssm.values["/prod/release-renders"] = prod
+            self.factory.collect_renders_images()
+            self.assertEqual(self.ec2.deleted_images, [])
+        self.fleet_ssm.values["/prod/release-renders"] = {**release(2, other), "previous": None}
+        with self.assertRaisesRegex(Exception, "production renders release does not say what it runs"):
+            self.factory.collect_renders_images()
+        self.assertEqual(self.ec2.deleted_images, [])
+        self.fleet_ssm.values["/prod/release-renders"] = {**release(2, other), "previous": release(1, other)}
+        self.factory.collect_renders_images()
+        self.assertEqual(self.ec2.deleted_images, [image])
+
     def seal_in(self, build, slot, fresh=False):
         if fresh:
             self.ec2.launches.clear()
@@ -2318,6 +2385,12 @@ class RendersTrackTests(unittest.TestCase):
         self.factory.tick()
         self.assertEqual([s["projectName"] for s in self.cb.starts], ["factory", "factory-renders"])
 
+    def test_the_track_takes_the_starts_template(self):
+        template = {"region": "us-east-1", "id": "lt-" + "7" * 17, "kind": "starts", "arch": "arm64"}
+        self.assertEqual(mod.renders_config(json.dumps({**RENDERS_TRACK, "templates": [template]}))["templates"], [template])
+        with self.assertRaises(mod.Refused):
+            mod.renders_config(json.dumps({**RENDERS_TRACK, "templates": [{**template, "kind": "host"}]}))
+
     def test_a_bad_renders_configuration_turns_the_track_off_and_the_pair_runs(self):
         for bad in ("{", json.dumps({**RENDERS_TRACK, "builder_profile": ""}), json.dumps({**RENDERS_TRACK, "extra": 1})):
             with self.subTest(bad=bad[:20]):
@@ -2385,8 +2458,8 @@ class RendersTrackTests(unittest.TestCase):
         pairs = re.findall(r"^      ([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$", variables, re.M)
         for key, value in pairs:
             if key == "RENDERS_TRACK":
-                # project, two parameter names, an image id, a profile ARN, the flag, one template.
-                total += len(key) + 6 + 2 + 32 + 2 * 64 + 24 + 31 + 128 + 5 + template + 120
+                # project, two parameter names, an image id, a profile ARN, the flag, the renders and Starts templates.
+                total += len(key) + 6 + 2 + 32 + 2 * 64 + 24 + 31 + 128 + 5 + 2 * template + 120
                 continue
             for pattern, bound in bounds:
                 if re.fullmatch(pattern, value):

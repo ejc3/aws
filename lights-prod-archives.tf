@@ -14,14 +14,16 @@
 #
 # The rules are staging's, for the same reasons (lights-gear-photos.tf, lights-own-shows.tf): a current file never
 # expires; a version that stopped being current leaves after 5 days, so a deletion carried out on day 23 of a request is
-# gone from both copies inside the 30 days the policy promises; only administration removes a version or changes a rule.
+# gone from both copies inside the 30 days the policy promises; only administration and production's erasure job
+# (lights-erasure.tf) remove a version, and only administration changes a rule.
 #
 # Spend: Rekognition about $1 per 1,000 pictures, 50 a day an account at most (the Worker's limits.ts); S3 Standard for
 # what people keep. lights-gear-photos.tf's hourly alarm counts the whole constellation account's picture checks, so
 # production's are in it already.
 #
 # First activation: wait 15 minutes after versioning is enabled on both buckets for S3 propagation. After the apply
-# succeeds and the site deploy finishes, run scripts/workers-prod-secrets.sh lights. Check /api/health for photos and sequences.
+# succeeds and the site deploy finishes, run scripts/workers-prod-secrets.sh lights. Check /api/health for photos, sequences
+# and the erasure ledger.
 # To rotate without interrupting uploads, add a second access key in Terraform and switch the map below to that key in
 # the same change. Apply and reload the Worker. Verify a photo upload and a sequence upload on the new key before a
 # second Terraform change removes the previous key.
@@ -142,12 +144,20 @@ resource "aws_s3_bucket_policy" "lights_prod_archives" {
         Condition = { Bool = { "aws:SecureTransport" = "false" } }
       },
       {
-        # Delete protection: a version leaves only by the lifecycle above or by administration.
-        Sid       = "OnlyAdministrationRemovesVersionsOrChangesTheRules"
+        # Delete protection: a version leaves only by the lifecycle above, by administration, or by production's erasure job
+        # for an account that asked to be deleted (lights-erasure.tf).
+        Sid       = "OnlyAdministrationAndTheErasureJobRemoveVersions"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:DeleteObjectVersion"
+        Resource  = "${aws_s3_bucket.lights_prod_archives[each.key].arn}/*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure["prod"].arn]) } }
+      },
+      {
+        Sid       = "OnlyAdministrationChangesTheRules"
         Effect    = "Deny"
         Principal = "*"
         Action = [
-          "s3:DeleteObjectVersion",
           "s3:PutBucketVersioning",
           "s3:PutLifecycleConfiguration",
           "s3:PutBucketPolicy",

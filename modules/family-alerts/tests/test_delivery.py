@@ -50,11 +50,12 @@ class AlarmTests(unittest.TestCase):
 
     def test_normalization_uses_only_fixed_category_state_and_utc_time(self):
         alert = alarm_text(alarm_event(), [INGRESS], PREFIX)
-        self.assertEqual(alert, "Family · Email bounce rate · ALARM · 2026-01-02T03:05:06+00:00")
+        self.assertEqual(alert, "Family production · Email bounce rate · ALARM · 2026-01-02T03:05:06+00:00")
         self.assertNotIn(PRIVATE, alert)
         self.assertNotIn(ACCOUNT, alert)
 
     def test_new_alarm_names_use_a_fixed_label(self):
+        self.assertTrue(alarm_text(alarm_event(), [INGRESS], PREFIX, "backup").startswith("Family backup · "))
         alert = alarm_text(alarm_event(name="family-prod-owner-local-detail"), [INGRESS], PREFIX)
         self.assertIn("Service alarm", alert)
         self.assertNotIn("owner-local-detail", alert)
@@ -113,7 +114,7 @@ class AlarmTests(unittest.TestCase):
         self.assertIsNone(alarm_text(event, [INGRESS], PREFIX))
         self.assertEqual(
             alarm_text(event, [INGRESS, HEALTH], PREFIX),
-            "Family · Telegram delivery failures · ALARM · 2026-01-02T03:05:06+00:00",
+            "Family production · Telegram delivery failures · ALARM · 2026-01-02T03:05:06+00:00",
         )
 
     def test_email_publishes_only_fixed_subject_and_normalized_message(self):
@@ -128,7 +129,7 @@ class AlarmTests(unittest.TestCase):
         client = Mock()
         sdk = Mock(return_value=client)
         env = {"CHANNEL": "email", "EMAIL_TOPIC_ARN": EMAIL, "INPUT_TOPICS": json.dumps([INGRESS, HEALTH]),
-               "ALARM_ARN_PREFIX": PREFIX}
+               "ALARM_ARN_PREFIX": PREFIX, "ACCOUNT_NAME": "production"}
         with patch.dict(sys.modules, {"boto3": SimpleNamespace(client=sdk)}), patch.dict(os.environ, env, clear=True):
             with patch("builtins.print") as log:
                 handler(alarm_event(), None)

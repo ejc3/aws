@@ -135,15 +135,43 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family staging: looking, and testing a release
+
+Two roles in the Family account do the everyday work on staging, so that `family-terraform` (administrator there) stays for
+reviewed Terraform applies (`family-stage-operator-roles.tf`). Only the owner's nextjs-ct container, and the host it runs
+on, can take them.
+
+- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, and the logs of the task
+  and of the release function. It changes nothing.
+- **`family-stage-release`** also registers and deregisters task definitions of the family `family`, points that one service
+  at one, and passes the task's own two roles. It reads no logs. **Whoever holds it decides what staging's task runs, so it
+  reaches what that task can, indirectly: staging's secrets, its database and its mail.** IAM can't prevent that. Don't give
+  it to anyone who may not see them. It can also change the service's count, deployment settings and network. Register a
+  definition without tags, and name its full ARN with the revision when you update the service.
+
+Neither can itself read secrets, Terraform's state or the database, move the release tag, open a shell in the task, or reach
+production. Staging's outside alarms are in this repository's account, readable there without either role.
+
+```bash
+A=$(aws ssm get-parameter --name /infra/family --query Parameter.Value --output text | jq -r .account_id)
+# The container's own credentials, as a profile to start from; it has no instance metadata.
+aws configure set profile.box.credential_process "env -u AWS_PROFILE aws configure export-credentials --format process"
+aws configure set profile.family-stage-read.role_arn "arn:aws:iam::${A}:role/family-stage-read"
+aws configure set profile.family-stage-read.source_profile box
+aws --profile family-stage-read --region us-west-1 ecs describe-services --cluster family --services family \
+  --query 'services[0].deployments[].[status,rolloutState,failedTasks,taskDefinition]' --output table
+```
+
 ### Family key broker (A7)
 
 A7 is a step of the Family production plan (`docs/family/PRODUCTION.md` in dolphin-labs-hq/dolphin-labs; A1 there is
 the production accounts, A6 the alert topic, K1 the identity service's first deployment). `family-key-broker.tf`
 holds, per environment, in that environment's own account: the KMS key that encrypts ("wraps") the root keys of
-Family's identity instance, the federation provider and the one role allowed to use the key, and two service control
+Family's identity instance, a second one that people are found by (the instance stores a fingerprint of an address,
+never the address), the federation provider and the one role allowed to use the keys, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
-Production adds a replica in the recovery Region and an alarm in both Regions. Staging is wired and off; production is
+Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is
 a second call of the same module, added after A1 (the file's header shows it).
 
 An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
@@ -165,6 +193,76 @@ attached to that environment's account only. No principal in the account can del
 policies and the guards both refuse it, and only the management account can lift a guard. Never rename or recreate an
 environment's administering role. AGENTS.md, "The Family key broker", has the checks after an apply and the
 break-glass steps.
+
+### Family key locks
+
+`family-key-locks.tf` holds the locks on the keys that Family's identity service stores (`docs/family/KEY-COPIES.md` in
+dolphin-labs-hq/dolphin-labs). Each key is encrypted once more under a random lock, and the locks are in two DynamoDB
+tables and nowhere else, one in us-west-1 and one in us-west-2. The service destroys a key by wiping its lock, so
+these tables must keep nothing of a wiped lock: no stream, point-in-time recovery, backup, replica or expiry. One role
+may read or write a lock, one at a time. A service control policy holds all of this against the account's own
+administrators, this repository's administering role included. A resource control policy refuses everyone outside the
+account, whatever a table's own policy says. AWS exempts the roles it links to its own services from such policies; the
+tables' own policies still refuse those every read and write. That kind of policy has to be on for the
+organization first ("Organization policy types"), as a change of its own.
+
+It is on wherever the environment's key broker is on, whose federation provider it trusts. Two things outside its own
+file come with it: the staging account's guardrail admits DynamoDB in us-west-2 for this one table, and the
+organization's trail records every read and write of a lock (the lock's id, never the lock).
+
+1. Apply it with the key broker, or after, so its federation documents are already public. Apply the account's guardrail first
+   (`-target=module.family_account.aws_organizations_policy.guardrails`), and wait until it holds: as the administering
+   role, `aws dynamodb describe-table --region us-west-2 --table-name family-stage-key-locks` must answer
+   `ResourceNotFoundException`, several times in a row, and not `AccessDeniedException`. Then apply the rest. A table
+   made while the old guardrail still held in places can be saved as tainted, and `prevent_destroy` then stops every
+   plan. If that happens, check the table as in step 3, then run `terraform untaint` on it.
+   If a first try stopped after a table was made, `describe-table` answers `ACTIVE` for it instead: that also shows that the
+   guardrail holds. Check it as in step 3, see that `terraform state list` has it (import it if not), and apply again.
+2. Give the service the `family_key_locks` output: `AWS_LOCKS_ROLE_ARN`, `AWS_LOCKS_TABLE` and `AWS_LOCKS_REGIONS` in
+   `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Its deploy refuses KMS settings without them.
+3. Check, in both Regions, that `aws dynamodb describe-table --table-name family-stage-key-locks` shows deletion
+   protection and no stream, that `describe-continuous-backups` shows point-in-time recovery `DISABLED`, and that these
+   are refused to the administering role: `scan`, `get-item`, `update-table`, `update-continuous-backups`, `create-backup`,
+   a `transact-write-items` with a condition check, and `iam update-assume-role-policy` on the role. Check that the
+   audit bucket has this account's events for the two tables, and, from the management account, that `aws organizations
+   list-policies-for-target --target-id <account> --filter RESOURCE_CONTROL_POLICY` lists `family-stage-key-locks-outsiders`.
+
+The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
+reviewed change. Losing both loses every key they lock.
+
+### Family key copies
+
+`family-key-copies.tf` holds the copies of the keys that Family's identity service stores, outside Cloudflare
+(`docs/family/KEY-COPIES.md` in dolphin-labs-hq/dolphin-labs, step 4). The service writes each copy sealed, as a new
+object in one bucket, and one line a minute to one log. Staging's copies are in Family's staging account; production's
+will be in the backup account. So staging does not show that a restore works with the main account gone.
+
+A copy is locked for 10 days, and nobody can remove it before. No copy may be kept longer than the design says either, so
+there is no replica, no backup and no legal hold, and nobody lengthens a copy's lock. A service control policy refuses those to
+everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
+new copies among them, by a reviewed apply.
+
+It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
+
+**Don't switch it on, or have the service write, before the purge and the recovery key are here.** Until then only S3's
+own lifecycle rules would end a copy, and they have no deadline.
+
+1. Apply with the variable set. The guard comes first, then the rest.
+2. Give the service the `family_key_copies` output, by a pull request in dolphin-labs.
+3. Check that `aws s3api get-object-lock-configuration` says COMPLIANCE and 10 days, and that these are refused to the
+   administering role: `put-object` under `copies/`, `get-object`, `delete-object` with and without a version,
+   `put-object-retention`, `put-object-legal-hold` and `put-bucket-replication`. A refusal counts only beside the same
+   call being allowed where it should be: the service's first copy arrives.
+
+### Family identity mail
+
+`family-identity-mail.tf` makes the role with which Family's identity service sends its sign-in codes on staging. It may make
+one call, `ses:SendEmail`, from the one address that Family's API sends from today (`family-account.tf`, `email_sender`). The service
+takes the role with the federation token it already has for its key and its locks, so there is no credential to place.
+
+1. Apply it any time after the key broker. It adds a role and its policy, and changes nothing that exists.
+2. Give the service the `family_identity_mail` output: `AWS_MAIL_ROLE_ARN`, `AWS_MAIL_REGION` and `MAIL_FROM` in
+   `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Until then it sends nothing.
 
 ### Family web staging
 
@@ -188,6 +286,54 @@ The workflow stops before deploying if a required input is missing. The browser 
 the Worker with its existing hostname-scoped Access service token. It then signs in to Family
 with the synthetic review account, verifies household membership and cleans up the changes it makes.
 
+### Family staging's checking account
+
+`family-stage-check-account.tf` makes one synthetic account that checks of Family's staging sign in with, the way a person
+does (dolphin-labs `docs/family/PRODUCTION.md`, "Staging's checking account"). Its address and its code are made by
+Terraform, here. **They are never typed, shown, or put in a file, a pull request, a log or a chat:** every step below moves
+them through a pipe. No address is opened by any of this, and none of it concerns the remote MCP server.
+
+Do these in order, from a jumpbox except where it says otherwise. Step 1 can be done at any time: the account has no use until staging runs a release with
+dolphin-labs #7813. Steps 2 to 4 need that release, since the container's setting and the script are part of it.
+
+1. Apply this repository. It makes the account: `family-stage/check` (administration only), and the secrets
+   `FAMILY_STAGE_CHECK_ADDRESS` and `FAMILY_STAGE_CHECK_CODE` in dolphin-labs' main-only `cloudflare-deploy` environment, where both
+   checks run.
+2. **Not from a jumpbox:** Family's stack is applied from the owner's nextjs container or the Arm metal box, and no other machine
+   may. In a dolphin-labs checkout there, add `check_account = true` to `apps/family/.private/family.tfvars` and run
+   `apps/family/scripts/apply.sh family`. It makes the container `constellation/nonprod/family-check` in the Family account,
+   lets the API's task read it, and restarts the API. Until step 3, `/healthz` says `"checkAccount":"misconfigured"`, and
+   everything else works as before.
+3. Give the API the account:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+       --role-session-name family-check --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   account() { aws secretsmanager get-secret-value --region us-west-1 --secret-id family-stage/check --query SecretString --output text; }
+   account | jq -ce 'select(.FAMILY_CHECK)' | tr -d '\n' | family secretsmanager put-secret-value --region us-west-1 \
+     --secret-id constellation/nonprod/family-check --secret-string file:///dev/stdin --query Name --output text
+   ```
+
+   Within 30 seconds, `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .checkAccount` says `"on"`.
+4. Make its household, once. From the same shell, with the dolphin-labs checkout's path in `DOLPHIN`:
+
+   ```bash
+   account | jq -r .FAMILY_CHECK | python3 "$DOLPHIN/apps/family/scripts/family-check-household.py"
+   ```
+
+   It says `made`. Run again, it says `already there, left as it is`, and changes nothing.
+
+**To change its code** (someone learned it, say), run `terraform apply -replace='random_password.family_stage_check_code'`, then
+step 3. The old code stops within 30 seconds, and whoever is
+signed in with it is out within three hours. **What they paired stays:** in the checks' household, remove any screen, home bridge or
+publish token that no check made. The address is of no use
+without the code, so leave it: the household is that address's.
+
 ### Family's calendar connections (production)
 
 `family-connect.tf` prepares `family-connect.dolphin-labs.dev`, the host of Family's connection Worker (dolphin-labs
@@ -199,6 +345,64 @@ encryption in place. Then check from outside, signed out, that:
 1. `/robots.txt` answers 200 and allows `/google/notifications`;
 2. `/google/callback` with a made-up `state`, and `/google/notifications` with a made-up token, are refused by the Worker, not by a login page;
 3. `/`, and any path under those three, never reach anything: a login page or the Worker's 404.
+
+### Family staging identity
+
+`family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,
+`https://family-identity-stage.dolphin-labs.dev`. All of it is behind Access except the two documents AWS reads to verify
+the key broker's tokens. dolphin-labs deploys the Worker's code from `main`, closed: it has no account, sign-in or key
+route, so it holds nobody's data.
+
+Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identity` run has made the Worker:
+
+1. Apply as usual. The plan imports the Worker's URL switches (off), and adds the hostname, two Access applications, two
+   policies, a service token, the secret container `workers-stage/family-identity`, and two secrets and a variable in
+   dolphin-labs' `cloudflare-deploy` environment. It changes nothing that serves. If the Worker does not exist yet, the
+   import fails: wait for the deploy and plan again.
+2. Make the signing key and load it into the Worker. The key is never shown:
+
+   ```bash
+   node scripts/family-identity-stage-key.mjs
+   scripts/workers-stage-secrets.sh family-identity
+   ```
+
+3. Check it from outside, with no credential. The two documents answer 200, and everything else goes to the sign-in:
+
+   ```bash
+   H=https://family-identity-stage.dolphin-labs.dev
+   for p in /aws-federation/.well-known/openid-configuration /aws-federation/.well-known/jwks.json / /health /v1/me; do
+     curl -sS -o /dev/null -w "%{http_code} $p\n" "$H$p"
+   done
+   # Paths that climb out of a public one. None may answer 200 or 503:
+   for up in '\..' '/..' '/%2e%2e'; do
+     curl -sS --path-as-is -o /dev/null -w "%{http_code} $up\n" "$H/aws-federation/.well-known/jwks.json$up$up$up/health"
+   done
+   ```
+
+4. Run dolphin-labs' `deploy-family-identity` workflow again. Its check now runs against the hostname and fails closed.
+
+**Later, before dolphin-labs opens the first route there:** the key that people's app tokens are signed with, beside the federation
+key, which stays as it is.
+
+```bash
+node scripts/family-identity-stage-key.mjs app-token &&
+  scripts/workers-stage-secrets.sh family-identity &&
+  npx --yes wrangler@4.147.0 secret list --name family-identity-stage   # names only: both keys
+```
+
+The first command makes nothing while the service that is deployed doesn't know the key yet, since its check would then refuse every later
+deploy, nor while a deploy is running, which could lose it. Then try again later. If a deploy started in between, list the names again after it,
+and load again if one is missing.
+
+It opens nothing by itself: which routes exist is a setting in dolphin-labs.
+
+**The same for the key that signs the copies of Family's encryption keys,** once the copies are to be switched on: `copies` in place of
+`app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
+copy is the service's own. Asked again, it prints it again and makes nothing.
+
+Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
+the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
+alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
 
 ### Family staging MCP
 
@@ -217,7 +421,7 @@ two switches. Both are false, so merging and applying creates nothing. Flip them
 
    ```bash
    FAMILY=$(terraform output -json family_terraform | jq -r .account_id)
-   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::$FAMILY:role/OrganizationAccountAccessRole" \
+   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::${FAMILY}:role/OrganizationAccountAccessRole" \
      --role-session-name family-service --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
    aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/family-mcp \
      --query SecretString --output text | jq -c '{FAMILY_SERVICE_SECRET}' |
@@ -241,6 +445,36 @@ that approval. Remove the scratch fixture afterwards.
 To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes first, then the hostname. The first
 switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
 `terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
+
+### Lights staging MCP
+
+`lights-mcp-stage.tf` prepares Lights' remote MCP Worker, `lights-mcp-stage` (dolphin-labs `apps/lights/mcp`), so that AI
+agents can use the staging site as the person who connects them.
+
+1. **Apply** (`lights_mcp_stage_enabled` is on). It creates the Access for SaaS (OIDC) application, which admits the family
+   allowlist (`cc_games_allowed`) only, the `lights-mcp-stage-oauth` KV namespace with its id as `LIGHTS_MCP_STAGE_KV_ID`
+   in dolphin-labs' main-only `cloudflare-deploy` environment, and `workers-stage/lights-mcp` (administration only, every
+   value Terraform's). Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false. Then
+   run `scripts/workers-stage-secrets.sh lights-mcp`. It refuses the load unless all eight names are present.
+3. Check the OAuth gate before routing: the application's only policy is `cc_games_allowed`, and a browser signed in
+   outside the allowlist is refused at the application's authorization URL.
+4. **`lights_mcp_stage_routed = true`**, apply. The hostname `lights-mcp-stage.dolphin-labs.dev` goes to the Worker, then an
+   exact-host Access bypass. The site's container gains `LIGHTS_MCP_URL`: run `scripts/workers-stage-secrets.sh lights`
+   after a site deploy has finished, and `/api/health` says `agentServer: on`. The deploy environment gains
+   `LIGHTS_MCP_STAGE_URL`, so start dolphin-labs' workflow again (`gh workflow run deploy-lights-mcp.yml --ref main`): its last
+   step asks the server from outside and must pass.
+
+Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the site's "Connect an Agent" lists the
+houses of the person who signed in and no other.
+
+To withdraw it, take the address off the site first, once no site deploy is running: `wrangler secret delete
+LIGHTS_MCP_URL --name lights-stage`, with the wrangler version, account id and token that `scripts/workers-stage-secrets.sh` uses
+(the loader never deletes a name). `/api/health` then says `agentServer: off`. Set `lights_mcp_stage_routed = false` and apply straight
+after: until then the container still holds the name, and loading `lights` would put it back.
+The first switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
+`terraform apply -replace=random_password.constellation_lights_service`, then load `lights`, `lights-mcp` and
+`constellation-mcp` with `scripts/workers-stage-secrets.sh`, one after the other.
 
 ### Family production sign-in email
 
@@ -337,17 +571,30 @@ one slot, and AWS refuses that when the account's `UnreservedConcurrentExecution
 accounts can start with a quota that low: if so, raise "Concurrent executions" in Service Quotas first.
 
 **Database snapshots.** A release that changes the database script takes a snapshot first. `family-prod-snapshot-expiry`
-runs twice a day. It deletes direct snapshots of `family-prod` with the workflow's reserved
-`family-prod-predeploy-<run>-<attempt>` names after 7 days. Use a different name for a manual backup.
-The cleanup retains copies and snapshots of other instances for operator review. A day without a clean run
-raises its alarm. A run fails if a release-named snapshot passes seven days and RDS metadata cannot confirm
-its origin or deletion fails. It also fails if a snapshot lacks its original creation time, if another manual
-snapshot holds data older than 28 days, or if a snapshot came from a restored
-database whose rows may predate the restore. If a restored database takes over the `family-prod` name,
-reconcile pending deletions against the restore point before resuming releases. RDS snapshot times
-alone cannot establish the age of restored rows. Give snapshots copied outside `us-west-1` their
-own deletion deadline to meet the 37-day promise. It reaches the owner through `family-alerts`, so turn
-`family_prod_alerts_enabled` on before production holds real data.
+runs twice a day and ends every manual snapshot:
+
+- **A release's own** (`family-prod-predeploy-<run>-<attempt>`) is gone when it is 7 days old.
+- **A direct manual snapshot** gets notice as its fifth day begins and again in the next scheduled run. If the function was down, it still gives two days. Take
+  one only for a change in progress: point-in-time recovery covers the last 7 days.
+- **Same-region manual copies** expire with their original snapshot, including copies of copies. A late copy gets only the
+  notice time left. A copy already due gets notice and is deleted in the same run unless held. RDS preserves
+  `OriginalSnapshotCreateTime` across copies. If that time is missing and RDS identifies a copy, cleanup reports an error
+  for immediate source verification. If neither the original time nor a source is available, the unknown-age alarm calls
+  for the same verification and the ordinary manual cleanup remains a backstop based on the local timestamp.
+- **To hold one for a real incident,** tag it `family-snapshot-hold` with the reason as the value. A tag with no reason holds nothing.
+  RDS has no deletion protection for snapshots, so this is the only hold. `family-prod-snapshot-held` then fires twice a day.
+  **The hold ends by itself when the snapshot is 28 days old,** and it is deleted: past that, it would keep what people deleted beyond
+  the 37 days Family promises. While one is held it already keeps a connected calendar's events past their 14.
+- **Only the owner may keep one longer,** decided during the incident: add the tag `family-snapshot-owner-until` with the last day, as
+  `YYYY-MM-DD`, and write the decision down in the incident's issue. The function cannot tell who set a tag. A value that is no
+  date keeps the snapshot and fails every run until it is put right.
+- **A snapshot of another database with a known original date** can contain older restored rows. It expires on the original
+  seven-day schedule unless the owner supplies both the incident reason and an explicit end date based on the restore point.
+  `family-prod-snapshot-unknown` reports it twice a day. If a restored database takes over the `family-prod` name, reconcile pending
+  deletions against the restore point before resuming releases.
+
+A day without a clean run raises `family-prod-snapshot-expiry`. The alarms go to `family-alerts`, and the function cannot be
+switched on without it.
 
 Before the first release, check:
 
@@ -355,6 +602,9 @@ Before the first release, check:
 - The production workflow on `main` can assume `family-prod-api-ci`. A branch, and another workflow that names the
   environment, are refused.
 - `family-prod-snapshot-expiry` runs clean when invoked by hand, and its alarm names the `family-alerts` topic.
+- **A hold is seen.** On synthetic data, take a snapshot named `family-prod-predeploy-<run>-<attempt>`, tag it
+  `family-snapshot-hold` with a reason, invoke the function, and see `family-prod-snapshot-held` arrive. If it does not,
+  verify tag access and alarm delivery before enabling releases. A failed tag lookup leaves the snapshot in place and fails the run.
 - The function has one reserved slot, and a synchronous `{"action":"barrier"}` returns `{"phase":"drained"}`.
 - In the rollback drill, asking ECS for the revision it already runs returns the existing deployment's ID and restarts
   nothing. The broker relies on that when it recovers an unanswered release.
@@ -420,28 +670,53 @@ public path application after the authenticated responses match the two digests.
 
 The jumpbox can enable `family_production_tunnel_enabled` in a reviewed change
 after production account setup (A1) and the owner's provisioning approval (W2).
-The switch defaults off. Enabling it creates the remote-managed tunnel and
-writes `TUNNEL_TOKEN` to `family-prod/prod/tunnel` in the production account.
-Once the secret version exists, the `ingress` object in `/infra/family-prod`
-contains the declared hostname and secret name only. The designated production
-jumpbox uses the secret name for the app stack's reviewed
-`production.tunnel_secret_name` input (O3). The app stack grants its task
-execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
+The switch defaults off. Enabling it creates two remote-managed tunnels, one for the
+API and one for the sync server, so that a release of one doesn't interrupt the
+other. Their `TUNNEL_TOKEN`s go to `family-prod/prod/tunnel` and
+`family-prod/prod/sync-tunnel` in the production account.
+Once the secret versions exist, the `ingress` object in `/infra/family-prod`
+contains the two declared hostnames and secret names only. The app stack (O3) takes
+both secret names and runs a connector for each: `ingress.tunnel_secret_name` is its
+reviewed `production.tunnel_secret_name` input, and `ingress.sync_tunnel_secret_name`
+is the sync service's. It grants its task execution roles access to those secrets.
+**The switch waits until the app stack has the second connector** (dolphin-labs-hq/dolphin-labs#8006): with
+only the first, no client could sync, since the API's tunnel carries no sync connection. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
-and `/healthz` to the API, returns HTTP 404 for `/family/native/` and
-`/family/zero/`, and sends the remaining paths to zero-cache. The last rule
-returns 404 for other hosts. Staging and the pinned legal Worker keep their
+and `/healthz` to the API. Every other path is a 404, and so is one that isn't in its plain form
+(with `.` or `..` for a segment, or a backslash). On
+`family-live.dolphin-labs.dev`, only the sync connection (`/sync/v<number>/connect`)
+and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
 
-The production hostname follows the preview wildcard during connector
-preparation. DNS cutover, rate limiting on `/family/v1/native/`, and public
-activation require the owner's Access decision and a separate reviewed
-Terraform change applied by the jumpbox. After authorized rollout, verify
-HTTP 200 and Family enabled at `/healthz` from networks outside the cloud over
-IPv4 and IPv6, and HTTP 404 at `/family/native/login`. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
-Disabling the switch is an owner-approved teardown. The jumpbox stops the
+**Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
+`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
+hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
+their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
+
+- the provider token gets Zone WAF write on this zone;
+- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one, it is imported first;
+- no preview on the dev box is published as `family-api` or `family-live`, and none is while the records spread, since both names led there.
+
+After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
+
+- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404,
+  and so is `curl --path-as-is` with a path that isn't in its plain form;
+- `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
+- another name under `dolphin-labs.dev` still asks for the previews' sign-in;
+- more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
+
+The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
+by which the API knows the visitor. So before the website's sign-in opens in production, those calls move to `/family/v1/site/email/`, outside the limit, which the API
+serves only with that signature and limits for each visitor (planned in dolphin-labs, not there yet). Staging's website shares one count from the day of the switch.
+
+To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
+whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
+
+Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets
 Manager keeps the secret pending deletion for seven days. To reprovision
 during that window, the jumpbox follows a reviewed recovery plan to restore
@@ -982,12 +1257,13 @@ its journal, its two terminated m8gd.metal-24xl builders and its manifest (`"tra
 one arm64 image, the build record and every boot proof), copies its store to
 `factory/<input>/renders/store/` and its image to us-east-1, then moves
 `/fcvm-fleet/ami-release-renders` (`renders_amis` names the us-west-2 original and the us-east-1
-copy) and, once the renders host class exists, that class's launch template, under the same lock
+copy) and, once the renders host class exists, that class's launch template and the Starts host
+class's (the same image in another role, `AGENTS.md` "Starts host"), under the same lock
 and image-only template transaction as the pair. It never reads or writes the pair's pointer, copy
 record or templates, and the pair's publication never touches the renders track's. A critical
-renders release terminates renders hosts on an older image. Retention removes only the track's own
-copies and keeps its active and previous release and its template's image. A failed renders
-publication rolls its template back and leaves the previous renders image live.
+renders release terminates renders and Starts hosts on an older image. Retention removes only the
+track's own copies and keeps its active and previous release and its templates' image. A failed renders
+publication rolls its templates back and leaves the previous renders image live.
 
 The first production AMI seed runs under Terraform's backend lock. Before writing the pointer,
 the enabling apply rechecks the planned staging release version and describes the current and
@@ -1340,7 +1616,7 @@ ordinary API tasks outside the dump and recovery administration roles.
 | Copy | AWS owner and region | Retention and use |
 | --- | --- | --- |
 | RDS automated snapshots and transaction logs | `family-prod`, `us-west-1` to `us-west-2` | Seven-day automated-backup retention in Oregon. W6 restores in Oregon from the replicated automated-backup ARN, which is different from the production DB ARN. |
-| Nightly PostgreSQL dump and checksum manifest | `family-backup`, `us-west-1` inbox replicated by S3 to `us-west-2` | Both buckets are versioned, bucket-owned and locked in compliance mode for 28 days. The backup account owns both regional keys and the S3 replication role. |
+| Nightly PostgreSQL dump and checksum manifest | `family-backup`, `us-west-1` inbox replicated by S3 to `us-west-2` | Both buckets are versioned, bucket-owned and locked in compliance mode for 21 days. `family-backup-dump-purge` deletes each version when its lock ends. The backup account owns both regional keys and the S3 replication role. |
 | Erasure ledger | `family-backup`, DynamoDB in `us-west-1` and `us-west-2` | Each replica has deletion protection and point-in-time recovery. The time-to-live attribute is `expiresAt`. O4 sets it beyond the longest recoverable database copy and keeps only keyed hashes and metadata. |
 
 Enable the dump storage only after the A1 production and backup accounts exist.
@@ -1362,7 +1638,22 @@ Fail visibly if the dump exceeds S3's 5 GB single-request limit.
 Start with synthetic content. Object Lock cannot be disabled after creation,
 and compliance retention cannot be shortened. Replicas keep the source
 version's lock and use the Oregon dump key. Replication is asynchronous and
-excludes delete markers. Lifecycle cleanup can outlast the lock.
+excludes delete markers.
+
+**How a dump ends.** S3 gives lifecycle rules no deadline, so they are the second line. `family-backup-dump-purge` runs
+every 6 hours and deletes each version, in both Regions, by its id once its 21 days are over. No other role may delete one.
+`family-backup-dump-watch` can only list. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
+old, `family-backup-dump-unwatched-<region>` when nothing has looked for a day, and `family-backup-dump-purge-failed`
+when no run of the purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the
+dump is gone about 29 days after they asked, and an alarm leaves about a week. An upload that never finished is no version, and
+only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
+
+**Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
+with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. The same switch gives
+the account a monthly budget of $10, which mails the owner at 80% spent and when the month looks like going over it. With
+everything on but the dumps themselves, the account comes to about $8, so the mail at 80% then comes in ordinary months. The number is
+raised in review for that, and again when the copies of the encryption keys come to this account. Before anything real is
+stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
 
 The RDS storage key decision remains open on
 [Family A7](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585).
@@ -1399,6 +1690,21 @@ for RDS and the backup-account jumpbox role for the dump. Drill tasks get
 scratch credentials and a scratch token key. Disable SES, Apple sign-in,
 review access and external notifications. Record the date, commit and
 outcomes, then verify removal of scratch instances, snapshots and secrets.
+**Name every restored test database `family-scratch-<date>`,** with deletion protection off and automated backups kept for 0 days.
+In both accounts and both Regions, `family-scratch-expiry` marks one when it is 12 hours old, says so with
+`family-scratch-ending-<region>` then and an hour later, and deletes it 12 hours after that mark, for good and with no final snapshot. If the function
+was down, it still marks first and waits. `family-scratch-left-<region>` fires if one is still there.
+**If a test copy has to become production, turn on deletion protection first.** Before serving traffic, name it under its
+Region in the expiry module's `production` map in the affected account. In the backup account, do this before taking any
+backups to remove the expiry function's permission to delete retained backups, and detach `family-backup-takes-no-snapshot`.
+When the expiry function observes a protected scratch database, it invalidates any prior deletion notice. It never deletes a
+protected database, one with no date, or any other name: after a real disaster the restored database is production. It
+reports that one until `production` in `family-production-copies.tf` names it. It also reports automated backups kept from a deleted
+database. In the backup account it deletes those of a scratch database at once. In the production account it cannot tell them from
+production's own by permission, so a person deletes them. Until then they last as many days as the database's retention said. The same alarm
+fires if production's own automated backups, in either Region, are set to go back more than 7 days, or really go back more than 9. `family-scratch-left` speaks only when it starts, so a second database left in the same Region raises no new
+one: look at the list. No snapshot can be shared, exported, or copied to another Region or to AWS Backup, and the backup account takes none.
+Delete a test database there with no final snapshot and without keeping its automated backups.
 The production service stays isolated from the drill.
 
 Record these results before public traffic:
@@ -1422,15 +1728,21 @@ Record these results before public traffic:
    household encryption is in use, verify key-store recovery and reapply key
    destruction before serving. Time recovery through a passing isolated API
    and Zero smoke. Keep traffic off if the key or coverage is unavailable.
-4. Record actual permanent version removal in both dump buckets. S3 Lifecycle
-   eligibility is asynchronous and AWS gives no deletion deadline. Keep the
+4. Record actual permanent version removal in both dump buckets. Keep the
    [privacy release](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3589)
-   held until the owner approves and verifies a deadline control run by the
-   backup account. Its new permission for exact, unlocked versions in the two
-   dump prefixes needs review. The Oregon SCP currently denies version
-   deletion. Measure from upload to permanent removal of a synthetic version by
-   ID without accepting a delete marker as proof. Simulate a missed cleanup and
-   verify the overdue-version alert and the control's own failure alert.
+   on hold until the owner verifies the results below and approves the backup account's deletion control.
+   Upload a synthetic dump and measure from its upload to the
+   permanent removal of that version by ID in each Region. A delete marker is no proof. Then
+   check that the purge is refused a version that is still locked, and that another
+   role is refused one that is not. Then test each alarm by itself, on synthetic data, and let
+   it return to OK before the next: `aws cloudwatch set-alarm-state` shows that each one
+   reaches the owner on both channels. With a synthetic dump past its lock still there, take away
+   the purge's permission to delete, and see `dump-purge-failed`. Switch off the watcher's schedule,
+   and see both `dump-unwatched`. For
+   `dump-overdue`, run a test copy of the watcher alone with `OVERDUE` set to one hour, over a
+   synthetic dump two hours old whose lock still holds, and see a count above 0 for each
+   bucket before the alarm. Also check that an administrator's copy of a dump, inside the
+   bucket or between the two, is refused, and that replication still arrives.
 
 [AWS RDS cross-region backup support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.RDS_Fea_Regions_DB-eng.Feature.CrossRegionAutomatedBackups.html)
 and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/how-to-set-lifecycle-configuration-intro.html)
@@ -1854,8 +2166,14 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   app (Chrome above all: a relaunch can sign App Store Connect out).
 - **`mac-build`**: at most two heavy builds at once (`MAC_BUILD_SLOTS`). Shims named `swift`, `xcodebuild` and
   `xcrun` send `swift build|test|run`, xcodebuild actions and their `xcrun` forms through it, so every agent's builds
-  take a slot without asking; a third waits and says so once. `mac-build --status` shows who holds the slots. Four
-  parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`.
+  take a slot without asking; a third waits and says so once. Waiting builds go first come, first
+  served; a place in line ends with its build. `mac-build --status` shows who holds the slots and who waits (a build
+  stopped for two minutes is left out). Four
+  parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`. `simctl boot` (and
+  `simctl bootstatus -b`) takes a slot too, held by a small background process until that simulator is shut down, the
+  scripts that booted it have ended, or no build has used it for 30 minutes. That script's own builds run in the same slot, one
+  at a time. Not counted: a simulator that `xcodebuild` boots itself and leaves up, one opened in Simulator.app, and
+  tools called by full path (`/usr/bin/xcrun`).
 - **`mac-device`**: a reservation for the attached iPhones. `mac-device take <udid|name> --owner TEXT --minutes N`, `release`, and
   `--status`; one file per phone in `~/agent-work/devices/`, written under a lock, expiring by itself; only the holder releases.
   `mac-device health` (run hourly by `mac-agents-md`, #1366) lists the devices with a 60-second limit; when
@@ -2558,6 +2876,13 @@ build slots with `scripts/mac-setup.sh mini` from either client. New SSH shells 
 For other heavy commands use `mac-build COMMAND ...`. The host shares physical memory with both Tart
 VMs. Limit SwiftPM to two build workers initially and inspect `mac-build --status` before a large build.
 
+The CI VM shares the host's cores as well, so while a CI job runs in it only one host build starts at a time; with no
+CI job, two. `mac-build` asks the VM itself (`tart exec`, about 5 seconds, only when a second build wants to start), and
+no clear answer counts as a CI job. A build that runs already is never stopped, so a CI job can still start beside two.
+`mac-setup.sh mini` writes the VM's name to `~/.config/mac-setup/ci-vm`; a Mac without that file has two slots.
+On 2026-12-22 the mini reached a load of 487 with both slots taken, a simulator booted outside them and a CI job in
+the VM, and a merge batch's simulator did not start within 5 minutes.
+
 The same setup installs the iOS app toolchain on the host (`scripts/mac/ios-toolchain.zsh`: Node, pnpm,
 XcodeGen, Ruby 3.3 and CocoaPods, each pinned, under `~/agent-tools`; `source ~/agent-tools/env.zsh`) and
 writes the machine's `~/AGENTS.md` (`~/CLAUDE.md` links to it) from `scripts/mac/mini-AGENTS.md` and what is
@@ -2565,7 +2890,7 @@ on the machine: the toolchain, the attached iPhones and the development-signing 
 A LaunchAgent rewrites it hourly, so its device list stays current. It says how to sign a device build
 here (the login keychain refuses SSH sessions), and that a real-device check is the agent's to run on the
 attached phones (`devicectl` does not list App Store or TestFlight apps). After a merge that changes
-`scripts/mac-setup.sh` or `scripts/mac/`, the PR watch re-runs `scripts/mac-setup.sh mini` on fcvm-arm (the
+`scripts/mac-setup.sh`, `scripts/mac/` or `scripts/claude-allow-bash-hook.*`, the PR watch re-runs `scripts/mac-setup.sh mini` on fcvm-arm (the
 jumpbox has no route to the mini).
 
 Give each task its own checkout and build products. To build an exact committed Swift package from a
@@ -3182,30 +3507,87 @@ by then, the project is published again. It runs on every setup run, in `setup-s
 the health check, and nightly from `ndev-prune.timer`; `sudo ndev-prune` runs it
 immediately. DNS needs nothing because each zone has a single wildcard record.
 
-**Hourly disk cleanup.** At 30 minutes past each UTC hour, `nextjs-worktree-prune.timer`
-checks the disk for the host's `ubuntu` account and every running Next.js account
-container. After downtime, it resumes at the next half hour. A shared lock prevents
-overlap with a manual cleanup.
-It checks for merged linked Git worktrees only when at least 90% of blocks or
-inodes are unavailable, or fewer than 20 GiB are available. It removes the oldest
-eligible worktrees across the accounts it could fully rank, then stops when
-space recovers. If an account cannot be ranked, the job leaves it untouched,
-logs its name and reports the run as incomplete. For a failed account listing,
-`sudo journalctl -M <account> -t nextjs-worktree-prune-worker` on the host shows
-the worker check that failed. Omit `-M <account>` for the host's `ubuntu` account.
-The job checks for running processes in each account's filesystem and runs Git
-as the worktree owner, rechecking eligibility before removal. It keeps main
-checkouts, branches, interactive or locked worktrees, worktrees in use, and
-worktrees with local files or changes. Merge evidence must come from the
-upstream default branch or a verified GitHub merge of a PR whose final head is the worktree head or
-descends from it (the branch moved on after the worktree's last commit).
-`sudo nextjs-worktree-prune` previews the job without removing anything. The
-dedicated SSM association installs the timer without rerunning Next.js setup
-or starting cleanup during installation.
-fcvm-metal-arm runs the same job for its `ubuntu` account only, as
-`fcvm-worktree-prune.timer` (`--host-only`: no containers, no `machinectl`), from
-its own association; `sudo fcvm-worktree-prune --host-only` previews it there.
-There the worktree pass also retires (`--retire`). A worktree may hold ignored
+**Hourly worktree cleanup.** At 30 minutes past each UTC hour, `nextjs-worktree-prune.timer` retires
+finished linked Git worktrees of the host's `ubuntu` account and of every running account container, at
+most 20 per account per run, oldest first. It does this on every run, so the disk does not have to fill first.
+
+*Nothing goes until a person says so.* `nextjs_worktree_removals_approved` in `nextjs-worktree-prune.tf` is `"no"`.
+While it is, the job watches and lists, and never moves or deletes anything: no worktree, no build output, no archive.
+Every run writes the list by name in each account, `~/.local/share/worktree-archive/next.txt`: `go` for what would go
+next, `wait` for what it still has to watch for 7 days. Set it to `"yes"` only when the owner has read the lists and
+agreed. Set back to `"no"`, it stops again, and what is being held then stays held until it is `restore`d.
+
+*What it takes.* A worktree goes only when all of this is true. Anything unknown, unreadable or changing keeps it.
+
+- **Published.** `HEAD` is reachable from a branch or pull request head that GitHub lists when asked
+  (`git ls-remote`, which costs no API budget; never a local ref). A squash-merged or closed pull request
+  counts, because GitHub keeps its head. No open pull request has its branch or its commit, so an agent
+  waiting on a merge queue keeps its worktree until the pull request closes. It is not on the default branch,
+  and its origin is not a fork, a shallow clone or a partial one.
+- **Nothing unsaved.** No staged, unstaged, untracked or hidden change; no stash made from it; no unfinished
+  merge, rebase or bisect; no lock, submodule, or ref or configuration of its own. `git status` says so, and so
+  does a comparison of every file with the commit that uses no Git setting or filter.
+- **Unused for 7 days.** Its reflog, its `HEAD` commit and every file in it are older than that. File change
+  times count as well as modification times. The clock is compared with GitHub's first.
+- **Watched, and quiet, for those 7 days.** Every hourly run notes in `.quiet.json`, beside the archives, since when it has
+  seen no process in each worktree. A reboot ends every agent's process at once, so an empty process table proves
+  nothing: a worktree goes only after the whole idle time has been watched without one. A process seen in it, a host
+  process in the account's home, a look that failed, or an hour without a look starts the time again; a restart that fails is noted in `/var/lib/nextjs-worktree-prune` and owed to the next run. A newly installed job therefore removes nothing for its first 7 days.
+- **Claimed by nobody.** No process works in it, runs or maps a file from it, has a file or socket of its open, sees
+  it through another mount, or names it on its command line or in its environment. No published site, cron job, user
+  service, shell setting, script in `~/.local/bin`, or link (in the home, in a tool's folder, or within four levels of
+  another checkout's top) leads to it. It is not marked interactive or in `agent-active-dirs`, and no Claude or
+  Codex record from those 7 days names it, tool output aside. Other agents' conversation databases cannot be read by
+  entry, so a name anywhere in one written in those 7 days keeps the worktree.
+- **What it claims to be.** A real directory on the home's disk, owned by the account, registered with its
+  repository, directly in a known folder: `~`, `~/src`, `~/projects`, `~/worktrees`, `~/wt`, `~/.cache/*-wt`,
+  or a repository's `.claude/worktrees` or `.codex/worktrees`. Never the main checkout. A folder that is not a
+  worktree is never touched.
+
+*How it goes.* In two steps, three days apart.
+
+1. What Git would not bring back is packed into
+   `~/.local/share/worktree-archive/<repository>/<worktree>-<path hash>-<commit>-<time>.tar.gz` (mode 0600) and read
+   back: ignored files, files whose bytes differ from the commit's, folders and their modes, and the worktree's own Git
+   files. Only a build tool's own entries in an ignored `node_modules`, `.next` or `target` are left out: installed
+   packages, caches, Cargo profiles. A file somebody put loose beside them is archived; one that looks like the tool's
+   own, or is deeper inside, such as an edit to an installed package, is not. Local refs
+   under `refs/worktree-archive/` keep every commit its reflog names, so nothing depends on GitHub keeping a branch.
+   Then the worktree is locked and renamed into `.removing/` beside the archives, and every check runs again
+   there, with GitHub and `/proc` asked afresh. If anything differs, it goes straight back.
+2. After three days every check runs once more, on the worktree and on the archive. If a file, a Git record, a process
+   or a pull request has changed, any session has named it, or the hourly looks saw somebody in it or were interrupted, it goes back and is left alone for 7 days.
+   Otherwise Git deletes it, without `--force`. If a check cannot be made, it stays held.
+
+Each run first undoes or finishes whatever an interrupted one left. Branches are never deleted.
+
+*Undo.* `~/.local/share/worktree-archive/restore` lists what can come back, and `restore <worktree path>` puts one
+back: the very same folder during the three days, and afterwards its commit, branch, ignored files and
+reflog from the archive. Extended attributes, sockets and pipes are not kept; a file with a `user.` attribute keeps its
+worktree, and so does a folder its owner may not write to. Every step is a line in `removals.jsonl` there: path, commit, branch and archive. Archives and their refs
+are kept for 90 days. One archive holds at most 1 GiB, and all of an account's at most 20 GiB; a worktree that would
+pass either limit stays, as it does when fewer than 4 GiB are free.
+
+*Build output.* Under disk pressure only, the job also deletes ignored `node_modules`, `.next` and `target`
+directories, at most three levels down, from worktrees nobody uses or claims, watched as above, and in which Git and every
+file have been idle for 7 days, even if the worktree itself must stay. One that holds anything but its tool's own entries stays.
+
+*Looking.* `python3 scripts/nextjs-worktree-prune.py --explain`, run in an account, prints every worktree there
+with the reason it would go or stay, and removes nothing (`wait`: only the watch still keeps it). `sudo nextjs-worktree-prune` previews all accounts
+as counts, and each run's journal gives the same counts of what stays and why; `--only <account> --limit 1` narrows a
+run, which still removes nothing without `--apply --removals-approved yes`. When an account cannot be listed, it is left alone and the run ends as incomplete;
+`sudo journalctl -M <account> -t nextjs-worktree-prune-worker` on the host shows why (omit `-M <account>` for
+`ubuntu`). Any other cleaner of these worktrees should hold `flock ~/.cache/worktree-cleanup.lock` while it
+removes; this one does, and stops if it is taken. The dedicated SSM association installs the timer without rerunning
+Next.js setup or starting a cleanup.
+
+**Hourly worktree cleanup on fcvm-metal-arm.** That host keeps the earlier job, for its `ubuntu` account only:
+`fcvm-worktree-prune.timer` (`--host-only`: no containers, no `machinectl`), from its own association and
+`scripts/nextjs-worktree-prune*.py`; `sudo fcvm-worktree-prune --host-only` previews it there. It acts only when at
+least 90% of blocks or inodes are unavailable, or fewer than 20 GiB are available, takes the oldest first, and stops
+when space recovers.
+A clean worktree goes when its `HEAD` is merged: in the upstream default branch, or in a merged pull request whose
+final head is that commit or descends from it. A worktree may hold ignored
 files (`.scratch/`, `.env.local`): before removal they are packed into
 `~/.local/share/worktree-archive/<repo>/<worktree>-<path hash>-<head>-<UTC time>.tar.gz`
 (mode 0600, with a `MANIFEST.json`), written as `ubuntu` rather than root, read back
@@ -3221,7 +3603,7 @@ merged also qualifies when that commit is on a branch that exists on GitHub now
 (confirmed against GitHub's branch tip, so a branch deleted upstream does not
 count) and Git has not used the worktree for 14 days, with the same idle test as
 below. Each applying run deletes archives older than 90 days; the preview never does.
-Untracked or modified files still keep a worktree, and Next.js hosts do not retire.
+Untracked or modified files still keep a worktree.
 After the worktree pass and under the same pressure test, it also
 deletes regenerable build output from idle linked worktrees, oldest first, and
 stops once space recovers: only `node_modules`, `.next` and `target` directories
@@ -3262,30 +3644,20 @@ One host there is public on purpose: `maps.dolphin-labs.dev` is Dolphin Maps pro
 `dolphin-maps-prod`, with its own record and an Access application that bypasses the gate for that host only
 (`dolphin-labs-zone.tf`). `ndev` cannot serve that name.
 
-**Two deliberate exceptions, both for the family board** (`ejc3/family`, which shows the
-household's day on the living-room TV, an e-ink tablet and phones):
+**Cross-zone routes.** The serving host, `nextjs-ct`, adds `local.nextjs_pinned_routes` to the routes published by
+each container. OpenCode uses a pin to serve its cross-zone hostname. A change to the pins reaches the host through
+setup-sync. The host rebuilds each affected zone’s ingress from the new configuration.
 
-- *A pinned cross-zone hostname.* `family.cc-games.dev` routes to `127.0.0.1:3722`, which is
-  `ejc3`'s `ndev@ejc3-family` service. It is the one hostname on `cc-games.dev` that is not a
-  `colton`/`connor` project: the board is built under `ejc3` but its audience is the kids and
-  the wall screens, who can pass Google sign-in and not the GitHub-org gate. It is declared
-  in `local.nextjs_pinned_routes` (`nextjs-user-data.tf`) and written into the zone registry
-  at boot, not published with `ndev`, so the zone-follows-account rule above still holds for
-  everything anyone can type. Add to that list only for the same reason.
-- *Wall-screen paths with their own Access application.* On `family.cc-games.dev` only,
-  `/tv`, `/ink` and `/api/device/*` are not behind the Google allowlist but behind
-  `cloudflare_zero_trust_access_application.family_wall_screens` (`cloudflare.tf`), because a
-  TV cannot sit through a Google login. Cloudflare lets a request through only from a device
-  enrolled in this account's WARP client by someone on the allowlist (signed in through WARP,
-  so the screen shows no login page), or from the home screen proxy, which adds the
-  `family-wall-screen-proxy` service token (Secrets Manager `family-wall-screen-proxy-access`;
-  it works on these paths and nowhere else). Behind that, the app still pairs each screen:
-  an unpaired screen shows a short code that a signed-in person approves at `/pair` (which
-  stays behind Google). `/_next/*`, the site's compiled assets, bypasses Access in a separate
-  application because the phone pages share it. Everything else on the hostname, and every
-  other `cc-games.dev` hostname, is still behind the Google allowlist. To audit:
-  `curl -I https://family.cc-games.dev/` and `curl -I https://family.cc-games.dev/tv` must
-  both be a 302 to the Access login; `/_next/static/...` is expected to be a 200.
+The first stage of the family dashboard retirement removes the `family.cc-games.dev` pin. The dashboard continues
+serving its original `ejc3-family.dolphin-labs.dev` address. Its checkout and stored data stay on the host.
+The wall-screen Access application still requires an enrolled WARP device or the home proxy's service token for
+`/tv`, `/ink` and `/api/device/*`. The compiled-asset application still allows `/_next/*`.
+
+Before retiring either Access application or its credentials in a separate change, verify the updated tunnel
+configuration on the serving host. `cloudflared tunnel --config /etc/cloudflared/config-cc-games.dev.yml ingress
+rule https://family.cc-games.dev/tv` must select the final `http_status:404` rule. Check that the cc-games tunnel
+is connected and an authenticated request to the alias returns 404. Confirm that the original dolphin-labs address
+still reaches the dashboard.
 
 Once credentials exist and their units have been enabled, services and remote-control
 agents start at boot. A reboot restores the published URLs without another interactive
@@ -4032,6 +4404,88 @@ aws secretsmanager put-secret-value --region us-west-1 --secret-id alerts/telegr
 Until the secret has a value, the function does nothing. Its own failures (`alert-telegram-errors`) still reach the
 email.
 
+### Family staging's alarms
+
+`family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
+`modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
+hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's own Telegram bot).
+
+**In this order:**
+
+1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+   Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
+
+   ```bash
+   set -o pipefail
+   family() { # an aws command in the Family account
+     local id ak sk st; id=$(terraform output -json family_terraform | jq -r .account_id)
+     read -r ak sk st < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+       --role-session-name family-alerts --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+     [ -n "$st" ] || { echo "no session in the Family account" >&2; return 1; }
+     AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st aws "$@"
+   }
+   value() { aws secretsmanager get-secret-value --region us-west-1 --secret-id "$1" --query SecretString --output text; }
+   { value family/telegram-bot && value alerts/telegram; } |
+     jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
+       | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | tr -d '\n' |
+     family secretsmanager put-secret-value --region us-west-1 --secret-id family-alerts/telegram \
+       --secret-string file:///dev/stdin --query Name --output text
+   ```
+
+   It answers `family-alerts/telegram`. If it says anything else, one of the two has no value, or the owner's chat is a group: then ask the owner.
+3. **The confirmation mail.** Amazon sends the owner one mail, "AWS Notification - Subscription Confirmation". **The owner doesn't click the link in it,** but copies it and
+   gives it to whoever works on the jumpbox, never into an issue or a pull request. A subscription confirmed by a click can be ended by anybody who has one of its mails.
+   The jumpbox confirms it, in the same shell, with the `TopicArn` and the `Token` from the link:
+
+   ```bash
+   family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true --topic-arn "$TOPIC" --token "$TOKEN"
+   ```
+
+   The link is good for two days, and then Amazon ends the waiting subscription by itself: apply again, and a new mail comes. If the link was clicked, end that
+   subscription (`family sns unsubscribe`) and apply again.
+   `family sns get-subscription-attributes` has to say `ConfirmationWasAuthenticated: true`.
+4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
+   then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
+   write first.
+5. **Look at every alarm once.** One that went off before both ways worked told nobody, and CloudWatch says nothing again while it stays on:
+
+   ```bash
+   family cloudwatch describe-alarms --region us-west-1 --alarm-name-prefix family- --query 'MetricAlarms[?StateValue!=`OK`].[AlarmName,StateValue]' --output text
+   ```
+
+   It has to answer nothing, 20 minutes after the apply at the latest. Otherwise look for the cause. If it is a real one, set that alarm to `OK` as in step 4: CloudWatch then finds
+   it still on and tells the owner.
+6. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
+   Where Terraform's outputs can't be read, both ARNs follow from the account number in `/infra/family`: the topic `family-alerts` and the configuration set
+   `family-staging-sign-in`, in us-west-1.
+7. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
+   no longer send sign-in codes.** The plan refuses it while the API may not send with the new settings.
+   To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
+
+**Back,** in the opposite order: step 7's switch off, then dolphin-labs' stack without the output, then this one off.
+
+### Family, seen from outside
+
+`family-outside.tf` asks Family's public staging address every minute whether its API and its sync service answer, once
+over IPv4 and once over IPv6. After 5 failed or missing minutes in a row, `family-staging-not-answering` goes off: one
+message for the whole outage. A release takes staging away for about 2 minutes and stays under that.
+It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
+14 days left, and again under 7.
+
+When the API says `visitorAddress` is neither on nor off for 10 minutes, `family-staging-visitor-address` says so (an
+API without the word counts for neither; its first reading may send one recovery).
+
+After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
+arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
+
+The API also says whether its database's access rules are as they were set. Two more alarms read that:
+`family-staging-database-rules-differ` goes off at the first reading that they aren't, and
+`family-staging-database-rules-unclear` after 5 readings in a row, one a minute, in which the API couldn't tell or didn't
+say. Minutes in which Family is away count for neither, so a release or an outage leaves both as they are. The first clears
+only when an API says `ok`. Each may send one recovery at its first reading. What to do is in dolphin-labs
+`docs/family/PRODUCTION.md`, "A database rule changed".
+
 ## Backups, safety, and cost controls
 
 A one-shot offline comparison of two restored, detached encrypted gp3 volumes is available
@@ -4538,6 +4992,52 @@ usage statistics after the first complete week; initial Config inventory, rapid 
 churn or unusually noisy network activity can raise the bill. The existing account-wide
 cost alerts remain useful, but do not enforce a monitoring-only budget limit.
 
+## Organization policy types
+
+`security-organization.tf` lists the kinds of policy that the organization may use. Each kind is turned on for the whole
+organization, so turning one on is a change of its own, before anything uses it.
+
+**`RESOURCE_CONTROL_POLICY`** lets a policy on one account say who may reach that account's resources, whatever the
+resources' own policies say. Its first use is Family's lock tables (`modules/family-key-locks`).
+
+- **By itself it changes nothing in any account.** AWS attaches one policy of its own, `RCPFullAWSAccess`, to the root, every OU
+  and every account. It lets everything through and grants nothing, and it can't be detached. AWS: until you attach policies of
+  your own, ["all your existing IAM permissions continue to operate as they did"](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps_evaluation.html).
+- **It never reaches** the management account's own resources, or calls that a service-linked role makes
+  ([AWS](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html)).
+- **Each policy of this kind is for one account,** never the root or an OU. A test lists the files that may have one, and each
+  comes with a test of its own.
+
+**Apply it by itself.** The plan must show one change, `aws_organizations_organization.security` updated in place, with
+`RESOURCE_CONTROL_POLICY` added and nothing taken away. The provider then makes one call, `EnablePolicyType`.
+
+**Check an account that has nothing to do with it, before and after,** for example Dolphin's, with its own role. Name things that the
+role can really reach today. Each call has to succeed before the change, and give the same answer after it:
+
+```bash
+aws s3api get-bucket-location --bucket <one of its buckets>
+aws dynamodb describe-table --region <region> --table-name <one of its tables> --query Table.TableArn
+aws secretsmanager describe-secret --region <region> --secret-id <one of its secrets> --query ARN    # never its value
+aws kms describe-key --region <region> --key-id <a key it manages itself, not one of AWS's> --query KeyMetadata.Arn
+```
+
+Then see that something which crosses accounts still works, since that is what this kind of policy could stop: the next
+scheduled backup copy to the recovery account, and one deploy by a role that GitHub signs in to. From the management account:
+
+```bash
+aws organizations list-roots --query 'Roots[].PolicyTypes'                  # the three kinds, each ENABLED
+aws organizations list-policies --filter RESOURCE_CONTROL_POLICY            # only RCPFullAWSAccess, until something uses it
+aws organizations list-policies-for-target --filter RESOURCE_CONTROL_POLICY --target-id <the other account>   # the same
+```
+
+**To turn it off,** first take away whatever uses it, then take `RESOURCE_CONTROL_POLICY` out of the list and apply. AWS [detaches every
+policy of that kind and does not delete them](https://docs.aws.amazon.com/organizations/latest/userguide/disable-policy-type.html), so after turning it on again, apply
+to attach them again. In an emergency, one call from the management
+account does it: `aws organizations disable-policy-type --root-id <root> --policy-type RESOURCE_CONTROL_POLICY`. AWS does that in the background: it is
+done when `aws organizations list-roots` no longer lists the kind, and only then does the call that was refused get tried again. Once Family's lock
+tables rely on it, that opens them to a mistake in their own policies, so put it back the same day.
+**Never take out `SERVICE_CONTROL_POLICY`:** it would detach every account's guard at once.
+
 ## Account-wide S3 public-access blocking
 
 `security-s3-account.tf` manages two global account controls, one each for main
@@ -4973,6 +5473,7 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 | The metal boxes' box tools (pbox, gbox, wbox, codex-restart) kept equal to main daily, not only at boot | `metal-box-tools.tf` |
 | The Macs' agent tools and the pinned Peekaboo | `scripts/mac-setup.sh`, `scripts/mac/` (`peekaboo-install.sh` holds the pin) |
 | The dev accounts' agent instructions: AGENTS.md from ejc3/agents-md, and `~/.claude/local.md` from administration-only secrets (never in git) | `agents-md.tf`, `agent-local-md.tf` |
+| The owner's hook that answers Claude Code's Bash approval prompts, on the owner's three dev accounts and own Macs; how to remove it is in `AGENTS.md` | `claude-allow-bash-hook.tf`, `scripts/claude-allow-bash-hook.pl` (what it decides), `scripts/claude-allow-bash-hook.py` (the installer), `scripts/mac-setup.sh` |
 | Colton Games' production domains on Vercel (`cc-games.org`, canonical; `cc-games.net`, `cc-games.app`, `ccgames.app` and `colton-games.com` redirecting to it) | `vercel.tf`, `vercel-cc-games.tf` |
 | Colton Games accounts (Google sign-in, site admins, browser push): per-environment secret containers, the generated `AUTH_SECRET`s and the Vercel variables written from them | `colton-games-accounts.tf` (keys, gate and bring-up order in its header) |
 | tmux-scroll release pin, tag + sha256 (every aarch64 box; `fcvm-metal-x86` keeps its copy until the release has an x86_64 asset). t-claude is pinned (`local.tclaude_ref`) only on the jumpboxes; the metal boxes and nextjs-dev follow its `main` | `tmux-scroll.tf`, `scripts/admin-tmux-tclaude.sh` |

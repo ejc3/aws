@@ -135,8 +135,8 @@ locals {
   fcvm_ami_renders_root    = 128
   fcvm_ami_renders_slots   = ["renders-build", "renders-verify"]
   fcvm_ami_renders_minutes = 360
-  # The renders host's launch templates the publisher moves onto each renders release, and retention reads: none
-  # until the renders host class exists (modules/fcvm-fleet-region, renders_image_templates).
+  # The launch templates the publisher moves onto each renders release together, and retention reads: the renders host's
+  # and the Starts host's, each only once its class exists (modules/fcvm-fleet-region, renders_image_templates).
   fcvm_ami_renders_templates = module.fcvm_fleet_east1.renders_image_templates
 }
 
@@ -784,7 +784,8 @@ resource "aws_iam_role_policy" "fcvm_ami_broker_fleet" {
     # The fixed broker pins InstanceId from an immutable slot; workers never get this unscoped read.
     { Sid = "OwnCommandStatusBroker", Effect = "Allow", Action = "ssm:GetCommandInvocation", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.fcvm_ami_build_region } } },
     { Effect = "Allow", Action = "ssm:GetParameter", Resource = [aws_ssm_parameter.fcvm_ami_release.arn, aws_ssm_parameter.fcvm_ami_copies.arn,
-    "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}"] },
+      "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}",
+    "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}-renders"] },
     { Sid = "SanitizedFailureReason", Effect = "Allow", Action = "ssm:PutParameter", Resource = aws_ssm_parameter.fcvm_ami_failure.arn },
     # The renders track's base and retention read its pointer; its failures go to its own record.
     { Sid = "RendersRelease", Effect = "Allow", Action = "ssm:GetParameter", Resource = aws_ssm_parameter.fcvm_ami_renders_release.arn },
@@ -944,15 +945,15 @@ resource "aws_iam_role_policy" "fcvm_ami_publish_fleet" {
       Resource = "arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:spot-instances-request/*",
     Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-tile", "aws:RequestedRegion" = local.fcvm_ami_region } } },
     { Effect = "Allow", Action = ["ssm:GetParameter", "ssm:PutParameter"], Resource = [aws_ssm_parameter.fcvm_ami_release.arn, aws_ssm_parameter.fcvm_ami_copies.arn] },
-    # The renders track's publication: its pointer, the renders host template (none until the class exists), and on a
-    # critical release the renders hosts on an older image (publish.py retire_renders).
+    # The renders track's publication: its pointer, the renders and Starts host templates (none until each class exists),
+    # and on a critical release both classes' hosts on an older image (publish.py retire_renders).
     { Sid = "RendersRelease", Effect = "Allow", Action = ["ssm:GetParameter", "ssm:PutParameter"], Resource = aws_ssm_parameter.fcvm_ami_renders_release.arn },
     { Sid = "RendersTemplates", Effect = "Allow", Action = ["ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:DeleteLaunchTemplateVersions"],
     Resource = length(local.fcvm_ami_renders_templates) > 0 ? [for template in local.fcvm_ami_renders_templates : "arn:aws:ec2:${template.region}:${local.fcvm_fleet_account_id}:launch-template/${template.id}"] : ["arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:launch-template/none"] },
     { Sid = "RetireOldRendersHosts", Effect = "Allow", Action = "ec2:TerminateInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:instance/*",
-    Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-renders", "ec2:InstanceType" = local.fcvm_ami_renders_type, "aws:RequestedRegion" = local.fcvm_ami_region } } },
+    Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = ["fcvm-fleet-renders", "fcvm-fleet-starts"], "ec2:ResourceTag/Fleet" = local.fcvm_fleet_stage.fleet, "ec2:InstanceType" = [local.fcvm_ami_renders_type, local.fcvm_fleet_starts_type], "aws:RequestedRegion" = local.fcvm_ami_region } } },
     # Read only: retention keeps prod's images (fcvm-fleet-prod-ci.tf). Only the prod release function writes it.
-    { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}" },
+    { Effect = "Allow", Action = "ssm:GetParameter", Resource = [for track in ["", "-renders"] : "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}${track}"] },
     { Sid      = "CopyPublishedImagesOnly", Effect = "Allow", Action = "ec2:CopyImage",
       Resource = local.fcvm_ami_release_image_arns,
     Condition = { StringEquals = { "aws:RequestedRegion" = local.fcvm_ami_release_regions } } },

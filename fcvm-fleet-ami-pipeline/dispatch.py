@@ -23,7 +23,7 @@ import uuid
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
-from publish import production_image_ids
+from publish import production_image_ids, production_renders_images
 
 SLOTS = ("host-build", "tile-build", "host-verify", "tile-verify")
 TYPES = {"host": "g4dn.metal", "tile": "g4dn.xlarge"}
@@ -73,6 +73,11 @@ FAILURE_REASONS = {
     "factory stopped or reached its fixed deadline": "build_failed_or_expired",
 }
 BUILD_STATUSES = ("FAILED", "FAULT", "STOPPED", "TIMED_OUT", "SUCCEEDED", "IN_PROGRESS", "QUEUED")
+CODEBUILD_PHASES = (
+    "SUBMITTED", "QUEUED", "PROVISIONING", "DOWNLOAD_SOURCE", "INSTALL",
+    "PRE_BUILD", "BUILD", "POST_BUILD", "UPLOAD_ARTIFACTS", "FINALIZING",
+)
+CODEBUILD_FAILED_PHASE_STATUSES = ("FAILED", "FAULT", "STOPPED", "TIMED_OUT")
 EXECUTOR_ERRORS = (
     (re.compile(r"^RuntimeError: candidate viewer path failed:"), "viewer_path_failed"),
     (re.compile(r"^(?:__main__\.)?BuilderCommandFailed:"), "builder_command_failed"),
@@ -82,6 +87,8 @@ EXECUTOR_ERRORS = (
     (re.compile(r"^RuntimeError: candidate failed the agent check \("), "renders_agent_check_failed"),
     (re.compile(r"^RuntimeError: candidate failed the agent unit's own words \("), "renders_unit_check_failed"),
 )
+# Any uncaught Python/SDK/subprocess exception in the executor outside a builder phase (e.g. #1396 AttributeError).
+GENERIC_EXECUTOR_EXCEPTION = re.compile(r"^(?:[A-Za-z_][\w.]*\.)?[A-Z][A-Za-z0-9]*(?:Error|Exception):")
 DIAGNOSTIC_CODES = (
     (re.compile(r"no space left on device|disk quota exceeded", re.I), "disk_full"),
     (re.compile(r"adb(?:: failed to| could not) install|INSTALL_FAILED_", re.I), "adb_install_failed"),
@@ -256,7 +263,7 @@ def renders_config(raw):
     if not (isinstance(value, dict) and set(value) == {"enabled", "templates", *names} and type(value["enabled"]) is bool
             and all(isinstance(value[name], str) and value[name] for name in names)
             and isinstance(value["templates"], list) and len(value["templates"]) <= 4
-            and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"} and t["kind"] == "renders"
+            and all(isinstance(t, dict) and set(t) == {"region", "id", "kind", "arch"} and t["kind"] in ("renders", "starts")
                     and t["arch"] == "arm64" for t in value["templates"])):
         raise Refused("renders track configuration is outside its fixed scope")
     return value
@@ -806,7 +813,7 @@ class Factory:
             return None, None, None
         events = self.client("logs").get_log_events(logGroupName=group, logStreamName=stream,
             startFromHead=False, limit=FAILURE_LOG_EVENTS)["events"]
-        error, receipt, step = None, None, None
+        error, generic_error, receipt, step = None, None, None, None
         phase_receipts = {}
         kinds = TRACK_KINDS[self.track_of(build.get("id"))]
         for event in events:
@@ -832,14 +839,18 @@ class Factory:
                         and value.get("step") in EXECUTOR_STEPS):
                     step = {"slot": value["slot"], "step": value["step"]}
             else:
+                matched = False
                 for pattern, code in EXECUTOR_ERRORS:
                     if pattern.match(message):
                         error = code
+                        matched = True
                         break
+                if not matched and GENERIC_EXECUTOR_EXCEPTION.match(message):
+                    generic_error = "executor_exception"
         # Parallel phases can report in either order. Older executors only provide a receipt.
         if step is not None:
             receipt = phase_receipts.get((step["slot"], step["step"]))
-        return error, receipt, step
+        return error or generic_error, receipt, step
 
     def phase_diagnostics(self, journal, receipt):
         """A bounded read of one archived phase from its builder's prefix, classified: its codes, the line its
@@ -871,8 +882,16 @@ class Factory:
                  "source_sha": source if isinstance(source, str) and SHA.fullmatch(source) else None,
                  "status": "failed", "reason": reason, "failed_at": int(self.now()),
                  "build_status": status if status in BUILD_STATUSES else None,
+                 "codebuild_phase": None,
                  "executor_error": None, "step": None, "phase": None, "script": None, "trail": [],
                  "diagnostic_codes": [], "unavailable": []}
+        if isinstance(build, dict):
+            for cb_phase in build.get("phases") or ():
+                if (isinstance(cb_phase, dict)
+                        and cb_phase.get("phaseType") in CODEBUILD_PHASES
+                        and cb_phase.get("phaseStatus") in CODEBUILD_FAILED_PHASE_STATUSES):
+                    value["codebuild_phase"] = cb_phase["phaseType"]
+                    break
         if track == "renders":
             value["track"] = "renders"
         receipt = None
@@ -883,6 +902,8 @@ class Factory:
                     value["phase"] = {"kind": receipt["kind"], "phase": receipt["phase"]}
             except Exception:
                 value["unavailable"].append("executor_log")
+        if value["executor_error"] is None and value["codebuild_phase"] is not None:
+            value["executor_error"] = "codebuild_" + value["codebuild_phase"].lower() + "_failed"
         if receipt:
             try:
                 diagnostics = self.phase_diagnostics(journal, receipt) if journal is not None else None
@@ -1203,13 +1224,18 @@ class Factory:
         if expired or terminal:
             self.client("ec2", True).terminate_instances(InstanceIds=[instance["InstanceId"]])
 
-    def prod_factory_images(self, owned):
-        """Protect production's active and rollback releases and both ends of their build-region copy links."""
+    def prod_pointer(self, name):
+        """A production release pointer, or None while there is none."""
         ssm = self.release_ssm()
         try:
-            prod = json.loads(ssm.get_parameter(Name=self.env["PROD_RELEASE_PARAMETER"],
-                                                WithDecryption=False)["Parameter"]["Value"])
+            return json.loads(ssm.get_parameter(Name=name, WithDecryption=False)["Parameter"]["Value"])
         except ssm.exceptions.ParameterNotFound:
+            return None
+
+    def prod_factory_images(self, owned):
+        """Protect production's active and rollback releases and both ends of their build-region copy links."""
+        prod = self.prod_pointer(self.env["PROD_RELEASE_PARAMETER"])
+        if prod is None:
             return set()
         build = self.env["COMPUTE_REGION"]
         by_region = production_image_ids(prod, self.env.get("RELEASE_REGION", build))
@@ -1239,10 +1265,12 @@ class Factory:
 
     def renders_references(self, ec2, owned):
         """The renders images in use: the renders pointer's and its previous release's (the build region's
-        originals and the release region's copies), and each renders template's default image. A missing
-        pointer refuses: no collection without the release it would have to keep."""
+        originals and the release region's copies), production's own two releases, which name both regions'
+        images as well, and each renders template's default image. A missing staging pointer refuses: no
+        collection without the release it would have to keep."""
         pointer = json.loads(self.release_ssm().get_parameter(Name=self.renders["release_parameter"], WithDecryption=False)["Parameter"]["Value"])
-        referenced = set()
+        prod = self.prod_pointer(self.env["PROD_RELEASE_PARAMETER"] + "-renders")
+        referenced = set() if prod is None else production_renders_images(prod)
         for bundle in [pointer, pointer.get("previous") or {}]:
             for arches in bundle.get("renders_amis", {}).values():
                 referenced.update(v for v in arches.values() if v)

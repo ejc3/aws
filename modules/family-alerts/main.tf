@@ -143,7 +143,7 @@ resource "aws_iam_role" "channel" {
         "^arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$",
         var.telegram_secret_arn
       ))
-      error_message = "The owner-provisioned Telegram secret must be an exact ARN in the production account and Region."
+      error_message = "The owner-provisioned Telegram secret must be an exact ARN in this account and Region."
     }
   }
 }
@@ -171,7 +171,7 @@ resource "aws_iam_role_policy" "channel" {
 
 data "archive_file" "delivery" {
   type        = "zip"
-  output_path = "${path.root}/.terraform/family-alerts-delivery.zip"
+  output_path = "${path.root}/.terraform/family-alerts-delivery-${var.account_id}.zip" # one a caller: they are written side by side
   source {
     filename = "delivery.py"
     content  = file("${path.module}/delivery.py")
@@ -196,6 +196,7 @@ resource "aws_lambda_function" "channel" {
         CHANNEL          = each.key
         INPUT_TOPICS     = jsonencode([for topic in each.value : aws_sns_topic.raw[topic].arn])
         ALARM_ARN_PREFIX = local.alarm_prefix
+        ACCOUNT_NAME     = var.account_name
       },
       each.key == "email" ? { EMAIL_TOPIC_ARN = aws_sns_topic.email.arn } : { TELEGRAM_SECRET_ARN = var.telegram_secret_arn },
     )

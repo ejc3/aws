@@ -634,6 +634,24 @@ class NdevSyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("  - hostname: opencode.cc-games.dev\n    service: http://10.88.3.2:49374", games)
 
+    def test_removing_a_pin_keeps_the_original_project_route(self):
+        project = self.d / "home/boss/site"
+        self.env_file("boss", "boss-site", "boss-site.dolphin-labs.dev", 3722, project)
+        self.config["pinned_routes"]["board.cc-games.dev"] = {
+            "zone": "cc-games.dev", "port": 3722, "user": "boss", "dir": str(project),
+        }
+        before, games, dolphin_before = self.sync()
+        self.assertEqual(before.returncode, 0, before.stderr)
+        self.assertIn("  - hostname: board.cc-games.dev\n", games)
+        self.assertIn("  - hostname: boss-site.dolphin-labs.dev\n", dolphin_before)
+
+        del self.config["pinned_routes"]["board.cc-games.dev"]
+        after, games, dolphin_after = self.sync()
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertNotIn("board.cc-games.dev", games)
+        self.assertTrue(games.endswith("  - service: http_status:404\n"))
+        self.assertEqual(dolphin_before, dolphin_after)
+
     def test_protected_routes_require_their_access_audience_at_the_connector(self):
         self.config["pinned_routes"]["opencode.cc-games.dev"] = {
             "zone": "cc-games.dev", "port": 49375, "user": "boss", "dir": str(self.d / "home/boss"),

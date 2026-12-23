@@ -1,0 +1,158 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import contextlib
+import io
+import json
+import re
+import sys
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import dumps  # noqa: E402 - load the Lambda module from its deployment directory
+
+NOW = datetime(2026, 1, 31, tzinfo=timezone.utc)
+LOCK = timedelta(days=21)
+
+
+class S3:
+    """One bucket's versions, by id: the age in days, and whether it is current. A locked one is refused, as S3 does."""
+
+    def __init__(self, name, ages, stuck=(), listed=True, elsewhere=None, begun=()):
+        self.begun = begun  # unfinished uploads, by age in days. None: they cannot be listed
+        self.name, self.kept, self.stuck, self.listed = name, dict(ages), stuck, listed
+        self.elsewhere = elsewhere or {}
+
+    def get_paginator(self, name):
+        if name == "list_multipart_uploads":
+            return mock.Mock(paginate=self.uploads)
+        assert name == "list_object_versions"
+        return self
+
+    def uploads(self, *, Bucket):
+        assert Bucket == self.name
+        if self.begun is None:
+            raise PermissionError("no")
+        for age in self.begun:
+            yield {"Uploads": [{"Key": "dumps/begun", "UploadId": "u", "Initiated": NOW - timedelta(days=age)}]}
+        yield {}  # a page with none has no such list
+
+    def paginate(self, *, Bucket, Prefix):
+        assert Bucket == self.name
+        if not self.listed:
+            raise PermissionError("no")
+        # One to a page, so a reader of the first page alone fails. A page may have markers and no version.
+        yield {"DeleteMarkers": [{"Key": "dumps/gone", "VersionId": "m", "LastModified": NOW - timedelta(days=90)}]}
+        for version, age in list(self.kept.items()):
+            # the plain case is a current version: a dump is written once, under a name of its own
+            key = self.elsewhere.get(version, f"dumps/{version}")
+            if not key.startswith(Prefix):
+                continue
+            yield {"Versions": [{"Key": key, "VersionId": version, "IsLatest": not version.startswith("old"),
+                                 "LastModified": NOW - timedelta(days=age)}]}
+
+    def delete_object(self, *, Bucket, Key, VersionId):
+        assert (Bucket, Key) == (self.name, f"dumps/{VersionId}")
+        if VersionId in self.stuck or timedelta(days=self.kept[VersionId]) < LOCK:
+            raise PermissionError("locked")
+        del self.kept[VersionId]
+
+
+def reports(run, *buckets):
+    """What `run` reported, and what it raised."""
+    said, raised = [], None
+    try:
+        run([(b, b.name) for b in buckets], NOW, lambda *what: said.append(what))
+    except RuntimeError as error:
+        raised = str(error)
+    return said, raised
+
+
+class PurgeTests(unittest.TestCase):
+    def test_each_version_goes_by_its_id_when_its_lock_is_over_in_both_regions(self):
+        one = S3("one", {"a": 40, "old-b": 21.1, "c": 20.9, "old-d": 20.9, "e": 0})
+        two = S3("two", {"a": 21.1, "c": 20.9})
+        self.assertEqual(dumps.purge([(one, "one"), (two, "two")], NOW), {"deleted": 3})
+        self.assertEqual((set(one.kept), set(two.kept)), ({"c", "old-d", "e"}, {"c"}))
+
+    def test_what_will_not_go_is_said_and_keeps_nothing_else(self):
+        one = S3("one", {"a": 30, "b": 30}, stuck=["a"])
+        two, three = S3("two", {}, listed=False), S3("three", {"a": 30})
+        _, raised = reports(dumps.purge, one, two, three)
+        self.assertRegex(raised, "dumps/a in one was not deleted.*two was not listed")
+        self.assertEqual((set(one.kept), set(three.kept)), ({"a"}, set()))
+
+    def test_a_late_purge_says_what_was_overdue_before_it_deletes_it(self):
+        one, two = S3("one", {"a": 22, "b": 21.9}), S3("two", {"a": 21.1})
+        said, _ = reports(dumps.purge, one, two)
+        self.assertEqual(said, [("one", "OverdueDumps", 1)])
+        self.assertEqual((one.kept, two.kept), ({}, {}))
+
+
+class WatchTests(unittest.TestCase):
+    def test_it_counts_the_overdue_current_or_not_and_says_it_looked(self):
+        said, raised = reports(dumps.watch, S3("one", {"a": 25, "old-b": 22, "c": 21.9}), S3("two", {}))
+        self.assertEqual(said, [("one", "OverdueDumps", 2), ("one", "Looked", 1), ("two", "OverdueDumps", 0), ("two", "Looked", 1)])
+        self.assertIsNone(raised)
+
+    def test_it_counts_an_upload_that_never_finished_and_that_lifecycle_left(self):
+        said, _ = reports(dumps.watch, S3("one", {"a": 25}, begun=[40, 3, 2.9]), S3("two", {}, begun=None))
+        self.assertEqual(said, [("one", "OverdueDumps", 3), ("one", "Looked", 1)])
+
+    def test_it_sees_a_copy_that_somebody_put_outside_the_dumps(self):
+        bucket = S3("one", {"a": 25}, elsewhere={"a": "drill/family.dump"})
+        self.assertEqual(reports(dumps.watch, bucket)[0][0], ("one", "OverdueDumps", 1))
+
+    def test_it_says_how_old_the_newest_finished_dump_is(self):
+        def hours(ages, names):
+            said, _ = reports(dumps.watch, S3("one", ages, elsewhere=names))
+            return [value for _, name, value in said if name == "NewestDumpHours"]
+        names = {"a": "dumps/a.dump", "aj": "dumps/a.json", "b": "dumps/b.dump", "bj": "dumps/b.json"}
+        self.assertEqual(hours({"a": 2, "aj": 2, "b": 1, "bj": 1}, names), [24.0])
+        # the newer one was never finished: its manifest is not there
+        self.assertEqual(hours({"a": 2, "aj": 2, "b": 1}, names), [48.0])
+        # a manifest alone, a dump elsewhere, a version that is no longer current, and none at all: nothing is said
+        self.assertEqual(hours({"bj": 1}, names), [])
+        self.assertEqual(hours({"a": 1, "aj": 1}, {"a": "drill/a.dump", "aj": "drill/a.json"}), [])
+        self.assertEqual(hours({"old-a": 1, "aj": 1}, {"old-a": "dumps/a.dump", "aj": "dumps/a.json"}), [])
+        self.assertEqual(hours({}, names), [])
+
+    def test_a_bucket_it_cannot_list_does_not_hide_the_other_and_is_not_called_looked_at(self):
+        bad, good = S3("bad", {}, listed=False), S3("good", {"a": 25})
+        for order in ((bad, good), (good, bad)):
+            said, raised = reports(dumps.watch, *order)
+            self.assertEqual(said, [("good", "OverdueDumps", 1), ("good", "Looked", 1)])
+            self.assertIn("bad was not listed", raised)
+
+    def test_the_metrics_are_the_ones_the_alarms_read(self):
+        alarm = (HERE / "expiry.tf").read_text()
+        for handler, names in ((dumps.purge_handler, ["OverdueDumps"]), (dumps.watch_handler, ["OverdueDumps", "NewestDumpHours", "Looked"])):
+            out = io.StringIO()
+            clock = mock.Mock(wraps=datetime)
+            clock.now.return_value = NOW
+            with mock.patch.object(dumps, "datetime", clock), mock.patch.object(dumps, "_buckets", return_value=[(S3("one", {"x.dump": 22, "x.json": 22}), "one")]), contextlib.redirect_stdout(out):
+                handler({}, None)
+            lines = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith("{")]
+            metrics = [line["_aws"]["CloudWatchMetrics"][0] for line in lines]
+            self.assertEqual([m["Metrics"][0]["Name"] for m in metrics], names)
+            for metric, line in zip(metrics, lines):
+                self.assertEqual((metric["Dimensions"], line["Bucket"]), ([["Bucket"]], "one"))
+                self.assertIn(metric["Metrics"][0]["Name"], line)
+                self.assertIn(f'metric_name = "{metric["Metrics"][0]["Name"]}"', re.sub(" +", " ", alarm))
+                self.assertIn(f'namespace = "{metric["Namespace"]}"', re.sub(" +", " ", alarm))
+
+
+class LimitTests(unittest.TestCase):
+    def test_the_days_agree_and_fit_the_37(self):
+        bucket = (HERE / "modules/dump-bucket/main.tf").read_text()
+        self.assertEqual(int(re.search(r"default\s+= (\d+)", bucket)[1]), dumps.LOCKED.days)
+        waiting, last_dump, each_run = timedelta(days=7), timedelta(days=1), timedelta(hours=6)
+        # a week or more is left when an alarm fires, for the last dump made before the rows went
+        self.assertLessEqual(waiting + dumps.OVERDUE, timedelta(days=30))
+        self.assertLess(dumps.LOCKED + each_run, dumps.OVERDUE)
+        self.assertLess(waiting + last_dump + dumps.LOCKED + each_run, timedelta(days=30))
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)

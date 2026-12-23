@@ -185,8 +185,9 @@ and a `completed` delivery is answered 202 at once and checked for reuse in
 `github-runner-reuse`, so reuse never holds the webhook's execution.
 
 **The front.** `github-runner-webhook-front` (`runner-webhook-front.tf`) takes the deliveries,
-with 20 reserved executions: one CI run delivered about 20 events in 10 seconds, 9 of them
-within 0.32 seconds at 14:10:04Z on 2026-09-13. It verifies, strips and invokes the webhook's
+with 100 reserved executions: one merge queue run creates about 50 jobs in the same second. It had 20 until
+2026-12-22, when it throttled 13 deliveries of one such run; GitHub does not send a delivery again, so those jobs had no
+host launched for them. `github-runner-webhook-front-throttles` alarms on any throttle. It verifies, strips and invokes the webhook's
 `delivery` alias with `InvocationType=Event`, so a burst waits in Lambda's asynchronous queue
 instead of being dropped, and the webhook still decides every launch one execution at a time.
 The alias and the unqualified function both have 0 retries and a 300-second maximum event
@@ -803,7 +804,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 - **Routing.** The same front (`github-runner-webhook-front`) routes by `repository.full_name`
   after the signature check. `ejc3/fcvm`, and deliveries naming no repository, take Pattern B's
   path unchanged. The served repos go to Lambda `github-app-runner`: `queued` jobs, and `completed` ones only when
-  they failed or were cancelled on one of its hosts (`runner_name` `i-...`), for spot reruns (below).
+  they failed or were cancelled on one of its hosts (`runner_name` `i-...`), for spot reruns (below), and the start of a
+  job (`in_progress`) on one of its hosts, for the list of open jobs (below).
   Anything else is answered and dropped.
 - **Labels.** A job is served only if every label it asks for is one these runners carry:
   `self-hosted`, `linux`, `x64`, the repo label (`cc-games`, `dolphin`, `imagine` or `constellation`) and one size
@@ -894,15 +896,20 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   listing has not caught up with still cannot pass it. `github-app-runner` takes up to 10 deliveries at once (#1401;
   at one at a time it throttled thousands an hour and dropped dozens at the 300-second event age). What keeps two of
   them, or a delivery and the reconcile or tick, from both finding the last place under a cap is the **decision
-  lock** (`decision_lock` in `app_runner.py`): reading the claims and the fleet, every cap, the budget bucket and the
+  lock** (`decision_lock` in `app_runner.py`): reading the claims, every cap, the budget bucket and the
   group's reservation, and taking the job's claim happen under one lock per cap scope (a budget group, or a repo in
   none), a conditional write in the claims table (`repo` = `__decide__`). The launch runs outside it: the claim
-  already counts the host. For an org-pool job the delivery's own GitHub record of the job, read just before, stands
-  in for asking again, so on that path the lock is held for no GitHub call; hosts that ended while a decision waited
-  are judged by the fresh listing. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
+  already counts the host. So does the listing of the fleet, just before it (#1465): EC2 lists ended hosts for about an
+  hour, and reading them under the lock held it 3 s a decision in busy hours. A listing counts for at most 20 s
+  (`LISTING_SECONDS`), and a job's claim is replaced only once its host is listed and has ended or is 60 s old
+  (`HOST_SETTLED_SECONDS`), so a host a listing is too old to show always has its claim, as long as EC2 lists a launch
+  within 40 s. The production and KVM lanes still list under the lock. For an
+  org-pool job the delivery's own GitHub record of the job, read just before, stands
+  in for asking again, so on that path the lock is held for no GitHub call; a refusal at a cap, or for a job that has a host, with a listing over 5 s
+  old is checked once more against a new one. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
   holder. A decision waits for the lock while its invocation has time for a launch, then stops as at its deadline
-  (`LaunchRefusals`, `Reason=decision-lock`); each delivery logs its wait and hold (`decision lock`). Claims and locks
-  are released only by the nonce that took them.
+  (`LaunchRefusals`, `Reason=decision-lock`; 10 in five minutes alarm); each delivery logs its wait and hold (`decision
+  lock`). Claims and locks are released only by the nonce that took them.
   For `ejc3/imagine`, `ejc3/constellation` and the dolphin repos the cap is set by their [budget bucket](#budget-buckets):
   512 vCPUs and 64 hosts each while the bucket is healthy, their throttled host caps (Imagine 8, constellation 4,
   `dolphin-labs` 8, `dolphin-films`, `dolphin-maps` and `dolphin-family` 2) and one vCPU cap for the whole group while it is
@@ -947,8 +954,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   The controller checks whether the reserved job is still queued before holding another job back. A reservation
   expires after eight minutes without renewal. Running jobs finish normally and the group's vCPU cap still applies.
   A repo without `max_vcpus` is capped by hosts alone, as before.
-  Each check takes the claims first, then a fresh listing, and counts a host by its state in that
-  listing. A claim is dropped once ITS OWN launch is listed, in any state, found by the claim's
+  Each check counts a host by its state in its listing. A claim stops counting once ITS OWN launch
+  is listed, in any state, found by the claim's
   nonce in the host's `ClientToken`: a finished host frees its slot at once, and an older dead host
   of the same job never releases the claim of its relaunch. A live host covers the job it is tagged
   for, registered or not, idle or busy, unless it is known to be running ANOTHER job: busy and named
@@ -1015,7 +1022,55 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   After its launches it stores the jobs it found and left waiting (not reached, deferred at its share, at a cap, or
   refused by every pool; the oldest 100) as `queue/<repo>` in the budget table, for the tick. A job whose launch raised
   is left out: it would raise again at the head of every tick.
-- **Tick (#1250).** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
+- **Open jobs: how a waiting job gets its machine.** GitHub sends an event when a job is queued and another when it
+  starts, which names the machine. The controller keeps a list from them: a queued job goes on, and comes off when it starts. Every
+  minute the sweep (`{"sweep": true}`, in the deliveries' function `github-app-runner`) counts, for each pool and size, the
+  open jobs, less the machines that have not started a job, less the launches under way. For what is missing it hands the
+  first jobs in line (production, `lp`, `lq`, then the oldest) to deliveries of their own, as many as there is room for, and they launch side by
+  side. While jobs are short of a machine it looks again every 10 seconds.
+  - **Switching it off, without a deploy.** This brings back the tick and the reconcile's own launches, as described
+    below, from the next minute:
+
+    ```sh
+    aws dynamodb put-item --region us-west-1 --table-name github-app-runner-budget \
+      --item '{"group": {"S": "switch/open-jobs"}, "state": {"S": "off"}}'
+    ```
+
+    The same with `"on"` turns the list on again; it is on when there is no such item. Only a person writes it. While it
+    is off nothing reads or writes the list, and what is on it is checked with GitHub once it is on again.
+  - **Why.** The tick looks for waiting jobs by reading GitHub's runs one at a time, and on 2026-12-22, with 60 to 80 runs
+    listed, it did not get through them. From 13:57 three `lq` jobs waited 17 minutes while 4 to 11 of the pool's 31 places
+    stood empty: other jobs had taken 11 of their machines, and the tick saw that late or not at all and launched one job after another.
+  - **A machine that another job took.** GitHub gives a machine to any job of its size. The started event says so, within
+    seconds. Often the taker's own machine is still coming and serves the other job, so only a shortage in the count above
+    launches: at most one machine there and then for each one taken, and none for an event that comes twice.
+  - **It launches no more than before.** Each launch goes through `deliver()`: GitHub's record of the job must still say
+    queued, and the job's claim, the caps, the budget and the decision lock hold as for any other. A job for which
+    machines come up in vain is tried after 1, 1, 1, 2, 4, 10 and then every 30 minutes, and leaves the list after a day,
+    when GitHub fails it. A launch that fails (GitHub or EC2 is down, every pool refuses) is tried again every minute, so an
+    outage holds nothing up once it is over.
+  - **Under a throttled budget** the oldest job too large for the room there is keeps its reservation (`waiting/<group>`):
+    the sweep sends it to renew it and gives younger, smaller jobs only what is left beside it.
+  - **Lost events.** A queued or started event that never comes puts the count off on both sides at once, or is made up for: the sweep
+    asks GitHub about each job it has not heard of for 4 minutes (8 a minute at most), and the reconcile reads the runs for jobs and
+    starts that no event told of. It reads eight runs at once, the one unread the longest first, at most 45 calls a repo and round, and a queued run over
+    an hour old with nothing of ours in it only every 5 minutes, behind the others; `runs/<repo>` in the budget table holds when each was read. It launches nothing:
+    the next sweep does. Its log says how many runs it read and how many are left for the next round.
+    A machine that has been up for 3 minutes and is not known to have started a job does not count as free.
+  - **Replays.** `scripts/test-app-runner-open-jobs.py` runs the controller through four stretches of 2026-12-22 at three
+    speeds of GitHub, and through three of them with one event in twenty lost, as many doubled and one in ten late.
+  - **Where it is kept.** In the claims table, partition `__open__`: `<repo>#<job id>` for a job, `ran#<instance id>` for a
+    machine that has started a job, `full#<scope>` or `full#<repo>/<size>` for when there was last no room in a pool, or for
+    that repo's jobs of that size. A job that has started leaves a mark for 15 minutes, so that an answer GitHub gave before
+    its start cannot list it again. One that left the list for its age leaves one for a week.
+    A job's wait counts from when the front got its event, not from GitHub's `created_at`: a job that first waits for an
+    approval or for its turn in a concurrency group is made long before it is queued.
+  - **Alarm.** `github-app-runner-waiting-with-room-dolphin` fires when a job has waited over 5 minutes, counted from when it
+    was queued or, if later, the pool was last full (`WaitingWithRoomSeconds`, per label, every minute); a job that waits for
+    the production or KVM lane does not count. The log names the job.
+    `OpenJobs` (per label) is the list's length, and `HostsWithoutJob` (per repo) the machines the reconcile ended for being
+    idle or not registered after 10 minutes: 41 of about 6,000 launches in the day before this.
+- **Tick (#1250), when the list is switched off.** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
   Every minute EventBridge rule `github-app-runner-tick` invokes the same function with `{"tick": true}`. For each
   served repo it lists the queued runs oldest first (`GET /actions/runs?status=queued`, walked back from the last page as
   the reconcile does) and the jobs of each (`jobs?filter=latest`), at most 20 GitHub calls a repo, and adds what the last reconcile left waiting (`queue/<repo>`,
@@ -1032,6 +1087,15 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
   of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
   `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
+  - **Quiet runs (#1435).** Since #1445 the tick also reads the in-progress runs, up to 30 calls a repo, which is how it
+    sees that a job's host was taken by a sibling. It reads the queued runs first, oldest first, and on 2026-12-22 at least
+    71 old ones stood there (Mac jobs waiting for a Mac, and runs weeks old with no job in them), so replaying that
+    morning's outage #1445 still never got past them. The tick now remembers each queued run over an hour old that it
+    read to the end with no unfinished job of ours in it (`quiet/<repo>` in the budget table), and reads those last: up to
+    6 a tick, the longest untried first. They are read again because such a run can get a job of ours later and GitHub does
+    not always move its `updated_at` then; one whose `updated_at` did move is read at once. In a long backlog one overdue
+    run (30 minutes) a tick goes ahead. A run listed as in progress never rests: a job of ours in it may have taken
+    another job's host, and only reading the run shows that. The replay is `scripts/test-app-runner-replay.py`.
   - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
     The front received GitHub's deliveries and was never throttled. This function runs one
     execution at a time, though, and the 25 to 70 second reconciles held it: Lambda throttled the queued deliveries
@@ -1351,9 +1415,24 @@ aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRun
 
 WebKit's GPU process hangs at start in the Mac CI VMs (VideoToolbox's paravirtualization set-up), so a job that needs a
 live WebKit page asks for `[self-hosted, macOS, bare-metal]`. `bare-metal` is on the Mac runners that are not virtual
-machines and on nothing else: today `macrun-unit-06`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
+machines and on nothing else: today `macrun-unit-06` and `macrun-unit-17`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
 login; `--dry-run` shows what it would change), and refuses a holder that carries `tart-vm`, the label
 `scripts/mac-vm-setup.sh` gives every VM runner it registers. A new bare-metal Mac joins the script's `HOLDERS`.
+
+To onboard a new rented MacRun unit safely without breaking simulator jobs (#1466, #1468), run
+`scripts/macrun-setup.sh macrun-unit-NN runner@<tailscale-ip>`:
+
+1. `--provision` installs the pool's Homebrew toolchain (`python@3.12`, `node@22`, `pnpm`, `scons`, `awscli`, `ffmpeg`,
+   `xcodegen`, `cocoapods`, `fastlane`, `sdl2-compat`, `sdl3`), pinned `rustup` + Rust `1.99.1` and Apple/wasm targets,
+   and the `iOS 26.5` simulator runtime, and writes `~/actions-runner/.env` and `.path`.
+2. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
+   dolphin-labs' workflows pin (27.2, 27B52) to be the selected one, creates and boots a throwaway
+   `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), and confirms zero code-signing identities.
+3. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
+   (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
+4. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
+   `ios-audio`, and `bare-metal`; then add the unit to `runner-app.tf`, `scripts/simulator-listeners.sh`, and
+   `scripts/bare-metal-runners.sh`.
 
 ### `ejc3/imagine`
 

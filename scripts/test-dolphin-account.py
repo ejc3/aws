@@ -72,7 +72,9 @@ class DolphinAccountTests(unittest.TestCase):
             "module.family_prod_account.account_id",
             "module.family_backup_account.account_id",
         ]
-        self.assertCountEqual(additions, ["aws_organizations_account.dolphin.id", *family_accounts])
+        # staging's account, for the events on its lock tables (family-key-locks.tf)
+        staging = "module.family_account.account_id"
+        self.assertCountEqual(additions, ["aws_organizations_account.dolphin.id", staging, *family_accounts])
         # The other use: security-alerts-notify matches the Dolphin id in events this account's own rules forward
         # (an administrator's copy of a member finding). A pattern, not a grant.
         self.assertIn("event_pattern = jsonencode({ account = concat(local.security_account_ids, [aws_organizations_account.dolphin.id]) })", mon)
@@ -134,12 +136,15 @@ class DolphinBootstrapTests(unittest.TestCase):
         self.assertIn("Resource  = aws_iam_role.dolphin_terraform.arn", stmt)
         self.assertIn('"ec2:SourceInstanceARN" = local.constellation_applier_instance_arn', stmt)
 
-    def test_nextjs_dev_may_assume_that_role_and_nothing_else(self):
+    def test_nextjs_dev_may_assume_that_role_and_the_controllers_reader_and_nothing_else(self):
         pol = block(BOOT, 'resource "aws_iam_role_policy" "nextjs_dev_dolphin_terraform"')
         self.assertIn("role = aws_iam_role.nextjs_dev.id", pol)
-        self.assertEqual(pol.count("Effect"), 1)
-        self.assertIn('Action   = "sts:AssumeRole"', pol)
-        self.assertIn("Resource = aws_iam_role.dolphin_terraform.arn", pol)
+        self.assertEqual(pol.count("Effect"), 2)
+        self.assertEqual(re.findall(r"Action\s+= (.*)", pol), ['"sts:AssumeRole"'] * 2)
+        self.assertEqual(re.findall(r"Resource\s+= (.*)", pol), [
+            "aws_iam_role.dolphin_terraform.arn",
+            '"arn:aws:iam::${local.dolphin_account_id}:role/dolphin-ci-controller-read"',
+        ])
         self.assertNotIn("*", pol)
 
     def test_nothing_in_the_management_account_trusts_the_dolphin_account(self):
@@ -147,6 +152,15 @@ class DolphinBootstrapTests(unittest.TestCase):
             if path.name in ("dolphin-bootstrap.tf", "dolphin-account.tf", "dolphin-identity-center.tf", "dolphin-security.tf"):
                 continue
             if path.name == "security-monitoring.tf":  # the trail key's encryption context only, pinned above
+                continue
+            if path.name == "dolphin-costume-archive.tf":
+                # A policy on the Dolphin account's archive bucket, and a role here that only the jumpbox takes: its trust
+                # is pinned in test-dolphin-costume.py. The account's id appears in the buckets' names and the target only.
+                text = path.read_text()
+                self.assertEqual(text.count("aws_organizations_account.dolphin"), 1, path.name)
+                self.assertEqual(text.count("local.dolphin_account_id"), 2, path.name)
+                self.assertEqual(text.count("arn:aws:s3:::"), 2, path.name)
+                self.assertNotIn("arn:aws:iam::", text, path.name)
                 continue
             if path.name == "dolphin-region-scp.tf":
                 # The SCP restricts the Dolphin account; its id appears only in the two inference-profile ARNs its deny
@@ -157,6 +171,18 @@ class DolphinBootstrapTests(unittest.TestCase):
                 self.assertIn('dolphin_sonnet_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/', text)
                 self.assertNotIn("local.dolphin_account_id", text, path.name)
                 self.assertNotRegex(text, r'Principal|sts:AssumeRole|"Allow"', path.name)
+                continue
+            if path.name == "costume-copy-trial.tf":
+                # The trial copy (#1212, temporary) makes nothing in the management account: every resource is in one of
+                # the two member accounts. The id names its buckets there and that account's own administration role, and
+                # holds the copying role to buckets of that account.
+                text = path.read_text()
+                made = re.findall(r'^resource "\S+" "\S+" \{\n\s+provider\s*= (\S+)$', text, re.M)
+                self.assertEqual(len(made), len(re.findall(r"^(?:resource|data|module) ", text, re.M)), path.name)
+                self.assertEqual(set(made), {"aws.constellation", "aws.dolphin"}, path.name)
+                self.assertNotIn("aws_organizations_account.dolphin", text, path.name)
+                self.assertEqual(text.count("local.dolphin_account_id"), 4, path.name)
+                self.assertIn('Condition = { StringEquals = { "aws:ResourceAccount" = local.dolphin_account_id } }', text)
                 continue
             text = path.read_text()
             self.assertNotIn("aws_organizations_account.dolphin", text, path.name)
@@ -251,8 +277,9 @@ class DolphinAlertEmailTests(unittest.TestCase):
 
     @staticmethod
     def passes(policy, message):
-        """SNS's MessageBody matching for the shapes this policy uses ($or of single-key rules); a body that is not JSON
-        never matches a body policy."""
+        """SNS's MessageBody matching for the shapes this policy uses ($or of rules, each key of a rule required, as SNS
+        ANDs the keys of one object); a body that is not JSON never matches a body policy, and anything-but never
+        matches a key the body lacks."""
         try:
             body = json.loads(message)
         except ValueError:
@@ -260,22 +287,24 @@ class DolphinAlertEmailTests(unittest.TestCase):
         if not isinstance(body, dict):
             return False
 
-        def matches(rule):
-            ((key, conditions),) = rule.items()
+        def key_matches(key, conditions):
             for condition in conditions:
                 if "anything-but" in condition and key in body and body[key] != condition["anything-but"]:
                     return True
                 if "exists" in condition and (key in body) == condition["exists"]:
                     return True
             return False
-        return any(matches(rule) for rule in policy["$or"])
+        return any(all(key_matches(k, c) for k, c in rule.items()) for rule in policy["$or"])
 
     def policy(self):
         subscription = block(self.ALERTS, 'resource "aws_sns_topic_subscription" "dolphin_alerts_owner"')
         self.assertRegex(subscription, r'filter_policy_scope\s*=\s*"MessageBody"')
         rules = []
-        for key, how, value in re.findall(r'\{ (\w+) = \[\{ ("?[\w-]+"?) = ("?\w+"?) \}\] \}', subscription):
-            rules.append({key: [{how.strip('"'): json.loads(value) if value in ("true", "false") else value.strip('"')}]})
+        for line in re.findall(r'(?m)^\s*(\{ \w+ = \[\{.*\}\] \}),$', subscription):
+            rule = {}
+            for key, how, value in re.findall(r'(\w+) = \[\{ ("?[\w-]+"?) = ("?[\w-]+"?) \}\]', line):
+                rule[key] = [{how.strip('"'): json.loads(value) if value in ("true", "false") else value.strip('"')}]
+            rules.append(rule)
         self.assertEqual(len(rules), 3, subscription)
         return {"$or": rules}
 
@@ -293,6 +322,26 @@ class DolphinAlertEmailTests(unittest.TestCase):
             with self.subTest(old=old, new=new):
                 self.assertTrue(self.passes(policy, self.alarm(old, new)))
         self.assertTrue(self.passes(policy, json.dumps({"detail-type": "an event"})))  # JSON that is not an alarm
+
+    def test_the_hourly_alert_router_canary_is_not_mailed(self):
+        # dolphin-aws supervisor.tf publishes it as an ALARM every hour once the supervisor runs (dolphin-labs#7252).
+        policy = self.policy()
+        for old, new in (("OK", "ALARM"), ("ALARM", "OK")):
+            with self.subTest(old=old, new=new):
+                self.assertFalse(self.passes(policy, self.alarm(old, new, name="dolphin-alerts-github-canary")))
+        self.assertTrue(self.passes(policy, self.alarm("OK", "ALARM", name="dolphin-alerts-github-canary-x")))
+
+    def test_the_supervisor_email_topic_mails_the_owner_unfiltered(self):
+        # Its alert-router fallback is plain text (dolphin-aws lambda/supervisor.py _publish_direct_email).
+        self.assertFalse(self.passes(self.policy(), "Resource alert-router entered INCIDENT"))
+        topic = block(self.ALERTS, 'data "aws_sns_topic" "dolphin_supervisor_email"')
+        self.assertRegex(topic, r'name\s*=\s*"dolphin-supervisor-email"')
+        self.assertRegex(topic, r'provider\s*=\s*aws\.dolphin')
+        subscription = block(self.ALERTS, 'resource "aws_sns_topic_subscription" "dolphin_supervisor_email_owner"')
+        self.assertRegex(subscription, r'topic_arn\s*=\s*data\.aws_sns_topic\.dolphin_supervisor_email\.arn')
+        self.assertRegex(subscription, r'protocol\s*=\s*"email"')
+        self.assertRegex(subscription, r'endpoint\s*=\s*local\.browser_manager_owner')
+        self.assertNotIn("filter_policy", subscription)
 
     def test_a_plain_text_notice_would_not_pass_the_filter_so_its_publishers_use_the_unfiltered_topic(self):
         self.assertFalse(self.passes(self.policy(), "AWS Budget Notification December 13, 2026"))

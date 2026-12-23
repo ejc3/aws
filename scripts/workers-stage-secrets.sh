@@ -17,8 +17,10 @@
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
+# family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
+# tokens and the copies of Family's keys are signed with; the load refuses any other name.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
-# Worker's sign-in and Family tools need.
+# Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
 { set +x; } 2>/dev/null
 
@@ -178,6 +180,30 @@ if sys.argv[1] == "family-mcp":
         sys.exit("workers-stage/family-mcp is missing required names: " + ", ".join(sorted(missing)))
     if "FAMILY_SITE_URL" in merged:
         sys.exit("FAMILY_SITE_URL is a var in the wrangler.jsonc of family-mcp-stage, not a secret")
+if sys.argv[1] == "lights-mcp":
+    # Every name is written by Terraform (lights-mcp-stage.tf). Without LIGHTS_SITE the Worker answers 503.
+    required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
+                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE", "LIGHTS_SERVICE_SECRET"}
+    missing = required.difference(merged)
+    if missing:
+        sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
+if sys.argv[1] == "family-identity":
+    # The federation signing key, the two others if they are there, and nothing else (family-identity-stage.tf). The deploy
+    # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
+    # KMS (KEY_WRAP_KEY).
+    added = {"APP_TOKEN_KEY": "app-token", "COPIES_SIGNING_KEY": "copies"}
+    if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
+        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % " and ".join(added))
+    for name, word in added.items():
+        if name in merged and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", merged[name]):
+            sys.exit("%s is not a name and an Ed25519 seed (scripts/family-identity-stage-key.mjs %s makes it)" % (name, word))
+    try:
+        keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
+        whole = bool(keys) and all(k["kid"] and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
+    except (ValueError, TypeError, KeyError):
+        whole = False
+    if not whole:
+        sys.exit("AWS_FEDERATION_SIGNING_KEYS is not a list of P-256 signing keys (scripts/family-identity-stage-key.mjs makes it)")
 tracking = os.environ.get("TRACKING", "").strip()
 if sys.argv[1] == "lights" and tracking:
     if "LIGHTS_TRACKING_API_KEY" in merged:

@@ -2,6 +2,7 @@
 """The MacBook's agent tools (scripts/mac/bin), exercised on any POSIX box with perl and sh."""
 
 from pathlib import Path
+import contextlib
 import hashlib
 import os
 import plistlib
@@ -14,6 +15,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +30,7 @@ class Base(unittest.TestCase):
         self.env = dict(os.environ, MAC_STATE_DIR=str(self.state), HOME=str(self.temp))
         self.env.pop("MAC_BUILD_SLOT", None)
         self.env.pop("MAC_LEASE", None)
+        self.env["MAC_BUILD_CALLERS_END"] = str(os.getpid())  # each process a test starts is a script of its own
 
     def run_(self, *args, env=None, timeout=20):
         return subprocess.run([str(a) for a in args], capture_output=True, text=True, timeout=timeout,
@@ -102,7 +105,7 @@ class Build(Base):
                                   stderr=subprocess.PIPE, text=True, env=self.env) for i in range(3)]
         time.sleep(0.8)
         status = self.run_(BIN / "mac-build", "--status").stdout
-        self.assertEqual(len(re.findall(r"^slot \d: pid \d+", status, re.M)), 2, status)
+        self.assertEqual(len(re.findall(r"^slot \d, held for under a minute: pid \d+", status, re.M)), 2, status)
         results = [p.communicate(timeout=30) for p in procs]
         starts = sorted(float(o.split()[2]) for o, _ in results)
         self.assertLess(starts[1] - starts[0], 1.0)
@@ -112,13 +115,484 @@ class Build(Base):
 
     def test_the_command_holds_the_slot_not_the_wrapper(self):
         # exec keeps the descriptor: while the build runs, the slot reads as taken by it.
-        p = subprocess.Popen([str(BIN / "mac-build"), "sleep", "2"], env=self.env)
-        time.sleep(0.5)
-        self.assertRegex(self.run_(BIN / "mac-build", "--status").stdout, r"slot 1: pid %d " % p.pid)
-        p.wait(timeout=10)
+        p = subprocess.Popen([str(BIN / "mac-build"), "sh", "-c", "echo started; read end"], env=self.env, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(p.stdout.close)
+        self.assertEqual(p.stdout.readline(), "started\n")
+        self.assertRegex(self.run_(BIN / "mac-build", "--status").stdout, r"slot 1, held for .*?: pid %d " % p.pid)
+        p.stdin.close()
+        p.wait(timeout=120)
 
     def test_exit_status_is_the_commands(self):
         self.assertEqual(self.run_(BIN / "mac-build", "sh", "-c", "exit 7").returncode, 7)
+
+
+class Slots(Base):
+    """Jobs that wait on files, so a test decides when each one starts and ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = self.temp / ".local/bin"
+        self.bin.mkdir(parents=True)
+        for tool in ("swift", "xcodebuild", "xcrun"):
+            (self.bin / tool).symlink_to(BIN / "mac-build-shim")
+        (self.bin / "mac-build").symlink_to(BIN / "mac-build")
+        self.env.update(PATH=f"{self.bin}:{self.env['PATH']}", MAC_REAL_BIN_DIR=str(self.temp / "real"))
+        self.jobs = []
+        self.addCleanup(self.end_all)
+
+    def end_all(self):
+        for p in self.jobs:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+        for pid in re.findall(r"^slot \d+, held for .*?: pid (\d+)", self.status(), re.M):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+    def job(self, script, **env):
+        with open(self.temp / f"err{len(self.jobs)}", "w") as err:
+            p = subprocess.Popen(["sh", "-c", script], env=dict(self.env, T=str(self.temp), **env), start_new_session=True,
+                                 stdout=subprocess.PIPE, stderr=err, text=True)
+        self.addCleanup(p.stdout.close)
+        self.jobs.append(p)
+        return p
+
+    def err(self, job):
+        return (self.temp / f"err{self.jobs.index(job)}").read_text()
+
+    def status(self):
+        return self.run_(BIN / "mac-build", "--status", timeout=60).stdout
+
+    def until(self, what, look):
+        end = time.monotonic() + 120  # a guard against a hang, not a budget
+        while not (got := look()):
+            if time.monotonic() > end:  # only then: --status can ask the VM
+                self.fail(f"waited 120 s for {what}\n{self.status()}")
+            time.sleep(0.05)
+        return got
+
+    def there(self, name):
+        self.until(f"{name} to appear", (self.temp / name).exists)
+
+    def touch(self, name):
+        (self.temp / name).touch()
+
+    # A build that says it has started, and ends when told.
+    BUILD = "mac-build sh -c 'touch $T/{0}.on; until [ -e $T/{0}.end ]; do sleep 0.05; done; touch $T/{0}.done'"
+
+
+class Line(Slots):
+    """First come, first served: a place in line per waiting build, gone when the build is."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["MAC_BUILD_SLOTS"] = "1"
+
+    def end_all(self):
+        for p in self.jobs:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGCONT)
+        super().end_all()
+
+    def line(self):
+        """Who waits, in order, by the name of its build."""
+        return re.findall(r"^waiting, \d+: pid \d+ since .*?touch \$T/(\w+)\.on", self.status(), re.M)
+
+    def in_line(self, names):
+        jobs = {}
+        for n in names:
+            before = self.line()
+            jobs[n] = self.job("exec " + self.BUILD.format(n))
+            self.until(f"{n} to be in line", lambda: self.line() == [*before, n])
+        return jobs
+
+    def runs(self, name, but_not):
+        self.there(f"{name}.on")
+        self.assertEqual([n for n in but_not if (self.temp / f"{n}.on").exists()], [])
+
+    def test_builds_start_in_the_order_they_came_and_a_dead_one_blocks_nobody(self):
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        jobs = self.in_line("bcdef")
+        self.until("f to be told", lambda: "after 4 that came before" in self.err(jobs["f"]))
+        for dead in "bd":  # the first in line, and one in the middle
+            os.killpg(jobs[dead].pid, signal.SIGKILL)
+            jobs[dead].wait()
+        self.assertEqual(self.line(), ["c", "e", "f"])
+        self.touch("a.end")
+        self.runs("c", "ef")
+        # A build that comes now goes to the back, though it asks at once and the others every three seconds.
+        jobs.update(self.in_line("g"))
+        for now, then, rest in (("c", "e", "fg"), ("e", "f", "g"), ("f", "g", "")):
+            self.touch(f"{now}.end")
+            self.runs(then, rest)
+        self.assertEqual(self.line(), [])
+
+    def test_a_stopped_build_is_passed_over_and_keeps_its_place(self):
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        jobs = self.in_line("bc")
+        os.killpg(jobs["b"].pid, signal.SIGSTOP)
+        place = min((self.state / "mac-build").glob("line.[0-9]*"), key=lambda f: int(f.suffix[1:]))
+        os.utime(place, (time.time() - 121,) * 2)
+        self.touch("a.end")
+        self.there("c.on")
+        os.killpg(jobs["b"].pid, signal.SIGCONT)
+        self.until("b to be in line again", lambda: self.line() == ["b"])
+        self.in_line("d")
+        self.touch("c.end")
+        self.runs("b", "d")
+
+    def test_a_build_leaves_the_line_when_it_starts(self):
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        self.in_line("b")
+        self.touch("a.end")
+        self.there("b.on")
+        self.assertEqual(sorted(f.name for f in (self.state / "mac-build").glob("line*")), ["line"])
+
+
+class CiVm(Slots):
+    """One host build beside a CI job in this Mac's VM, two beside none, and one when the VM does not say."""
+
+    LISTENERS = "/Users/admin/runners/mini-3/bin/Runner.Listener run\n/Users/admin/runners/mini-4/bin/Runner.Listener run\n"
+    WORKER = "/Users/admin/runners/mini-3/bin.2.338.2/Runner.Worker spawnclient 159 162\n"
+
+    def setUp(self):
+        super().setUp()
+        conf = self.temp / ".config/mac-setup"
+        conf.mkdir(parents=True)
+        (conf / "ci-vm").write_text("ci\n")
+        self.env["MAC_BUILD_CI_AGAIN"] = "1"
+        self.ci(self.LISTENERS)
+        tart = self.bin / "tart"
+        tart.write_text(f'#!/bin/sh\n[ "$*" = "exec ci /bin/ps -axo command=" ] || exit 9\n. {self.temp}/ci\n')
+        tart.chmod(0o755)
+
+    def ci(self, lists, then="exit 0"):
+        new = self.temp / "ci.new"
+        new.write_text(f"cat <<'E'\n{lists}E\n{then}\n")
+        new.rename(self.temp / "ci")
+
+    def second(self):
+        """Starts a, then b, and says why b waits, or None when it runs."""
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        b = self.job(self.BUILD.format("b"))
+        self.until("b to run or wait", lambda: (self.temp / "b.on").exists() or "waiting for" in self.err(b))
+        return None if (self.temp / "b.on").exists() else self.err(b)
+
+    def test_two_builds_while_no_ci_job_runs(self):
+        self.assertIsNone(self.second())
+        c = self.job(self.BUILD.format("c"))
+        self.until("c to wait", lambda: "waiting for one of 2 build slots" in self.err(c))
+
+    def test_one_build_while_a_ci_job_runs_and_the_next_when_it_ends(self):
+        self.ci(self.LISTENERS + self.WORKER)
+        self.assertIn("a CI job is running in the ci VM: one build at a time", self.second())
+        self.assertIn("now: a CI job is running", self.status())
+        self.ci(self.LISTENERS)
+        self.there("b.on")
+        self.assertFalse((self.temp / "a.done").exists(), "a still runs: b started because the CI job ended")
+
+    def test_the_next_build_runs_when_the_one_before_it_ends(self):
+        self.ci(self.LISTENERS + self.WORKER)
+        self.assertIsNotNone(self.second())
+        self.touch("a.end")
+        self.there("b.on")
+
+    def test_a_ci_job_never_ends_or_stops_builds_that_run_already(self):
+        self.assertIsNone(self.second())
+        self.ci(self.LISTENERS + self.WORKER)
+        c = self.job(self.BUILD.format("c"))
+        self.until("c to wait", lambda: "waiting for" in self.err(c))
+        self.touch("a.end")  # slot 1 is free, b holds slot 2: c still waits
+        self.there("a.done")
+        self.until("slot 1 to be free", lambda: "slot 1: free" in self.status())
+        d = self.job(self.BUILD.format("d"))
+        self.until("d to wait behind c", lambda: "after 1 that came before" in self.err(d))
+        self.assertFalse((self.temp / "c.on").exists() or (self.temp / "d.on").exists())
+        self.assertEqual([p.poll() for p in self.jobs[1:]], [None] * 3)
+        self.touch("b.end")
+        self.there("b.done")
+
+    def test_whoever_waits_is_told_who_holds_the_slot_and_for_how_long(self):
+        self.ci(self.LISTENERS + self.WORKER)
+        a = self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        slot = self.state / "mac-build/slot.1"
+        os.utime(slot, (time.time() - 25 * 60,) * 2)
+        said = lambda p: re.findall(r"^mac-build:   slot 1, held for (.*?): pid (\d+) since (.+?): sh -c", self.err(p), re.M)
+        holder = re.search(r"pid (\d+) since (.+?): sh", slot.read_text()).groups()
+        b = self.job(self.BUILD.format("b"))
+        self.until("b to be told", lambda: said(b))
+        self.assertEqual(said(b), [("25 min", *holder)])
+        self.assertIn("there is nothing to do", self.err(b))
+        c = self.job(self.BUILD.format("c"))
+        self.until("c to be told", lambda: said(c))
+        self.touch("a.end")  # b or c takes the slot, and the other hears of it, once
+        self.until("the next build", lambda: (self.temp / "b.on").exists() or (self.temp / "c.on").exists())
+        last = c if (self.temp / "b.on").exists() else b
+        self.until("the other to be told", lambda: len(said(last)) == 2)
+        self.assertNotEqual(said(last)[0][1], said(last)[1][1])
+        self.assertEqual(self.err(last).count("waiting for"), 1)
+
+    def test_no_clear_answer_means_one_build(self):
+        for name, lists, then in (("the VM refuses", "", "exit 1"),
+                                  ("a list without the runners", "/sbin/launchd\n", "exit 0"),
+                                  ("half a list", self.LISTENERS, "exit 1"),
+                                  ("no answer", self.LISTENERS, "exec sleep 600")):
+            with self.subTest(name):
+                self.env["MAC_BUILD_CI_TIMEOUT"] = "1"
+                self.ci(lists, then)
+                self.assertIn("cannot tell whether a CI job is running", self.second())
+                self.end_all()
+                for f in self.temp.glob("[ab].*"):
+                    f.unlink()
+
+    def test_only_the_first_in_line_asks_the_vm(self):
+        """Every `tart exec` costs the VM's process an open file for good."""
+        asked = self.temp / "asked"
+        self.ci(self.LISTENERS + self.WORKER, f"echo $PPID >> {asked}; exit 0")
+        self.assertIsNotNone(self.second())
+        first = re.search(r"^waiting, 1: pid (\d+)", self.status(), re.M)[1]  # --status asks too, as itself
+        behind = [self.job("exec " + self.BUILD.format(n)) for n in "cd"]
+        for p in behind:
+            self.until("a build to wait behind another", lambda: "that came before" in self.err(p))
+        seen = asked.read_text().split().count(first)
+        self.until("the first to ask again twice", lambda: asked.read_text().split().count(first) > seen + 1)
+        self.assertEqual({str(p.pid) for p in behind} & set(asked.read_text().split()), set())
+
+    def test_a_new_first_in_line_and_status_use_the_last_answer(self):
+        self.env["MAC_BUILD_CI_AGAIN"] = "600"
+        asked = self.temp / "asked"
+        self.ci(self.LISTENERS + self.WORKER, f"echo x >> {asked}; exit 0")
+        self.assertIsNotNone(self.second())
+        os.killpg(self.jobs[1].pid, signal.SIGKILL)  # the one that asked
+        c = self.job(self.BUILD.format("c"))
+        self.until("c to wait", lambda: "a CI job is running in the ci VM" in self.err(c))
+        self.assertIn("now: a CI job is running", self.status())
+        self.assertEqual(asked.read_text().count("x"), 1)
+        os.utime(self.state / "mac-build/ci-said", (time.time() - 601,) * 2)  # past its time
+        self.until("the VM to be asked again", lambda: asked.read_text().count("x") == 2)
+
+    def test_an_answer_that_cannot_be_shared_is_kept_by_the_build_that_asked(self):
+        """A full disk: the VM is not asked again at once, over and over."""
+        self.env["MAC_BUILD_CI_AGAIN"] = "600"
+        asked = self.temp / "asked"
+        self.ci(self.LISTENERS + self.WORKER, f"echo x >> {asked}; exit 0")
+        (self.state / "mac-build/ci-said/in-the-way").mkdir(parents=True)
+        self.assertIn("a CI job is running", self.second())
+        self.job(self.BUILD.format("c"))
+        self.until("c to be in line", lambda: len(list((self.state / "mac-build").glob("line.[0-9]*"))) == 2)
+        self.assertEqual(asked.read_text().count("x"), 1)
+
+    def test_a_build_stopped_while_it_asks_the_vm_holds_nobody_up(self):
+        self.env["MAC_BUILD_SLOTS"] = "2"
+        self.ci(self.LISTENERS + self.WORKER, f"touch {self.temp}/asking; until [ -e {self.temp}/answer ]; do sleep 0.05; done")
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        b = self.job("exec " + self.BUILD.format("b"))
+        self.there("asking")
+        os.kill(b.pid, signal.SIGSTOP)
+        self.addCleanup(lambda: b.poll() is None and os.kill(b.pid, signal.SIGCONT))
+        place, = (self.state / "mac-build").glob("line.[0-9]*")
+        os.utime(place, (time.time() - 121,) * 2)
+        self.touch("a.end")
+        self.there("a.done")
+        self.job(self.BUILD.format("c"))
+        self.there("c.on")
+        self.touch("answer")
+
+    def test_no_tart_means_one_build(self):
+        (self.bin / "tart").unlink()
+        self.assertIn("cannot tell", self.second())
+
+    def test_builds_that_start_together_beside_a_ci_job_take_turns(self):
+        self.ci(self.LISTENERS + self.WORKER)
+        turn = "mac-build sh -c 'mkdir $T/turn || touch $T/overlap; sleep 0.2; rmdir $T/turn'"
+        jobs = [self.job(turn) for _ in range(5)]
+        for p in jobs:
+            self.assertEqual(p.wait(120), 0)
+        self.assertFalse((self.temp / "overlap").exists())
+
+
+class Simulators(Slots):
+    """`simctl boot` takes a slot that lasts as long as the simulator; its own script's builds use that slot."""
+
+    def setUp(self):
+        super().setUp()
+        self.A, self.B = (str(uuid.uuid4()).upper() for _ in "ab")
+        self.env["MAC_BUILD_SLOTS"] = "1"
+        real = self.temp / "real"
+        real.mkdir()
+        # A booted simulator is a process named launchd_sim with the simulator's UDID in its arguments.
+        sim = real / "launchd_sim"
+        sim.symlink_to(shutil.which("perl"))
+        (real / "sim.pl").write_text("use POSIX (); setpgrp; open STDOUT, '>/dev/null'; open STDERR, '>/dev/null'; "
+                                    # CoreSimulator starts a real one, so it inherits nothing of the script's.
+                                    "POSIX::close($_) for 3 .. 63; sleep 1 until -e $ARGV[1] || !-e $0")
+        (real / "xcrun").write_text(f"""#!/bin/sh
+echo "xcrun slot=${{MAC_BUILD_SLOT:-none}} $*" >> $T/calls
+case "$2" in
+  boot) rm -f $T/off.$3; id=$3; [ "$id" = "iPhone 17 (example)" ] && id={self.A}
+        {sim} {real}/sim.pl /Devices/$id/data $T/off.$id & ;;
+  shutdown) touch $T/off.$3 ;;
+  list) printf '== Devices ==\\n    iPhone 17 (example) ({self.A}) (Shutdown) \\n    iPad ({self.B}) (Shutdown) \\n' ;;
+esac
+""")
+        (real / "xcodebuild").write_text('#!/bin/sh\necho "xcodebuild slot=${MAC_BUILD_SLOT:-none} $*" >> $T/calls\n')
+        ps = self.bin / "ps"
+        ps.write_text(f'#!/bin/sh\necho $PPID >> $T/looks\nexec {shutil.which("ps")} "$@"\n')
+        for f in (real / "xcrun", real / "xcodebuild", ps):
+            f.chmod(0o755)
+
+    def end_all(self):
+        for u in (self.A, self.B):
+            self.touch(f"off.{u}")
+        super().end_all()
+
+    def calls(self):
+        return (self.temp / "calls").read_text()
+
+    def looked(self):
+        """The holder has looked at the processes more often from now than it takes to let go."""
+        holder = re.search(r"^slot 1, held for .*?: pid (\d+)", self.status(), re.M)[1]
+        looks = lambda: (self.temp / "looks").read_text().split().count(holder)
+        enough = looks() + 5
+        self.until("the holder's next looks", lambda: looks() >= enough)
+
+    def free(self):
+        self.until("the slot to be free", lambda: "slot 1: free" in self.status())
+
+    WAIT = "until [ -e $T/{0} ]; do sleep 0.05; done; "
+
+    def test_a_simulator_holds_a_slot_until_it_is_shut_down(self):
+        self.job(f"xcrun simctl boot {self.A}; touch $T/up; {self.WAIT.format('go')} xcrun simctl shutdown {self.A}; {self.WAIT.format('end')}")
+        self.there("up")
+        self.assertIn(f"simulator {self.A}, booted by pid {self.jobs[0].pid}", self.status())
+        other = self.job(self.BUILD.format("b"))
+        self.until("the other build to wait", lambda: "waiting for" in self.err(other))
+        self.assertFalse((self.temp / "b.on").exists())
+        self.touch("go")
+        self.there("b.on")
+        self.assertIsNone(self.jobs[0].poll(), "the script still runs: the slot came free with the simulator")
+
+    def test_the_scripts_own_builds_use_the_simulators_slot(self):
+        # With one slot, a build that waited for another would never start.
+        p = self.job(f"xcrun simctl boot {self.A} && xcodebuild test && (xcrun xcodebuild test) && xcrun simctl boot {self.B} && xcodebuild again")
+        self.assertEqual(p.wait(120), 0, self.err(p))
+        self.assertIn("xcodebuild slot=1 test", self.calls())
+        self.assertIn("xcrun slot=1 xcodebuild test", self.calls())
+        self.assertIn("xcodebuild slot=1 again", self.calls())
+        self.assertNotIn("waiting", self.err(p))
+
+    def test_beside_a_ci_vm_a_late_build_joins_and_the_slot_is_given_back(self):
+        """The holder has looked a few times before the script builds, as on the mini (#1493)."""
+        conf = self.temp / ".config/mac-setup"
+        conf.mkdir(parents=True)
+        (conf / "ci-vm").write_text("ci\n")
+        tart = self.bin / "tart"
+        tart.write_text("#!/bin/sh\necho /x/bin/Runner.Listener run; echo /x/bin/Runner.Worker spawnclient 1 2\n")
+        tart.chmod(0o755)
+        self.env["MAC_BUILD_SLOTS"] = "2"
+        p = self.job(f"xcrun simctl boot {self.A}; touch $T/up; {self.WAIT.format('go')} xcodebuild test; touch $T/built; "
+                     f"xcrun simctl shutdown {self.A}; {self.WAIT.format('end')}")
+        self.there("up")
+        self.looked()
+        self.touch("go")
+        self.there("built")
+        self.assertIn("xcodebuild slot=1 test", self.calls())
+        self.free()
+        self.assertIsNone(p.poll(), "the script still runs: the slot came free with the simulator")
+
+    def test_two_builds_of_one_script_take_turns_in_that_slot(self):
+        turn = "mac-build sh -c 'mkdir $T/turn || touch $T/overlap; sleep 0.3; rmdir $T/turn'"
+        p = self.job(f"xcrun simctl boot {self.A}; {turn} & {turn} & {turn}; wait")
+        self.assertEqual(p.wait(120), 0, self.err(p))
+        self.assertFalse((self.temp / "overlap").exists())
+
+    def test_the_slot_stays_while_a_second_simulator_is_up(self):
+        self.job(f"xcrun simctl boot {self.A}; xcrun simctl boot {self.B}; xcrun simctl shutdown {self.A}; touch $T/one; "
+                 + self.WAIT.format("go") + f"xcrun simctl shutdown {self.B}; " + self.WAIT.format("end"))
+        self.there("one")
+        other = self.job(self.BUILD.format("b"))
+        self.until("the other build to wait", lambda: "waiting for" in self.err(other))
+        self.looked()
+        self.assertFalse((self.temp / "b.on").exists())
+        self.touch("go")
+        self.there("b.on")
+
+    def test_a_script_that_ends_with_its_simulator_up_gives_the_slot_back(self):
+        # The second is all its shell runs, so on macOS the shell becomes it and there is no script to follow.
+        for script in (f"xcrun simctl boot {self.A}; true", f"xcrun simctl boot {self.B}"):
+            with self.subTest(script):
+                p = self.job(script)
+                p.communicate(timeout=60)  # the holder keeps no pipe of the script's open
+                self.assertEqual(p.returncode, 0)
+                self.free()
+
+    def test_a_forgotten_simulator_gives_the_slot_back(self):
+        self.job(f"xcrun simctl boot {self.A}; {self.WAIT.format('end')}", MAC_BUILD_SIM_IDLE="4")
+        self.there("calls")
+        self.free()
+        self.assertIsNone(self.jobs[0].poll())
+
+    def test_a_boot_that_fails_gives_the_slot_back_and_its_status(self):
+        (self.temp / "real/xcrun").write_text("#!/bin/sh\nexit 149\n")
+        self.job(f"xcrun simctl boot {self.A}; echo $? > $T/rc; {self.WAIT.format('end')}")
+        self.there("rc")
+        self.until("the exit status", lambda: (self.temp / "rc").read_text() == "149\n")
+        self.free()
+
+    def test_a_boot_waits_for_a_slot_like_a_build(self):
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        p = self.job(f"xcrun simctl boot {self.A}; {self.WAIT.format('end')}")
+        self.until("the boot to wait", lambda: "waiting for" in self.err(p))
+        self.assertFalse((self.temp / "calls").exists(), "not booted yet")
+        self.touch("a.end")
+        self.there("calls")
+
+    def test_a_killed_holder_leaves_no_slot_to_join(self):
+        self.job(f"xcrun simctl boot {self.A}; touch $T/up; {self.WAIT.format('go')} {self.BUILD.format('b')}")
+        self.there("up")
+        holder = int(re.search(r"^slot 1, held for .*?: pid (\d+)", self.status(), re.M)[1])
+        os.kill(holder, signal.SIGKILL)
+        self.free()
+        self.touch("go")
+        self.there("b.on")
+        self.assertRegex(self.status(), r"slot 1, held for .*?: pid \d+ since .*: sh -c")
+
+    def test_a_simulator_named_not_numbered(self):
+        self.job(f"xcrun simctl boot 'iPhone 17 (example)'; touch $T/up; {self.WAIT.format('go')} xcrun simctl shutdown {self.A}; {self.WAIT.format('end')}")
+        self.there("up")
+        self.looked()
+        self.assertIn("simulator iPhone 17 (example)", self.status())
+        self.touch("go")
+        self.free()
+
+    def test_which_simctl_commands_take_a_slot(self):
+        held = lambda: "slot 1, held" in self.status()
+        for args in ("list devices", f"bootstatus {self.A}", f"bootstatus {self.A} -d", f"shutdown {self.A}", f"install {self.A} boot",
+                     f"launch {self.A} dev.example.app -b", "--set /example list", "help boot", "boot"):
+            self.assertEqual(self.job(f"xcrun simctl {args}").wait(60), 0)
+            self.assertFalse(held(), args)
+        for args in (f"boot {self.A}", f"bootstatus {self.A} -b", f"bootstatus {self.A} -bd", f"--set /example boot {self.A}"):
+            p = self.job(f"xcrun simctl {args}; touch $T/up; {self.WAIT.format('end')}")
+            self.there("up")
+            self.assertTrue(held(), args)
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            self.touch(f"off.{self.A}")
+            self.free()
+            (self.temp / "up").unlink()
+
+    def test_inside_a_slot_a_boot_takes_no_other(self):
+        p = self.job(f"mac-build sh -c 'xcrun simctl boot {self.A} && xcodebuild test'")
+        self.assertEqual(p.wait(60), 0)
+        self.assertIn(f"xcrun slot=1 simctl boot {self.A}", self.calls())
 
 
 class Device(Base):
@@ -891,6 +1365,7 @@ class Files(unittest.TestCase):
             ssh.chmod(0o755)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], OUT=tmp)
             agy = {"antigravity-install.sh", "antigravity-models.md", "antigravity-owner-models.pl"}
+            hook = {"claude-allow-bash-hook.py", "claude-allow-bash-hook.pl"}  # the owner's Macs only
             build = {"install.zsh", "set-zshenv.sh", "bin/mac-build", "bin/mac-build-shim", "bin/mac-device"}
             desktop = {"peekaboo-install.sh", "bin/mac-gui", "bin/mac-lease", "bin/peekaboo", "bin/mac-agents-md",
                        "mac-AGENTS.md"}
@@ -899,12 +1374,12 @@ class Files(unittest.TestCase):
             cleaner = {"install-artifact-cleaner.py", "bin/mac-artifact-clean"}
             mini = {"ios-toolchain.zsh", "mini-AGENTS.md", "bin/mac-agents-md", "xcode-setup"}
             for args, names, flag in [
-                (["mini"], build | mini | agy, "--build-only"),
-                ([], build | desktop | cleaner | agy, ""),
+                (["mini"], build | mini | agy | hook, "--build-only"),
+                ([], build | desktop | cleaner | agy | hook, ""),
                 (["mac", "--artifact-cleaner-only"], cleaner | {"bin/mac-build"}, ""),
                 (["colton-mac", "--update-peekaboo"], build | member | agy, "--update-peekaboo"),
                 (["colin-mac"], build | member | agy, ""),
-                (["air"], build | air | agy, ""),
+                (["air"], build | air | agy | hook, ""),
                 (["skevh-mac"], build | member, ""),
             ]:
                 subprocess.run([str(setup), *args], env=env, check=True)
@@ -1377,6 +1852,8 @@ class IosToolchain(unittest.TestCase):
         setup = (ROOT / "scripts" / "mac-setup.sh").read_text()
         self.assertIn("files+=(ios-toolchain.zsh mini-AGENTS.md bin/mac-agents-md xcode-setup)", setup)
         install = (ROOT / "scripts" / "mac" / "install.zsh").read_text()
+        build_only = install.split("if [[ $mode = --build-only ]]; then", 1)[1].split("\nelse\n", 1)[0]
+        self.assertIn('print -r -- ci > "$HOME/.config/mac-setup/ci-vm"', build_only)
         self.assertIn('/bin/zsh "$src/ios-toolchain.zsh"', install)
         self.assertIn('"$bin/mac-agents-md"', install)
         self.assertIn('agents_md mini "$src/mini-AGENTS.md"', install)

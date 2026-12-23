@@ -1,7 +1,8 @@
 # family-account.tf
 #
 # Family's own AWS account (ejc3/constellation docs/APP-ACCOUNTS.md: one account per app, Family
-# first), from modules/app-account: the account and its OU, guardrails (us-west-1 only, no leaving
+# first), from modules/app-account: the account and its OU, guardrails (us-west-1 only, but for one
+# table in us-west-2, no leaving
 # the organization, no IAM users or keys), its state bucket and apply role `family-terraform`, a
 # budget, the /infra/family pointer, its staging host, and the SES sending domain for its sign-in
 # codes. What runs in the account is dolphin-labs-hq/dolphin-labs's (apps/family/infra/apps/family,
@@ -26,6 +27,14 @@ provider "aws" {
   }
 }
 
+provider "aws" {
+  alias  = "family_second"
+  region = local.family_recovery_region
+  assume_role {
+    role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
+  }
+}
+
 module "family_account" {
   source = "./modules/app-account"
   providers = {
@@ -40,6 +49,8 @@ module "family_account" {
   organization_root_id = aws_organizations_organization.security.roots[0].id
   region               = var.aws_region
   global_actions       = local.dolphin_region_scp_global_actions
+  # The second copy of the locks on the identity service's keys (family-key-locks.tf), and nothing else there.
+  second_region_tables = { region = local.family_recovery_region, names = ["family-stage-key-locks"] }
   appliers = {
     pinned_role_arn      = aws_iam_role.dev_server.arn
     applier_instance_arn = local.constellation_applier_instance_arn
@@ -61,17 +72,27 @@ module "family_account" {
       [cloudflare_zero_trust_access_identity_provider.onetimepin.id],
     )
     # The API (API_APPS=family, :8081): its sign-in behind Access; /family/v1/* and /family/native/*
-    # with the app's own token; /healthz. zero-cache (:4848) takes everything else. The API's
-    # /family/zero/* (zero-cache's calls, on the task's localhost) is never routed.
+    # with the app's own token; /healthz. zero-cache (:4848) gets the sync connection only. The API's
+    # /family/zero/* (zero-cache's calls, on the task's localhost) is never routed, nor is any other path.
     api_port         = 8081
     zero_port        = 4848
     login_path       = "/family/native/login"
     api_path_regex   = "^/(family/(v1|native)/|healthz$)"
     login_policy_ids = [cloudflare_zero_trust_access_policy.cc_games_allowed.id]
+    # zero-cache's own address, for when it runs as a service of its own (dolphin-labs docs/family/PRODUCTION.md).
+    # Nothing answers there before the app's own Terraform starts its connector.
+    sync_hostname = "family-live-stage.dolphin-labs.dev"
   }
   # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
   # the Family account from sign-in@ this subdomain; its task role may send from that address only.
-  email_sender = local.family_email_sender
+  # With the staging mail events on, the identity uses their configuration set (family-staging-alerts.tf); else null.
+  email_sender = merge(local.family_email_sender, {
+    configuration_set = one([
+      for set in aws_sesv2_configuration_set.family_staging : { name = set.configuration_set_name, arn = set.arn }
+      # Read through the permission check, so that the identity waits for it.
+      if var.family_staging_sign_in_events_enabled && alltrue(data.aws_iam_principal_policy_simulation.family_staging_task_email[*].all_allowed)
+    ])
+  })
 }
 
 output "family_terraform" {

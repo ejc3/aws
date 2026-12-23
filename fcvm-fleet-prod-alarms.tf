@@ -43,7 +43,7 @@ locals {
   # once the prod smoke and the drills passed (2026-11-20, 2026-11-21). Off again is this one line.
   fcvm_fleet_prod_page_public     = true
   fcvm_fleet_prod_template_prefix = "${local.fcvm_fleet_prod_stack.prefix}-"
-  fcvm_fleet_prod_template_ids    = var.fcvm_fleet_prod_enabled ? [for t in module.fcvm_fleet_prod_east1[0].image_templates : t.id] : []
+  fcvm_fleet_prod_template_ids    = var.fcvm_fleet_prod_enabled ? [for t in concat(module.fcvm_fleet_prod_east1[0].image_templates, module.fcvm_fleet_prod_east1[0].renders_image_templates) : t.id] : []
 
   fcvm_fleet_prod_log_alarms = {
     "${local.fcvm_fleet_prod_alarm_prefix}-state-not-written" = {
@@ -79,12 +79,12 @@ locals {
     "${local.fcvm_fleet_prod_alarm_prefix}-coordinator-degraded" = {
       metric = "ProdCoordinatorDegraded"
       # hosts.rs and text_check.rs, as staging's (fcvm-fleet-alarms.tf).
-      pattern     = "?\"listing the GPU hosts failed\" ?\"terminating GPU hosts failed\" ?\"launching GPU hosts failed\" ?\"EC2 refused a GPU host launch\" ?\"asking a lost GPU host launch again failed\" ?\"text check failed\""
+      pattern     = "?\"listing the GPU hosts failed\" ?\"terminating GPU hosts failed\" ?\"launching GPU hosts failed\" ?\"EC2 refused a GPU host launch\" ?\"asking a lost GPU host launch again failed\" ?\"listing the renders hosts failed\" ?\"terminating renders hosts failed\" ?\"launching renders hosts failed\" ?\"EC2 refused a renders host launch\" ?\"asking a lost renders host launch again failed\" ?\"listing the Starts hosts failed\" ?\"terminating Starts hosts failed\" ?\"launching Starts hosts failed\" ?\"EC2 refused a Starts host launch\" ?\"asking a lost Starts host launch again failed\" ?\"text check failed\""
       period      = 300
       periods     = 2
       threshold   = 1
       ok          = true
-      description = "The prod coordinator has reported a degraded state for 10 minutes: GPU host listing, launch or termination is failing, or the viewer word check is. Hosts may not wake, or may keep running while the fleet sleeps. Read /ecs/fcvm-fleet-prod-coordinator."
+      description = "The prod coordinator has reported a degraded state for 10 minutes: GPU host, renders host or Starts host listing, launch or termination is failing, or the viewer word check is. Hosts may not wake, or may keep running while the fleet sleeps. Read /ecs/fcvm-fleet-prod-coordinator."
     }
     "${local.fcvm_fleet_prod_alarm_prefix}-certificate-renewal-failed" = {
       metric = "ProdCertificateRenewalFailed"
@@ -147,7 +147,7 @@ locals {
       periods     = 1
       threshold   = 1
       ok          = false
-      description = "The prod coordinator accepted an on-demand GPU host launch. A g4dn.metal costs $7.824/hour in us-east-1 and runs until the fleet sleeps; the spend ceiling counts it. This counts launch events, not running hosts."
+      description = "The prod coordinator accepted an on-demand host launch: a GPU host (g4dn.metal, $7.824/hour in us-east-1) or the renders host (m8gd.metal-24xl, $5.53536/hour). It runs until the fleet sleeps; the spend ceiling counts it. This counts launch events, not running hosts."
     }
     "${local.fcvm_fleet_prod_alarm_prefix}-coordinator-restarts" = {
       metric = "ProdCoordinatorStarts"

@@ -99,6 +99,8 @@ locals {
     },
     # Photos of your gear and a house's own sequences: production's own archives and key (lights-prod-archives.tf).
     local.lights_prod_archive_secrets,
+    # Deletions: production's own ledger and signing key (lights-erasure.tf).
+    local.lights_erasure_secrets["prod"],
     # The audience of the host's application, which exists from step 2.
     local.lights_prod_domain ? { ACCESS_AUD = cloudflare_zero_trust_access_application.lights_prod[0].aud } : {},
   )
@@ -163,7 +165,9 @@ resource "aws_secretsmanager_secret_version" "lights_prod" {
 
   # A loader can read the new secret version as soon as it exists, even during a partial apply.
   depends_on = [
+    aws_iam_user_policy.lights_erasure_worker,
     aws_iam_user_policy.lights_prod_archives,
+    aws_s3_bucket_policy.lights_erasure,
     aws_s3_bucket_lifecycle_configuration.lights_prod_archives,
     aws_s3_bucket_ownership_controls.lights_prod_archives,
     aws_s3_bucket_policy.lights_prod_archives,
@@ -248,6 +252,8 @@ resource "cloudflare_zero_trust_access_application" "lights_prod" {
       { id = cloudflare_zero_trust_access_policy.lights_prod_smoke.id, precedence = 3 },
     ],
     [for p in cloudflare_zero_trust_access_policy.lights_prod_public : { id = p.id, precedence = 4 }],
+    # The erasure job asks /api/health what the site still owes (lights-erasure.tf).
+    [{ id = cloudflare_zero_trust_access_policy.lights_erasure["prod"].id, precedence = 5 }],
   )
 
   depends_on = [cloudflare_workers_custom_domain.lights_prod]

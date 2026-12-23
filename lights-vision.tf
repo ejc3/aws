@@ -77,8 +77,9 @@ resource "aws_secretsmanager_secret_policy" "lights_vision_worker" {
 resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
   secret_id = aws_secretsmanager_secret.lights_vision_worker.id
   # Photos on gear (lights-gear-photos.tf) add their key, region and archive bucket; a house's own sequences
-  # (lights-own-shows.tf) add their archive bucket.
-  secret_string = jsonencode(merge(local.lights_gear_photos_stage_secrets, local.lights_own_shows_stage_secrets, {
+  # (lights-own-shows.tf) add their archive bucket. Deletions (lights-erasure.tf) add the ledger and its signing key.
+  # The agent server (lights-mcp-stage.tf) adds its address once it has one.
+  secret_string = jsonencode(merge(local.lights_gear_photos_stage_secrets, local.lights_own_shows_stage_secrets, local.lights_erasure_secrets["stage"], local.lights_mcp_stage_site_secrets, {
     LIGHTS_AWS_ACCESS_KEY_ID     = aws_iam_access_key.lights_vision_worker.id
     LIGHTS_AWS_SECRET_ACCESS_KEY = aws_iam_access_key.lights_vision_worker.secret
     LIGHTS_BEDROCK_REGION        = local.bedrock_haiku_region
