@@ -120,8 +120,10 @@ variable "stage" {
     idp_ids               = list(string)
     api_port              = number
     zero_port             = optional(number)
-    login_path            = string
-    api_path_regex        = string
+    # An address of zero-cache's own, with a tunnel and a connector of its own (stage-sync.tf).
+    sync_hostname  = optional(string)
+    login_path     = string
+    api_path_regex = string
     # Who may sign in at login_path: existing Access policies (e.g. the family allowlist).
     login_policy_ids = list(string)
     # Audience of a separate staging site, for the app to verify at its own token exchange.
@@ -133,6 +135,10 @@ variable "stage" {
     # no metacharacter can make it miss while the API's bypass rule still matches.
     condition     = var.stage == null || can(regex("^/[A-Za-z0-9/_-]+$", var.stage.login_path))
     error_message = "stage.login_path is a plain path: /, letters, digits, _ and -."
+  }
+  validation {
+    condition     = try(var.stage.sync_hostname, null) == null ? true : var.stage.zero_port != null && var.stage.sync_hostname != var.stage.hostname
+    error_message = "stage.sync_hostname is an address of its own, for an app that has a zero_port."
   }
 }
 

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MOD = ROOT / "modules" / "app-account"
 ACCOUNT = (MOD / "account.tf").read_text()
 STAGE = (MOD / "stage.tf").read_text()
+SYNC = (MOD / "stage-sync.tf").read_text()
 EMAIL = (MOD / "email.tf").read_text()
 VARS = (MOD / "variables.tf").read_text()
 OUT = (MOD / "outputs.tf").read_text()
@@ -137,7 +138,7 @@ class StateAndPointerTests(unittest.TestCase):
         keys = set(re.findall(r"^\s+(\w+)\s+=", pointer, re.M))
         self.assertEqual(keys, {"account_id", "region", "state_bucket", "terraform_role", "stage", "email"})
         stage = block("stage_pointer = local.stage_on ? {", STAGE)
-        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "site_access_aud", "tunnel_secret_name"})
+        self.assertEqual(set(re.findall(r"^\s+(\w+)\s+=", stage, re.M)), {"hostname", "access_team_domain", "access_aud", "site_access_aud", "tunnel_secret_name", "sync_hostname", "sync_tunnel_secret_name"})
         self.assertIn("site_access_aud    = var.stage.site_access_aud", stage)
         self.assertRegex(VARS, r"site_access_aud\s*= optional\(string\)")
         email = EMAIL.split("  email_pointer =", 1)[1].split("\n}", 1)[0]
@@ -339,6 +340,10 @@ class StageTests(unittest.TestCase):
         self.assertIn("provider                = aws.app", secret)
         self.assertIn("provider      = aws.app", version)
         self.assertEqual(STAGE.count("cloudflared_token.stage[0].token"), 1)
+        # zero-cache's own tunnel: its token is in the app's account alone, and the pointer names only the secret.
+        self.assertEqual(SYNC.count("cloudflared_token.sync[0].token"), 1)
+        self.assertEqual(SYNC.count("provider                = aws.app") + SYNC.count("provider      = aws.app"), 2)
+        self.assertNotIn("api_port", SYNC)
         self.assertNotIn("token", OUT)
 
 

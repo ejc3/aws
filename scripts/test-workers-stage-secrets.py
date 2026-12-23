@@ -227,6 +227,10 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
             ({"SERVICE": "on"}, "nothing else"),
+            ({"APP_TOKEN_KEY": "example:" + "0" * 64}, "nothing else"),
+            ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 63}, "not a name and an Ed25519 seed"),
+            ({**whole, "APP_TOKEN_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 64 + ":" + "0" * 64}, "not a name and an Ed25519 seed"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
@@ -235,6 +239,11 @@ class LoaderTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, out)
             self.assertIn(why, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
+        both = {**whole, "APP_TOKEN_KEY": "example:" + "ab" * 32}
+        r, out = self.run_loader("family-identity", stage_json=json.dumps(both))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), both)
+        self.assertNotIn("abab", out)
         r, out = self.run_loader("family-identity", stage_json=json.dumps(whole))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), whole)

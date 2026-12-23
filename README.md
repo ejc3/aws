@@ -135,6 +135,33 @@ check, revert the change on main and deploy that commit through the same workflo
 function, because run numbers count per workflow. Family moved out of ejc3/constellation (dolphin-labs
 `docs/MONOREPO-MOVE.md`, phase 8): its deploy subject and its `family-stage` environment are gone.
 
+### Family staging: looking, and testing a release
+
+Two roles in the Family account do the everyday work on staging, so that `family-terraform` (administrator there) stays for
+reviewed Terraform applies (`family-stage-operator-roles.tf`). Only the owner's nextjs-ct container, and the host it runs
+on, can take them.
+
+- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, and the logs of the task
+  and of the release function. It changes nothing.
+- **`family-stage-release`** also registers and deregisters task definitions of the family `family`, points that one service
+  at one, and passes the task's own two roles. It reads no logs. **Whoever holds it decides what staging's task runs, so it
+  reaches what that task can, indirectly: staging's secrets, its database and its mail.** IAM can't prevent that. Don't give
+  it to anyone who may not see them. It can also change the service's count, deployment settings and network. Register a
+  definition without tags, and name its full ARN with the revision when you update the service.
+
+Neither can itself read secrets, Terraform's state or the database, move the release tag, open a shell in the task, or reach
+production. Staging's outside alarms are in this repository's account, readable there without either role.
+
+```bash
+A=$(aws ssm get-parameter --name /infra/family --query Parameter.Value --output text | jq -r .account_id)
+# The container's own credentials, as a profile to start from; it has no instance metadata.
+aws configure set profile.box.credential_process "env -u AWS_PROFILE aws configure export-credentials --format process"
+aws configure set profile.family-stage-read.role_arn "arn:aws:iam::${A}:role/family-stage-read"
+aws configure set profile.family-stage-read.source_profile box
+aws --profile family-stage-read --region us-west-1 ecs describe-services --cluster family --services family \
+  --query 'services[0].deployments[].[status,rolloutState,failedTasks,taskDefinition]' --output table
+```
+
 ### Family key broker (A7)
 
 A7 is a step of the Family production plan (`docs/family/PRODUCTION.md` in dolphin-labs-hq/dolphin-labs; A1 there is
@@ -211,6 +238,16 @@ organization's trail records every read and write of a lock (the lock's id, neve
 
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.
+
+### Family identity mail
+
+`family-identity-mail.tf` makes the role with which Family's identity service sends its sign-in codes on staging. It may make
+one call, `ses:SendEmail`, from the one address that Family's API sends from today (`family-account.tf`, `email_sender`). The service
+takes the role with the federation token it already has for its key and its locks, so there is no credential to place.
+
+1. Apply it any time after the key broker. It adds a role and its policy, and changes nothing that exists.
+2. Give the service the `family_identity_mail` output: `AWS_MAIL_ROLE_ARN`, `AWS_MAIL_REGION` and `MAIL_FROM` in
+   `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Until then it sends nothing.
 
 ### Family web staging
 
@@ -328,6 +365,21 @@ Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identit
    ```
 
 4. Run dolphin-labs' `deploy-family-identity` workflow again. Its check now runs against the hostname and fails closed.
+
+**Later, before dolphin-labs opens the first route there:** the key that people's app tokens are signed with, beside the federation
+key, which stays as it is.
+
+```bash
+node scripts/family-identity-stage-key.mjs app-token &&
+  scripts/workers-stage-secrets.sh family-identity &&
+  npx --yes wrangler@4.147.0 secret list --name family-identity-stage   # names only: both keys
+```
+
+The first command makes nothing while the service that is deployed doesn't know the key yet, since its check would then refuse every later
+deploy, nor while a deploy is running, which could lose it. Then try again later. If a deploy started in between, list the names again after it,
+and load again if one is missing.
+
+It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
