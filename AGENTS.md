@@ -2613,6 +2613,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   1. Within two hours `HeartbeatRead` in `Family/Watch` has values for `production` and `backup`, and `SenderRan` has one. The four
      `family-watch-accounts-*` alarms are OK. Then set `local.family_watch_accounts_armed = true` in `family-watch-accounts.tf`, in a
      change of its own, and apply it: until then the three alarms about silence tell nobody (the one on the queue does from the start).
+     **Look at the four once more right after that apply:** one that went off before it was armed says nothing. If one isn't OK, repair the
+     cause, see it go to OK, and make it go off once on purpose, as for `family-watch-silent` above.
   2. A refused try: in a `family-prod-terraform` session, `aws iam create-user --user-name family-watch-test`. The guardrails refuse it and
      nothing is made. A message says so within about 20 minutes, or up to an hour later if one about this account went out just before.
   3. An apply: in the same session, `aws iam create-policy` with the name `family-watch-test` and a policy that only denies `s3:GetObject` on
