@@ -26,8 +26,8 @@ class PublicTests(unittest.TestCase):
             self.assertRegex(block(kind, name), r"for_each\s+= local\.family_production_public_hosts\n")
         self.assertRegex(block("cloudflare_zero_trust_access_policy", "family_production_public"), r"count\s+= local\.family_production_public_enabled \? 1 : 0\n")
         self.assertRegex(block("cloudflare_ruleset", "family_production_sign_in_limit"), r"count\s+= local\.family_rate_limit_on \? 1 : 0\n")
-        self.assertIn("family_rate_limit_on = local.family_production_public_enabled || local.family_stage_sync_limit_enabled", CODE)
-        self.assertRegex(CODE, r"family_stage_sync_limit_enabled = false\n")
+        self.assertIn("family_rate_limit_on = local.family_production_public_enabled || local.family_sync_limit_enabled", CODE)
+        self.assertRegex(CODE, r"family_sync_limit_enabled = false\n")
 
     def test_two_hosts_and_no_other(self):
         self.assertEqual(re.findall(r"host = local\.(\w+), tunnel = module\.family_prod_account\.production_tunnels\.(\w+)", CODE),
@@ -54,18 +54,18 @@ class PublicTests(unittest.TestCase):
         paths = re.findall(r'"\(starts_with\(http\.request\.uri\.path, \\"([^"\\]+)\\"\)\)"', CODE)
         self.assertEqual(paths, ["/family/v1/native/", "/sync/v"])
         # the sign-in calls alone and 60, until the sync switch is on
-        self.assertIn('local.family_stage_sync_limit_enabled ? ["(starts_with(http.request.uri.path, \\"/sync/v\\"))"] : [],', CODE)
-        self.assertIn("family_rate_limit_requests = local.family_stage_sync_limit_enabled ? 300 : 60\n", CODE)
+        self.assertIn('local.family_sync_limit_enabled ? ["(starts_with(http.request.uri.path, \\"/sync/v\\"))"] : [],', CODE)
+        self.assertIn("family_rate_limit_requests = local.family_sync_limit_enabled ? 300 : 60\n", CODE)
         for setting in ("period              = 10\n", "requests_per_period = local.family_rate_limit_requests\n", "mitigation_timeout  = 10\n", '"ip.src", "cf.colo.id"', 'action      = "block"'):
             self.assertIn(setting, rule)
-        expression = '(starts_with(http.request.uri.path, "%s"))' % paths[0]
         # the website's own sign-in calls, which the API serves only with the Worker's signature (dolphin-labs): the tunnel carries them, and
         # they stay out of the limit, since they come for all its visitors
-        limited = re.search(r'starts_with\(http\.request\.uri\.path, "([^"]+)"\)', expression)[1]
         accounts = (ROOT / "family-production-accounts.tf").read_text()
         carried, refused = (re.search(r'\n\s+%s\s+= "(.*)"\n' % name, accounts)[1] for name in ("api_path_regex", "denied_path_regex"))
         for path in ("/family/v1/site/email/start", "/family/v1/site/email/verify"):
-            self.assertFalse(path.startswith(limited), path)
+            # no prefix of the rule, with any switch on, reaches them
+            for limited in paths:
+                self.assertFalse(path.startswith(limited), path)
             self.assertRegex(path, carried)
             self.assertNotRegex(path, refused)
         # a zone has one ruleset of this kind: a second in this repository would fight over it

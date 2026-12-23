@@ -28,18 +28,20 @@
 
 # A LIMIT ON NEW CONNECTIONS FOR THE SYNC ADDRESS shares that one rule, with a switch of its own, for staging first. While it
 # is on, the one threshold is 300 requests per address in 10 s for both kinds of path, not 60: a large household behind one
-# address that comes back after a release must pass (40 devices, each trying a few times in 10 s). Other projects on this zone
-# with the same path get the same limit.
+# address that comes back after a release must pass (40 devices, each trying a few times in 10 s). The rule is the whole zone's: once
+# production is open it limits production's sync address too, and production's sign-in calls then stand at 300 as well. Other
+# projects on this zone with the same path get the same limit. Both kinds of path share one count for each address, so a burst of
+# new connections can also get sign-in calls from that address a 429 for 10 s.
 
 locals {
-  family_stage_sync_limit_enabled = false
+  family_sync_limit_enabled = false
 
-  family_rate_limit_on = local.family_production_public_enabled || local.family_stage_sync_limit_enabled
+  family_rate_limit_on = local.family_production_public_enabled || local.family_sync_limit_enabled
   family_rate_limit_paths = concat(
     ["(starts_with(http.request.uri.path, \"/family/v1/native/\"))"],
-    local.family_stage_sync_limit_enabled ? ["(starts_with(http.request.uri.path, \"/sync/v\"))"] : [],
+    local.family_sync_limit_enabled ? ["(starts_with(http.request.uri.path, \"/sync/v\"))"] : [],
   )
-  family_rate_limit_requests = local.family_stage_sync_limit_enabled ? 300 : 60
+  family_rate_limit_requests = local.family_sync_limit_enabled ? 300 : 60
 
   # The owner's go, in a change of its own.
   family_production_public_enabled = false
