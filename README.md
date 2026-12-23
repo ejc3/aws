@@ -1945,7 +1945,7 @@ Production starts with the sync server at 0.5 vCPU and 2 GB, as the owner approv
 
 ### What only the owner can do
 
-**First, what it costs: about $140 a month with everything on.** Staging's own cost goes on beside it and isn't in this.
+**First, what it costs: about $140 a month with steps 1 to 14 on.** Staging's own cost goes on beside it and isn't in this.
 
 | Part | A month | What it is |
 | --- | --- | --- |
