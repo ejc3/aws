@@ -11,7 +11,7 @@
 # The health address is behind Cloudflare Access. The watcher has a service token of its own, which opens that hostname
 # and nothing else (the policy is on the application in family-identity-stage.tf).
 #
-# COST: about $2.50 a month (5 metrics, 6 alarms and the one over two of them).
+# COST: about $3 a month (6 metrics, 7 alarms and the one over two of them).
 
 variable "family_outside_household_closing_expected" {
   type        = bool
@@ -124,6 +124,22 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_identity_certificate" {
   comparison_operator = "LessThanThreshold"
   threshold           = tonumber(each.key)
   treat_missing_data  = "ignore"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_identity_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_identity_dates" {
+  alarm_name          = "family-${local.family_outside_identity_site}-dates-waiting"
+  alarm_description   = "Family's staging identity service has said dates: waiting at two checks in a row. While it does, what needs a birth date is refused. The Worker's log says why the dates could not be opened."
+  namespace           = "FamilyOutside"
+  metric_name         = "DatesWaiting"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 2
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # not answering: the alarm on that speaks
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
   dimensions          = { Site = local.family_outside_identity_site }

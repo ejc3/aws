@@ -84,7 +84,9 @@ def sweep(said):
 
 def promises(said):
     """The metric for what the identity service says of deleted people's fingerprints and dates."""
-    return {"PromiseLate": int(said.get("index") in ("late", "failed") or said.get("dates") == "failed")}
+    # Birth dates not opened yet: Family is refused meanwhile, and the service says "failed" only after some minutes.
+    return {"PromiseLate": int(said.get("index") in ("late", "failed") or said.get("dates") == "failed"),
+            "DatesWaiting": int(said.get("dates") == "waiting")}
 
 
 def closing(said, expected):

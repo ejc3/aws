@@ -4369,7 +4369,7 @@ word).
 
 `family-outside-identity.tf` has the same two functions ask the staging identity service's `/health`, behind Access with a
 service token of their own: `family-identity-staging-not-answering` (no healthy answer for 5 minutes), `-promise-late`
-(a deleted person's fingerprints outlasted their day, or its dates failed), `-household-not-closed` (access ended and
+(a deleted person's fingerprints outlasted their day, or its dates failed), `-dates-waiting` (two checks in a row), `-household-not-closed` (access ended and
 Family has not closed the household; set `family_outside_household_closing_expected` when Family's key is set on the
 service) and its certificate under 14 and 7 days. The token lasts a year; `terraform apply
 -replace=cloudflare_zero_trust_access_service_token.family_outside_identity` renews it.
