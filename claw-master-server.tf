@@ -97,9 +97,16 @@ locals {
   # pool may use what is left (ejc3/CLIProxyAPI#54). owner = NAME lets requests from the Claude account labelled NAME
   # (the account-label file) use the subscription first, through its reserve. Connor has his main subscription to
   # himself for the first five days of each week. Move its entry when a renewal changes the profile name.
+  # Until the banked limit resets expire (2026-12-24 11:59 pm PT), the subscriptions with no reset left are held as
+  # last resort from 0% so the pool drains the ones that still have a reset to claim (claw-master ranks those first
+  # within a band since ejc3/CLIProxyAPI#56; a last-resort one also moves its conversations off as soon as another is
+  # usable). After the expiry, drop the three 100 entries below and put Colton's back to reserve = 30.
   claw_master_profile_reserve = {
-    "claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }
-    "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
+    "claude-colton-renewed-20261213"   = { reserve = 100, last_resort = true }
+    "claude-connor-2-renewed-20261219" = { reserve = 100, last_resort = true }
+    "claude-extra-20261126c"           = { reserve = 100, last_resort = true }
+    "claude-thao-apple"                = { reserve = 100, last_resort = true }
+    "claude-connor-renewed-20261211"   = { reserve = 100, first_days = 5, owner = "connor" }
   }
   claw_master_profile_reserve_file = join("", concat(
     ["# PROFILE=N[ last-resort][ first-days D][ owner NAME], written by Terraform from local.claw_master_profile_reserve (claw-master-server.tf)\n"],
