@@ -26,6 +26,17 @@ class Switches(unittest.TestCase):
         self.assertIn("telegram_secret_arn = aws_secretsmanager_secret.family_staging_alert_telegram[0].arn", TF)
         self.assertNotIn("aws_secretsmanager_secret_version", TF)
 
+    def test_the_function_reads_the_secret_the_jumpbox_fills_it_and_nobody_else_does_either(self):
+        policy = re.search(r'^resource "aws_secretsmanager_secret_policy" "family_staging_alert_telegram" \{\n(.*?)^\}', TF, re.M | re.S)[1]
+        read, change = policy.split('Sid       = "OnlyAdministrationChanges"')
+        for part in (read, change):
+            self.assertIn('Effect    = "Deny"', part.replace('        Effect    = "Deny"', 'Effect    = "Deny"'))
+            self.assertIn("ArnNotEquals", part)
+        self.assertIn('["OrganizationAccountAccessRole", "family-alerts-telegram"]', read)
+        self.assertNotIn("family-alerts-telegram", change)
+        self.assertRegex((ROOT / "modules/family-alerts/main.tf").read_text(), r'resource "aws_iam_role" "channel" \{\n  for_each = local\.channels\n  name\s+= "family-alerts-\$\{each\.key\}"')
+        self.assertIn("recovery_window_in_days = 0", TF)  # off and on again within a week
+
     def test_the_identity_service_may_send_with_the_set_before_the_address_uses_it(self):
         self.assertRegex((ROOT / "family-identity-mail.tf").read_text(),
                          r"configuration_set_arn\s+= one\(aws_sesv2_configuration_set\.family_staging\[\*\]\.arn\)")

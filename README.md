@@ -4420,14 +4420,22 @@ hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's 
 4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
    then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
    write first.
-5. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
+5. **Look at every alarm once.** One that went off before both ways worked told nobody, and CloudWatch says nothing again while it stays on:
+
+   ```bash
+   family cloudwatch describe-alarms --region us-west-1 --alarm-name-prefix family- --query 'MetricAlarms[?StateValue!=`OK`].[AlarmName,StateValue]' --output text
+   ```
+
+   It has to answer nothing, 20 minutes after the apply at the latest. Otherwise look for the cause. If it is a real one, set that alarm to `OK` as in step 4: CloudWatch then finds
+   it still on and tells the owner.
+6. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
    Where Terraform's outputs can't be read, both ARNs follow from the account number in `/infra/family`: the topic `family-alerts` and the configuration set
    `family-staging-sign-in`, in us-west-1.
-6. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
+7. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
    no longer send sign-in codes.** The plan refuses it while the API may not send with the new settings.
    To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
 
-**Back,** in the opposite order: step 6's switch off, then dolphin-labs' stack without the output, then this one off.
+**Back,** in the opposite order: step 7's switch off, then dolphin-labs' stack without the output, then this one off.
 
 ### Family, seen from outside
 
