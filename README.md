@@ -591,6 +591,9 @@ After it, from networks outside the cloud, over IPv4 and over a real IPv6 addres
 - another name under `dolphin-labs.dev` still asks for the previews' sign-in;
 - more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
 
+Before the website's sign-in goes to production: its Worker calls the same paths for all its visitors. See from two networks at once whether
+one visitor's 60 calls stop the other's. If they do, the website needs another way to the API first.
+
 To close it again: the switch off. The records go, and the data stays.
 
 Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the

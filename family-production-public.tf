@@ -16,6 +16,11 @@
 # Free plan has ONE such rule for a zone, by path alone, over 10 s. So it is this zone's rule for all its projects: the next that needs
 # one adds its path to the expression. Only Family has these paths. Its staging has them too, and gets the same limit.
 #
+# THE WEBSITE'S SIGN-IN, before there is one in production: its Worker calls these paths itself for everybody who signs in there. The website's
+# host, family.dolphin-labs.dev, is in this zone too. Whether the limit then counts the visitor's address or one that all of them share isn't
+# documented, and this plan has no field to tell a Worker's calls apart. So it is tried first (README), and if they share one, the
+# website goes another way to the API or the limit changes.
+#
 # TO CLOSE AGAIN: the switch off. The records go, and Family can't be reached from outside within minutes. Nothing is lost.
 #
 # CREDENTIAL: the rate limit needs Zone WAF write on dolphin-labs.dev for the provider token, as cc-games.org has. The DNS records and
