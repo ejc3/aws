@@ -487,6 +487,8 @@ class StageHostMoveTests(unittest.TestCase):
         # A sensitive value among them would make the whole pointer sensitive, and every plan stop at the root's output of it.
         self.assertNotIn("tunnel_token", call)
         self.assertNotIn("sensitive", block('output "family_terraform"', FAMILY))
+        # Terraform prints a variable's value when its own check fails, whatever it is marked as: no check on the token.
+        self.assertNotIn("validation", block('variable "stage_tunnel_token"', (MOD / "variables.tf").read_text()))
 
     def test_the_sync_path_has_one_definition_for_both_tunnels(self):
         link = HOST_MOD / "sync-path.tf"

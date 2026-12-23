@@ -114,6 +114,11 @@ variable "stage_host" {
     site_access_aud    = optional(string)
   })
   default = null
+  # Here and not at the token: Terraform prints the value of the variable whose check fails, a sensitive one too.
+  validation {
+    condition     = (var.stage_host == null) == (var.stage_tunnel_token == null)
+    error_message = "A staging host comes with its connector's token, and the token with the host."
+  }
 }
 
 # Apart from stage_host: a sensitive value in there makes Terraform take the whole pointer for sensitive, and every plan then stops
@@ -122,10 +127,6 @@ variable "stage_tunnel_token" {
   type      = string
   sensitive = true
   default   = null
-  validation {
-    condition     = (var.stage_tunnel_token == null) == (var.stage_host == null)
-    error_message = "A staging host comes with its connector's token, and the token with the host."
-  }
 }
 
 # The app's sending domain (optional, email.tf): an SES identity in the app's account for `domain` (a

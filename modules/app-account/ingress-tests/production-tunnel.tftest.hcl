@@ -120,3 +120,15 @@ run "refuse_a_production_tunnel_in_the_staging_account" {
 
   expect_failures = [var.production_tunnel]
 }
+
+run "refuse_a_token_without_its_host" {
+  command = plan
+  variables { stage_host = null }
+  expect_failures = [var.stage_host]
+}
+
+run "refuse_a_host_without_its_token" {
+  command = plan
+  variables { stage_tunnel_token = null }
+  expect_failures = [var.stage_host]
+}
