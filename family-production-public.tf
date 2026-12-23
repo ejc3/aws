@@ -12,7 +12,7 @@
 # request. Cloudflare takes the most exact application, so one for exactly these two hosts lets them through, and every other name stays
 # behind the previews' sign-in. Each is made after its host's own record: before that, the name still leads to the previews.
 #
-# THE RATE LIMIT is a second fence in front of the sign-in calls. The app has limits of its own for each address and account. Cloudflare's
+# THE RATE LIMIT is a second fence in front of the sign-in calls. The app's own limits, for each account and network, stand behind it. Cloudflare's
 # Free plan has ONE such rule for a zone, by path alone, over 10 s. So it is this zone's rule for all its projects: the next that needs
 # one adds its path to the expression. Only Family has these paths. Its staging has them too, and gets the same limit.
 #
@@ -20,7 +20,8 @@
 # the day of the switch, which is plenty for a test site. Production's gets a path of its own, served only with the
 # Worker's signature, before its sign-in opens (README).
 #
-# TO CLOSE AGAIN: the switch off. The records go, and Family can't be reached from outside within minutes. Nothing is lost.
+# TO CLOSE AGAIN: the switch off, then the app's tasks stopped. Without the records nobody new gets in, but a connection that is open may last
+# until the sync server stops. Nothing is lost.
 #
 # CREDENTIAL: the rate limit needs Zone WAF write on dolphin-labs.dev for the provider token, as cc-games.org has. The DNS records and
 # the Access applications need nothing new.

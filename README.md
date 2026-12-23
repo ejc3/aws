@@ -602,7 +602,8 @@ The website's Worker calls the same paths for all its visitors, and they can sha
 by which the API knows the visitor. So before the website's sign-in opens in production, those calls get a path of their own under `/family/v1/` that the API
 serves only with that signature. Staging's website shares one count from the day of the switch.
 
-To close it again: the switch off. The records go, and the data stays.
+To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
+whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
 
 Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets
