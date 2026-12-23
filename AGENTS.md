@@ -2548,6 +2548,9 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 - **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
   1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
      then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
+     **Right after that apply, look at the alarm once more:** CloudWatch tells only of a change, so one that went off before it was armed
+     says nothing. If it isn't OK, repair the watch, see the alarm go to OK, and make it go off once on purpose (`aws cloudwatch
+     set-alarm-state --alarm-name family-watch-silent --state-value ALARM --state-reason "a test"`), so that a message has arrived.
   2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
      `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
      Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.
