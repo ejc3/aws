@@ -8,6 +8,7 @@ The API also says whether its database's access rules are as they were set (data
 answer adds RulesUnclear and, when the API can tell, RulesDiffer, each 1 or 0. No answer adds neither: Answered tells of that.
 It says the same way whether its sweep of what is due for deletion runs (sweep: ok, starting or late): SweepLate, 1 or 0.
 And whether a replication slot is left unread (replicationSlots): SlotUnread, 1 or 0, once the API says the word.
+The website (a page and its Worker's health) is asked the same way.
 Every connection that gets as far as a checked certificate adds CertificateDays, the whole days it has left.
 
 The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
@@ -19,6 +20,7 @@ dates failed), though the service still answers. And whether a household whose a
 It signs in nowhere else. A run that fails altogether writes no metric, and the alarms count a missing minute as a failed one.
 """
 
+import concurrent.futures
 import http.client
 import ipaddress
 import json
@@ -108,39 +110,47 @@ def slots(said):
     return {"SlotUnread": int(said["replicationSlots"] != "ok")}
 
 
+def check(target, network):
+    """One target's line of log, with its metrics."""
+    found = {}
+    try:
+        wrong, said = ask(target, network, found)
+        if not wrong and target.get("rules"):
+            found.update(**rules(said), **sweep(said), **slots(said))
+        if target.get("promises"):
+            if not wrong:
+                found.update(**promises(said), **closing(said, target.get("closing", False)))
+    except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
+        # An error about a header would quote it, and the token is one.
+        wrong = f"{type(error).__name__}: {error}" if not target.get("headers") else type(error).__name__
+    if target.get("theirs"):
+        found.pop("CertificateDays", None)  # the host's certificate is its provider's own
+    return json.dumps({
+        "_aws": {
+            "Timestamp": int(time.time() * 1000),
+            "CloudWatchMetrics": [{
+                "Namespace": "FamilyOutside",
+                "Dimensions": [["Site", "Service", "Network"]],
+                "Metrics": [{"Name": "Answered"}],
+            }] + ([{  # the same database whichever network asked
+                "Namespace": "FamilyOutside",
+                "Dimensions": [["Site"]],
+                "Metrics": [{"Name": name} for name in found],
+            }] if found else []),
+        },
+        "Site": target["site"],
+        "Service": target["service"],
+        "Network": network,
+        "Answered": 0 if wrong else 1,
+        **found,
+        **({"Wrong": wrong} if wrong else {}),
+    })
+
+
 def handler(event, context=None):
     network = os.environ["NETWORK"]
-    for target in json.loads(os.environ["TARGETS"]):
-        found = {}
-        try:
-            wrong, said = ask(target, network, found)
-            if not wrong and target.get("rules"):
-                found.update(**rules(said), **sweep(said), **slots(said))
-            if target.get("promises"):
-                if not wrong:
-                    found.update(**promises(said), **closing(said, target.get("closing", False)))
-        except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
-            # An error about a header would quote it, and the token is one.
-            wrong = f"{type(error).__name__}: {error}" if not target.get("headers") else type(error).__name__
-        if target.get("theirs"):
-            found.pop("CertificateDays", None)  # the host's certificate is its provider's own
-        print(json.dumps({
-            "_aws": {
-                "Timestamp": int(time.time() * 1000),
-                "CloudWatchMetrics": [{
-                    "Namespace": "FamilyOutside",
-                    "Dimensions": [["Site", "Service", "Network"]],
-                    "Metrics": [{"Name": "Answered"}],
-                }] + ([{  # the same database whichever network asked
-                    "Namespace": "FamilyOutside",
-                    "Dimensions": [["Site"]],
-                    "Metrics": [{"Name": name} for name in found],
-                }] if found else []),
-            },
-            "Site": target["site"],
-            "Service": target["service"],
-            "Network": network,
-            "Answered": 0 if wrong else 1,
-            **found,
-            **({"Wrong": wrong} if wrong else {}),
-        }))
+    targets = json.loads(os.environ["TARGETS"])
+    # All at once: one that stalls must not use up the run's time and leave the others unasked, which counts against them.
+    with concurrent.futures.ThreadPoolExecutor(len(targets)) as pool:
+        for line in pool.map(lambda target: check(target, network), targets):
+            print(line)

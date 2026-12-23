@@ -40,7 +40,12 @@ class AccessTests(unittest.TestCase):
         shared = block(STAGE, "cloudflare_zero_trust_access_application", "workers_stage")
         policy = r"id\s*=\s*(cloudflare_zero_trust_access_policy\.\w+\.id),?\s+precedence\s*=\s*(\d+)"
         self.assertNotIn(POLICY, shared)
-        self.assertEqual(re.findall(policy, app), re.findall(policy, shared) + [(POLICY, "4")])
+        watcher = (ROOT / "family-outside-website.tf").read_text()  # the outside watcher's, admitted nowhere else
+        theirs = "cloudflare_zero_trust_access_policy.family_outside_website.id"
+        self.assertEqual(re.findall(r"token_id = (\S+)", watcher),
+                         ["cloudflare_zero_trust_access_service_token.family_outside_website.id"])
+        self.assertEqual(EVERYTHING.count(theirs), 1)
+        self.assertEqual(re.findall(policy, app), re.findall(policy, shared) + [(POLICY, "4"), (theirs, "5")])
         self.assertIn('"family-stage"', STAGE)
 
     def test_the_api_pointer_uses_the_exact_hostname_audience(self):

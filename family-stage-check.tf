@@ -13,7 +13,8 @@
 #
 # As dolphin-labs-stage-check.tf: hostname-level Access takes precedence over the Worker-native gate, so the exact
 # hostname gets the same three policies as the shared staging application plus the CI token. Preview URLs and the
-# sibling staging Workers keep their Worker-level gate, which never admits this token.
+# sibling staging Workers keep their Worker-level gate, which never admits this token. The outside watcher has one more
+# token on this application, for the same two addresses (family-outside-website.tf).
 # https://developers.cloudflare.com/workers/configuration/cloudflare-access/#understand-access-hierarchy
 # The token lives in Terraform state and the main-only GitHub environment. Rotate between deploys with
 # terraform apply -replace=cloudflare_zero_trust_access_service_token.family_stage_check

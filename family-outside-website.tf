@@ -64,7 +64,7 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_website" {
 
 resource "aws_cloudwatch_composite_alarm" "family_outside_website" {
   alarm_name        = "family-${local.family_outside_website_site}-not-answering"
-  alarm_description = "Family's staging website has not answered from outside for 5 minutes. The log of the functions family-outside-ipv4 and -ipv6 says why. A status 302 or 403 is Access refusing the watcher: its token lasts a year. The site is the Worker family-stage."
+  alarm_description = "Family's staging website has not answered from outside for 5 minutes. The log of the functions family-outside-ipv4 and -ipv6 says why. A status 302 or 403 is Access refusing the watcher: its token lasts a year, and terraform apply -replace=cloudflare_zero_trust_access_service_token.family_outside_website makes a new one. The site is the Worker family-stage."
   alarm_rule        = join(" OR ", [for key in sort(keys(aws_cloudwatch_metric_alarm.family_outside_website)) : "ALARM(\"${aws_cloudwatch_metric_alarm.family_outside_website[key].alarm_name}\")"])
   alarm_actions     = [aws_sns_topic.cost_alerts.arn]
   ok_actions        = [aws_sns_topic.cost_alerts.arn]
