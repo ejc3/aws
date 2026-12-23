@@ -89,7 +89,7 @@ finish() {
   case "$at" in
     off | down)
       # Down, and the VM's process from before still there: it did not restart.
-      if [ "$at" = down ] && { [ $rc -eq 0 ] || [ -z "${before:-}" ] || ! kill -0 "$before" 2>/dev/null; }; then
+      if [ "$at" = down ] && { [ $rc -eq 0 ] || [ "$MODE" = --back-from-silent ] || [ -z "${before:-}" ] || ! kill -0 "$before" 2>/dev/null; }; then
         [ $rc -eq 0 ] || echo "THE CI VM MAY BE DOWN. Its log: ~/Library/Logs/com.ejcampbell.tart.ci.log. Run this again to finish, or go back: --back, or --back-from-silent when the VM does not answer." >&2
       elif runners_on; then echo "The VM was not restarted; its runners take jobs again." >&2
       else echo "THE CI VM'S RUNNERS ARE OFF and could not be put back. In the VM: launchctl bootstrap gui/\$(id -u) <each ~/Library/LaunchAgents/actions.runner.*.plist>" >&2; rc=1; fi ;;
@@ -154,7 +154,7 @@ fi
 exchange() { # $1 becomes tart.app, and the one there now $OLD. Fails only with tart.app as it was.
   local aside
   aside=$(mktemp -d "$APPS/tart-aside.XXXXXX") || return 1
-  if [ -d "$OLD" ]; then mv "$OLD" "$aside/older.app" || return 1; fi
+  if [ -d "$OLD" ]; then mv "$OLD" "$aside/older.app" || { rmdir "$aside"; return 1; }; fi
   if [ "$1" = "$OLD" ]; then set -- "$aside/older.app"; fi
   if ! { mv "$APP" "$OLD" && mv "$1" "$APP"; }; then
     [ -d "$APP" ] || mv "$OLD" "$APP"
