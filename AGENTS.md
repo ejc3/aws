@@ -1985,7 +1985,8 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   provider `aws.dolphin` through OrganizationAccountAccessRole); dolphin-aws must never manage either.
 - **Applied from nextjs-dev and fcvm-metal-arm only, never CI.** Role `dolphin-terraform` in the Dolphin account
   (AdministratorAccess there, one-hour sessions) trusts exactly `nextjs-dev-role`, which has one inline policy
-  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on exactly that role, and dev-server-role pinned to fcvm-arm's
+  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on `dolphin-ci-controller-read` (dolphin-aws's,
+  reads the CI controller's logs and code: use it to look, never the apply role), and dev-server-role pinned to fcvm-arm's
   instance (`ec2:SourceInstanceARN`; fcvm-x86 shares the role and cannot), granted in `assume-constellation-terraform`
   because dev-server-role has no room for another policy (owner, 2026-10-22). dolphin-aws's provider and backend both `assume_role` it from the instance role, so
   there is no login step; `scripts/apply.sh` there plans and applies origin/main from a throwaway worktree. GitHub holds no

@@ -6,7 +6,8 @@
 #
 # Applying dolphin-aws happens on nextjs-dev and fcvm-metal-arm, never in CI: nextjs-dev's instance role, and dev-server-role
 # from fcvm-arm's instance only (owner, 2026-10-22: "i want fcvm to have rights and ejc3 on dolphin"), may assume
-# `dolphin-terraform` (AdministratorAccess inside the Dolphin account, one-hour sessions) and nothing else in that account.
+# `dolphin-terraform` (AdministratorAccess inside the Dolphin account, one-hour sessions). nextjs-dev's may also take
+# `dolphin-ci-controller-read`, which dolphin-aws owns and which only reads. Neither may take anything else there.
 #
 # BOX-WIDE GRANT. An instance-role grant is a grant to the whole box. Every account on nextjs-dev has full passwordless
 # sudo and agents run there, so ANYONE ON THAT BOX CAN APPLY IN THE DOLPHIN ACCOUNT (the member containers' session policies
@@ -148,7 +149,9 @@ resource "aws_iam_role_policy_attachment" "dolphin_terraform_admin" {
   policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
 }
 
-# The one grant on the management-account side: nextjs-dev may assume exactly that role, and nothing else.
+# The one grant on the management-account side: nextjs-dev may assume exactly that role, for reviewed applies, and
+# dolphin-aws's reader of the CI controller's logs (its ci-controller-read.tf, read-only), so that looking at a log never
+# takes an administrator's session.
 resource "aws_iam_role_policy" "nextjs_dev_dolphin_terraform" {
   name = "assume-dolphin-terraform"
   role = aws_iam_role.nextjs_dev.id
@@ -159,6 +162,11 @@ resource "aws_iam_role_policy" "nextjs_dev_dolphin_terraform" {
       Effect   = "Allow"
       Action   = "sts:AssumeRole"
       Resource = aws_iam_role.dolphin_terraform.arn
+      }, {
+      Sid      = "ReadTheDolphinCiController"
+      Effect   = "Allow"
+      Action   = "sts:AssumeRole"
+      Resource = "arn:aws:iam::${local.dolphin_account_id}:role/dolphin-ci-controller-read"
     }]
   })
 }
