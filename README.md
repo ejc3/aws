@@ -331,7 +331,7 @@ In this order:
    box, and no other machine may.
 2. **Here:** `local.family_visitor_key_enabled = true` in `workers-stage-secrets.tf`, in a reviewed change, and apply. The plan adds two things, the
    container and its policy.
-3. **On a jumpbox,** while no deploy of the website runs: `scripts/family-visitor-key.sh load`. The API doesn't use the key before step 4. Until then the
+3. **On a jumpbox:** `scripts/family-visitor-key.sh load`. It refuses while the website is being deployed, since a deploy could lose the key: then try again. The API doesn't use the key before step 4. Until then the
    Worker tries the website's own path, is told that it isn't there, and signs people in the way it did. Its log says so once a minute at most.
 4. **In dolphin-labs:** `visitor_address = true` in `apps/family/.private/family.tfvars`, and Family's stack again. Its task is replaced, which takes staging away
    for about two minutes, so announce it.
@@ -342,7 +342,7 @@ In this order:
      signed sign-in call" or "FAMILY_VISITOR_KEY is not set". The first means that the two keys differ: run `load`.
 
 **To change the key,** `scripts/family-visitor-key.sh change`. It takes about two minutes, and sign-in goes on throughout: the API gets the new key
-beside the old one, then the Worker gets the new one, then the API loses the old one. Not while a deploy of the website runs. **If `load` or `change` stops on
+beside the old one, then the Worker gets the new one, then the API loses the old one. **If `load` or `change` stops on
 the way, run it again:** it goes on from what is there. The last line has to be "both sides were given the same key". **To go back,** `visitor_address = false`:
 the website's visitors share one count again, and sign-in works.
 

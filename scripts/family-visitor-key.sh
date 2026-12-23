@@ -30,6 +30,17 @@ flock -n 9 || { echo "another run is at it on this machine" >&2; exit 1; }
 SAID=$(mktemp)
 trap 'rm -f "$SAID"' EXIT
 stop() { echo "$1" >&2; exit 1; }
+unset ID SECRET TOKEN KEY KNOWN # a name that the caller had exported would hand its new value to every program below
+
+# A secret that the Worker is given while a deploy of the website uploads can be lost as that deploy goes live. So none may be running, or
+# have run since the time given.
+quiet() {
+  local runs
+  runs=$(gh api "repos/dolphin-labs-hq/dolphin-labs/actions/workflows/family-deploy-web.yml/runs?per_page=20" \
+    --jq "[.workflow_runs[] | select(.status != \"completed\" or .updated_at >= \"$1\")] | length") && [[ "$runs" == 0 ]] ||
+    stop "the website is being deployed, or GitHub didn't say whether it is: $2"
+}
+quiet 9999 "nothing was changed, try again when that has ended"
 
 # The session in the Family account comes first: without it nothing is changed anywhere.
 ACCOUNT=$(terraform output -json family_terraform | jq -r .account_id)
@@ -79,7 +90,11 @@ settle() {
     echo "the API has it"
     sleep "$WAIT"
   fi
+  local again="the API still knows every key in use: run load when that has ended" began
+  quiet 9999 "$again"
+  began=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   scripts/workers-stage-secrets.sh family
+  quiet "$began" "$again"
   if [[ "$KNOWN" != "$KEY" ]]; then
     sleep "$WAIT" # until every copy of the Worker has it
     KNOWN=$KEY

@@ -67,6 +67,19 @@ def check():
         known = json.loads(json.loads(api.read_text())[-1])["FAMILY_VISITOR_KEYS"].split(",") if api.exists() else []
         if json.loads(worker.read_text())["FAMILY_VISITOR_KEY"] not in known: (here / "apart").touch()
 """
+# How many deploys of the website GitHub tells of, one number for each time it is asked, and none after that.
+GH = r"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+here = Path(os.environ["HERE"])
+open(here / "log", "a").write("gh " + " ".join(sys.argv[1:]) + "\n")
+open(here / "seen", "a").write(repr(dict(os.environ)))
+n = int((here / "asked").read_text()) if (here / "asked").exists() else 0
+(here / "asked").write_text(str(n + 1))
+told = os.environ.get("DEPLOYS", "").split(",")
+if n < len(told) and told[n] == "?": sys.exit("HTTP 403: rate limit")
+print(told[n] if n < len(told) and told[n] else 0)
+"""
 TERRAFORM = '#!/bin/sh\necho "terraform $*" >> "$HERE/log"\necho "{\\"account_id\\":\\"${ACCOUNT-000000000000}\\"}"\n'
 
 
@@ -76,7 +89,7 @@ class Script(unittest.TestCase):
         self.addCleanup(held.cleanup)
         self.here = Path(held.name)
         (self.here / "changed").write_text(CHANGED)
-        for name, body in (("aws", AWS), ("npx", NPX), ("terraform", TERRAFORM), ("sleep", '#!/bin/sh\necho "sleep $*" >> "$HERE/log"\n')):
+        for name, body in (("aws", AWS), ("npx", NPX), ("terraform", TERRAFORM), ("gh", GH), ("sleep", '#!/bin/sh\necho "sleep $*" >> "$HERE/log"\n')):
             (self.here / name).write_text(body)
             (self.here / name).chmod(0o700 | stat.S_IEXEC)
         for name in ("jq", "openssl", "grep", "sed"):  # the real ones, and what they were called with and in which environment
@@ -91,12 +104,13 @@ class Script(unittest.TestCase):
                 "HOME": str(self.here / "home"), "TMPDIR": str(self.here / "tmp"), **more}
 
     def run_it(self, *args, **more):
-        for name in ("log", "n", "seen"):
+        for name in ("log", "n", "seen", "asked"):
             (self.here / name).unlink(missing_ok=True)
         r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=self.environment(**more), timeout=60)
         self.said = r.stdout + r.stderr
         self.log = (self.here / "log").read_text() if (self.here / "log").exists() else ""
-        # nobody ever sees one: not in what it says, an argument, a program's environment or a file it leaves
+        # nobody ever sees one: not in what it says, an argument, a file it leaves, or the environment of a program recorded here. (The
+        # loader hands it to a python3 of its own that way, as for every site.)
         seen = (self.here / "seen").read_text() if (self.here / "seen").exists() else ""
         held = self.versions("workers-stage/family") + self.versions("constellation/nonprod/family-visitor")
         keys = {k for each in held for v in each.values() for k in v.strip().split(",") if k}
@@ -172,6 +186,32 @@ class Script(unittest.TestCase):
                         self.assertEqual(len(self.record), made + (then == "change" or made == 0))
                         if known != self.record[made - 1]:  # the API is given time to read before the Worker signs, also when it had the key
                             self.assertLess(self.log.index("sleep 60"), self.log.index("npx "))
+
+    def test_not_while_the_website_is_deployed(self):
+        self.run_it("load")
+        before = self.record, self.api, self.worker()
+        for told in ("1", "?"):  # one is running at the start, or GitHub doesn't say
+            for mode in ("load", "change"):
+                self.assertNotEqual(self.run_it(mode, DEPLOYS=told), 0)
+                self.assertEqual((self.record, self.api, self.worker()), before)
+                self.assertNotIn("npx", self.log)
+        # one begins during the first wait: the Worker isn't touched. One runs beside the load: the API keeps the old key
+        for told, loaded in (("0,1", False), ("0,0,1", True)):
+            old = self.worker()
+            self.assertNotEqual(self.run_it("change", DEPLOYS=told), 0)
+            self.assertEqual(self.api[-1], f"{self.record[-1]},{old}")
+            self.assertEqual("npx" in self.log, loaded)
+            self.assertIn("run load", self.said)
+            (self.here / "worker").write_text(json.dumps({"FAMILY_VISITOR_KEY": old}))  # the deploy lost it
+            self.assertEqual(self.run_it("load"), 0, self.said)
+            self.assertEqual((self.api[-1], self.worker()), (self.record[-1],) * 2)
+        self.assertRegex(self.log, r'updated_at >= "20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"')
+
+    def test_names_the_caller_exported_hand_nothing_on(self):
+        self.assertEqual(self.run_it("load", KEY="x", KNOWN="x", ID="x", SECRET="x", TOKEN="x"), 0, self.said)
+        seen = (self.here / "seen").read_text()
+        for name in ("KEY", "KNOWN", "ID", "SECRET", "TOKEN"):
+            self.assertNotRegex(seen, r"(?m)^%s=|'%s': " % (name, name))
 
     def test_a_container_that_is_not_there(self):
         self.assertNotEqual(self.run_it("load", MISSING="workers-stage/family"), 0)
