@@ -10,6 +10,7 @@
 #   identity        IAM user lights-photos-worker-prod in the constellation account, never staging's: Amazon Rekognition
 #                   DetectModerationLabels (a photo is kept only when it passes), and put and delete under each
 #                   archive's own prefix. Versioning turns its delete into a delete marker; it cannot remove a version.
+#                   lights-erasure.tf also lets it list one account's or one house's prefix and add a record to the ledger.
 #   secrets         LIGHTS_PHOTOS_* and LIGHTS_OWN_ARCHIVE in workers-prod/lights/terraform (merged in lights-prod.tf).
 #
 # The rules are staging's, for the same reasons (lights-gear-photos.tf, lights-own-shows.tf): a current file never

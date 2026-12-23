@@ -152,7 +152,7 @@ class KeyTests(unittest.TestCase):
         self.assertIn('"${aws_s3_bucket.lights_prod_archives[k].arn}/${a.prefix}*"', s3)
         self.assertNotRegex(doc, r'"(rekognition|s3):\*"|"\*:\*"|DeleteObjectVersion')
 
-    def test_the_user_is_productions_own_with_only_that_policy(self):
+    def test_the_user_is_productions_own_with_only_that_policy_here(self):
         self.assertIn(
             'name     = "lights-photos-worker-prod"', block('resource "aws_iam_user"')
         )
@@ -190,6 +190,17 @@ class KeyTests(unittest.TestCase):
             "aws_s3_bucket_server_side_encryption_configuration",
         ):
             self.assertIn(f"{protection}.lights_prod_archives,", dependencies.group(1))
+        # The ledger, the key's right to write there, and the job that reads it (lights-erasure.tf).
+        for needed in (
+            "aws_iam_user_policy.lights_erasure_worker",
+            "aws_s3_bucket_lifecycle_configuration.lights_erasure",
+            "aws_s3_bucket_ownership_controls.lights_erasure",
+            "aws_s3_bucket_policy.lights_erasure",
+            "aws_s3_bucket_server_side_encryption_configuration.lights_erasure",
+            "aws_s3_bucket_versioning.lights_erasure",
+            "aws_scheduler_schedule.lights_erasure",
+        ):
+            self.assertIn(f"{needed},", dependencies.group(1))
         # The lifecycle and bucket policy wait for these protections in turn.
         lifecycle = block('resource "aws_s3_bucket_lifecycle_configuration"')
         policy = block('resource "aws_s3_bucket_policy"')

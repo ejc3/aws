@@ -134,6 +134,8 @@ class SiteTests(unittest.TestCase):
     def test_each_job_may_ask_its_own_site_and_no_other(self):
         askers = sorted((n, k) for n, t in FILES.items() for k in re.findall(r'cloudflare_zero_trust_access_policy\.lights_erasure\["(\w+)"\]', code(t)))
         self.assertEqual(askers, [("constellation-stage-smoke.tf", "stage"), ("lights-prod.tf", "prod")])
+        # And no reference in another form (a splat, a loop) says it again.
+        self.assertEqual(sum(code(t).count("cloudflare_zero_trust_access_policy.lights_erasure") for t in FILES.values()), 2)
 
 
 class LedgerTests(unittest.TestCase):

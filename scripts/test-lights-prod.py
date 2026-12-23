@@ -77,14 +77,16 @@ class AccessTests(unittest.TestCase):
         # /native/login (the email sign-in) and the web page stay behind the host's application.
         self.assertNotIn("native", m.group(1))
 
-    def test_the_host_admits_the_family_the_agents_and_the_smoke_and_everyone_only_at_launch(self):
+    def test_the_host_admits_the_family_the_agents_the_smoke_and_the_erasure_job_and_everyone_only_at_launch(self):
         app = block("cloudflare_zero_trust_access_application", "lights_prod")
         self.assertIn("domain           = local.lights_prod_hostname", app)
-        ids = re.findall(r"id = (cloudflare_zero_trust_access_policy\.[\w\[\]]+)\.id", app)
+        ids = re.findall(r'id = (cloudflare_zero_trust_access_policy\.[\w\[\]"]+)\.id', app)
         self.assertEqual(ids, ["cloudflare_zero_trust_access_policy.cc_games_allowed",
                                "cloudflare_zero_trust_access_policy.workers_stage_agents",
-                               "cloudflare_zero_trust_access_policy.lights_prod_smoke"])
-        self.assertIn("[for p in cloudflare_zero_trust_access_policy.lights_prod_public : { id = p.id, precedence = 4 }]", app)
+                               "cloudflare_zero_trust_access_policy.lights_prod_smoke",
+                               'cloudflare_zero_trust_access_policy.lights_erasure["prod"]'])
+        self.assertEqual(re.findall(r"precedence = (\d+)", app), ["1", "2", "3", "4", "5"])
+        self.assertIn("[for p in cloudflare_zero_trust_access_policy.lights_prod_public : { id = p.id, precedence = 5 }]", app)
         public = block("cloudflare_zero_trust_access_policy", "lights_prod_public")
         self.assertIn("count      = local.lights_prod_public ? 1 : 0", public)
         self.assertIn('decision   = "allow"', public)

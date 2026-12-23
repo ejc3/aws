@@ -1,7 +1,7 @@
 # lights-erasure.tf
 #
 # Delete My Data in Lights leaves nothing in the S3 archives by day 30 (#1440; dolphin-labs docs/lights/LIGHTS.md, "Erasing
-# the archives"). The archives (lights-gear-photos.tf, lights-own-shows.tf) are versioned, and the site's own key can only
+# the archives"). The archives (lights-gear-photos.tf, lights-own-shows.tf, lights-prod-archives.tf) are versioned, and the site's own key can only
 # mark an object deleted. A lifecycle rule removes what is marked, but AWS promises no day for it, and a copy the site lost
 # track of was never marked. So:
 #
@@ -35,13 +35,16 @@
 #      before step 1, staging refuses new photos and sequences until the secrets come; nothing is lost.)
 #   3. The one-time check for copies left by deletions carried out before this, and the proof on staging: dolphin-labs
 #      docs/lights/LIGHTS.md, "Erasing the archives".
-#   4. dry_run = false. Production only after that proof.
+#   4. Staging: dry_run = false.
 #   5. Production: its entry comes with its archives (lights-prod-archives.tf), dry_run = true. After the apply and a site
 #      deploy, scripts/workers-prod-secrets.sh lights. /api/health must say photos, sequences and the ledger are on, owed 0.
-#      Then dry_run = false, before Lights is public: while it only looks, no version is removed.
+#      Run the loader within six hours of the apply: until then the site says nothing of what it owes, and the second run
+#      alarms (lights-erasure-prod-unread). lights-erasure-prod-not-run alarms at creation and clears after the first run.
+#      Then dry_run = false, after staging's steps 3 and 4 and before Lights is public: while it only looks, no version is
+#      removed.
 #
 # Changing the signing key: only while no record is in erasures/ and /api/health says owed: 0 (the job believes one public
-# key). terraform apply -replace='tls_private_key.lights_erasure["stage"]', then the loader.
+# key). terraform apply -replace='tls_private_key.lights_erasure["<stage or prod>"]', then that site's loader.
 #
 # Spend: cents a month.
 locals {
@@ -474,7 +477,7 @@ resource "aws_scheduler_schedule" "lights_erasure" {
 
 # ------------------------------------------------------------------------------------------------ asking the site what it owes
 # /api/health is behind Access. The job has a token of its own, read from a secret only it and administration can read, on
-# the site's host application (constellation-stage-smoke.tf). Not a path application for /api/health alone: that answer
+# the site's host application (constellation-stage-smoke.tf, lights-prod.tf). Not a path application for /api/health alone: that answer
 # checks its own token's audience (accessCheck), which is the host application's.
 resource "cloudflare_zero_trust_access_service_token" "lights_erasure" {
   for_each   = local.lights_erasure_sites
