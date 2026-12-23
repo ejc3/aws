@@ -2634,8 +2634,11 @@ README "Family key copies" says what they are, the order and the checks after an
   checksum's kind. It only refuses a locked object without any checksum.
 - **`purge.py` and `watch.py` were written apart and share nothing.** Never let one import the other or a common file: a mistake in
   a shared rule would be in both. A test runs one after the other over the same bucket and has them agree.
-- **The watcher looks for lifecycle at 26 days, not 24.** S3 counts a rule's days from the next midnight, for the object and again
-  for the version behind its marker, so a 21-day rule that works ends a version between day 22 and day 24.
+- **The watcher looks for lifecycle at 28 days, not 24.** S3 rounds a rule's days up to the next midnight, for the object and again
+  for the version behind its marker, and comes some time later. So a 21-day rule that works ends a version when it is 23 to 24 days old
+  at the earliest.
+- **A manifest stands for a whole set.** Both functions go by its name alone, so the service writes none for a set in which a key
+  couldn't be opened yet.
 - **Tests,** in `drift.yml`: `modules/family-key-copies/tests/test_ending.py` runs both functions, `scripts/test-family-key-copies.py` decides each request against the rendered policies,
   offline, and `modules/family-key-copies/tests` holds mocked plans.
 

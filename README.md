@@ -218,8 +218,8 @@ It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switch
 
 Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days, and keeps the last
 whole daily set up to 20 days when no new one arrives. The watcher, every hour, looks with other code and another role
-whether that happens, and compares its own listing with S3's inventory. Their alarms go to the account's `family-alerts`
-topic (`modules/family-alerts`), which has to exist first.
+whether that happens, and compares its own listing with S3's inventory. Their alarms go to the staging account's
+`family-alerts` topic (`family-staging-alerts.tf`), so `family_staging_alerts_enabled` has to be on first.
 
 **Don't have the service write before the recovery key is on** ("Family recovery key", below): it seals each copy to that key.
 
@@ -4352,6 +4352,15 @@ aws secretsmanager put-secret-value --region us-west-1 --secret-id alerts/telegr
 
 Until the secret has a value, the function does nothing. Its own failures (`alert-telegram-errors`) still reach the
 email.
+
+### Family staging's alarms
+
+`family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
+`modules/family-alerts`), with alarms on sign-in mail that bounced or was delayed. Off by default. Turn on in
+this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
+first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then
+`family_staging_sign_in_events_enabled`, or the API may not send its codes. To see it once: ask staging for a sign-in code
+for `bounce@simulator.amazonses.com` three times.
 
 ### Family, seen from outside
 

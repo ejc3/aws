@@ -114,7 +114,7 @@ run "two_functions_with_two_roles_end_the_copies_and_look" {
   command = plan
   assert {
     condition = (
-      { for k, r in aws_cloudwatch_event_rule.function : k => r.schedule_expression } == { purge = "rate(6 hours)", watch = "rate(1 hour)" } &&
+      { for k, r in aws_cloudwatch_event_rule.function : k => r.schedule_expression } == { purge = "cron(20 0/6 * * ? *)", watch = "cron(50 * * * ? *)" } &&
       alltrue([for k, f in aws_lambda_function.function : f.function_name == "family-stage-key-copies-${k}" && f.handler == "${k}.handler"]) &&
       alltrue([for k, r in aws_iam_role.function : r.name == "family-stage-key-copies-${k}"]) &&
       alltrue([for k, p in aws_iam_role_policy.function : p.policy == local.function_role_policies[k]])
@@ -171,5 +171,11 @@ run "armed_they_speak" {
 run "a_topic_of_another_account_is_refused" {
   command = plan
   variables { alarm_topic_arn = "arn:aws:sns:us-west-1:444455556666:family-alerts" }
+  expect_failures = [var.alarm_topic_arn]
+}
+
+run "no_topic_no_copies" {
+  command = plan
+  variables { alarm_topic_arn = null }
   expect_failures = [var.alarm_topic_arn]
 }

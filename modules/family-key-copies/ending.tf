@@ -3,9 +3,10 @@
 
 locals {
   functions = {
-    purge = { schedule = "rate(6 hours)", timeout = 900, environment = {} }
+    # Never at the same moment: the watcher would see half of what the purge is ending.
+    purge = { schedule = "cron(20 0/6 * * ? *)", timeout = 900, environment = {} }
     # Hourly, and not daily: a deletion is late after an hour.
-    watch = { schedule = "rate(1 hour)", timeout = 300, environment = { INVENTORY_BUCKET = local.inventory_bucket, ENVIRONMENT = var.name } }
+    watch = { schedule = "cron(50 * * * ? *)", timeout = 300, environment = { INVENTORY_BUCKET = local.inventory_bucket, ENVIRONMENT = var.name } }
   }
 }
 

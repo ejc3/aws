@@ -180,12 +180,13 @@ class PurgeTests(unittest.TestCase):
 
 class Inventory:
     """What S3 makes by itself: a gzipped list with a manifest."""
+    FLAG = str.lower
     SCHEMA = "Bucket, Key, VersionId, IsLatest, IsDeleteMarker, LastModifiedDate"
 
     def __init__(self, source, made=None, lacks=()):
         made = made or source.now - hours(12)
         stamp = f"{made:%Y-%m-%dT%H-%MZ}"
-        rows = "".join(f'"copies","{name.replace(":", "%3A")}","{v}","true","{str(marker).lower()}","{date:%Y-%m-%dT%H:%M:%S}.000Z"\n'
+        rows = "".join(f'"copies","{name.replace(":", "%3A")}","{v}","true","{type(self).FLAG(str(marker))}","{date:%Y-%m-%dT%H:%M:%S}.000Z"\n'
                        for v, (name, date, marker) in source.objects.items() if date <= made and v not in lacks)
         self.files = {"copies/all/data/x.csv.gz": gzip.compress(rows.encode()), f"copies/all/{stamp}/manifest.json": json.dumps({
             "creationTimestamp": str(int(made.timestamp() * 1000)), "fileSchema": self.SCHEMA, "files": [{"key": "copies/all/data/x.csv.gz"}]}).encode(),
@@ -204,7 +205,14 @@ def look(bucket, **inventory):
     both = mock.Mock(list_object_versions=bucket.list_object_versions)
     listed = Inventory(bucket, **inventory)
     both.list_objects_v2, both.get_object = listed.list_objects_v2, listed.get_object
-    return watch.watch(both, "copies", "inventory", bucket.now)
+    numbers, problems = watch.watch(both, "copies", "inventory", bucket.now)
+    if problems:
+        raise Doubt(numbers, "; ".join(problems))
+    return numbers
+
+
+class Doubt(Exception):
+    """The numbers were told all the same, and then the function fails."""
 
 
 class WatchTests(unittest.TestCase):
@@ -213,8 +221,8 @@ class WatchTests(unittest.TestCase):
         for day in range(11):
             b.whole_set(day * 10 + 1, day * 10 + 9, days(10 - day) + hours(2))
             b.entry(day * 10 + 1, day * 10 + 9, days(10 - day) + hours(1))
-            b.put(f"canary/{day}", days(10 - day))
-        b.serves(days(9))
+            b.put(f"canary/202612{day + 10}", days(10 - day))
+            b.serves(days(10 - day) + hours(2))
         return b
 
     def test_a_healthy_bucket_is_quiet(self):
@@ -225,10 +233,13 @@ class WatchTests(unittest.TestCase):
         b.entry(1, 2, days(13) - hours(1))
         self.assertEqual(look(b)["OverdueCopies"], 0)
         b.entry(1, 2, days(13))
-        b.put(f"copies/{G1}/entry/x", days(13), marker=True)
-        b.put("somewhere/else", days(13))
+        b.put(f"copies/{G1}/serves/{7:032x}", days(13), marker=True)
         b.record("done", NOW, days(47))
-        self.assertEqual(look(b)["OverdueCopies"], 4)
+        self.assertEqual(look(b)["OverdueCopies"], 3)
+        b.put("somewhere/else", days(13))  # nothing ends it, and its name is odd: both are said
+        with self.assertRaises(Doubt) as doubt:
+            look(b)
+        self.assertEqual(doubt.exception.args[0]["OverdueCopies"], 4)
 
     def test_a_set_kept_on_purpose_is_told_from_a_purge_that_failed(self):
         b = Bucket()
@@ -283,27 +294,48 @@ class WatchTests(unittest.TestCase):
         b.record("asked", NOW - hours(3), days(7), "account.cancelled")
         self.assertEqual(look(b)["LateDeletions"], 2)
         # a marker hides a record and doesn't answer it
-        b.put(f"deletions/{late:%Y%m%dT%H%M%SZ}/done/group.late/x", days(1), marker=True)
+        b.put(f"deletions/{late:%Y%m%dT%H%M%SZ}/done/group.late/{7:032x}", days(1), marker=True)
         self.assertEqual(look(b)["LateDeletions"], 2)
 
-    def test_a_record_it_cannot_read_is_no_all_clear(self):
-        for name in ("deletions/tomorrow/asked/group.g1/x", "deletions/20261230T101500Z/postponed/group.g1/x", "deletions/x"):
+    def test_one_odd_name_is_said_and_hides_nothing_else(self):
+        for name in ("deletions/tomorrow/asked/group.g1/x", f"deletions/20261230T101500Z/postponed/group.g1/{7:032x}", "deletions/x", "copies/g000001/set/x",
+                     "copies", "copies/g000001", f"copies/{G1}/serves-{7:032x}"):
             b = self.healthy()
             b.put(name, days(1))
-            with self.assertRaises(watch.CannotTell):
+            b.record("asked", NOW - hours(2), days(7), "group.late")
+            b.entry(1, 2, days(14))
+            with self.assertRaisesRegex(Doubt, "1 objects") as doubt:
                 look(b)
+            self.assertEqual(doubt.exception.args[0], {"OverdueCopies": 1, "LateDeletions": 1, "LifecycleLate": 0, "NewestSetHours": 2.0}, name)
+
+    def test_a_set_that_no_restore_could_use_is_no_new_set(self):
+        # sets go on, and the object that says the generation serves is no longer written: it ends on day 11
+        b = self.healthy()
+        for version in [v for v, (name, date, _) in b.objects.items() if "/serves/" in name and NOW - date < days(3)]:
+            del b.objects[version]
+        self.assertGreater(look(b)["NewestSetHours"], 26)
+
+    def test_a_restore_that_was_given_up_quiets_nothing(self):
+        b = Bucket()
+        b.whole_set(1, 9, days(5))
+        b.serves(days(5))
+        b.whole_set(10, 19, hours(1), g=G2)
+        self.assertEqual(look(b)["NewestSetHours"], 120)
+        b.serves(hours(1), g=G2)
+        self.assertEqual(look(b)["NewestSetHours"], 1)
 
     def test_lifecycle_has_the_days_that_a_working_rule_needs(self):
         b = self.healthy()
-        b.put("canary/old", days(26) - hours(1))
+        b.put("canary/20261101", days(28) - hours(1))
         self.assertEqual(look(b)["LifecycleLate"], 0)
-        b.put("canary/older", days(26))
+        b.put("canary/20261102", days(28))
         self.assertEqual(look(b), {**look(b), "LifecycleLate": 1, "OverdueCopies": 0})
 
     def test_no_set_is_as_bad_as_an_old_one(self):
         self.assertGreater(look(Bucket())["NewestSetHours"], 26)
         b = Bucket()
         b.whole_set(1, 9, hours(1), manifest=False)
+        b.serves(hours(1))
         self.assertGreater(look(b)["NewestSetHours"], 26)
 
     def test_the_inventory_finds_what_a_blind_listing_misses(self):
@@ -311,7 +343,7 @@ class WatchTests(unittest.TestCase):
         hidden = b.entry(1, 2, days(5))
         listing = watch.listing
         with mock.patch.object(watch, "listing", lambda s3, name: [o for o in listing(s3, name) if o[1] != hidden]):
-            with self.assertRaisesRegex(watch.CannotTell, "lacks"):
+            with self.assertRaisesRegex(Doubt, "lacks"):
                 look(b)
         # and an overdue one too, by S3's own list
         old = b.entry(1, 2, days(14))
@@ -326,12 +358,35 @@ class WatchTests(unittest.TestCase):
         with mock.patch.object(sys.modules[__name__], "Inventory", lambda *_: made):
             self.assertEqual(look(b)["OverdueCopies"], 0)
 
-    def test_without_a_fresh_inventory_it_says_nothing(self):
-        with self.assertRaisesRegex(watch.CannotTell, "3 days"):
-            look(self.healthy(), made=NOW - days(4))
-        both = mock.Mock(list_object_versions=Bucket().list_object_versions, list_objects_v2=lambda **_: {"IsTruncated": False})
-        with self.assertRaisesRegex(watch.CannotTell, "no inventory"):
-            watch.watch(both, "copies", "inventory", NOW)
+    def test_without_a_fresh_inventory_it_tells_what_it_sees_and_fails(self):
+        b = self.healthy()
+        b.entry(1, 2, days(14))
+        with self.assertRaisesRegex(Doubt, "3 days") as doubt:
+            look(b, made=NOW - days(4))
+        self.assertEqual(doubt.exception.args[0]["OverdueCopies"], 1)
+        for answer, words in (({"return_value": {"IsTruncated": False}}, "no inventory"), ({"side_effect": Refused("AccessDenied")}, "could not be read .Refused")):
+            both = mock.Mock(list_object_versions=b.list_object_versions, list_objects_v2=mock.Mock(**answer))
+            numbers, problems = watch.watch(both, "copies", "inventory", NOW)
+            self.assertEqual(numbers["OverdueCopies"], 1)
+            self.assertRegex(problems[0], words)
+
+    def test_the_function_tells_first_and_then_fails(self):
+        order, b = [], self.healthy()
+        s3 = mock.Mock(list_object_versions=b.list_object_versions, list_objects_v2=lambda **_: {"IsTruncated": False})
+        s3.put_object.side_effect = lambda **_: order.append("object")
+        boto3 = mock.Mock(client=lambda _: s3)
+        with mock.patch.dict(sys.modules, boto3=boto3), mock.patch.dict("os.environ", BUCKET="copies", INVENTORY_BUCKET="inventory", ENVIRONMENT="family-stage"), \
+                mock.patch.object(watch, "report", lambda *_: order.append("told")), self.assertRaises(watch.CannotTell):
+            watch.handler({}, None)
+        self.assertEqual(order, ["told", "object"])
+
+    def test_s3_may_write_its_flags_either_way(self):
+        b = self.healthy()
+        b.put("canary/20261220", days(2), marker=True)
+        with mock.patch.object(Inventory, "FLAG", str.capitalize):
+            self.assertEqual(look(b)["OverdueCopies"], 0)
+            made = Inventory(b)
+            self.assertIn(True, [marker for _, _, _, marker in watch.inventory(made, "inventory", "copies", NOW)[0]])
 
     def test_its_own_object_is_made_once_a_day_and_asks_for_a_new_name(self):
         s3 = mock.Mock()
