@@ -62,17 +62,20 @@ class Table:
 
 
 class CloudWatch:
-    """describe_alarms answering from a dict of name -> (state, seconds since its last change)."""
+    """describe_alarms answering from a dict of name -> (state, seconds since its last change). As AWS does, it leaves
+    out composite alarms unless they are asked for."""
 
     def __init__(self, now):
-        self.now, self.alarms, self.asked = now, {}, []
+        self.now, self.alarms, self.composite, self.asked = now, {}, set(), []
 
-    def describe_alarms(self, AlarmNames):
+    def describe_alarms(self, AlarmNames, AlarmTypes=("MetricAlarm",)):
         self.asked.extend(AlarmNames)
         found = [{"AlarmName": n, "StateValue": self.alarms[n][0],
                   "StateUpdatedTimestamp": datetime.datetime.fromtimestamp(self.now() - self.alarms[n][1], UTC)}
                  for n in AlarmNames if n in self.alarms]
-        return {"MetricAlarms": found, "CompositeAlarms": []}
+        whole = [a for a in found if a["AlarmName"] in self.composite]
+        return {"MetricAlarms": [a for a in found if a not in whole] if "MetricAlarm" in AlarmTypes else [],
+                "CompositeAlarms": whole if "CompositeAlarm" in AlarmTypes else []}
 
 
 class Response:
@@ -324,6 +327,14 @@ class AlertTelegram(unittest.TestCase):
         self.run_records(alarm("stuck", "OK", self.clock + 600))
         self.assertTrue(self.texts()[-1].startswith("✅ stuck recovered after 10 min"))
 
+    def test_the_sweep_reports_a_composite_alarm_too(self):
+        self.mute("whole")
+        self.clock = NOW + 6 * 3600 + 1200
+        self.cw.alarms["whole"] = ("ALARM", 3 * 3600)
+        self.cw.composite.add("whole")
+        self.assertEqual(self.sweep()["still in alarm"], 1)
+        self.assertEqual(self.texts()[-1], "🔴 whole is still in ALARM after its mute")
+
     def test_the_sweep_clears_an_alarm_back_in_ok_and_waits_on_one_still_changing(self):
         self.mute("calm")
         self.mute("busy")
@@ -499,8 +510,9 @@ class Terraform(unittest.TestCase):
         policy = policy[:policy.index('resource "aws_cloudwatch_log_group"')]
         self.assertEqual(sorted(re.findall(r'Sid\s*=\s*"(\w+)"', policy)),
                          ["KeepItsOwnState", "ReadAlarmStates", "ReadTheBotSecret", "WriteItsOwnLogs"])
-        self.assertIn('Resource = "arn:aws:cloudwatch:*:${data.aws_caller_identity.current.account_id}:alarm:*"', policy)
-        self.assertNotIn('"*"', policy)
+        # "*" for this one read alone: AWS returns composite alarms only to a permission that wide.
+        self.assertRegex(policy, r'Action   = "cloudwatch:DescribeAlarms"\n\s+Resource = "\*"')
+        self.assertEqual(policy.count('"*"'), 1)
         self.assertIn('["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Scan"]', policy)
         self.assertNotRegex(TF, r'resource "aws_iam_role_policy_attachment"')  # no managed policy on top
 

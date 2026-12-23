@@ -104,6 +104,8 @@ jobs:
 
       - name: Dolphin relay deploy credentials stay in a main-only environment
         run: python3 -S -B scripts/test-dolphin-relay.py
+      - name: Family answers from outside, over IPv4 and IPv6, or the owner hears of it (family-outside.tf)
+        run: python3 -S -B scripts/test-family-outside.py
       - name: dolphin-family (deploy token in a main-only environment, runners behind a closed gate)
         run: python3 -S -B scripts/test-dolphin-family.py
       - name: "Family TestFlight role: dolphin-labs testflight-family.yml on main in its environment, reads the key only; the environment main-only (dolphin-labs-family-testflight.tf)"

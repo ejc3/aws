@@ -4227,6 +4227,15 @@ aws secretsmanager put-secret-value --region us-west-1 --secret-id alerts/telegr
 Until the secret has a value, the function does nothing. Its own failures (`alert-telegram-errors`) still reach the
 email.
 
+### Family, seen from outside
+
+`family-outside.tf` asks Family's public staging address every minute whether its API and its sync service answer, once
+over IPv4 and once over IPv6. After 5 failed or missing minutes in a row, `family-staging-not-answering` goes off: one
+message for the whole outage. A release takes staging away for about 2 minutes and stays under that.
+
+After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
+arrive it may send one ALARM and one recovery.
+
 ## Backups, safety, and cost controls
 
 A one-shot offline comparison of two restored, detached encrypted gp3 volumes is available
