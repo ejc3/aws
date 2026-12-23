@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """family-mcp-stage.tf: Family's staging MCP Worker gets an OAuth KV namespace (its id a variable of dolphin-labs'
-main-only cloudflare-deploy environment), an Access for SaaS application admitting the family allowlist only, and an
-administration-only workers-stage/family-mcp container, all behind one switch that defaults to false; its hostname and
-public bypass are behind a second switch, also false, that needs the first. No address or secret value is in a file."""
+main-only cloudflare-deploy environment), and its one secret, in an administration-only
+container, all behind one switch that defaults to false; its hostname, public bypass and the workflow's knowledge of the
+address are behind a second switch, also false, that needs the first. Its sign-in is its own (no Access login), and who may
+use it is a list in no file. No address or secret value is in a file."""
 import re
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "family-mcp-stage.tf").read_text()
-CLOUDFLARE = (ROOT / "cloudflare.tf").read_text()
-PEOPLE = (ROOT / "people.tf").read_text()
 GAMES_MP = (ROOT / "games-multiplayer.tf").read_text()
 LOADER = (ROOT / "scripts" / "workers-stage-secrets.sh").read_text()
 README = (ROOT / "README.md").read_text()
@@ -58,7 +57,8 @@ class GateTests(unittest.TestCase):
         found = {(kind, name): body for kind, name, body in resources(TF)}
         routed = {("cloudflare_workers_custom_domain", "family_mcp_stage"),
                   ("cloudflare_zero_trust_access_policy", "family_mcp_stage_public"),
-                  ("cloudflare_zero_trust_access_application", "family_mcp_stage_public")}
+                  ("cloudflare_zero_trust_access_application", "family_mcp_stage_public"),
+                  ("github_actions_environment_variable", "family_mcp_stage_url")}
         self.assertTrue(routed <= set(found))
         for key, body in found.items():
             gates = re.findall(r"(?m)^  count\s+= local\.(family_mcp_stage_enabled|family_mcp_stage_route) \? 1 : 0$", body)
@@ -88,27 +88,23 @@ class GateTests(unittest.TestCase):
         self.assertIn('variable_name = "FAMILY_MCP_STAGE_KV_ID"', var)
         self.assertIn("value         = cloudflare_workers_kv_namespace.family_mcp_stage_oauth[0].id", var)
         self.assertEqual(EVERYTHING.count('"FAMILY_MCP_STAGE_KV_ID"'), 1)
-        self.assertNotIn("github_actions_environment_secret", TF)
+
+    def test_the_workflow_learns_the_address_only_once_it_can_be_reached(self):
+        var = block(TF, 'resource "github_actions_environment_variable"', "family_mcp_stage_url")
+        self.assertIn('variable_name = "FAMILY_MCP_STAGE_URL"', var)
+        self.assertIn('value         = "https://${local.family_mcp_stage_hostname}"', var)
+        self.assertIn("depends_on    = [cloudflare_zero_trust_access_application.family_mcp_stage_public]", var)
+
+    def test_its_deploys_are_checked_with_the_account_there_is_and_no_other(self):
+        self.assertNotRegex(code(TF), r"FAMILY_MCP_STAGE_CHECK|github_actions_environment_secret|family-smoke|/check")
+        self.assertNotIn("FAMILY_MCP_STAGE_CHECK", EVERYTHING)
 
 
 class AccessTests(unittest.TestCase):
-    def test_the_oidc_application_admits_the_family_allowlist_and_nothing_else(self):
-        app = block(TF, 'resource "cloudflare_zero_trust_access_application"', "family_mcp_stage_oidc")
-        self.assertIn('type       = "saas"', app)
-        self.assertIn('auth_type = "oidc"', app)
-        self.assertIn('redirect_uris = ["https://${local.family_mcp_stage_hostname}/callback"]', app)
-        self.assertIn('grant_types   = ["authorization_code_with_pkce"]', app)
-        self.assertIn("app_launcher_visible = false", app)
-        self.assertEqual(re.findall(r"id\s*=\s*(\S+)\s+precedence\s*=\s*(\d+)", app),
-                         [("cloudflare_zero_trust_access_policy.cc_games_allowed.id", "1")])
-        # cc_games_allowed is the family allowlist: the people.tf family list, read from people/addresses.
-        allowed = block(CLOUDFLARE, 'resource "cloudflare_zero_trust_access_policy"', "cc_games_allowed")
-        self.assertIn('decision         = "allow"', allowed)
-        self.assertIn("for email in local.dev_allowed_emails : { email = { email = email } }", allowed)
-        self.assertRegex(PEOPLE, r"(?m)^  dev_allowed_emails\s+= nonsensitive\(local\.people\.family\)")
-        # No list of its own and no allow policy of its own.
+    def test_there_is_no_access_login_and_no_list_of_people_here(self):
+        self.assertNotRegex(code(TF), r'type\s*=\s*"saas"|oidc|cc_games_allowed')
         self.assertNotRegex(code(TF), r'decision\s*=\s*"allow"')
-        self.assertNotRegex(code(TF), r"\bemail\s*=")
+        self.assertNotRegex(code(TF), r"\bemail\s*=|FAMILY_MCP_ALLOWED")
 
     def test_only_the_routed_host_is_bypassed(self):
         pol = block(TF, 'resource "cloudflare_zero_trust_access_policy"', "family_mcp_stage_public")
@@ -135,14 +131,9 @@ class ContainerTests(unittest.TestCase):
     def test_every_value_is_one_terraform_makes_and_matches_the_loader(self):
         ver = block(TF, 'resource "aws_secretsmanager_secret_version"', "family_mcp_stage")
         values = dict(re.findall(r"(?m)^    ([A-Z_]+)\s+= (.+)$", ver))
-        self.assertEqual(set(values), {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL",
-                                       "ACCESS_TOKEN_URL", "ACCESS_JWKS_URL", "ACCESS_ISSUER", "ORBIT_API",
-                                       "FAMILY_SERVICE_SECRET"})
-        for name, value in values.items():
-            # A reference, or a string built only from references: never a literal value.
-            self.assertRegex(value, r'^(local|cloudflare_|random_password)\S*$|^"\$\{local\.family_mcp_oidc_base\}/\w+"$', name)
-        self.assertEqual(values["FAMILY_SERVICE_SECRET"], "random_password.family_mcp_stage_service[0].result")
-        self.assertEqual(values["ORBIT_API"], "local.family_stage_url")
+        self.assertEqual(values, {"FAMILY_SERVICE_SECRET": "random_password.family_mcp_stage_service[0].result"})
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.family_mcp_stage]", ver)
+        self.assertNotIn("ORBIT_API", code(TF))  # a var the Worker's deploy sets
         self.assertNotIn("FAMILY_SITE_URL", code(TF))  # a var in the Worker's wrangler.jsonc
         required = set(re.search(r'if sys.argv\[1\] == "family-mcp":.*?required = \{(.*?)\}', LOADER, re.S).group(1)
                        .replace('"', "").replace("\n", " ").replace(" ", "").split(","))
@@ -150,6 +141,14 @@ class ContainerTests(unittest.TestCase):
 
     def test_the_apis_copy_is_not_managed_here(self):
         self.assertNotRegex(code(TF), r"aws\.family|family-service|constellation/nonprod")
+
+    def test_only_the_checking_account_is_on_the_list_until_the_check_has_passed(self):
+        steps = section(README, "Family staging MCP")
+        first = steps.index("scripts/family-mcp-stage-list.py start")
+        routed = steps.index("`family_mcp_stage_routed = true`")
+        checked = steps.index("Run the deploy workflow again")
+        added = steps.index("scripts/family-mcp-stage-list.py add")
+        self.assertTrue(first < routed < checked < added)
 
 
 class NoValueTests(unittest.TestCase):
