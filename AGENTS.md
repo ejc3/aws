@@ -2552,6 +2552,33 @@ set, in its own account:
   - `modules/family-key-broker/tests` holds mocked plans of the production and staging shapes and the refused inputs.
     CI initializes it with the provider the root's init installed from the root's lock file (`-plugin-dir`).
 
+### Family's protections are watched (family-watch.tf)
+
+A change to one of the organization's rules on a Family account, or moving, closing or taking out such an account, sends the owner one plain
+sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-labs #8592). It goes by the way of the other security messages.
+
+- **Before an apply that changes such a rule,** run `scripts/family-announce.sh "<what will change, with the pull request>" [minutes]` on the
+  jumpbox. Without it the owner is told that nobody announced it, on their phone. `--clear` ends it early. Announce only what the reviewed
+  change does: the owner compares the words with what was done. Only the jumpbox's changes can be "Expected", and never closing, moving or
+  taking out an account, switching off a kind of rule, or changing who may change the rules.
+- **A new rule on a Family account** needs words in `RULES` in `scripts/family-watch.py`, and a place in its module's `organization_policies` or
+  in `family_watch_rules`; a test fails without them.
+- **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
+  a change to the pattern. What somebody does inside a Family account (leaving the organization, closing it as root) comes with the
+  second part.
+- **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
+  1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
+     then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
+     **Right after that apply, look at the alarm once more:** CloudWatch tells only of a change, so one that went off before it was armed
+     says nothing. If it isn't OK, repair the watch, see the alarm go to OK, and make it go off once on purpose (`aws cloudwatch
+     set-alarm-state --alarm-name family-watch-silent --state-value ALARM --state-reason "a test"`), so that a message has arrived.
+  2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
+     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
+     Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.
+  3. The owner confirms that they arrived, by mail and Telegram.
+- **It reports and stops nothing.** Whoever administers this account can switch it off, as every alarm here.
+- **Tests,** in `drift.yml`: `scripts/test-family-watch.py`.
+
 ### The locks on Family's keys (family-key-locks.tf, modules/family-key-locks)
 
 README "Family key locks" says what they are for, the order to apply them in and the checks after.
