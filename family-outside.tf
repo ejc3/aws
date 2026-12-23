@@ -326,3 +326,19 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_slot" {
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
   dimensions          = { Site = local.family_outside_site }
 }
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_visitor" {
+  alarm_name          = "family-${local.family_outside_site}-visitor-address"
+  alarm_description   = "Family's ${local.family_outside_site} API has not said visitorAddress on or off for 10 minutes (misconfigured, refused, or still checking). The API's log says which setting."
+  namespace           = "FamilyOutside"
+  metric_name         = "VisitorAddressBad"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 10
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # away, or an API that does not say it
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
