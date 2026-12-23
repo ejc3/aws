@@ -202,6 +202,29 @@ organization's trail records every read and write of a lock (the lock's id, neve
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.
 
+### Family key copies
+
+`family-key-copies.tf` holds the copies of the keys that Family's identity service stores, outside Cloudflare
+(`docs/family/KEY-COPIES.md` in dolphin-labs-hq/dolphin-labs, step 4). The service writes each copy sealed, as a new
+object in one bucket, and one line a minute to one log. Staging's copies are in Family's staging account; production's
+will be in the backup account. So staging does not show that a restore works with the main account gone.
+
+A copy is locked for 10 days, and nobody can remove it before. No copy may be kept longer than the design says either, so
+there is no replica, no backup, no longer lock and no legal hold, and a service control policy refuses those to everyone,
+the administering role included.
+
+It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
+
+**Don't switch it on, or have the service write, before the purge and the recovery key are here.** Until then only S3's
+own lifecycle rules would end a copy, and they have no deadline.
+
+1. Apply with the variable set. The guard comes first, then the rest.
+2. Give the service the `family_key_copies` output, by a pull request in dolphin-labs.
+3. Check that `aws s3api get-object-lock-configuration` says COMPLIANCE and 10 days, and that these are refused to the
+   administering role: `put-object` under `copies/`, `get-object`, `delete-object` with and without a version,
+   `put-object-retention`, `put-object-legal-hold` and `put-bucket-replication`. A refusal counts only beside the same
+   call being allowed where it should be: the service's first copy arrives.
+
 ### Family web staging
 
 Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms

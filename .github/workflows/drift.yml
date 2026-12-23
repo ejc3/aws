@@ -118,6 +118,14 @@ jobs:
           terraform -chdir=modules/family-key-locks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-locks test -no-color
 
+      - name: "Family key copies: who may write, read, delete or keep a copy (rendered policies, offline)"
+        run: python3 -S -B scripts/test-family-key-copies.py
+
+      - name: "Family key copies: mocked plans (no credentials)"
+        run: |
+          terraform -chdir=modules/family-key-copies init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-key-copies test -no-color
+
       - name: Saved plans reject intervening coordinator releases (synthetic SSM only)
         run: python3 -S -B scripts/test-fcvm-stale-plan.py
 
