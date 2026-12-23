@@ -1670,11 +1670,12 @@ $5 a month for the whole account, isn't in it.
 
 ### 1. Alerts of the production account
 
-- **Switch:** `family_prod_alerts_enabled`, with `family_prod_alert_email` and `family_prod_alert_telegram_secret_arn`.
-- **First:** make the Telegram secret in the production account, in us-west-1, from a file with mode 0600 that is deleted right after:
-  `{"bot_token": "...", "chat_id": "..."}`. The function needs its whole ARN, so it exists before the plan.
-- **The plan:** 43 to add. 29 are the topics, the two delivery functions and their own alarms (`module.family_prod_alerts`). 14
-  are the check that ends old test databases (`module.family_prod_scratch_expiry`), which comes on with the alerts.
+- **Switch:** `family_prod_alerts_enabled` (after #1565). No plan needs a private value.
+- **The plan:** 45 to add. 29 are the topics, the two delivery functions and their own alarms (`module.family_prod_alerts`). 2 are the empty
+  Telegram secret and the rule on who uses it. 14 are the check that ends old test databases (`module.family_prod_scratch_expiry`), which comes
+  on with the alerts.
+- **Right after the apply:** `scripts/family-alerts-secret.sh production`. It gives the function the bot's token and the owner's chat, which are in this
+  account already, and shows neither.
 - **Only the owner:**
   - the yes;
   - the bot's token and chat, or the word that Family's existing bot and chat are to be used;
@@ -1689,6 +1690,9 @@ $5 a month for the whole account, isn't in it.
   ```
   The first arrives by mail and Telegram, the second by mail alone. Then set both back with `--state-value OK`: an alarm that is
   already on tells nobody a second time.
+- **Then look at every alarm once,** 20 minutes after the first check for test databases: `aws cloudwatch describe-alarms --region us-west-1
+  --alarm-name-prefix family- --query 'MetricAlarms[?StateValue!=`OK`].AlarmName' --output text` answers nothing. An alarm that went off before both ways
+  worked told nobody, and says nothing again while it stays on. If one is on for a real cause, set it to `OK`: CloudWatch then finds it still on and tells.
 - **Expect** up to three messages within the first hour that nobody is checking for test databases. They end with the first check.
 - **Good to know:** the topic takes messages only from this account's CloudWatch alarms in us-west-1 whose names begin with `family-`. One whose
   name isn't in `CATEGORIES` (`modules/family-alerts/delivery.py`) arrives as "Service alarm": give a new alarm its words in the pull
@@ -1700,8 +1704,8 @@ $5 a month for the whole account, isn't in it.
 
 The same in the backup account, with a Telegram secret and a confirmation mail of its own.
 
-- **Switch:** `family_backup_alerts_enabled`, with `family_backup_alert_telegram_secret_arn`. The address is step 1's.
-- **The plan:** 44 to add, all in the backup account: step 1's 43, and a budget of $10 a month (#1546) that mails the owner at 80% spent.
+- **Switch:** `family_backup_alerts_enabled`. Right after the apply, `scripts/family-alerts-secret.sh backup`.
+- **The plan:** 46 to add, all in the backup account: step 1's 45, and a budget of $10 a month (#1546) that mails the owner at 80% spent.
 - **Only the owner, how it works, what to expect:** as in step 1.
 - **Back:** until step 6 is on, the switch off. After that it stays on.
 
