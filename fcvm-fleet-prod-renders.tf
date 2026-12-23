@@ -28,7 +28,7 @@ locals {
   # takes a class from the coordinator (its variables, its role's grants and the smoke's check) at the next apply; both
   # false removes the templates, groups and role too. Let the class's host end first: a coordinator without the class
   # no longer terminates one.
-  fcvm_fleet_prod_classes = { pages = false, starts = false }
+  fcvm_fleet_prod_classes = { pages = true, starts = true }
 
   # Read from the resource, whose state holds the live value after refresh, as the pair's pointer is.
   fcvm_fleet_prod_renders_release = [for p in aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release : jsondecode(nonsensitive(p.value))]
