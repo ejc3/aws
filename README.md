@@ -337,9 +337,11 @@ In this order:
    for about two minutes, so announce it.
 5. **Check:** `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .visitorAddress` says `"on"`. Sign in on the website by an emailed code: the
    API's log has the call on `/family/v1/site/email/`, and no "a visitor address was not accepted", which would mean that the two keys differ. Then
-   `load` once more puts that right.
+   `load` puts that right.
 
-**To change the key,** `scripts/family-visitor-key.sh change`, and a minute later `load`. Sign-in goes on throughout. **To go back,** `visitor_address = false`:
+**To change the key,** `scripts/family-visitor-key.sh change`. It takes about two minutes, and sign-in goes on throughout: the API gets the new key
+beside the old one, then the Worker gets the new one, then the API loses the old one. **If `load` or `change` stops on the way, run `load`:** it goes on from
+what both sides have. The last line says "both sides have the same key". **To go back,** `visitor_address = false`:
 the website's visitors share one count again, and sign-in works.
 
 It costs $0.40 a month here and $0.40 in the Family account. Production gets a key of its own, in a change of its own, before its website signs people in.

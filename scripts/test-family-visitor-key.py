@@ -2,6 +2,7 @@
 """The key by which Family's staging website tells the API who its visitor is: its container is behind a switch that is off, and
 scripts/family-visitor-key.sh, run here for real against stand-ins that keep what they are given, gives both sides the same key, the
 API first, and shows it to nobody."""
+import fcntl
 import json
 import os
 import re
@@ -15,8 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "workers-stage-secrets.tf").read_text()
 SCRIPT = ROOT / "scripts" / "family-visitor-key.sh"
 
-# Every call goes to one log, in order; each secret keeps its versions, newest last, in a file of its own.
-AWS = r'''#!/usr/bin/env python3
+# Every call that changes something takes a number, and STOP=n makes the n-th fail. Each secret keeps its versions, newest last. After
+# every change the stand-ins look at the one thing that matters: the API knows the key that the Worker signs with.
+AWS = r"""#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 here, args = Path(os.environ["HERE"]), sys.argv[1:]
@@ -30,21 +32,37 @@ if name == "cloudflare-workers-deploy-token": print("cfat_fake"); sys.exit(0)
 f = here / name.replace("/", "_")
 kept = json.loads(f.read_text()) if f.exists() else []
 if args[1] == "put-secret-value":
-    if os.environ.get("NO_PUT") == name: sys.exit("An error occurred (ResourceNotFoundException)")
-    kept.append(sys.stdin.read()); f.write_text(json.dumps(kept)); print(name); sys.exit(0)
-if os.environ.get("DENIED"): sys.exit("An error occurred (AccessDeniedException)")
-back = 2 if "AWSPREVIOUS" in args else 1
-if len(kept) < back: sys.exit("An error occurred (ResourceNotFoundException)")
-print(kept[-back])
-'''
-NPX = r'''#!/usr/bin/env python3
+    value = sys.stdin.read()
+    exec((here / "changed").read_text())
+    token = args[args.index("--client-request-token") + 1] if "--client-request-token" in args else None
+    if token and (here / token).exists(): sys.exit("An error occurred (ResourceExistsException)")
+    if token: (here / token).touch()
+    f.write_text(json.dumps(kept + [value])); check(); print(name); sys.exit(0)
+if os.environ.get("DENIED") == name: sys.exit("An error occurred (AccessDeniedException)")
+if not kept: sys.exit("An error occurred (ResourceNotFoundException)")
+print(kept[-1])
+"""
+NPX = r"""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
 here = Path(os.environ["HERE"])
 open(here / "log", "a").write("npx " + " ".join(sys.argv[1:]) + "\n")
-(here / "worker").write_text(sys.stdin.read())
+value = sys.stdin.read()
+exec((here / "changed").read_text())
+(here / "worker").write_text(value); check()
 print("Successfully created secret for key: FAMILY_VISITOR_KEY")
-'''
+"""
+CHANGED = r"""
+import json
+n = int((here / "n").read_text()) + 1 if (here / "n").exists() else 1
+(here / "n").write_text(str(n))
+if os.environ.get("STOP") == str(n): sys.exit("Error: stopped here")
+def check():
+    api, worker = here / "constellation_nonprod_family-visitor", here / "worker"
+    if worker.exists():
+        known = json.loads(json.loads(api.read_text())[-1])["FAMILY_VISITOR_KEYS"].split(",") if api.exists() else []
+        if json.loads(worker.read_text())["FAMILY_VISITOR_KEY"] not in known: (here / "apart").touch()
+"""
 TERRAFORM = '#!/bin/sh\necho "terraform $*" >> "$HERE/log"\necho "{\\"account_id\\":\\"${ACCOUNT-000000000000}\\"}"\n'
 
 
@@ -53,15 +71,24 @@ class Script(unittest.TestCase):
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
         self.here = Path(held.name)
-        for name, body in (("aws", AWS), ("npx", NPX), ("terraform", TERRAFORM)):
+        (self.here / "changed").write_text(CHANGED)
+        for name, body in (("aws", AWS), ("npx", NPX), ("terraform", TERRAFORM), ("sleep", '#!/bin/sh\necho "sleep $*" >> "$HERE/log"\n')):
             (self.here / name).write_text(body)
             (self.here / name).chmod(0o700 | stat.S_IEXEC)
 
+    def environment(self, **more):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "FAMILY_VISITOR"))}
+        return {**env, "HERE": str(self.here), "PATH": "%s:%s" % (self.here, os.environ["PATH"]), "AWS_PROFILE": "example-profile", **more}
+
     def run_it(self, *args, **more):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
-        env.update(HERE=str(self.here), PATH="%s:%s" % (self.here, os.environ["PATH"]), AWS_PROFILE="example-profile", FAMILY_VISITOR_WAIT="0", **more)
-        r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60)
+        for name in ("log", "n"):
+            (self.here / name).unlink(missing_ok=True)
+        r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=self.environment(**more), timeout=60)
         self.said = r.stdout + r.stderr
+        self.log = (self.here / "log").read_text() if (self.here / "log").exists() else ""
+        self.assertNotRegex(self.said + self.log, r"[0-9a-f]{64}")  # nobody ever sees one
+        self.assertFalse((self.here / "apart").exists(), "the Worker signed with a key that the API doesn't know")
+        self.assertEqual(r.returncode == 0, "both sides have the same key" in self.said, self.said)
         return r.returncode
 
     def versions(self, name):
@@ -70,24 +97,24 @@ class Script(unittest.TestCase):
 
     record = property(lambda self: [v["FAMILY_VISITOR_KEY"] for v in self.versions("workers-stage/family")])
     api = property(lambda self: [v["FAMILY_VISITOR_KEYS"] for v in self.versions("constellation/nonprod/family-visitor")])
-    log = property(lambda self: (self.here / "log").read_text() if (self.here / "log").exists() else "")
 
     def worker(self):
         f = self.here / "worker"
-        return json.loads(f.read_text()) if f.exists() else None
+        return json.loads(f.read_text())["FAMILY_VISITOR_KEY"] if f.exists() else None
 
-    def nobody_saw(self):
-        self.assertNotRegex(self.said + self.log, r"[0-9a-f]{64}")
+    def write(self, name, value):
+        (self.here / name.replace("/", "_")).write_text(json.dumps([json.dumps(value)]))
 
     def test_the_first_load_makes_one_key_and_a_second_gives_the_same(self):
-        self.assertEqual(self.run_it("load"), 0, getattr(self, "said", ""))
+        self.assertEqual(self.run_it("load"), 0, self.said)
         key, = self.record
         self.assertRegex(key, r"^[0-9a-f]{64}$")
-        self.assertEqual((self.api, self.worker()), ([key], {"FAMILY_VISITOR_KEY": key}))
-        self.nobody_saw()
-        self.assertEqual(self.run_it("load"), 0, self.said)
-        self.assertEqual((self.record, self.api, self.worker()), ([key], [key, key], {"FAMILY_VISITOR_KEY": key}))
+        self.assertEqual((self.api, self.worker()), ([key], key))
         self.assertIn("secret bulk --name family-stage", self.log)
+        (self.here / "worker").unlink()  # as if the Worker were made again
+        self.assertEqual(self.run_it("load"), 0, self.said)
+        self.assertEqual((self.record, self.api, self.worker()), ([key], [key], key))
+        self.assertNotIn("sleep", self.log)
 
     def test_the_api_is_written_in_familys_account_and_the_rest_here(self):
         self.run_it("load")
@@ -96,40 +123,70 @@ class Script(unittest.TestCase):
                          [("-/example-profile", "workers-stage/family"), ("ASIAFAMILY/-", "constellation/nonprod/family-visitor")])
         self.assertIn("arn:aws:iam::000000000000:role/OrganizationAccountAccessRole", self.log)
 
-    def test_a_change_gives_the_api_both_before_the_worker_signs_with_the_new_one(self):
+    def test_a_change_gives_the_api_both_then_the_worker_the_new_one_then_ends_the_old(self):
         self.run_it("load")
-        (self.here / "log").unlink()
         self.assertEqual(self.run_it("change"), 0, self.said)
         old, new = self.record
         self.assertNotEqual(old, new)
-        self.assertEqual((self.api[-1], self.worker()), (f"{new},{old}", {"FAMILY_VISITOR_KEY": new}))
-        self.assertLess(self.log.index("constellation/nonprod/family-visitor"), self.log.index("npx "))
-        self.nobody_saw()
-        self.assertEqual(self.run_it("load"), 0, self.said)  # and then the old one is gone
-        self.assertEqual((self.record, self.api[-1], self.worker()), ([old, new], new, {"FAMILY_VISITOR_KEY": new}))
+        self.assertEqual((self.api, self.worker()), ([old, f"{new},{old}", new], new))
+        steps = [l.split()[0] if not l.startswith("aws") else "api" for l in self.log.splitlines()
+                 if l.startswith(("npx", "sleep")) or ("put-secret-value" in l and "family-visitor" in l)]
+        self.assertEqual(steps, ["api", "sleep", "npx", "sleep", "api"])
+        self.assertIn("sleep 60\n", self.log)
 
-    def test_a_key_that_cannot_be_read_is_never_replaced(self):
+    def test_stopped_anywhere_either_word_finishes_it_with_no_further_key(self):
+        for first, steps in (("load", 3), ("change", 4)):
+            for stop in range(1, steps + 1):
+                for then in ("load", "change"):
+                    with self.subTest(first=first, stop=stop, then=then):
+                        self.setUp()
+                        if first == "change":
+                            self.run_it("load")
+                        self.assertNotEqual(self.run_it(first, STOP=str(stop)), 0)
+                        made = len(self.record)
+                        if first == "load" and stop == 1 and then == "change":
+                            self.assertNotEqual(self.run_it(then), 0)  # there is none to change
+                            continue
+                        finished = self.api[-1:] == self.record[-1:]  # the API had only the recorded key: nothing was under way there
+                        self.assertEqual(self.run_it(then), 0, self.said)
+                        self.assertEqual((self.api[-1], self.worker()), (self.record[-1],) * 2)
+                        fresh = (then == "change" and finished) or made == 0
+                        self.assertEqual(len(self.record), made + fresh)
+
+    def test_what_cannot_be_read_or_is_not_a_key_stops_it_before_any_change(self):
         self.run_it("load")
-        for mode in ("load", "change"):
-            self.assertNotEqual(self.run_it(mode, DENIED="1"), 0)
-            self.assertIn("AccessDeniedException", self.said)
-        self.assertEqual((len(self.record), len(self.api)), (1, 1))
+        before = self.record, self.api, self.worker()
+        for why in ({"DENIED": "workers-stage/family"}, {"DENIED": "constellation/nonprod/family-visitor"}, {"NO_SESSION": "1"}, {"ACCOUNT": "null"}):
+            for mode in ("load", "change"):
+                self.assertNotEqual(self.run_it(mode, **why), 0, why)
+                self.assertEqual((self.record, self.api, self.worker()), before, why)
+        key = before[0][0]
+        for name, field, bad in (("workers-stage/family", "FAMILY_VISITOR_KEY", f"{key},{key}"), ("workers-stage/family", "FAMILY_VISITOR_KEY", "short"),
+                                 ("workers-stage/family", "OTHER", key), ("constellation/nonprod/family-visitor", "FAMILY_VISITOR_KEYS", "A" * 64)):
+            self.write("workers-stage/family", {"FAMILY_VISITOR_KEY": key})
+            self.write(name, {field: bad})
+            for mode in ("load", "change"):
+                self.assertNotEqual(self.run_it(mode), 0, bad)
+                self.assertNotIn("put-secret-value", self.log)
+                self.assertNotIn("npx", self.log)
 
-    def test_nothing_goes_to_the_worker_when_the_api_did_not_get_it_and_load_goes_on_from_there(self):
-        for why in ({"NO_SESSION": "1"}, {"NO_PUT": "constellation/nonprod/family-visitor"}, {"ACCOUNT": "null"}):
-            self.assertNotEqual(self.run_it("load", **why), 0, why)
-            self.assertEqual((self.api, self.worker()), ([], None), why)
-            self.nobody_saw()
-        self.assertEqual(len(self.record), 1)  # the key is made once, however often it is tried
-        self.assertEqual(self.run_it("load"), 0, self.said)
-        self.assertEqual(self.api, self.record)
-
-    def test_what_is_not_a_key_is_given_to_nobody(self):
-        for bad in ("short", "a" * 64 + "," + "b" * 64, "A" * 64):
-            (self.here / "workers-stage_family").write_text(json.dumps([json.dumps({"FAMILY_VISITOR_KEY": bad})]))
-            self.assertNotEqual(self.run_it("load"), 0, bad)
-            self.assertEqual((self.api, self.worker()), ([], None), bad)
-            self.assertNotIn(bad, self.said)
+    def test_two_at_once(self):
+        # on one machine the second doesn't begin
+        with open(SCRIPT) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertNotEqual(self.run_it("load"), 0)
+            self.assertEqual(self.log, "")
+        # from two, AWS takes one first key alone
+        (self.here / "family-staging-visitor-key-first-value").touch()
+        self.assertNotEqual(self.run_it("load"), 0)
+        self.assertEqual((self.record, self.api, self.worker()), ([], [], None))
+        # and whoever ends on another key than the recorded one says so
+        (self.here / "family-staging-visitor-key-first-value").unlink()
+        other = json.dumps([json.dumps({"FAMILY_VISITOR_KEY": "ab" * 32})])
+        (self.here / "sleep").write_text("#!/bin/sh\nprintf '%s' '" + other + "' > \"$HERE/workers-stage_family\"\n")
+        r = subprocess.run(["bash", str(SCRIPT), "load"], capture_output=True, text=True, env=self.environment(), timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("changed from somewhere else", r.stderr)
 
     def test_a_change_needs_a_key_to_change_and_there_are_two_words(self):
         for args in (("change",), (), ("make",), ("load", "change")):
@@ -138,7 +195,7 @@ class Script(unittest.TestCase):
 
 
 class Loader(unittest.TestCase):
-    setUp, versions = Script.setUp, Script.versions
+    setUp, environment = Script.setUp, Script.environment
 
     def test_the_worker_takes_the_one_key_and_nothing_else(self):
         key = "ab" * 32
@@ -146,8 +203,7 @@ class Loader(unittest.TestCase):
                            ({"FAMILY_VISITOR_KEYS": key}, False), ({"FAMILY_VISITOR_KEY": key, "FAMILY_API_ORIGIN": "x"}, False)):
             (self.here / "workers-stage_family").write_text(json.dumps([json.dumps(held)]))
             (self.here / "worker").unlink(missing_ok=True)
-            env = dict(os.environ, HERE=str(self.here), PATH="%s:%s" % (self.here, os.environ["PATH"]))
-            r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=env, timeout=60)
+            r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=self.environment(), timeout=60)
             self.assertEqual((r.returncode == 0, (self.here / "worker").exists()), (good, good), r.stderr)
             self.assertNotIn(key, r.stdout + r.stderr)
 

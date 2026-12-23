@@ -2,73 +2,103 @@
 # The key by which Family's staging website tells the API who its visitor is, given to both sides without anybody seeing it
 # (README.md, "Family staging's visitor key"). Run it on a jumpbox, from this repository.
 #
-#   scripts/family-visitor-key.sh load      makes the key if there is none, and gives it to the API and to the website's Worker
-#   scripts/family-visitor-key.sh change    makes a new one: the API takes the new and the old, the Worker signs with the new.
-#                                           A minute later run `load`, and the old one is good for nothing any more.
+#   scripts/family-visitor-key.sh load      makes the key if there is none, and brings both sides to it
+#   scripts/family-visitor-key.sh change    makes a new one, and brings both sides to that. Sign-in goes on throughout
 #
-# `load` can be run again at any time, also after either was interrupted. The key is made here, goes through pipes and this shell's own
-# variables, and is never an argument, in a file or on the screen. The record is workers-stage/family in this account
-# (administration only); the API's copy is constellation/nonprod/family-visitor in the Family account.
+# Both start from what is there and end with one key on both sides. If either stops on the way, `load` finishes it.
+#
+# The API always knows the key that the Worker signs with: it gets a new key beside the old one, then the Worker gets the new one, and
+# only then does the API lose the old one. So the API's copy also says whether a change is unfinished: it has two keys, or not the
+# recorded one. While that is so, no further key is made.
+#
+# A key is made here and goes through pipes and this shell's own variables. It is never an argument, in a file or on the screen. The
+# record is workers-stage/family in this account (administration only); the API's copy is constellation/nonprod/family-visitor in
+# the Family account.
 set -euo pipefail
 { set +x; } 2>/dev/null
 cd "$(dirname "$0")/.."
 
 RECORD=workers-stage/family
 API=constellation/nonprod/family-visitor
+FIRST=family-staging-visitor-key-first-value # AWS refuses a second first key made under this name, on another jumpbox too
+WAIT=${FAMILY_VISITOR_WAIT:-60}              # the API reads its copy again within 30 seconds, and a signature is good for 60
 MODE=${1:-}
 [[ $# == 1 && ( "$MODE" == load || "$MODE" == change ) ]] || { echo "usage: family-visitor-key.sh load|change" >&2; exit 2; }
 
-recorded() { aws secretsmanager get-secret-value --region us-west-1 --secret-id "$RECORD" --version-stage "$1" --query SecretString --output text; }
-
-make_key() {
-  local made
-  made=$(openssl rand -hex 32 | jq -Rce 'select(test("^[0-9a-f]{64}$")) | {FAMILY_VISITOR_KEY: .}')
-  printf %s "$made" | aws secretsmanager put-secret-value --region us-west-1 --secret-id "$RECORD" \
-    --secret-string file:///dev/stdin --query Name --output text >/dev/null
-  echo "made a new key in $RECORD"
-}
-
-# The API's copy: the keys on stdin, newest first, as many as $1 says, or nothing is written.
-give_api() {
-  local keys account id secret token
-  keys=$(jq -cse --argjson n "$1" 'map(.FAMILY_VISITOR_KEY)
-    | if length == $n and (unique | length) == $n and all(.[]; type == "string" and test("^[0-9a-f]{64}$"))
-      then {FAMILY_VISITOR_KEYS: join(",")} else error("the record does not hold what it should; nothing was given to the API") end')
-  account=$(terraform output -json family_terraform | jq -r .account_id)
-  [[ "$account" =~ ^[0-9]{12}$ ]] || { echo "no Family account in Terraform's outputs" >&2; return 1; }
-  read -r id secret token < <(aws sts assume-role --role-arn "arn:aws:iam::${account}:role/OrganizationAccountAccessRole" \
-    --role-session-name family-visitor-key --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text) || true
-  # With no session nothing is written: this account's own credentials would write in the wrong account.
-  [[ -n "${id:-}" && -n "${secret:-}" && -n "${token:-}" && "$token" != None ]] || { echo "no session in the Family account" >&2; return 1; }
-  (
-    export AWS_ACCESS_KEY_ID="$id" AWS_SECRET_ACCESS_KEY="$secret" AWS_SESSION_TOKEN="$token"
-    unset AWS_PROFILE AWS_DEFAULT_PROFILE # either makes the CLI ignore the session
-    printf %s "$keys" | aws secretsmanager put-secret-value --region us-west-1 --secret-id "$API" \
-      --secret-string file:///dev/stdin --query Name --output text >/dev/null
-  )
-  echo "gave the API $1 of them in $API"
-}
-
+exec 9<scripts/family-visitor-key.sh
+flock -n 9 || { echo "another run is at it here" >&2; exit 1; }
 SAID=$(mktemp)
 trap 'rm -f "$SAID"' EXIT
-if ! recorded AWSCURRENT >/dev/null 2>"$SAID"; then
-  # Only "there is no value" means that one may be made. Any other answer may hide a key that is in use.
-  if [[ "$MODE" == change ]] || ! grep -q ResourceNotFoundException "$SAID"; then
-    echo "could not read $RECORD:" >&2
-    sed 's/^/  /' "$SAID" >&2
-    exit 1
+stop() { echo "$1" >&2; exit 1; }
+
+# The session in the Family account comes first: without it nothing is changed anywhere.
+ACCOUNT=$(terraform output -json family_terraform | jq -r .account_id)
+[[ "$ACCOUNT" =~ ^[0-9]{12}$ ]] || stop "no Family account in Terraform's outputs"
+read -r ID SECRET TOKEN < <(aws sts assume-role --role-arn "arn:aws:iam::${ACCOUNT}:role/OrganizationAccountAccessRole" \
+  --role-session-name family-visitor-key --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text) || true
+[[ -n "${ID:-}" && -n "${SECRET:-}" && -n "${TOKEN:-}" && "$TOKEN" != None ]] || stop "no session in the Family account"
+
+here() { aws secretsmanager "$@" --region us-west-1 --output text; }
+family() (
+  export AWS_ACCESS_KEY_ID="$ID" AWS_SECRET_ACCESS_KEY="$SECRET" AWS_SESSION_TOKEN="$TOKEN"
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE # either makes the CLI ignore the session
+  here "$@"
+)
+
+# held WHERE SECRET NAME: what is held there, or nothing if there is no value. Only that answer means none: any other may hide a key in use.
+held() {
+  local json
+  if ! json=$("$1" get-secret-value --secret-id "$2" --query SecretString 2>"$SAID"); then
+    grep -q ResourceNotFoundException "$SAID" && return 0
+    { echo "could not read $2:"; sed 's/^/  /' "$SAID"; } >&2
+    return 1
   fi
-  make_key
+  printf %s "$json" | jq -re --arg name "$3" '.[$name] | strings' 2>/dev/null || { echo "$2 does not hold $3" >&2; return 1; }
+}
+# put WHERE SECRET NAME VALUE [more]
+put() {
+  local where=$1 secret=$2 name=$3 value=$4
+  shift 4
+  printf %s "$value" | jq -Rsc --arg name "$name" '{($name): .}' |
+    "$where" put-secret-value --secret-id "$secret" --secret-string file:///dev/stdin --query Name "$@" >/dev/null
+}
+new_key() { openssl rand -hex 32; }
+
+KEY=$(held here "$RECORD" FAMILY_VISITOR_KEY)
+KNOWN=$(held family "$API" FAMILY_VISITOR_KEYS)
+[[ -z "$KEY" || "$KEY" =~ ^[0-9a-f]{64}$ ]] || stop "$RECORD does not hold one key: nothing was changed"
+[[ -z "$KNOWN" || "$KNOWN" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})?$ ]] || stop "$API does not hold one or two keys: nothing was changed"
+
+if [[ -z "$KEY" ]]; then
+  [[ "$MODE" == load ]] || stop "there is no key to change yet: run load"
+  KEY=$(new_key)
+  put here "$RECORD" FAMILY_VISITOR_KEY "$KEY" --client-request-token "$FIRST"
+  echo "made the first key"
+elif [[ "$MODE" == change && "$KNOWN" == "$KEY" ]]; then
+  KEY=$(new_key)
+  put here "$RECORD" FAMILY_VISITOR_KEY "$KEY"
+  echo "made a new key"
 elif [[ "$MODE" == change ]]; then
-  make_key
+  echo "an earlier run wasn't finished: finishing that one, with no further key"
 fi
 
-# The API first: it has to know a key before the Worker signs with it.
-if [[ "$MODE" == change ]]; then
-  { recorded AWSCURRENT && recorded AWSPREVIOUS; } | give_api 2
-  sleep "${FAMILY_VISITOR_WAIT:-45}" # the API reads its copy again within 30 seconds
-else
-  recorded AWSCURRENT | give_api 1
+# The API knows it, beside the one the Worker may still sign with. An earlier run may have got here a moment ago, so this waits either way.
+if [[ "$KNOWN" != "$KEY" ]]; then
+  if [[ ",$KNOWN," != *",$KEY,"* ]]; then
+    KNOWN="$KEY${KNOWN:+,${KNOWN%%,*}}"
+    put family "$API" FAMILY_VISITOR_KEYS "$KNOWN"
+  fi
+  echo "the API has it"
+  sleep "$WAIT"
 fi
 scripts/workers-stage-secrets.sh family
-[[ "$MODE" == load ]] || echo "in a minute: scripts/family-visitor-key.sh load"
+if [[ "$KNOWN" != "$KEY" ]]; then
+  sleep "$WAIT"
+  put family "$API" FAMILY_VISITOR_KEYS "$KEY"
+  echo "the API has only this one now"
+fi
+
+# Somebody at another machine may have been at it too.
+[[ "$(held here "$RECORD" FAMILY_VISITOR_KEY)" == "$KEY" && "$(held family "$API" FAMILY_VISITOR_KEYS)" == "$KEY" ]] ||
+  stop "the key was changed from somewhere else meanwhile: run load, one at a time"
+echo "both sides have the same key"
