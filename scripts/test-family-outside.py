@@ -253,6 +253,18 @@ class FamilyOutside(unittest.TestCase):
         self.assertEqual(metrics, set(re.findall(r'metric_name         = "(\w+)"', tf)))
         self.assertNotIn("family_outside_asks_here", SECOND)  # the token stays in the first region
 
+    def test_the_website(self):
+        Answers.given["/"] = (200, b"<!doctype html>")
+        Answers.given["/api/health"] = (200, b'{"ok":true}')
+        page = {**API, "site": "website-staging", "service": "page", "path": "/", "says": {}, "page": True, "theirs": True}
+        worker = {**page, "service": "worker", "path": "/api/health", "says": {"ok": True}, "page": False}
+        lines = self.run_it(targets=(page, worker))
+        self.assertEqual([l["Answered"] for l in lines], [1, 1])
+        self.assertNotIn("CertificateDays", lines[0])
+        Answers.given["/"] = (302, b"")
+        Answers.given["/api/health"] = (200, b"<!doctype html>")  # the files answering where the Worker should
+        self.assertEqual([l["Answered"] for l in self.run_it(targets=(page, worker))], [0, 0])
+
     def test_nobody_listens(self):
         with socket.socket() as taken:  # bound and not listening: refused
             taken.bind(("127.0.0.1", 0))

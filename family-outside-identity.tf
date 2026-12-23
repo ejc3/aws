@@ -30,7 +30,7 @@ locals {
     }
   }]
   # What the first watcher's functions ask: Family, as both regions do, and the identity service.
-  family_outside_asks_here = jsonencode(concat(jsondecode(local.family_outside_asks), local.family_outside_identity_asks))
+  family_outside_asks_here = jsonencode(concat(jsondecode(local.family_outside_asks), local.family_outside_identity_asks, local.family_outside_website_asks))
 }
 
 resource "cloudflare_zero_trust_access_service_token" "family_outside_identity" {

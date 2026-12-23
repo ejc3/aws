@@ -51,6 +51,8 @@ def ask(target, network, found):
                                                               **target.get("headers", {})})
             answer = connection.getresponse()
             body = answer.read(65536)
+    if target.get("page") and answer.status == target["status"]:
+        return None, {}  # a page for people: its status is what is asked
     try:
         said = json.loads(body)
     except ValueError:
@@ -120,6 +122,8 @@ def handler(event, context=None):
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             # An error about a header would quote it, and the token is one.
             wrong = f"{type(error).__name__}: {error}" if not target.get("headers") else type(error).__name__
+        if target.get("theirs"):
+            found.pop("CertificateDays", None)  # the host's certificate is its provider's own
         print(json.dumps({
             "_aws": {
                 "Timestamp": int(time.time() * 1000),

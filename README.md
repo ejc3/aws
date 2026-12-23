@@ -4283,6 +4283,9 @@ Family has not closed the household; set `family_outside_household_closing_expec
 service) and its certificate under 14 and 7 days. The token lasts a year; `terraform apply
 -replace=cloudflare_zero_trust_access_service_token.family_outside_identity` renews it.
 
+`family-outside-website.tf` adds the staging website: its front page and the Worker's `/api/health`, with a token of
+its own (`family-website-staging-not-answering`).
+
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
 
