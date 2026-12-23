@@ -411,10 +411,9 @@ def read(event, make):
         account = ACCOUNTS[key.split("/")[3]]  # cloudtrail/AWSLogs/<organization>/<account>/CloudTrail/...
         body = make("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
         sessions, rows, beats = gather(json.loads(gzip.decompress(body))["Records"], account)
-        for session, by in sessions.items():
-            put_once(make("dynamodb"), f"session#{account}#{session}", by)
-        for name, row in rows.items():
-            put_once(make("dynamodb"), f"{account}#{name}", row, account)
+        items = {f"session#{account}#{session}": (by,) for session, by in sessions.items()}
+        items.update({f"{account}#{name}": (row, account) for name, row in rows.items()})
+        each(lambda name: put_once(make("dynamodb"), name, *items[name]), *items)
         for beat in beats:
             count(make, "HeartbeatRead", Timestamp=beat, Dimensions=[{"Name": "Account", "Value": account}])
 

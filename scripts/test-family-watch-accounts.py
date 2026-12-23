@@ -561,6 +561,7 @@ class Reader(Base):
         records = [record("CreateRole", eid=f"e-{n}") for n in range(5)]
         with self.assertRaises(RuntimeError):
             arrive(aws, *records)
+        self.assertEqual(len(rows(aws)), 4)  # it holds up no other
         arrive(aws, *records)
         self.assertEqual(len(rows(aws)), 5)
 
