@@ -34,6 +34,10 @@ locals {
     # Any version number does: no plain request is a sync connection.
     sync = { path = "/sync/v1/connect", status = 404, says = { error = "Not Found", statusCode = 404 } }
   }
+  # What each function is told to ask, the same in both regions (family-outside-second.tf).
+  family_outside_asks = jsonencode([for service, target in local.family_outside_targets : merge(target, {
+    site = local.family_outside_site, service = service, host = local.family_outside_host
+  })])
   family_outside_networks = toset(["IPv4", "IPv6"])
   family_outside_checks = {
     for pair in setproduct(keys(local.family_outside_targets), local.family_outside_networks) :
@@ -177,9 +181,7 @@ resource "aws_lambda_function" "family_outside" {
   environment {
     variables = {
       NETWORK = each.key
-      TARGETS = jsonencode([for service, target in local.family_outside_targets : merge(target, {
-        site = local.family_outside_site, service = service, host = local.family_outside_host
-      })])
+      TARGETS = local.family_outside_asks
     }
   }
 

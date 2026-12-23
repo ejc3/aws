@@ -4276,6 +4276,12 @@ It also speaks when the API reports its deletion sweep late, or says nothing it 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
 
+`family-outside-second.tf` is the same watcher again in a region that is not Family's, with its own alarms, topics,
+Telegram and email functions there, so that a us-west-1 outage is still told. It is off until
+`family_outside_second_region` is set. To turn it on: tell the owner a confirmation email is coming, apply, put the bot
+token and chat id into that region's `alerts/telegram-outside` secret, confirm the email, and look at its
+`family-staging-not-answering` as above. With both on, an outage sends two messages down and two up.
+
 The API also says whether its database's access rules are as they were set. Two more alarms read that:
 `family-staging-database-rules-differ` goes off at the first reading that they aren't, and
 `family-staging-database-rules-unclear` after 5 readings in a row, one a minute, in which the API couldn't tell or didn't

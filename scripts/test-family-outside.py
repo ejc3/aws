@@ -242,5 +242,55 @@ class FamilyOutside(unittest.TestCase):
             self.assertRegex(whole, which + r"\s+= \[aws_sns_topic\.cost_alerts\.arn\]")
 
 
+SECOND = (ROOT / "family-outside-second.tf").read_text()
+
+
+class TheSecondWatcher(unittest.TestCase):
+    """family-outside-second.tf: the same checks from a region that is not Family's, with the way to the owner there."""
+
+    def blocks(self, kind):
+        return re.findall(r'^resource "' + kind + r'" "\w+" \{.*?^\}', SECOND, re.S | re.M)
+
+    def test_everything_it_makes_is_in_the_second_region(self):
+        made = re.findall(r'^resource "(\w+)" "(\w+)" \{(.*?)^\}', SECOND, re.S | re.M)
+        self.assertGreater(len(made), 15)
+        for kind, name, body in made:
+            if not kind.startswith("aws_iam_"):
+                self.assertIn("provider", body, f"{kind}.{name}")
+                self.assertIn("aws.outside_second", body, f"{kind}.{name}")
+        self.assertIn('source = "./modules/family-alerts"\n  providers = {\n    aws = aws.outside_second\n  }', SECOND)
+
+    def test_it_reads_and_tells_nothing_in_familys_region(self):
+        # (The variable's own rule names Family's regions, to refuse them.)
+        code = re.sub(r'(?ms)#[^\n]*$|^variable "family_outside_second_region" \{.*?^\}', "", SECOND)
+        for named in ("cost_alerts", "us-west-1", "aws.family_prod", "aws_sns_topic."):
+            self.assertNotIn(named, code)
+
+    def test_it_cannot_be_put_in_familys_region_or_its_backup_region(self):
+        self.assertIn('!contains(["us-west-1", "us-west-2"]', SECOND)
+
+    def test_a_watcher_that_stops_counts_as_family_not_answering(self):
+        (alarm,) = self.blocks("aws_cloudwatch_metric_alarm")
+        self.assertRegex(alarm, r'treat_missing_data\s+= "breaching"')
+        (over,) = self.blocks("aws_cloudwatch_composite_alarm")
+        for which in ("alarm_actions", "ok_actions"):
+            self.assertRegex(over, which + r"\s+= \[module\.family_outside_alerts\[0\]\.ingress_topic_arn\]")
+
+    def test_it_asks_what_the_first_asks(self):
+        for text in (TF, SECOND):
+            self.assertIn("local.family_outside_asks", text)
+
+    def test_its_telegram_secret_is_its_own_with_one_reader_and_no_value_here(self):
+        policy = self.blocks("aws_secretsmanager_secret_policy")[0]
+        self.assertEqual(re.findall(r"role/([\w-]+)", policy), ["family-alerts-telegram"])
+        self.assertRegex(policy, r'Resource\s+= "\*"')
+        self.assertNotIn("aws_secretsmanager_secret_version", SECOND)
+        self.assertNotIn("replica", SECOND)
+
+    def test_its_network_is_logged_and_it_alarms_on_no_rules_it_does_not_publish(self):
+        self.assertIn("vpc-flow", self.blocks("aws_flow_log")[0])
+        self.assertIn("rules = false", SECOND)
+
+
 if __name__ == "__main__":
     unittest.main(buffer=True)
