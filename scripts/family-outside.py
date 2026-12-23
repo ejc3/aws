@@ -7,6 +7,7 @@ target carries the metric Answered (1 or 0, CloudWatch's embedded metric format)
 The API also says whether its database's access rules are as they were set (databaseRules: ok, differs or unknown). An
 answer adds RulesUnclear and, when the API can tell, RulesDiffer, each 1 or 0. No answer adds neither: Answered tells of that.
 It says the same way whether its sweep of what is due for deletion runs (sweep: ok, starting or late): SweepLate, 1 or 0.
+And whether a replication slot is left unread (replicationSlots): SlotUnread, 1 or 0, once the API says the word.
 Every connection that gets as far as a checked certificate adds CertificateDays, the whole days it has left.
 
 The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
@@ -95,6 +96,13 @@ def closing(said, expected):
     return {"HouseholdOpen": 1} if expected else {}
 
 
+def slots(said):
+    """The metric for a replication slot nobody reads (replicationSlots: ok, unused or unknown)."""
+    if "replicationSlots" not in said:  # not every API that is live says it yet (dolphin-labs #8861)
+        return {}
+    return {"SlotUnread": int(said["replicationSlots"] != "ok")}
+
+
 def handler(event, context=None):
     network = os.environ["NETWORK"]
     for target in json.loads(os.environ["TARGETS"]):
@@ -102,7 +110,7 @@ def handler(event, context=None):
         try:
             wrong, said = ask(target, network, found)
             if not wrong and target.get("rules"):
-                found.update(**rules(said), **sweep(said))
+                found.update(**rules(said), **sweep(said), **slots(said))
             if target.get("promises"):
                 found.pop("CertificateDays", None)  # the zone's one certificate: Family's host is what watches it
                 if not wrong:
