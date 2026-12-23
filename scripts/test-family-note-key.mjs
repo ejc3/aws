@@ -74,6 +74,11 @@ test("a key that is there stays, and nothing is made where it can't be stored; n
   assert.match(said, /could not store the key, or could not hear.*example timeout/);
   assert.ok(said.includes(told(sent)));
   assert.equal(said.includes(JSON.parse(sent)[NAME].split(":")[1]), false);
+  // refused outright: that key is nowhere either
+  const denied = (args, input) => (args[0] === "describe-secret" ? ok("0") : ((sent = input), failed("example AccessDeniedException")));
+  const none = await make(denied).then(() => assert.fail("it said that the key is stored"), (e) => e.message);
+  assert.match(none, /nothing was stored/);
+  assert.equal(none.includes(told(sent)), false);
   // refused since another run was first: this key is nowhere, and its public half would mislead
   const beaten = (args, input) => (args[0] === "describe-secret" ? ok("0") : ((sent = input), failed("example ResourceExistsException")));
   const second = await make(beaten).then(() => assert.fail("it said that the key is stored"), (e) => e.message);
@@ -99,6 +104,11 @@ test("it works in the Family account alone, with credentials in the environment 
     AWS_PROFILE: undefined,
   });
   assert.equal(JSON.stringify(calls).includes("example-secret"), false);
+  for (const answer of ["example-secret {", '{"Credentials":null}'])
+    assert.throws(
+      () => inFamily((c) => ok(c === "terraform" ? '{"account_id":"111122223333"}' : answer)),
+      (e) => /could not be read/.test(e.message) && !e.message.includes("example-secret"),
+    );
   for (const answer of [failed("no state"), ok("{}"), ok("not json"), ok('{"account_id":"1"}')])
     assert.throws(() => inFamily(() => answer), /does not say which account/);
   assert.throws(() => inFamily((c) => (c === "terraform" ? ok('{"account_id":"111122223333"}') : failed("denied"))), /no session .*denied/);

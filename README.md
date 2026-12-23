@@ -410,7 +410,7 @@ Family's staging API signs its notes to the identity service with a key of its o
 alone holds the key, in `constellation/nonprod/family-note` in the Family account. The identity service holds only the public half, as a
 setting that is no secret.
 
-1. dolphin-labs' release and its apply of Family's stack make the container. **Not from a jumpbox,** as for the checking account above.
+1. dolphin-labs' release and its apply of Family's stack make the container. **The container isn't made from a jumpbox,** as for the checking account above; only its value is.
 2. On the primary jumpbox, in the applied checkout: `node scripts/family-note-key.mjs`. It makes the key once and prints the public half.
    Asked again, it makes nothing, and prints it again only if this role may read the container, which dolphin-labs' private settings
    say. So take the half from the first run. Before step 1 it says that the container isn't there.

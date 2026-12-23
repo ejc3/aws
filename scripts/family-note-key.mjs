@@ -16,7 +16,8 @@ import { aws as secretsManager, newSeedKey, publicHalf } from "./family-identity
 
 export const CONTAINER = "constellation/nonprod/family-note";
 export const NAME = "FAMILY_NOTE_KEY";
-const AT = ["--region", "us-west-1", "--secret-id", CONTAINER];
+const REGION = "us-west-1"; // Family's own (modules/app-account), where the container is
+const AT = ["--region", REGION, "--secret-id", CONTAINER];
 // Of two runs at once, the later is refused: Secrets Manager takes a second value under one token only if it is the same.
 const FIRST = "family-note-key-first-value-stage";
 const FORM = /^[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}:[0-9a-f]{64}$/;
@@ -54,9 +55,16 @@ export function inFamily(sh = run, secrets = secretsManager) {
   if (out.status !== 0 || !/^\d{12}$/.test(account ?? ""))
     throw new Error("terraform does not say which account is Family's: run this in the applied checkout of this repository");
   const role = `arn:aws:iam::${account}:role/OrganizationAccountAccessRole`;
-  const got = sh("aws", ["sts", "assume-role", "--role-arn", role, "--role-session-name", "family-note-key", "--output", "json"]);
+  const got = sh("aws", ["sts", "assume-role", "--role-arn", role, "--role-session-name", "family-note-key", "--region", REGION, "--output", "json"]);
   if (got.status !== 0) throw new Error(`no session in the Family account: ${got.stderr.trim()}`);
-  const { AccessKeyId, SecretAccessKey, SessionToken } = JSON.parse(got.stdout).Credentials;
+  let session;
+  try {
+    session = JSON.parse(got.stdout).Credentials;
+  } catch {
+    session = null; // said without the answer, which may hold a credential
+  }
+  if (!session?.SecretAccessKey) throw new Error("no session in the Family account: the answer could not be read");
+  const { AccessKeyId, SecretAccessKey, SessionToken } = session;
   const env = { AWS_ACCESS_KEY_ID: AccessKeyId, AWS_SECRET_ACCESS_KEY: SecretAccessKey, AWS_SESSION_TOKEN: SessionToken, AWS_PROFILE: undefined };
   return (args, input) => secrets(args, input, env);
 }
@@ -86,6 +94,8 @@ export async function make(aws) {
     value,
   );
   if (/ResourceExistsException/.test(put.stderr)) throw new Error(`another run stored a key first, and this one was dropped: ${put.stderr.trim()}`);
+  if (/AccessDenied|ValidationException|InvalidParameter|InvalidRequest|ResourceNotFound/.test(put.stderr))
+    throw new Error(`the store refused the key, and nothing was stored: ${put.stderr.trim()}`);
   // the answer may be what got lost, and not the key: then this is the only time its public half can be told
   if (put.status !== 0)
     throw new Error(`could not store the key, or could not hear that it was stored: ${put.stderr.trim()}
