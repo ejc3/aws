@@ -5,6 +5,7 @@
 #   - not answering: no healthy answer (200) for 5 minutes, over either. Sends once, and once when it is over.
 #   - a promise late: it answers, and says that deleted people's fingerprints have outlasted their day, or that its
 #     dates failed (PromiseLate), for 15 minutes.
+#   - birth dates not opened (DatesWaiting: waiting or failed), 2 readings in a row; over when they are ok again.
 #   - a household not closed: a person's access was ended and Family has not closed the household, or the service
 #     cannot tell (HouseholdOpen), 3 readings in a row. Until family_outside_household_closing_expected only "late" and
 #     "failed" count; from then on anything but "ok" does. Turn it on with Family's key on the service.
@@ -131,7 +132,7 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_identity_certificate" {
 
 resource "aws_cloudwatch_metric_alarm" "family_outside_identity_dates" {
   alarm_name          = "family-${local.family_outside_identity_site}-dates-waiting"
-  alarm_description   = "Family's staging identity service has said dates: waiting at two checks in a row. While it does, what needs a birth date is refused. The Worker's log says why the dates could not be opened."
+  alarm_description   = "Family's staging identity service has said dates: waiting or failed at two readings in a row (the service looks at most once a minute, so both may show one look). While it does, what needs a birth date is refused. The Worker's log says why the dates could not be opened."
   namespace           = "FamilyOutside"
   metric_name         = "DatesWaiting"
   statistic           = "Maximum"

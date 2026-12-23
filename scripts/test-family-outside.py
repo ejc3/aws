@@ -241,11 +241,13 @@ class FamilyOutside(unittest.TestCase):
             self.assertEqual(self.identity(expected=True, **words)["HouseholdOpen"], 1, words)
 
     def test_birth_dates_not_opened_yet(self):
-        for word, waiting in (("ok", 0), ("waiting", 1), ("failed", 0)):
+        for word, waiting in (("ok", 0), ("waiting", 1), ("failed", 1)):
             self.assertEqual(self.identity(dates=word)["DatesWaiting"], waiting, word)
         tf = (ROOT / "family-outside-identity.tf").read_text()
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_identity_dates" \{.*?\n\}', tf, re.S).group(0)
-        for setting in (r'metric_name\s+= "DatesWaiting"', r"evaluation_periods\s+= 2", r"period\s+= 60", r"threshold\s+= 1",
+        for setting in (r'metric_name\s+= "DatesWaiting"', r"evaluation_periods\s+= 2", r"period\s+= 60", r"threshold\s+= 1", r'statistic\s+= "Maximum"',
+                        r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"',
+                        r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]", r"dimensions\s+= \{ Site = local\.family_outside_identity_site \}",
                         r"alarm_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]"):
             self.assertRegex(alarm, setting)
 

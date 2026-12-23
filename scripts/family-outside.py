@@ -13,7 +13,7 @@ Every connection that gets as far as a checked certificate adds CertificateDays,
 The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
 alone (a redirect is never followed) and are never logged. It is healthy at 200; at 503 the log says which words are not
 ok. Its answer also says whether it keeps a promise about deleted people: PromiseLate, 1 or 0 (index late or failed, or
-dates failed), though the service still answers. And whether a household whose access was ended is still open at Family
+dates failed), though the service still answers. DatesWaiting, 1 while the birth dates are not opened (waiting or failed). And whether a household whose access was ended is still open at Family
 (householdClosing): HouseholdOpen, 1 or 0.
 
 It signs in nowhere else. A run that fails altogether writes no metric, and the alarms count a missing minute as a failed one.
@@ -86,7 +86,7 @@ def promises(said):
     """The metric for what the identity service says of deleted people's fingerprints and dates."""
     # Birth dates not opened yet: Family is refused meanwhile, and the service says "failed" only after some minutes.
     return {"PromiseLate": int(said.get("index") in ("late", "failed") or said.get("dates") == "failed"),
-            "DatesWaiting": int(said.get("dates") == "waiting")}
+            "DatesWaiting": int(said.get("dates") in ("waiting", "failed"))}  # "waiting" turns into "failed": no all-clear
 
 
 def closing(said, expected):
