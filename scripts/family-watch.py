@@ -54,6 +54,8 @@ RULES = {
     "-key-broker-key-guard": "that nobody can delete or switch off the encryption keys",
     "-key-locks-guard": "that nobody can copy or empty the tables that lock the keys",
     "-key-locks-outsiders": "that no other account can reach the tables that lock the keys",
+    "-mail-settings-guard": "that only a reviewed apply may change how mail is sent",
+    "family-mail-keeps-no-copy": "that no copy of Family's mail may be kept or passed on",
     "family-snapshots-stay": "that no copy of the database leaves the account",
     "family-backup-takes-no-snapshot": "that the backup account takes no copies of its own",
 }
