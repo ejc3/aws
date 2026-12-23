@@ -639,11 +639,11 @@ class WiringTests(unittest.TestCase):
     # Refused there on purpose: deleting or disabling a key, and removing the alias (its name never changes).
     RECOVERY_REFUSED = {"kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DeleteAlias"}
 
-    def test_the_recovery_region_actions_are_the_replicas_alarm_and_the_two_undo_calls(self):
+    def test_the_recovery_region_actions_are_the_replicas_alarm_the_two_undo_calls_and_the_finding_keys_use(self):
         actions = re.search(r"family_key_broker_recovery_actions = \[(.*?)\]", WIRING, re.S)[1]
         actions = re.findall(r'"([^"]+)"', actions)
         self.assertEqual(actions, sorted(actions))
-        self.assertEqual([a for a in actions if not a.startswith("events:")], ["kms:CancelKeyDeletion", "kms:EnableKey"])
+        self.assertEqual([a for a in actions if not a.startswith("events:")], ["kms:CancelKeyDeletion", "kms:EnableKey", "kms:GenerateMac"])
         for never in (*self.RECOVERY_REFUSED, "kms:CreateGrant", "kms:*", "events:*"):
             self.assertNotIn(never, actions)
         replica_types = {t for t, body in re.findall(r'^(?:resource|data) "([a-z_]+)" "[a-z_]+" \{\n(.*?)^\}', MAIN, re.M | re.S)
@@ -655,7 +655,12 @@ class WiringTests(unittest.TestCase):
                 with self.subTest(resource=resource, call=call):
                     self.assertTrue(call in allowed or call.startswith(("iam:", "sts:")), call)
         self.assertFalse(self.RECOVERY_REFUSED & allowed)
-        # Break-glass: the two undo calls are A7's to add, and nothing else A7 adds is KMS.
+        # And what the broker itself calls there when the primary Region is away: every use its key policies allow it.
+        used = {a for policy in (render(replica=True)[k] for k in ("replica", "find_replica")) for s in policy["Statement"]
+                if s["Effect"] == "Allow" and BROKER in as_list(s["Principal"]["AWS"]) for a in as_list(s["Action"])}
+        self.assertEqual(used, {"kms:Encrypt", "kms:Decrypt", "kms:GenerateMac"})
+        self.assertLessEqual(used, allowed)
+        # Break-glass: the two undo calls are A7's to add, and the only other KMS call it adds is GenerateMac.
         self.assertFalse({"kms:CancelKeyDeletion", "kms:EnableKey"} & self.A1_RECOVERY_KMS)
 
     def test_a1s_list_is_the_one_this_table_assumes_once_a1_is_on_main(self):

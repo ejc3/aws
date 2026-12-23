@@ -2480,7 +2480,7 @@ set, in its own account:
   `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
   - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
     calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
-    undo a deletion or a disabling there. The identity guard keeps that EventBridge opening to the key guard's rule.
+    undo a deletion or a disabling there, and the broker's `GenerateMac` on the finding key. The identity guard keeps that EventBridge opening to the key guard's rule.
   - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
     role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
     cannot take the alarm. When the production call is added, A6's topic policy adds the module's
