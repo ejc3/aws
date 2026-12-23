@@ -4304,7 +4304,7 @@ email.
 this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
 first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then
 `family_staging_sign_in_events_enabled`, or the API may not send its codes. To see it once: ask staging for a sign-in code
-for `bounce@simulator.amazonses.com` three times.
+for the SES mailbox simulator's bounce address (in SES's documentation) three times.
 
 ### Family, seen from outside
 
