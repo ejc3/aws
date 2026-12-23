@@ -330,7 +330,7 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_slot" {
 
 resource "aws_cloudwatch_metric_alarm" "family_outside_visitor" {
   alarm_name          = "family-${local.family_outside_site}-visitor-address"
-  alarm_description   = "Family's ${local.family_outside_site} API has not said visitorAddress on or off for 10 minutes (misconfigured, refused, or still checking). For misconfigured, search the API's log for 'visitor keys'; for refused, compare the website Worker's FAMILY_VISITOR_KEY with the API's keys and check the clocks. A recovery after refused does not prove a fix: the API forgets it after some hours and at a restart. An API that does not say the word counts for neither."
+  alarm_description   = "Family's ${local.family_outside_site} API has not said visitorAddress on or off for 10 minutes (misconfigured, refused, or still checking). For misconfigured, search the API's log for 'visitor keys'; for refused, compare the website Worker's FAMILY_VISITOR_KEY with the API's keys and check the clocks. A recovery after a release does not prove a fix of refused: the API forgets it at a restart, until the next signed call. An API that does not say the word counts for neither."
   namespace           = "FamilyOutside"
   metric_name         = "VisitorAddressBad"
   statistic           = "Maximum"
