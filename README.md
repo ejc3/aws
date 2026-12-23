@@ -661,14 +661,35 @@ and `/healthz` to the API. Every other path is a 404, and so is one that isn't i
 and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
 
-The production hostname follows the preview wildcard during connector
-preparation. DNS cutover, rate limiting on `/family/v1/native/`, and public
-activation require the owner's Access decision and a separate reviewed
-Terraform change applied by the jumpbox. After authorized rollout, verify
-HTTP 200 and Family enabled at `/healthz` from networks outside the cloud over
-IPv4 and IPv6, and HTTP 404 at `/family/native/login`. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
-Disabling the switch is an owner-approved teardown. The jumpbox stops the
+**Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
+`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+things for the address, and eleven alarms for the outside watcher, whose two functions change in place
+(`family-outside-production.tf`; with the second region on, five more alarms and its two functions). For the address: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
+hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
+their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
+
+- the provider token gets Zone WAF write on this zone;
+- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one, it is imported first;
+- no preview on the dev box is published as `family-api` or `family-live`, and none is while the records spread, since both names led there.
+
+After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
+
+- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404,
+  and so is `curl --path-as-is` with a path that isn't in its plain form;
+- `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
+- another name under `dolphin-labs.dev` still asks for the previews' sign-in;
+- more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
+
+The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
+by which the API knows the visitor. So before the website's sign-in opens in production, those calls move to `/family/v1/site/email/`, outside the limit, which the API
+serves only with that signature and limits for each visitor (planned in dolphin-labs, not there yet). Staging's website shares one count from the day of the switch.
+
+To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
+whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
+
+Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets
 Manager keeps the secret pending deletion for seven days. To reprovision
 during that window, the jumpbox follows a reviewed recovery plan to restore
@@ -4364,8 +4385,33 @@ message for the whole outage. A release takes staging away for about 2 minutes a
 It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
 14 days left, and again under 7.
 
+It also speaks when a replication slot is left unread for 15 minutes (`family-staging-slot-unread`, once the API says the
+word).
+
+`family-outside-identity.tf` has the same two functions ask the staging identity service's `/health`, behind Access with a
+service token of their own: `family-identity-staging-not-answering` (no healthy answer for 5 minutes), `-promise-late`
+(a deleted person's fingerprints outlasted their day, or its dates failed), `-household-not-closed` (access ended and
+Family has not closed the household; set `family_outside_household_closing_expected` when Family's key is set on the
+service) and its certificate under 14 and 7 days. The token lasts a year; `terraform apply
+-replace=cloudflare_zero_trust_access_service_token.family_outside_identity` renews it.
+
+`family-outside-website.tf` adds the staging website: its front page and the Worker's `/api/health`, with a token of
+its own (`family-website-staging-not-answering`), renewed by `terraform apply
+-replace=cloudflare_zero_trust_access_service_token.family_outside_website`.
+
+`family-outside-production.tf` adds production's API and sync hosts, from the apply that opens them
+(`local.family_production_public_enabled`); until then it is empty.
+At that apply its alarms may say once that production is not answering, before the first results and the DNS records are
+there: look that `family-prod-not-answering` is OK within 10 minutes.
+
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
+
+`family-outside-second.tf` is the same watcher again in a region that is not Family's, with its own alarms, topics,
+Telegram and email functions there, so that a us-west-1 outage is still told. It is off until
+`family_outside_second_region` is set. To turn it on: tell the owner a confirmation email is coming, apply, put the bot
+token and chat id into that region's `alerts/telegram-outside` secret, confirm the email, and look at its
+`family-staging-not-answering` as above. With both on, an outage sends two messages down and two up.
 
 The API also says whether its database's access rules are as they were set. Two more alarms read that:
 `family-staging-database-rules-differ` goes off at the first reading that they aren't, and

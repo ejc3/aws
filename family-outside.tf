@@ -1,7 +1,7 @@
 # family-outside.tf -- tells the owner when Family stops answering, seen from outside.
 #
 # WHY (dolphin-labs #8006, a condition before the first real household): nothing told anybody when Family's staging was
-# away. Staging gets it first. Production's own copy will send to its own family-alerts topic.
+# away. Staging gets it first. Production's checks (family-outside-production.tf) send the same way.
 #
 # WHAT: scripts/family-outside.py every minute, as two functions: one on Lambda's own network (IPv4), and one in two small
 # subnets whose only way out is IPv6, so that it cannot fall back to IPv4. Each asks, on Family's public address:
@@ -35,6 +35,13 @@ locals {
     # Any version number does: no plain request is a sync connection.
     sync = { path = "/sync/v1/connect", status = 404, says = { error = "Not Found", statusCode = 404 } }
   }
+  # What each function is told to ask, the same in both regions (family-outside-second.tf).
+  family_outside_asks = jsonencode(concat(
+    [for service, target in local.family_outside_targets : merge(target, {
+      site = local.family_outside_site, service = service, host = local.family_outside_host
+    })],
+    local.family_outside_production_asks, # none until production is open (family-outside-production.tf)
+  ))
   family_outside_networks = toset(["IPv4", "IPv6"])
   family_outside_checks = {
     for pair in setproduct(keys(local.family_outside_targets), local.family_outside_networks) :
@@ -178,9 +185,7 @@ resource "aws_lambda_function" "family_outside" {
   environment {
     variables = {
       NETWORK = each.key
-      TARGETS = jsonencode([for service, target in local.family_outside_targets : merge(target, {
-        site = local.family_outside_site, service = service, host = local.family_outside_host
-      })])
+      TARGETS = local.family_outside_asks_here
     }
   }
 
