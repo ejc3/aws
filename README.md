@@ -4274,6 +4274,13 @@ message for the whole outage. A release takes staging away for about 2 minutes a
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery.
 
+The API also says whether its database's access rules are as they were set. Two more alarms read that:
+`family-staging-database-rules-differ` goes off at the first reading that they aren't, and
+`family-staging-database-rules-unclear` after 5 readings in a row, one a minute, in which the API couldn't tell or didn't
+say. Minutes in which Family is away count for neither, so a release or an outage leaves both as they are. The first clears
+only when an API says `ok`. Each may send one recovery at its first reading. What to do is in dolphin-labs
+`docs/family/PRODUCTION.md`, "A database rule changed".
+
 ## Backups, safety, and cost controls
 
 A one-shot offline comparison of two restored, detached encrypted gp3 volumes is available
