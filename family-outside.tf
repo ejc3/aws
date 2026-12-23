@@ -63,7 +63,7 @@ resource "aws_subnet" "family_outside" {
   availability_zone               = each.value.az
   cidr_block                      = cidrsubnet(data.aws_vpc.selected.cidr_block, 8, each.value.index)
   ipv6_cidr_block                 = cidrsubnet(aws_vpc_ipv6_cidr_block_association.main.ipv6_cidr_block, 8, each.value.index)
-  assign_ipv6_address_on_creation = true
+  assign_ipv6_address_on_creation = false # EC2.15 counts it as public; Lambda needs only the two address ranges
   map_public_ip_on_launch         = false
   tags                            = { Name = "family-outside-${each.key}" }
 }

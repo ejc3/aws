@@ -152,6 +152,8 @@ class FamilyOutside(unittest.TestCase):
         self.assertNotIn('resource "aws_vpc"', code)  # one of its own needs a flow log and an emptied default group
         self.assertIn("route_table_id = aws_route_table.family_outside.id", code)
         self.assertNotIn("peering", code)
+        for setting in ("assign_ipv6_address_on_creation", "map_public_ip_on_launch"):  # Security Hub EC2.15
+            self.assertRegex(code, setting + r"\s+= false")
 
     def test_silence_is_a_failure_and_only_the_one_alarm_sends(self):
         single = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside" \{.*?\n\}', TF, re.S).group(0)
