@@ -38,10 +38,12 @@ variable "family_backup_alerts_enabled" {
   description = "Create the alarm paths of Family's backup account."
 }
 
-variable "family_backup_alert_telegram_secret_arn" {
-  type        = string
-  default     = null
-  description = "Exact ARN, in the backup account, of the owner-provisioned Telegram target secret."
+module "family_backup_alerts_secret" {
+  count           = var.family_backup_alerts_enabled ? 1 : 0
+  source          = "./modules/family-alerts-secret"
+  providers       = { aws = aws.family_backup }
+  account_id      = module.family_backup_account.account_id
+  admin_role_name = local.family_production_appliers.bootstrap_role_name
 }
 
 module "family_backup_alerts" {
@@ -53,8 +55,8 @@ module "family_backup_alerts" {
   account_id          = module.family_backup_account.account_id
   account_name        = "backup"
   region              = local.family_primary_region
-  email_endpoint      = var.family_prod_alert_email
-  telegram_secret_arn = var.family_backup_alert_telegram_secret_arn
+  email_endpoint      = local.browser_manager_owner
+  telegram_secret_arn = module.family_backup_alerts_secret[0].arn
 }
 
 module "family_backup" {

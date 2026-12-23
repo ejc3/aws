@@ -56,6 +56,8 @@ jobs:
         run: |
           terraform -chdir=modules/family-alerts init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-alerts test -no-color
+          terraform -chdir=modules/family-alerts-secret init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-alerts-secret test -no-color
 
       - name: Verify what the scratch database expiry may delete, and its alarms (mocked providers)
         run: |

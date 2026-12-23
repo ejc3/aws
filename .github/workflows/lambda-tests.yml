@@ -135,6 +135,8 @@ jobs:
         run: python3 -S -B scripts/test-family-stage-check-account.py
       - name: "Family staging's alarms: on, and the Telegram secret put together without anybody seeing it (family-staging-alerts.tf)"
         run: python3 -S -B scripts/test-family-staging-alerts.py
+      - name: "Family production's alarms: no plan needs a private value, and the bot's secret is filled without anybody seeing it (scripts/family-alerts-secret.sh)"
+        run: python3 -S -B scripts/test-family-alerts-secret.py
       - name: "Family staging identity: all of its hostname behind Access but the two federation documents AWS reads, and a signing key made once and never shown (family-identity-stage.tf)"
         run: |
           python3 -S -B scripts/test-family-identity-stage.py
