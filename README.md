@@ -661,14 +661,34 @@ and `/healthz` to the API. Every other path is a 404, and so is one that isn't i
 and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
 
-The production hostname follows the preview wildcard during connector
-preparation. DNS cutover, rate limiting on `/family/v1/native/`, and public
-activation require the owner's Access decision and a separate reviewed
-Terraform change applied by the jumpbox. After authorized rollout, verify
-HTTP 200 and Family enabled at `/healthz` from networks outside the cloud over
-IPv4 and IPv6, and HTTP 404 at `/family/native/login`. [Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)
+Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
-Disabling the switch is an owner-approved teardown. The jumpbox stops the
+**Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
+`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
+hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
+their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
+
+- the provider token gets Zone WAF write on this zone;
+- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one, it is imported first;
+- no preview on the dev box is published as `family-api` or `family-live`, and none is while the records spread, since both names led there.
+
+After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
+
+- `https://family-api.dolphin-labs.dev/healthz` says 200 and `family: on`, and `/family/native/login` is a 404,
+  and so is `curl --path-as-is` with a path that isn't in its plain form;
+- `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
+- another name under `dolphin-labs.dev` still asks for the previews' sign-in;
+- more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
+
+The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
+by which the API knows the visitor. So before the website's sign-in opens in production, those calls move to `/family/v1/site/email/`, outside the limit, which the API
+serves only with that signature and limits for each visitor (planned in dolphin-labs, not there yet). Staging's website shares one count from the day of the switch.
+
+To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
+whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
+
+Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets
 Manager keeps the secret pending deletion for seven days. To reprovision
 during that window, the jumpbox follows a reviewed recovery plan to restore
@@ -4362,10 +4382,11 @@ email.
 `modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
 hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's own Telegram bot).
 
-**By hand on the jumpboxes, before the change that switches it on is merged.** Without these two values every plan of this repository fails:
+**In this order:**
 
-1. The bot's token and the owner's chat are here already, in `family/telegram-bot` and `alerts/telegram`. In a chat with one person Telegram's number for it is the
-   same for every bot. This puts both into one secret in Family's staging account and shows only its ARN:
+1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+   Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
 
    ```bash
    set -o pipefail
@@ -4380,25 +4401,30 @@ hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's 
    { value family/telegram-bot && value alerts/telegram; } |
      jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
        | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | tr -d '\n' |
-     family secretsmanager create-secret --region us-west-1 --name family-alerts/telegram \
-       --secret-string file:///dev/stdin --query ARN --output text
+     family secretsmanager put-secret-value --region us-west-1 --secret-id family-alerts/telegram \
+       --secret-string file:///dev/stdin --query Name --output text
    ```
 
-   If it says nothing, one of the two has no value, or the owner's chat is a group: then ask the owner.
-2. On **both** jumpboxes, in `terraform.tfvars` (git-ignored, mode 0600): `family_staging_alert_telegram_secret_arn`, the ARN from step 1, and `family_prod_alert_email`,
-   the owner's address. It is the same one that production's alarms will use.
+   It answers `family-alerts/telegram`. If it says anything else, one of the two has no value, or the owner's chat is a group: then ask the owner.
+3. **The confirmation mail.** Amazon sends the owner one mail, "AWS Notification - Subscription Confirmation". **The owner doesn't click the link in it,** but copies it and
+   gives it to whoever works on the jumpbox, never into an issue or a pull request. A subscription confirmed by a click can be ended by anybody who has one of its mails.
+   The jumpbox confirms it, in the same shell, with the `TopicArn` and the `Token` from the link:
 
-**Then, in this order:**
+   ```bash
+   family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true --topic-arn "$TOPIC" --token "$TOKEN"
+   ```
 
-3. **Tell the owner first,** and then apply. Amazon sends one mail, "Subscription Confirmation". The owner passes its link on **without clicking it**, and the
-   jumpbox confirms with the token in it, in the Family account: `family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true
-   --topic-arn <the ARN in the link> --token <the token in the link>`. A subscription confirmed by a click can be ended by anybody who has one of its mails. On Telegram two messages may come at once, that an
-   alarm is OK, and one before them that the backup is not being checked.
+   The link is good for two days, and then Amazon ends the waiting subscription by itself: apply again, and a new mail comes. If the link was clicked, end that
+   subscription (`family sns unsubscribe`) and apply again.
+   `family sns get-subscription-attributes` has to say `ConfirmationWasAuthenticated: true`.
 4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
    then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
    write first.
 5. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
-6. **Only then** `family_staging_sign_in_events_enabled`, in a change of its own. The plan refuses it while the API may not send with the new settings.
+   Where Terraform's outputs can't be read, both ARNs follow from the account number in `/infra/family`: the topic `family-alerts` and the configuration set
+   `family-staging-sign-in`, in us-west-1.
+6. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
+   no longer send sign-in codes.** The plan refuses it while the API may not send with the new settings.
    To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
 
 **Back,** in the opposite order: step 6's switch off, then dolphin-labs' stack without the output, then this one off.
