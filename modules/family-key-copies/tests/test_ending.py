@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import unittest
 from unittest import mock
@@ -55,16 +56,12 @@ class Bucket:
     def list_object_versions(self, Bucket, KeyMarker="0", VersionIdMarker=None):
         return list(self._pages(""))[int(KeyMarker) // self.page]
 
-    def delete_objects(self, Bucket, Delete):
-        errors = []
-        for o in Delete["Objects"]:
-            name, date, marker = self.objects[o["VersionId"]]
-            assert name == o["Key"]
-            if o["VersionId"] in self.stuck or (not marker and self.now - date < days(10)):
-                errors.append({"Key": name, "VersionId": o["VersionId"], "Code": "AccessDenied"})
-            else:
-                del self.objects[o["VersionId"]]
-        return {"Errors": errors} if errors else {}
+    def delete_object(self, Bucket, Key, VersionId):
+        name, date, marker = self.objects[VersionId]
+        assert name == Key
+        if VersionId in self.stuck or (not marker and self.now - date < days(10)):
+            raise Refused("AccessDenied")
+        del self.objects[VersionId]
 
     # what the generations' names look like (dolphin-labs services/identity)
     def entry(self, first, last, age, g=G1):
@@ -169,11 +166,11 @@ class PurgeTests(unittest.TestCase):
     def test_an_answer_that_says_nothing_is_not_believed(self):
         b = Bucket()
         b.entry(1, 2, days(12))
-        b.delete_objects = lambda **_: {}
+        b.delete_object = lambda **_: {}
         with self.assertRaisesRegex(RuntimeError, "1 copies"):
             run(b)
 
-    def test_more_than_one_request_takes(self):
+    def test_many_at_once(self):
         b = Bucket()
         b.page = 500
         for _ in range(1001):
@@ -354,6 +351,17 @@ class WatchTests(unittest.TestCase):
         for metric in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]:
             self.assertIn(metric["Name"], line)
             self.assertIn(f'metric = "{metric["Name"]}"', alarms)
+
+    def test_the_owner_reads_what_each_alarm_is_about(self):
+        root = Path(__file__).resolve().parents[3]
+        sys.path.insert(0, str(root / "modules/family-alerts"))
+        import delivery
+        listed = (Path(__file__).resolve().parent / "copies.tftest.hcl").read_text()
+        names = re.findall(r'"([a-z-]+)"', re.search(r"for n in \[(.*?)\] :", listed)[1])
+        self.assertEqual(len(names), 12)
+        for environment in ("stage", "prod"):
+            words = [delivery.CATEGORIES[f"family-{environment}-key-copies-{name}"] for name in names]
+            self.assertEqual(len(set(words)), 12)
 
 
 class TimelineTests(unittest.TestCase):

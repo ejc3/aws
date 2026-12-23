@@ -174,6 +174,7 @@ class KeyCopiesTests(unittest.TestCase):
             for action in ("logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
                            "logs:AssociateKmsKey", "logs:PutDataProtectionPolicy", "logs:PutTransformer"):
                 self.assertEqual(self.guard(who, action, f"{LOG}:*"), want, (who, action))
+            self.assertEqual(self.guard(who, "logs:PutAccountPolicy", "*"), want, who)
             for role in (COPIER, PURGE, WATCH, RESTORE):
                 for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole", "iam:PassRole", "iam:CreateRole"):
                     self.assertEqual(self.guard(who, action, role), want, (who, action, role))
@@ -235,6 +236,13 @@ class KeyCopiesTests(unittest.TestCase):
                     self.assertEqual(self.guard(who, f"events:{action}", rule), want, (who, action))
                 self.assertEqual(self.guard(who, "lambda:InvokeFunction", function), "NoGrant")
                 self.assertEqual(self.guard(who, "lambda:UpdateFunctionCode", function.replace("family-stage-key-copies", "example")), "NoGrant")
+
+    def test_the_alarms_change_only_from_here(self):
+        alarm = f"arn:aws:cloudwatch:us-west-1:{ACCOUNT}:alarm:family-stage-key-copies-overdue"
+        for who in HERE:
+            for action in ("DeleteAlarms", "DisableAlarmActions", "PutMetricAlarm", "SetAlarmState"):
+                self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm), "NoGrant" if who == ADMIN else "Deny", (who, action))
+                self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm.replace("key-copies", "example")), "NoGrant")
 
     def test_the_buckets_policy_grants_nothing_and_wants_tls(self):
         self.assertEqual({s["Effect"] for s in self.r["bucket_policy"]["Statement"]}, {"Deny"})

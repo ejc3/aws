@@ -290,6 +290,14 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.restore } }
       },
       {
+        # One for every log of the account, so it names none: it could mask or rewrite the lines as well.
+        Sid       = "NoRuleOverEveryLog"
+        Effect    = "Deny"
+        Action    = "logs:PutAccountPolicy"
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
+      },
+      {
         # A restore calls its copies complete by the last of these lines.
         Sid       = "OnlyTheCopierAddsALine"
         Effect    = "Deny"
@@ -317,6 +325,14 @@ locals {
           StringEquals = { "cloudwatch:namespace" = local.metric_space }
           ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.copier }
         }
+      },
+      {
+        # The promise of 37 days rests on these reaching somebody.
+        Sid       = "TheAlarmsChangeOnlyFromHere"
+        Effect    = "Deny"
+        Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
+        Resource  = "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.prefix}-*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
         # Whoever could change the purge's code, or stop it, could keep a copy or end one early.
