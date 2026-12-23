@@ -57,7 +57,7 @@ def ask(target, network, found):
         said = None
     if answer.status != target["status"]:
         words = said if target.get("promises") and isinstance(said, dict) else {}
-        unwell = ", ".join(f"{key}={str(words[key])[:20]}" for key in HEALTH_WORDS if words.get(key, "ok") != "ok")
+        unwell = ", ".join(f"{key}={str(words[key])[:20]}" for key in HEALTH_WORDS if words.get(key, "ok") not in ("ok", "off", "waiting"))
         return f"status {answer.status}, not {target['status']}" + (f" ({unwell})" if unwell else ""), {}
     if not isinstance(said, dict):
         return "the answer is not JSON", {}
@@ -92,8 +92,11 @@ def closing(said, expected):
     state = said.get("householdClosing")
     if state in ("ok", "late", "failed"):
         return {"HouseholdOpen": int(state != "ok")}
-    # "off" (Family's key is not set), no field, or a word nobody knows: bad only once the key is meant to be set.
-    return {"HouseholdOpen": 1} if expected else {}
+    # "off" (Family's key is not set), no field, or a word nobody knows: bad once the key is meant to be set. Before
+    # that, "off" says nothing is waiting, and clears an alarm.
+    if expected:
+        return {"HouseholdOpen": 1}
+    return {"HouseholdOpen": 0} if state == "off" else {}
 
 
 def slots(said):
@@ -112,7 +115,6 @@ def handler(event, context=None):
             if not wrong and target.get("rules"):
                 found.update(**rules(said), **sweep(said), **slots(said))
             if target.get("promises"):
-                found.pop("CertificateDays", None)  # the zone's one certificate: Family's host is what watches it
                 if not wrong:
                     found.update(**promises(said), **closing(said, target.get("closing", False)))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"

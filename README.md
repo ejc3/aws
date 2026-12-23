@@ -4273,6 +4273,16 @@ message for the whole outage. A release takes staging away for about 2 minutes a
 It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
 14 days left, and again under 7.
 
+It also speaks when a replication slot is left unread for 15 minutes (`family-staging-slot-unread`, once the API says the
+word).
+
+`family-outside-identity.tf` has the same two functions ask the staging identity service's `/health`, behind Access with a
+service token of their own: `family-identity-staging-not-answering` (no healthy answer for 5 minutes), `-promise-late`
+(a deleted person's fingerprints outlasted their day, or its dates failed), `-household-not-closed` (access ended and
+Family has not closed the household; set `family_outside_household_closing_expected` when Family's key is set on the
+service) and its certificate under 14 and 7 days. The token lasts a year; `terraform apply
+-replace=cloudflare_zero_trust_access_service_token.family_outside_identity` renews it.
+
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
 

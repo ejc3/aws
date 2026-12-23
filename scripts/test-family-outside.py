@@ -222,6 +222,8 @@ class FamilyOutside(unittest.TestCase):
         self.assertEqual((well["Answered"], well["PromiseLate"]), (1, 0))
         self.assertEqual(Answers.sent["CF-Access-Client-Secret"], "example-secret")
         unwell = self.identity(503, locks="failed")
+        self.assertNotIn("=off", unwell["Wrong"])
+        self.assertEqual(unwell["CertificateDays"], 1)
         self.assertEqual(unwell["Answered"], 0)
         self.assertIn("locks=failed", unwell["Wrong"])
         self.assertNotIn("PromiseLate", unwell)
@@ -232,8 +234,8 @@ class FamilyOutside(unittest.TestCase):
     def test_a_household_not_closed(self):
         for word, open_ in (("ok", 0), ("late", 1), ("failed", 1)):
             self.assertEqual(self.identity(householdClosing=word)["HouseholdOpen"], open_, word)
-        for word in ("off", "a word nobody knows"):
-            self.assertNotIn("HouseholdOpen", self.identity(householdClosing=word))
+        self.assertEqual(self.identity(householdClosing="off")["HouseholdOpen"], 0)
+        self.assertNotIn("HouseholdOpen", self.identity(householdClosing="a word nobody knows"))
         self.assertNotIn("HouseholdOpen", self.identity())
         for words in ({"householdClosing": "off"}, {}):
             self.assertEqual(self.identity(expected=True, **words)["HouseholdOpen"], 1, words)

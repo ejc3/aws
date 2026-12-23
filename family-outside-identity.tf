@@ -11,7 +11,7 @@
 # The health address is behind Cloudflare Access. The watcher has a service token of its own, which opens that hostname
 # and nothing else (the policy is on the application in family-identity-stage.tf).
 #
-# COST: about $2 a month (4 metrics, 4 alarms and the one over two of them).
+# COST: about $2.50 a month (5 metrics, 6 alarms and the one over two of them).
 
 variable "family_outside_household_closing_expected" {
   type        = bool
@@ -73,7 +73,7 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_identity" {
 
 resource "aws_cloudwatch_composite_alarm" "family_outside_identity" {
   alarm_name        = "family-${local.family_outside_identity_site}-not-answering"
-  alarm_description = "Family's staging identity service has not answered healthy from outside for 5 minutes. The log of the functions family-outside-ipv4 and -ipv6 says why (and, at 503, which part). The service is the Worker family-identity-stage (dolphin-labs services/identity)."
+  alarm_description = "Family's staging identity service has not answered healthy from outside for 5 minutes. The log of the functions family-outside-ipv4 and -ipv6 says why (and, at 503, which part). A status 302 or 403 is Access refusing the watcher: its token lasts a year, and terraform apply -replace=cloudflare_zero_trust_access_service_token.family_outside_identity makes a new one. The service is the Worker family-identity-stage (dolphin-labs services/identity)."
   alarm_rule        = join(" OR ", [for key in sort(keys(aws_cloudwatch_metric_alarm.family_outside_identity)) : "ALARM(\"${aws_cloudwatch_metric_alarm.family_outside_identity[key].alarm_name}\")"])
   alarm_actions     = [aws_sns_topic.cost_alerts.arn]
   ok_actions        = [aws_sns_topic.cost_alerts.arn]
@@ -106,6 +106,24 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_identity_household" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
   treat_missing_data  = "ignore" # not answering: the alarm on that speaks
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_identity_site }
+}
+
+# The identity host has a certificate of its own, not Family's.
+resource "aws_cloudwatch_metric_alarm" "family_outside_identity_certificate" {
+  for_each            = toset(["14", "7"])
+  alarm_name          = "family-${local.family_outside_identity_site}-certificate-under-${each.key}-days"
+  alarm_description   = "The public certificate of ${local.family_identity_stage_hostname} has under ${each.key} days left and has not renewed. Look at it in Cloudflare."
+  namespace           = "FamilyOutside"
+  metric_name         = "CertificateDays"
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 5
+  comparison_operator = "LessThanThreshold"
+  threshold           = tonumber(each.key)
+  treat_missing_data  = "ignore"
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
   dimensions          = { Site = local.family_outside_identity_site }
