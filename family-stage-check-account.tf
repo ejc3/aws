@@ -29,14 +29,29 @@ resource "random_password" "family_stage_check_code" {
   special = false
 }
 
+resource "random_password" "family_stage_check_teen_name" {
+  length  = 32
+  upper   = false
+  special = false
+}
+
+resource "random_password" "family_stage_check_teen_code" {
+  length  = 8
+  upper   = false
+  lower   = false
+  special = false
+}
+
 locals {
-  family_stage_check_address = "check-${random_password.family_stage_check_name.result}@family-smoke.invalid"
-  family_stage_check_code    = random_password.family_stage_check_code.result
+  family_stage_check_address      = "check-${random_password.family_stage_check_name.result}@family-smoke.invalid"
+  family_stage_check_code         = random_password.family_stage_check_code.result
+  family_stage_check_teen_address = "teen-${random_password.family_stage_check_teen_name.result}@family-smoke.invalid"
+  family_stage_check_teen_code    = random_password.family_stage_check_teen_code.result
 }
 
 resource "aws_secretsmanager_secret" "family_stage_check" {
   name                    = "family-stage/check"
-  description             = "The account Family's staging is checked with (JSON: FAMILY_CHECK, address and code), written by family-stage-check-account.tf. README.md, Family staging's checking account."
+  description             = "The accounts Family's staging is checked with (JSON: FAMILY_CHECK, parent and teen lines of address and code), written by family-stage-check-account.tf. README.md, Family staging's checking account."
   recovery_window_in_days = 7
   tags                    = { Name = "family-stage/check", Project = "family-stage" }
 }
@@ -58,8 +73,10 @@ resource "aws_secretsmanager_secret_policy" "family_stage_check" {
 }
 
 resource "aws_secretsmanager_secret_version" "family_stage_check" {
-  secret_id     = aws_secretsmanager_secret.family_stage_check.id
-  secret_string = jsonencode({ FAMILY_CHECK = "${local.family_stage_check_address} ${local.family_stage_check_code}" })
+  secret_id = aws_secretsmanager_secret.family_stage_check.id
+  secret_string = jsonencode({
+    FAMILY_CHECK = "${local.family_stage_check_address} ${local.family_stage_check_code}\n${local.family_stage_check_teen_address} ${local.family_stage_check_teen_code}"
+  })
 
   # Never in the container before it is closed to everyone but administration.
   depends_on = [aws_secretsmanager_secret_policy.family_stage_check]
@@ -82,6 +99,28 @@ resource "github_actions_environment_secret" "family_stage_check_code" {
   environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   secret_name     = "FAMILY_STAGE_CHECK_CODE"
   plaintext_value = local.family_stage_check_code
+
+  # The environment only runs jobs from main; nothing goes in it before that rule holds.
+  depends_on = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
+}
+
+resource "github_actions_environment_secret" "family_stage_check_teen_address" {
+  provider        = github.dolphin_labs_ci
+  repository      = local.dolphin_labs_ci_repository
+  environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  secret_name     = "FAMILY_STAGE_CHECK_TEEN_ADDRESS"
+  plaintext_value = local.family_stage_check_teen_address
+
+  # The environment only runs jobs from main; nothing goes in it before that rule holds.
+  depends_on = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
+}
+
+resource "github_actions_environment_secret" "family_stage_check_teen_code" {
+  provider        = github.dolphin_labs_ci
+  repository      = local.dolphin_labs_ci_repository
+  environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
+  secret_name     = "FAMILY_STAGE_CHECK_TEEN_CODE"
+  plaintext_value = local.family_stage_check_teen_code
 
   # The environment only runs jobs from main; nothing goes in it before that rule holds.
   depends_on = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
