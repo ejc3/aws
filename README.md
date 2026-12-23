@@ -666,18 +666,23 @@ public path application after the authenticated responses match the two digests.
 
 The jumpbox can enable `family_production_tunnel_enabled` in a reviewed change
 after production account setup (A1) and the owner's provisioning approval (W2).
-The switch defaults off. Enabling it creates the remote-managed tunnel and
-writes `TUNNEL_TOKEN` to `family-prod/prod/tunnel` in the production account.
-Once the secret version exists, the `ingress` object in `/infra/family-prod`
-contains the declared hostname and secret name only. The designated production
-jumpbox uses the secret name for the app stack's reviewed
-`production.tunnel_secret_name` input (O3). The app stack grants its task
-execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
+The switch defaults off. Enabling it creates two remote-managed tunnels, one for the
+API and one for the sync server, so that a release of one doesn't interrupt the
+other. Their `TUNNEL_TOKEN`s go to `family-prod/prod/tunnel` and
+`family-prod/prod/sync-tunnel` in the production account.
+Once the secret versions exist, the `ingress` object in `/infra/family-prod`
+contains the two declared hostnames and secret names only. The app stack (O3) takes
+both secret names and runs a connector for each: `ingress.tunnel_secret_name` is its
+reviewed `production.tunnel_secret_name` input, and `ingress.sync_tunnel_secret_name`
+is the sync service's. It grants its task execution roles access to those secrets.
+**The switch waits until the app stack has the second connector** (dolphin-labs-hq/dolphin-labs#8006): with
+only the first, no client could sync, since the API's tunnel carries no sync connection. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
-and `/healthz` to the API, returns HTTP 404 for `/family/native/` and
-`/family/zero/`, and sends the remaining paths to zero-cache. The last rule
-returns 404 for other hosts. Staging and the pinned legal Worker keep their
+and `/healthz` to the API. Every other path is a 404, and so is one that isn't in its plain form
+(with `.` or `..` for a segment, or a backslash). On
+`family-live.dolphin-labs.dev`, only the sync connection (`/sync/v<number>/connect`)
+and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.
 
 The production hostname follows the preview wildcard during connector
@@ -1620,7 +1625,10 @@ dump is gone about 29 days after they asked, and an alarm leaves about a week. A
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
-with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. Before anything real is
+with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. The same switch gives
+the account a monthly budget of $10, which mails the owner at 80% spent and when the month looks like going over it. With
+everything on but the dumps themselves, the account comes to about $8, so the mail at 80% then comes in ordinary months. The number is
+raised in review for that, and again when the copies of the encryption keys come to this account. Before anything real is
 stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
 
 The RDS storage key decision remains open on
@@ -4377,9 +4385,11 @@ email.
 `family-outside.tf` asks Family's public staging address every minute whether its API and its sync service answer, once
 over IPv4 and once over IPv6. After 5 failed or missing minutes in a row, `family-staging-not-answering` goes off: one
 message for the whole outage. A release takes staging away for about 2 minutes and stays under that.
+It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
+14 days left, and again under 7.
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
-arrive it may send one ALARM and one recovery.
+arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
 
 The API also says whether its database's access rules are as they were set. Two more alarms read that:
 `family-staging-database-rules-differ` goes off at the first reading that they aren't, and

@@ -104,6 +104,20 @@ class WatchTests(unittest.TestCase):
         bucket = S3("one", {"a": 25}, elsewhere={"a": "drill/family.dump"})
         self.assertEqual(reports(dumps.watch, bucket)[0][0], ("one", "OverdueDumps", 1))
 
+    def test_it_says_how_old_the_newest_finished_dump_is(self):
+        def hours(ages, names):
+            said, _ = reports(dumps.watch, S3("one", ages, elsewhere=names))
+            return [value for _, name, value in said if name == "NewestDumpHours"]
+        names = {"a": "dumps/a.dump", "aj": "dumps/a.json", "b": "dumps/b.dump", "bj": "dumps/b.json"}
+        self.assertEqual(hours({"a": 2, "aj": 2, "b": 1, "bj": 1}, names), [24.0])
+        # the newer one was never finished: its manifest is not there
+        self.assertEqual(hours({"a": 2, "aj": 2, "b": 1}, names), [48.0])
+        # a manifest alone, a dump elsewhere, a version that is no longer current, and none at all: nothing is said
+        self.assertEqual(hours({"bj": 1}, names), [])
+        self.assertEqual(hours({"a": 1, "aj": 1}, {"a": "drill/a.dump", "aj": "drill/a.json"}), [])
+        self.assertEqual(hours({"old-a": 1, "aj": 1}, {"old-a": "dumps/a.dump", "aj": "dumps/a.json"}), [])
+        self.assertEqual(hours({}, names), [])
+
     def test_a_bucket_it_cannot_list_does_not_hide_the_other_and_is_not_called_looked_at(self):
         bad, good = S3("bad", {}, listed=False), S3("good", {"a": 25})
         for order in ((bad, good), (good, bad)):
@@ -113,11 +127,11 @@ class WatchTests(unittest.TestCase):
 
     def test_the_metrics_are_the_ones_the_alarms_read(self):
         alarm = (HERE / "expiry.tf").read_text()
-        for handler, names in ((dumps.purge_handler, ["OverdueDumps"]), (dumps.watch_handler, ["OverdueDumps", "Looked"])):
+        for handler, names in ((dumps.purge_handler, ["OverdueDumps"]), (dumps.watch_handler, ["OverdueDumps", "NewestDumpHours", "Looked"])):
             out = io.StringIO()
             clock = mock.Mock(wraps=datetime)
             clock.now.return_value = NOW
-            with mock.patch.object(dumps, "datetime", clock), mock.patch.object(dumps, "_buckets", return_value=[(S3("one", {"old": 22}), "one")]), contextlib.redirect_stdout(out):
+            with mock.patch.object(dumps, "datetime", clock), mock.patch.object(dumps, "_buckets", return_value=[(S3("one", {"x.dump": 22, "x.json": 22}), "one")]), contextlib.redirect_stdout(out):
                 handler({}, None)
             lines = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith("{")]
             metrics = [line["_aws"]["CloudWatchMetrics"][0] for line in lines]
