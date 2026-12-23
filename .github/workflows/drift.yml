@@ -113,6 +113,9 @@ jobs:
       - name: "Family's protections: a change to one reaches the owner in one plain sentence (AWS is a stand-in)"
         run: python3 -S -B scripts/test-family-watch.py
 
+      - name: "Family's accounts: what is done inside them reaches the owner, and no copy of their mail can be turned on (AWS is a stand-in, rendered policies)"
+        run: python3 -S -B scripts/test-family-watch-accounts.py
+
       - name: "Family key locks: who may read, write, list or keep a lock (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-locks.py
 

@@ -4394,6 +4394,16 @@ aws secretsmanager put-secret-value --region us-west-1 --secret-id alerts/telegr
 Until the secret has a value, the function does nothing. Its own failures (`alert-telegram-errors`) still reach the
 email.
 
+### Family staging's alarms
+
+`family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
+`modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
+hour ago. Off by default. Turn on in
+this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
+first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then
+`family_staging_sign_in_events_enabled`, or the API may not send its codes. To see it once: ask staging for a sign-in code
+for the SES mailbox simulator's bounce address (in SES's documentation) three times.
+
 ### Family, seen from outside
 
 `family-outside.tf` asks Family's public staging address every minute whether its API and its sync service answer, once
