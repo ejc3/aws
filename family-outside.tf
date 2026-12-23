@@ -1,7 +1,7 @@
 # family-outside.tf -- tells the owner when Family stops answering, seen from outside.
 #
 # WHY (dolphin-labs #8006, a condition before the first real household): nothing told anybody when Family's staging was
-# away. Staging gets it first. Production's own copy will send to its own family-alerts topic.
+# away. Staging gets it first. Production's checks (family-outside-production.tf) send the same way.
 #
 # WHAT: scripts/family-outside.py every minute, as two functions: one on Lambda's own network (IPv4), and one in two small
 # subnets whose only way out is IPv6, so that it cannot fall back to IPv4. Each asks, on Family's public address:

@@ -579,7 +579,8 @@ Until they are opened, both production hostnames follow the preview wildcard, be
 
 **Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
 `family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
-things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
+things for the address, and eleven alarms for the outside watcher, whose two functions change in place
+(`family-outside-production.tf`; with the second region on, five more alarms and its two functions). For the address: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
 hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
 their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it, the provider token needs
 Zone WAF write on this zone.
@@ -4302,6 +4303,8 @@ its own (`family-website-staging-not-answering`), renewed by `terraform apply
 
 `family-outside-production.tf` adds production's API and sync hosts, from the apply that opens them
 (`local.family_production_public_enabled`); until then it is empty.
+At that apply its alarms may say once that production is not answering, before the first results and the DNS records are
+there: look that `family-prod-not-answering` is OK within 10 minutes.
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.

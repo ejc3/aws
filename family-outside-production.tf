@@ -5,7 +5,8 @@
 # The same checks as staging's, from both regions: the API's /healthz, with what it says of its database's rules, its
 # sweep and an unread slot; sync's connection path on its own host, zero-cache's own 404; and the certificate. They send
 # the way staging's do, not through production's own family-alerts, so that nothing of Family's account or region has
-# to work for the owner to hear of it. The alarms' 5 minutes cover the DNS records' first minutes.
+# to work for the owner to hear of it. The opening apply may send one "not answering" and its recovery: an alarm can
+# look before the first result.
 #
 # COST once on: about $5 a month, and about $2 more with the second region.
 
@@ -18,13 +19,15 @@ locals {
   family_outside_production_asks = [for service, target in local.family_outside_production_targets :
     merge(target, { site = local.family_outside_production_site, service = service })
   if local.family_production_public_enabled]
-  family_outside_production_checks = { for key, check in local.family_outside_checks : key => check if local.family_production_public_enabled }
+  # From production's own targets: one added to staging's alone must not give production an alarm that nothing feeds.
+  family_outside_production_checks = { for pair in setproduct(keys(local.family_outside_production_targets), local.family_outside_networks) :
+  "${pair[0]}-${lower(pair[1])}" => { service = pair[0], network = pair[1] } if local.family_production_public_enabled }
   # What /healthz says of the database, each with how many readings in a row and what the message says.
   family_outside_production_words = { for key, word in {
     database-rules-differ  = { metric = "RulesDiffer", minutes = 1, says = "Its database's access rules are not as they were set. Treat it as urgent." }
     database-rules-unclear = { metric = "RulesUnclear", minutes = 5, says = "Its database's access rules could not be checked." }
-    sweep-late             = { metric = "SweepLate", minutes = 5, says = "What is due for deletion is not being swept." }
-    slot-unread            = { metric = "SlotUnread", minutes = 15, says = "A replication slot is not being read; it fills the disk." }
+    sweep-late             = { metric = "SweepLate", minutes = 5, says = "What is due for deletion is not being swept, or the API does not say." }
+    slot-unread            = { metric = "SlotUnread", minutes = 15, says = "A replication slot is not being read and fills the disk, or the API cannot tell." }
   } : key => word if local.family_production_public_enabled }
 }
 
