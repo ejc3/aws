@@ -2564,8 +2564,10 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   `family-watch-tries`, in us-west-1 and us-east-1). **Not seen:** a refused try from any other account, one outside the
   organization included; and one from the main account made through another Region's STS endpoint, which AWS records in that
   Region only.
-- **A flood is one message and a count:** the first refused or failed try of a caller at a call goes at once, the rest of
-  that clock hour are counted, and one message after it says how many.
+- **A flood is a few messages and a count:** a caller's first refused or failed try at each thing goes at once, up to five
+  in a clock hour; the rest are counted, and one message after the hour says how many, and at what.
+- **The function runs one copy at a time,** so that its counting is its own; what arrives meanwhile waits up to 6 hours.
+  While its table can be read but not written, a waiting message comes once an hour, not every five minutes.
 - **What one apply changes is one message,** about 15 minutes after its last change (an hour after its first at the latest).
   An apply is a session of an applying role that the jumpbox took; the function notes each taking as it reads of it, with who
   took it. What such a role changes in a session somebody else took says so; in a session no record was read of, it says that

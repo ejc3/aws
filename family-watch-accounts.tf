@@ -8,7 +8,7 @@
 #   the organization's trail writes what was done -> S3 names each new file of the two accounts -> scripts/family-watch-accounts.py
 #     -> one plain sentence, on the topic of the other security messages. What one apply changes comes as one message.
 #   a try in the main account at one of their applying roles that AWS refused is recorded only there -> part one's bus -> the same
-#   function. A flood of refused or failed tries is one message and, after the hour, a count.
+#   function. A flood of refused or failed tries is a few messages and, after the hour, a count.
 #   two rules of the organization refuse changes of mail settings by anybody but an apply (production), and keeping copies of mail
 #   by anybody at all (production and staging). A daily look into both says so if something keeps mail or passes it on all the same.
 # It is all in the main account, where the record is, so that nobody in Family's accounts can silence it. The two roles it looks
@@ -49,22 +49,37 @@ locals {
   # ---------------------------------------------------------------- refused tries from the main account
   # In us-west-1, where the applies and the work are, and us-east-1, the old global endpoint's. A try through another Region's
   # STS endpoint is recorded there, and is not seen.
-  # AWS puts these in the main account's records only. The role or account they were at is in errorMessage, and often nowhere
+  # AWS puts a refused try in the main account's records only. The role or account they were at is in errorMessage, and often nowhere
   # else. EventBridge gives a rule reading calls, which these are, only in this state, on both buses.
   family_watch_tries_state = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
   family_watch_applying_role_arns = flatten([for name, id in local.family_watch_trail :
   [for role in local.family_watch_appliers[name] : "arn:aws:iam::${id}:role/${role}"]])
   family_watch_root_arns = [for id in values(local.family_watch_trail) : "arn:aws:iam::${id}:root"]
+  # An AssumeRole only if AWS refused it or it failed. An AssumeRoot of either account however it went: its target is named by
+  # account or by root's ARN.
   family_watch_tries_pattern = jsonencode({
     source        = ["aws.sts"]
     "detail-type" = ["AWS API Call via CloudTrail"]
     detail = {
-      eventName = ["AssumeRole", "AssumeRoot"]
-      errorCode = [{ exists = true }]
       "$or" = [
-        { errorMessage = [for arn in concat(local.family_watch_applying_role_arns, local.family_watch_root_arns) : { wildcard = "*${arn}*" }] },
-        { requestParameters = { roleArn = local.family_watch_applying_role_arns } },
-        { requestParameters = { targetPrincipal = values(local.family_watch_trail) } },
+        {
+          eventName    = ["AssumeRole"]
+          errorCode    = [{ exists = true }]
+          errorMessage = [for arn in local.family_watch_applying_role_arns : { wildcard = "*${arn}*" }]
+        },
+        {
+          eventName         = ["AssumeRole"]
+          errorCode         = [{ exists = true }]
+          requestParameters = { roleArn = local.family_watch_applying_role_arns }
+        },
+        {
+          eventName         = ["AssumeRoot"]
+          requestParameters = { targetPrincipal = concat(values(local.family_watch_trail), local.family_watch_root_arns) }
+        },
+        {
+          eventName    = ["AssumeRoot"]
+          errorMessage = [for arn in local.family_watch_root_arns : { wildcard = "*${arn}*" }]
+        },
       ]
     }
   })
@@ -342,7 +357,7 @@ resource "aws_iam_role_policy" "family_watch_accounts" {
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]
+        Action   = ["dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"]
         Resource = aws_dynamodb_table.family_watch_accounts.arn
       },
       {
@@ -361,15 +376,19 @@ resource "aws_iam_role_policy" "family_watch_accounts" {
 }
 
 resource "aws_lambda_function" "family_watch_accounts" {
-  function_name    = "family-watch-accounts"
-  role             = aws_iam_role.family_watch_accounts.arn
-  handler          = "index.handler"
-  runtime          = "python3.12"
-  architectures    = ["arm64"]
-  timeout          = 120
-  memory_size      = 256
-  filename         = data.archive_file.family_watch_accounts.output_path
-  source_code_hash = data.archive_file.family_watch_accounts.output_base64sha256
+  function_name = "family-watch-accounts"
+  role          = aws_iam_role.family_watch_accounts.arn
+  handler       = "index.handler"
+  runtime       = "python3.12"
+  architectures = ["arm64"]
+  timeout       = 120
+  memory_size   = 256
+  # One run at a time: what a run reads from the table and writes back (an hour's count, what is being sent) is then its own.
+  # What arrives meanwhile waits in Lambda's queue and is tried again, for up to 6 hours (below). The clock can't starve the
+  # files: its runs take at most 2 minutes of every 5, and 2 of every hour.
+  reserved_concurrent_executions = 1
+  filename                       = data.archive_file.family_watch_accounts.output_path
+  source_code_hash               = data.archive_file.family_watch_accounts.output_base64sha256
   environment {
     variables = {
       SNS_TOPIC_ARN       = aws_sns_topic.cost_alerts.arn
@@ -425,7 +444,7 @@ resource "aws_sqs_queue" "family_watch_accounts_failed" {
 resource "aws_lambda_function_event_invoke_config" "family_watch_accounts" {
   function_name                = aws_lambda_function.family_watch_accounts.function_name
   maximum_retry_attempts       = 2
-  maximum_event_age_in_seconds = 3600
+  maximum_event_age_in_seconds = 21600 # as long as Lambda allows: one that found the function busy is not given up
   destination_config {
     on_failure { destination = aws_sqs_queue.family_watch_accounts_failed.arn }
   }
@@ -435,14 +454,14 @@ resource "aws_lambda_function_event_invoke_config" "family_watch_accounts" {
 resource "aws_cloudwatch_event_rule" "family_watch_tries_east" {
   provider      = aws.dr
   name          = "family-watch-tries"
-  description   = "Refused tries at Family's applying roles or root, to the bus family-watch in ${var.aws_region}"
+  description   = "Refused tries at Family's applying roles, and takings of root there, to the bus family-watch in ${var.aws_region}"
   event_pattern = local.family_watch_tries_pattern
   state         = local.family_watch_tries_state
 }
 
 resource "aws_cloudwatch_event_rule" "family_watch_tries_home" {
   name          = "family-watch-tries"
-  description   = "Refused tries at Family's applying roles or root, to the bus family-watch"
+  description   = "Refused tries at Family's applying roles, and takings of root there, to the bus family-watch"
   event_pattern = local.family_watch_tries_pattern
   state         = local.family_watch_tries_state
 }

@@ -74,6 +74,7 @@ class Aws:
         self.files, self.table, self.sent, self.metrics, self.waiting, self.east = {}, {}, [], [], [], []
         self.calls, self.page, self.left = [], 4, 0
         self.destinations, self.receiving, self.active, self.manager = {}, {}, None, {}
+        acc.SENDING.clear()  # another stand-in is another life of the function
         self.history, self.broken = list(announced), set(broken)
         self.sets, self.archives, self.closed, self.assumed, self.made = sets or {}, list(archives), closed, [], []
         self.hidden, self.shape, self.asked_history = [], {"ArchivingOptions": None}, 0
@@ -118,12 +119,6 @@ class Aws:
     def put_item(self, TableName, Item):
         self.calls.append("put_item")
         self.table[(Item["pk"]["S"], Item["sk"]["S"])] = Item
-
-    def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeValues):
-        self.calls.append("update_item")
-        assert UpdateExpression == "ADD more :n"
-        row = self.table.setdefault((Key["pk"]["S"], Key["sk"]["S"]), dict(Key))
-        row["more"] = {"N": str(int(row.get("more", {"N": "0"})["N"]) + int(ExpressionAttributeValues[":n"]["N"]))}
 
     def batch_get_item(self, RequestItems):
         self.calls.append("batch_get_item")
@@ -289,6 +284,7 @@ def one(aws):
 class Base(unittest.TestCase):
     def setUp(self):
         clock_at("20:06:00")
+        acc.SENDING.clear()
 
     def told(self, rec, **aws):
         aws = Aws(**aws)
@@ -798,7 +794,7 @@ class OnceAndOnly(Base):
         aws.publish = lambda **kw: (_ for _ in ()).throw(RuntimeError("no")) if "backup" in kw["Subject"] else aws.sent.append(kw)
         self.assertEqual(collect(aws), "failed")
         self.assertEqual((len(aws.sent), aws.metrics), (1, []))
-        self.assertEqual([k for k in aws.table if k[0] != "sent"], [("apply#backup", "e-2")])
+        self.assertEqual([k for k in aws.table if k[0] not in ("sent", "sending")], [("apply#backup", "e-2")])
         self.assertNotIn(("sent", "e-2"), aws.table)
         del aws.publish
         self.assertEqual(collect(aws), "done")
@@ -1002,8 +998,9 @@ class Review(Base):
         self.assertEqual(collect(aws), "done")
         subject, text = one(aws)
         self.assertEqual(subject, "Family: more refused or failed tries in production. Nobody announced this")
-        self.assertIn('Somebody using "example-stranger" tried 999 more times to make a new user (AWS\'s record doesn\'t say which), '
-                      "in Family's production account, in the hour from Monday 28 December at 12:00 Pacific time.", text)
+        self.assertIn('Somebody using "example-stranger" tried 999 more times in Family\'s production account, in the hour from Monday 28 '
+                      "December at 12:00 Pacific time, at 1 thing: \"example-role\". The first of these was to make a new user "
+                      "(AWS's record doesn't say which).", text)
         self.assertFalse([k for k in aws.table if k[0] == "tries"])
         arrive(aws, *tries(2000, 2002))
         self.assertEqual(len(aws.sent), 2)  # a new hour: the first goes at once again
@@ -1062,7 +1059,7 @@ class Review(Base):
         aws.publish = lambda **_: order.append("sent")
         clock_at("20:30:00")
         collect(aws)
-        self.assertEqual(order, ["sent", "PutRequest", "PutRequest", "DeleteRequest", "DeleteRequest"])
+        self.assertEqual(order, ["PutRequest", "PutRequest", "sent", "PutRequest", "PutRequest", "DeleteRequest", "DeleteRequest"])
 
     def test_a_failed_root_sign_in_does_not_say_that_root_is_signed_in(self):
         (text,) = self.told(sign_in("ConsoleLogin", "Failure", errorMessage="Failed authentication"))
@@ -1119,6 +1116,185 @@ class Review(Base):
         self.assertNotIn('"off"', text)
 
 
+class SecondReview(Base):
+    def test_one_run_at_a_time_and_what_waits_is_not_given_up(self):
+        function = block("aws_lambda_function", "family_watch_accounts")
+        self.assertIn("reserved_concurrent_executions = 1\n", function)
+        self.assertIn("maximum_event_age_in_seconds = 21600", block("aws_lambda_function_event_invoke_config", "family_watch_accounts"))
+        timeout = int(re.search(r"timeout\s+= (\d+)", function)[1])
+        every = {"minutes": 60, "minute": 60, "hour": 3600, "day": 86400}
+        runs = re.findall(r'= "rate\((\d+) (\w+)\)"', TF)
+        self.assertEqual(len(runs), 3)
+        self.assertLess(sum(timeout / (int(n) * every[unit]) for n, unit in runs), 0.5)  # the files get most of the time
+
+    def test_a_count_without_its_words_is_still_said(self):
+        aws = Aws()
+        hour = int(NOW[0].timestamp()) // 3600
+        for name, row in (("a", {"more": 3}), ("b", None)):
+            aws.table[("tries", f"production#{hour - 1}#{name}")] = {
+                "pk": {"S": "tries"}, "sk": {"S": f"production#{hour - 1}#{name}"}, **({"row": {"S": json.dumps(row)}} if row else {})}
+        self.assertEqual(collect(aws), "done")
+        (text,) = texts(aws)
+        self.assertIn("Somebody we cannot name tried 3 more times", text)
+        self.assertFalse([k for k in aws.table if k[0] == "tries"])
+        aws = Aws()
+        arrive(aws, record("CreateRole", errorCode="AccessDenied"))
+        (row,) = [v for k, v in aws.table.items() if k[0] == "tries"]
+        self.assertEqual(int(row["expires"]["N"]) - int(NOW[0].timestamp()), 14 * 86400)
+
+    def test_a_flood_holds_up_no_real_change_and_costs_little(self):
+        flood = [record("DeleteRole", eid=f"f-{n}", errorCode="AccessDenied") for n in range(3000)]
+        aws = Aws(announced=[announcement()])
+        with mock.patch.object(acc, "single", wraps=acc.single) as built:
+            arrive(aws, *flood, record("StopLogging", "cloudtrail", eid="real", asked={}))
+        self.assertEqual(built.call_count, 2)  # words only for what is published
+        self.assertIn("STOPPED AWS's record", texts(aws)[0])
+        self.assertEqual(len(aws.sent), 2)  # the change, then the first of the flood
+        self.assertEqual(aws.asked_history, 1)
+        self.assertLess(len(aws.calls), 180, aws.calls[:10])  # 31 lookups' batches and 120 of notes, not one a record
+        self.assertEqual(len([k for k in aws.table if k[0] == "sent"]), 3001)
+
+    def test_one_reading_of_the_announcements_for_a_run(self):
+        aws = Aws()
+        arrive(aws, *[record("CreateRole", eid=f"e-{n}") for n in range(20)])
+        self.assertEqual((len(aws.sent), aws.asked_history), (20, 1))
+
+    def test_each_new_thing_tried_is_said_up_to_five_and_then_counted(self):
+        def tried(n, name, call="DeleteRole"):
+            return record(call, eid=f"{call}-{name}-{n}", asked={"roleName": name}, errorCode="AccessDenied")
+        aws = Aws()
+        arrive(aws, tried(1, "a"), tried(2, "b"), tried(3, "a"), tried(4, "c"))
+        self.assertEqual([re.search(r'the role "(\w+)"', t)[1] for t in texts(aws)], ["a", "b", "c"])
+        arrive(aws, *[tried(5, name) for name in "defghijklm"], tried(6, "a", "PutRolePolicy"), n=2)
+        self.assertEqual(len(aws.sent), 5)  # d and e, and no more this hour
+        clock_at("21:00:00")
+        aws.sent.clear()
+        collect(aws)
+        (text,) = texts(aws)
+        self.assertIn('tried 10 more times in Family\'s production account, in the hour from Monday 28 December at 12:00 Pacific time, '
+                      'at 9 things: "a", "f", "g", "h", "i" and 4 others. The first of these was to delete the role "a".', text)
+
+    def test_a_refusal_that_says_nothing_of_the_call_is_told_apart_by_what_aws_names(self):
+        aws = Aws()
+        arrive(aws, *[record("DeleteRole", eid=name, asked=None, errorCode="AccessDenied",
+                             errorMessage=f"not authorized on resource: arn:aws:iam::{PROD}:role/{name}") for name in ("a", "b")])
+        self.assertEqual(len(aws.sent), 2)
+
+    def test_messages_that_will_not_go_are_left_for_the_next_try(self):
+        aws = Aws(broken=("publish",))
+        tries = []
+        real = aws.publish
+        aws.publish = lambda **kw: tries.append(kw) or real(**kw)
+        with self.assertRaises(RuntimeError):
+            arrive(aws, *[record("DeleteRole", eid=f"f-{n}", errorCode="AccessDenied") for n in range(100)])
+        self.assertEqual((len(tries), [k for k in aws.table if k[0] == "sent"]), (3, []))
+
+    def test_taking_root_s_powers_from_the_main_account_is_told_once(self):
+        def taking(account_id, **more):
+            event = from_main(name="AssumeRoot", code="", eid="main-1", **more)
+            detail = event["detail"]
+            del detail["errorMessage"]
+            detail.update(requestParameters={"targetPrincipal": account_id}, errorCode=None)
+            return event
+        for named in (PROD, f"arn:aws:iam::{PROD}:root"):
+            aws = Aws()
+            acc.handler(taking(named), make=aws)
+            (text,) = texts(aws)
+            self.assertIn("(in the main account) took on the root user's powers in Family's production account", text)
+        # and the account's own record of the same taking, under another id, says nothing more
+        session = caller("AROAEXAMPLE", "s")
+        arrive(aws, record("AssumeRoot", "sts", session, eid="member-1", asked={"targetPrincipal": PROD}))
+        self.assertEqual(len(aws.sent), 1)
+        for other in (record("AssumeRoot", "sts", session, eid="m-2", at="20:06:00", asked={"targetPrincipal": PROD}),
+                      record("AssumeRoot", "sts", caller("AROAEXAMPLE", "t"), eid="m-3", asked={"targetPrincipal": PROD})):
+            arrive(aws, other)
+        self.assertEqual(len(aws.sent), 3)
+        arrive(aws, record("AssumeRoot", "sts", session, eid="m-4", asked={"targetPrincipal": BACK}), account=BACK)
+        self.assertEqual(len(aws.sent), 4)
+
+    def test_a_call_made_on_a_jumpbox_is_said_to_be_the_jumpbox_s(self):
+        (text,) = self.told(record("AssumeRoot", "sts", caller(), asked={"targetPrincipal": PROD}))
+        self.assertTrue(text.startswith("The owner's jumpbox took on the root user's powers"), text)
+        self.assertNotIn("not on one", text)
+
+    def test_a_table_that_can_be_read_but_not_written_repeats_once_an_hour(self):
+        aws = Aws()
+        arrive(aws, record("CreateRole", identity=APPLY))
+        aws.batch_write_item = busy
+        def at(time):
+            clock_at(time)
+            collect(aws)
+            return len(aws.sent)
+        self.assertEqual([at(t) for t in ("20:30:00", "20:35:00", "21:25:00")], [1, 1, 1])
+        self.assertEqual(at("21:31:00"), 2)
+        # the mark in the table holds it too, for a new copy of the function
+        clock_at("20:06:00")
+        aws = Aws()
+        arrive(aws, record("CreateRole", identity=APPLY))
+        aws.batch_write_item = lambda RequestItems: (
+            Aws.batch_write_item(aws, RequestItems)
+            if next(iter(RequestItems.values()))[0].get("PutRequest", {}).get("Item", {}).get("pk") == {"S": "sending"} else busy())
+        clock_at("20:30:00")
+        collect(aws)
+        acc.SENDING.clear()
+        clock_at("20:35:00")
+        collect(aws)
+        self.assertEqual(len(aws.sent), 1)
+
+    def test_a_send_that_failed_is_tried_again_at_once(self):
+        aws = Aws()
+        arrive(aws, record("CreateRole", identity=APPLY))
+        aws.broken = {"publish"}
+        clock_at("20:30:00")
+        self.assertEqual(collect(aws), "failed")
+        self.assertFalse([k for k in aws.table if k[0] == "sending"])
+        aws.broken = set()
+        clock_at("20:35:00")
+        self.assertEqual((collect(aws), len(aws.sent)), ("done", 1))
+
+    def test_a_count_is_not_said_every_five_minutes_either(self):
+        aws = Aws()
+        arrive(aws, *[record("CreateRole", eid=f"e-{n}", errorCode="AccessDenied") for n in range(3)])
+        aws.sent.clear()
+        aws.batch_write_item = busy
+        clock_at("21:00:00")
+        collect(aws)
+        clock_at("21:05:00")
+        collect(aws)
+        self.assertEqual(len(aws.sent), 1)
+        clock_at("20:06:00")
+        aws = Aws()
+        arrive(aws, *[record("CreateRole", eid=f"e-{n}", errorCode="AccessDenied") for n in range(3)])
+        aws.broken = {"publish"}
+        clock_at("21:00:00")
+        self.assertEqual(collect(aws), "failed")
+        aws.broken = set()
+        aws.sent.clear()
+        clock_at("21:05:00")
+        collect(aws)
+        self.assertEqual(len(aws.sent), 1)
+
+    def test_a_send_begun_and_never_finished_loses_nothing(self):
+        aws = Aws()
+        arrive(aws, *[record("CreateRole", eid=f"e-{n}", errorCode="AccessDenied") for n in range(3)])
+        arrive(aws, record("CreateRole", identity=APPLY, eid="apply"), n=2)
+        aws.sent.clear()
+        clock_at("21:00:00")
+        counted = next(k[1] for k in aws.table if k[0] == "tries")
+        acc.begin(aws, [counted, "apply"])  # and there the run ends
+        clock_at("21:05:00")
+        collect(aws)
+        self.assertEqual(aws.sent, [])
+        clock_at("22:01:00")
+        collect(aws)
+        self.assertEqual(len(aws.sent), 2)
+
+    def test_an_odd_record_is_counted_like_any_other(self):
+        aws = Aws()
+        arrive(aws, record("CreateRole", asked="not a dictionary", errorCode="AccessDenied"))
+        self.assertEqual(len(aws.sent), 1)
+
+
 def matches(pattern, event):
     """What these EventBridge patterns use: lists of values, wildcard, exists and $or."""
     for key, wanted in pattern.items():
@@ -1163,6 +1339,10 @@ class MainAccountRules(unittest.TestCase):
         del done["detail"]["errorCode"]
         for event in (done, from_main("family-terraform", "100000000002"), from_main("family-prod-task"), {**from_main(), "source": "aws.iam"}):
             self.assertFalse(matches(pattern, event), event)
+        # a taking of root's powers that AWS allowed, of either account however it is named, and of no other
+        for named in (PROD, BACK, f"arn:aws:iam::{PROD}:root"):
+            self.assertTrue(matches(pattern, {**done, "detail": {"eventName": "AssumeRoot", "requestParameters": {"targetPrincipal": named}}}), named)
+        self.assertFalse(matches(pattern, {**done, "detail": {"eventName": "AssumeRoot", "requestParameters": {"targetPrincipal": STRANGE}}}))
 
     def test_the_rules_and_where_what_they_miss_waits(self):
         for name in ("family_watch_tries_east", "family_watch_tries_home", "family_watch_tries"):
