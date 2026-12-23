@@ -337,7 +337,7 @@ locals {
       {
         Sid       = "TheWayToTheOwnerStays"
         Effect    = "Deny"
-        Action    = ["sns:AddPermission", "sns:DeleteTopic", "sns:RemovePermission", "sns:SetTopicAttributes", "sns:Subscribe", "sns:Unsubscribe"]
+        Action    = ["sns:AddPermission", "sns:DeleteTopic", "sns:PutDataProtectionPolicy", "sns:RemovePermission", "sns:Set*", "sns:Subscribe", "sns:Unsubscribe"]
         Resource  = "arn:aws:sns:${var.region}:${var.account_id}:family-alerts*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
