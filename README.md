@@ -319,14 +319,18 @@ Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identit
 
 4. Run dolphin-labs' `deploy-family-identity` workflow again. Its check now runs against the hostname and fails closed.
 
-**Later, before dolphin-labs opens the first route there:** the key that people's app tokens are signed with. First look whether
-dolphin-labs' deploy check on `main` knows it; before that, loading it would stop every deploy of the service:
+**Later, before dolphin-labs opens the first route there:** the key that people's app tokens are signed with, beside the federation
+key, which stays as it is.
 
 ```bash
-gh api repos/dolphin-labs-hq/dolphin-labs/contents/services/identity/scripts/deploy-check.mjs -H 'Accept: application/vnd.github.raw' | grep -c APP_TOKEN_KEY   # not 0
-node scripts/family-identity-stage-key.mjs app-token   # beside the federation key, which stays as it is
-scripts/workers-stage-secrets.sh family-identity
+node scripts/family-identity-stage-key.mjs app-token &&
+  scripts/workers-stage-secrets.sh family-identity &&
+  npx --yes wrangler@4.147.0 secret list --name family-identity-stage   # names only: both keys
 ```
+
+The first command makes nothing while the service that is deployed doesn't know the key yet, since its check would then refuse every later
+deploy, nor while a deploy is running, which could lose it. Then try again later. If a deploy started in between, list the names again after it,
+and load again if one is missing.
 
 It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 

@@ -44,8 +44,27 @@ export async function make(run = aws) {
 /** The service's app-token key (dolphin-labs services/identity/src/token.ts): `kid:` and an Ed25519 seed in hex. */
 export const newAppTokenKey = () => `family-stage-${new Date().toISOString().slice(0, 10)}:${randomBytes(32).toString("hex")}`;
 
+const REPO = "repos/dolphin-labs-hq/dolphin-labs";
+const DEPLOY = "deploy-family-identity";
+const gh = (args) => spawnSync("gh", ["api", ...args], { encoding: "utf8" });
+
+/**
+ * Why the Worker may not hold an app-token key yet, or null. The deploy's check refuses a Worker with a secret it doesn't know,
+ * and a secret loaded while a deploy uploads can be lost. The tag is on the commit that was last deployed.
+ */
+export function tooEarly(ask = gh) {
+  const check = ask([`${REPO}/contents/services/identity/scripts/deploy-check.mjs?ref=release/${DEPLOY}`, "-H", "Accept: application/vnd.github.raw"]);
+  if (check.status !== 0) return `could not read the deployed service's check: ${check.stderr.trim()}`;
+  if (!/^const APP_TOKEN_KEY = "APP_TOKEN_KEY";$/m.test(check.stdout)) return "the service that is deployed does not know APP_TOKEN_KEY yet, and would refuse every later deploy";
+  const runs = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=20`, "--jq", '[.workflow_runs[] | select(.status != "completed")] | length']);
+  if (runs.status !== 0) return `could not see whether a deploy is running: ${runs.stderr.trim()}`;
+  return runs.stdout.trim() === "0" ? null : `a ${DEPLOY} run is going on: wait for its end`;
+}
+
 /** Stores an app-token key beside the federation key, which it reads and puts back as it is. Unless there is one. */
-export async function addAppToken(run = aws) {
+export async function addAppToken(run = aws, early = tooEarly) {
+  const why = early();
+  if (why) throw new Error(`${why}; nothing was made`);
   const got = run(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
   if (got.status !== 0) throw new Error(`could not read ${CONTAINER}: ${got.stderr.trim()}`);
   let held;

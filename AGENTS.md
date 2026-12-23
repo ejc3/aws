@@ -2401,8 +2401,9 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` too, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
   staging's Family, so both exist in the container and the Worker only.
-- **`APP_TOKEN_KEY` is made and loaded only once dolphin-labs' `services/identity/scripts/deploy-check.mjs` on `main` names it.** An
-  older check refuses every deploy of a Worker that holds a secret it doesn't know.
+- **`APP_TOKEN_KEY` is made and loaded only once the service that is deployed names it** in its `scripts/deploy-check.mjs` (tag
+  `release/deploy-family-identity` in dolphin-labs), and while no deploy runs. The key script holds to that: an older check refuses every
+  deploy of a Worker that holds a secret it doesn't know.
 - **The check's service token** opens this hostname and no other.
 
 ### The Family key broker (family-key-broker.tf, modules/family-key-broker)
