@@ -128,6 +128,8 @@ locals {
           "ses:CreateConfigurationSetEventDestination",
           "ses:PutAccountVdmAttributes",
           "ses:PutConfigurationSetVdmOptions",
+          "ses:SetIdentityHeadersInNotificationsEnabled",
+          "ses:SetIdentityNotificationTopic",
           "ses:UpdateConfigurationSetEventDestination",
         ]
         Resource  = "*"
@@ -190,8 +192,10 @@ locals {
         "ses:DescribeActiveReceiptRuleSet",
         "ses:GetConfigurationSet",
         "ses:GetConfigurationSetEventDestinations",
+        "ses:GetIdentityNotificationAttributes",
         "ses:ListArchives",
         "ses:ListConfigurationSets",
+        "ses:ListIdentities",
         "ses:ListIngressPoints",
         "ses:ListReceiptRuleSets",
         "ses:ListRelays",
@@ -406,7 +410,6 @@ resource "aws_lambda_function" "family_watch_accounts" {
       MAIL_REGION         = local.family_primary_region
       HEARTBEAT           = local.family_watch_heartbeat_name
       TABLE               = aws_dynamodb_table.family_watch_accounts.name
-      PEOPLE              = jsonencode({ (aws_iam_role.jumpbox_admin[0].name) = "the owner's jumpbox" })
     }
   }
   tags       = { Name = "family-watch-accounts-${each.key}" }

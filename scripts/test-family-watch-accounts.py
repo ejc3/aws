@@ -29,7 +29,7 @@ MGMT, PROD, BACK, STRANGE = "100000000001", "222222222222", "333333333333", "999
 BOOT = "FamilyAccountBootstrapRole"
 JUMP = "AROAEXAMPLEJUMPBOX"
 os.environ.update(
-    SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", PEOPLE=json.dumps({"example-jumpbox": "the owner's jumpbox"}),
+    SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", 
     ACCOUNTS=json.dumps({PROD: "production", BACK: "backup"}),
     APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"]}),
     JUMPBOX_ID=JUMP, JUMPBOXES=json.dumps(["i-primary", "i-second"]), TABLE="example-table", HEARTBEAT="example-heartbeat",
@@ -80,7 +80,7 @@ class Aws:
         self.destinations, self.receiving, self.active, self.manager = {}, {}, None, {}
         self.history, self.broken = list(announced), set(broken)  # names of services and of calls
         self.sets, self.archives, self.closed, self.assumed, self.made = sets or {}, list(archives), closed, [], []
-        self.shape, self.asked_history = {"ArchivingOptions": None}, 0
+        self.shape, self.asked_history, self.addresses = {"ArchivingOptions": None}, 0, {}
 
     def __call__(self, service, region=None, **keys):
         self.works(service)
@@ -174,6 +174,13 @@ class Aws:
 
     def get_configuration_set_event_destinations(self, ConfigurationSetName):
         return {"EventDestinations": self.destinations.get(ConfigurationSetName, [])}
+
+    def list_identities(self, NextToken=None):
+        names = sorted(self.addresses.get(self.account_now(), {}))
+        return {"Identities": names[:1], "NextToken": "n"} if len(names) > 1 and not NextToken else {"Identities": names[1:] if NextToken else names}
+
+    def get_identity_notification_attributes(self, Identities):
+        return {"NotificationAttributes": {name: self.addresses[self.account_now()][name] for name in Identities}}
 
     def list_archives(self, NextToken=None):
         return {"Archives": [a for where, a in self.archives if where == self.account_now()]}
@@ -292,6 +299,10 @@ def rows(aws):
 class Base(unittest.TestCase):
     def setUp(self):
         clock_at("20:06:00")
+        self.paused = []
+        patch = mock.patch.object(acc.time, "sleep", self.paused.append)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def one(self, aws):
         (message,) = aws.sent
@@ -386,10 +397,20 @@ class Words(Base):
         linked["sessionContext"]["sessionIssuer"]["arn"] = f"arn:aws:iam::{PROD}:role/aws-service-role/example.amazonaws.com/AWSServiceRoleForExample"
         for who, more in ((SERVICE, {}), (linked, {}), ({"invokedBy": "example.amazonaws.com"}, {}), (STRANGER, {"eventType": "AwsServiceEvent"})):
             self.assertEqual(self.told(record("CreateRole", identity=who, **more)), [], who)
-        self.assertEqual(self.told(assume(identity=SERVICE)), [])
+        self.assertEqual(self.told(assume("AWSReservedSSO_Example_0", SERVICE)), [])
+        # but none has a reason to take on an applying role: that is somebody it let in
+        (text,) = self.told(assume(identity=SERVICE))
+        self.assertIn("Something let in through an AWS service (example.amazonaws.com) took on the role \"family-prod-terraform\"", text)
         self.assertEqual(len(self.told(record("CloseAccount", "organizations", SERVICE))), 1)
         # a service that acts with a person's session is that person acting
         self.assertEqual(len(self.told(record("CreateRole", identity={**STRANGER, "invokedBy": "cloudformation.amazonaws.com"}))), 1)
+
+    def test_a_role_there_with_the_jumpbox_s_name_is_not_the_jumpbox(self):
+        """Anybody who can make roles there can call one that."""
+        (text,) = self.told(record("CreateRole", identity=role("jumpbox-admin-role")))
+        self.assertIn('Somebody using "jumpbox-admin-role" made a new role', text)
+        self.assertEqual(watch.PEOPLE, {})
+        self.assertNotIn("PEOPLE", TF)
 
     def test_taking_on_an_applying_role_is_quiet_only_from_a_jumpbox(self):
         for session in ("i-primary", "i-second"):
@@ -871,6 +892,28 @@ class Sender(Base):
         for words in ("made a new role", "deleted the role", "tried to delete"):
             self.assertIn(words, rest)
 
+    def test_a_note_nobody_knows_the_end_of_holds_nothing_back(self):
+        """Stored, but the answer never came: nothing was sent, so the next run sends it."""
+        aws, put = Aws(), Aws.put_item
+        arrive(aws, record("StopLogging", "cloudtrail", asked={}))
+
+        def lost(TableName, Item, **more):
+            put(aws, TableName, Item, **more)
+            aws.put_item = lambda **kw: put(aws, **kw)
+            raise ReadTimeoutError()
+        aws.put_item = lost
+        self.assertEqual(runs(aws, 60), [5])
+
+    def test_what_is_grave_goes_at_once_and_is_never_expected_from_an_apply_either(self):
+        for taken in ([assume()], []):
+            clock_at("20:06:00")
+            aws = Aws(announced=[announcement()])
+            arrive(aws, *taken, change(1), {**change(2, name="StopLogging"), "eventSource": "cloudtrail.amazonaws.com"})
+            send(aws)
+            self.assertIn("something SERIOUS done in production. Nobody announced this", self.one(aws)[0])
+            self.assertIn(f'Somebody using the applying role "{BOOT}" STOPPED', texts(aws)[0])
+            self.assertNotIn("role-1", texts(aws)[0])
+
     def test_a_send_nobody_knows_the_end_of_is_not_repeated_within_the_hour(self):
         aws = Aws()
         arrive(aws, record("CreateRole"))
@@ -975,6 +1018,38 @@ class Logs(Base):
 
 
 class Mail(Base):
+    def test_one_failed_call_is_no_message(self):
+        """AWS answers some of these calls once a second only."""
+        aws, tries = Aws(), []
+
+        def busy():
+            tries.append(1)
+            if len(tries) in (1, 2):
+                raise Failed("Throttling")
+            return {}
+        aws.describe_active_receipt_rule_set = busy
+        self.assertEqual(self.look(aws), [])
+        self.assertEqual(self.paused, [20, 20])
+        # calls that hang: said after the first try, while there is time to say it
+        self.paused.clear()
+        aws = Aws(closed=("arn:example:prod-reader",))
+        with mock.patch.object(acc.time, "monotonic", iter(range(0, 1000, 61)).__next__):
+            acc.sender({"mail": "production"}, make=aws)
+        self.assertIn("couldn't look into Family's production account", self.one(aws)[1])
+        self.assertEqual(self.paused, [])
+
+    def test_the_older_way_of_reporting_on_mail(self):
+        aws = Aws()
+        aws.addresses = {"production": {"a.example": {"BounceTopic": "arn:example:bounces", "HeadersInBounceNotificationsEnabled": False, "ForwardingEnabled": True},
+                                        "b.example": {"DeliveryTopic": "arn:example:all", "HeadersInDeliveryNotificationsEnabled": True}},
+                         "staging": {"c.example": {"ComplaintTopic": "arn:example:heads", "HeadersInComplaintNotificationsEnabled": True},
+                                     "d.example": {"DeliveryTopic": "arn:example:who", "HeadersInDeliveryNotificationsEnabled": False}}}
+        first, second = self.look(aws)
+        self.assertNotIn("a.example", first)
+        self.assertIn('the sending address "b.example" reports each delivery to "all", naming who it was for and the subject', first)
+        self.assertIn('"c.example" reports each complaint to "heads", naming who it was for and the subject', second)
+        self.assertIn('"d.example" reports each delivery to "who", naming who it was for\n', second)
+
     def look(self, aws):
         for account in ("production", "staging"):
             acc.sender({"mail": account}, make=aws)
@@ -1114,7 +1189,8 @@ class Policies(unittest.TestCase):
         self.assertTrue(self.refused(self.copies, self.arn(BOOT), "ses:CreateConfigurationSet", archive))
 
     def test_reports_about_mail_are_the_applies_alone_in_staging_too(self):
-        for action in ("CreateConfigurationSetEventDestination", "UpdateConfigurationSetEventDestination", "PutAccountVdmAttributes", "PutConfigurationSetVdmOptions"):
+        for action in ("CreateConfigurationSetEventDestination", "UpdateConfigurationSetEventDestination", "PutAccountVdmAttributes", "PutConfigurationSetVdmOptions",
+                       "SetIdentityNotificationTopic", "SetIdentityHeadersInNotificationsEnabled"):
             for name in ("family-task", "family-prod-task", "example-role"):
                 self.assertTrue(self.refused(self.copies, self.arn(name), f"ses:{action}"), (name, action))
             for name in (BOOT, "family-prod-terraform", "family-terraform", "OrganizationAccountAccessRole"):
@@ -1201,8 +1277,8 @@ class Wiring(unittest.TestCase):
             self.assertRegex(block("aws_iam_role", f"family_watch_{name}"), r"depends_on\s+= \[aws_s3_bucket_notification\.security_audit\]")
         given = re.search(r"family_watch_mail_read_policy = jsonencode\((.*?)\n  \}\)", TF, re.S)[1]
         self.assertEqual(re.findall(r'"(\w+:\w+)"', given), [
-            "ses:DescribeActiveReceiptRuleSet", "ses:GetConfigurationSet", "ses:GetConfigurationSetEventDestinations", "ses:ListArchives",
-            "ses:ListConfigurationSets", "ses:ListIngressPoints", "ses:ListReceiptRuleSets", "ses:ListRelays", "ses:ListRuleSets"])
+            "ses:DescribeActiveReceiptRuleSet", "ses:GetConfigurationSet", "ses:GetConfigurationSetEventDestinations",
+            "ses:GetIdentityNotificationAttributes", "ses:ListArchives", "ses:ListConfigurationSets", "ses:ListIdentities", "ses:ListIngressPoints", "ses:ListReceiptRuleSets", "ses:ListRelays", "ses:ListRuleSets"])
 
     def test_the_zip_is_both_files_and_nothing_is_copied(self):
         self.assertRegex(TF, r'filename = "index.py"\s+content  = file\("\$\{path.module\}/scripts/family-watch-accounts.py"\)')

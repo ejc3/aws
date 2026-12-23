@@ -48,6 +48,7 @@ MAIL_REGION = os.environ.get("MAIL_REGION", "")
 HEARTBEAT = os.environ.get("HEARTBEAT", "")  # the name of the role without rights, in both accounts
 TABLE = os.environ.get("TABLE", "")
 QUIET, HOUR, KEPT = 15 * 60, 3600, 14 * 86400
+LOOKS, PAUSE = 3, 20  # how often the daily look is tried in one run, and the seconds between: AWS answers some of its calls once a second
 MOST = 6  # messages an hour for one account
 LARGEST = 3000  # rows in one message: what an hour's messages held is noted in one item of the table, of 400 KB at most
 SHOWN, TARGETS = 15, 5
@@ -217,7 +218,7 @@ def judge(record, account):
         matters = applies or role is not None and role.startswith(SSO_ROLE)
         if role and not matters and not root or not role and not failed:
             return quiet
-        if by_itself(record, identity) or ours and not refused:
+        if by_itself(record, identity) and not applies or ours and not refused:  # no service has a reason to take on an applying role
             return quiet
         if failed and not refused and ours:
             return None
@@ -229,7 +230,7 @@ def judge(record, account):
     applier = applying(identity, account)
     if failed and not refused and not leaving and (applier or jumpbox(identity)):
         return None  # it changed nothing, and Terraform tries again
-    found["apply"] = applier and changes and not failed and not leaving
+    found["apply"] = applier and changes and not failed and name not in GRAVE  # that is told at once, and never as expected
     return found
 
 
@@ -279,6 +280,8 @@ def actor(record, account):
         return f'Somebody using the applying role "{issuer(identity)["userName"]}"'
     if jumpbox(identity):
         return "The owner's jumpbox"
+    if identity.get("type") == "AWSService":
+        return f"Something let in through an AWS service ({identity.get('invokedBy') or 'AWS does not say which'})"
     if identity.get("type") == "AWSAccount":
         role, _, session = str(identity.get("principalId") or "").partition(":")
         if JUMPBOX_ID and role == JUMPBOX_ID:
@@ -502,9 +505,14 @@ def tell(account, make):
         if not rows or not due[kind]:
             return
         subject, text = compose(account, kind, rows, make)
-        sends.append({"at": stamp, "kind": kind, "rows": [row["id"] for row in rows]})
+        entry = {"at": stamp, "kind": kind, "rows": [row["id"] for row in rows]}
         try:
-            put(table, noted, sends)
+            put(table, noted, [*sends, entry])
+        except Exception:
+            put(table, noted, sends)  # it may be there without an answer, and nothing went
+            raise
+        sends.append(entry)
+        try:
             make("sns").publish(TopicArn=TOPIC, Subject=subject[:100], Message=text)
         except Exception as error:
             if "ReadTimeout" not in watch.why(error):  # then it may have gone, and waits an hour; else it goes at the next run
@@ -565,16 +573,36 @@ def copies(account, make):
                                    (manager.list_relays, "Relays", "RelayName", "a relay that passes mail to another server"),
                                    (manager.list_ingress_points, "IngressPoints", "IngressPointName", "a way for mail to come in")):
         found += [f"there is {what}, called {short(one.get(label))}" for one in pages(call, key)]
+    names = pages(receiving.list_identities, "Identities")
+    for some in (names[n:n + 100] for n in range(0, len(names), 100)):
+        for name, told in receiving.get_identity_notification_attributes(Identities=some)["NotificationAttributes"].items():
+            for kind in ("Bounce", "Complaint", "Delivery"):
+                if told.get(f"{kind}Topic") and (kind == "Delivery" or told.get(f"HeadersIn{kind}NotificationsEnabled")):
+                    found.append(f"the sending address {short(name)} reports each {kind.lower()} to {short(told[f'{kind}Topic'].rsplit(':', 1)[-1])}, "
+                                 "naming who it was for" + (" and the subject" if told.get(f"HeadersIn{kind}NotificationsEnabled") else ""))
     for archive in pages(manager.list_archives, "Archives"):
         going = ", which is being deleted and still holds what it kept" if archive.get("ArchiveState") == "PENDING_DELETION" else ""
         found.append(f"there is a store of mail copies called {short(archive.get('ArchiveName'))}{going}")
     return found
 
 
+def look(account, make):
+    """Tried again while there is time: a run that Lambda ends says nothing."""
+    began = time.monotonic()
+    for left in range(LOOKS - 1, -1, -1):
+        try:
+            return copies(account, make)
+        except Exception as error:  # noqa: BLE001
+            if not left or time.monotonic() - began > 60:
+                raise
+            print(json.dumps({"looking again": account, "why": watch.why(error)}))
+            time.sleep(PAUSE)
+
+
 def mail(account, make):
-    """Says what it finds every time it looks, and says so if it can't look."""
+    """Says what it finds every time it looks, and says so if it can't look, tried three times."""
     try:
-        found = copies(account, make)
+        found = look(account, make)
         print(json.dumps({"looked for copies of mail": account, "found": len(found)}))
         if not found:
             return
