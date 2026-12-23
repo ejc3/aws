@@ -365,6 +365,29 @@ To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes
 switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
 `terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
 
+### Lights staging MCP
+
+`lights-mcp-stage.tf` prepares Lights' remote MCP Worker, `lights-mcp-stage` (dolphin-labs `apps/lights/mcp`), so that AI
+agents can use the staging site as the person who connects them.
+
+1. **Apply** (`lights_mcp_stage_enabled` is on). It creates the Access for SaaS (OIDC) application, which admits the family
+   allowlist (`cc_games_allowed`) only, the `lights-mcp-stage-oauth` KV namespace with its id as `LIGHTS_MCP_STAGE_KV_ID`
+   in dolphin-labs' main-only `cloudflare-deploy` environment, and `workers-stage/lights-mcp` (administration only, every
+   value Terraform's). Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false. Then
+   run `scripts/workers-stage-secrets.sh lights-mcp`. It refuses the load unless all eight names are present.
+3. Check the OAuth gate before routing: the application's only policy is `cc_games_allowed`, and a browser signed in
+   outside the allowlist is refused at the application's authorization URL.
+4. **`lights_mcp_stage_routed = true`**, apply. The hostname `lights-mcp-stage.dolphin-labs.dev` goes to the Worker, then an
+   exact-host Access bypass. The site's container gains `LIGHTS_MCP_URL`: run `scripts/workers-stage-secrets.sh lights`
+   after a site deploy has finished, and `/api/health` says `agentServer: on`.
+
+Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the site's "Connect an Agent" lists the
+houses of the person who signed in and no other.
+
+To withdraw it, set `lights_mcp_stage_routed = false`, apply, and load the site's secrets again. The first switch stays on
+once the Worker is bound to the KV namespace (`prevent_destroy`).
+
 ### Family production sign-in email
 
 A1 owns the `family-prod` account. A4 provisions its SES sending identity in
