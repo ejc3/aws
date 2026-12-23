@@ -1622,7 +1622,10 @@ dump is gone about 29 days after they asked, and an alarm leaves about a week. A
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
-with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. Before anything real is
+with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. The same switch gives
+the account a monthly budget of $10, which mails the owner at 80% spent and when the month looks like going over it. With
+everything on but the dumps themselves, the account comes to about $8, so the mail at 80% then comes in ordinary months. The number is
+raised in review for that, and again when the copies of the encryption keys come to this account. Before anything real is
 stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
 
 The RDS storage key decision remains open on
