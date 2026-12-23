@@ -1628,8 +1628,9 @@ production backup and recovery" and "Family key broker (A7)".
 | 12 | The erasure ledger (A5) | 6 | $0.50 | $91.60 | the table is written; its writer comes with O4 |
 | 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.60 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
 | 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $139.40 | #1545, its watcher is #1547 |
+| 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $159 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
 
-**With everything on, about $140 a month,** and more on top with time, size and use:
+**With steps 1 to 14 on, about $140 a month,** which is what the owner agreed to. Step 15 comes later and has its own yes. More comes on top with time, size and use:
 
 - each GB in a nightly dump, $1.70 a month, and each GB of the second Region's copy, about $0.10 to keep and $0.02 to send;
 - mails, $0.10 to $0.16 for a thousand;
@@ -1894,7 +1895,7 @@ Nobody can reach production yet. This is where the checks happen that need a run
   - each alarm of the app and the database has gone off once on purpose, and cleared.
 - **Cost:** about $40 on top of step 9, $13 of it for the sync server as a service of its own.
   The production account then comes to about $124. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months. The same pull request raises it to $200
-  (proposed; the owner says yes with this step), which mails at $160. That leaves room for one server at twice the size, 1 vCPU and 4 GB: about $20 more a month,
+  (proposed; the owner says yes with this step), which mails at $160. That leaves room for step 15, about $20 more a month,
   so about $144. If the size goes up again, so does the budget.
 - **Back:** `task_count = 0`. The data stays.
 
@@ -1923,6 +1924,24 @@ dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address it
 - **Cost:** $0 for the addresses, about $4.20 for the watcher, and $3.60 more with its second Region.
 - **Back:** the switch off, then `task_count = 0`: without the addresses nobody new gets in, but an open connection may last until the sync server stops.
   In an emergency stop the tasks first. Nothing is lost.
+
+### 15. Later: the sync server at twice the size
+
+Production starts with the sync server at 0.5 vCPU and 2 GB, as the owner approved it. That was measured to hold about 50 households connected at the same moment. This step takes it to
+1 vCPU and 4 GB.
+
+- **When,** whichever comes first:
+  - before Family is opened to everybody;
+  - 30 households are connected at the same moment;
+  - the alarm on its memory goes off: over 60 percent for 5 minutes (dolphin-labs-hq/dolphin-labs#8877, and its words in #1566).
+
+  The measurements and the threshold are in dolphin-labs' `docs/family/LOAD-TEST.md` and `PRODUCTION.md`, "Sizing" (dolphin-labs-hq/dolphin-labs#9156).
+- **How:** the size in dolphin-labs' production stack, in a reviewed change, applied from a jumpbox as in step 9. Nothing in this repository changes.
+- **Only the owner:** the yes, of its own.
+- **It works when** the server has the new size, everybody is connected again, and its memory is well under the alarm.
+- **Expect** live updates to stop while the server is replaced, as in a release.
+- **Cost:** $19.60 a month more. Step 13's budget has room for it. The size after that, 2 vCPU and 8 GB, is measured first, and the budget goes up with it.
+- **Back:** the smaller size, in the same way.
 
 ### What only the owner can do
 
@@ -1975,6 +1994,7 @@ sent to an agent or written in a message.
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
 | 14, or before staging's limit on new connections if that comes first | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
 | 14 | go through the launch list and say go | 30 minutes |
+| 15, later | say yes to the bigger sync server, about $20 a month more | 2 minutes |
 
 ## Family production backup and recovery
 
