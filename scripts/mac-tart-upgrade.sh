@@ -7,9 +7,10 @@
 #   scripts/mac-tart-upgrade.sh mini --back      the version before, kept beside it as ~/Applications/tart-previous.app
 #   scripts/mac-tart-upgrade.sh mini --back-from-silent     the same, for a VM that no longer answers
 #
-# Why: in Tart before 2.42.0 each `tart exec` leaves a connection open in the VM's process for good, and the process ends
-# when it can open no more (dolphin-labs-hq/dolphin-labs#7964). 2.42.0 closes them (cirruslabs/tart#1411). Not 2.43.0: there
-# `tart exec -i` drops a long input (cirruslabs/tart#1492), which mac-vm-setup.sh copies Xcode with.
+# Why: in Tart before 2.42.0 each `tart exec` leaves a connection open in the VM's process, for about two hours as seen
+# here, and the process ends when it can open no more (dolphin-labs-hq/dolphin-labs#7964). 2.42.0 closes it at once
+# (cirruslabs/tart#1411). Not 2.43.0: there `tart exec -i` drops a long input (cirruslabs/tart#1492), which
+# mac-vm-setup.sh copies Xcode with.
 #
 # Never during a CI job or a build: it exits 75 with nothing changed when a job runs in the VM, a build holds one of the
 # mini's slots, or the VM gives no answer. The new version is downloaded and checked before that look, and the look and

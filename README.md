@@ -2509,7 +2509,7 @@ ssh -o ProxyCommand='cloudflared access ssh --hostname %h' admin@skevh-mac-ssh.c
   slot or the VM gives no answer; `--check` only looks. The version before stays as `~/Applications/tart-previous.app`,
   and `--back` returns to it (`--back-from-silent` when the VM no longer answers). Its log on the mini is
   `~/Library/Logs/mac-tart-upgrade.log`; a second run finishes one that stopped halfway.
-  Before 2.42.0 every `tart exec` left a connection open in the VM's process, which ends when it can open no more
+  Before 2.42.0 every `tart exec` left a connection open in the VM's process for about two hours, and the process ends when it can open no more
   (dolphin-labs-hq/dolphin-labs#7964).
 - Inside each VM, its own connector as the guest's `admin` (`com.ccgames.mac-vm-<vm>.cloudflared`), keys-only sshd.
 
