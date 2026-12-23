@@ -1486,27 +1486,31 @@ production backup and recovery" and "Family key broker (A7)".
 | 6 | The store for nightly dumps (A5) | 2 | $3.80 | $12.70 | written |
 | 7 | The database's own storage key | the accounts (A1) | $2 | $14.70 | #1541 |
 | 8 | Two tunnels, with no public address yet (A3) | the accounts (A1) | $0.80 | $15.50 | written, sync's own is #1544 |
-| 9 | The app's stack, its task stopped (O3) | 3, 7, 8 | $71 | $86.50 | written in dolphin-labs; its alarms are dolphin-labs-hq/dolphin-labs#8877 |
-| 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $86.50 | written |
-| 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $90.50 | #1539 |
-| 12 | The erasure ledger (A5) | 6 | $1 | $91.50 | the table is written; its writer comes with O4 |
-| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.50 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
-| 14 | The public address (A3, W7) | 13, and the launch list | $7 | $138.50 | #1545, its watcher is #1547 |
+| 9 | The app's stack, its task stopped (O3) | 3, 7, 8 | $71.60 | $87.10 | written in dolphin-labs; its alarms are dolphin-labs-hq/dolphin-labs#8877 |
+| 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $87.10 | written |
+| 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $91.10 | #1539 |
+| 12 | The erasure ledger (A5) | 6 | $0.50 | $91.60 | the table is written; its writer comes with O4 |
+| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.60 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
+| 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $139.40 | #1545, its watcher is #1547 |
 
-**With everything on, about $140 a month,** and three things on top that depend on size and use:
+**With everything on, about $140 a month,** and more on top with time, size and use:
 
 - each GB in a nightly dump, $1.70 a month, and each GB of the second Region's copy, about $0.10 to keep and $0.02 to send;
 - mails, $0.10 to $0.16 for a thousand;
-- the copies of the encryption keys (#1525, #1526, #1528, #1532), about $6.50, once they come to production.
+- the copies of the encryption keys (#1525, #1526, #1528, #1532), about $6.50, once they come to production;
+- the yearly new material of three keys, each with its replica, up to $12 after two years (steps 6, 7 and 11);
+- cents that grow: each release's images ($0.10 for each GB) and the audit trail's record of the lock tables ($0.10 for 100,000 entries, in the
+  management account).
 
 **Why this order.** The alerts come first, so that what follows is watched. Mail comes next because Amazon takes days to answer.
 Steps 5 to 8 don't wait for each other. Step 11 can come as soon as production's identity service has an issuer. It and step 12
 have to be there before anybody's household is.
 
 Costs are computed, not measured. They are from AWS's price list for us-west-1 and us-west-2, read on 2026-12-23, and leave free
-allowances out. Step 9 is the database in two zones ($62), its storage ($5.50), its backups ($1) and six secrets ($2.40). Step 13 is the running
+allowances out. Step 9 is the database in two zones ($62), its storage ($5.50), its backups ($1), five secrets ($2) and
+its alarms (about $1, dolphin-labs-hq/dolphin-labs#8877). Step 13 is the running
 task and its address ($23), the calls that use the keys ($3) and the logs ($1), from PRODUCTION.md, section 8, and about $13 for the
-sync server as a service of its own (dolphin-labs-hq/dolphin-labs#8006). Step 14 is the watcher in two Regions. Cloudflare's Workers plan,
+sync server as a service of its own (dolphin-labs-hq/dolphin-labs#8006). Step 14 is the watcher, $4.20 in its first Region and $3.60 in its second. Cloudflare's Workers plan,
 $5 a month for the whole account, isn't in it.
 
 ### The same for every step
@@ -1672,7 +1676,7 @@ two runs: without the `production` block, which makes only the secrets' containe
   storage may grow to.
 - **It works when** the follow-up plan is empty, the service wants no task, and the database is in two zones with step 7's key.
 - **Its alarms** come with dolphin-labs-hq/dolphin-labs#8877 and send to step 1's topic.
-- **Cost:** about $71, though nothing runs: that is the database.
+- **Cost:** about $71.60, though nothing runs: nearly all of it is the database.
 - **Back:** the task stays stopped, and the database goes on costing. It refuses to be deleted, so ending it is a reviewed change of its own.
 
 ### 10. The database's copy in the second Region
@@ -1705,7 +1709,7 @@ us-west-2. With them come the role that uses them and the two tables with the lo
 - **It works when** the checks in "The Family key broker" and "The locks on Family's keys" (AGENTS.md) pass, in both Regions. Then the
   outputs go into the service's settings, by a pull request in dolphin-labs, and it says `wrapping: ok` and `locks: ok`.
 - **Only the owner:** the yes, the service's address (W1), and the confirmation mail.
-- **Cost:** $4 for the four keys, and cents for the tables. The copies of these keys (#1525, #1526, #1528, #1532) come after staging's
+- **Cost:** $4 for the four keys, up to $4 more after two years since one of them gets new material each year, and cents for the tables. The copies of these keys (#1525, #1526, #1528, #1532) come after staging's
   have been proved, for about $6.50 more.
 - **Back:** none. **It is never switched off again:** the keys, the role and the tables refuse it, because without them no household can be
   read.
@@ -1730,7 +1734,7 @@ It keeps the list of what people deleted, so that a restore doesn't bring it bac
   its offline copy is kept.
 - **It works when** a made-up deletion is written, can't be rewritten, and is in both Regions. That a restore from before the deletion
   leaves it out is part of the drill (W6).
-- **Cost:** about $1: the secret, and a table of a few megabytes. The backup account then comes to about $8.40 before any dumps, so its budget
+- **Cost:** about $0.50: the secret, and a table of a few megabytes. The backup account then comes to about $8 before any dumps, so its budget
   of $10 would mail at 80% in ordinary months. The same pull request raises it to $15.
 - **Back:** the table refuses to be deleted, and should never be.
 
@@ -1747,7 +1751,7 @@ Nobody can reach production yet. This is where the checks happen that need a run
   - the snapshot hold from step 5's list has been seen;
   - each alarm of the app and the database has gone off once on purpose, and cleared.
 - **Cost:** about $40 on top of step 9, $13 of it for the sync server as a service of its own.
-  The production account then comes to about $123. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months. The same pull request raises it to $170.
+  The production account then comes to about $124. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months. The same pull request raises it to $170.
 - **Back:** `task_count = 0`. The data stays.
 
 ### 14. The public address
@@ -1772,35 +1776,35 @@ dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address it
   - the watcher has been made to go off once, and has cleared.
 - **Only the owner:** the go, the token's new right, and the watcher's confirmation mail if its second Region isn't on yet.
 - **Expect** one message from the watcher that production isn't answering, and its end, while the new records spread.
-- **Cost:** $0 for the addresses, about $5 for the watcher, and $2 more with its second Region.
+- **Cost:** $0 for the addresses, about $4.20 for the watcher, and $3.60 more with its second Region.
 - **Back:** the switch off. Family is gone from outside within minutes, and nothing is lost.
 
 ### What only the owner can do
 
-**First, what it costs: about $138.50 a month with everything on.** Staging's own cost goes on beside it and isn't in this.
+**First, what it costs: about $140 a month with everything on.** Staging's own cost goes on beside it and isn't in this.
 
 | Part | A month | What it is |
 | --- | --- | --- |
 | Database | $68.60 | two zones, so that a second one takes over when the first fails; its storage and backups |
 | Tasks | $28.70 | the API with its sync server ($19.60), and what the sync server adds as a service of its own (about $9) |
-| Alarms and watching | $17.70 | alarms in three accounts, their measurements, and the watcher outside ($7 of it) |
-| Keys | $11 | eight keys, two of them for the database ($8), and an assumed million calls ($3). With few households the calls cost less |
+| Alarms and watching | $19.50 | alarms in three accounts, their measurements, and the watcher outside ($7.80 of it) |
+| Keys | $11 | eight keys, two of them for the database ($8), and an assumed million calls ($3). With few households the calls cost less. The keys' yearly new material adds up to $12 after two years |
 | Internet addresses | $7.30 | one for each of the two services |
-| Secrets | $4.20 | sign-in, sending, the tunnels, the ledger |
+| Secrets | $3.30 | sign-in, sending, the tunnels, the ledger |
 | Logs | $1 | |
 
 **What could wait or be smaller in the first weeks,** with only a few households:
 
 | Choice | Saves a month | What it costs |
 | --- | --- | --- |
-| Steps 9 to 14 only when the launch list is nearly done | $123, for each month they wait | nothing but time: the restore drill needs 8 days and Amazon's answer days, so begin about three weeks before |
-| The database in the next smaller size, still in two zones | $31 | half the memory (1 GB), as staging has. It may get slow under load. Going back up interrupts Family for about a minute |
-| The database in one zone | $33 | if it fails, Family is offline until it is restored, perhaps for hours, and the last 5 minutes may be lost. It can go to two zones later without a stop. Against the decision of 2026-12-01 |
+| Steps 9 to 14 only when the launch list is nearly done | $124, for each month they wait | nothing but time: the restore drill needs 8 days and Amazon's answer days, so begin about three weeks before |
+| The database in the next smaller size, still in two zones | $31 | half the memory (1 GB), as staging has. Under load it may get slow or cost extra, which eats into the saving. Going back up interrupts Family for about a minute. Against the decision of 2026-12-01 |
+| The database in one zone | $33 | if it fails, Family is offline until it is restored, perhaps for hours, and the last 5 minutes may be lost. Routine updates of the database stop Family for minutes too. It can go to two zones later without a stop. Against the decision of 2026-12-01 |
 | Both of these | $49 | both |
-| The sync server together with the API, in one service | $13 | each release interrupts everybody's live connection. Against the decision of 2026-12-22. Changing it later is a release |
-| The outside watcher from one Region | $2 | if that Region fails, nobody is watching from outside |
+| The sync server together with the API, in one service | $13 | each release takes Family offline for about two minutes. Against the decision of 2026-12-22. Separating them later takes it offline once more. To be chosen before step 8 |
+| The outside watcher from one Region | $3.60 | the one left is in Family's own Region: if that fails, Family and the watcher go together and nobody is told |
 
-All of the smaller ones together leave about $74. The database's three need a reviewed change first, because the code holds production to its size and
+All of the smaller ones together leave about $73. The database's three need a reviewed change first, because the code holds production to its size and
 its two zones. **Not on the list, because they protect people's data:** the keys, the nightly dumps, the copy in the second Region, the
 list of deletions, and the alarms. **Later,** once the size has proved right: a commitment to the database for a year saves $18 a month.
 
@@ -1812,7 +1816,7 @@ sent to an agent or written in a message.
 
 | When | What | How long |
 | --- | --- | --- |
-| before 9 | choose from the table above, or leave everything as decided | 5 minutes |
+| before 8 | choose from the table above, or leave everything as decided | 5 minutes |
 | each step | say yes to it, after the plan has been summed up | 2 minutes |
 | 1 | say that Family's existing Telegram bot and chat are to be used for alarms, or make a new bot and put its token into the secret on a jumpbox | 1 minute, or 10 |
 | 1, 2, 11, 14 | pass on the link from Amazon's confirmation mail, **without clicking it** (step 14 only if a new address is subscribed) | 2 minutes each |
