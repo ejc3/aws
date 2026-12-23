@@ -1731,7 +1731,7 @@ It keeps the list of what people deleted, so that a restore doesn't bring it bac
 - **It works when** a made-up deletion is written, can't be rewritten, and is in both Regions. That a restore from before the deletion
   leaves it out is part of the drill (W6).
 - **Cost:** about $1: the secret, and a table of a few megabytes. The backup account then comes to about $8.40 before any dumps, so its budget
-  of $10 would mail at 80% in ordinary months. Raise it in the same pull request, to the number the owner says.
+  of $10 would mail at 80% in ordinary months. The same pull request raises it to $15.
 - **Back:** the table refuses to be deleted, and should never be.
 
 ### 13. The first start, still without an address
@@ -1747,6 +1747,7 @@ Nobody can reach production yet. This is where the checks happen that need a run
   - the snapshot hold from step 5's list has been seen;
   - each alarm of the app and the database has gone off once on purpose, and cleared.
 - **Cost:** about $40 on top of step 9, $13 of it for the sync server as a service of its own.
+  The production account then comes to about $123. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months: raise it with this step.
 - **Back:** `task_count = 0`. The data stays.
 
 ### 14. The public address
@@ -1776,11 +1777,42 @@ dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address it
 
 ### What only the owner can do
 
-One line for each action. The minutes are estimates of the owner's own time, without the waiting. No key or token is ever
+**First, what it costs: about $138.50 a month with everything on.** Staging's own cost goes on beside it and isn't in this.
+
+| Part | A month | What it is |
+| --- | --- | --- |
+| Database | $68.60 | two zones, so that a second one takes over when the first fails; its storage and backups |
+| Tasks | $28.70 | the API with its sync server ($19.60), and what the sync server adds as a service of its own (about $9) |
+| Alarms and watching | $17.70 | alarms in three accounts, their measurements, and the watcher outside ($7 of it) |
+| Keys | $11 | eight keys, two of them for the database ($8), and an assumed million calls ($3). With few households the calls cost less |
+| Internet addresses | $7.30 | one for each of the two services |
+| Secrets | $4.20 | sign-in, sending, the tunnels, the ledger |
+| Logs | $1 | |
+
+**What could wait or be smaller in the first weeks,** with only a few households:
+
+| Choice | Saves a month | What it costs |
+| --- | --- | --- |
+| Steps 9 to 14 only when the launch list is nearly done | $123, for each month they wait | nothing but time: the restore drill needs 8 days and Amazon's answer days, so begin about three weeks before |
+| The database in the next smaller size, still in two zones | $31 | half the memory (1 GB), as staging has. It may get slow under load. Going back up interrupts Family for about a minute |
+| The database in one zone | $33 | if it fails, Family is offline until it is restored, perhaps for hours, and the last 5 minutes may be lost. It can go to two zones later without a stop. Against the decision of 2026-12-01 |
+| Both of these | $49 | both |
+| The sync server together with the API, in one service | $13 | each release interrupts everybody's live connection. Against the decision of 2026-12-22. Changing it later is a release |
+| The outside watcher from one Region | $2 | if that Region fails, nobody is watching from outside |
+
+All of the smaller ones together leave about $74. The database's three need a reviewed change first, because the code holds production to its size and
+its two zones. **Not on the list, because they protect people's data:** the keys, the nightly dumps, the copy in the second Region, the
+list of deletions, and the alarms. **Later,** once the size has proved right: a commitment to the database for a year saves $18 a month.
+
+**Proposed:** wait with steps 9 to 14, and leave the rest as decided. If it is to be smaller, then the smaller database in two zones, since
+that puts speed at risk and nobody's data.
+
+**Then, the actions.** One line for each. The minutes are estimates of the owner's own time, without the waiting. No key or token is ever
 sent to an agent or written in a message.
 
 | When | What | How long |
 | --- | --- | --- |
+| before 9 | choose from the table above, or leave everything as decided | 5 minutes |
 | each step | say yes to it, after the plan has been summed up | 2 minutes |
 | 1 | say that Family's existing Telegram bot and chat are to be used for alarms, or make a new bot and put its token into the secret on a jumpbox | 1 minute, or 10 |
 | 1, 2, 11, 14 | pass on the link from Amazon's confirmation mail, **without clicking it** (step 14 only if a new address is subscribed) | 2 minutes each |
@@ -1792,7 +1824,6 @@ sent to an agent or written in a message.
 | 9 | say how large the database's storage may grow at most | 2 minutes |
 | 11 | confirm the address of production's identity service | 1 minute |
 | 12 | make the key of the list of deletions, put it into its secret on a jumpbox, and say where a copy is kept | 15 minutes |
-| 12 | say what the backup account's monthly budget becomes ($15 is proposed) | 1 minute |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
 | 14 | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
 | 14 | go through the launch list and say go | 30 minutes |
