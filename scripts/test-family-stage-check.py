@@ -69,11 +69,18 @@ class GitHubTests(unittest.TestCase):
         self.assertIn("value         = local.family_stage_url", var)
         self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", var)
 
-    def test_the_websites_address_is_the_one_the_check_token_opens(self):
+    def test_the_two_calling_jobs_get_the_address_and_the_token_in_an_environment_with_nothing_else(self):
         var = block(TF, "github_actions_environment_variable", "family_stage_web_url")
         self.assertIn('variable_name = "FAMILY_STAGE_WEB_URL"', var)
-        self.assertIn('value         = "https://${local.family_stage_hostname}"', var)
-        self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", var)
+        self.assertIn('value         = "https://${local.family_stage_hostname}"', var)  # the host the token opens, and no path
+        secret = block(TF, "github_actions_environment_secret", "family_stage_web_check")
+        self.assertEqual(re.findall(r'(\w+)\s+= "(id|secret)"', secret), [("FAMILY_STAGE_ACCESS_CLIENT_ID", "id"), ("FAMILY_STAGE_ACCESS_CLIENT_SECRET", "secret")])
+        self.assertIn('each.value == "id" ? cloudflare_zero_trust_access_service_token.family_stage_check.client_id : cloudflare_zero_trust_access_service_token.family_stage_check.client_secret', secret)
+        self.assertIn("github_repository_environment_deployment_policy.family_stage_web_check_main", secret)
+        self.assertIn('branch_pattern = "main"', block(TF, "github_repository_environment_deployment_policy", "family_stage_web_check_main"))
+        self.assertIn("custom_branch_policies = true", block(TF, "github_repository_environment", "family_stage_web_check"))
+        everything = "\n".join(p.read_text() for p in ROOT.glob("*.tf"))
+        self.assertEqual(everything.count("= github_repository_environment.family_stage_web_check.environment"), 3)
 
     def test_only_the_deploy_environment_receives_the_private_fixture(self):
         source_policy = block(PEOPLE, "aws_secretsmanager_secret_policy", "people")
