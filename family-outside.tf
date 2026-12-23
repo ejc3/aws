@@ -18,16 +18,15 @@
 # THE DATABASE'S ACCESS RULES: /healthz also says whether they are as they were set (databaseRules; dolphin-labs #7803). Two
 # alarms of their own, so that the message says which it is: at once when they differ, and after 5 readings in a row in which
 # the API can't tell. While Family is away they stay as they are, and the alarm above speaks. Only "ok" clears the first.
+# An API that doesn't say the word counts as one that can't tell: it must be live there (dolphin-labs #8359) before the apply.
 #
 # COST: about $4 a month (6 metrics, 6 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
 
 locals {
   family_outside_site = "staging"
   family_outside_host = "family-sync-stage.dolphin-labs.dev"
-  # "required" once the API running there says databaseRules (dolphin-labs #8359): from then on, not saying it is an alarm too.
-  family_outside_rules = "optional"
   family_outside_targets = {
-    api = { path = "/healthz", status = 200, says = { family = "on" }, rules = local.family_outside_rules }
+    api = { path = "/healthz", status = 200, says = { family = "on" }, rules = true }
     # Any version number does: no plain request is a sync connection.
     sync = { path = "/sync/v1/connect", status = 404, says = { error = "Not Found", statusCode = 404 } }
   }

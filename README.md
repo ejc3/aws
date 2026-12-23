@@ -4273,12 +4273,11 @@ After the apply, look at `family-staging-not-answering` once: it must be OK with
 arrive it may send one ALARM and one recovery.
 
 The API also says whether its database's access rules are as they were set. Two more alarms read that:
-`family-staging-database-rules-differ` goes off at the first reading that they aren't, and `family-staging-database-rules-unclear`
-after 5 readings in a row, one a minute, in which the API couldn't tell. Minutes in which Family is away count for neither, so
-a release or an outage leaves both as they are. The first clears only when an API says `ok`; going back to an API that doesn't
-say anything leaves it on. Each may send one recovery at its first reading, which for the first is when the API on staging
-begins to say it. What to do is in dolphin-labs `docs/family/PRODUCTION.md`, "A database rule changed". Set `family_outside_rules` to `"required"` once the API on staging
-says it (dolphin-labs #8359): from then on, an API that doesn't say it counts as unclear.
+`family-staging-database-rules-differ` goes off at the first reading that they aren't, and
+`family-staging-database-rules-unclear` after 5 readings in a row, one a minute, in which the API couldn't tell or didn't
+say. Minutes in which Family is away count for neither, so a release or an outage leaves both as they are. The first clears
+only when an API says `ok`. Each may send one recovery at its first reading. What to do is in dolphin-labs
+`docs/family/PRODUCTION.md`, "A database rule changed".
 
 ## Backups, safety, and cost controls
 

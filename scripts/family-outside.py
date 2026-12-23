@@ -51,15 +51,13 @@ def ask(target, network):
     return (f"the answer's {', '.join(wrong)} is not as expected" if wrong else None), said
 
 
-def rules(target, said):
+def rules(said):
     """The metrics for what the API said of its database's access rules."""
     state = said.get("databaseRules")
     if state in ("ok", "differs"):
         return {"RulesUnclear": 0, "RulesDiffer": int(state == "differs")}
-    if state is None and target["rules"] != "required":  # an API from before it said so
-        return {"RulesUnclear": 0}
-    # Any other word means that nobody could look, "off" from an API that is on included. That says nothing about whether
-    # they differ, so a restart gives no all-clear.
+    # Any other word, or none, means that nobody could look; "off" from an API that is on too. That says nothing about
+    # whether they differ, so a restart gives no all-clear.
     return {"RulesUnclear": 1}
 
 
@@ -69,8 +67,8 @@ def handler(event, context=None):
         found = {}
         try:
             wrong, said = ask(target, network)
-            if not wrong and "rules" in target:
-                found = rules(target, said)
+            if not wrong and target.get("rules"):
+                found = rules(said)
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             wrong = f"{type(error).__name__}: {error}"
         print(json.dumps({
