@@ -23,3 +23,11 @@ output "pointer" {
 output "organization_policies" {
   value = { for policy in concat([aws_organizations_policy.guardrails], aws_organizations_policy.recovery, aws_organizations_policy.recovery_ledger) : policy.id => policy.name }
 }
+
+# The ids of the production tunnels, for the DNS records that open them (family-production-public.tf). Null while there is none.
+output "production_tunnels" {
+  value = {
+    api  = one(cloudflare_zero_trust_tunnel_cloudflared.production[*].id)
+    sync = one(cloudflare_zero_trust_tunnel_cloudflared.production_sync[*].id)
+  }
+}
