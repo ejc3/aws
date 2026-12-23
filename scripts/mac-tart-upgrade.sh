@@ -48,7 +48,7 @@ WAIT=${TART_UPGRADE_WAIT:-300}    # seconds for the guest to go down, and again 
 die() { echo "$1" >&2; exit "${2:-1}"; }
 busy() { die "not now: $1. Nothing was changed." 75; }
 version() { "$1/$BIN" --version; }
-vm_pid() { launchctl print "$LAUNCHD" 2>/dev/null | awk '$1 == "pid" { pid = $3 } END { print pid }'; }
+vm_pid() { launchctl print "$LAUNCHD" 2>/dev/null | awk '$1 == "pid" { pid = $3 } END { print pid }' || true; }
 open_files() { lsof -nP -p "$(vm_pid)" "$@" 2>/dev/null || true; }
 sockets() { open_files | grep -c unix || true; }
 # Whether the VM's process runs the Tart in app $1: by the file's number, which a rename keeps.
@@ -86,11 +86,12 @@ finish() {
   trap - EXIT
   [ -z "$new" ] || rm -rf -- "$new"
   case "$at" in
-    off)
-      if runners_on; then echo "The VM was not restarted; its runners take jobs again." >&2
+    off | down)
+      # Down, and the VM's process from before still there: it did not restart.
+      if [ "$at" = down ] && { [ $rc -eq 0 ] || [ -z "${before:-}" ] || ! kill -0 "$before" 2>/dev/null; }; then
+        [ $rc -eq 0 ] || echo "THE CI VM MAY BE DOWN. Its log: ~/Library/Logs/com.ejcampbell.tart.ci.log. Run this again to finish, or go back: --back, or --back-from-silent when the VM does not answer." >&2
+      elif runners_on; then echo "The VM was not restarted; its runners take jobs again." >&2
       else echo "THE CI VM'S RUNNERS ARE OFF and could not be put back. In the VM: launchctl bootstrap gui/\$(id -u) <each ~/Library/LaunchAgents/actions.runner.*.plist>" >&2; rc=1; fi ;;
-    down)
-      [ $rc -eq 0 ] || echo "THE CI VM MAY BE DOWN. Its log: ~/Library/Logs/com.ejcampbell.tart.ci.log. The way back: --back, or --back-from-silent when it does not answer." >&2 ;;
   esac
   exit $rc
 }
@@ -108,7 +109,7 @@ case "$MODE" in
       swap=
     else
       new=$(mktemp -d "$APPS/tart-new.XXXXXX")
-      curl -fsSL -o "$new/tart.tar.gz" "https://github.com/cirruslabs/tart/releases/download/$VERSION/tart.tar.gz" || die "the download failed"
+      curl -fsSL --connect-timeout 20 --max-time 600 -o "$new/tart.tar.gz" "https://github.com/cirruslabs/tart/releases/download/$VERSION/tart.tar.gz" || die "the download failed"
       echo "$SHA256  $new/tart.tar.gz" | shasum -a 256 -c - >/dev/null || die "the download is not the pinned one"
       tar -C "$new" -xzf "$new/tart.tar.gz" || die "the download does not unpack"
       codesign --verify --deep --strict "$new/tart.app" || die "the download's signature is broken"
@@ -116,7 +117,13 @@ case "$MODE" in
       printf '%s\n' "$signed" | grep -x "TeamIdentifier=$TEAM" >/dev/null || die "the download is not signed by $TEAM"
       [ "$(version "$new/tart.app")" = "$VERSION" ] || die "the download is not version $VERSION"
     fi ;;
-  --back*) [ -d "$OLD" ] || die "no $OLD to go back to" ;;
+  --back*)
+    if [ "$(version "$APP")" != "$VERSION" ]; then    # gone back already, wholly or halfway
+      if [ -n "$current" ] && runners_up; then echo "tart is $(version "$APP") already, the VM runs on it and its runners run"; exit 0; fi
+      swap=
+    else
+      [ -d "$OLD" ] || die "no $OLD to go back to"
+    fi ;;
 esac
 
 before=$(vm_pid)
@@ -143,14 +150,18 @@ if [ "$MODE" != --back-from-silent ]; then
   esac
 fi
 
-exchange() { # $1 becomes tart.app, and the one there now $OLD
+exchange() { # $1 becomes tart.app, and the one there now $OLD. Fails only with tart.app as it was.
   local aside
   aside=$(mktemp -d "$APPS/tart-aside.XXXXXX") || return 1
-  mv "$APP" "$aside/now.app" || return 1
-  if ! mv "$1" "$APP"; then mv "$aside/now.app" "$APP"; rmdir "$aside"; return 1; fi
   if [ -d "$OLD" ]; then mv "$OLD" "$aside/older.app" || return 1; fi
-  mv "$aside/now.app" "$OLD" || return 1
-  rm -rf -- "$aside"
+  if [ "$1" = "$OLD" ]; then set -- "$aside/older.app"; fi
+  if ! { mv "$APP" "$OLD" && mv "$1" "$APP"; }; then
+    [ -d "$APP" ] || mv "$OLD" "$APP"
+    [ ! -d "$aside/older.app" ] || mv "$aside/older.app" "$OLD"
+    rmdir "$aside"
+    return 1
+  fi
+  rm -rf -- "$aside" || true
 }
 if [ -n "$swap" ]; then
   if [ -n "$new" ]; then exchange "$new/tart.app"; else exchange "$OLD"; fi || die "Tart could not be swapped"

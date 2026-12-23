@@ -33,13 +33,14 @@ ls -i "$app/tart" | awk '{ print $1 }' > "$FAKE/inode"
 : > "$FAKE/sockets"
 [ "$(cat "$FAKE/runs")" != "$(cat "$FAKE/broken")" ] || { touch "$FAKE/silent"; exit; }
 rm -f "$FAKE/silent"
+[ ! -e "$FAKE/late" ] || exit 0
 touch "$FAKE/loaded/actions.runner.a.mini-3" "$FAKE/loaded/actions.runner.b.mini-4"
 """
 LAUNCHCTL = """#!/bin/bash
 name=$(basename "${@: -1}" .plist)
 case "$1 $name" in
   "print com.ejcampbell.tart.ci") printf '\\tpid = %s\\n' "$(cat "$FAKE/pid")" ;;
-  "kickstart com.ejcampbell.tart.ci") kill "$(cat "$FAKE/pid")"; "$FAKE/start" ;;
+  "kickstart com.ejcampbell.tart.ci") [ ! -e "$FAKE/stays" ] || exit 1; kill "$(cat "$FAKE/pid")"; "$FAKE/start" ;;
   "print "*) [ -e "$FAKE/loaded/$name" ] && printf '\\tstate = running\\n' ;;
   "bootout "*) rm "$FAKE/loaded/$name"; ;;
   "bootstrap "*) [ ! -e "$FAKE/stuck" ] && touch "$FAKE/loaded/$name" ;;
@@ -54,7 +55,7 @@ TOOLS = {
     "ssh": '#!/bin/bash\nwhile [ "$1" != /bin/bash ]; do shift; done\nexec "$@"\n',
     "launchctl": LAUNCHCTL,
     "ps": PS,
-    "sudo": '#!/bin/bash\n[ "$2" = /sbin/shutdown ] || exit 1\nkill "$(cat "$FAKE/pid")"\nHOME="$FAKE/../home" "$FAKE/start"\n',
+    "sudo": '#!/bin/bash\n[ "$2" = /sbin/shutdown ] && [ ! -e "$FAKE/stays" ] || exit 1\nkill "$(cat "$FAKE/pid")"\nHOME="$FAKE/../home" "$FAKE/start"\n',
     "lockf": '#!/bin/bash\nshift 3\nexec flock -o -n -E 75 "$@"\n',
     "lsof": '#!/bin/bash\ncase "$*" in *txt*) sed s/^/i/ "$FAKE/inode" ;; *) sed "s/.*/unix/" "$FAKE/sockets" ;; esac\n',
     "curl": '#!/bin/bash\nwhile [ "$1" != -o ]; do shift; done\ncp "$FAKE/tart.tar.gz" "$2"\n',
@@ -149,6 +150,24 @@ class Upgrade(unittest.TestCase):
         self.assertIn("already", self.run_it().stdout)
         self.assertEqual(self.read("pid"), pid)
         self.assert_ran(self.run_it("--back"), "2.38.0", NEW)
+        pid = self.read("pid")
+        self.assertIn("already", self.run_it("--back").stdout)
+        self.assertEqual((self.read("pid"), self.version()), (pid, "2.38.0"))
+
+    def test_a_second_back_finishes_the_first_and_never_goes_forward(self):
+        self.assertEqual(self.run_it().returncode, 0)
+        self.say("late", "")
+        r = self.run_it("--back", TART_UPGRADE_WAIT="3")
+        self.assertIn("MAY BE DOWN", r.stdout)
+        (self.fake / "late").unlink()
+        self.assert_ran(self.run_it("--back"), "2.38.0", NEW)
+
+    def test_a_guest_that_will_not_go_down_gets_its_runners_back(self):
+        self.say("stays", "")
+        r = self.run_it(TART_UPGRADE_WAIT="2")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("its runners take jobs again", r.stdout)
+        self.assertEqual((self.read("pid"), self.loaded()), (self.pid, 2))
 
     def test_nothing_changes_while_a_job_or_a_build_runs_or_the_vm_is_silent(self):
         free = "slot 1: free\nslot 2: free"
@@ -225,9 +244,13 @@ class Upgrade(unittest.TestCase):
         self.assertIn("not signed by", self.run_it().stdout)
         self.assert_untouched()
 
-    def test_back_without_a_previous_version_changes_nothing(self):
-        self.assertEqual(self.run_it("--back").returncode, 1)
+    def test_back_with_nothing_to_go_back_from_or_to_changes_nothing(self):
+        r = self.run_it("--back")
+        self.assertEqual((r.returncode, "2.38.0 already" in r.stdout), (0, True), r.stdout + r.stderr)
         self.assert_untouched()
+        (self.apps / "tart.app/Contents/MacOS/version").write_text(NEW)
+        r = self.run_it("--back")
+        self.assertEqual((r.returncode, self.read("pid"), self.loaded()), (1, self.pid, 2), r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
