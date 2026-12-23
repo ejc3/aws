@@ -67,18 +67,20 @@ def check():
         known = json.loads(json.loads(api.read_text())[-1])["FAMILY_VISITOR_KEYS"].split(",") if api.exists() else []
         if json.loads(worker.read_text())["FAMILY_VISITOR_KEY"] not in known: (here / "apart").touch()
 """
-# How many deploys of the website GitHub tells of, one number for each time it is asked, and none after that.
+# What GitHub says of deploys of the website. DEPLOYS has one word for each time the script looks: how many are in the state STATE, or "?" for
+# no answer. After those there are none. ENDED is how many ended beside the load.
 GH = r"""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
-here = Path(os.environ["HERE"])
+here, url = Path(os.environ["HERE"]), sys.argv[2]
 open(here / "log", "a").write("gh " + " ".join(sys.argv[1:]) + "\n")
 open(here / "seen", "a").write(repr(dict(os.environ)))
-n = int((here / "asked").read_text()) if (here / "asked").exists() else 0
-(here / "asked").write_text(str(n + 1))
-told = os.environ.get("DEPLOYS", "").split(",")
-if n < len(told) and told[n] == "?": sys.exit("HTTP 403: rate limit")
-print(told[n] if n < len(told) and told[n] else 0)
+if "status=" not in url: print(os.environ.get("ENDED", 0)); sys.exit(0)
+if "status=in_progress" in url: (here / "asked").write_text(str(int((here / "asked").read_text()) + 1 if (here / "asked").exists() else 0))
+n, told = int((here / "asked").read_text()), os.environ.get("DEPLOYS", "").split(",")
+now = told[n] if n < len(told) and "status=" + os.environ.get("STATE", "in_progress") + "&" in url else ""
+if now == "?": sys.exit("HTTP 403: rate limit")
+print(now or 0)
 """
 TERRAFORM = '#!/bin/sh\necho "terraform $*" >> "$HERE/log"\necho "{\\"account_id\\":\\"${ACCOUNT-000000000000}\\"}"\n'
 
@@ -190,15 +192,15 @@ class Script(unittest.TestCase):
     def test_not_while_the_website_is_deployed(self):
         self.run_it("load")
         before = self.record, self.api, self.worker()
-        for told in ("1", "?"):  # one is running at the start, or GitHub doesn't say
-            for mode in ("load", "change"):
-                self.assertNotEqual(self.run_it(mode, DEPLOYS=told), 0)
+        for state in ("in_progress", "queued", "waiting", "pending", "requested"):
+            for told in ("1", "?"):  # there is one at the start, or GitHub doesn't say
+                self.assertNotEqual(self.run_it("change", DEPLOYS=told, STATE=state), 0)
                 self.assertEqual((self.record, self.api, self.worker()), before)
                 self.assertNotIn("npx", self.log)
         # one begins during the first wait: the Worker isn't touched. One runs beside the load: the API keeps the old key
-        for told, loaded in (("0,1", False), ("0,0,1", True)):
+        for told, loaded in (({"DEPLOYS": "0,1"}, False), ({"DEPLOYS": "0,0,1"}, True), ({"ENDED": "1"}, True)):
             old = self.worker()
-            self.assertNotEqual(self.run_it("change", DEPLOYS=told), 0)
+            self.assertNotEqual(self.run_it("change", **told), 0)
             self.assertEqual(self.api[-1], f"{self.record[-1]},{old}")
             self.assertEqual("npx" in self.log, loaded)
             self.assertIn("run load", self.said)
@@ -208,9 +210,12 @@ class Script(unittest.TestCase):
         self.assertRegex(self.log, r'updated_at >= "20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"')
 
     def test_names_the_caller_exported_hand_nothing_on(self):
-        self.assertEqual(self.run_it("load", KEY="x", KNOWN="x", ID="x", SECRET="x", TOKEN="x"), 0, self.said)
+        script = SCRIPT.read_text()
+        names = ("KEY", "KNOWN", "ID", "SECRET", "TOKEN", "JSON", "json", "value")
+        self.assertIn("\nunset " + " ".join(sorted(names, key=("ID", "SECRET", "TOKEN", "KEY", "KNOWN", "JSON", "json", "value").index)) + "\n", script)
+        self.assertEqual(self.run_it("load", **{name: "x" for name in names}), 0, self.said)
         seen = (self.here / "seen").read_text()
-        for name in ("KEY", "KNOWN", "ID", "SECRET", "TOKEN"):
+        for name in names:
             self.assertNotRegex(seen, r"(?m)^%s=|'%s': " % (name, name))
 
     def test_a_container_that_is_not_there(self):

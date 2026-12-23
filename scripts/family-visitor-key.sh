@@ -30,17 +30,22 @@ flock -n 9 || { echo "another run is at it on this machine" >&2; exit 1; }
 SAID=$(mktemp)
 trap 'rm -f "$SAID"' EXIT
 stop() { echo "$1" >&2; exit 1; }
-unset ID SECRET TOKEN KEY KNOWN # a name that the caller had exported would hand its new value to every program below
+# A name that the caller had exported would hand its new value to every program below, a function's own `local` too, and the loader's JSON.
+unset ID SECRET TOKEN KEY KNOWN JSON json value
 
-# A secret that the Worker is given while a deploy of the website uploads can be lost as that deploy goes live. So none may be running, or
-# have run since the time given.
+# A secret that the Worker is given while a deploy of the website uploads can be lost as that deploy goes live. So none may be going on, nor
+# have ended since the time given. Asked for by state, since a run that somebody starts again keeps its old place in the list.
 quiet() {
-  local runs
-  runs=$(gh api "repos/dolphin-labs-hq/dolphin-labs/actions/workflows/family-deploy-web.yml/runs?per_page=20" \
-    --jq "[.workflow_runs[] | select(.status != \"completed\" or .updated_at >= \"$1\")] | length") && [[ "$runs" == 0 ]] ||
-    stop "the website is being deployed, or GitHub didn't say whether it is: $2"
+  local state n runs="repos/dolphin-labs-hq/dolphin-labs/actions/workflows/family-deploy-web.yml/runs"
+  for state in in_progress queued waiting pending requested; do
+    n=$(gh api "$runs?status=$state&per_page=1" --jq .total_count) && [[ "$n" == 0 ]] ||
+      stop "the website is being deployed, or GitHub didn't say whether it is: $1"
+  done
+  [[ $# == 2 ]] || return 0
+  n=$(gh api "$runs?per_page=100" --jq "[.workflow_runs[] | select(.updated_at >= \"$2\")] | length") && [[ "$n" == 0 ]] ||
+    stop "the website was deployed meanwhile, or GitHub didn't say whether it was: $1"
 }
-quiet 9999 "nothing was changed, try again when that has ended"
+quiet "nothing was changed, try again when that has ended"
 
 # The session in the Family account comes first: without it nothing is changed anywhere.
 ACCOUNT=$(terraform output -json family_terraform | jq -r .account_id)
@@ -91,10 +96,10 @@ settle() {
     sleep "$WAIT"
   fi
   local again="the API still knows every key in use: run load when that has ended" began
-  quiet 9999 "$again"
+  quiet "$again"
   began=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   scripts/workers-stage-secrets.sh family
-  quiet "$began" "$again"
+  quiet "$again" "$began"
   if [[ "$KNOWN" != "$KEY" ]]; then
     sleep "$WAIT" # until every copy of the Worker has it
     KNOWN=$KEY
