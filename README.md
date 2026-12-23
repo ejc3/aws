@@ -138,7 +138,7 @@ registers that and starts it. Nothing else can be put into a release.
 |---|---|---|
 | release | main's workflow | as above. Refused if no definition has ever come up, and while settings or a way back are still rolling out |
 | `settings` | alias `operator` | starts the definition Terraform registered last (parameter `/family/stage-settings`). Refused if it names another API image than the one running |
-| `back` | alias `operator` | the definition before the one named in `from`, with its own image and settings. Refused unless a proof says that its version works on the database as every version started since has left it, also one that never came up. Refused too while something started by hand is still coming up |
+| `back` | alias `operator` | the definition before the one named in `from`, with its own image and settings. Refused unless a proof says that its version works on the database as every version started since has left it, also one that never came up. Refused too while something started by hand is still coming up. If the request never reached ECS, send the same one again before the next release: otherwise that version no longer counts as a way back |
 | `status` | alias `operator` | what runs, what `back` would do or why not, and whether settings wait |
 
 - **The proofs** are items `runs-on#<older commit>#<newer commit>` with `passed = true` in `family-stage-api-receipt`, for
