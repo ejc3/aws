@@ -2644,9 +2644,11 @@ README "Family key copies" says what they are, the order and the checks after an
 README "Family recovery key" has the table of what nobody can do any more, the order, and how a reviewed change lifts the rules.
 
 - **Never call the approval function to see whether it works, and never take a session** unless a person asked for a restore
-  or a proof on staging. Each use reaches the owner. A session goes into the environment and nowhere else.
+  or a proof on staging. A session goes into the environment and nowhere else.
+- **It isn't switched on before the part that tells the owner of each use** (the reader in `family-watch-accounts.tf` learns this key and the
+  staging account). Today nobody would be told.
 - **The two rules bind the role this repository applies with.** A plan that changes the key's policy, one of the four roles, the
-  function or the approvals' table plans cleanly and fails when applied, until `rules_on` is false in the same change.
+  function or the approvals' table plans cleanly and fails when applied. It takes three applies: the rules off, the change, the rules on.
 - **The function has no destination, no queue and no permission for a service to call it.** Lambda would put a session into
   a stored result.
 - **The weekly drill isn't here yet** (KEY-COPIES.md, step 5). Its task must not get a session in its start call: whoever may

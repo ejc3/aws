@@ -6,8 +6,9 @@
 #
 # OFF until family_recovery_key_stage_enabled is true, and never off again: a key that is gone leaves copies nobody can open.
 #
-# ORDER for a change of anything the rules protect (the key's policy, the four roles, the function): the change is applied
-# with family_recovery_key_stage_rules_on = false, and put on again by the next apply. Each way tells the owner.
+# ORDER for a change of anything the rules protect (the key's policy, the four roles, the function, the approvals' table):
+# three applies. First family_recovery_key_stage_rules_on = false and nothing else, then the change, then true again. The owner
+# is told when the rules go and when they are back.
 
 variable "family_recovery_key_stage_enabled" {
   type        = bool
@@ -28,17 +29,14 @@ module "family_recovery_key_stage" {
     aws        = aws # the management account: the two rules
     aws.copies = aws.family
   }
-  name           = "family-stage"
-  account_id     = module.family_account.account_id
-  region         = var.aws_region
-  admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
-  copies         = { bucket = each.value.copies.bucket, log_group = each.value.copies.log_group }
-  operator = {
-    role_arn      = local.family_production_appliers.pinned_role_arn
-    instance_arns = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)
-  }
-  rules_on   = var.family_recovery_key_stage_rules_on
-  depends_on = [module.family_account, aws_organizations_organization.security]
+  name              = "family-stage"
+  account_id        = module.family_account.account_id
+  region            = var.aws_region
+  admin_role_arn    = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
+  copies            = { bucket = each.value.copies.bucket, log_group = each.value.copies.log_group }
+  operator_role_arn = local.family_production_appliers.pinned_role_arn
+  rules_on          = var.family_recovery_key_stage_rules_on
+  depends_on        = [module.family_account, aws_organizations_organization.security]
 }
 
 output "family_recovery_key" {

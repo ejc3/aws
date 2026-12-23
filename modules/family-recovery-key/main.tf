@@ -161,8 +161,8 @@ resource "aws_lambda_function" "approver" {
 
 # ------------------------------------------------------------------------------------------ the two organization rules
 # In the management account, on the environment's account alone. They come last: they refuse even this repository's role to
-# change what they protect, so everything they name is there first. For the same reason a later change of any of it takes two
-# applies, with rules_on false in the first.
+# change what they protect, so everything they name is there first. For the same reason a later change of any of it takes three
+# applies: the rules off, the change, the rules on. In one apply Terraform wouldn't wait for the rules to be gone.
 resource "aws_organizations_policy" "guard" {
   name        = "${var.name}-recovery-key-guard"
   description = "${var.name}: nobody in the account changes the recovery key, its roles or the approval function, or uses it without an approval (ejc3/aws modules/family-recovery-key)."

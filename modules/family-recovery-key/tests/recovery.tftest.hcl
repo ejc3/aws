@@ -16,15 +16,12 @@ mock_provider "aws" {
 }
 
 variables {
-  name           = "family-stage"
-  account_id     = "111122223333"
-  region         = "us-west-1"
-  admin_role_arn = "arn:aws:iam::111122223333:role/ExampleBootstrapRole"
-  copies         = { bucket = "family-stage-key-copies-111122223333", log_group = "/family/family-stage-key-copies" }
-  operator = {
-    role_arn      = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
-    instance_arns = ["arn:aws:ec2:us-west-1:444455556666:instance/i-0123456789abcdef0"]
-  }
+  name              = "family-stage"
+  account_id        = "111122223333"
+  region            = "us-west-1"
+  admin_role_arn    = "arn:aws:iam::111122223333:role/ExampleBootstrapRole"
+  copies            = { bucket = "family-stage-key-copies-111122223333", log_group = "/family/family-stage-key-copies" }
+  operator_role_arn = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
 }
 
 run "an_rsa_key_that_waits_thirty_days_for_its_end" {
@@ -74,12 +71,16 @@ run "a_reviewed_change_takes_them_off_and_leaves_them_written" {
   }
 }
 
-run "an_operator_of_the_same_account_or_of_any_machine_is_refused" {
+run "an_operator_of_the_same_account_or_of_any_role_is_refused" {
   command = plan
-  variables {
-    operator = { role_arn = "arn:aws:iam::111122223333:role/ExampleRole", instance_arns = ["*"] }
-  }
-  expect_failures = [var.operator]
+  variables { operator_role_arn = "arn:aws:iam::111122223333:role/ExampleRole" }
+  expect_failures = [var.operator_role_arn]
+}
+
+run "a_wildcard_operator_is_refused" {
+  command = plan
+  variables { operator_role_arn = "arn:aws:iam::444455556666:role/*" }
+  expect_failures = [var.operator_role_arn]
 }
 
 run "a_provider_in_another_region_is_refused" {

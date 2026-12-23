@@ -60,7 +60,7 @@ def render():
     inputs = {
         "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "admin_role_arn": ADMIN,
         "copies": {"bucket": BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-key-copies"},
-        "operator": {"role_arn": MANAGEMENT, "instance_arns": [MACHINE]},
+        "operator_role_arn": MANAGEMENT,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     names = ["key_policy", "restore_trust", "restore_policy", "approver_trust", "approver_policy", "person_trust", "operator_policy",
@@ -155,7 +155,9 @@ class RecoveryKeyTests(unittest.TestCase):
         trust, there = self.r["person_trust"], {"ec2:SourceInstanceARN": MACHINE}
         self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole", extra=there), "Allow")
         self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole"), "NoGrant")
-        self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole", extra={"ec2:SourceInstanceARN": MACHINE[:-1] + "1"}), "NoGrant")
+        rebuilt, elsewhere = MACHINE[:-1] + "1", MACHINE.replace("444455556666", ACCOUNT)
+        self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole", extra={"ec2:SourceInstanceARN": rebuilt}), "Allow")
+        self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole", extra={"ec2:SourceInstanceARN": elsewhere}), "NoGrant")
         for who in [w for w in ANYWHERE if w != MANAGEMENT]:
             self.assertEqual(decide(trust, who, "sts:AssumeRole", extra=there), "NoGrant", who)
         self.assertEqual(decide(self.r["operator_policy"], OPERATOR, "lambda:InvokeFunction", resource=FUNCTION), "Allow")

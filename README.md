@@ -233,6 +233,8 @@ topic (`modules/family-alerts`), which has to exist first.
    (`Family/CopiesWatch`) and `Heartbeat` (`Family/Copies`) have values, set `family_key_copies_stage_armed`. Until then the alarms change
    colour and tell nobody.
 5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
+6. On the 12th day, see that the first copies are gone. Until then nothing shows that S3 lets the purge delete a version: each one is
+   still locked. If it doesn't, the alarm "Old copies of the encryption keys are not being deleted" comes within a day.
 
 ### Family recovery key
 
@@ -260,23 +262,33 @@ root user, its apply role, and the role this repository applies with.
 What an administrator still can do: call off the key's end and switch it on again, read its policy and public half, and
 everything in the account that isn't named here.
 
-**To change something these rules protect,** or if one is ever in the way: a reviewed pull request, two applies from the
-jumpbox. The first sets `family_recovery_key_stage_rules_on = false`, which takes both rules off the account and leaves them
-written, together with the change. The second sets it to true again. The owner is told each time (`family-watch.tf`), so
-announce it first (`scripts/family-announce.sh`). While the rules are off, the key's own policy still lets only the restore's
-role open a copy.
+**To change something these rules protect,** or if one is ever in the way: reviewed pull requests and three applies from the
+jumpbox. The first sets `family_recovery_key_stage_rules_on = false` and nothing else: it takes both rules off the account
+and leaves them written. The second makes the change. The third sets it to true again. In one apply the change would be
+refused, since Terraform doesn't wait for the rules to be gone. The owner is told when they go and when they are back
+(`family-watch.tf`), so announce it first (`scripts/family-announce.sh`). While they are off, the key's own policy still lets only the
+restore's role open a copy.
 
-**Before switching it on:** "Family key copies" is applied, with its purge and watcher.
+**Before switching it on:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
+of every use of this key. Without that part a use is written in the organization's log and nobody is told.
 
 1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
 3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the alarm that followed.
    KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one.
 
-**To approve a restore,** on an administration machine, as the operator's role: call the function with
-`{"op": "approve", "minutes": 60}`, then with `{"op": "take", "id": "<the id>"}`. The second answer is the restore's session:
-read it into the environment, never into a file, a command line or a log. If the answer is lost, the approval is spent:
-make another.
+**To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
+goes from the call into the environment, never into a file, a command line or a log:
+
+```bash
+call() { aws lambda invoke --function-name family-stage-recovery-approver --cli-binary-format raw-in-base64-out --payload "$1" /dev/fd/3 3>&1 >/dev/null; }
+id=$(call '{"op": "approve", "minutes": 60}' | jq -r .id)
+session=$(call "{\"op\": \"take\", \"id\": \"$id\"}")
+export AWS_ACCESS_KEY_ID=$(printf %s "$session" | jq -r .AccessKeyId) AWS_SECRET_ACCESS_KEY=$(printf %s "$session" | jq -r .SecretAccessKey) AWS_SESSION_TOKEN=$(printf %s "$session" | jq -r .SessionToken)
+unset session
+```
+
+If the answer is lost, the approval is spent: make another.
 
 ### Family web staging
 

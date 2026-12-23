@@ -165,15 +165,16 @@ locals {
     ]
   })
 
-  # Two roles for a person, taken only from the management account's administration machines.
+  # Two roles for a person, taken only with credentials that a machine of the management account was given for that role. No
+  # machine is named: a rebuilt one would then need this trust changed, which the rules refuse, just when a restore is needed.
   person_trust = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "OnlyTheAdministrationMachines"
       Effect    = "Allow"
-      Principal = { AWS = var.operator.role_arn }
+      Principal = { AWS = var.operator_role_arn }
       Action    = "sts:AssumeRole"
-      Condition = { ArnEquals = { "ec2:SourceInstanceARN" = var.operator.instance_arns } }
+      Condition = { ArnLike = { "ec2:SourceInstanceARN" = "arn:aws:ec2:*:${split(":", var.operator_role_arn)[4]}:instance/*" } }
     }]
   })
   operator_policy = jsonencode({

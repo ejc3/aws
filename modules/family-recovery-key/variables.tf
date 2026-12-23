@@ -39,21 +39,17 @@ variable "copies" {
   description = "The bucket and the minute's log that a restore reads (modules/family-key-copies)."
 }
 
-variable "operator" {
-  type        = object({ role_arn = string, instance_arns = list(string) })
-  description = "The management account's administration role, and the instances whose credentials count. From there alone can a person approve a restore, or ask for the key's end."
+variable "operator_role_arn" {
+  type        = string
+  description = "The management account's administration role, which only its administration machines have. From there alone can a person approve a restore, or ask for the key's end."
   validation {
-    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$", var.operator.role_arn)) && !startswith(var.operator.role_arn, "arn:aws:iam::${var.account_id}:")
-    error_message = "operator.role_arn must be one role, and of another account than the copies'."
-  }
-  validation {
-    condition     = length(var.operator.instance_arns) > 0 && alltrue([for a in var.operator.instance_arns : can(regex("^arn:aws:ec2:[a-z0-9-]+:[0-9]{12}:instance/i-[0-9a-f]+$", a))])
-    error_message = "operator.instance_arns must name at least one instance, without wildcards."
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$", var.operator_role_arn)) && !startswith(var.operator_role_arn, "arn:aws:iam::${var.account_id}:")
+    error_message = "operator_role_arn must be one role, and of another account than the copies'."
   }
 }
 
 variable "rules_on" {
   type        = bool
   default     = true
-  description = "Whether the two organization rules are on the account. Off only for a reviewed change of what they protect, and on again in the next apply: each way tells the owner (family-watch.tf)."
+  description = "Whether the two organization rules are on the account. Off only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."
 }
