@@ -2027,7 +2027,8 @@ All in `~/.local/bin` on the Mac, first on `PATH` in every SSH session (a manage
   app (Chrome above all: a relaunch can sign App Store Connect out).
 - **`mac-build`**: at most two heavy builds at once (`MAC_BUILD_SLOTS`). Shims named `swift`, `xcodebuild` and
   `xcrun` send `swift build|test|run`, xcodebuild actions and their `xcrun` forms through it, so every agent's builds
-  take a slot without asking; a third waits and says so once. `mac-build --status` shows who holds the slots. Four
+  take a slot without asking; a third waits and says so once. Waiting builds go first come, first
+  served; a place in line ends with its build. `mac-build --status` shows who holds the slots and who waits. Four
   parallel Swift builds once pushed the load average to 62 and timed out even `ssh mac ps`. `simctl boot` (and
   `simctl bootstatus -b`) takes a slot too, held by a small background process until that simulator is shut down, the
   scripts that booted it have ended, or no build has used it for 30 minutes. That script's own builds run in the same slot, one

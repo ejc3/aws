@@ -4,8 +4,9 @@
 #
 # At most MAC_BUILD_SLOTS (default 2) heavy builds at once on this Mac. COMMAND runs once it
 # holds a slot (an flock on ~/.local/state/mac-build/slot.N, held by COMMAND and its children and
-# released when they exit, however they exit). Waiting is reported on stderr: why, and who holds each slot and for how
-# long, again when another holder takes over. Nested builds
+# released when they exit, however they exit). First come, first served: only the first in line looks for a slot.
+# Waiting is reported on stderr: why, how many are ahead, and who holds each slot and for how long, again when another
+# holder takes over. Nested builds
 # (MAC_BUILD_SLOT already set) run at once in their parent's slot. A waiting build is this script; it becomes COMMAND
 # under the same pid, so ps counts the wait in COMMAND's elapsed time.
 #
@@ -21,7 +22,7 @@
 # a slot without asking. Installed by ejc3/aws scripts/mac-setup.sh; MAC_STATE_DIR overrides the state directory.
 use strict;
 use warnings;
-use Fcntl qw(:flock O_RDWR O_CREAT F_SETFD);
+use Fcntl qw(:flock O_RDWR O_CREAT F_SETFD FD_CLOEXEC);
 use File::Path qw(make_path);
 use POSIX ();
 
@@ -42,10 +43,13 @@ my $ci_vm;
 if (!$sim && open(my $f, '<', "$ENV{HOME}/.config/mac-setup/ci-vm")) { chomp($ci_vm = <$f> // '') }
 
 # What CI does in that VM: 'idle', or why a second build must wait. Only a list of the VM's processes that shows the
-# runners themselves is an answer. Asking takes about 5 seconds, so one answer serves for 10.
+# runners themselves is an answer. Asking takes about 5 seconds, so 'idle' serves for 10, and an answer that makes the
+# build wait for 30: each `tart exec` leaves a socket open in the VM's process for good. On 2026-12-23 that process ran
+# out of open files, after two hours in which every waiting build asked for itself. Now only the first in line does.
 my ($ci_said, $ci_asked);
+my $ci_again = ($ENV{MAC_BUILD_CI_AGAIN} // '') =~ /^(\d+)$/ ? $1 : 30;
 sub ci {
-    return $ci_said if defined $ci_asked && time - $ci_asked < 10;
+    return $ci_said if defined $ci_asked && time - $ci_asked < ($ci_said eq 'idle' ? 10 : $ci_again);
     my ($out, $ok) = ('', 0);
     my $pid = open(my $ps, '-|');
     if (defined $pid && !$pid) {
@@ -98,6 +102,50 @@ sub booted_by {
     return;
 }
 
+# The line: each waiting build keeps a file line.N locked, so its place ends with it, however it ends. One that has not
+# looked for two minutes (a stopped process) is passed over until it looks again.
+my ($place, $number);
+sub places {
+    opendir(my $d, $dir) or return;
+    return sort { $a <=> $b } map { /^line\.(\d+)$/ ? $1 : () } readdir $d;
+}
+
+sub line_up {
+    sysopen(my $l, "$dir/line", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/line: $!\n";
+    flock($l, LOCK_EX) or die "mac-build: lock $dir/line: $!\n";
+    # Locked before it has its name: whoever sees an unlocked place takes its build for ended.
+    my $new = "$dir/line.new.$$";
+    sysopen($place, $new, O_RDWR | O_CREAT, 0600) or die "mac-build: $new: $!\n";
+    flock($place, LOCK_EX | LOCK_NB) or die "mac-build: lock $new: $!\n";
+    fcntl($place, F_SETFD, FD_CLOEXEC);    # COMMAND does not keep the place
+    truncate($place, 0);
+    syswrite($place, substr(sprintf("pid %d since %s: %s", $$, scalar localtime, join(' ', @ARGV)), 0, 200) . "\n");
+    # Never a number that was used before: another build may be clearing that one away.
+    $number = ((sort { $b <=> $a } (<$l> // '') =~ /^(\d+)$/ ? $1 : 0, places())[0]) + 1;
+    truncate($l, 0); seek($l, 0, 0);
+    syswrite($l, "$number\n");
+    rename($new, "$dir/line.$number") or die "mac-build: $dir/line.$number: $!\n";
+}
+
+sub leave_line {
+    return unless $place;
+    unlink "$dir/line.$number";
+    close $place;
+    undef $place;
+}
+
+# The builds waiting before place $n, as what each wrote; the places of ended ones are cleared away.
+sub ahead_of {
+    my ($n) = @_;
+    my @ahead;
+    for my $m (grep { $_ < $n } places()) {
+        open(my $f, '<', "$dir/line.$m") or next;
+        if (flock($f, LOCK_SH | LOCK_NB)) { unlink "$dir/line.$m"; next }
+        push @ahead, (<$f> // "busy\n") if time - ((stat $f)[9] // 0) < 120;
+    }
+    return @ahead;
+}
+
 # Who holds a slot: its number, for how long, and what the holder wrote ("pid 123 since ...: xcodebuild test (in /dir)").
 sub holder {
     my ($n, $fh) = @_;
@@ -113,6 +161,8 @@ if (@ARGV && $ARGV[0] eq '--status') {
         if (flock($fh, LOCK_EX | LOCK_NB)) { print "slot $n: free\n"; flock($fh, LOCK_UN); next }
         print holder($n, $fh);
     }
+    my $in_line = 0;
+    print 'waiting, ' . ++$in_line . ": $_" for ahead_of(9**15);
     print "one build at a time while CI runs in the $ci_vm VM; now: " . ci() . "\n" if defined $ci_vm;
     exit 0;
 }
@@ -143,6 +193,7 @@ sub join_own {
         our $joined = $j;
     }
     close $f;
+    leave_line();
     exec { $ARGV[0] } @ARGV or do { print STDERR "mac-build: $ARGV[0]: $!\n"; exit 127 };
 }
 join_own() if @callers;
@@ -173,21 +224,26 @@ unless (flock($admission, LOCK_SH | LOCK_NB)) {
     print STDERR "mac-build: waiting for the artifact cleaner's check, or for Xcode's components to install (xcode-setup)\n";
     flock($admission, LOCK_SH) or die "mac-build: lock cleanup admission: $!\n";
 }
+line_up();
 my ($held, $slot, $said);
+my $looks = 0;
 my %told_of;    # the holders a waiting build has been told of: a new one is news
 until ($held) {
     join_own() if $said && @callers;
-    my $why = "one of $slots build slots";
-    # Beside a CI VM, builds choose one at a time: how many slots are taken decides whether another may be.
-    my $gate;
-    if (defined $ci_vm) {
-        sysopen($gate, "$dir/gate", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/gate: $!\n";
-        flock($gate, LOCK_EX) or die "mac-build: lock $dir/gate: $!\n";
-    }
+    utime(undef, undef, "$dir/line.$number");
+    my $ahead = () = ahead_of($number);
+    # Two that start together: the first is about to have its slot.
+    if ($ahead && $looks++ < 5) { select(undef, undef, undef, 0.1); next }
+    my $why = "one of $slots build slots" . ($ahead ? ", after $ahead that came before" : '');
+    # One build looks at a time: to look is to lock a free slot for a moment, and another would take it for a held one.
+    # Beside a CI VM, how many are held decides whether a build may start.
+    sysopen(my $gate, "$dir/gate", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/gate: $!\n";
+    flock($gate, LOCK_EX) or die "mac-build: lock $dir/gate: $!\n";
     my ($free, $taken, @holders) = (undef, 0);
     for my $n (1 .. $slots) {
         sysopen(my $fh, "$dir/slot.$n", O_RDWR | O_CREAT, 0600) or die "mac-build: $dir/slot.$n: $!\n";
         if (!flock($fh, LOCK_EX | LOCK_NB)) { $taken++; push @holders, holder($n, $fh) }
+        elsif ($ahead) { next }    # it is for the first in line
         elsif (!$free) { ($free, $slot) = ($fh, $n) }
         last if $free && !defined $ci_vm;
     }
@@ -203,8 +259,9 @@ until ($held) {
         my $what = join(' ', @ARGV); $what = substr($what, 0, 160);
         syswrite($held, sprintf("pid %d since %s: %s (in %s)\n", $$, scalar localtime, $what, $ENV{PWD} // '?'));
         $ENV{$slot_env} = $slot unless defined $boot;
+        leave_line();
     }
-    close $gate if $gate;
+    close $gate;
     last if $held;
     unless ($said++) {
         print STDERR "mac-build: waiting for $why. This starts by itself when it can; there is nothing to do.\n";

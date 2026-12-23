@@ -178,6 +178,74 @@ class Slots(Base):
     BUILD = "mac-build sh -c 'touch $T/{0}.on; until [ -e $T/{0}.end ]; do sleep 0.05; done; touch $T/{0}.done'"
 
 
+class Line(Slots):
+    """First come, first served: a place in line per waiting build, gone when the build is."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["MAC_BUILD_SLOTS"] = "1"
+
+    def end_all(self):
+        for p in self.jobs:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGCONT)
+        super().end_all()
+
+    def line(self):
+        """Who waits, in order, by the name of its build."""
+        return re.findall(r"^waiting, \d+: pid \d+ since .*?touch \$T/(\w+)\.on", self.status(), re.M)
+
+    def in_line(self, names):
+        jobs = {}
+        for n in names:
+            before = self.line()
+            jobs[n] = self.job("exec " + self.BUILD.format(n))
+            self.until(f"{n} to be in line", lambda: self.line() == [*before, n])
+        return jobs
+
+    def runs(self, name, but_not):
+        self.there(f"{name}.on")
+        self.assertEqual([n for n in but_not if (self.temp / f"{n}.on").exists()], [])
+
+    def test_builds_start_in_the_order_they_came_and_a_dead_one_blocks_nobody(self):
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        jobs = self.in_line("bcdef")
+        self.until("f to be told", lambda: "after 4 that came before" in self.err(jobs["f"]))
+        for dead in "bd":  # the first in line, and one in the middle
+            os.killpg(jobs[dead].pid, signal.SIGKILL)
+            jobs[dead].wait()
+        self.assertEqual(self.line(), ["c", "e", "f"])
+        self.touch("a.end")
+        self.runs("c", "ef")
+        # A build that comes now goes to the back, though it asks at once and the others every three seconds.
+        jobs.update(self.in_line("g"))
+        for now, then, rest in (("c", "e", "fg"), ("e", "f", "g"), ("f", "g", "")):
+            self.touch(f"{now}.end")
+            self.runs(then, rest)
+        self.assertEqual(self.line(), [])
+
+    def test_a_stopped_build_is_passed_over_and_keeps_its_place(self):
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        jobs = self.in_line("bc")
+        os.killpg(jobs["b"].pid, signal.SIGSTOP)
+        place = min((self.state / "mac-build").glob("line.[0-9]*"), key=lambda f: int(f.suffix[1:]))
+        os.utime(place, (time.time() - 121,) * 2)
+        self.touch("a.end")
+        self.there("c.on")
+        os.killpg(jobs["b"].pid, signal.SIGCONT)
+        self.until("b to be in line again", lambda: self.line() == ["b"])
+        self.in_line("d")
+        self.touch("c.end")
+        self.runs("b", "d")
+
+    def test_a_build_leaves_the_line_when_it_starts_and_its_command_does_not_keep_the_place(self):
+        self.job(self.BUILD.format("a"))
+        self.there("a.on")
+        self.assertEqual(sorted(f.name for f in (self.state / "mac-build").glob("line*")), ["line"])
+
+
 class CiVm(Slots):
     """One host build beside a CI job in this Mac's VM, two beside none, and one when the VM does not say."""
 
@@ -189,6 +257,7 @@ class CiVm(Slots):
         conf = self.temp / ".config/mac-setup"
         conf.mkdir(parents=True)
         (conf / "ci-vm").write_text("ci\n")
+        self.env["MAC_BUILD_CI_AGAIN"] = "1"
         self.ci(self.LISTENERS)
         tart = self.bin / "tart"
         tart.write_text(f'#!/bin/sh\n[ "$*" = "exec ci /bin/ps -axo command=" ] || exit 9\n. {self.temp}/ci\n')
@@ -235,7 +304,7 @@ class CiVm(Slots):
         self.there("a.done")
         self.until("slot 1 to be free", lambda: "slot 1: free" in self.status())
         d = self.job(self.BUILD.format("d"))
-        self.until("d to wait", lambda: "one build at a time" in self.err(d))
+        self.until("d to wait behind c", lambda: "after 1 that came before" in self.err(d))
         self.assertFalse((self.temp / "c.on").exists() or (self.temp / "d.on").exists())
         self.assertEqual([p.poll() for p in self.jobs[1:]], [None] * 3)
         self.touch("b.end")
@@ -274,6 +343,19 @@ class CiVm(Slots):
                 self.end_all()
                 for f in self.temp.glob("[ab].*"):
                     f.unlink()
+
+    def test_only_the_first_in_line_asks_the_vm(self):
+        """Every `tart exec` costs the VM's process an open file for good."""
+        asked = self.temp / "asked"
+        self.ci(self.LISTENERS + self.WORKER, f"echo $PPID >> {asked}; exit 0")
+        self.assertIsNotNone(self.second())
+        first = re.search(r"^waiting, 1: pid (\d+)", self.status(), re.M)[1]  # --status asks too, as itself
+        behind = [self.job("exec " + self.BUILD.format(n)) for n in "cd"]
+        for p in behind:
+            self.until("a build to wait behind another", lambda: "that came before" in self.err(p))
+        seen = asked.read_text().split().count(first)
+        self.until("the first to ask again twice", lambda: asked.read_text().split().count(first) > seen + 1)
+        self.assertEqual({str(p.pid) for p in behind} & set(asked.read_text().split()), set())
 
     def test_no_tart_means_one_build(self):
         (self.bin / "tart").unlink()
