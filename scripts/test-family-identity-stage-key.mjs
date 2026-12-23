@@ -288,7 +288,7 @@ const hub = ({ before = {}, after = {}, moved = "0", fails } = {}) => {
   const state = { loaded: false };
   const ask = ([url, , query]) => {
     asked.push(`${url} ${query}`);
-    if (fails && url.includes(fails)) return failed("example 403");
+    if (fails && `${url} ${query}`.includes(fails)) return failed("example 403");
     const which = /[?&]status=([a-z_]+)/.exec(url)?.[1];
     if (query.includes('"completed"')) return ok("0\n"); // the one that runs is far down the list
     return ok(`${which ? ((state.loaded ? after : before)[which] ?? 0) : moved}\n`);
@@ -342,7 +342,9 @@ test("a load says that it may be lost if a deploy ran before it or moved meanwhi
   const silent = hub({ fails: "status=queued" });
   assert.throws(() => load(silent.run(0), silent.ask), /could not see.*example 403.*nothing was loaded/);
   assert.equal(silent.state.loaded, false);
-  for (const h of [hub({ moved: "1" }), hub({ moved: "" }), hub({ fails: "per_page=100" })]) assert.throws(() => load(h.run(0), h.ask), /may be lost/);
+  const mute = hub({ fails: '"completed"' });
+  assert.throws(() => load(mute.run(0), mute.ask), /could not see.*nothing was loaded/);
+  for (const h of [hub({ moved: "1" }), hub({ moved: "" }), hub({ fails: "updated_at" })]) assert.throws(() => load(h.run(0), h.ask), /may be lost/);
   const broken = hub();
   assert.throws(() => load(broken.run(1), broken.ask), /the load failed/);
 });
