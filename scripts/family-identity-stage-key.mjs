@@ -74,14 +74,15 @@ export function checkAccounts(old) {
 
 const PEOPLE = ["--region", "us-west-1", "--secret-id", "people/addresses"];
 
-/** An address as the service takes it for App Review (dolphin-labs services/identity/src/address.ts, stage-codes.ts), or null. */
+/** An address as the service takes it for App Review (dolphin-labs services/identity/src/address.ts, codes.ts, stage-codes.ts), or null. */
 export function reviewable(v) {
   if (typeof v !== "string" || v.length > 254) return null;
-  const [, local, name] = /^([^@\s"<>]{1,64})@([^@\s"<>/\\:?#%[\]]{1,189})$/.exec(v.normalize("NFC").trim().toLowerCase()) ?? [];
-  if (!name || !URL.canParse(`http://${name}`)) return null;
+  const [, local, name] = /^([^@\s]{1,64})@([^@\s/\\:?#%[\]]{1,189})$/.exec(v.normalize("NFC").trim().toLowerCase()) ?? [];
+  // no quotes, comments or second spelling before the @
+  if (!name || !/^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/.test(local) || !URL.canParse(`http://${name}`)) return null;
   const domain = new URL(`http://${name}`).hostname;
   // a name with a dot in it and no IP address. Its code is shown to whoever asks, and none of the checks' ever is
-  if (!/^[^.]+(\.[^.]+)*\.(?!\d+$)[^.]{1,63}$/.test(domain) || domain.endsWith(".invalid") || domain.startsWith("family-smoke.")) return null;
+  if (!/^([a-z0-9-]{1,63}\.)+(?!\d+$)[a-z0-9-]{1,63}$/.test(domain) || domain.endsWith(".invalid") || domain.startsWith("family-smoke.")) return null;
   return `${local}@${domain}`;
 }
 
@@ -119,6 +120,16 @@ const gh = (args) => spawnSync("gh", ["api", ...args], { encoding: "utf8" });
 const knows = (check, name) =>
   check.split("\n").some((line) => line === `const ${name} = "${name}";` || (/^\s*mayHold: \[/.test(line) && line.includes(`"${name}"`)));
 
+/** Why it can't be ruled out that a deploy is running, or null. By state: a run that is started again keeps its old place in the list. */
+function deploying(ask) {
+  for (const state of ["in_progress", "queued", "waiting", "pending", "requested"]) {
+    const runs = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?status=${state}&per_page=1`, "--jq", ".total_count"]);
+    if (runs.status !== 0) return `could not see whether a deploy is running: ${runs.stderr.trim()}`;
+    if (runs.stdout.trim() !== "0") return `a ${DEPLOY} run is going on: wait for its end`;
+  }
+  return null;
+}
+
 /**
  * Why the Worker may not hold this key yet, or null. The deploy's check refuses a Worker with a secret it doesn't know,
  * and a secret loaded while a deploy uploads can be lost. The tag is on the commit that was last deployed.
@@ -127,9 +138,7 @@ export function tooEarly(name, ask = gh) {
   const check = ask([`${REPO}/contents/services/identity/scripts/deploy-check.mjs?ref=release/${DEPLOY}`, "-H", "Accept: application/vnd.github.raw"]);
   if (check.status !== 0) return `could not read the deployed service's check: ${check.stderr.trim()}`;
   if (!knows(check.stdout, name)) return `the service that is deployed does not know ${name} yet, and would refuse every later deploy`;
-  const runs = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=20`, "--jq", '[.workflow_runs[] | select(.status != "completed")] | length']);
-  if (runs.status !== 0) return `could not see whether a deploy is running: ${runs.stderr.trim()}`;
-  return runs.stdout.trim() === "0" ? null : `a ${DEPLOY} run is going on: wait for its end`;
+  return deploying(ask);
 }
 
 const LOADER = "scripts/workers-stage-secrets.sh";
@@ -140,15 +149,13 @@ const loader = () => spawnSync(LOADER, ["family-identity"], { cwd: new URL("..",
  * show it, since an old value has the same name. So none may be running before, and none may have moved since.
  */
 export function load(run = loader, ask = gh, now = Date.now) {
-  const runs = (which) => {
-    const got = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=20`, "--jq", `[.workflow_runs[] | select(${which})] | length`]);
-    return got.status === 0 && got.stdout.trim() === "0";
-  };
-  if (!runs('.status != "completed"')) throw new Error(`a ${DEPLOY} run is going on, or GitHub didn't say whether one is; nothing was loaded`);
+  const why = deploying(ask);
+  if (why) throw new Error(`${why}; nothing was loaded`);
   // GitHub's clock and this one may differ
   const began = new Date(now() - 60_000).toISOString().replace(/\.\d+/, "");
   if (run().status !== 0) throw new Error("the load failed: the Worker has what it had, or some of the new values. Run this again");
-  if (!runs(`.status != "completed" or .updated_at >= "${began}"`))
+  const moved = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=100`, "--jq", `[.workflow_runs[] | select(.updated_at >= "${began}")] | length`]);
+  if (moved.status !== 0 || moved.stdout.trim() !== "0" || deploying(ask))
     throw new Error(`a ${DEPLOY} run moved meanwhile, or GitHub didn't say whether one did, so the new values may be lost. Once it has ended, run this again`);
   return "loaded, and no deploy came in between";
 }
