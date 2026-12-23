@@ -17,10 +17,13 @@ import sys
 REGION = "us-west-1"
 
 
-# What AWS says of every function and what decides nothing here. Anything else that is set is said, also what AWS adds one day.
-PLAIN = {"Architectures", "CodeSha256", "CodeSize", "Description", "Environment", "EphemeralStorage", "FunctionArn", "FunctionName", "Handler",
-         "LastModified", "LastUpdateStatus", "LoggingConfig", "MemorySize", "PackageType", "ResponseMetadata", "RevisionId", "Role", "Runtime",
-         "RuntimeVersionConfig", "SnapStart", "State", "Timeout", "TracingConfig", "Version"}
+# What AWS says of every function and what decides nothing here.
+PLAIN = {"Architectures", "CodeSha256", "CodeSize", "ConfigSha256", "Description", "Environment", "EphemeralStorage", "FunctionArn", "FunctionName",
+         "Handler", "LastModified", "LastUpdateStatus", "LastUpdateStatusReason", "LastUpdateStatusReasonCode", "Layers", "LoggingConfig", "MemorySize",
+         "PackageType", "ResponseMetadata", "RevisionId", "Role", "Runtime", "RuntimeVersionConfig", "SnapStart", "State", "StateReason",
+         "StateReasonCode", "Timeout", "TracingConfig", "Version", "VpcConfig"}
+# What the reviewed function doesn't have.
+NOT_OURS = {"DeadLetterConfig", "FileSystemConfigs", "ImageConfigResponse", "KMSKeyArn", "MasterArn", "SigningJobArn", "SigningProfileVersionArn"}
 
 
 def pages(call, key, **asked):
@@ -63,6 +66,9 @@ def check(aws, name, code):
     if not absent(aws.get_function_event_invoke_config, FunctionName=function):
         found.append("its answers may be sent somewhere")
     held = aws.get_function_configuration(FunctionName=function)
+    # Inactive is a function that nobody has called for weeks, and this one is called only for a restore.
+    if held.get("State") not in ("Active", "Inactive") or held.get("LastUpdateStatus") != "Successful":
+        raise RuntimeError(f"AWS is still changing {function}: run this again in a minute")
     if held["CodeSha256"] != code:
         found.append("its code is not the reviewed one")
     settings = {"Handler": "approver.handler", "Runtime": "python3.13", "PackageType": "Zip"}
@@ -70,15 +76,19 @@ def check(aws, name, code):
     variables = (held.get("Environment") or {}).get("Variables") or {}
     if variables != {"TABLE": f"{name}-recovery-approvals", "RESTORE_ROLE": f"{held['Role'].rsplit('/', 1)[0]}/{name}-key-copies-restore"}:
         odd.append("Environment")
-    if (held.get("LoggingConfig") or {}).get("LogGroup") != f"/aws/lambda/{function}":
+    # The whole of it: a level could keep what the function writes out of its log.
+    if held.get("LoggingConfig") != {"LogFormat": "Text", "LogGroup": f"/aws/lambda/{function}"}:
         odd.append("LoggingConfig")
     if (held.get("VpcConfig") or {}).get("VpcId"):
         odd.append("VpcConfig")
-    odd += sorted(key for key, value in held.items() if value and key not in PLAIN | {"Layers", "VpcConfig"})
+    odd += sorted(key for key in NOT_OURS if held.get(key))
     if odd:
         found.append(f"its settings are not the reviewed ones: {', '.join(odd)}")
     if held.get("Layers"):
         found.append("other code runs beside it (a layer)")
+    unknown = sorted(key for key, value in held.items() if value and key not in PLAIN | NOT_OURS)
+    if unknown and not found:  # nobody put these in: AWS says more than it did when this was written
+        raise RuntimeError(f"AWS says something of {function} that this check doesn't know: {', '.join(unknown)}. Read what it means, and add it here in review")
     return found
 
 
