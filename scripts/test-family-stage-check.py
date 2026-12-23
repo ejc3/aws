@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """family-stage-check.tf: dolphin-labs' Family staging check gets an Access service token that only the exact
 family-stage hostname admits, held as secrets of dolphin-labs' main-only `cloudflare-deploy` environment under names of
-their own, with no copy elsewhere."""
+their own, and in `family-stage-check`, also main-only, with no copy elsewhere."""
 import re
 import unittest
 from pathlib import Path
@@ -58,7 +58,7 @@ class GitHubTests(unittest.TestCase):
             self.assertIn(ENV, sec)
             reference = f"{TOKEN}.{value}"
             self.assertRegex(sec, rf"(?m)^  plaintext_value\s*= {re.escape(reference)}$")
-            self.assertEqual(EVERYTHING.count(reference), 1)
+            self.assertEqual(EVERYTHING.count(reference), 2)  # here, and in family-stage-check (below)
             self.assertIn("depends_on = [cloudflare_zero_trust_access_application.family_stage_check]", sec)
         # The dolphin-labs-stage token keeps the environment's STAGE_ACCESS_* names; these never take them.
         self.assertNotRegex(TF, r'secret_name\s*= "STAGE_ACCESS_')
