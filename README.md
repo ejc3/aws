@@ -4268,7 +4268,7 @@ email.
 ### Family staging's alarms
 
 `family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,
-`modules/family-alerts`), with alarms on sign-in mail that bounced or was delayed, and on a database that can be restored to nothing newer than an
+`modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
 hour ago. Off by default. Turn on in
 this order: `family_staging_alerts_enabled` (announce the confirmation email, create the Telegram secret in that account
 first); then apply dolphin-labs's staging stack with the output `family_staging_alerts`; only then

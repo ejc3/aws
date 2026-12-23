@@ -13,7 +13,7 @@
 # Each new alarm sends one "OK" as it is made, and the backup alarm may send an ALARM first, before the first check has
 # run: announce those with the confirmation email.
 #
-# COST: under $3 a month (3 alarms, a few custom metrics, two functions that run only for a message).
+# COST: under $3 a month (2 alarms, a few custom metrics, two functions that run only for a message).
 
 variable "family_staging_alerts_enabled" {
   type        = bool
@@ -63,8 +63,9 @@ resource "aws_sesv2_configuration_set_event_destination" "family_staging" {
   event_destination_name = "counts"
 
   event_destination {
-    enabled              = true
-    matching_event_types = ["BOUNCE", "DELIVERY_DELAY"]
+    enabled = true
+    # Bounces alone: CloudWatch takes no delivery delays from a configuration set.
+    matching_event_types = ["BOUNCE"]
     # Counts by set only: no address and no message reaches CloudWatch.
     cloud_watch_destination {
       dimension_configuration {
@@ -81,7 +82,6 @@ resource "aws_sesv2_configuration_set_event_destination" "family_staging" {
 locals {
   family_staging_mail_alarms = !var.family_staging_alerts_enabled ? {} : {
     bounced = { metric = "Bounce", count = 3, minutes = 15, says = "3 sign-in codes or more bounced within 15 minutes" }
-    delayed = { metric = "DeliveryDelay", count = 3, minutes = 15, says = "3 sign-in codes or more were delayed within 15 minutes" }
   }
 }
 
