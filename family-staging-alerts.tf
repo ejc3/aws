@@ -23,7 +23,7 @@ variable "family_staging_alerts_enabled" {
 
 variable "family_staging_sign_in_events_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Make the staging sending identity use the configuration set. Only after the API's task may send on it."
   validation {
     condition     = !var.family_staging_sign_in_events_enabled || var.family_staging_alerts_enabled

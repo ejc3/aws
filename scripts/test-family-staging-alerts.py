@@ -15,8 +15,8 @@ TOKEN = "123:synthetic-token"
 
 
 class Switches(unittest.TestCase):
-    def test_the_alarms_are_on_and_the_sending_address_is_not_moved_yet(self):
-        for name, value in (("family_staging_alerts_enabled", "true"), ("family_staging_sign_in_events_enabled", "false")):
+    def test_the_alarms_are_on_and_the_sending_address_uses_the_set(self):
+        for name, value in (("family_staging_alerts_enabled", "true"), ("family_staging_sign_in_events_enabled", "true")):
             self.assertRegex(TF, r'variable "%s" \{\n  type\s+= bool\n  default\s+= %s\b' % (name, value))
 
     def test_the_identity_service_may_send_with_the_set_before_the_address_uses_it(self):
