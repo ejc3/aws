@@ -327,6 +327,14 @@ locals {
         }
       },
       {
+        # The promise of 37 days rests on these reaching somebody.
+        Sid       = "TheAlarmsChangeOnlyFromHere"
+        Effect    = "Deny"
+        Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
+        Resource  = "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.prefix}-*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
+      },
+      {
         # Whoever could change the purge's code, or stop it, could keep a copy or end one early.
         Sid    = "TheFunctionsChangeOnlyFromHere"
         Effect = "Deny"

@@ -8,6 +8,8 @@ One exception: when no new daily set arrives, the last whole one is what a resto
 the entries that go on from it, until it is 20 days old. That is read from names and S3's own dates alone.
 """
 
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -18,7 +20,7 @@ COPY_ENDS = timedelta(days=11)
 RECORD_ENDS = timedelta(days=45)
 SETS_HAVE_STOPPED = timedelta(days=2)
 KEPT_ENDS = timedelta(days=20)
-BATCH = 1000  # the most that one request deletes
+AT_ONCE = 16
 
 HEX, NUMBER = "[0-9a-f]{32}", "[0-9]{12}"
 ENTRY = re.compile(rf"copies/(g[0-9]{{6}})/entry/{NUMBER}-({NUMBER})-{HEX}")
@@ -69,19 +71,26 @@ def due(s3, bucket, now):
     return ending, kept
 
 
+def delete(s3, bucket, copy):
+    """One version by its id. Not S3's call for many at once: its documentation asks for the right to delete without a version
+    too, which nobody has here."""
+    name, version, _, _ = copy
+    try:
+        s3.delete_object(Bucket=bucket, Key=name, VersionId=version)
+    except Exception as error:  # one that is refused holds up no other
+        return getattr(error, "response", {}).get("Error", {}).get("Code") or type(error).__name__
+    return None
+
+
 def purge(s3, bucket, now):
     ending, kept = due(s3, bucket, now)
-    refused = {}
-    for start in range(0, len(ending), BATCH):
-        answer = s3.delete_objects(Bucket=bucket, Delete={
-            "Quiet": True, "Objects": [{"Key": name, "VersionId": version} for name, version, _, _ in ending[start:start + BATCH]]})
-        for error in answer.get("Errors", []):
-            refused[error.get("Code", "unknown")] = refused.get(error.get("Code", "unknown"), 0) + 1
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        refused = Counter(code for code in pool.map(lambda copy: delete(s3, bucket, copy), ending) if code)
     # An answer is not proof: S3 is asked again what is there.
     left = len(due(s3, bucket, now)[0]) if ending else 0
     print(json.dumps({"ended": len(ending) - left, "left": left, "refused": refused, "keptGenerations": sorted(kept)}))
     if left or refused:
-        raise RuntimeError(f"{left} copies or records past their day are still there; refused: {refused}")
+        raise RuntimeError(f"{left} copies or records past their day are still there; refused: {dict(refused)}")
     return {"ended": len(ending)}
 
 

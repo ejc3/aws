@@ -237,6 +237,13 @@ class KeyCopiesTests(unittest.TestCase):
                 self.assertEqual(self.guard(who, "lambda:InvokeFunction", function), "NoGrant")
                 self.assertEqual(self.guard(who, "lambda:UpdateFunctionCode", function.replace("family-stage-key-copies", "example")), "NoGrant")
 
+    def test_the_alarms_change_only_from_here(self):
+        alarm = f"arn:aws:cloudwatch:us-west-1:{ACCOUNT}:alarm:family-stage-key-copies-overdue"
+        for who in HERE:
+            for action in ("DeleteAlarms", "DisableAlarmActions", "PutMetricAlarm", "SetAlarmState"):
+                self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm), "NoGrant" if who == ADMIN else "Deny", (who, action))
+                self.assertEqual(self.guard(who, f"cloudwatch:{action}", alarm.replace("key-copies", "example")), "NoGrant")
+
     def test_the_buckets_policy_grants_nothing_and_wants_tls(self):
         self.assertEqual({s["Effect"] for s in self.r["bucket_policy"]["Statement"]}, {"Deny"})
         plain = {"aws:SecureTransport": "false", **NEW}
