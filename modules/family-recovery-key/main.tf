@@ -90,6 +90,15 @@ resource "aws_kms_key" "recovery" {
   }
 }
 
+# A key whose end has been asked for looks to Terraform as if it were gone. The next apply, for anything at all, would then make a new
+# key, put both rules on that one, and leave the key that the copies are sealed to without them. This fails that plan instead.
+resource "terraform_data" "one_key" {
+  triggers_replace = aws_kms_key.recovery.arn
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 resource "aws_kms_alias" "recovery" {
   provider      = aws.copies
   name          = "alias/${local.prefix}"

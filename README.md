@@ -257,22 +257,32 @@ root user, its apply role, and the role this repository applies with.
 | | change, delete or replace the approval function, or put anything in front of it | nobody |
 | | call that function | the role `family-<env>-recovery-operator`, from an administration machine |
 | | write an approval, or delete or reconfigure their table | the function writes them |
+| | take the restore's role with the function's role, from any other function | this one function |
 | `family-<env>-recovery-key-outsiders` (resource control policy, on the key) | the first three, for callers from every account, this repository's management account included | the same as above |
 
-What an administrator still can do: call off the key's end and switch it on again, read its policy and public half, and
-everything in the account that isn't named here.
+What still can be done: the role this repository applies with, and no other, may call off the key's end, switch the key on again,
+and read its policy and public half. Everything in the account that isn't named here is as before.
 
 **To change something these rules protect,** or if one is ever in the way: reviewed pull requests and three applies from the
 jumpbox. The first sets `family_recovery_key_stage_rules_on = false` and nothing else: it takes both rules off the account
 and leaves them written. The second makes the change. The third sets it to true again. In one apply the change would be
 refused, since Terraform doesn't wait for the rules to be gone. The owner is told when they go and when they are back
 (`family-watch.tf`), so announce it first (`scripts/family-announce.sh`). While they are off, the key's own policy still lets only the
-restore's role open a copy.
+restore's role open a copy, but the function and the roles are as open to the account's administrators as any other.
+
+**So each time the rules go on, the first time too,** run `python3 scripts/family-recovery-key-check.py family-stage` as the role this
+repository applies with. It looks for what somebody could have put beside the function while the rules were off, which Terraform
+doesn't see, and changes nothing. Until it says that there is nothing, don't rely on the rules.
+
+**While the key waits for its end, apply nothing here.** To Terraform such a key looks gone. The plan then fails on `terraform_data.one_key`,
+on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
+(`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
 **Before switching it on:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
 of every use of this key. Without that part a use is written in the organization's log and nobody is told.
 
-1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else.
+1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else. Then run the
+   check above.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
 3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the alarm that followed.
    KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one.

@@ -159,7 +159,13 @@ locals {
     Version = "2012-10-17"
     Statement = [
       { Sid = "TheApprovals", Effect = "Allow", Action = ["dynamodb:PutItem", "dynamodb:UpdateItem"], Resource = local.table_arn },
-      { Sid = "TakeTheRestoresRole", Effect = "Allow", Action = ["sts:AssumeRole", "sts:SetSourceIdentity"], Resource = local.role_arns.restore },
+      {
+        Sid       = "TakeTheRestoresRole"
+        Effect    = "Allow"
+        Action    = ["sts:AssumeRole", "sts:SetSourceIdentity"]
+        Resource  = local.role_arns.restore
+        Condition = { ArnEquals = { "lambda:SourceFunctionArn" = local.function_arn } }
+      },
       { Sid = "ItsOwnLog", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${local.arn.logs}:log-group:/aws/lambda/${local.prefix}-approver:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.approver_actions, Resource = "*" },
     ]
@@ -225,6 +231,15 @@ locals {
         Action    = "kms:ScheduleKeyDeletion"
         Resource  = local.key_arn
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.key_end } }
+      },
+      {
+        # AWS puts the function's ARN into each call that its code makes. So a function that somebody gave the same role, before
+        # these rules were on or while they were off, gets no session.
+        Sid       = "OnlyThisFunctionTakesTheRestoresRole"
+        Effect    = "Deny"
+        Action    = ["sts:AssumeRole", "sts:SetSourceIdentity"]
+        Resource  = local.role_arns.restore
+        Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = local.function_arn } }
       },
       # PassRole too: the function's role on another function would be another way to a session.
       { Sid = "TheRolesStayAsTheyAre", Effect = "Deny", Action = local.role_actions, Resource = values(local.role_arns) },

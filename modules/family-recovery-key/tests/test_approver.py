@@ -123,7 +123,8 @@ class ApproverTests(unittest.TestCase):
         self.refused({"op": "take", "id": made["id"]})
         self.assertEqual([sorted(json.loads(line))[0] for line in self.said], ["approved", "purpose", "refused"])
         self.assertNotRegex(" ".join(self.said), "made-up")
-        self.assertNotIn("print(", Path(approver.__file__).read_text())  # one way out, and it is the one checked here
+        for way in ("print(", "logging", "sys.", "stdout", "stderr", "warnings"):  # one way out, and it is the one checked here
+            self.assertNotIn(way, Path(approver.__file__).read_text())
 
 
 if __name__ == "__main__":
