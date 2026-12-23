@@ -138,8 +138,39 @@ locals {
       ],
     )
   }
+  # The key that people are found by (services/identity/src/finder.ts): the service stores a fingerprint of an address
+  # or a provider's id and never the thing itself, and makes it with GenerateMac under this key. An HMAC key cannot be
+  # rotated: KMS offers no rotation for one, and under other key material everybody would look new. What
+  # ends an old fingerprint is a second secret of the service's own, replaced weekly (dolphin-labs#7729).
+  # Its policy is the wrapping key's, with its own use: GenerateMac with the one algorithm, for the broker.
+  # VerifyMac is for nobody, since it answers a guess, and so is every other use.
+  find_actions     = ["kms:GenerateMac"]
+  find_use_actions = concat(local.key_use_actions, ["kms:GenerateMac", "kms:VerifyMac"])
+  find_statements = {
+    for role in ["primary", "replica"] : role => [
+      for s in local.key_statements[role] : jsondecode(
+        s.Sid == "BrokerWrapsAndUnwrapsRootKeys" ? jsonencode({
+          Sid       = "BrokerMakesFingerprints"
+          Effect    = "Allow"
+          Principal = { AWS = local.broker_role_arn }
+          Action    = local.find_actions
+          Resource  = "*"
+          Condition = { StringEquals = { "kms:MacAlgorithm" = "HMAC_SHA_256" } }
+        }) :
+        s.Sid == "NoUseButTheBroker" ? jsonencode(merge(s, { Action = local.find_use_actions })) :
+        jsonencode(s)
+      )
+    ]
+  }
   key_policies = {
     for role, statements in local.key_statements : role => jsonencode({
+      Version   = "2012-10-17"
+      Statement = [for s in statements : { for k, v in s : k => v if v != null }]
+    })
+  }
+
+  find_key_policies = {
+    for role, statements in local.find_statements : role => jsonencode({
       Version   = "2012-10-17"
       Statement = [for s in statements : { for k, v in s : k => v if v != null }]
     })
@@ -165,16 +196,16 @@ locals {
     }]
   })
 
-  # The role holds no allow of its own: the key policies are the grant. This guard keeps it to those two calls on
-  # its own keys, whatever is attached to it later. local.key_arns is main.tf's (the keys' ARNs); the offline test
-  # gives it fixture ARNs.
+  # The role holds no allow of its own: the key policies are the grant. This guard keeps it to those three calls, each
+  # on its own keys, whatever is attached to it later. local.key_arns and find_key_arns are main.tf's (the keys' ARNs);
+  # the offline test gives it fixture ARNs.
   broker_guard_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
         Sid       = "NothingElse"
         Effect    = "Deny"
-        NotAction = local.broker_actions
+        NotAction = concat(local.broker_actions, local.find_actions)
         Resource  = "*"
       },
       {
@@ -182,6 +213,12 @@ locals {
         Effect      = "Deny"
         Action      = local.broker_actions
         NotResource = local.key_arns
+      },
+      {
+        Sid         = "NoOtherFingerprintKey"
+        Effect      = "Deny"
+        Action      = local.find_actions
+        NotResource = local.find_key_arns
       },
     ]
   })
@@ -275,7 +312,7 @@ locals {
         Sid      = "KeysNeverDeletedDisabledOrGranted"
         Effect   = "Deny"
         Action   = ["kms:CreateGrant", "kms:DisableKey", "kms:ScheduleKeyDeletion"]
-        Resource = local.key_arns
+        Resource = concat(local.key_arns, local.find_key_arns)
       },
       {
         # KMS refuses a policy that would leave the caller unable to change it again, unless the call asks it not to
@@ -283,7 +320,7 @@ locals {
         Sid       = "NoPolicyWithoutItsAdministrator"
         Effect    = "Deny"
         Action    = "kms:PutKeyPolicy"
-        Resource  = local.key_arns
+        Resource  = concat(local.key_arns, local.find_key_arns)
         Condition = { Bool = { "kms:BypassPolicyLockoutSafetyCheck" = "true" } }
       },
     ]
