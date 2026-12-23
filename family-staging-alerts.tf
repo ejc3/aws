@@ -10,7 +10,8 @@
 #      The plan fails unless the API's task role may already send on the set: a dolphin-labs checkout from before these
 #      inputs drops them without a word, and every code would then be refused.
 # To undo, in the opposite order: switch 3 off before the staging stack ever stops naming the set.
-# Each new alarm sends one "OK" as it is made: announce those with the confirmation email.
+# Each new alarm sends one "OK" as it is made, and the backup alarm may send an ALARM first, before the first check has
+# run: announce those with the confirmation email.
 #
 # COST: under $3 a month (3 alarms, a few custom metrics, two functions that run only for a message).
 
