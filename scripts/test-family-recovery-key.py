@@ -127,6 +127,15 @@ class RecoveryKeyTests(unittest.TestCase):
             for who in [w for w in ANYWHERE if w != APPROVER]:
                 self.assertEqual(decide(trust, who, call, extra=named), "NoGrant", who)
 
+    def test_another_function_with_the_same_role_gets_no_session(self):
+        for call in ("sts:AssumeRole", "sts:SetSourceIdentity"):
+            for policy in ("inside_rule", "approver_policy"):
+                good = decide(self.r[policy], APPROVER, call, resource=RESTORE, extra={"lambda:SourceFunctionArn": FUNCTION})
+                self.assertEqual(good, "Allow" if policy == "approver_policy" else "NoGrant")
+                for elsewhere in ({"lambda:SourceFunctionArn": FUNCTION.replace("approver", "other")}, {}):
+                    self.assertEqual(decide(self.r[policy], APPROVER, call, resource=RESTORE, extra=elsewhere), "NoGrant" if policy == "approver_policy" else "Deny")
+            self.assertEqual(decide(self.r["inside_rule"], ADMIN, call, resource=ADMIN), "NoGrant")
+
     def test_a_restore_reads_the_copies_and_the_minutes_and_writes_nothing(self):
         mine, log = self.r["restore_policy"], copies.STREAM
         for name in copies.COPIES[:4]:
@@ -142,9 +151,10 @@ class RecoveryKeyTests(unittest.TestCase):
 
     def test_the_function_does_nothing_but_approve(self):
         mine = self.r["approver_policy"]
+        here = {"lambda:SourceFunctionArn": FUNCTION}
         for action, resource in (("dynamodb:PutItem", TABLE), ("dynamodb:UpdateItem", TABLE), ("sts:AssumeRole", RESTORE), ("sts:SetSourceIdentity", RESTORE)):
-            self.assertEqual(decide(mine, APPROVER, action, resource=resource), "Allow", action)
-        self.assertEqual(decide(mine, APPROVER, "sts:AssumeRole", resource=KEY_END), "NoGrant")
+            self.assertEqual(decide(mine, APPROVER, action, resource=resource, extra=here), "Allow", action)
+        self.assertEqual(decide(mine, APPROVER, "sts:AssumeRole", resource=KEY_END, extra=here), "NoGrant")
         for action in ("kms:Decrypt", "s3:GetObject", "dynamodb:DeleteItem", "dynamodb:Scan", "lambda:InvokeFunction", "iam:PassRole"):
             self.assertEqual(decide(mine, APPROVER, action, resource="*"), "Deny", action)
         self.assertEqual(decide(self.r["approver_trust"], "lambda.amazonaws.com", "sts:AssumeRole"), "Allow")
@@ -221,8 +231,9 @@ class RecoveryKeyTests(unittest.TestCase):
         attached = re.search(r'resource "aws_organizations_policy_attachment" "rule" \{(.*?)\n\}', main, re.S)[1]
         for first in ("aws_dynamodb_resource_policy.approvals", "aws_iam_role_policy.all", "aws_kms_alias.recovery", "aws_lambda_function.approver"):
             self.assertIn(first, attached)
-        for kind, name in (("aws_kms_key", "recovery"), ("aws_dynamodb_table", "approvals"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy", "outsiders")):
+        for kind, name in (("aws_kms_key", "recovery"), ("aws_dynamodb_table", "approvals"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy", "outsiders"), ("terraform_data", "one_key")):
             self.assertIn("prevent_destroy = true", re.search(r'resource "%s" "%s" \{(.*?)\n\}' % (kind, name), main, re.S)[1], (kind, name))
+        self.assertIn("triggers_replace = aws_kms_key.recovery.arn", main)  # a key that is ending can't be replaced by another in passing
         for word in ("aws_lambda_function_event_invoke_config", "aws_lambda_permission", "aws_kms_grant", "function_url"):
             self.assertNotIn(word, main)  # a result kept anywhere would hold a session
 
