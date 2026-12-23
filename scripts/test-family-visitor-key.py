@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -24,6 +25,7 @@ from pathlib import Path
 here, args = Path(os.environ["HERE"]), sys.argv[1:]
 who = os.environ.get("AWS_ACCESS_KEY_ID", "-") + "/" + os.environ.get("AWS_PROFILE", "-")
 open(here / "log", "a").write("aws %s %s\n" % (who, " ".join(args)))
+open(here / "seen", "a").write(repr(dict(os.environ)))
 if args[:2] == ["sts", "assume-role"]:
     if os.environ.get("NO_SESSION"): sys.exit("An error occurred (AccessDenied)")
     print("ASIAFAMILY\tfake-secret\tfake-token"); sys.exit(0)
@@ -37,6 +39,7 @@ if args[1] == "put-secret-value":
     token = args[args.index("--client-request-token") + 1] if "--client-request-token" in args else None
     if token and (here / token).exists(): sys.exit("An error occurred (ResourceExistsException)")
     if token: (here / token).touch()
+    if name in os.environ.get("MISSING", "").split(","): sys.exit("An error occurred (ResourceNotFoundException)")
     f.write_text(json.dumps(kept + [value])); check(); print(name); sys.exit(0)
 if os.environ.get("DENIED") == name: sys.exit("An error occurred (AccessDeniedException)")
 if not kept: sys.exit("An error occurred (ResourceNotFoundException)")
@@ -47,6 +50,7 @@ import os, sys
 from pathlib import Path
 here = Path(os.environ["HERE"])
 open(here / "log", "a").write("npx " + " ".join(sys.argv[1:]) + "\n")
+open(here / "seen", "a").write(repr(dict(os.environ)))
 value = sys.stdin.read()
 exec((here / "changed").read_text())
 (here / "worker").write_text(value); check()
@@ -75,20 +79,31 @@ class Script(unittest.TestCase):
         for name, body in (("aws", AWS), ("npx", NPX), ("terraform", TERRAFORM), ("sleep", '#!/bin/sh\necho "sleep $*" >> "$HERE/log"\n')):
             (self.here / name).write_text(body)
             (self.here / name).chmod(0o700 | stat.S_IEXEC)
+        for name in ("jq", "openssl", "grep", "sed"):  # the real ones, and what they were called with and in which environment
+            (self.here / name).write_text('#!/bin/sh\n{ echo "%s $*"; env; } >> "$HERE/seen"\nexec %s "$@"\n' % (name, shutil.which(name)))
+            (self.here / name).chmod(0o700)
+        for name in ("home", "tmp"):
+            (self.here / name).mkdir()
 
     def environment(self, **more):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "FAMILY_VISITOR"))}
-        return {**env, "HERE": str(self.here), "PATH": "%s:%s" % (self.here, os.environ["PATH"]), "AWS_PROFILE": "example-profile", **more}
+        # Nothing of the environment this test runs in: the stand-ins write theirs down, and a test's words may end in a public log.
+        return {"HERE": str(self.here), "PATH": "%s:%s" % (self.here, os.environ["PATH"]), "AWS_PROFILE": "example-profile",
+                "HOME": str(self.here / "home"), "TMPDIR": str(self.here / "tmp"), **more}
 
     def run_it(self, *args, **more):
-        for name in ("log", "n"):
+        for name in ("log", "n", "seen"):
             (self.here / name).unlink(missing_ok=True)
         r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=self.environment(**more), timeout=60)
         self.said = r.stdout + r.stderr
         self.log = (self.here / "log").read_text() if (self.here / "log").exists() else ""
-        self.assertNotRegex(self.said + self.log, r"[0-9a-f]{64}")  # nobody ever sees one
+        # nobody ever sees one: not in what it says, an argument, a program's environment or a file it leaves
+        seen = (self.here / "seen").read_text() if (self.here / "seen").exists() else ""
+        held = self.versions("workers-stage/family") + self.versions("constellation/nonprod/family-visitor")
+        keys = {k for each in held for v in each.values() for k in v.strip().split(",") if k}
+        self.assertFalse([1 for k in keys if k in self.said + self.log + seen], "a key was seen")  # and this doesn't say which, or where
+        self.assertEqual([f for d in ("home", "tmp") for f in (self.here / d).iterdir()], [])
         self.assertFalse((self.here / "apart").exists(), "the Worker signed with a key that the API doesn't know")
-        self.assertEqual(r.returncode == 0, "both sides have the same key" in self.said, self.said)
+        self.assertEqual(r.returncode == 0, "both sides were given the same key" in self.said, self.said)
         return r.returncode
 
     def versions(self, name):
@@ -122,6 +137,9 @@ class Script(unittest.TestCase):
         self.assertEqual([(l.split()[1], re.search(r"--secret-id (\S+)", l)[1]) for l in puts],
                          [("-/example-profile", "workers-stage/family"), ("ASIAFAMILY/-", "constellation/nonprod/family-visitor")])
         self.assertIn("arn:aws:iam::000000000000:role/OrganizationAccountAccessRole", self.log)
+        for line in self.log.splitlines():
+            if "secretsmanager" in line:
+                self.assertIn("--region us-west-1", line)
 
     def test_a_change_gives_the_api_both_then_the_worker_the_new_one_then_ends_the_old(self):
         self.run_it("load")
@@ -134,7 +152,7 @@ class Script(unittest.TestCase):
         self.assertEqual(steps, ["api", "sleep", "npx", "sleep", "api"])
         self.assertIn("sleep 60\n", self.log)
 
-    def test_stopped_anywhere_either_word_finishes_it_with_no_further_key(self):
+    def test_stopped_anywhere_either_word_finishes_it(self):
         for first, steps in (("load", 3), ("change", 4)):
             for stop in range(1, steps + 1):
                 for then in ("load", "change"):
@@ -144,14 +162,33 @@ class Script(unittest.TestCase):
                             self.run_it("load")
                         self.assertNotEqual(self.run_it(first, STOP=str(stop)), 0)
                         made = len(self.record)
-                        if first == "load" and stop == 1 and then == "change":
+                        if made == 0 and then == "change":
                             self.assertNotEqual(self.run_it(then), 0)  # there is none to change
                             continue
-                        finished = self.api[-1:] == self.record[-1:]  # the API had only the recorded key: nothing was under way there
+                        known = self.api[-1] if self.api else ""
                         self.assertEqual(self.run_it(then), 0, self.said)
                         self.assertEqual((self.api[-1], self.worker()), (self.record[-1],) * 2)
-                        fresh = (then == "change" and finished) or made == 0
-                        self.assertEqual(len(self.record), made + fresh)
+                        # a change always ends with a key that wasn't there before, and a load makes one only if there is none
+                        self.assertEqual(len(self.record), made + (then == "change" or made == 0))
+                        if known != self.record[made - 1]:  # the API is given time to read before the Worker signs, also when it had the key
+                            self.assertLess(self.log.index("sleep 60"), self.log.index("npx "))
+
+    def test_a_container_that_is_not_there(self):
+        self.assertNotEqual(self.run_it("load", MISSING="workers-stage/family"), 0)
+        self.assertEqual((self.record, self.api, self.worker()), ([], [], None))
+        (self.here / "family-staging-visitor-key-first-value").unlink()
+        self.assertNotEqual(self.run_it("load", MISSING="constellation/nonprod/family-visitor"), 0)
+        self.assertEqual((len(self.record), self.api, self.worker()), (1, [], None))
+        self.assertEqual(self.run_it("load"), 0, self.said)
+        self.assertEqual((self.api, self.worker()), (self.record, self.record[0]))
+
+    def test_a_record_lost_in_the_middle_of_a_change_is_said(self):
+        for known, said in (("ab" * 32 + "," + "cd" * 32, True), ("ab" * 32, False)):
+            self.setUp()
+            self.write("constellation/nonprod/family-visitor", {"FAMILY_VISITOR_KEYS": known})
+            self.assertEqual(self.run_it("load"), 0, self.said)
+            self.assertEqual("may share one limit" in self.said, said)
+            self.assertEqual((self.api[-1], self.worker()), (self.record[-1],) * 2)
 
     def test_what_cannot_be_read_or_is_not_a_key_stops_it_before_any_change(self):
         self.run_it("load")
@@ -162,6 +199,7 @@ class Script(unittest.TestCase):
                 self.assertEqual((self.record, self.api, self.worker()), before, why)
         key = before[0][0]
         for name, field, bad in (("workers-stage/family", "FAMILY_VISITOR_KEY", f"{key},{key}"), ("workers-stage/family", "FAMILY_VISITOR_KEY", "short"),
+                                 ("workers-stage/family", "FAMILY_VISITOR_KEY", key + "\n"), ("workers-stage/family", "FAMILY_VISITOR_KEY", ""),
                                  ("workers-stage/family", "OTHER", key), ("constellation/nonprod/family-visitor", "FAMILY_VISITOR_KEYS", "A" * 64)):
             self.write("workers-stage/family", {"FAMILY_VISITOR_KEY": key})
             self.write(name, {field: bad})
@@ -172,10 +210,12 @@ class Script(unittest.TestCase):
 
     def test_two_at_once(self):
         # on one machine the second doesn't begin
-        with open(SCRIPT) as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            self.assertNotEqual(self.run_it("load"), 0)
-            self.assertEqual(self.log, "")
+        held = os.open(self.here / "home", os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        self.assertNotEqual(self.run_it("load"), 0)
+        self.assertEqual(self.log, "")
+        fcntl.flock(held, fcntl.LOCK_UN)
         # from two, AWS takes one first key alone
         (self.here / "family-staging-visitor-key-first-value").touch()
         self.assertNotEqual(self.run_it("load"), 0)

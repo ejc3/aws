@@ -8,8 +8,8 @@
 # Both start from what is there and end with one key on both sides. If either stops on the way, `load` finishes it.
 #
 # The API always knows the key that the Worker signs with: it gets a new key beside the old one, then the Worker gets the new one, and
-# only then does the API lose the old one. So the API's copy also says whether a change is unfinished: it has two keys, or not the
-# recorded one. While that is so, no further key is made.
+# only then does the API lose the old one. So the API's copy also says whether an earlier run is unfinished: it has two keys, or not the
+# recorded one. That one is finished first, before `change` makes a further key.
 #
 # A key is made here and goes through pipes and this shell's own variables. It is never an argument, in a file or on the screen. The
 # record is workers-stage/family in this account (administration only); the API's copy is constellation/nonprod/family-visitor in
@@ -21,12 +21,13 @@ cd "$(dirname "$0")/.."
 RECORD=workers-stage/family
 API=constellation/nonprod/family-visitor
 FIRST=family-staging-visitor-key-first-value # AWS refuses a second first key made under this name, on another jumpbox too
-WAIT=${FAMILY_VISITOR_WAIT:-60}              # the API reads its copy again within 30 seconds, and a signature is good for 60
+WAIT=${FAMILY_VISITOR_WAIT:-60}              # the API reads its copy again within 30 seconds
 MODE=${1:-}
 [[ $# == 1 && ( "$MODE" == load || "$MODE" == change ) ]] || { echo "usage: family-visitor-key.sh load|change" >&2; exit 2; }
 
-exec 9<scripts/family-visitor-key.sh
-flock -n 9 || { echo "another run is at it here" >&2; exit 1; }
+# One run at a time for each user of a machine, whichever checkout it is run from. Another machine is noticed at the end.
+exec 9<"$HOME"
+flock -n 9 || { echo "another run is at it on this machine" >&2; exit 1; }
 SAID=$(mktemp)
 trap 'rm -f "$SAID"' EXIT
 stop() { echo "$1" >&2; exit 1; }
@@ -53,7 +54,7 @@ held() {
     { echo "could not read $2:"; sed 's/^/  /' "$SAID"; } >&2
     return 1
   fi
-  printf %s "$json" | jq -re --arg name "$3" '.[$name] | strings' 2>/dev/null || { echo "$2 does not hold $3" >&2; return 1; }
+  printf %s "$json" | jq -re --arg name "$3" '.[$name] | strings | select(length > 0 and all(explode[]; . > 32))' 2>/dev/null || { echo "$2 does not hold $3" >&2; return 1; }
 }
 # put WHERE SECRET NAME VALUE [more]
 put() {
@@ -62,43 +63,54 @@ put() {
   printf %s "$value" | jq -Rsc --arg name "$name" '{($name): .}' |
     "$where" put-secret-value --secret-id "$secret" --secret-string file:///dev/stdin --query Name "$@" >/dev/null
 }
-new_key() { openssl rand -hex 32; }
+one() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
+new_key() { KEY=$(openssl rand -hex 32) && one "$KEY" || stop "no key could be made"; }
+
+# Brings both sides to the recorded key, from whatever they have.
+settle() {
+  if [[ "$KNOWN" != "$KEY" ]]; then
+    if [[ ",$KNOWN," != *",$KEY,"* ]]; then
+      # Of two keys the first is the newer. Only if the record was lost in the middle of a change can the Worker be at the second.
+      [[ "$KNOWN" != *,* ]] || echo "the API had two keys and not the recorded one: for about a minute the website's visitors may share one limit"
+      KNOWN="$KEY${KNOWN:+,${KNOWN%%,*}}"
+      put family "$API" FAMILY_VISITOR_KEYS "$KNOWN"
+    fi
+    # The API knows it, beside the one the Worker may still sign with. An earlier run may have got here a moment ago, so this waits
+    # either way.
+    echo "the API has it"
+    sleep "$WAIT"
+  fi
+  scripts/workers-stage-secrets.sh family
+  if [[ "$KNOWN" != "$KEY" ]]; then
+    sleep "$WAIT" # until every copy of the Worker has it
+    KNOWN=$KEY
+    put family "$API" FAMILY_VISITOR_KEYS "$KNOWN"
+    echo "the API has only this one now"
+  fi
+}
 
 KEY=$(held here "$RECORD" FAMILY_VISITOR_KEY)
 KNOWN=$(held family "$API" FAMILY_VISITOR_KEYS)
-[[ -z "$KEY" || "$KEY" =~ ^[0-9a-f]{64}$ ]] || stop "$RECORD does not hold one key: nothing was changed"
+[[ -z "$KEY" ]] || one "$KEY" || stop "$RECORD does not hold one key: nothing was changed"
 [[ -z "$KNOWN" || "$KNOWN" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})?$ ]] || stop "$API does not hold one or two keys: nothing was changed"
 
 if [[ -z "$KEY" ]]; then
   [[ "$MODE" == load ]] || stop "there is no key to change yet: run load"
-  KEY=$(new_key)
+  new_key
   put here "$RECORD" FAMILY_VISITOR_KEY "$KEY" --client-request-token "$FIRST"
   echo "made the first key"
-elif [[ "$MODE" == change && "$KNOWN" == "$KEY" ]]; then
-  KEY=$(new_key)
+elif [[ "$MODE" == change ]]; then
+  if [[ "$KNOWN" != "$KEY" ]]; then
+    echo "an earlier run wasn't finished: finishing it first"
+    settle
+  fi
+  new_key
   put here "$RECORD" FAMILY_VISITOR_KEY "$KEY"
   echo "made a new key"
-elif [[ "$MODE" == change ]]; then
-  echo "an earlier run wasn't finished: finishing that one, with no further key"
 fi
-
-# The API knows it, beside the one the Worker may still sign with. An earlier run may have got here a moment ago, so this waits either way.
-if [[ "$KNOWN" != "$KEY" ]]; then
-  if [[ ",$KNOWN," != *",$KEY,"* ]]; then
-    KNOWN="$KEY${KNOWN:+,${KNOWN%%,*}}"
-    put family "$API" FAMILY_VISITOR_KEYS "$KNOWN"
-  fi
-  echo "the API has it"
-  sleep "$WAIT"
-fi
-scripts/workers-stage-secrets.sh family
-if [[ "$KNOWN" != "$KEY" ]]; then
-  sleep "$WAIT"
-  put family "$API" FAMILY_VISITOR_KEYS "$KEY"
-  echo "the API has only this one now"
-fi
+settle
 
 # Somebody at another machine may have been at it too.
 [[ "$(held here "$RECORD" FAMILY_VISITOR_KEY)" == "$KEY" && "$(held family "$API" FAMILY_VISITOR_KEYS)" == "$KEY" ]] ||
   stop "the key was changed from somewhere else meanwhile: run load, one at a time"
-echo "both sides have the same key"
+echo "both sides were given the same key"

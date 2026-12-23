@@ -331,17 +331,19 @@ In this order:
    box, and no other machine may.
 2. **Here:** `local.family_visitor_key_enabled = true` in `workers-stage-secrets.tf`, in a reviewed change, and apply. The plan adds two things, the
    container and its policy.
-3. **On a jumpbox,** while no deploy of the website runs: `scripts/family-visitor-key.sh load`. Nothing uses the key yet: the API has the website's own
-   path only after step 4, and until then the Worker goes on the way it did.
+3. **On a jumpbox,** while no deploy of the website runs: `scripts/family-visitor-key.sh load`. The API doesn't use the key before step 4. Until then the
+   Worker tries the website's own path, is told that it isn't there, and signs people in the way it did. Its log says so once a minute at most.
 4. **In dolphin-labs:** `visitor_address = true` in `apps/family/.private/family.tfvars`, and Family's stack again. Its task is replaced, which takes staging away
    for about two minutes, so announce it.
-5. **Check:** `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .visitorAddress` says `"on"`. Sign in on the website by an emailed code: the
-   API's log has the call on `/family/v1/site/email/`, and no "a visitor address was not accepted", which would mean that the two keys differ. Then
-   `load` puts that right.
+5. **Check,** all three:
+   - `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .visitorAddress` says `"on"`;
+   - `npx --yes wrangler@4.147.0 secret list --name family-stage` names `FAMILY_VISITOR_KEY`;
+   - sign in on the website by an emailed code, with `wrangler tail family-stage` open. It shows the sign-in's calls, and none of them with "the API did not take a
+     signed sign-in call" or "FAMILY_VISITOR_KEY is not set". The first means that the two keys differ: run `load`.
 
 **To change the key,** `scripts/family-visitor-key.sh change`. It takes about two minutes, and sign-in goes on throughout: the API gets the new key
-beside the old one, then the Worker gets the new one, then the API loses the old one. **If `load` or `change` stops on the way, run `load`:** it goes on from
-what both sides have. The last line says "both sides have the same key". **To go back,** `visitor_address = false`:
+beside the old one, then the Worker gets the new one, then the API loses the old one. Not while a deploy of the website runs. **If `load` or `change` stops on
+the way, run it again:** it goes on from what is there. The last line has to be "both sides were given the same key". **To go back,** `visitor_address = false`:
 the website's visitors share one count again, and sign-in works.
 
 It costs $0.40 a month here and $0.40 in the Family account. Production gets a key of its own, in a change of its own, before its website signs people in.

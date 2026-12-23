@@ -2402,10 +2402,10 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 
 README "Family staging's visitor key" has the order. Rules:
 
-- **Only the script writes it,** in its record (`workers-stage/family`), in the API's copy and in the Worker, so that they can't differ. Never by hand, and
+- **Only the script writes it,** in its record (`workers-stage/family`), in the API's copy and in the Worker, so that all three have the same. Never by hand, and
   never by Terraform: no value is in state.
 - **The API knows a key before the Worker signs with it.** Keep that order in the script.
-- **If somebody has seen it,** `change`. It opens no account.
+- **If somebody has seen it,** `change`, and see that it said "made a new key". It opens no account.
 - **One key for each service and environment.** Staging's identity service and production each get their own.
 
 ### Family's staging identity hostname (family-identity-stage.tf)
