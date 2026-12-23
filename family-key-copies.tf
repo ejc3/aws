@@ -12,7 +12,7 @@
 
 variable "family_key_copies_stage_enabled" {
   type        = bool
-  default     = false
+  default     = true # the owner agreed on 2026-12-23: about $6.50 a month for all of staging\'s key copies
   description = "Create the bucket, log and role for the copies of Family staging's keys."
 }
 

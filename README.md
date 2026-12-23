@@ -242,7 +242,7 @@ there is no replica, no backup and no legal hold, and nobody lengthens a copy's 
 everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
 new copies among them, by a reviewed apply.
 
-It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
+It is on for staging (`family_key_copies_stage_enabled`), as the owner agreed on 2026-12-23, and it is not switched off again. Production has none yet.
 
 Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days, and keeps the last
 whole daily set up to 20 days when no new one arrives. The watcher, every hour, looks with other code and another role
