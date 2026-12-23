@@ -333,6 +333,9 @@ is its own: people sign in with Family's email code, and Family's API answers fo
 Do these in order, from a jumpbox except where it says otherwise. Staging's checking account must be on already ("Family
 staging's checking account", above): `/healthz` says `"checkAccount":"on"`, and its household is made.
 
+**Not before staging's Family runs dolphin-labs #7695 and #7708.** They stop an assistant from making or ending a credential,
+and from answering for a person. Until both are live there, `remote_mcp` stays off for everybody, the checking account included.
+
 1. **`family_mcp_stage_enabled = true`**, apply. It creates the `family-mcp-stage-oauth` KV namespace, whose id dolphin-labs'
    main-only `cloudflare-deploy` environment gets as `FAMILY_MCP_STAGE_KV_ID`, and the Worker's secret,
    `workers-stage/family-mcp` (administration only). Nothing can be reached.
