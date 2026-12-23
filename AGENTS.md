@@ -2550,6 +2550,11 @@ The connector token goes to the Dolphin account as `costume/nonprod/tunnel` (key
 (the Access team and audience tag, no credential) to its `/costume/stage` parameter. `scripts/test-dolphin-costume.py`
 pins all of it.
 
+**Its archive keeps every version** (`dolphin-costume-archive.tf`): a resource control policy on the Dolphin account denies
+deleting a version, suspending versioning, a lifecycle rule and deleting the bucket, to everybody there, its root user
+included. The one exception for a version is the role `costume-archive-purge` here, which a jumpbox takes for one person's data
+deletion. It stands in for S3's MFA delete, so neither turning the protection on nor a deletion needs the root account.
+
 ### The Dolphin Redis (dolphin-redis.tf here, redis.tf in dolphin-aws)
 
 dolphin-labs' Redis moved off the Vercel Marketplace (an Upstash store on the retired dolphin-labs Vercel team, which

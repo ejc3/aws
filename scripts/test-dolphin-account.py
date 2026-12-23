@@ -148,6 +148,15 @@ class DolphinBootstrapTests(unittest.TestCase):
                 continue
             if path.name == "security-monitoring.tf":  # the trail key's encryption context only, pinned above
                 continue
+            if path.name == "dolphin-costume-archive.tf":
+                # A policy on the Dolphin account's archive bucket, and a role here that only the jumpbox takes: its trust
+                # is pinned in test-dolphin-costume.py. The account's id appears in the buckets' names and the target only.
+                text = path.read_text()
+                self.assertEqual(text.count("aws_organizations_account.dolphin"), 1, path.name)
+                self.assertEqual(text.count("local.dolphin_account_id"), 2, path.name)
+                self.assertEqual(text.count("arn:aws:s3:::"), 2, path.name)
+                self.assertNotIn("arn:aws:iam::", text, path.name)
+                continue
             if path.name == "dolphin-region-scp.tf":
                 # The SCP restricts the Dolphin account; its id appears only in the two inference-profile ARNs its deny
                 # exempts (Haiku 5.5 and Sonnet 5.5, #1030), which grant the Dolphin account nothing here.
