@@ -99,6 +99,7 @@ READING_LOGS = [(action, LOGS + group + end)
                 for group in ("/family/nonprod", "/aws/lambda/family-stage-api-release")
                 for action, end in (("logs:FilterLogEvents", ":*"), ("logs:DescribeLogStreams", ":*"),
                                     ("logs:GetLogEvents", ":log-stream:api/api/abc"))]
+NUMBERS = [("cloudwatch:GetMetricData", "*", HERE)]
 RELEASING = [
     ("ecs:RegisterTaskDefinition", ecs("task-definition/family:12")),
     ("ecs:DeregisterTaskDefinition", "*", HERE),
@@ -149,6 +150,9 @@ REFUSED = [
     # The images (the release tag is the deploy workflow's), and the release function itself.
     ("ecr:PutImage", API_IMAGES), ("ecr:BatchDeleteImage", API_IMAGES), ("ecr:BatchGetImage", API_IMAGES),
     ("ecr:GetAuthorizationToken", "*"), ("lambda:InvokeFunction", f"arn:aws:lambda:{REGION}:{STAGE}:function:family-stage-api-release"),
+    # Numbers of another Region, and anything with an alarm or a metric but reading its values.
+    ("cloudwatch:GetMetricData", "*", ELSEWHERE), ("cloudwatch:PutMetricData", "*", HERE), ("cloudwatch:SetAlarmState", "*", HERE),
+    ("cloudwatch:DisableAlarmActions", "*", HERE), ("cloudwatch:DeleteAlarms", "*", HERE), ("cloudwatch:DescribeAlarms", "*", HERE),
     # Other logs, and changing any.
     ("logs:GetLogEvents", LOGS + "/aws/rds/instance/family/postgresql:log-stream:a"),
     ("logs:GetLogEvents", LOGS.replace(STAGE, OTHER) + "/family/nonprod:log-stream:a"),
@@ -164,8 +168,8 @@ class Decisions(unittest.TestCase):
             with self.subTest(role=name, request=r):
                 self.assertEqual(allowed(name, *r), expected)
 
-    def test_the_reader_sees_the_service_and_its_logs(self):
-        self.each("read", LOOKING + READING_LOGS, True)
+    def test_the_reader_sees_the_service_its_logs_and_its_numbers(self):
+        self.each("read", LOOKING + READING_LOGS + NUMBERS, True)
 
     def test_the_reader_changes_nothing(self):
         self.each("read", RELEASING, False)
@@ -174,14 +178,14 @@ class Decisions(unittest.TestCase):
 
     def test_the_releaser_does_its_one_job_and_reads_no_logs(self):
         self.each("release", LOOKING + RELEASING, True)
-        self.each("release", READING_LOGS, False)
+        self.each("release", READING_LOGS + NUMBERS, False)
 
     def test_everything_else_is_refused_to_both(self):
         self.each("read", REFUSED, False)
         self.each("release", REFUSED, False)
 
     def test_no_action_is_a_pattern_and_every_grant_is_known(self):
-        known = {r[0] for r in LOOKING + READING_LOGS + RELEASING}
+        known = {r[0] for r in LOOKING + READING_LOGS + NUMBERS + RELEASING}
         for name in ("read", "release"):
             granted = {a for s in POLICIES[name]["Statement"] for a in as_list(s["Action"])}
             self.assertLessEqual(granted, known, name)

@@ -141,8 +141,9 @@ Two roles in the Family account do the everyday work on staging, so that `family
 reviewed Terraform applies (`family-stage-operator-roles.tf`). Only the owner's nextjs-ct container, and the host it runs
 on, can take them.
 
-- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, and the logs of the task
-  and of the release function. It changes nothing.
+- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, the logs of the task
+  and of the release function, and CloudWatch's numbers in this account and Region (memory, CPU, the database's load). It
+  changes nothing.
 - **`family-stage-release`** also registers and deregisters task definitions of the family `family`, points that one service
   at one, and passes the task's own two roles. It reads no logs. **Whoever holds it decides what staging's task runs, so it
   reaches what that task can, indirectly: staging's secrets, its database and its mail.** IAM can't prevent that. Don't give
