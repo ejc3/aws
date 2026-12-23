@@ -2553,31 +2553,25 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
      Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.
   3. The owner confirms that they arrived, by mail and Telegram.
 - **It reports and stops nothing.** Whoever administers this account can switch it off, as every alarm here.
-- **Inside production and backup** (`family-watch-accounts.tf`, from the organization's trail): any change in IAM, the mail
-  service or CloudTrail; anybody taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
-  `family-backup-terraform` other than the jumpboxes' role on a jumpbox; anything the root user does, any sign-in to AWS's
-  website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an AWS
-  service does by itself. Staging's account is not read, but for the daily look at its mail.
-- **From the main account:** what IAM Identity Center does in the two accounts when somebody is given a way in (at once,
-  as such), the taking of a role it gives a person, and `sts:AssumeRoot`. A refused try at an applying role or at root's
-  powers from the main account is only in the main account's records, and comes by part one's bus (rules
-  `family-watch-tries`, in us-west-1 and us-east-1). **Not seen:** a refused try from any other account, one outside the
-  organization included; and one from the main account made through another Region's STS endpoint, which AWS records in that
-  Region only.
-- **A flood is a few messages and a count:** a caller's first refused or failed try at each thing goes at once, up to five
-  in a clock hour; the rest are counted, and one message after the hour says how many, and at what.
-- **The function runs one copy at a time,** so that its counting is its own; what arrives meanwhile waits up to 6 hours.
-  While its table can be read but not written, a waiting message comes once an hour, not every five minutes.
-- **What one apply changes is one message,** about 15 minutes after its last change (an hour after its first at the latest).
-  An apply is a session of an applying role that the jumpbox took; the function notes each taking as it reads of it, with who
-  took it. What such a role changes in a session somebody else took says so; in a session no record was read of, it says that
-  whose it was couldn't be checked. The roles that look into the mail service are made after the trail is being read, so
-  that the first apply shouldn't bring such a message; if a file of the trail is slow, it can.
-  Announce before the apply: "Expected" needs every change to fall in the announced time, two hours at most. Everything
-  else comes at once and is never "Expected". A failed call of an apply's that wasn't refused is left out.
+- **Root's powers from the main account:** `EnableOrganizationsRootSessions` and `EnableOrganizationsRootCredentialsManagement`, the two IAM
+  calls without which nobody here can take on the root user's powers in another account, are told like a rule's change, never "Expected".
+- **Inside production and backup** (`family-watch-accounts.tf`, from the organization's trail): any change in IAM, the mail service or
+  CloudTrail; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
+  `family-backup-terraform`; the taking of a role that IAM Identity Center gives a person; `sts:AssumeRoot`; anything the root user does, any
+  sign-in to AWS's website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an
+  AWS service does by itself. Staging's account is not read, but for the daily look at its mail.
+- **Not seen:** a refused try from another account, the main one included, at taking on a role there. AWS doesn't write it into these accounts'
+  records. It changed nothing.
+- **At most two messages an account in a run, every 5 minutes, and six an hour:**
+  - What the jumpbox applied, about 15 minutes after its last change (an hour after its first at the latest). Announce before the apply:
+    "Expected" needs every change to fall in the announced time, two hours at most.
+  - Everything else, never "Expected": at once if something went through or the root user did something, otherwise once an hour. A
+    change by an applying role in a session that the jumpbox wasn't seen to take is here, after 15 minutes if no record of the taking came.
+    What went through comes first, then root, then refused tries, with a count.
+- **If a message comes again every hour,** the table takes no marks: the log of `family-watch-accounts-send` says why.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
-- **After a jumpbox is replaced,** its takings of an applying role are reported until this repository is applied again: the
-  function knows the jumpboxes by instance id.
+- **After a jumpbox is replaced,** its takings of an applying role are reported until this repository is applied again: the functions know the
+  jumpboxes by instance id.
 - **Mail:** the organization refuses production's mail settings to everybody but the two applying roles (sending stays), and
   copies of mail to everybody in production and staging (`family-prod-mail-settings-guard`, `family-mail-keeps-no-copy`):
   archives, Mail Manager rules, relays and ingress points, receipt rules (putting one to work or copying one too), add-ons
@@ -2585,28 +2579,23 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   are the applies' alone, in staging too. To take mail in through SES one day, that list changes first. A daily look into both
   accounts says what is there all the same (a store of copies, rules, relays, ways in, a report beyond bounces and
   complaints), or that it can't look.
+- **Is it still looking:** every hour the sender takes on `family-watch-heartbeat`, a role without any rights, in both accounts, and the reader
+  counts AWS's record of that. None for 4 hours is an alarm, whichever part failed.
 - **Trying it after an apply, without harm.** The coordinator of Family's work is told before anything is set off on purpose,
   and tells the owner. All of it from a jumpbox:
-  1. Within 15 minutes `Collected` in `Family/Watch` has a value, and `TrailRead` for `production` and `backup` once each has
-     a new record. The four `family-watch-accounts-*` alarms are OK. Then set `local.family_watch_accounts_armed = true` in
-     `family-watch-accounts.tf`, in a change of its own, and apply it: until then the three alarms about silence tell nobody
-     (the one on the failure queue does from the start).
-  2. One message at once: in a `family-prod-terraform` session, `aws iam create-user --user-name family-watch-test`. The
-     guardrails refuse it, nothing is made, and the message says a try was refused.
-  3. One message for an apply: in the same session, `aws iam create-policy` with the name `family-watch-test` and a policy
-     that only denies `s3:GetObject` on `arn:aws:s3:::family-watch-test-example/*`, then `aws iam delete-policy`. Attached to
-     nothing, it allows and refuses nothing. About 20 minutes later one message lists both changes, as "Nobody announced
-     this"; after `scripts/family-announce.sh`, as "Expected".
+  1. Within two hours `HeartbeatRead` in `Family/Watch` has values for `production` and `backup`, and `SenderRan` has one. The four
+     `family-watch-accounts-*` alarms are OK. Then set `local.family_watch_accounts_armed = true` in `family-watch-accounts.tf`, in a
+     change of its own, and apply it: until then the three alarms about silence tell nobody (the one on the queue does from the start).
+  2. A refused try: in a `family-prod-terraform` session, `aws iam create-user --user-name family-watch-test`. The guardrails refuse it and
+     nothing is made. A message says so within about 20 minutes, or up to an hour later if one about this account went out just before.
+  3. An apply: in the same session, `aws iam create-policy` with the name `family-watch-test` and a policy that only denies `s3:GetObject` on
+     `arn:aws:s3:::family-watch-test-example/*`, then `aws iam delete-policy`. Attached to nothing, it allows and refuses nothing. One
+     message lists both changes, about half an hour later, as "Nobody announced this"; after `scripts/family-announce.sh`, as "Expected".
   4. The same two in backup, with `family-backup-terraform`.
-  5. A refused try from the main account: in a session there that may not take the role (the coordinator says which), `aws
-     sts assume-role` on `family-prod-terraform`. One message within minutes. Trying again in the same hour sends nothing
-     more until one message after the hour counts them.
-  6. The daily look, now: `aws lambda invoke --function-name family-watch-accounts --cli-binary-format raw-in-base64-out
-     --payload '{"mail":true}' out.json`. No message is the good answer; the log says it looked into both accounts and
-     found none.
+  5. The daily look, now, and again with `staging`: `aws lambda invoke --function-name family-watch-accounts-send --cli-binary-format
+     raw-in-base64-out --payload '{"mail":"production"}' out.json`. No message is the good answer; the log says it found none.
   Never try it by stopping a trail, changing a role in use, or turning on anything in the mail service.
-- **If `family-watch-accounts-failed` is on,** the function's log names the file or the event. It stays in the queue and is
-  tried every hour until it works.
+- **If `family-watch-accounts-failed` is on,** the log of `family-watch-accounts-read` names the file. It is tried every hour until it works.
 - **Tests,** in `drift.yml`: `scripts/test-family-watch.py` and `scripts/test-family-watch-accounts.py`.
 
 ### The locks on Family's keys (family-key-locks.tf, modules/family-key-locks)
