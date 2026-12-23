@@ -51,7 +51,7 @@ READERS = json.loads(os.environ.get("MAIL_READERS", "{}") or "{}")  # {"producti
 MAIL_REGION = os.environ.get("MAIL_REGION", "")
 HEARTBEAT = os.environ.get("HEARTBEAT", "")  # the name of the role without rights, in both accounts
 TABLE = os.environ.get("TABLE", "")
-# What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "restore": "<role>", "names": ["<role, function, ...>"]}}
+# What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "roles": {"restore": "<role>", ...}, "names": ["<role, function, ...>"]}}
 KEY_COPIES = json.loads(os.environ.get("KEY_COPIES", "{}") or "{}")
 NARROW = json.loads(os.environ.get("NARROW", "[]") or "[]")  # accounts of which only that is told
 QUIET, HOUR, KEPT = 15 * 60, 3600, 14 * 86400
@@ -132,6 +132,8 @@ KEY_WORDS = {
 # Reading of the key that Terraform does at every plan. Anything else that AWS calls reading is a use.
 KEY_LOOKS = ("DescribeKey", "GetKeyLastUsage", "GetKeyPolicy", "GetKeyRotationStatus", "GetPublicKey", "List")
 KEY_GRAVE = {"ReEncrypt", "PutKeyPolicy", "CreateGrant", "DisableKey", "ScheduleKeyDeletion"}
+KEY_ROLES = {"restore": "that opens the copies of Family's encryption keys", "operator": "that approves a restore of Family's encryption keys",
+             "key_end": "that can ask for the end of the key to the copies of Family's encryption keys"}
 APPROVED = "approval-"  # what the approval function calls each session, and AWS records with whatever is done in it
 # First in a message, and held back by no limit: these can end what this check sees, or the rules that hold there.
 GRAVE = {"StopLogging", "DeleteTrail", "UpdateTrail", "PutEventSelectors", "LeaveOrganization", "CloseAccount", "AssumeRoot"}
@@ -216,7 +218,7 @@ def names_in(record):
 
 
 def key_copies(record, account):
-    """What this record has to do with the copies of Family's encryption keys: "key", "use" of it, "role" (taking on the restore's),
+    """What this record has to do with the copies of Family's encryption keys: "key", "use" of it, "role" (taking on one that matters),
     "change" of what guards or ends them, or None."""
     ours = KEY_COPIES.get(account)
     if not ours:
@@ -230,7 +232,9 @@ def key_copies(record, account):
     if not names & set(ours["names"]):
         return None
     if service == "sts":
-        return "role" if ours["restore"] in names else None
+        return "role" if names & set(ours["roles"].values()) else None
+    if service == "logs" and name == "CreateLogStream":  # each function does it, every time AWS starts it afresh
+        return None
     reading = str(record.get("readOnly")).lower() == "true" or record.get("readOnly") is None and name.startswith(READS)
     return None if reading else "change"
 
@@ -326,7 +330,8 @@ def done(record, account):
         base, past, rest = KEY_WORDS.get(name) or ("make", "made", f'the call "{name}" on {_KEY}')
         return base, past, rest + (", with an approval" if about == "use" and approved(record.get("userIdentity") or {}) else "")
     if about == "role":
-        return "take on", "took on", "the role that opens the copies of Family's encryption keys"
+        kinds = {role: kind for kind, role in KEY_COPIES[account]["roles"].items()}
+        return "take on", "took on", f"the role {KEY_ROLES[kinds[sorted(names_in(record) & set(kinds))[0]]]}"
     if about == "change" and service != "iam":
         return "change", "changed", f"what keeps the copies of Family's encryption keys: {short(sorted(names_in(record) & set(KEY_COPIES[account]["names"]))[0])} ({re.sub(r'20[0-9]{6}(v[0-9])?$', '', name)})"
     if service == "sts" and name == "AssumeRoot":

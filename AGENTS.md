@@ -2577,6 +2577,9 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   a count. A use without an approval, and a change that opens, lends, stops or ends the key, is `GRAVE`: nobody should be able to. The names come
   from the module's `watched` output (`KEY_COPIES`), and staging is judged by that list alone (`NARROW`): its other role changes
   are not told, as decided. Staging has no heartbeat of its own. An apply on these things there is "Expected" when announced, like the others.
+  **Never seen,** because AWS writes these as data events and the trail doesn't take them for these things: a refused call of the approval
+  function, a refused write of an approval, and a refused read, write or deletion of a copy. The rules refuse them and nothing changed. What counts
+  is seen: taking on a role, and each use of the key. So on staging these refusals are proved by AWS's answer, without a message.
   Not seen on a real record yet: what a `Decrypt` with this kind of key looks like in the trail. Look at one after the first proof on staging.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
 - **After a jumpbox is replaced,** its takings of an applying role are reported until this repository is applied again: the functions know the

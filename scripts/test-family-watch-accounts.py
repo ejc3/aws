@@ -33,7 +33,7 @@ JUMP = "AROAEXAMPLEJUMPBOX"
 os.environ.update(
     SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", 
     ACCOUNTS=json.dumps({PROD: "production", BACK: "backup", STAGE: "staging"}), NARROW=json.dumps(["staging"]),
-    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "restore": RESTORE, "names": [
+    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "names": [
         RESTORE, "family-stage-recovery-approver", "family-stage-recovery-operator", "family-stage-recovery-approvals", "family-stage-key-copies-purge",
         "family-stage-key-copies-copier", f"family-stage-key-copies-{STAGE}"]}}),
     APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"],
@@ -582,7 +582,8 @@ class KeyCopies(Base):
         asked = {"roleArn": f"arn:aws:iam::{STAGE}:role/{RESTORE}", "sourceIdentity": "approval-0123"}
         (text,) = self.staging(record("AssumeRole", "sts", role("family-stage-recovery-approver", STAGE), asked=asked, readOnly=True))
         self.assertIn("took on the role that opens the copies", text)
-        for one, says in ((record("UpdateAssumeRolePolicy", asked={"roleName": RESTORE}), "changed who may take on the role"),
+        for one, says in ((record("DeleteLogGroup", "logs", asked={"logGroupName": "/aws/lambda/family-stage-recovery-approver"}), '"family-stage-recovery-approver" (DeleteLogGroup)'),
+                          (record("UpdateAssumeRolePolicy", asked={"roleName": RESTORE}), "changed who may take on the role"),
                           (record("UpdateFunctionCode20150331v2", "lambda", asked={"functionName": "family-stage-recovery-approver"}), '"family-stage-recovery-approver" (UpdateFunctionCode)'),
                           (record("UpdateFunctionConfiguration20150331v2", "lambda", asked={"functionName": f"arn:aws:lambda:us-west-1:{STAGE}:function:family-stage-key-copies-purge"}), 'purge" (UpdateFunctionConfiguration)'),
                           (record("PutBucketPolicy", "s3", asked={"bucketName": f"family-stage-key-copies-{STAGE}"}), "(PutBucketPolicy)"),
@@ -590,6 +591,16 @@ class KeyCopies(Base):
             (text,) = self.staging(one)
             self.assertIn(says, text)
             self.assertIn("NOBODY ANNOUNCED THIS", text)
+
+    def test_taking_on_the_two_roles_of_a_person_and_a_try_at_it(self):
+        for name, says in (("operator", "that approves a restore"), ("key-end", "that can ask for the end of the key")):
+            arn = f"arn:aws:iam::{STAGE}:role/family-stage-recovery-{name}"
+            (text,) = self.staging(record("AssumeRole", "sts", caller(), asked={"roleArn": arn}, readOnly=True))
+            self.assertIn("The owner's jumpbox took on the role " + says, text)
+            (text,) = self.staging(record("AssumeRole", "sts", role("example-stranger", STAGE), asked=None, readOnly=True, errorCode="AccessDenied",
+                                          errorMessage=f"User is not authorized to perform: sts:AssumeRole on resource: {arn}"))
+            self.assertIn("tried to take on the role " + says, text)
+            self.assertIn("AWS refused it", text)
 
     def test_nothing_else_in_staging_is_told(self):
         """Decided: changes of roles there are not reported."""
@@ -599,6 +610,7 @@ class KeyCopies(Base):
             assume("OrganizationAccountAccessRole", role("example-stranger", STAGE)), record("PutBucketPolicy", "s3", asked={"bucketName": "example"}),
             record("AssumeRole", "sts", SERVICE, asked={"roleArn": f"arn:aws:iam::{STAGE}:role/family-stage-key-copies-purge"}, readOnly=True),
             record("AssumeRoleWithWebIdentity", "sts", {"type": "WebIdentityUser"}, asked={"roleArn": f"arn:aws:iam::{STAGE}:role/family-stage-key-copies-copier"}, readOnly=True),
+            record("CreateLogStream", "logs", role("family-stage-key-copies-purge", STAGE), asked={"logGroupName": "/aws/lambda/family-stage-key-copies-purge"}),
             record("GetBucketPolicy", "s3", asked={"bucketName": f"family-stage-key-copies-{STAGE}"}, readOnly=True)), [])
 
     def test_an_announced_apply_is_expected_but_never_a_grave_change(self):
@@ -621,7 +633,7 @@ class KeyCopies(Base):
         self.assertRegex(TF, r'KEY_COPIES\s+= jsonencode\(\{ for recovery in module\.family_recovery_key_stage : "staging" => recovery\.watched \}\)')
         self.assertIn('{ for name in keys(module.family_recovery_key_stage) : "staging" => module.family_account.account_id }', TF)
         given = re.search(r'output "watched" \{(.*?)\n\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.S)[1]
-        for word in ("key     = aws_kms_key.recovery.arn", "restore = local.roles.restore", "values(local.roles)", "-approver", "-approvals", "var.copies.bucket", '"purge"', '"watch"', '"copier"'):
+        for word in ("key   = aws_kms_key.recovery.arn", "restore = local.roles.restore", "operator = local.roles.operator", "key_end = local.roles.key_end", "values(local.roles)", "-approver", "-approvals", "var.copies.bucket", '"purge"', '"watch"', '"copier"'):
             self.assertIn(word, given)
 
 

@@ -19,8 +19,8 @@ output "organization_policies" {
 # What scripts/family-watch-accounts.py tells the owner everything about, by the names that AWS's records have.
 output "watched" {
   value = {
-    key     = aws_kms_key.recovery.arn
-    restore = local.roles.restore
+    key   = aws_kms_key.recovery.arn
+    roles = { restore = local.roles.restore, operator = local.roles.operator, key_end = local.roles.key_end } # taking one is told
     names = concat(
       values(local.roles),
       ["${local.prefix}-approver", "${local.prefix}-approvals", var.copies.bucket],
