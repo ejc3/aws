@@ -1619,14 +1619,17 @@ starts the copy in us-west-2 and restores from it. Nobody can delete it or switc
 the production account both say so. Whoever could, could end the database and every copy of it.
 
 1. Set the switch in a reviewed change. The plan adds six things: the key, its replica, an alias for each, the rule and its attachment.
-   Nothing changes or goes. $2 a month, and $1 more for each of the first two years' new key material in each Region.
-2. As the role this repository applies with: `aws kms describe-key --key-id alias/family-prod-database` in both Regions says `Enabled`, and
-   `aws kms disable-key` is refused in both.
-3. `terraform output family_prod_database_key` has the two ARNs. The first is `production.kms_key_arn` of the app's production stack. The
-   database's copy takes the second by itself.
+   One changes in place, the function `family-watch`, which learns the rule's name. $2 a month, and up to $4 more after two years, since
+   each year's new key material is counted.
+2. `terraform output family_prod_database_key` has the two ARNs. As the role this repository applies with, `aws kms describe-key --key-id <ARN>`
+   says `Enabled` in each one's Region. In us-west-1, `aws kms disable-key --key-id <ARN>` is refused. From the management account,
+   `aws organizations list-policies-for-target` lists `family-prod-database-key-guard` for the production account.
+3. The first ARN is `production.kms_key_arn` of the app's production stack. The database's copy takes the second by itself.
 4. After the stack is applied, `aws rds describe-db-instances` names the first ARN as the database's `KmsKeyId`, before it holds anything. If
    it names another key, the database is made again while that is still easy.
-5. The first copy in us-west-2 and the first restore from it show that the replica works. Nothing offline can.
+5. While it is still empty, one snapshot is taken by the release role (`family-prod-api-ci`), as each release that changes the database does. The key's policy
+   doesn't name that role, because RDS should work with the grant it has. This shows it.
+6. The first copy in us-west-2 and the first restore from it show that the replica works. Nothing offline can.
 
 ## Access and trust boundaries
 

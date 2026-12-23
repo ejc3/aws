@@ -2576,8 +2576,11 @@ README "Family production database key" has the order and the checks.
 
 - **Never add a statement for the account's root, and never a refusal of use to "everybody but".** The first would let any administrator of
   the account give himself the key. The second would stop RDS as well, as AWS warns, and with it the database.
-- **RDS needs no more than `CreateGrant` and `DescribeKey`** from the role that makes, copies or restores a database (AWS, "Authorizing use of a
-  customer managed key"). A new role that restores is named in the module, in review.
+- **RDS needs `CreateGrant` and `DescribeKey`** from the role that makes or restores a database, and five more for a copy of a snapshot (AWS,
+  "Authorizing use of a customer managed key" and "Required permissions for copying encrypted snapshots"). Both roles have them through
+  RDS alone. A new role that restores is named in the module, in review.
+- **Never rename, delete or make again the role this repository applies with there.** The key would not know the new one, and only AWS Support
+  could then change its policy. The rule refuses the deletion.
 - **Tests,** in `drift.yml`: `scripts/test-family-database-key.py` decides each request against the rendered policies, offline, and the
   module's mocked plans.
 

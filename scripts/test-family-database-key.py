@@ -56,10 +56,13 @@ class DatabaseKeyTests(unittest.TestCase):
                 self.assertEqual(decide(self.r["key"], who, "kms:CreateGrant", extra=odd), "NoGrant", (who, odd))
 
     def test_nobody_reads_with_it_directly_and_nobody_else_is_let_in(self):
+        elsewhere = {"kms:ViaService": "s3.us-west-1.amazonaws.com"}
         for action in READS:
             for who in EVERYONE:
-                for extra in ({}, *BY_RDS):
+                for extra in ({}, elsewhere):
                     self.assertEqual(decide(self.r["key"], who, action, extra=extra), "NoGrant", (who, action))
+                for by in BY_RDS:  # what AWS asks for to copy a snapshot
+                    self.assertEqual(decide(self.r["key"], who, action, extra=by), "Allow" if who in (ADMIN, STACK) else "NoGrant", (who, action))
         for who in STRANGERS:
             for action in ("kms:CreateGrant", "kms:DescribeKey", "kms:PutKeyPolicy", "kms:RevokeGrant", "kms:EnableKey"):
                 self.assertEqual(decide(self.r["key"], who, action, extra=BY_RDS[0]), "NoGrant", (who, action))
@@ -82,8 +85,13 @@ class DatabaseKeyTests(unittest.TestCase):
                 self.assertEqual(decide(self.r["guard"], who, "kms:PutKeyPolicy", resource=key), "NoGrant" if who == ADMIN else "Deny", who)
                 self.assertEqual(decide(self.r["guard"], who, "kms:PutKeyPolicy", resource=key, extra={"kms:BypassPolicyLockoutSafetyCheck": "true"}), "Deny")
                 # what RDS does with it, for whoever may, isn't the rule's to stop
-                for action in ("kms:CreateGrant", "kms:DescribeKey", "kms:RetireGrant"):
+                for action in ("kms:CreateGrant", "kms:DescribeKey", "kms:Decrypt"):
                     self.assertEqual(decide(self.r["guard"], who, action, resource=key), "NoGrant", (who, action))
+                for action in ("kms:RetireGrant", "kms:RevokeGrant"):  # RDS's own grant is what the database runs on
+                    self.assertEqual(decide(self.r["guard"], who, action, resource=key), "Deny", (who, action))
+                    self.assertEqual(decide(self.r["guard"], who, action, resource=key, extra=BY_RDS[0]), "NoGrant", (who, action))
+            self.assertEqual(decide(self.r["guard"], who, "iam:DeleteRole", resource=ADMIN), "Deny", who)
+            self.assertEqual(decide(self.r["guard"], who, "iam:DeleteRole", resource=STACK), "NoGrant", who)
             self.assertEqual(decide(self.r["guard"], who, "kms:ScheduleKeyDeletion", resource=KEYS[0][:-1] + "0"), "NoGrant")
         self.assertLessEqual(self.r["size"], 5120)
 
@@ -103,7 +111,14 @@ class DatabaseKeyTests(unittest.TestCase):
         backup = (ROOT / "family-production-backup.tf").read_text()
         self.assertRegex(backup, r"rds_storage_keys\s+= one\(module\.family_prod_database_key\[\*\]\.keys\)")
         self.assertNotIn("family_rds_recovery_storage_keys", backup)  # no second place to name a key in
+        # the second Region's list of actions reaches the production account
+        accounts = (ROOT / "family-production-accounts.tf").read_text()
+        production = re.search(r'^module "family_prod_account" \{\n(.*?)^\}', accounts, re.M | re.S)[1]
+        self.assertRegex(production, r"actions\s+= concat\(local\.family_recovery_kms_actions")
         main = (ROOT / "modules/family-database-key/main.tf").read_text()
+        # the ARNs and policies decided above stand for these
+        self.assertRegex(main, r"\n  key_arns = \[aws_kms_key\.primary\.arn, aws_kms_replica_key\.replica\.arn\]\n")
+        self.assertRegex(re.search(r'resource "aws_organizations_policy" "guard" \{(.*?)\n\}', main, re.S)[1], r"\n  content\s+= local\.guard_policy\n")
         for kind, name in (("aws_kms_key", "primary"), ("aws_kms_replica_key", "replica"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy_attachment", "guard")):
             self.assertIn("prevent_destroy = true", re.search(r'resource "%s" "%s" \{(.*?)\n\}' % (kind, name), main, re.S)[1], (kind, name))
 
