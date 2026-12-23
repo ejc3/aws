@@ -85,7 +85,11 @@ export async function make(aws) {
     ["put-secret-value", ...AT, "--client-request-token", FIRST, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"],
     value,
   );
-  if (put.status !== 0) throw new Error(`could not store the key: ${put.stderr.trim()}`);
+  if (/ResourceExistsException/.test(put.stderr)) throw new Error(`another run stored a key first, and this one was dropped: ${put.stderr.trim()}`);
+  // the answer may be what got lost, and not the key: then this is the only time its public half can be told
+  if (put.status !== 0)
+    throw new Error(`could not store the key, or could not hear that it was stored: ${put.stderr.trim()}
+Run this again. If it then says that there is a value, and nobody else ran it, the value is this key. ${NEXT(told(value))}`);
   return `${CONTAINER}: a new key is stored. ${NEXT(told(value))}`;
 }
 

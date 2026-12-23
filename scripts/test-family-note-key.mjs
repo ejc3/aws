@@ -67,10 +67,18 @@ test("a key that is there stays, and nothing is made where it can't be stored; n
     await assert.rejects(make((args) => (calls.push(args[0]), answer)), outcome);
     assert.deepEqual(calls, ["describe-secret"]);
   }
-  await assert.rejects(
-    make((args) => (args[0] === "describe-secret" ? ok("0") : failed("example refusal"))),
-    /could not store the key: example refusal/,
-  );
+  // stored or not, nobody could learn its public half later: it is told now, and nothing else of the key
+  let sent;
+  const lost = (args, input) => (args[0] === "describe-secret" ? ok("0") : ((sent = input), failed("example timeout")));
+  const said = await make(lost).then(() => assert.fail("it said that the key is stored"), (e) => e.message);
+  assert.match(said, /could not store the key, or could not hear.*example timeout/);
+  assert.ok(said.includes(told(sent)));
+  assert.equal(said.includes(JSON.parse(sent)[NAME].split(":")[1]), false);
+  // refused since another run was first: this key is nowhere, and its public half would mislead
+  const beaten = (args, input) => (args[0] === "describe-secret" ? ok("0") : ((sent = input), failed("example ResourceExistsException")));
+  const second = await make(beaten).then(() => assert.fail("it said that the key is stored"), (e) => e.message);
+  assert.match(second, /another run stored a key first/);
+  assert.equal(second.includes(told(sent)), false);
 });
 
 test("it works in the Family account alone, with credentials in the environment and never as arguments", () => {
