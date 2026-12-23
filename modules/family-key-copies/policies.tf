@@ -231,6 +231,14 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.restore } }
       },
       {
+        # One for every log of the account, so it names none: it could mask or rewrite the lines as well.
+        Sid       = "NoRuleOverEveryLog"
+        Effect    = "Deny"
+        Action    = "logs:PutAccountPolicy"
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
+      },
+      {
         # A restore calls its copies complete by the last of these lines.
         Sid       = "OnlyTheCopierAddsALine"
         Effect    = "Deny"

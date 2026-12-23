@@ -172,6 +172,7 @@ class KeyCopiesTests(unittest.TestCase):
             for action in ("logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
                            "logs:AssociateKmsKey", "logs:PutDataProtectionPolicy", "logs:PutTransformer"):
                 self.assertEqual(self.guard(who, action, f"{LOG}:*"), want, (who, action))
+            self.assertEqual(self.guard(who, "logs:PutAccountPolicy", "*"), want, who)
             for role in (COPIER, PURGE, WATCH, RESTORE):
                 for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole", "iam:PassRole", "iam:CreateRole"):
                     self.assertEqual(self.guard(who, action, role), want, (who, action, role))
