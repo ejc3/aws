@@ -19,6 +19,13 @@ class Switches(unittest.TestCase):
         for name, value in (("family_staging_alerts_enabled", "true"), ("family_staging_sign_in_events_enabled", "false")):
             self.assertRegex(TF, r'variable "%s" \{\n  type\s+= bool\n  default\s+= %s\b' % (name, value))
 
+    def test_no_plan_needs_a_private_value(self):
+        # applies run from a fresh worktree, which has no terraform.tfvars
+        self.assertNotRegex(TF, r"var\.family_(prod|staging)_alert_")
+        self.assertIn("email_endpoint      = local.browser_manager_owner", TF)
+        self.assertIn("telegram_secret_arn = aws_secretsmanager_secret.family_staging_alert_telegram[0].arn", TF)
+        self.assertNotIn("aws_secretsmanager_secret_version", TF)
+
     def test_the_identity_service_may_send_with_the_set_before_the_address_uses_it(self):
         self.assertRegex((ROOT / "family-identity-mail.tf").read_text(),
                          r"configuration_set_arn\s+= one\(aws_sesv2_configuration_set\.family_staging\[\*\]\.arn\)")
@@ -26,7 +33,7 @@ class Switches(unittest.TestCase):
 
 class Secret(unittest.TestCase):
     def run_it(self, shell, bot, alerts, session="AK\\tSK\\tST"):
-        block, = re.findall(r"```bash\n(.*?)```", SECTION, re.S)
+        block = re.findall(r"```bash\n(.*?)```", SECTION, re.S)[0]
         self.assertNotRegex(block, r"\$[A-Za-z_]+:")  # zsh reads the `:r` of `$id:role` as an instruction
         fakes = f"""
           T=$(mktemp -d); trap 'rm -rf $T' EXIT
@@ -34,7 +41,7 @@ class Secret(unittest.TestCase):
           aws() {{ printf '%s\\n' "$*" >> $T/args
             case "$*" in
               *assume-role*) printf '{session}\\n' ;;
-              *create-secret*) cat > $T/in; [ -s $T/in ] || return 1; {{ printf '%s ' "$AWS_ACCESS_KEY_ID"; cat $T/in; }} > $T/put; echo arn:example ;;
+              *put-secret-value*) cat > $T/in; [ -s $T/in ] || return 1; {{ printf '%s ' "$AWS_ACCESS_KEY_ID"; cat $T/in; }} > $T/put; echo family-alerts/telegram ;;
               *family/telegram-bot*) printf %s '{json.dumps(bot)}' ;;
               *alerts/telegram*) printf %s '{json.dumps(alerts)}' ;;
             esac; }}
@@ -51,7 +58,7 @@ class Secret(unittest.TestCase):
             for chat in ("987654", 987654):
                 with self.subTest(shell=shell, chat=chat):
                     said, put, args = self.run_it(shell, {"TELEGRAM_BOT_TOKEN": TOKEN}, {"bot_token": "other", "chat_id": chat})
-                    self.assertEqual(said, "arn:example")
+                    self.assertEqual(said, "family-alerts/telegram")
                     self.assertEqual(put, "AK " + json.dumps({"bot_token": TOKEN, "chat_id": "987654"}, separators=(",", ":")))
                     self.assertIn("arn:aws:iam::000000000000:role/OrganizationAccountAccessRole", args)
 

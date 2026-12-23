@@ -4362,10 +4362,11 @@ email.
 `modules/family-alerts`), with alarms on sign-in mail that bounced, and on a database that can be restored to nothing newer than an
 hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's own Telegram bot).
 
-**By hand on the jumpboxes, before the change that switches it on is merged.** Without these two values every plan of this repository fails:
+**In this order:**
 
-1. The bot's token and the owner's chat are here already, in `family/telegram-bot` and `alerts/telegram`. In a chat with one person Telegram's number for it is the
-   same for every bot. This puts both into one secret in Family's staging account and shows only its ARN:
+1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+   Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
 
    ```bash
    set -o pipefail
@@ -4380,25 +4381,30 @@ hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's 
    { value family/telegram-bot && value alerts/telegram; } |
      jq -sce '{bot_token: .[0].TELEGRAM_BOT_TOKEN, chat_id: (.[1].chat_id | tostring)}
        | select((.bot_token | type == "string") and (.chat_id | test("^[1-9][0-9]*$")))' | tr -d '\n' |
-     family secretsmanager create-secret --region us-west-1 --name family-alerts/telegram \
-       --secret-string file:///dev/stdin --query ARN --output text
+     family secretsmanager put-secret-value --region us-west-1 --secret-id family-alerts/telegram \
+       --secret-string file:///dev/stdin --query Name --output text
    ```
 
-   If it says nothing, one of the two has no value, or the owner's chat is a group: then ask the owner.
-2. On **both** jumpboxes, in `terraform.tfvars` (git-ignored, mode 0600): `family_staging_alert_telegram_secret_arn`, the ARN from step 1, and `family_prod_alert_email`,
-   the owner's address. It is the same one that production's alarms will use.
+   It answers `family-alerts/telegram`. If it says anything else, one of the two has no value, or the owner's chat is a group: then ask the owner.
+3. **The confirmation mail.** Amazon sends the owner one mail, "AWS Notification - Subscription Confirmation". **The owner doesn't click the link in it,** but copies it and
+   gives it to whoever works on the jumpbox, never into an issue or a pull request. A subscription confirmed by a click can be ended by anybody who has one of its mails.
+   The jumpbox confirms it, in the same shell, with the `TopicArn` and the `Token` from the link:
 
-**Then, in this order:**
+   ```bash
+   family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true --topic-arn "$TOPIC" --token "$TOKEN"
+   ```
 
-3. **Tell the owner first,** and then apply. Amazon sends one mail, "Subscription Confirmation". The owner passes its link on **without clicking it**, and the
-   jumpbox confirms with the token in it, in the Family account: `family sns confirm-subscription --region us-west-1 --authenticate-on-unsubscribe true
-   --topic-arn <the ARN in the link> --token <the token in the link>`. A subscription confirmed by a click can be ended by anybody who has one of its mails. On Telegram two messages may come at once, that an
-   alarm is OK, and one before them that the backup is not being checked.
+   The link is good for two days, and then Amazon ends the waiting subscription by itself: apply again, and a new mail comes. If the link was clicked, end that
+   subscription (`family sns unsubscribe`) and apply again.
+   `family sns get-subscription-attributes` has to say `ConfirmationWasAuthenticated: true`.
 4. **See one arrive:** `family cloudwatch set-alarm-state --region us-west-1 --alarm-name family-staging-mail-bounced --state-value ALARM --state-reason "a test"`,
    then the same with `OK`. The owner says that both came, by mail and on Telegram. If Telegram stays silent, the owner opens the bot and presses Start, since a bot can't
    write first.
 5. **In dolphin-labs,** the staging stack is applied with the output `family_staging_alerts` (dolphin-labs-hq/dolphin-labs#8877). It brings the app's own alarms.
-6. **Only then** `family_staging_sign_in_events_enabled`, in a change of its own. The plan refuses it while the API may not send with the new settings.
+   Where Terraform's outputs can't be read, both ARNs follow from the account number in `/infra/family`: the topic `family-alerts` and the configuration set
+   `family-staging-sign-in`, in us-west-1.
+6. **Only when that apply is done and staging has sent a sign-in code after it,** `family_staging_sign_in_events_enabled`, in a change of its own. **Any earlier, staging could
+   no longer send sign-in codes.** The plan refuses it while the API may not send with the new settings.
    To see it once, ask staging three times for a sign-in code for the SES mailbox simulator's bounce address (in SES's documentation).
 
 **Back,** in the opposite order: step 6's switch off, then dolphin-labs' stack without the output, then this one off.
