@@ -76,13 +76,6 @@ resource "aws_flow_log" "outside_second" {
   depends_on               = [aws_s3_bucket_policy.security_audit]
 }
 
-resource "aws_default_security_group" "outside_second" {
-  count    = local.family_outside_second
-  provider = aws.outside_second
-  vpc_id   = aws_vpc.outside_second[0].id
-  tags     = { Name = "family-outside-default-closed" }
-}
-
 resource "aws_egress_only_internet_gateway" "outside_second" {
   count    = local.family_outside_second
   provider = aws.outside_second

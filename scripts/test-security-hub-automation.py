@@ -81,6 +81,7 @@ DEFAULT_GROUPS = {
     "staging_east1_default": ("aws.staging_dr", "data.aws_vpc.staging_east1_default.id"),
     "dolphin_west1_default": ("aws.dolphin", "data.aws_vpc.dolphin_west1_default.id"),
     "dolphin_build": ("aws.dolphin", "each.value"),
+    "outside_second": ("aws.outside_second", "aws_vpc.outside_second[0].id"),
 }
 
 
