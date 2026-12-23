@@ -52,6 +52,15 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(expression, '(starts_with(http.request.uri.path, "/family/v1/native/"))')
         for setting in ("period              = 10\n", "requests_per_period = 60\n", "mitigation_timeout  = 10\n", '"ip.src", "cf.colo.id"', 'action      = "block"'):
             self.assertIn(setting, rule)
+        # the website's own sign-in calls, which the API serves only with the Worker's signature (dolphin-labs): the tunnel carries them, and
+        # they stay out of the limit, since they come for all its visitors
+        limited = re.search(r'starts_with\(http\.request\.uri\.path, "([^"]+)"\)', expression)[1]
+        accounts = (ROOT / "family-production-accounts.tf").read_text()
+        carried, refused = (re.search(r'\n\s+%s\s+= "(.*)"\n' % name, accounts)[1] for name in ("api_path_regex", "denied_path_regex"))
+        for path in ("/family/v1/site/email/start", "/family/v1/site/email/verify"):
+            self.assertFalse(path.startswith(limited), path)
+            self.assertRegex(path, carried)
+            self.assertNotRegex(path, refused)
         # a zone has one ruleset of this kind: a second in this repository would fight over it
         zone = [p.name for p in ROOT.glob("*.tf") for body in re.findall(r'^resource "cloudflare_ruleset" "\w+" \{\n(.*?)^\}', p.read_text(), re.M | re.S)
                 if "http_ratelimit" in body and "var.dolphin_zone_id" in body]
