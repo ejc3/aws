@@ -319,6 +319,17 @@ Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identit
 
 4. Run dolphin-labs' `deploy-family-identity` workflow again. Its check now runs against the hostname and fails closed.
 
+**Later, before dolphin-labs opens the first route there:** the key that people's app tokens are signed with. First look whether
+dolphin-labs' deploy check on `main` knows it; before that, loading it would stop every deploy of the service:
+
+```bash
+gh api repos/dolphin-labs-hq/dolphin-labs/contents/services/identity/scripts/deploy-check.mjs -H 'Accept: application/vnd.github.raw' | grep -c APP_TOKEN_KEY   # not 0
+node scripts/family-identity-stage-key.mjs app-token   # beside the federation key, which stays as it is
+scripts/workers-stage-secrets.sh family-identity
+```
+
+It opens nothing by itself: which routes exist is a setting in dolphin-labs.
+
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.

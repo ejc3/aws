@@ -1,11 +1,13 @@
-// Makes the signing key of Family's staging AWS federation issuer and stores it in Secrets Manager, once:
-//   node scripts/family-identity-stage-key.mjs
+// Makes the signing keys of Family's staging identity service and stores them in Secrets Manager, each once:
+//   node scripts/family-identity-stage-key.mjs              the key of its AWS federation issuer
+//   node scripts/family-identity-stage-key.mjs app-token    beside it, the key it signs people's app tokens with
 // Run it on the primary jumpbox, after the apply that makes the container (family-identity-stage.tf has the
-// order). The key signs one thing, the broker's tokens to AWS STS (family-key-broker.tf). It goes from this process to the
-// AWS CLI's stdin and is never on a command line, in a file or printed. A container that already has a value is left alone:
-// replacing the key is a rotation, in which both keys must be published for an hour.
+// order). The first key signs one thing, the broker's tokens to AWS STS (family-key-broker.tf). The second signs what tells
+// Family's API who is asking, once dolphin-labs opens routes there. Each goes from this process to the AWS CLI's stdin and is
+// never on a command line, in a file or printed. A key that is there is left alone: replacing one is a rotation, in which both
+// keys must be accepted for a time.
 import { spawnSync } from "node:child_process";
-import { webcrypto } from "node:crypto";
+import { randomBytes, webcrypto } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 export const CONTAINER = "workers-stage/family-identity";
@@ -19,6 +21,7 @@ const aws = (args, input) =>
 // Secrets Manager stores a second value under one token only if it is the same value, so of two runs at once the later is
 // refused rather than replacing a key the Worker may already hold.
 const FIRST = "family-identity-stage-first-signing-key";
+const FIRST_APP_TOKEN = "family-identity-stage-first-app-token-key";
 
 /** The container's value: the service's signing-key format (dolphin-labs services/identity/src/provider-keys.ts). */
 export async function newValue() {
@@ -38,9 +41,35 @@ export async function make(run = aws) {
   return `${CONTAINER}: a new signing key is stored. Next: scripts/workers-stage-secrets.sh family-identity`;
 }
 
+/** The service's app-token key (dolphin-labs services/identity/src/token.ts): `kid:` and an Ed25519 seed in hex. */
+export const newAppTokenKey = () => `family-stage-${new Date().toISOString().slice(0, 10)}:${randomBytes(32).toString("hex")}`;
+
+/** Stores an app-token key beside the federation key, which it reads and puts back as it is. Unless there is one. */
+export async function addAppToken(run = aws) {
+  const got = run(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
+  if (got.status !== 0) throw new Error(`could not read ${CONTAINER}: ${got.stderr.trim()}`);
+  let held;
+  try {
+    held = JSON.parse(got.stdout);
+  } catch {
+    held = null; // said below, without the value
+  }
+  if (typeof held?.AWS_FEDERATION_SIGNING_KEYS !== "string") throw new Error(`${CONTAINER} does not hold the federation key; nothing was made`);
+  if (Object.hasOwn(held, "APP_TOKEN_KEY")) return `${CONTAINER} already has an app-token key; nothing was made`;
+  const put = run(
+    ["put-secret-value", ...AT, "--client-request-token", FIRST_APP_TOKEN, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"],
+    JSON.stringify({ ...held, APP_TOKEN_KEY: newAppTokenKey() }),
+  );
+  if (put.status !== 0) throw new Error(`could not store the key: ${put.stderr.trim()}`);
+  return `${CONTAINER}: an app-token key is stored beside the federation key. Next: scripts/workers-stage-secrets.sh family-identity`;
+}
+
+const WHICH = { undefined: make, "app-token": addAppToken };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    console.log(await make());
+    const [, , which, more] = process.argv;
+    if (!Object.hasOwn(WHICH, String(which)) || more !== undefined) throw new Error("usage: family-identity-stage-key.mjs [app-token]");
+    console.log(await WHICH[which]());
   } catch (error) {
     console.error(error.message);
     process.exit(1);
