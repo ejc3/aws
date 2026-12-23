@@ -425,6 +425,28 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("FAMILY_SITE_URL is a var", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
+    LIGHTS_MCP = {**{k: v for k, v in FAMILY_MCP.items() if k.startswith("ACCESS_")},
+                  "LIGHTS_SITE": "https://site.example", "LIGHTS_SERVICE_SECRET": "test-lights-service-0123"}
+
+    def test_lights_mcp_loads_its_own_container_alone_and_refuses_a_missing_name(self):
+        r, out = self.run_loader("lights-mcp", stage_json=json.dumps(self.LIGHTS_MCP), managed_json=None)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), self.LIGHTS_MCP)
+        self.assertIn("secret bulk --name lights-mcp-stage", self.log.read_text())
+        # Not the site's: no shared credential, no second container, no other account.
+        self.assertFalse([c for c in self.aws_calls() if "assume-role" in c or "/terraform" in c or "browserbase" in c])
+        for secret in ("test-client-secret-0123", "test-lights-service-0123"):
+            self.assertNotIn(secret, out)
+            self.assertNotIn(secret, self.log.read_text())
+        self.log.unlink()
+        self.assertEqual(len(self.LIGHTS_MCP), 8)
+        for name in sorted(self.LIGHTS_MCP):
+            partial = {k: v for k, v in self.LIGHTS_MCP.items() if k != name}
+            r, out = self.run_loader("lights-mcp", stage_json=json.dumps(partial), managed_json=None)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("missing required names: " + name, out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
     def test_other_sites_never_assume_a_role(self):
         r, out = self.run_loader("imagine", stage_json=json.dumps({"A": "b"}))
         self.assertEqual(r.returncode, 0, out)
