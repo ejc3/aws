@@ -4,7 +4,8 @@ Each dump holds everything people have since deleted, which Family promises is u
 of their asking. S3's lifecycle rules give no deadline, so they are the second line. `purge` deletes each
 version by its id once its 21-day lock is over. `watch` is another function, with a role that can only
 list: it counts those past their date. An alarm fires on one overdue dump, whichever of the two saw it, and
-another on the watcher's silence.
+another on the watcher's silence. It also says how old the newest finished dump is, so that a night without one is
+noticed here, where nothing that is wrong in the production account can hide it.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,13 @@ def unfinished(s3, bucket):
     """Every upload that was begun and not finished: its parts are kept, though nobody can read them as they are."""
     for page in s3.get_paginator("list_multipart_uploads").paginate(Bucket=bucket):
         yield from page.get("Uploads", [])
+
+
+def newest(found):
+    """When the last finished dump was made, or None. Its manifest is sent last: a dump without one was never finished."""
+    current = {v["Key"]: v["LastModified"] for v in found if v["IsLatest"]}
+    return max((made for key, made in current.items()
+                if key.startswith(PREFIX) and key.endswith(".dump") and f"{key[:-5]}.json" in current), default=None)
 
 
 def purge(buckets, now, report=lambda *_: None):
@@ -58,17 +66,21 @@ def purge(buckets, now, report=lambda *_: None):
 
 
 def watch(buckets, now, report):
-    """Reports how many versions and unfinished uploads are past their date in each bucket, and that it looked."""
+    """Reports of each bucket what is past its date, the age of the newest finished dump, and that it looked."""
     problems = []
     for s3, bucket in buckets:
         try:
             # the whole bucket: a copy put anywhere else in it is one that nothing deletes
-            overdue = sum(now - v["LastModified"] >= OVERDUE for v in versions(s3, bucket, ""))
+            found = list(versions(s3, bucket, ""))
+            overdue = sum(now - v["LastModified"] >= OVERDUE for v in found)
             overdue += sum(now - upload["Initiated"] >= UNFINISHED for upload in unfinished(s3, bucket))
         except Exception as error:  # the other bucket is still reported
             problems.append(f"{bucket} was not listed ({type(error).__name__})")
             continue
         report(bucket, "OverdueDumps", overdue)
+        made = newest(found)
+        if made:  # with none there is nothing to say, and the alarm takes silence for a missing dump
+            report(bucket, "NewestDumpHours", round((now - made).total_seconds() / 3600, 1))
         report(bucket, "Looked", 1)
     if problems:
         raise RuntimeError("; ".join(sorted(problems)))
