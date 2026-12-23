@@ -39,7 +39,42 @@ resource "aws_secretsmanager_secret" "family_staging_alert_telegram" {
   provider                = aws.family
   name                    = "family-alerts/telegram"
   description             = "Family's Telegram bot and the owner's chat, for staging's alarms (JSON bot_token, chat_id). Value put by README, Family staging's alarms."
-  recovery_window_in_days = 7
+  recovery_window_in_days = 0 # README's command makes the value again at any time, and the name has to be free if the switch goes off and on
+}
+
+# As the two secrets it is made from: the function reads it, the jumpbox's role fills it, and nobody else in the account does either.
+resource "aws_secretsmanager_secret_policy" "family_staging_alert_telegram" {
+  count      = var.family_staging_alerts_enabled ? 1 : 0
+  provider   = aws.family
+  secret_arn = aws_secretsmanager_secret.family_staging_alert_telegram[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OnlyTheFunctionAndAdministrationRead"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for role in ["OrganizationAccountAccessRole", "family-alerts-telegram"] : "arn:aws:iam::${module.family_account.account_id}:role/${role}"] } }
+      },
+      {
+        Sid       = "OnlyAdministrationChanges"
+        Effect    = "Deny"
+        Principal = "*"
+        Action = [
+          "secretsmanager:DeleteResourcePolicy",
+          "secretsmanager:PutResourcePolicy",
+          "secretsmanager:PutSecretValue",
+          "secretsmanager:UpdateSecret",
+          "secretsmanager:UpdateSecretVersionStage",
+        ]
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole" } }
+      },
+    ]
+  })
+  block_public_policy = true
 }
 
 module "family_staging_alerts" {
