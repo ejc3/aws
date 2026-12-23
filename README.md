@@ -1656,6 +1656,7 @@ One for the API and one for the sync server, so that a release of the API doesn'
 
 - **Switch:** `family_production_tunnel_enabled` in `family-production-ingress.tf`, for both, with #1544 merged first. It is better to have both
   before the app's first start than to change the routes under it.
+- **First:** the app's stack in dolphin-labs runs a connector for each tunnel (dolphin-labs-hq/dolphin-labs#8006). With only the first, nobody could sync.
 - **The plan:** 8 to add (two tunnels, their lists of paths, two secrets and their values) and `/infra/family-prod` changed in place. No
   DNS record.
 - **It works when** `/infra/family-prod` names both hosts and both secrets, and Cloudflare lists both tunnels as inactive. They connect at the first
@@ -1777,7 +1778,8 @@ dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address it
 - **Only the owner:** the go, the token's new right, and the watcher's confirmation mail if its second Region isn't on yet.
 - **Expect** one message from the watcher that production isn't answering, and its end, while the new records spread.
 - **Cost:** $0 for the addresses, about $4.20 for the watcher, and $3.60 more with its second Region.
-- **Back:** the switch off. Family is gone from outside within minutes, and nothing is lost.
+- **Back:** the switch off, then `task_count = 0`: without the addresses nobody new gets in, but an open connection may last until the sync server stops.
+  In an emergency stop the tasks first. Nothing is lost.
 
 ### What only the owner can do
 
