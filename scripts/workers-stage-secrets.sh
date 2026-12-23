@@ -19,7 +19,7 @@
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds one name, the federation signing key; the load refuses any other.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
-# Worker's sign-in and Family tools need.
+# Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
 { set +x; } 2>/dev/null
 
@@ -179,6 +179,13 @@ if sys.argv[1] == "family-mcp":
         sys.exit("workers-stage/family-mcp is missing required names: " + ", ".join(sorted(missing)))
     if "FAMILY_SITE_URL" in merged:
         sys.exit("FAMILY_SITE_URL is a var in the wrangler.jsonc of family-mcp-stage, not a secret")
+if sys.argv[1] == "lights-mcp":
+    # Every name is written by Terraform (lights-mcp-stage.tf). Without LIGHTS_SITE the Worker answers 503.
+    required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
+                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE", "LIGHTS_SERVICE_SECRET"}
+    missing = required.difference(merged)
+    if missing:
+        sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "family-identity":
     # The federation signing key and nothing else (family-identity-stage.tf). The deploy of the service refuses any other
     # name, and one here could open the service (SERVICE) or give it a wrapping key outside KMS (KEY_WRAP_KEY).
