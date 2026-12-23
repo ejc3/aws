@@ -160,7 +160,7 @@ class Watch(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case):
                 subject, text = self.told(*window, **case)
-                self.assertIn(", and nobody announced it", subject)
+                self.assertIn(", and not as announced", subject)
                 self.assertNotIn("Expected", text)
                 self.assertIn("Something else was announced for that time: the new key guard, #1", text)
 
@@ -280,6 +280,7 @@ class Watch(unittest.TestCase):
             finally:
                 NOW[0] = watch.when("2026-12-28T20:08:00Z")
             self.assertEqual("THIS MESSAGE IS LATE" in said(aws)[1], late, now)
+            self.assertEqual(said(aws)[0].startswith("LATE: Family"), late, now)
             self.assertIn("Monday 28 December", said(aws)[1])
 
     def test_what_has_no_words_is_reported_as_that(self):
@@ -370,7 +371,11 @@ class Watch(unittest.TestCase):
         names = re.findall(r'"(\w+)"', re.search(r"family_watch_organization_events = \[(.*?)\]", TF, re.S)[1])
         self.assertEqual(set(names), set(watch.HEADLINES))
         named = {"policyId": "p-keys", "targetId": "222222222222", "accountId": "222222222222"}
-        ends = (", and nobody announced it", ". Announced? We couldn't check")
+        # late, and in the account with the longest name there is
+        longest = max(re.findall(r"^    (\w+)\s+= module\.family_\w*account$", TF, re.M), key=len)
+        was, watch.FAMILY, NOW[0] = watch.FAMILY, {"222222222222": longest}, watch.when("2027-01-05T08:00:00Z")
+        self.addCleanup(lambda: (setattr(watch, "FAMILY", was), NOW.__setitem__(0, watch.when("2026-12-28T20:08:00Z"))))
+        ends = (", and nobody announced it", ". Announced? Not known")
         for name in names:
             for error in ({}, {"errorCode": "AccessDenied"}, {"errorCode": "ExampleFailure"}):
                 for broken, asked in (((), named), (("ssm",), named), ((), None if error else named), (("ssm",), None if error else named)):
@@ -380,7 +385,7 @@ class Watch(unittest.TestCase):
                     subject = said(aws)[0]
                     with self.subTest(subject):
                         # SNS takes 100 characters of plain ASCII: nothing may be cut off
-                        self.assertTrue(subject.endswith(ends) and len(subject) <= 100 and subject.isascii())
+                        self.assertTrue(subject.startswith("LATE: Family") and subject.endswith(ends) and len(subject) <= 100 and subject.isascii())
 
     def test_the_subject_shows_what_was_announced_beside_what_was_done(self):
         window = ("2026-12-28T20:00:00Z", "2026-12-28T20:30:00Z")
@@ -390,6 +395,9 @@ class Watch(unittest.TestCase):
         long = self.told(*window, what="caf\u00e9\n\tguard " + "x" * 190)[0]
         self.assertTrue(long.startswith("Family production: a rule was put on. Announced: caf? guard xxx") and long.endswith("x..."), long)
         self.assertEqual((len(long), long.isascii(), long.isprintable()), (100, True, True))
+        # SNS refuses a subject with a control character in it, and then nobody would hear of the change
+        self.assertEqual(self.told(*window, what="a \x1b[31mred\x00 key\x7f guard\u2028#1")[0],
+                         "Family production: a rule was put on. Announced: a [31mred key guard?#1")
 
     def test_no_subject_says_which_account_where_aws_does_not(self):
         for name, words in (("CloseAccount", "Family: a refused try to close an account (AWS doesn't say where), and nobody announced it"),

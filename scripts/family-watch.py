@@ -211,8 +211,8 @@ HEADLINES = {
 
 
 def plain(text):
-    """Somebody's words as SNS takes them in a subject: one line of ASCII."""
-    return " ".join(text.encode("ascii", "replace").decode().split())
+    """Somebody's words as SNS takes them in a subject: one line of printable ASCII. With anything else in it nothing would be sent."""
+    return " ".join(re.sub(r"[^ -~]+", " ", text.encode("ascii", "replace").decode()).split())
 
 
 def headline(detail, error, refused):
@@ -241,22 +241,23 @@ def message(detail, org, ssm, now=None):
         said = f"{actor} tried to {tried(text)}, {clock(moment)}, and " + ("AWS refused it." if refused else "it didn't work.")
     else:
         said = f"{actor} {text}, {clock(moment)}."
-    if (now or datetime.datetime.now(UTC)) - moment > LATE:
+    late = (now or datetime.datetime.now(UTC)) - moment > LATE
+    if late:
         said = f"THIS MESSAGE IS LATE: it got stuck on the way. {said}"
-    thing = headline(detail, error, refused)
+    thing = ("LATE: " if late else "") + headline(detail, error, refused)
     try:
         plan, unread = announced(moment, ssm), False
     except Exception:  # noqa: BLE001 - say that, and not that nobody did
         plan, unread = None, True
     if unread:
-        subject = f"{thing}. Announced? We couldn't check"
+        subject = f"{thing}. Announced? Not known"
         verdict = "We couldn't check whether this was announced. If you don't know why it happened, have it looked into now."
     elif plan and applier(detail.get("userIdentity")) and not error and detail["eventName"] not in NEVER_EXPECTED:
         # What was announced beside what was done, since nothing here compares the two: that is for whoever reads it.
         subject, verdict = f"{thing}. Announced: {plain(plan)}", f"Expected: {plan}"
         subject = subject if len(subject) <= 100 else subject[:97] + "..."
     else:
-        subject = f"{thing}, and nobody announced it"
+        subject = f"{thing}, and " + ("not as announced" if plan else "nobody announced it")
         verdict = "NOBODY ANNOUNCED THIS. If you don't know why it happened, have it looked into now."
         if plan:
             verdict += f" Something else was announced for that time: {plan}"
