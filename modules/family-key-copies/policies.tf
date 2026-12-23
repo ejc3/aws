@@ -33,7 +33,8 @@ locals {
     "s3:GetObjectVersionTorrent",
   ]
   # What nobody ever does to an object. A longer lock or a legal hold would keep a deleted household's key past the day it
-  # has to end, a replica would be a copy that nothing ends, and a plain delete only hides a copy behind a marker.
+  # has to end, a replica would be a copy that nothing ends, a plain delete only hides a copy behind a marker, and a copy
+  # encrypted again under somebody's own key is one that a restore can't read.
   never_actions = [
     "s3:BypassGovernanceRetention",
     "s3:DeleteObject",
@@ -41,9 +42,12 @@ locals {
     "s3:PutObjectRetention",
     "s3:ReplicateDelete",
     "s3:ReplicateObject",
+    "s3:UpdateObjectEncryption",
   ]
+  # Making one too: a role that somebody else made under one of these names would be there before ours.
   role_actions = [
     "iam:AttachRolePolicy",
+    "iam:CreateRole",
     "iam:DeleteRole",
     "iam:DeleteRolePermissionsBoundary",
     "iam:DeleteRolePolicy",
@@ -294,13 +298,17 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.copier } }
       },
       {
-        Sid       = "TheLogIsKept"
-        Effect    = "Deny"
-        Action    = ["logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:DeleteRetentionPolicy", "logs:PutRetentionPolicy"]
+        # Kept, and readable: no key of somebody else's, no masking, no rewriting.
+        Sid    = "TheLogIsKept"
+        Effect = "Deny"
+        Action = ["logs:AssociateKmsKey", "logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:DeleteRetentionPolicy", "logs:PutDataProtectionPolicy",
+        "logs:PutRetentionPolicy", "logs:PutTransformer"]
         Resource  = [local.log_arn, "${local.log_arn}:*"]
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
+        # This covers the direct call only. CloudWatch also takes numbers out of log lines, and an administrator of the account
+        # can write such a line. So these numbers tell of faults, and don't prove that nobody in the account made them up.
         Sid      = "OnlyTheCopierReportsAsTheDirectory"
         Effect   = "Deny"
         Action   = "cloudwatch:PutMetricData"

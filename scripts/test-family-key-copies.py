@@ -53,7 +53,7 @@ CANARY = f"{BUCKET}/canary/20261230"
 ELSEWHERE = [f"{BUCKET}/copies", f"{BUCKET}/other/x", f"{BUCKET}/x"]
 READS = ("s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectVersionAttributes")
 NEVER = ("s3:PutObjectRetention", "s3:PutObjectLegalHold", "s3:BypassGovernanceRetention", "s3:DeleteObject",
-         "s3:ReplicateObject", "s3:ReplicateDelete")
+         "s3:ReplicateObject", "s3:ReplicateDelete", "s3:UpdateObjectEncryption")
 RULES = ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutLifecycleConfiguration", "s3:PutBucketObjectLockConfiguration",
          "s3:PutBucketVersioning", "s3:PutBucketPublicAccessBlock", "s3:PutInventoryConfiguration", "s3:PutBucketNotification")
 LOG = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/family/family-stage-key-copies"
@@ -171,10 +171,11 @@ class KeyCopiesTests(unittest.TestCase):
             want = "NoGrant" if who == ADMIN else "Deny"
             for action in (*RULES, "s3:CreateBucket"):
                 self.assertEqual(self.guard(who, action, BUCKET), want, (who, action))
-            for action in ("logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy"):
+            for action in ("logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
+                           "logs:AssociateKmsKey", "logs:PutDataProtectionPolicy", "logs:PutTransformer"):
                 self.assertEqual(self.guard(who, action, f"{LOG}:*"), want, (who, action))
             for role in (COPIER, PURGE, WATCH, RESTORE):
-                for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole", "iam:PassRole"):
+                for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole", "iam:PassRole", "iam:CreateRole"):
                     self.assertEqual(self.guard(who, action, role), want, (who, action, role))
             # what Terraform reads at each plan, and what is none of this guard's business
             for action in ("s3:GetBucketPolicy", "s3:GetLifecycleConfiguration", "s3:ListBucketVersions"):

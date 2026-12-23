@@ -210,8 +210,9 @@ object in one bucket, and one line a minute to one log. Staging's copies are in 
 will be in the backup account. So staging does not show that a restore works with the main account gone.
 
 A copy is locked for 10 days, and nobody can remove it before. No copy may be kept longer than the design says either, so
-there is no replica, no backup, no longer lock and no legal hold, and a service control policy refuses those to everyone,
-the administering role included.
+there is no replica, no backup and no legal hold, and nobody lengthens a copy's lock. A service control policy refuses those to
+everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
+new copies among them, by a reviewed apply.
 
 It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
 
