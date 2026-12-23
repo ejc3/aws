@@ -1656,7 +1656,8 @@ One for the API and one for the sync server, so that a release of the API doesn'
 
 - **Switch:** `family_production_tunnel_enabled` in `family-production-ingress.tf`, for both, with #1544 merged first. It is better to have both
   before the app's first start than to change the routes under it.
-- **First:** the app's stack in dolphin-labs runs a connector for each tunnel (dolphin-labs-hq/dolphin-labs#8006). With only the first, nobody could sync.
+- **First:** dolphin-labs-hq/dolphin-labs#8994 is on `main` there: with it the app's stack runs a connector for each tunnel. With only the first, nobody could sync.
+  Then this switch, and only then step 9's plan, which looks both secrets up by name.
 - **The plan:** 8 to add (two tunnels, their lists of paths, two secrets and their values) and `/infra/family-prod` changed in place. No
   DNS record.
 - **It works when** `/infra/family-prod` names both hosts and both secrets, and Cloudflare lists both tunnels as inactive. They connect at the first
@@ -1671,7 +1672,7 @@ One for the API and one for the sync server, so that a release of the API doesn'
 This one is dolphin-labs' (`apps/family/infra/apps/family-prod`), applied from a jumpbox with `apps/family/scripts/apply.sh family-prod`, in
 two runs: without the `production` block, which makes only the secrets' containers, and then with it and `task_count = 0`.
 
-- **It takes** the settings of steps 3 and 8 from `/infra/family-prod`, step 7's key (`terraform output family_prod_database_key`), and the digests of the images that staging proved.
+- **It takes** the settings of steps 3 and 8 from `/infra/family-prod` (of step 8 the names of both secrets, `tunnel_secret_name` and `sync_tunnel_secret_name`), step 7's key (`terraform output family_prod_database_key`), and the digests of the images that staging proved.
   `family-prod.tfvars.example` lists them all.
 - **Only the owner:** the yes, the Sign in with Apple key (W3), the token key and its offline copy (W4), and the most that the database's
   storage may grow to.
