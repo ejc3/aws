@@ -12,7 +12,7 @@
 
 variable "family_recovery_key_stage_enabled" {
   type        = bool
-  default     = false
+  default     = true # the owner agreed on 2026-12-23, with the copies
   description = "Create the key that opens the copies of Family staging's keys, and what guards it. Needs family_key_copies_stage_enabled."
 }
 

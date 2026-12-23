@@ -266,9 +266,9 @@ class RecoveryKeyTests(unittest.TestCase):
         for word in ("aws_lambda_function_event_invoke_config", "aws_lambda_permission", "aws_kms_grant", "function_url"):
             self.assertNotIn(word, main)  # a result kept anywhere would hold a session
 
-    def test_staging_is_off_by_default(self):
+    def test_staging_is_on_with_its_rules(self):
         wiring = (ROOT / "family-recovery-key.tf").read_text()
-        self.assertRegex(wiring, r'variable "family_recovery_key_stage_enabled" \{\s+type\s+= bool\s+default\s+= false')
+        self.assertRegex(wiring, r'variable "family_recovery_key_stage_enabled" \{\s+type\s+= bool\s+default\s+= true')
         self.assertRegex(wiring, r'variable "family_recovery_key_stage_rules_on" \{\s+type\s+= bool\s+default\s+= true')
         code = "\n".join(line for line in wiring.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotRegex(code, r"module\.family_(prod|backup)")

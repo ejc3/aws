@@ -271,7 +271,8 @@ whether that happens, and compares its own listing with S3's inventory. Their al
 Whoever can use this key and read the bucket can read every family, so nobody has standing use: a restore needs an
 approval, which works once and ends within hours, and its session ends with it.
 
-It is off: `family_recovery_key_stage_enabled` is false. Once on, it stays: without this key the copies can't be opened.
+It is on for staging (`family_recovery_key_stage_enabled`), as the owner agreed on 2026-12-23, and it stays on: without this key the copies can't be opened.
+Production has none yet.
 
 **What an administrator can't do any more, once it is on.** "Administrator" is anybody in the account that holds the copies: its
 root user, its apply role, and the role this repository applies with.
