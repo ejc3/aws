@@ -517,7 +517,11 @@ class Terraform(unittest.TestCase):
         self.assertNotRegex(TF, r'resource "aws_iam_role_policy_attachment"')  # no managed policy on top
 
     def test_the_secret_admits_administration_and_this_role_alone_and_has_no_value(self):
-        self.assertIn('concat(local.games_mp_admin_principals, [aws_iam_role.alert_telegram.arn])', TF)
+        readers = TF[TF.index('resource "aws_secretsmanager_secret_policy"'):TF.index('resource "aws_dynamodb_table"')]
+        self.assertIn('concat(local.games_mp_admin_principals, [aws_iam_role.alert_telegram.arn],', readers)
+        # The one other reader: the second watcher's Telegram function, which reads the copy, and only where there is one.
+        self.assertEqual(re.findall(r'role/([\w-]+)', readers), ["family-alerts-telegram"])
+        self.assertIn('var.family_outside_second_region == null ? [] : [', readers)
         self.assertNotIn("aws_secretsmanager_secret_version", TF)
 
     def test_it_listens_to_the_alert_topic_only_and_its_errors_still_email(self):

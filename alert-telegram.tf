@@ -29,6 +29,14 @@ resource "aws_secretsmanager_secret" "alert_telegram" {
   description             = "Telegram bot token and chat id for alert-telegram (JSON bot_token, chat_id); value supplied out of band."
   recovery_window_in_days = 7
   tags                    = { Name = "alerts/telegram" }
+
+  # The second outside watcher sends from its own region (family-outside-second.tf), and reads nothing here.
+  dynamic "replica" {
+    for_each = var.family_outside_second_region == null ? [] : [var.family_outside_second_region]
+    content {
+      region = replica.value
+    }
+  }
 }
 
 resource "aws_secretsmanager_secret_policy" "alert_telegram" {
@@ -40,8 +48,11 @@ resource "aws_secretsmanager_secret_policy" "alert_telegram" {
       Effect    = "Deny"
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
-      Resource  = aws_secretsmanager_secret.alert_telegram.arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.alert_telegram.arn]) } }
+      # "*" is this secret, here and on its copy, which carries the policy and has another region in its name.
+      Resource  = "*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.alert_telegram.arn],
+        # The copy carries this policy: the second watcher's Telegram function reads it there.
+      var.family_outside_second_region == null ? [] : ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/family-alerts-telegram"]) } }
     }]
   })
 }
