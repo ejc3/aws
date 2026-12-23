@@ -1,7 +1,8 @@
 # A7 of the Family production plan (dolphin-labs-hq/dolphin-labs docs/family/PRODUCTION.md A7, ENCRYPTION.md 5.3):
 # the identity broker's AWS side, from modules/family-key-broker. Per environment, in that environment's own
-# account: a multi-Region KMS key that wraps the identity instance's root keys, the one role that may use it (only
-# Encrypt and Decrypt, only with the root-key encryption context), assumable only with a token from the instance's
+# account: a multi-Region KMS key that wraps the identity instance's root keys, another that people are found by (an
+# HMAC key), the one role that may use them (Encrypt and Decrypt with the root-key encryption context on the first,
+# GenerateMac on the second), assumable only with a token from the instance's
 # own AWS-federation issuer, never with a person's token. No principal can delete or disable the key, the
 # administering role included: the key policy says so, and a service control policy from this (the management)
 # account says so again, out of reach of the account's own administrators. A second one keeps the broker role, its
@@ -43,9 +44,9 @@ locals {
     }
   }
 
-  # What the replica needs in the recovery Region beyond A1's KMS actions: its alarm's rule and target (the role it
-  # passes is IAM's, which the region guardrail exempts, and EnableRule to restore a disabled one), and the two
-  # calls that undo a deletion or a disabling for break-glass. The key policy allows those two to the administering role alone, and nothing there can delete or
+  # What the replicas need in the recovery Region beyond A1's KMS actions: their alarm's rule and target (the role it
+  # passes is IAM's, which the region guardrail exempts, and EnableRule to restore a disabled one), the broker's own
+  # GenerateMac on the finding key (A1 has its Encrypt and Decrypt), and the two calls that undo a deletion or a disabling for break-glass. The key policies allow those two to the administering role alone, and nothing there can delete or
   # disable a key in the first place. Left out on purpose: kms:DeleteAlias (the replica's alias never changes name),
   # kms:ScheduleKeyDeletion and kms:DisableKey. scripts/test-family-key-broker.py holds the call-by-call decision.
   family_key_broker_recovery_actions = [
@@ -61,6 +62,7 @@ locals {
     "events:UntagResource",
     "kms:CancelKeyDeletion",
     "kms:EnableKey",
+    "kms:GenerateMac",
   ]
 }
 

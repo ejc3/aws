@@ -140,7 +140,8 @@ function, because run numbers count per workflow. Family moved out of ejc3/const
 A7 is a step of the Family production plan (`docs/family/PRODUCTION.md` in dolphin-labs-hq/dolphin-labs; A1 there is
 the production accounts, A6 the alert topic, K1 the identity service's first deployment). `family-key-broker.tf`
 holds, per environment, in that environment's own account: the KMS key that encrypts ("wraps") the root keys of
-Family's identity instance, the federation provider and the one role allowed to use the key, and two service control
+Family's identity instance, a second one that people are found by (the instance stores a fingerprint of an address,
+never the address), the federation provider and the one role allowed to use the keys, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
 Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is

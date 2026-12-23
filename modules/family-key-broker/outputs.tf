@@ -2,6 +2,7 @@
 output "broker" {
   value = {
     key_arns           = local.key_arns
+    find_key_arns      = local.find_key_arns
     broker_role_arn    = aws_iam_role.broker.arn
     oidc_provider_arn  = aws_iam_openid_connect_provider.federation.arn
     issuer_url         = var.federation.issuer_url

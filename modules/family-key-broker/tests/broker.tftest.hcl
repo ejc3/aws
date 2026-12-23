@@ -20,6 +20,13 @@ mock_provider "aws" {
       key_id = "mrk-0123456789abcdef0123456789abcdef"
     }
   }
+  override_resource {
+    target = aws_kms_key.find
+    values = {
+      arn    = "arn:aws:kms:us-west-1:111122223333:key/mrk-fedcba9876543210fedcba9876543210"
+      key_id = "mrk-fedcba9876543210fedcba9876543210"
+    }
+  }
 }
 
 mock_provider "aws" {
@@ -37,6 +44,13 @@ mock_provider "aws" {
     values = {
       arn    = "arn:aws:kms:us-west-2:111122223333:key/mrk-0123456789abcdef0123456789abcdef"
       key_id = "mrk-0123456789abcdef0123456789abcdef"
+    }
+  }
+  override_resource {
+    target = aws_kms_replica_key.find
+    values = {
+      arn    = "arn:aws:kms:us-west-2:111122223333:key/mrk-fedcba9876543210fedcba9876543210"
+      key_id = "mrk-fedcba9876543210fedcba9876543210"
     }
   }
 }
@@ -83,6 +97,31 @@ run "production_has_a_primary_and_a_replica_never_deleted" {
   assert {
     condition     = aws_kms_alias.primary.name == "alias/family-prod-key-broker" && aws_kms_alias.replica[0].name == "alias/family-prod-key-broker"
     error_message = "Both keys carry the environment's alias."
+  }
+}
+
+run "the_finding_key_is_kept_as_the_wrapping_key_is" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_kms_key.find.key_usage == "GENERATE_VERIFY_MAC" && aws_kms_key.find.customer_master_key_spec == "HMAC_256" &&
+      aws_kms_key.find.multi_region && !aws_kms_key.find.enable_key_rotation && aws_kms_key.find.is_enabled &&
+      aws_kms_key.find.deletion_window_in_days == 30 && !aws_kms_key.find.bypass_policy_lockout_safety_check &&
+      aws_kms_key.find.policy == local.find_key_policies.primary
+    )
+    error_message = "The finding key is a multi-Region HMAC key with a 30-day window, its own policy and the lockout check."
+  }
+  assert {
+    condition = (
+      length(aws_kms_replica_key.find) == 1 && aws_kms_replica_key.find[0].policy == local.find_key_policies.replica &&
+      aws_kms_replica_key.find[0].enabled && !aws_kms_replica_key.find[0].bypass_policy_lockout_safety_check
+    )
+    error_message = "Production needs its replica, enabled and with its own policy."
+  }
+  assert {
+    condition     = aws_kms_alias.find.name == "alias/family-prod-key-broker-find" && aws_kms_alias.find_replica[0].name == "alias/family-prod-key-broker-find"
+    error_message = "Both carry an alias of their own."
   }
 }
 
@@ -215,6 +254,7 @@ run "staging_is_one_key_and_never_replicated" {
   assert {
     condition = (
       aws_kms_key.primary.multi_region && length(aws_kms_replica_key.replica) == 0 &&
+      aws_kms_key.find.multi_region && length(aws_kms_replica_key.find) == 0 &&
       length(aws_cloudwatch_event_rule.guard_primary) == 0 && length(aws_cloudwatch_event_rule.guard_replica) == 0 &&
       length(aws_iam_role.guard_forward) == 0 && length(aws_cloudwatch_metric_alarm.guard_delivery) == 0 &&
       aws_iam_role.broker.name == "family-stage-key-broker"
@@ -392,7 +432,7 @@ run "a_replica_provider_in_another_account_is_refused" {
     target = data.aws_caller_identity.replica
     values = { account_id = "999988887777", arn = "arn:aws:sts::111122223333:assumed-role/ExampleBootstrapRole/terraform" }
   }
-  expect_failures = [aws_kms_replica_key.replica]
+  expect_failures = [aws_kms_replica_key.replica, aws_kms_replica_key.find]
 }
 
 run "a_provider_that_is_not_the_administering_role_is_refused" {
@@ -410,7 +450,7 @@ run "a_replica_provider_that_is_not_the_administering_role_is_refused" {
     target = data.aws_caller_identity.replica
     values = { account_id = "111122223333", arn = "arn:aws:sts::111122223333:assumed-role/ExampleBootstrapRole2/terraform" }
   }
-  expect_failures = [aws_kms_replica_key.replica]
+  expect_failures = [aws_kms_replica_key.replica, aws_kms_replica_key.find]
 }
 
 run "a_replica_provider_in_the_wrong_region_is_refused" {
@@ -419,5 +459,5 @@ run "a_replica_provider_in_the_wrong_region_is_refused" {
     target = data.aws_region.replica
     values = { region = "us-east-1" }
   }
-  expect_failures = [aws_kms_replica_key.replica]
+  expect_failures = [aws_kms_replica_key.replica, aws_kms_replica_key.find]
 }

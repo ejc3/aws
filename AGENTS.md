@@ -2413,7 +2413,14 @@ set, in its own account:
   `docs/IDENTITY.md`'s rotate-and-destroy bound (PRODUCTION.md, "Encryption keys"). Terraform's 30-day deletion window
   and `prevent_destroy` cover only Terraform's own requests. Production adds a replica in the recovery Region. The alias
   is `alias/family-<env>-key-broker`.
-- **The key policies.** Both keys enforce the same use and retention rules; only production's primary allows
+- **The finding key.** A second multi-Region key, `alias/family-<env>-key-broker-find`, an HMAC key. The identity service
+  stores a fingerprint of an address or a sign-in provider's id in place of the thing itself, and makes it with
+  `GenerateMac` under this key (`services/identity/src/finder.ts`; dolphin-labs#7729). Without the key, everybody
+  would look new and get a second account, so every rule that keeps the wrapping key keeps this one. Its policy is the
+  wrapping key's, with one other use: the broker role may call `GenerateMac` with `HMAC_SHA_256`. `VerifyMac`, which
+  answers a guess, is for nobody. KMS rotates no HMAC key; old fingerprints end by a secret of the service's own,
+  replaced weekly.
+- **The key policies.** The wrapping keys enforce the same use and retention rules; only production's primary allows
   replication, and only to the recovery Region.
   - No account-root statement: the key policy does not delegate access to the account's IAM policies.
   - The broker role may call `Encrypt` and `Decrypt` only, and only with the context `{"dolphin-identity": "root/*"}`
@@ -2446,7 +2453,8 @@ set, in its own account:
   identity instance's own federation issuer, never the directory's person, app, device or model tokens. The trust pins
   `aud` and `sub`. IAM reads `aud` from a token's `azp` claim when it has one, so the issuer signs these tokens with one
   `aud` and no `azp`, and the trust also requires the token's own audience (`oaud`) to match whenever IAM sets it. A
-  guard policy on the role refuses it everything but `kms:Encrypt` and `kms:Decrypt` on its own keys. Sessions are
+  guard policy on the role refuses it everything but `kms:Encrypt` and `kms:Decrypt` on its wrapping keys and
+  `kms:GenerateMac` on its finding keys. Sessions are
   capped at one hour. KMS knows the role by its unique id, so the role has `prevent_destroy` and the guard refuses its
   deletion.
 - **No grants, and no AWS service (proposed).** Neither key encrypts the database. RDS uses a key through grants, which
@@ -2483,7 +2491,7 @@ set, in its own account:
   `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
   - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
     calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
-    undo a deletion or a disabling there. The identity guard keeps that EventBridge opening to the key guard's rule.
+    undo a deletion or a disabling there, and the broker's `GenerateMac` on the finding key. The identity guard keeps that EventBridge opening to the key guard's rule.
   - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
     role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
     cannot take the alarm. When the production call is added, A6's topic policy adds the module's
