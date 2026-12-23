@@ -7,10 +7,12 @@
 # WHAT:
 #   the organization's trail writes what was done -> S3 names each new file of the two accounts -> scripts/family-watch-accounts.py
 #     -> one plain sentence, on the topic of the other security messages. What one apply changes comes as one message.
+#   a try in the main account at one of their applying roles that AWS refused is recorded only there -> part one's bus -> the same
+#   function. A flood of refused or failed tries is one message and, after the hour, a count.
 #   two rules of the organization refuse changes of mail settings by anybody but an apply (production), and keeping copies of mail
-#   by anybody at all (production and staging). A daily look into both says so if copies are kept all the same.
+#   by anybody at all (production and staging). A daily look into both says so if something keeps mail or passes it on all the same.
 # It is all in the main account, where the record is, so that nobody in Family's accounts can silence it. The two roles it looks
-# with read three lists of the mail service and nothing else.
+# with list and describe what is set up in the mail service, and nothing else.
 #
 # IF THIS STOPS: a file it can't deal with waits in its own queue, is tried every hour, and an alarm is on while one waits.
 # Another alarm goes off when no file of an account was read for 6 hours (the jumpbox's plans make records all the time), and one
@@ -37,10 +39,35 @@ locals {
   # would go off at once, on the owner's phone. On in the next change, once TrailRead of both accounts and Collected have values.
   family_watch_accounts_armed = false
 
+  # By name, not from the roles: the roles are made after the notification, and the function comes before it.
+  family_watch_mail_reader_name = "family-watch-mail-read"
   family_watch_mail_readers = {
-    production = aws_iam_role.family_watch_mail_read_production.arn
-    staging    = aws_iam_role.family_watch_mail_read_staging.arn
+    production = "arn:aws:iam::${module.family_prod_account.account_id}:role/${local.family_watch_mail_reader_name}"
+    staging    = "arn:aws:iam::${module.family_account.account_id}:role/${local.family_watch_mail_reader_name}"
   }
+
+  # ---------------------------------------------------------------- refused tries from the main account
+  # In us-west-1, where the applies and the work are, and us-east-1, the old global endpoint's. A try through another Region's
+  # STS endpoint is recorded there, and is not seen.
+  # AWS puts these in the main account's records only. The role or account they were at is in errorMessage, and often nowhere
+  # else. EventBridge gives a rule reading calls, which these are, only in this state, on both buses.
+  family_watch_tries_state = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
+  family_watch_applying_role_arns = flatten([for name, id in local.family_watch_trail :
+  [for role in local.family_watch_appliers[name] : "arn:aws:iam::${id}:role/${role}"]])
+  family_watch_root_arns = [for id in values(local.family_watch_trail) : "arn:aws:iam::${id}:root"]
+  family_watch_tries_pattern = jsonencode({
+    source        = ["aws.sts"]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventName = ["AssumeRole", "AssumeRoot"]
+      errorCode = [{ exists = true }]
+      "$or" = [
+        { errorMessage = [for arn in concat(local.family_watch_applying_role_arns, local.family_watch_root_arns) : { wildcard = "*${arn}*" }] },
+        { requestParameters = { roleArn = local.family_watch_applying_role_arns } },
+        { requestParameters = { targetPrincipal = values(local.family_watch_trail) } },
+      ]
+    }
+  })
 
   # ---------------------------------------------------------------- the two rules about mail
   # What production's apply uses: these two roles. Family's service itself only sends (ses:SendEmail).
@@ -81,7 +108,13 @@ locals {
     }]
   })
 
-  # Nobody, an apply included. A report of where mail went (event destinations) stays allowed: it holds no message.
+  # What staging's applies use: its apply role, and the role this repository applies with there.
+  family_mail_report_appliers = concat(local.family_mail_appliers,
+  [for name in ["family-terraform", "OrganizationAccountAccessRole"] : "arn:aws:iam::*:role/${name}"])
+
+  # The first statement is for everybody, an apply included. A report about sent mail (an event destination) holds no body, but
+  # it has the headers, the subject among them, and a click's report has the link clicked: only an apply makes or changes one,
+  # and the daily look reports one that takes more than bounces and complaints.
   family_mail_no_copy_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -102,12 +135,27 @@ locals {
           "ses:CreateReceiptRule",
           "ses:CreateRelay",
           "ses:CreateRuleSet",
+          # Rules that are there already are put to work, or copied, without being made.
+          "ses:CloneReceiptRuleSet",
+          "ses:SetActiveReceiptRuleSet",
           "ses:UpdateIngressPoint",
           "ses:UpdateReceiptRule",
           "ses:UpdateRelay",
           "ses:UpdateRuleSet",
         ]
         Resource = "*"
+      },
+      {
+        Sid    = "ReportsAboutMailAreTheAppliesAlone"
+        Effect = "Deny"
+        Action = [
+          "ses:CreateConfigurationSetEventDestination",
+          "ses:PutAccountVdmAttributes",
+          "ses:PutConfigurationSetVdmOptions",
+          "ses:UpdateConfigurationSetEventDestination",
+        ]
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.family_mail_report_appliers } }
       },
       {
         # New mail settings can name a store of copies as they are made.
@@ -161,8 +209,18 @@ locals {
   family_watch_mail_read_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
-      Action   = ["ses:GetConfigurationSet", "ses:ListArchives", "ses:ListConfigurationSets"]
+      Effect = "Allow"
+      Action = [
+        "ses:DescribeActiveReceiptRuleSet",
+        "ses:GetConfigurationSet",
+        "ses:GetConfigurationSetEventDestinations",
+        "ses:ListArchives",
+        "ses:ListConfigurationSets",
+        "ses:ListIngressPoints",
+        "ses:ListReceiptRuleSets",
+        "ses:ListRelays",
+        "ses:ListRuleSets",
+      ]
       Resource = "*"
     }]
   })
@@ -170,9 +228,12 @@ locals {
 
 resource "aws_iam_role" "family_watch_mail_read_production" {
   provider           = aws.family_prod
-  name               = "family-watch-mail-read"
+  name               = local.family_watch_mail_reader_name
   description        = "Lets the main account's family-watch-accounts see whether copies of mail are kept (ejc3/aws family-watch-accounts.tf)"
   assume_role_policy = local.family_watch_mail_read_trust
+  # After the trail is being read: making a role in production is itself reported, and the record of the apply's session has to
+  # be read for it to be known as the apply's.
+  depends_on = [aws_s3_bucket_notification.security_audit]
 }
 
 resource "aws_iam_role_policy" "family_watch_mail_read_production" {
@@ -184,7 +245,7 @@ resource "aws_iam_role_policy" "family_watch_mail_read_production" {
 
 resource "aws_iam_role" "family_watch_mail_read_staging" {
   provider           = aws.family
-  name               = "family-watch-mail-read"
+  name               = local.family_watch_mail_reader_name
   description        = "Lets the main account's family-watch-accounts see whether copies of mail are kept (ejc3/aws family-watch-accounts.tf)"
   assume_role_policy = local.family_watch_mail_read_trust
 }
@@ -210,7 +271,8 @@ data "archive_file" "family_watch_accounts" {
   }
 }
 
-# What was sent and the sessions the jumpbox took, for a day, and what an apply has changed until its message is sent.
+# What was sent and the applying roles' sessions, for a day; what an apply has changed until its message is sent; and what was
+# counted in an hour until that is said.
 resource "aws_dynamodb_table" "family_watch_accounts" {
   name         = "family-watch-accounts"
   billing_mode = "PAY_PER_REQUEST"
@@ -275,7 +337,12 @@ resource "aws_iam_role_policy" "family_watch_accounts" {
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"]
+        Action   = ["sqs:DeleteMessage", "sqs:ReceiveMessage"]
+        Resource = aws_sqs_queue.family_watch_accounts_east.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]
         Resource = aws_dynamodb_table.family_watch_accounts.arn
       },
       {
@@ -315,6 +382,8 @@ resource "aws_lambda_function" "family_watch_accounts" {
       MAIL_REGION         = local.family_primary_region
       TABLE               = aws_dynamodb_table.family_watch_accounts.name
       FAILED_QUEUE        = aws_sqs_queue.family_watch_accounts_failed.url
+      EAST_QUEUE          = aws_sqs_queue.family_watch_accounts_east.url
+      PEOPLE              = jsonencode({ (aws_iam_role.jumpbox_admin[0].name) = "the owner's jumpbox" })
     }
   }
   tags       = { Name = "family-watch-accounts" }
@@ -360,6 +429,132 @@ resource "aws_lambda_function_event_invoke_config" "family_watch_accounts" {
   destination_config {
     on_failure { destination = aws_sqs_queue.family_watch_accounts_failed.arn }
   }
+}
+
+# ---------------------------------------------------------------- the main account's refused tries, by part one's bus
+resource "aws_cloudwatch_event_rule" "family_watch_tries_east" {
+  provider      = aws.dr
+  name          = "family-watch-tries"
+  description   = "Refused tries at Family's applying roles or root, to the bus family-watch in ${var.aws_region}"
+  event_pattern = local.family_watch_tries_pattern
+  state         = local.family_watch_tries_state
+}
+
+resource "aws_cloudwatch_event_rule" "family_watch_tries_home" {
+  name          = "family-watch-tries"
+  description   = "Refused tries at Family's applying roles or root, to the bus family-watch"
+  event_pattern = local.family_watch_tries_pattern
+  state         = local.family_watch_tries_state
+}
+
+resource "aws_iam_role" "family_watch_tries_forward" {
+  name = "family-watch-tries-forward"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+        ArnEquals = { "aws:SourceArn" = [aws_cloudwatch_event_rule.family_watch_tries_east.arn,
+        aws_cloudwatch_event_rule.family_watch_tries_home.arn] }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "family_watch_tries_forward" {
+  name = "to-the-family-watch-bus"
+  role = aws_iam_role.family_watch_tries_forward.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "events:PutEvents"
+      Resource = aws_cloudwatch_event_bus.family_watch.arn
+    }]
+  })
+}
+
+resource "aws_cloudwatch_event_target" "family_watch_tries_east" {
+  provider  = aws.dr
+  rule      = aws_cloudwatch_event_rule.family_watch_tries_east.name
+  target_id = "family-watch-bus"
+  arn       = aws_cloudwatch_event_bus.family_watch.arn
+  role_arn  = aws_iam_role.family_watch_tries_forward.arn
+  dead_letter_config { arn = aws_sqs_queue.family_watch_accounts_east.arn }
+  depends_on = [aws_iam_role_policy.family_watch_tries_forward, aws_sqs_queue_policy.family_watch_accounts_east]
+}
+
+resource "aws_cloudwatch_event_target" "family_watch_tries_home" {
+  rule      = aws_cloudwatch_event_rule.family_watch_tries_home.name
+  target_id = "family-watch-bus"
+  arn       = aws_cloudwatch_event_bus.family_watch.arn
+  role_arn  = aws_iam_role.family_watch_tries_forward.arn
+  dead_letter_config { arn = aws_sqs_queue.family_watch_accounts_failed.arn }
+  depends_on = [aws_iam_role_policy.family_watch_tries_forward, aws_sqs_queue_policy.family_watch_accounts_failed]
+}
+
+resource "aws_cloudwatch_event_rule" "family_watch_tries" {
+  name           = "family-watch-tries"
+  event_bus_name = aws_cloudwatch_event_bus.family_watch.name
+  event_pattern  = local.family_watch_tries_pattern
+  state          = local.family_watch_tries_state
+}
+
+resource "aws_cloudwatch_event_target" "family_watch_tries" {
+  event_bus_name = aws_cloudwatch_event_bus.family_watch.name
+  rule           = aws_cloudwatch_event_rule.family_watch_tries.name
+  target_id      = "family-watch-accounts"
+  arn            = aws_lambda_function.family_watch_accounts.arn
+  dead_letter_config { arn = aws_sqs_queue.family_watch_accounts_failed.arn }
+  depends_on = [aws_sqs_queue_policy.family_watch_accounts_failed]
+}
+
+resource "aws_lambda_permission" "family_watch_accounts_tries" {
+  statement_id  = "AllowEventBridge-tries"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.family_watch_accounts.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.family_watch_tries.arn
+}
+
+resource "aws_sqs_queue_policy" "family_watch_accounts_failed" {
+  queue_url = aws_sqs_queue.family_watch_accounts_failed.url
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = aws_sqs_queue.family_watch_accounts_failed.arn
+      Condition = { ArnEquals = { "aws:SourceArn" = [aws_cloudwatch_event_rule.family_watch_tries_home.arn,
+      aws_cloudwatch_event_rule.family_watch_tries.arn] } }
+    }]
+  })
+}
+
+resource "aws_sqs_queue" "family_watch_accounts_east" {
+  provider                  = aws.dr
+  name                      = "family-watch-accounts-undelivered"
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+}
+
+resource "aws_sqs_queue_policy" "family_watch_accounts_east" {
+  provider  = aws.dr
+  queue_url = aws_sqs_queue.family_watch_accounts_east.url
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = aws_sqs_queue.family_watch_accounts_east.arn
+      Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.family_watch_tries_east.arn } }
+    }]
+  })
 }
 
 # ---------------------------------------------------------------- what runs by the clock

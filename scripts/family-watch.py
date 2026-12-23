@@ -244,6 +244,13 @@ def report(event, make):
     return "reported"
 
 
+def why(error):
+    """For the log: the kind of error and AWS's code for it. Never its text, which may hold a key, a token or an address.
+    family-watch-accounts.py uses this too."""
+    code = str((getattr(error, "response", None) or {}).get("Error", {}).get("Code") or "")
+    return f"{type(error).__name__} {code[:60]}".strip()
+
+
 def ready(make):
     """Raises unless everything a report needs answers now."""
     make("sns").get_topic_attributes(TopicArn=TOPIC)
@@ -306,6 +313,6 @@ def handler(event, _context=None, make=client):
             make("cloudwatch").put_metric_data(Namespace="Family/Watch", MetricData=[{"MetricName": "ProbeArrived", "Value": 1, "Unit": "Count"}])
             return "probe counted"
     except Exception as error:  # noqa: BLE001
-        print(json.dumps({"probe": "failed", "why": type(error).__name__, "text": str(error)[:300]}))
+        print(json.dumps({"probe": "failed", "why": why(error)}))
         return "probe failed"
     return report(event, make)

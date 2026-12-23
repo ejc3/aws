@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import os
+from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import subprocess
@@ -28,10 +29,10 @@ MGMT, PROD, BACK, STRANGE = "100000000001", "222222222222", "333333333333", "999
 BOOT = "FamilyAccountBootstrapRole"
 JUMP = "AROAEXAMPLEJUMPBOX"
 os.environ.update(
-    SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", PEOPLE="{}",
+    SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", PEOPLE=json.dumps({"example-jumpbox": "the owner's jumpbox"}),
     ACCOUNTS=json.dumps({PROD: "production", BACK: "backup"}),
     APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"]}),
-    JUMPBOX_ID=JUMP, JUMPBOXES=json.dumps(["i-primary", "i-second"]), TABLE="example-table", FAILED_QUEUE="failed",
+    JUMPBOX_ID=JUMP, JUMPBOXES=json.dumps(["i-primary", "i-second"]), TABLE="example-table", FAILED_QUEUE="failed", EAST_QUEUE="east",
     MAIL_READERS=json.dumps({"production": "arn:example:prod-reader", "staging": "arn:example:staging-reader"}), MAIL_REGION="us-west-1")
 
 
@@ -56,6 +57,10 @@ def clock_at(text):
     NOW[0] = watch.when(f"2026-12-28T{text}Z")
 
 
+def busy(**_):
+    raise Failed("ThrottlingException")
+
+
 class Failed(Exception):
     def __init__(self, code="ConditionalCheckFailedException"):
         super().__init__(code)
@@ -66,7 +71,9 @@ class Aws:
     """Every client in one. `files` is the trail bucket, `table` the DynamoDB table, `sent` what reached the owner."""
 
     def __init__(self, announced=(), broken=(), sets=None, archives=(), closed=()):
-        self.files, self.table, self.sent, self.metrics, self.waiting = {}, {}, [], [], []
+        self.files, self.table, self.sent, self.metrics, self.waiting, self.east = {}, {}, [], [], [], []
+        self.calls, self.page, self.left = [], 4, 0
+        self.destinations, self.receiving, self.active, self.manager = {}, {}, None, {}
         self.history, self.broken = list(announced), set(broken)
         self.sets, self.archives, self.closed, self.assumed, self.made = sets or {}, list(archives), closed, [], []
         self.hidden, self.shape, self.asked_history = [], {"ArchivingOptions": None}, 0
@@ -104,31 +111,65 @@ class Aws:
 
     # DynamoDB
     def get_item(self, TableName, Key, ConsistentRead):
+        self.calls.append("get_item")
         found = self.table.get((Key["pk"]["S"], Key["sk"]["S"]))
         return {"Item": found} if found else {}
 
-    def put_item(self, TableName, Item, ConditionExpression=None):
-        key = (Item["pk"]["S"], Item["sk"]["S"])
-        if ConditionExpression and key in self.table:
-            raise Failed()
-        self.table[key] = Item
+    def put_item(self, TableName, Item):
+        self.calls.append("put_item")
+        self.table[(Item["pk"]["S"], Item["sk"]["S"])] = Item
+
+    def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeValues):
+        self.calls.append("update_item")
+        assert UpdateExpression == "ADD more :n"
+        row = self.table.setdefault((Key["pk"]["S"], Key["sk"]["S"]), dict(Key))
+        row["more"] = {"N": str(int(row.get("more", {"N": "0"})["N"]) + int(ExpressionAttributeValues[":n"]["N"]))}
+
+    def batch_get_item(self, RequestItems):
+        self.calls.append("batch_get_item")
+        ((table, asked),) = RequestItems.items()
+        keys = [(k["pk"]["S"], k["sk"]["S"]) for k in asked["Keys"]]
+        assert asked["ConsistentRead"] and 0 < len(keys) <= 100 and len(set(keys)) == len(keys), keys[:3]
+        left, keys = ([asked["Keys"][-1]], keys[:-1]) if self.left > 0 else ([], keys)  # as a busy table does
+        self.left -= bool(left)
+        out = {"Responses": {table: [self.table[k] for k in keys if k in self.table]}}
+        return {**out, "UnprocessedKeys": {table: {**asked, "Keys": left}} if left else {}}
+
+    def batch_write_item(self, RequestItems):
+        self.calls.append("batch_write_item")
+        ((table, requests),) = RequestItems.items()
+        assert 0 < len(requests) <= 25
+        left, requests = (requests[-1:], requests[:-1]) if self.left > 0 else ([], requests)
+        self.left -= bool(left)
+        for one in requests:
+            if "PutRequest" in one:
+                item = one["PutRequest"]["Item"]
+                self.table[(item["pk"]["S"], item["sk"]["S"])] = item
+            else:
+                key = one["DeleteRequest"]["Key"]
+                self.table.pop((key["pk"]["S"], key["sk"]["S"]), None)
+        return {"UnprocessedItems": {table: left} if left else {}}
 
     def query(self, TableName, KeyConditionExpression, ExpressionAttributeValues, ConsistentRead, ExclusiveStartKey=0):
+        self.calls.append("query")
         found = [v for k, v in self.table.items() if k[0] == ExpressionAttributeValues[":p"]["S"]]
-        more = {"LastEvaluatedKey": ExclusiveStartKey + 4} if len(found) > ExclusiveStartKey + 4 else {}
-        return {"Items": found[ExclusiveStartKey:ExclusiveStartKey + 4], **more}
-
-    def delete_item(self, TableName, Key):
-        self.table.pop((Key["pk"]["S"], Key["sk"]["S"]), None)
+        more = {"LastEvaluatedKey": ExclusiveStartKey + self.page} if len(found) > ExclusiveStartKey + self.page else {}
+        return {"Items": found[ExclusiveStartKey:ExclusiveStartKey + self.page], **more}
 
     # SQS
+    def queue(self, url):
+        return {"failed": self.waiting, "east": self.east}[url]
+
     def receive_message(self, QueueUrl, WaitTimeSeconds=0, **_):
-        shown = [b for b in self.waiting if b not in self.hidden][:10]
-        self.hidden += shown
+        shown = [b for b in self.queue(QueueUrl) if (QueueUrl, b) not in self.hidden][:10]
+        self.hidden += [(QueueUrl, b) for b in shown]
         return {"Messages": [{"Body": b, "ReceiptHandle": b, "MessageId": "example-message"} for b in shown]}
 
     def delete_message(self, QueueUrl, ReceiptHandle):
-        self.waiting.remove(ReceiptHandle)
+        self.queue(QueueUrl).remove(ReceiptHandle)
+
+    def send_message(self, QueueUrl, MessageBody):
+        self.queue(QueueUrl).append(MessageBody)
 
     # the daily look
     def assume_role(self, RoleArn, RoleSessionName):
@@ -154,8 +195,29 @@ class Aws:
         arn = self.sets[self.account_now()][ConfigurationSetName]
         return {"ArchivingOptions": {"ArchiveArn": arn}} if arn else {}
 
+    def get_configuration_set_event_destinations(self, ConfigurationSetName):
+        return {"EventDestinations": self.destinations.get(ConfigurationSetName, [])}
+
     def list_archives(self, NextToken=None):
         return {"Archives": [a for where, a in self.archives if where == self.account_now()]}
+
+    def describe_active_receipt_rule_set(self):
+        return {"Metadata": {"Name": self.active}} if self.active else {}
+
+    def list_receipt_rule_sets(self, NextToken=None):
+        return {"RuleSets": [{"Name": n} for n in self.receiving.get(self.account_now(), [])]}
+
+    def held(self, kind, field):
+        return {kind: [{field: n} for n in self.manager.get((self.account_now(), kind), [])]}
+
+    def list_rule_sets(self, NextToken=None):
+        return self.held("RuleSets", "RuleSetName")
+
+    def list_relays(self, NextToken=None):
+        return self.held("Relays", "RelayName")
+
+    def list_ingress_points(self, NextToken=None):
+        return self.held("IngressPoints", "IngressPointName")
 
 
 def role(name, account=PROD, session="example-session"):
@@ -301,7 +363,7 @@ class Records(Base):
         self.assertIn("tried to sign in to AWS's website", text)
         self.assertIn("AWS refused it.", text)
         (text,) = self.told(record("SwitchRole", identity=STRANGER, **signin))
-        self.assertIn("signed in", text)
+        self.assertIn("switched to another role on AWS's website", text)
 
     def test_an_aws_service_acting_by_itself_is_not_reported(self):
         linked = role("AWSServiceRoleForExample")
@@ -502,22 +564,38 @@ class Sessions(Base):
         collect(aws)
         return {m["Subject"]: m["Message"] for m in aws.sent}
 
-    def test_a_stranger_s_session_during_an_announced_apply(self):
+    def test_a_session_somebody_else_took_during_an_announced_apply(self):
         aws = Aws(announced=[announcement()])
         took(aws)
-        arrive(aws, self.change(1), self.change(2, "ASIAEXAMPLESTRANGER"))
+        arrive(aws, assume(identity=STRANGER, key="ASIAEXAMPLESTRANGER"))
+        aws.sent.clear()
+        arrive(aws, self.change(1), self.change(2, "ASIAEXAMPLESTRANGER"), self.change(3, "ASIAEXAMPLEUNSEEN"))
         self.assertEqual(aws.sent, [])
         told = self.sent_after_quiet(aws)
         apply = told.pop("Family: an apply changed production, as expected")
         self.assertIn("role-1", apply)
         self.assertNotIn("role-2", apply)
-        ((subject, other),) = told.items()
-        self.assertEqual(subject, "Family: production changed in a session the jumpbox didn't take")
+        other = told.pop("Family: production changed in a session the jumpbox didn't take")
         self.assertIn(f'Somebody used the applying role "{BOOT}" in a session that the jumpbox didn\'t take, and made 1 change', other)
         self.assertIn('"role-2"', other)
-        self.assertNotIn("role-1", other)
         self.assertIn("NOBODY ANNOUNCED THIS", other)
         self.assertNotIn("Expected", other)
+        unseen = told.pop("Family: production changed. We couldn't check whose session it was")
+        self.assertIn('"role-3"', unseen)
+        self.assertIn("we couldn't check whose session it was", unseen)
+        self.assertNotIn("NOBODY", unseen)
+        self.assertNotIn("Expected", unseen)
+        self.assertEqual(told, {})
+
+    def test_every_taking_of_an_applying_role_is_noted_with_who_took_it(self):
+        for who, by in ((caller(), "jumpbox"), (caller(JUMP, "i-other"), "other"), (STRANGER, "other"), (SERVICE, "other"), (APPLY, "other")):
+            aws = Aws()
+            arrive(aws, assume(identity=who))
+            self.assertEqual([v["by"]["S"] for k, v in aws.table.items() if k[0] == "session"], [by], who)
+        for rec in (assume(errorCode="Throttling"), assume(errorCode="AccessDenied"), assume("family-prod-task", STRANGER)):
+            aws = Aws()
+            arrive(aws, rec)
+            self.assertFalse([k for k in aws.table if k[0] == "session"])
 
     def test_the_session_s_record_may_come_after_the_change(self):
         aws = Aws(announced=[announcement()])
@@ -530,7 +608,7 @@ class Sessions(Base):
         aws = Aws(announced=[announcement()])
         took(aws)
         arrive(aws, self.change(1, None))
-        self.assertEqual(list(self.sent_after_quiet(aws)), ["Family: production changed in a session the jumpbox didn't take"])
+        self.assertEqual(list(self.sent_after_quiet(aws)), ["Family: production changed. We couldn't check whose session it was"])
 
     def test_two_applies_in_one_window_are_one_message_and_another_account_s_session_is_not_this_one_s(self):
         aws = Aws(announced=[announcement()])
@@ -544,19 +622,14 @@ class Sessions(Base):
         aws = Aws()
         took(aws, account="backup")
         arrive(aws, self.change(3))
-        self.assertEqual(list(self.sent_after_quiet(aws)), ["Family: production changed in a session the jumpbox didn't take"])
-
-    def test_a_session_that_did_not_come_from_the_jumpbox_is_not_noted(self):
-        for rec in (assume(identity=caller(JUMP, "i-other")), assume(errorCode="Throttling"), assume(errorCode="AccessDenied")):
-            aws = Aws()
-            arrive(aws, rec)
-            self.assertFalse([k for k in aws.table if k[0] == "session"])
+        self.assertEqual(list(self.sent_after_quiet(aws)), ["Family: production changed. We couldn't check whose session it was"])
 
     def test_a_session_that_cannot_be_noted_is_tried_again(self):
-        aws = Aws()
-        aws.put_item = lambda **_: (_ for _ in ()).throw(Failed("ThrottlingException"))
-        with self.assertRaises(RuntimeError):
-            arrive(aws, assume())
+        for who in (caller(), STRANGER):
+            aws = Aws()
+            aws.batch_write_item = busy
+            with self.assertRaises(RuntimeError):
+                arrive(aws, assume(identity=who))
 
     def test_no_key_is_kept_or_sent(self):
         aws = Aws()
@@ -571,16 +644,17 @@ class Sessions(Base):
 
     def test_a_lookup_that_fails_keeps_no_message_back(self):
         def failing(partition):
-            def get_item(TableName, Key, ConsistentRead):
-                if Key["pk"]["S"] == partition:
+            def batch_get_item(RequestItems):
+                ((_, asked),) = RequestItems.items()
+                if asked["Keys"][0]["pk"]["S"] == partition:
                     raise Failed("InternalServerError")
-                return Aws.get_item(aws, TableName, Key, ConsistentRead)
-            return get_item
+                return Aws.batch_get_item(aws, RequestItems)
+            return batch_get_item
         # whether it was sent already can't be looked up: it goes
         aws = Aws(announced=[announcement()])
         took(aws)
         arrive(aws, self.change(1))
-        aws.get_item = failing("sent")
+        aws.batch_get_item = failing("sent")
         self.assertEqual(list(self.sent_after_quiet(aws)), ["Family: an apply changed production, as expected"])
         self.assertFalse([k for k in aws.table if k[0].startswith("apply#")])
         # whose session it was can't be looked up: it goes, and says so
@@ -588,22 +662,28 @@ class Sessions(Base):
         aws = Aws(announced=[announcement()])
         took(aws)
         arrive(aws, self.change(1))
-        aws.get_item = failing("session")
+        aws.batch_get_item = failing("session")
         ((subject, text),) = self.sent_after_quiet(aws).items()
         self.assertEqual(subject, "Family: production changed. We couldn't check whose session it was")
         self.assertNotIn("Expected", text)
-        # nor does the note that it was sent, or letting one go, hold the others back
+        # the note that it was sent can't be written: it is let go all the same
         clock_at("20:06:00")
         aws = Aws()
         arrive(aws, self.change(1), self.change(2))
-        aws.put_item = lambda **_: (_ for _ in ()).throw(Failed("ThrottlingException"))
+        def only_deletes(RequestItems):
+            ((_, requests),) = RequestItems.items()
+            if "PutRequest" in requests[0]:
+                raise Failed("ThrottlingException")
+            return Aws.batch_write_item(aws, RequestItems)
+        aws.batch_write_item = only_deletes
         self.sent_after_quiet(aws)
         self.assertEqual((len(aws.sent), [k for k in aws.table if k[0].startswith("apply#")]), (1, []))
+        # one sent before that can't be let go holds no other back
         clock_at("20:06:00")
         aws = Aws()
         arrive(aws, self.change(1), self.change(2))
-        aws.table[("sent", "e-1")] = {"pk": {"S": "sent"}}
-        aws.delete_item = lambda **_: (_ for _ in ()).throw(Failed("ThrottlingException"))
+        aws.table[("sent", "e-1")] = {"pk": {"S": "sent"}, "sk": {"S": "e-1"}}
+        aws.batch_write_item = busy
         clock_at("20:30:00")
         self.assertEqual(collect(aws), "failed")
         self.assertEqual(len(aws.sent), 1)
@@ -611,6 +691,18 @@ class Sessions(Base):
 
 
 class Logs(Base):
+    def test_part_one_s_log_has_no_error_s_text_either(self):
+        class Loud(Exception):
+            response = {"Error": {"Code": "ThrottlingException"}}
+
+        def loud(*_, **__):
+            raise Loud("ASIAEXAMPLEKEY example-token")
+
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(watch.handler({"probe": True}, make=loud), "probe failed")
+        self.assertIn("Loud ThrottlingException", out.getvalue())
+        self.assertNotIn("example-token", out.getvalue())
+
     def test_no_error_s_text_reaches_the_log(self):
         secret = "ASIAEXAMPLEKEY example-token someone@example.com"
 
@@ -647,8 +739,8 @@ class Logs(Base):
                 setattr(aws, method, loud)
             return prepare
 
-        said = [printed(one_record(m), file) for m in ("get_object", "publish", "get_item", "put_item", "put_metric_data")]
-        said += [printed(waiting(m), {"collect": True}) for m in ("query", "get_item", "put_item", "delete_item", "publish", "get_topic_attributes")]
+        said = [printed(one_record(m), file) for m in ("get_object", "publish", "batch_get_item", "put_item", "put_metric_data")]
+        said += [printed(waiting(m), {"collect": True}) for m in ("query", "batch_get_item", "batch_write_item", "publish", "get_topic_attributes")]
         def looking(method):
             def prepare(aws):
                 aws.archives = [("production", {"ArchiveName": "kept"})]
@@ -714,7 +806,7 @@ class OnceAndOnly(Base):
 
     def test_an_apply_s_change_that_cannot_be_kept_is_tried_again(self):
         aws = Aws()
-        aws.put_item = lambda **_: (_ for _ in ()).throw(Failed("ThrottlingException"))
+        aws.batch_write_item = busy
         with self.assertRaises(RuntimeError):
             arrive(aws, record("CreateRole", identity=APPLY))
 
@@ -785,7 +877,7 @@ class Mail(Base):
                   archives=[("production", {"ArchiveName": "kept", "ArchiveState": "ACTIVE"}),
                             ("production", {"ArchiveName": "old", "ArchiveState": "PENDING_DELETION"})])
         first, second = self.look(aws)
-        self.assertIn("Family's production account was keeping copies of mail", first)
+        self.assertIn("Family's production account had these, which keep mail or pass it", first)
         self.assertIn('a store of mail copies called "kept"', first)
         self.assertIn('"old", which is being deleted and still holds', first)
         self.assertIn('the mail settings "b" keep a copy', second)
@@ -805,6 +897,295 @@ class Mail(Base):
     def test_a_finding_that_cannot_be_sent_is_not_lost(self):
         with self.assertRaises(RuntimeError):
             self.look(Aws(broken=("publish",), closed=("arn:example:prod-reader",)))
+
+
+def sign_in(name, result, who=ROOT_USER, **more):
+    return record(name, "signin", who, asked=None, eventType="AwsConsoleSignIn", responseElements={name: result}, **more)
+
+
+def sso(name="CreateRole", **more):
+    who = role("AWSServiceRoleForSSO")
+    who["sessionContext"]["sessionIssuer"]["arn"] = f"arn:aws:iam::{PROD}:role/aws-service-role/sso.amazonaws.com/AWSServiceRoleForSSO"
+    who["invokedBy"] = "sso.amazonaws.com"
+    return record(name, identity=who, asked={"roleName": "AWSReservedSSO_AdministratorAccess_0"}, **more)
+
+
+SECRET_ROLE = "AWSReservedSSO_AdministratorAccess_0"
+
+
+def refusal(target, account=PROD, who="example-dev"):
+    """What AWS writes for a refused AssumeRole: often nothing of what was asked."""
+    return f"User: arn:aws:sts::{MGMT}:assumed-role/{who}/s is not authorized to perform: sts:AssumeRole on resource: " \
+           f"arn:aws:iam::{account}:role/{target}"
+
+
+def from_main(target=BOOT, account=PROD, who="example-dev", eid="m-1", name="AssumeRole", code="AccessDenied", **more):
+    identity = {"type": "AssumedRole", "accountId": MGMT, "principalId": f"AROAEXAMPLE:{more.pop('session', 's')}",
+                "sessionContext": {"sessionIssuer": {"userName": who, "accountId": MGMT, "arn": f"arn:aws:iam::{MGMT}:role/{who}"}}}
+    detail = record(name, "sts", identity, eid=eid, asked=None, errorCode=code, recipientAccountId=MGMT,
+                    errorMessage=refusal(target, account, who), **more)
+    return {"source": "aws.sts", "detail-type": "AWS API Call via CloudTrail", "detail": detail}
+
+
+class Review(Base):
+    def test_identity_center_giving_somebody_a_way_in_is_said_at_once(self):
+        for name, words in (("CreateRole", "made a new role"), ("AttachRolePolicy", "changed what the role"), ("CreateSAMLProvider", "added a new way to sign in")):
+            aws = Aws(announced=[announcement()])
+            arrive(aws, sso(name))
+            subject, text = one(aws)
+            self.assertIn("Somebody in the main account, through IAM Identity Center (which decides who can get in), " + words, text)
+            self.assertIn("Family's production account", text)
+            self.assertNotIn("Expected", text)
+        (text,) = self.told(sso(errorCode="AccessDenied"))
+        self.assertIn("tried to make a new role", text)
+        self.assertEqual(self.told(sso("GetRole", readOnly=True)), [])
+
+    def test_taking_a_role_that_identity_center_gives_a_person(self):
+        asked = {"roleArn": f"arn:aws:iam::{PROD}:role/aws-reserved/sso.amazonaws.com/us-west-1/{SECRET_ROLE}"}
+        (text,) = self.told(record("AssumeRoleWithSAML", "sts", {"type": "SAMLUser"}, asked=asked, readOnly=True))
+        self.assertIn(f'Somebody signing in through IAM Identity Center took on the role "{SECRET_ROLE}", a way in', text)
+        self.assertNotIn("which can change everything", text)
+
+    def test_a_queued_run_of_the_clock_s_is_done_with(self):
+        aws = Aws()
+        aws.waiting = [json.dumps({"requestPayload": {run: True}}) for run in ("collect", "retry", "mail")]
+        self.assertEqual(acc.handler({"retry": True}, make=aws), "done")
+        self.assertEqual((aws.waiting, aws.sent, aws.assumed), ([], [], []))
+
+    def test_a_refused_try_from_the_main_account(self):
+        for target, account, name in ((BOOT, PROD, "production"), ("family-prod-terraform", PROD, "production"), ("family-backup-terraform", BACK, "backup")):
+            aws = Aws(announced=[announcement()])
+            self.assertEqual(acc.handler(from_main(target, account), make=aws), "done")
+            subject, text = one(aws)
+            self.assertIn(f'Somebody using "example-dev" (in the main account) tried to take on the role "{target}", which can change everything '
+                          f"in Family's {name} account", text)
+            self.assertIn("AWS refused it.", text)
+            self.assertNotIn("Expected", text)
+        for event in (from_main("family-terraform", "100000000002"), from_main("family-prod-task"), from_main(BOOT, STRANGE),
+                      from_main(who="example-jumpbox", session="i-primary", code="Throttling")):
+            aws = Aws()
+            acc.handler(event, make=aws)
+            self.assertEqual(aws.sent, [], event)
+        aws = Aws()
+        acc.handler(from_main(who="example-jumpbox", session="i-primary"), make=aws)
+        self.assertIn("The owner's jumpbox (in the main account) tried to", texts(aws)[0])
+
+    def test_what_us_east_1_could_not_forward_comes_home_and_is_sent(self):
+        aws = Aws()
+        aws.east = [json.dumps(from_main())]
+        self.assertEqual(acc.handler({"retry": True}, make=aws), "done")
+        self.assertEqual((aws.east, aws.waiting, len(aws.sent)), ([], [], 1))
+        aws = Aws(broken=("publish",))
+        aws.east = [json.dumps(from_main())]
+        self.assertEqual(acc.handler({"retry": True}, make=aws), "failed")
+        self.assertEqual((aws.east, len(aws.waiting)), ([], 1))  # in the queue that has the alarm
+
+    def test_a_flood_is_one_message_and_then_how_many_more(self):
+        def tries(first, last, session="s"):
+            return [record("CreateUser", identity=role("example-stranger", session=f"{session}{n}"), eid=f"t-{n}", errorCode="AccessDenied") for n in range(first, last)]
+        aws = Aws()
+        arrive(aws, *tries(0, 400))
+        arrive(aws, *tries(400, 1000), n=2)
+        arrive(aws, *tries(0, 400), n=3)  # the same again is not counted again
+        self.assertEqual(len(aws.sent), 1)
+        arrive(aws, record("CreateUser", identity=role("example-other"), eid="o-1", errorCode="AccessDenied"),
+               record("DeleteRole", eid="o-2", errorCode="AccessDenied"), record("CreateUser", eid="o-3", errorCode="AccessDenied"), account=BACK)
+        self.assertEqual(len(aws.sent), 4)  # another caller, another call, another account
+        aws.sent.clear()
+        collect(aws)
+        self.assertEqual(aws.sent, [])  # the hour isn't over
+        clock_at("21:00:00")
+        real = aws.publish
+        aws.publish = busy
+        self.assertEqual(collect(aws), "failed")
+        aws.publish = real
+        self.assertEqual(collect(aws), "done")
+        subject, text = one(aws)
+        self.assertEqual(subject, "Family: more refused or failed tries in production. Nobody announced this")
+        self.assertIn('Somebody using "example-stranger" tried 999 more times to make a new user (AWS\'s record doesn\'t say which), '
+                      "in Family's production account, in the hour from Monday 28 December at 12:00 Pacific time.", text)
+        self.assertFalse([k for k in aws.table if k[0] == "tries"])
+        arrive(aws, *tries(2000, 2002))
+        self.assertEqual(len(aws.sent), 2)  # a new hour: the first goes at once again
+
+    def test_the_role_is_read_from_the_refusal_and_only_what_matters_is_said(self):
+        refused = dict(source="sts", asked=None, errorCode="AccessDenied")
+        (text,) = self.told(record("AssumeRole", identity=STRANGER, errorMessage=refusal(BOOT), **refused))
+        self.assertIn(f'tried to take on the role "{BOOT}", which can change everything', text)
+        self.assertEqual(self.told(record("AssumeRole", identity=STRANGER, errorMessage=refusal("family-prod-task"), **refused)), [])
+        (text,) = self.told(record("AssumeRole", identity=STRANGER, errorMessage=refusal(SECRET_ROLE), **refused))
+        self.assertNotIn("which can change everything", text)
+        (text,) = self.told(record("AssumeRole", identity=STRANGER, **refused))
+        self.assertNotIn("which can change everything", text)
+
+    def test_a_thousand_changes_are_done_in_time(self):
+        limit = int(re.search(r"^  timeout\s+= (\d+)", TF, re.M)[1])
+        slow = 0.25  # a second for four calls of the table
+        changes = [record("PutRolePolicy", identity=APPLY, eid=f"e-{n}", asked={"roleName": f"role-{n}"}) for n in range(1000)]
+        aws = Aws()
+        took(aws)
+        aws.calls, aws.made, aws.page, aws.left = [], [], 500, 3
+        arrive(aws, *changes)
+        self.assertLess(len(aws.calls) * slow, limit / 2, len(aws.calls))
+        aws.calls, aws.made, aws.left = [], [], 3
+        clock_at("20:30:00")
+        self.assertEqual(collect(aws), "done")
+        self.assertLess(len(aws.calls) * slow, limit / 2, len(aws.calls))
+        self.assertEqual((len(aws.sent), len([k for k in aws.table if k[0] == "sent"]), [k for k in aws.table if k[0].startswith("apply#")]), (1, 1000, []))
+        services = [service for service, _, _ in aws.made]
+        self.assertEqual(sorted(services), sorted(set(services)), "one client for each service")
+
+    def test_what_a_busy_table_leaves_undone_is_asked_for_again(self):
+        aws = Aws()
+        aws.left = 2  # a write: the last of each of the first two batches is left out
+        with mock.patch.object(acc.time, "sleep"):
+            aws.batch_get_item = lambda RequestItems: {"Responses": {}, "UnprocessedKeys": {}}
+            arrive(aws, *[record("CreateRole", identity=APPLY, eid=f"e-{n}") for n in range(30)])
+        self.assertEqual(len([k for k in aws.table if k[0] == "apply#production"]), 30)
+        aws = Aws()
+        aws.table[("sent", "e-1")] = {"pk": {"S": "sent"}, "sk": {"S": "e-1"}}
+        aws.left = 1  # a lookup: what was sent before is in the part left out
+        with mock.patch.object(acc.time, "sleep"):
+            arrive(aws, record("CreateRole", eid="e-1"))
+        self.assertEqual(aws.sent, [])
+        aws = Aws()
+        aws.left = 100  # never done: say so, and try the file again
+        with mock.patch.object(acc.time, "sleep"), self.assertRaises(RuntimeError):
+            arrive(aws, record("CreateRole", identity=APPLY))
+
+    def test_a_group_is_marked_as_sent_before_it_is_let_go(self):
+        aws = Aws()
+        arrive(aws, *[record("CreateRole", identity=APPLY, eid=f"e-{n}") for n in range(30)])
+        order = []
+        real = aws.batch_write_item
+        aws.batch_write_item = lambda RequestItems: order.append(next(iter(list(RequestItems.values())[0][0]))) or real(RequestItems)
+        aws.publish = lambda **_: order.append("sent")
+        clock_at("20:30:00")
+        collect(aws)
+        self.assertEqual(order, ["sent", "PutRequest", "PutRequest", "DeleteRequest", "DeleteRequest"])
+
+    def test_a_failed_root_sign_in_does_not_say_that_root_is_signed_in(self):
+        (text,) = self.told(sign_in("ConsoleLogin", "Failure", errorMessage="Failed authentication"))
+        self.assertTrue(text.startswith("Somebody tried to sign in to AWS's website as the root user in Family's production account"), text)
+        self.assertNotIn("signed in", text)
+
+    def test_each_sign_in_event_has_its_words_and_its_own_result(self):
+        for name, words in (("ConsoleLogin", "sign in"), ("CheckMfa", "enter a second"), ("GetSigninToken", "get a way"), ("SwitchRole", "switch to another"),
+                            ("PasswordRecoveryRequested", "ask to reset"), ("PasswordRecoveryCompleted", "reset the root password"),
+                            ("PasswordUpdated", "change a password"), ("SomethingNew", 'make the call "SomethingNew" (signing in)')):
+            (text,) = self.told(sign_in(name, "Failure"))
+            self.assertIn(f"tried to {words}", text, name)
+            self.assertIn("AWS refused it.", text, name)
+            (text,) = self.told(sign_in(name, "Success", STRANGER))
+            self.assertNotIn("tried", text, name)
+
+    def test_taking_root_s_powers_is_always_said(self):
+        asked = {"targetPrincipal": PROD}
+        for who, more in ((caller(), {}), (STRANGER, {"readOnly": True}), (SERVICE, {}), (APPLY, {"errorCode": "Throttling"}), (caller(), {"errorCode": "AccessDenied"})):
+            aws = Aws(announced=[announcement()])
+            arrive(aws, record("AssumeRoot", "sts", who, asked=asked, **more))
+            subject, text = one(aws)
+            self.assertRegex(text, "(took|take) on the root user's powers in Family's production account")
+            self.assertNotIn("Expected", text)
+        event = from_main(name="AssumeRoot")
+        event["detail"]["errorMessage"] = f"is not authorized to perform: sts:AssumeRoot on resource: arn:aws:iam::{BACK}:root"
+        aws = Aws()
+        acc.handler(event, make=aws)
+        self.assertIn("tried to take on the root user's powers in Family's backup account", texts(aws)[0])
+
+    def test_closing_or_leaving_by_an_apply_s_role_whatever_the_error(self):
+        for name in ("CloseAccount", "LeaveOrganization"):
+            for who in (APPLY, caller()):
+                for error in ("ConstraintViolationException", "AccessDenied"):
+                    self.assertEqual(len(self.told(record(name, "organizations", who, asked=None, errorCode=error))), 1, (name, error))
+
+    def test_the_daily_look_reports_what_could_keep_mail_or_pass_it_on(self):
+        reports = lambda name, *kinds, on=True: {"Name": name, "Enabled": on, "MatchingEventTypes": list(kinds)}
+        aws = Aws(sets={"production": {"family-prod-sign-in": None}})
+        aws.destinations = {"family-prod-sign-in": [reports("feedback", "BOUNCE", "COMPLAINT"), reports("off", "CLICK", on=False)]}
+        acc.handler({"mail": True}, make=aws)
+        self.assertEqual(aws.sent, [])
+        aws.destinations["family-prod-sign-in"].append(reports("elsewhere", "BOUNCE", "SEND"))
+        aws.receiving, aws.active = {"production": ["in", "spare"]}, "in"
+        aws.manager = {("production", "RuleSets"): ["example-rules"], ("production", "Relays"): ["example-relay"],
+                       ("production", "IngressPoints"): ["example-way-in"]}
+        acc.handler({"mail": True}, make=aws)
+        (text,) = texts(aws)
+        for words in ('send reports about more than bounces and complaints to "elsewhere"', 'rules for mail that comes in, called "in", which is the one at work',
+                      'called "spare"\n', 'a set of rules that acts on mail, called "example-rules"', 'a relay that passes mail to another server, called "example-relay"',
+                      'a way for mail to come in, called "example-way-in"'):
+            self.assertIn(words, text)
+        self.assertNotIn('"feedback"', text)
+        self.assertNotIn('"off"', text)
+
+
+def matches(pattern, event):
+    """What these EventBridge patterns use: lists of values, wildcard, exists and $or."""
+    for key, wanted in pattern.items():
+        if key == "$or":
+            if not any(matches(one, event) for one in wanted):
+                return False
+        elif isinstance(wanted, dict):
+            if not matches(wanted, event.get(key) or {}):
+                return False
+        else:
+            value = event.get(key)
+            if not any(value == w if isinstance(w, str) else
+                       (value is not None) == w["exists"] if "exists" in w else
+                       value is not None and fnmatchcase(value, w["wildcard"]) for w in wanted):
+                return False
+    return True
+
+
+class MainAccountRules(unittest.TestCase):
+    def test_the_pattern_takes_exactly_the_refused_tries_at_the_applying_roles_and_root(self):
+        locals_ = re.search(r"^locals \{\n(  family_watch_trail = .*?)^\}", TF, re.M | re.S)[1]
+        wanted = "".join(re.findall(r"^  family_watch_(?:applying_role_arns|root_arns|tries_pattern) =.*?(?=^  [#\w]|\Z)", locals_, re.M | re.S))
+        stub = 'locals {\n  family_watch_trail = { production = "%s", backup = "%s" }\n' % (PROD, BACK)
+        stub += "  family_watch_appliers = %s\n%s}\n" % (os.environ["APPLIERS"].replace('":', '" ='), wanted)
+        with tempfile.TemporaryDirectory(prefix="family-watch-tries-test-") as tmp:
+            Path(tmp, "main.tf").write_text(stub)
+            out = subprocess.run(["terraform", "console", "-no-color"], capture_output=True, text=True, cwd=tmp, check=True, timeout=120,
+                                 input="local.family_watch_tries_pattern\n")
+        printed = json.loads(out.stdout.strip())
+        self.assertLess(len(printed), 2048)  # EventBridge's limit for a pattern
+        pattern = json.loads(printed)
+        for event in (from_main(), from_main("family-backup-terraform", BACK)):
+            self.assertTrue(matches(pattern, event))
+        asked = from_main(code="ValidationError")
+        del asked["detail"]["errorMessage"]
+        asked["detail"]["requestParameters"] = {"roleArn": f"arn:aws:iam::{PROD}:role/family-prod-terraform"}
+        self.assertTrue(matches(pattern, asked))
+        root = from_main(name="AssumeRoot")
+        root["detail"]["errorMessage"] = f"on resource: arn:aws:iam::{PROD}:root"
+        self.assertTrue(matches(pattern, root))
+        done = from_main()
+        del done["detail"]["errorCode"]
+        for event in (done, from_main("family-terraform", "100000000002"), from_main("family-prod-task"), {**from_main(), "source": "aws.iam"}):
+            self.assertFalse(matches(pattern, event), event)
+
+    def test_the_rules_and_where_what_they_miss_waits(self):
+        for name in ("family_watch_tries_east", "family_watch_tries_home", "family_watch_tries"):
+            rule = block("aws_cloudwatch_event_rule", name)
+            self.assertIn("state         = local.family_watch_tries_state" if name != "family_watch_tries" else "state          = local.family_watch_tries_state", rule)
+            self.assertIn("local.family_watch_tries_pattern", rule)
+        self.assertIn('family_watch_tries_state = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"', TF)
+        self.assertIn("provider      = aws.dr", block("aws_cloudwatch_event_rule", "family_watch_tries_east"))
+        self.assertIn("event_bus_name = aws_cloudwatch_event_bus.family_watch.name", block("aws_cloudwatch_event_rule", "family_watch_tries"))
+        for name, queue in (("east", "east"), ("home", "failed")):
+            target = block("aws_cloudwatch_event_target", f"family_watch_tries_{name}")
+            self.assertIn("arn       = aws_cloudwatch_event_bus.family_watch.arn", target)
+            self.assertIn(f"dead_letter_config {{ arn = aws_sqs_queue.family_watch_accounts_{queue}.arn }}", target)
+        self.assertIn("arn            = aws_lambda_function.family_watch_accounts.arn", block("aws_cloudwatch_event_target", "family_watch_tries"))
+        self.assertIn("EAST_QUEUE          = aws_sqs_queue.family_watch_accounts_east.url", TF)
+
+    def test_the_trail_is_being_read_before_the_roles_are_made_in_production(self):
+        for name in ("production", "staging"):
+            self.assertIn("name               = local.family_watch_mail_reader_name", block("aws_iam_role", f"family_watch_mail_read_{name}"))
+        self.assertIn("depends_on = [aws_s3_bucket_notification.security_audit]", block("aws_iam_role", "family_watch_mail_read_production"))
+        # and nothing the notification waits for waits for them
+        readers = re.search(r"family_watch_mail_readers = \{(.*?)\n  \}", TF, re.S)[1]
+        self.assertNotIn("aws_iam_role", readers)
 
 
 def rendered():
@@ -887,6 +1268,18 @@ class Policies(unittest.TestCase):
         archive = f"arn:aws:ses:us-west-1:{PROD}:mailmanager-archive/a-example"
         self.assertTrue(self.refused(self.copies, self.arn(BOOT), "ses:CreateConfigurationSet", archive))
 
+    def test_reports_about_mail_are_the_applies_alone_in_staging_too(self):
+        for action in ("CreateConfigurationSetEventDestination", "UpdateConfigurationSetEventDestination", "PutAccountVdmAttributes", "PutConfigurationSetVdmOptions"):
+            for name in ("family-task", "family-prod-task", "example-role"):
+                self.assertTrue(self.refused(self.copies, self.arn(name), f"ses:{action}"), (name, action))
+            for name in (BOOT, "family-prod-terraform", "family-terraform", "OrganizationAccountAccessRole"):
+                self.assertFalse(self.refused(self.copies, self.arn(name), f"ses:{action}"), (name, action))
+
+    def test_rules_that_are_there_already_cannot_be_put_to_work(self):
+        for action in ("SetActiveReceiptRuleSet", "CloneReceiptRuleSet"):
+            for name in (BOOT, "family-prod-terraform", "family-terraform", "OrganizationAccountAccessRole"):
+                self.assertTrue(self.refused(self.copies, self.arn(name), f"ses:{action}"), (name, action))
+
     def test_what_the_applies_of_both_accounts_must_still_do(self):
         ordinary = ["CreateEmailIdentity", "PutEmailIdentityMailFromAttributes", "PutEmailIdentityFeedbackAttributes", "PutEmailIdentityDkimAttributes",
                     "PutEmailIdentityConfigurationSetAttributes", "CreateConfigurationSet", "DeleteConfigurationSet",
@@ -944,7 +1337,11 @@ class Wiring(unittest.TestCase):
             self.assertIn(f"provider           = {provider}\n", block("aws_iam_role", f"family_watch_mail_read_{name}"))
             self.assertIn("policy   = local.family_watch_mail_read_policy", block("aws_iam_role_policy", f"family_watch_mail_read_{name}"))
         given = re.search(r"family_watch_mail_read_policy = jsonencode\((.*?)\n  \}\)", TF, re.S)[1]
-        self.assertEqual(re.findall(r'"(\w+:\w+)"', given), ["ses:GetConfigurationSet", "ses:ListArchives", "ses:ListConfigurationSets"])
+        self.assertEqual(re.findall(r'"(\w+:\w+)"', given), [
+            "ses:DescribeActiveReceiptRuleSet", "ses:GetConfigurationSet", "ses:GetConfigurationSetEventDestinations", "ses:ListArchives",
+            "ses:ListConfigurationSets", "ses:ListIngressPoints", "ses:ListReceiptRuleSets", "ses:ListRelays", "ses:ListRuleSets"])
+        for call in re.findall(r'"ses:(\w+)"', given):
+            self.assertRegex(call, r"^(List|Describe|Get(ConfigurationSet|ConfigurationSetEventDestinations)$)")
 
     def test_the_zip_is_both_files_and_nothing_is_copied(self):
         self.assertRegex(TF, r'filename = "index.py"\s+content  = file\("\$\{path.module\}/scripts/family-watch-accounts.py"\)')

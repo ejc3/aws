@@ -2558,9 +2558,19 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   `family-backup-terraform` other than the jumpboxes' role on a jumpbox; anything the root user does, any sign-in to AWS's
   website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an AWS
   service does by itself. Staging's account is not read, but for the daily look at its mail.
+- **From the main account:** what IAM Identity Center does in the two accounts when somebody is given a way in (at once,
+  as such), the taking of a role it gives a person, and `sts:AssumeRoot`. A refused try at an applying role or at root's
+  powers from the main account is only in the main account's records, and comes by part one's bus (rules
+  `family-watch-tries`, in us-west-1 and us-east-1). **Not seen:** a refused try from any other account, one outside the
+  organization included; and one from the main account made through another Region's STS endpoint, which AWS records in that
+  Region only.
+- **A flood is one message and a count:** the first refused or failed try of a caller at a call goes at once, the rest of
+  that clock hour are counted, and one message after it says how many.
 - **What one apply changes is one message,** about 15 minutes after its last change (an hour after its first at the latest).
-  An apply is a session of an applying role that the jumpbox took; the function notes each as it reads of it. What such a role
-  changes in any other session comes in a message of its own.
+  An apply is a session of an applying role that the jumpbox took; the function notes each taking as it reads of it, with who
+  took it. What such a role changes in a session somebody else took says so; in a session no record was read of, it says that
+  whose it was couldn't be checked. The roles that look into the mail service are made after the trail is being read, so
+  that the first apply shouldn't bring such a message; if a file of the trail is slow, it can.
   Announce before the apply: "Expected" needs every change to fall in the announced time, two hours at most. Everything
   else comes at once and is never "Expected". A failed call of an apply's that wasn't refused is left out.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
@@ -2568,8 +2578,11 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   function knows the jumpboxes by instance id.
 - **Mail:** the organization refuses production's mail settings to everybody but the two applying roles (sending stays), and
   copies of mail to everybody in production and staging (`family-prod-mail-settings-guard`, `family-mail-keeps-no-copy`):
-  archives, Mail Manager rules, relays and ingress points, receipt rules, add-ons and exports. To take mail in through SES
-  one day, that list changes first. A daily look into both accounts says if copies are kept all the same, or if it can't look.
+  archives, Mail Manager rules, relays and ingress points, receipt rules (putting one to work or copying one too), add-ons
+  and exports. Reports about sent mail (event destinations, which carry subjects and links) and the deliverability settings
+  are the applies' alone, in staging too. To take mail in through SES one day, that list changes first. A daily look into both
+  accounts says what is there all the same (a store of copies, rules, relays, ways in, a report beyond bounces and
+  complaints), or that it can't look.
 - **Trying it after an apply, without harm.** The coordinator of Family's work is told before anything is set off on purpose,
   and tells the owner. All of it from a jumpbox:
   1. Within 15 minutes `Collected` in `Family/Watch` has a value, and `TrailRead` for `production` and `backup` once each has
@@ -2583,7 +2596,10 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
      nothing, it allows and refuses nothing. About 20 minutes later one message lists both changes, as "Nobody announced
      this"; after `scripts/family-announce.sh`, as "Expected".
   4. The same two in backup, with `family-backup-terraform`.
-  5. The daily look, now: `aws lambda invoke --function-name family-watch-accounts --cli-binary-format raw-in-base64-out
+  5. A refused try from the main account: in a session there that may not take the role (the coordinator says which), `aws
+     sts assume-role` on `family-prod-terraform`. One message within minutes. Trying again in the same hour sends nothing
+     more until one message after the hour counts them.
+  6. The daily look, now: `aws lambda invoke --function-name family-watch-accounts --cli-binary-format raw-in-base64-out
      --payload '{"mail":true}' out.json`. No message is the good answer; the log says it looked into both accounts and
      found none.
   Never try it by stopping a trail, changing a role in use, or turning on anything in the mail service.

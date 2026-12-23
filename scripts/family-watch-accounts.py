@@ -3,21 +3,29 @@
 family-watch watches the organization's rules from outside. This reads what AWS records inside the two accounts
 (family-watch-accounts.tf), from the organization's trail, each file as it arrives, and reports:
 
-  1. any change in IAM: the roles, what they may do, and the ways to sign in;
-  2. anybody taking on one of the roles that apply, unless it is the jumpbox's role on one of the jumpboxes;
+  1. any change in IAM: the roles, what they may do, and the ways to sign in, those that IAM Identity Center makes for
+     somebody in the main account included;
+  2. anybody taking on one of the roles that apply, unless it is the jumpbox's role on one of the jumpboxes; anybody taking on
+     a role that Identity Center gives a person; and any taking of the root user's powers from the main account (AssumeRoot);
   3. anything the account's root user does, any sign-in to AWS's website, and leaving the organization or closing the account;
   4. any change to the mail service (never a send);
   5. any change to CloudTrail, which is what writes these records.
-Refused tries at these are reported too. Reading is never reported, nor what an AWS service does by itself (except 3). A service
+Refused tries at these are reported too. A refused try from the main account at an applying role is not in the two accounts'
+records: AWS records it in the main account, and part one's bus brings it here. A try from an account outside the organization
+can't be seen.
+
+The first refused or failed try by a caller at a call goes at once. More of the same within the clock hour are counted, and one
+message after that hour says how many. Reading is never reported, nor what an AWS service does by itself (except 3). A service
 that acts with a person's session (CloudFormation, say) is that person acting, and is reported.
 
 The changes (1, 4, 5) that an applying role made are kept in a table and go out as ONE message for each account, once nothing new
 has come for 15 minutes (or after an hour, so that a steady trickle can't hold it back). It says "Expected" only if every change
 falls in a time that scripts/family-announce.sh named. Everything else goes at once, a message each, and is never "Expected".
 
-An applying role's name doesn't say who used it. So each time the jumpbox takes one of them, the session is noted (a digest of
-its access key's id, for a day), and only changes made in a noted session are an apply's. The others go in a message of their
-own, never "Expected". Records arrive in any order, so this is decided when the message is sent.
+An applying role's name doesn't say who used it. So each time one of them is taken, the session is noted (a digest of its
+access key's id, for a day) with who took it. Changes in a session that the jumpbox took are an apply's. Changes in one that
+somebody else took, and changes in one that no record was read of, each go in a message of their own, never "Expected". Records
+arrive in any order, so this is decided when the message is sent.
 
 A record can arrive twice. Each event's id is remembered for a day, only after its message was sent. A send that fails raises:
 Lambda tries again, then the event waits in this function's own queue, which is tried every hour.
@@ -33,6 +41,8 @@ import gzip
 import hashlib
 import json
 import os
+import re
+import time
 import urllib.parse
 
 import family_watch as watch
@@ -46,9 +56,14 @@ READERS = json.loads(os.environ.get("MAIL_READERS", "{}") or "{}")  # {"producti
 MAIL_REGION = os.environ.get("MAIL_REGION", "")
 TABLE = os.environ.get("TABLE", "")
 FAILED = os.environ.get("FAILED_QUEUE", "")
+EAST = os.environ.get("EAST_QUEUE", "")  # where an event waits that us-east-1 couldn't forward
 QUIET = datetime.timedelta(minutes=15)
 LONGEST_WAIT = datetime.timedelta(hours=1)
 SHOWN = 15
+CAN_CHANGE_ALL = "which can change everything"
+SSO_ROLE = "AWSReservedSSO_"  # a role that IAM Identity Center makes for people it lets in
+SSO_ITSELF = ":role/aws-service-role/sso.amazonaws.com/"
+REPORTS_ALLOWED = {"BOUNCE", "COMPLAINT"}  # what a report about sent mail may be about
 READS = ("BatchGet", "Describe", "Get", "List", "Lookup", "Search")
 UNNAMED = "(AWS's record doesn't say which)"
 
@@ -103,6 +118,15 @@ WORDS = {
         "LeaveOrganization": ("take", "TOOK", "{place} OUT of the organization, so none of its rules hold there"),
     },
 }
+SIGN_INS = {
+    "ConsoleLogin": ("sign in", "signed in", "to AWS's website"),
+    "CheckMfa": ("enter", "entered", "a second sign-in code"),
+    "GetSigninToken": ("get", "got", "a way into AWS's website without a password"),
+    "SwitchRole": ("switch", "switched", "to another role on AWS's website"),
+    "PasswordRecoveryRequested": ("ask", "asked", "to reset the root password"),
+    "PasswordRecoveryCompleted": ("reset", "reset", "the root password"),
+    "PasswordUpdated": ("change", "changed", "a password to sign in with"),
+}
 
 
 def now():
@@ -134,12 +158,6 @@ def digest(access_key):
     return hashlib.sha256(str(access_key).encode()).hexdigest() if access_key else None
 
 
-def why(error):
-    """For the log: the kind of error and AWS's code for it. Never its text, which may hold a key, a token or an address."""
-    code = str((getattr(error, "response", None) or {}).get("Error", {}).get("Code") or "")
-    return f"{type(error).__name__} {code[:60]}".strip()
-
-
 def by_itself(record, identity):
     """An AWS service acting on its own. invokedBy alone doesn't say that: it is also there when a service acts with a person's
     session, as CloudFormation does."""
@@ -149,45 +167,81 @@ def by_itself(record, identity):
             or bool(identity.get("invokedBy")) and kind not in ("AssumedRole", "IAMUser", "Root", "AWSAccount", "FederatedUser"))
 
 
+def identity_center(identity):
+    """IAM Identity Center's own role: it changes IAM here when somebody in the main account gives a person a way in."""
+    return SSO_ITSELF in str(issuer(identity).get("arn"))
+
+
+def refused_resource(record):
+    """What AWS says was refused: many such records say nothing of what was asked."""
+    found = re.search(r"on resource: (arn:[\w:/+=,.@-]+)", str(record.get("errorMessage") or ""))
+    return found[1].rstrip(".:") if found else None
+
+
 def role_asked(record):
     asked = record.get("requestParameters") or {}
     arns = [asked.get("roleArn")] + [r.get("ARN") for r in record.get("resources") or [] if r.get("type") == "AWS::IAM::Role"]
-    return next((str(arn).rsplit("/", 1)[-1] for arn in arns if arn), None)
+    arns.append(refused_resource(record))
+    return next((str(arn).rsplit("/", 1)[-1] for arn in arns if arn and ":role/" in str(arn)), None)
+
+
+def signed_in(record):
+    return record.get("eventSource") == "signin.amazonaws.com" or record.get("eventType") == "AwsConsoleSignIn"
+
+
+def from_jumpbox_main(identity):
+    """The same, as the main account's own record names it."""
+    return issuer(identity).get("userName") in watch.PEOPLE and str(identity.get("principalId") or "").partition(":")[2] in JUMPBOXES
 
 
 def judge(record, account):
-    """None if there is nothing to tell. {"session"} for one the jumpbox took, to be noted. Else
-    {"apply": it belongs in the apply's one message, "refused", "error"}."""
+    """None if there is nothing to tell or note. Else what there is of: "note", (session, who took it) of an applying role;
+    "tell", True with "apply" (it belongs in the apply's one message), "refused" and "error"."""
     source, name = str(record.get("eventSource") or ""), str(record.get("eventName") or "")
     identity = record.get("userIdentity") or {}
     error = str(record.get("errorCode") or "")
-    signin = source == "signin.amazonaws.com" or record.get("eventType") == "AwsConsoleSignIn"
+    signin = signed_in(record)
+    response = record.get("responseElements") or {}
     refused = any(word in error for word in watch.REFUSED) or \
-        signin and ((record.get("responseElements") or {}).get("ConsoleLogin") == "Failure" or bool(record.get("errorMessage")))
+        signin and (response.get(name) == "Failure" or bool(record.get("errorMessage")))
     failed = bool(error) or refused
     leaving = name in ("LeaveOrganization", "CloseAccount")
     reading = str(record.get("readOnly")).lower() == "true" or record.get("readOnly") is None and name.startswith(READS)
     root = identity.get("type") == "Root"
     changes = source in ("iam.amazonaws.com", "cloudtrail.amazonaws.com") or \
         source.startswith(("ses.", "mailmanager.")) and not name.startswith("Send")
+    powers = source == "sts.amazonaws.com" and name == "AssumeRoot"
     assuming = source == "sts.amazonaws.com" and name.startswith("AssumeRole")
-    if not (root or signin or leaving) and by_itself(record, identity):
-        return None
+    centre = source == "iam.amazonaws.com" and identity_center(identity) and not reading
+    found = {"tell": True, "apply": False, "refused": refused, "error": failed}
+    if powers:  # always: it is the root user's powers, however it went
+        return found
     if assuming:  # AWS calls this reading, and it is how one gets to change everything
         role = role_asked(record)
-        if role and role not in APPLIERS.get(account, []) and not root:
+        applies = role in APPLIERS.get(account, [])
+        note = None
+        made = (response.get("credentials") or {}).get("accessKeyId")
+        ours = jumpbox(identity)
+        if applies and made and not failed:  # noted whoever took it, so that "not the jumpbox" and "not seen" stay apart
+            note = (digest(made), "jumpbox" if ours else "other")
+        quiet = {"note": note} if note else None
+        matters = applies or role is not None and role.startswith(SSO_ROLE)
+        if role and not matters and not root or not role and not failed:
+            return quiet
+        if by_itself(record, identity) and not root or ours and not refused:
+            return quiet
+        if failed and not refused and (ours or from_jumpbox_main(identity)):
             return None
-        if not role and not failed:
-            return None
-        if jumpbox(identity) and not refused:
-            made = ((record.get("responseElements") or {}).get("credentials") or {}).get("accessKeyId")
-            return {"session": digest(made)} if made and not failed else None
-    elif not (signin or leaving) and (reading or not (changes or root)):
+        return {**found, **(quiet or {})}
+    if not (root or signin or leaving or centre) and by_itself(record, identity):
+        return None
+    if not (signin or leaving) and (reading or not (changes or root)):
         return None
     applier = applying(identity, account)
-    if failed and not refused and (applier or jumpbox(identity)):
+    if failed and not refused and not leaving and (applier or jumpbox(identity)):
         return None  # it changed nothing, and Terraform tries again
-    return {"apply": applier and changes and not failed and not leaving, "refused": refused, "error": failed}
+    found["apply"] = applier and changes and not failed and not leaving
+    return found
 
 
 def short(value):
@@ -200,10 +254,17 @@ def done(record, account):
     service = str(record.get("eventSource") or "").split(".")[0]
     name, asked = str(record.get("eventName")), record.get("requestParameters") or {}
     place = f"Family's {account} account"
-    if record.get("eventType") == "AwsConsoleSignIn" or service == "signin":
-        return "sign in", "signed in", "to AWS's website"
+    if signed_in(record):
+        return SIGN_INS.get(name) or ("make", "made", f'the call "{name}" (signing in)')
+    if service == "sts" and name == "AssumeRoot":
+        return "take on", "took on", f"the root user's powers in {place}"
     if service == "sts" and name.startswith("AssumeRole"):
-        return "take on", "took on", f"the role {short(role_asked(record))}, which can change everything"
+        role = role_asked(record)
+        if role in APPLIERS.get(account, []):
+            what = f", {CAN_CHANGE_ALL}"
+        else:
+            what = ", a way in that IAM Identity Center gives a person" if str(role).startswith(SSO_ROLE) else ""
+        return "take on", "took on", f"the role {short(role)}{what}"
     if name == "CloseAccount":
         return "CLOSE", "CLOSED", place
     words = WORDS.get("ses" if service == "mailmanager" else service, {}).get(name)
@@ -215,10 +276,20 @@ def done(record, account):
     return words[0], words[1], words[2].format(place=place, **{key: short(value) for key, value in named.items()})
 
 
-def actor(identity, account):
+def actor(record, account):
+    identity = record.get("userIdentity") or {}
+    if identity.get("type") != "AWSAccount" and identity.get("accountId") and identity["accountId"] not in ACCOUNTS \
+            and str(record.get("recipientAccountId")) not in ACCOUNTS and record.get("recipientAccountId"):
+        return f"{watch.who(identity)} (in the main account)"
     if identity.get("type") == "Root":
+        if signed_in(record) and (record.get("errorMessage") or (record.get("responseElements") or {}).get(record.get("eventName")) == "Failure"):
+            return "Somebody"  # nobody is signed in
         return f"Somebody signed in as the root user of Family's {account} account"
-    if issuer(identity).get("userName") in APPLIERS.get(account, []):
+    if identity_center(identity):
+        return "Somebody in the main account, through IAM Identity Center (which decides who can get in),"
+    if identity.get("type") == "SAMLUser":
+        return "Somebody signing in through IAM Identity Center"
+    if applying(identity, account):
         return f'Somebody using the applying role "{issuer(identity)["userName"]}"'
     if identity.get("type") == "AWSAccount":
         role, _, session = str(identity.get("principalId") or "").partition(":")
@@ -234,7 +305,9 @@ def single(record, account, found, ssm):
     base, past, rest = done(record, account)
     place = f"Family's {account} account"
     where = "" if place in rest else f" in {place}"
-    who = actor(record.get("userIdentity") or {}, account)
+    who = actor(record, account)
+    if found["error"] and signed_in(record) and (record.get("userIdentity") or {}).get("type") == "Root":
+        rest += " as the root user"
     if found["error"]:
         said = f"{who} tried to {base} {rest}{where}, {watch.clock(moment)}, and " + \
             ("AWS refused it." if found["refused"] else "it didn't work.")
@@ -279,7 +352,8 @@ class Once:
 
 def together(account, changes, make, whose="apply"):
     """(subject, message) for what an applying role changed in one account. whose: "apply" for sessions the jumpbox took,
-    "other" for sessions it didn't, "unchecked" if that couldn't be looked up. Only the first can be "Expected"."""
+    "other" for sessions that somebody else was seen to take, "unknown" if no record of the taking was read or it couldn't be
+    looked up. Only the first can be "Expected"."""
     changes = sorted(changes, key=lambda c: c["at"])
     first, last = watch.when(changes[0]["at"]), watch.when(changes[-1]["at"])
     roles = " and ".join(f'"{r}"' for r in sorted({c["role"] for c in changes}))
@@ -290,8 +364,7 @@ def together(account, changes, make, whose="apply"):
     where = f"in Family's {account} account, {span}"
     said = {"apply": f"An apply (role {roles}) made {how_many} {where}:",
             "other": f"Somebody used the applying role {roles} in a session that the jumpbox didn't take, and made {how_many} {where}:",
-            "unchecked": f"The applying role {roles} made {how_many} {where}, and we couldn't check whether the jumpbox took that "
-                         "session:"}[whose]
+            "unknown": f"The applying role {roles} made {how_many} {where}, and we couldn't check whose session it was:"}[whose]
     if now() - last > watch.LATE + QUIET:
         said = f"THIS MESSAGE IS LATE: it got stuck on the way. {said}"
     lines = {}
@@ -313,7 +386,7 @@ def together(account, changes, make, whose="apply"):
         verdict = "NOBODY ANNOUNCED THIS. If you don't know why it happened, have it looked into now."
         if named:
             verdict += f" Something else was announced for that time: {named}"
-    elif whose == "unchecked":
+    elif whose == "unknown":
         subject = f"Family: {account} changed. We couldn't check whose session it was"
         verdict = "We couldn't check who did this. If you don't know why it happened, have it looked into now."
         if named:
@@ -332,52 +405,59 @@ def together(account, changes, make, whose="apply"):
     return subject, f"{said}\n{listed}\n\n{verdict}\n\nFor whoever looks into it: the first events are {events}."
 
 
-# ---------------------------------------------------------------- what was sent, the jumpbox's sessions, and what waits
+# ---------------------------------------------------------------- what was sent, the sessions, and what waits
 def item(partition, event):
     return {"pk": {"S": partition}, "sk": {"S": event}}
 
 
-def sent(make, event):
-    return bool(make("dynamodb").get_item(TableName=TABLE, Key=item("sent", event), ConsistentRead=True).get("Item"))
+def in_batches(call, request, left, answer):
+    """One batched call to the table, again for what it left out. Raises if something is still left."""
+    for attempt in range(6):
+        out = call(RequestItems=request)
+        answer(out)
+        request = out.get(left)
+        if not request:
+            return
+        time.sleep(0.05 * 2 ** attempt)
+    raise RuntimeError("the table left part of a batch undone")
+
+
+def look_up(make, keys):
+    """{(partition, name): item} for those of these keys that the table has."""
+    keys, found = list(dict.fromkeys(keys)), {}
+
+    def answer(out):
+        for one in out["Responses"].get(TABLE, []):
+            found[(one["pk"]["S"], one["sk"]["S"])] = one
+
+    for start in range(0, len(keys), 100):
+        asked = {TABLE: {"Keys": [item(*key) for key in keys[start:start + 100]], "ConsistentRead": True}}
+        in_batches(make("dynamodb").batch_get_item, asked, "UnprocessedKeys", answer)
+    return found
+
+
+def write(make, puts=(), deletes=()):
+    requests = [{"PutRequest": {"Item": one}} for one in puts] + [{"DeleteRequest": {"Key": item(*key)}} for key in deletes]
+    for start in range(0, len(requests), 25):
+        in_batches(make("dynamodb").batch_write_item, {TABLE: requests[start:start + 25]}, "UnprocessedItems", lambda _out: None)
+
+
+def marker(event):
+    """That this event was sent, or counted. Only ever written after that."""
+    return {**item("sent", event), "expires": {"N": str(int(now().timestamp()) + 86400)}}
 
 
 def remember(make, event):
-    """Only ever after the send."""
-    until = int(now().timestamp()) + 86400
-    make("dynamodb").put_item(TableName=TABLE, Item={**item("sent", event), "expires": {"N": str(until)}})
+    make("dynamodb").put_item(TableName=TABLE, Item=marker(event))
 
 
-def note_session(make, account, session):
-    until = int(now().timestamp()) + 86400
-    make("dynamodb").put_item(TableName=TABLE, Item={**item("session", f"{account}#{session}"), "expires": {"N": str(until)}})
-
-
-def noted(make, account, session):
-    if not session:
-        return False
-    return bool(make("dynamodb").get_item(TableName=TABLE, Key=item("session", f"{account}#{session}"), ConsistentRead=True).get("Item"))
-
-
-def forget(make, account, event):
-    make("dynamodb").delete_item(TableName=TABLE, Key=item(f"apply#{account}", event))
-
-
-def keep(make, account, change):
-    try:  # the same record again must not make the apply look still busy
-        make("dynamodb").put_item(TableName=TABLE, Item={**item(f"apply#{account}", change["id"]), "change": {"S": json.dumps(change)}},
-                                  ConditionExpression="attribute_not_exists(pk)")
-    except Exception as error:  # noqa: BLE001
-        if (getattr(error, "response", None) or {}).get("Error", {}).get("Code") != "ConditionalCheckFailedException":
-            raise
-
-
-def kept(make, account):
-    asked = {"TableName": TABLE, "KeyConditionExpression": "pk = :p", "ExpressionAttributeValues": {":p": {"S": f"apply#{account}"}},
+def query(make, partition):
+    asked = {"TableName": TABLE, "KeyConditionExpression": "pk = :p", "ExpressionAttributeValues": {":p": {"S": partition}},
              "ConsistentRead": True}
     found = []
     while True:
         page = make("dynamodb").query(**asked)
-        found += [json.loads(i["change"]["S"]) for i in page["Items"]]
+        found += page["Items"]
         if not page.get("LastEvaluatedKey"):
             return found
         asked["ExclusiveStartKey"] = page["LastEvaluatedKey"]
@@ -387,45 +467,125 @@ def publish(make, subject, text):
     make("sns").publish(TopicArn=TOPIC, Subject=subject[:100], Message=text)
 
 
-def handle(record, account, make):
-    """One record. Raises if it could be neither sent nor kept."""
+def caller(identity):
+    """Who to count the tries of. A role is one caller whatever it calls its sessions."""
+    return str(issuer(identity).get("arn") or (str(identity.get("principalId") or "").partition(":")[0] if identity.get("type") == "AWSAccount"
+               else identity.get("arn") or identity.get("principalId") or identity.get("type")))
+
+
+def entry(record, account, make):
+    """What to do about one record: None, or its id with "note", "change", "out" (a message), and "tried" (a refused or failed
+    try, which may only be counted). What can't be put into words is a message that says so."""
     event = str(record.get("eventID") or hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest())
-    session = change = out = None
     try:
         found = judge(record, account)
         if not found:
-            return
-        if "session" in found:
-            session = found["session"]
-        elif found["apply"]:
-            base, past, rest = done(record, account)
-            change = {"id": event, "at": watch.when(record["eventTime"]).isoformat(), "arrived": now().isoformat(),
-                      "line": f"{past} {rest}", "role": issuer(record["userIdentity"])["userName"],
-                      "session": digest(record["userIdentity"].get("accessKeyId"))}
-        else:
-            out = single(record, account, found, lambda: make("ssm"))
+            return None
+        made = {"id": event, "note": found.get("note")}
+        if not found.get("tell"):
+            return made
+        base, past, rest = done(record, account)
+        if found["apply"]:
+            made["change"] = {"id": event, "at": watch.when(record["eventTime"]).isoformat(), "arrived": now().isoformat(),
+                              "line": f"{past} {rest}", "role": issuer(record["userIdentity"])["userName"],
+                              "session": digest(record["userIdentity"].get("accessKeyId"))}
+            return made
+        made["out"] = single(record, account, found, lambda: make("ssm"))
+        if found["error"]:
+            key = "|".join([caller(record.get("userIdentity") or {}), str(record.get("eventSource")), str(record.get("eventName"))])
+            made["tried"] = {"key": hashlib.sha256(key.encode()).hexdigest()[:32], "who": actor(record, account), "what": f"{base} {rest}"}
+        return made
     except Exception as error:  # noqa: BLE001
-        print(json.dumps({"undescribed": event, "why": why(error)}))
-        out = (f"Family: something in {account} that we can't describe",
-               f"Something was done in Family's {account} account, and this check couldn't put it into words. Have it looked into now."
-               f"\n\nFor whoever looks into it: event {event}.")
-    if session:
-        note_session(make, account, session)  # raises, so that it is tried again: without it the apply looks like a stranger's
-        return
+        print(json.dumps({"undescribed": event, "why": watch.why(error)}))
+        return {"id": event, "note": None, "out": (
+            f"Family: something in {account} that we can't describe",
+            f"Something was done in Family's {account} account, and this check couldn't put it into words. Have it looked into now."
+            f"\n\nFor whoever looks into it: event {event}.")}
+
+
+def handle_all(records, account, make):
+    """All the records of one file for one account. Returns how many could be neither sent, counted nor kept."""
+    entries = {}
+    for record in records:
+        made = entry(record, account, make)
+        if made:
+            entries.setdefault(made["id"], made)
+    failed = 0
+    noting = [{**item("session", f"{account}#{e['note'][0]}"), "by": {"S": e["note"][1]},
+               "expires": {"N": str(int(now().timestamp()) + 86400)}} for e in entries.values() if e.get("note")]
     try:
-        if sent(make, event):
-            return
+        write(make, noting)  # before anything is marked sent: a note that is lost makes an apply look unknown
+    except Exception as error:  # noqa: BLE001
+        print(json.dumps({"unnoted": len(noting), "why": watch.why(error)}))
+        failed += len(noting)
+    telling = [e for e in entries.values() if e.get("out") or e.get("change")]
+    try:
+        gone = look_up(make, [("sent", e["id"]) for e in telling])
     except Exception as error:  # noqa: BLE001 - better twice than not at all
-        print(json.dumps({"unremembered": event, "why": why(error)}))
-    if change:
-        keep(make, account, change)
-        return
-    publish(make, *out)
-    print(json.dumps({"reported": event}))
+        print(json.dumps({"unremembered": len(telling), "why": watch.why(error)}))
+        gone = {}
+    telling = [e for e in telling if ("sent", e["id"]) not in gone]
+
+    tries = {}
+    for one in telling:
+        if one.get("tried"):
+            tries.setdefault(one["tried"]["key"], []).append(one)
+        elif one.get("out"):
+            try:
+                send_one(make, one)
+            except Exception as error:  # noqa: BLE001
+                failed += 1
+                print(json.dumps({"unsent": one["id"], "why": watch.why(error)}))
+    for key, group in tries.items():
+        try:
+            count(make, account, key, group)
+        except Exception as error:  # noqa: BLE001
+            failed += len(group)
+            print(json.dumps({"unsent": group[0]["id"], "why": watch.why(error)}))
+
+    changes = [e["change"] for e in telling if e.get("change")]
+    if changes:
+        try:
+            partition = f"apply#{account}"
+            there = look_up(make, [(partition, c["id"]) for c in changes])  # the same again must not make the apply look busy
+            write(make, [{**item(partition, c["id"]), "change": {"S": json.dumps(c)}} for c in changes if (partition, c["id"]) not in there])
+        except Exception as error:  # noqa: BLE001
+            failed += len(changes)
+            print(json.dumps({"unkept": len(changes), "why": watch.why(error)}))
+    return failed
+
+
+def send_one(make, one):
+    publish(make, *one["out"])
+    print(json.dumps({"reported": one["id"]}))
     try:
-        remember(make, event)
+        remember(make, one["id"])
     except Exception as error:  # noqa: BLE001 - it is sent: a second copy later does less harm than failing now
-        print(json.dumps({"unremembered": event, "why": why(error)}))
+        print(json.dumps({"unremembered": one["id"], "why": watch.why(error)}))
+
+
+def count(make, account, key, group):
+    """The first try of a caller at a call in a clock hour is sent; the rest are counted, for one message after that hour."""
+    name = f"{account}#{int(now().timestamp()) // 3600}#{key}"
+    where = item("tries", name)
+    if not make("dynamodb").get_item(TableName=TABLE, Key=where, ConsistentRead=True).get("Item"):
+        first, group = group[0], group[1:]
+        send_one(make, first)
+        make("dynamodb").put_item(TableName=TABLE, Item={**where, "more": {"N": "0"}, "who": {"S": first["tried"]["who"]},
+                                                         "what": {"S": first["tried"]["what"]}})
+    if group:
+        make("dynamodb").update_item(TableName=TABLE, Key=where, UpdateExpression="ADD more :n",
+                                     ExpressionAttributeValues={":n": {"N": str(len(group))}})
+        try:
+            write(make, [marker(one["id"]) for one in group])
+        except Exception as error:  # noqa: BLE001 - counted: again would only count it twice
+            print(json.dumps({"unremembered": len(group), "why": watch.why(error)}))
+
+
+def handle(record, account, make):
+    """One record. Raises if it could be neither sent, counted nor kept."""
+    if handle_all([record], account, make):
+        raise RuntimeError("a record is not dealt with")
 
 
 def read(event, make):
@@ -437,78 +597,112 @@ def read(event, make):
             key = urllib.parse.unquote_plus(one["s3"]["object"]["key"])
             account = ACCOUNTS[key.split("/")[3]]  # cloudtrail/AWSLogs/<organization>/<account>/CloudTrail/...
             body = make("s3").get_object(Bucket=one["s3"]["bucket"]["name"], Key=key)["Body"].read()
-            records = json.loads(gzip.decompress(body))["Records"]
-            for record in records:
-                try:
-                    handle(record, account, make)
-                except Exception as error:  # noqa: BLE001
-                    failed += 1
-                    print(json.dumps({"unsent": record.get("eventID"), "why": why(error)}))
+            failed += handle_all(json.loads(gzip.decompress(body))["Records"], account, make)
             make("cloudwatch").put_metric_data(Namespace="Family/Watch", MetricData=[
                 {"MetricName": "TrailRead", "Dimensions": [{"Name": "Account", "Value": account}], "Value": 1, "Unit": "Count"}])
         except Exception as error:  # noqa: BLE001
             failed += 1
-            print(json.dumps({"unread": key, "why": why(error)}))
+            print(json.dumps({"unread": key, "why": watch.why(error)}))
     if failed:
         raise RuntimeError(f"{failed} records or files of the trail are not dealt with")
 
 
+def from_main(event, make):
+    """A try in the main account at an applying role or at root's powers there, which AWS refused: part one's bus brings it."""
+    record = event.get("detail") or {}
+    asked = record.get("requestParameters") or {}
+    named = " ".join(str(x) for x in (asked.get("roleArn"), asked.get("targetPrincipal"), refused_resource(record)) if x)
+    account = next((name for number, name in ACCOUNTS.items() if number in named), None)
+    if account:
+        handle(record, account, make)
+
+
+def send_counts(make):
+    """One message for what was only counted in an hour that is over. Returns how many couldn't be sent."""
+    failed, hour = 0, int(now().timestamp()) // 3600
+    for one in query(make, "tries"):
+        try:
+            account, counted, _ = one["sk"]["S"].split("#")
+            if int(counted) >= hour:
+                continue
+            more = int(one["more"]["N"])
+            if more:
+                start = datetime.datetime.fromtimestamp(int(counted) * 3600, watch.UTC)
+                times = "1 more time" if more == 1 else f"{more} more times"
+                publish(make, f"Family: more refused or failed tries in {account}. Nobody announced this",
+                        f"{one['who']['S']} tried {times} to {one['what']['S']}, in Family's {account} account, in the hour from "
+                        f"{watch.clock(start)}. AWS refused it, or it didn't work.\n\nNOBODY ANNOUNCED THIS. If you don't know why it "
+                        "happens, have it looked into now.")
+            write(make, deletes=[("tries", one["sk"]["S"])])
+        except Exception as error:  # noqa: BLE001
+            failed += 1
+            print(json.dumps({"unsent count": one["sk"]["S"], "why": watch.why(error)}))
+    return failed
+
+
+def send_applies(make, account):
+    """The messages of one account that has gone quiet. A change is let go only after its message has gone. No lookup that fails
+    keeps a message back: it goes, and says what couldn't be checked, or at worst comes twice. Returns how many failed."""
+    partition, failed = f"apply#{account}", 0
+    changes = [json.loads(one["change"]["S"]) for one in query(make, partition)]
+    if not changes:
+        return 0
+    try:
+        gone = look_up(make, [("sent", c["id"]) for c in changes])
+    except Exception as error:  # noqa: BLE001 - better twice than never
+        print(json.dumps({"unremembered": account, "why": watch.why(error)}))
+        gone = {}
+    over = [(partition, c["id"]) for c in changes if ("sent", c["id"]) in gone]
+    try:
+        write(make, deletes=over)
+    except Exception as error:  # noqa: BLE001 - their message has gone; they must not hold the others back
+        failed += 1
+        print(json.dumps({"unforgotten": account, "why": watch.why(error)}))
+    changes = [c for c in changes if ("sent", c["id"]) not in gone]
+    if not changes:
+        return failed
+    arrived = [watch.when(c["arrived"]) for c in changes]
+    if now() - max(arrived) < QUIET and now() - min(arrived) < LONGEST_WAIT:
+        return failed
+    try:
+        notes = look_up(make, [("session", f"{account}#{c['session']}") for c in changes if c.get("session")])
+    except Exception as error:  # noqa: BLE001
+        print(json.dumps({"unchecked": account, "why": watch.why(error)}))
+        notes = {}
+    groups = {}
+    for change in changes:
+        by = notes.get(("session", f"{account}#{change.get('session')}"), {}).get("by", {}).get("S")
+        groups.setdefault({"jumpbox": "apply", "other": "other"}.get(by, "unknown"), []).append(change)
+    for whose, group in sorted(groups.items()):
+        try:
+            publish(make, *together(account, group, make, whose))
+            print(json.dumps({"reported apply": account, "whose": whose, "changes": len(group)}))
+            try:
+                write(make, [marker(c["id"]) for c in group])
+            except Exception as error:  # noqa: BLE001
+                print(json.dumps({"unremembered": account, "why": watch.why(error)}))
+            write(make, deletes=[(partition, c["id"]) for c in group])
+        except Exception as error:  # noqa: BLE001
+            failed += 1
+            print(json.dumps({"unsent apply": account, "why": watch.why(error)}))
+    return failed
+
+
 def collect(make):
-    """Sends the messages of each account that has gone quiet. A change is let go only after its message has gone, and one
-    message's failure holds up no other. No lookup that fails keeps a message back: it goes, and says what couldn't be checked, or
-    at worst comes twice. The run is counted only if all of it worked, with what a report needs answering."""
+    """Sends what has waited long enough. One account's or message's failure holds up no other. The run is counted only if all
+    of it worked, with what a report needs answering."""
     failed = 0
     for account in sorted(set(ACCOUNTS.values())):
         try:
-            changes = []
-            for change in kept(make, account):
-                try:
-                    gone = sent(make, change["id"])
-                except Exception as error:  # noqa: BLE001 - better twice than never
-                    print(json.dumps({"unremembered": change["id"], "why": why(error)}))
-                    gone = False
-                if not gone:
-                    changes.append(change)
-                    continue
-                try:
-                    forget(make, account, change["id"])
-                except Exception as error:  # noqa: BLE001 - its message has gone; it must not hold the others back
-                    failed += 1
-                    print(json.dumps({"unforgotten": change["id"], "why": why(error)}))
-            if not changes:
-                continue
-            arrived = [watch.when(c["arrived"]) for c in changes]
-            if now() - max(arrived) < QUIET and now() - min(arrived) < LONGEST_WAIT:
-                continue
-            groups = {}
-            for change in changes:
-                try:
-                    whose = "apply" if noted(make, account, change.get("session")) else "other"
-                except Exception as error:  # noqa: BLE001
-                    print(json.dumps({"unchecked": change["id"], "why": why(error)}))
-                    whose = "unchecked"
-                groups.setdefault(whose, []).append(change)
+            failed += send_applies(make, account)
         except Exception as error:  # noqa: BLE001
             failed += 1
-            print(json.dumps({"unsent apply": account, "why": why(error)}))
-            continue
-        for whose, group in sorted(groups.items()):
-            try:
-                publish(make, *together(account, group, make, whose))
-                print(json.dumps({"reported apply": account, "whose": whose, "changes": len(group)}))
-                for change in group:
-                    try:
-                        remember(make, change["id"])
-                    except Exception as error:  # noqa: BLE001
-                        print(json.dumps({"unremembered": change["id"], "why": why(error)}))
-                    forget(make, account, change["id"])
-            except Exception as error:  # noqa: BLE001
-                failed += 1
-                print(json.dumps({"unsent apply": account, "why": why(error)}))
+            print(json.dumps({"unsent apply": account, "why": watch.why(error)}))
+    failed += send_counts(make)
     make("sns").get_topic_attributes(TopicArn=TOPIC)
     make("ssm").get_parameter_history(Name=watch.ANNOUNCED, MaxResults=1)
     if failed:
-        raise RuntimeError(f"{failed} applies still can't be reported")
+        raise RuntimeError(f"{failed} messages still can't be sent")
     make("cloudwatch").put_metric_data(Namespace="Family/Watch", MetricData=[{"MetricName": "Collected", "Value": 1, "Unit": "Count"}])
 
 
@@ -524,17 +718,30 @@ def pages(call, key, **asked):
 
 
 def copies(account, make):
-    """What keeps copies of mail in this account now, in words. Raises if it can't be seen."""
+    """What keeps mail in this account now, or passes it or what it says on, in words. Raises if it can't be seen."""
     keys = make("sts").assume_role(RoleArn=READERS[account], RoleSessionName="family-watch")["Credentials"]
     keys = {"aws_access_key_id": keys["AccessKeyId"], "aws_secret_access_key": keys["SecretAccessKey"],
             "aws_session_token": keys["SessionToken"]}
     ses, manager = make("sesv2", MAIL_REGION, **keys), make("mailmanager", MAIL_REGION, **keys)
     if "ArchivingOptions" not in ses.meta.service_model.operation_model("GetConfigurationSet").output_shape.members:
         raise RuntimeError("this boto3 is too old to see whether a configuration set keeps copies")
+    receiving = make("ses", MAIL_REGION, **keys)
     found = []
     for name in pages(ses.list_configuration_sets, "ConfigurationSets"):
         if (ses.get_configuration_set(ConfigurationSetName=name).get("ArchivingOptions") or {}).get("ArchiveArn"):
             found.append(f"the mail settings {short(name)} keep a copy of every message sent with them")
+        for report in ses.get_configuration_set_event_destinations(ConfigurationSetName=name).get("EventDestinations") or []:
+            if report.get("Enabled") and set(report.get("MatchingEventTypes") or []) - REPORTS_ALLOWED:
+                found.append(f"the mail settings {short(name)} send reports about more than bounces and complaints to "
+                             f"{short(report.get('Name'))}, with each message's subject and, for clicks, its links")
+    active = (receiving.describe_active_receipt_rule_set().get("Metadata") or {}).get("Name")
+    for rules in pages(receiving.list_receipt_rule_sets, "RuleSets"):
+        working = ", which is the one at work" if rules.get("Name") == active else ""
+        found.append(f"there are rules for mail that comes in, called {short(rules.get('Name'))}{working}")
+    for call, key, label, what in ((manager.list_rule_sets, "RuleSets", "RuleSetName", "a set of rules that acts on mail"),
+                                   (manager.list_relays, "Relays", "RelayName", "a relay that passes mail to another server"),
+                                   (manager.list_ingress_points, "IngressPoints", "IngressPointName", "a way for mail to come in")):
+        found += [f"there is {what}, called {short(one.get(label))}" for one in pages(call, key)]
     for archive in pages(manager.list_archives, "Archives"):
         going = ", which is being deleted and still holds what it kept" if archive.get("ArchiveState") == "PENDING_DELETION" else ""
         found.append(f"there is a store of mail copies called {short(archive.get('ArchiveName'))}{going}")
@@ -551,11 +758,13 @@ def mail(make):
             if not found:
                 continue
             listed = "\n".join(f"- {line}" for line in found[:SHOWN])
-            subject = f"Family: copies of mail are being KEPT in {account}"
-            text = (f"On {watch.clock(now())}, Family's {account} account was keeping copies of mail. A sign-in code can be read in one:"
-                    f"\n{listed}\n\nNothing should do this. Have it looked into now. This comes every day until it is gone.")
+            more = f"\nand {len(found) - SHOWN} more" if len(found) > SHOWN else ""
+            subject = f"Family: mail in {account} can be KEPT or passed on"
+            text = (f"On {watch.clock(now())}, Family's {account} account had these, which keep mail or pass it, or what it says, on. "
+                    f"A sign-in code can be read that way:\n{listed}{more}\n\nNothing should do this. Have it looked into now. This "
+                    "comes every day until it is gone.")
         except Exception as error:  # noqa: BLE001
-            print(json.dumps({"unseen": account, "why": why(error)}))
+            print(json.dumps({"unseen": account, "why": watch.why(error)}))
             subject = f"Family: we couldn't check {account} for copies of mail"
             text = (f"On {watch.clock(now())}, this check couldn't look into Family's {account} account to see whether copies of mail "
                     "are kept. Have it looked into.")
@@ -563,7 +772,7 @@ def mail(make):
             publish(make, subject, text)
         except Exception as error:  # noqa: BLE001
             failed += 1
-            print(json.dumps({"unsent": account, "why": why(error)}))
+            print(json.dumps({"unsent": account, "why": watch.why(error)}))
     if failed:
         raise RuntimeError(f"{failed} findings about mail are not sent")
 
@@ -571,23 +780,61 @@ def mail(make):
 def dispatch(event, make):
     if "Records" in event:
         read(event, make)
+    elif event.get("source") == "aws.sts":
+        from_main(event, make)
     elif event.get("mail"):
         mail(make)
     elif event.get("Event") != "s3:TestEvent":  # what S3 sends when the notification is made
         raise ValueError("an event this function doesn't know")
 
 
+def waited(event, make):
+    """An event from the queue. A run of the clock's that timed out is done with: the clock runs it again."""
+    if not any(event.get(run) for run in ("collect", "retry", "mail")):
+        dispatch(event, make)
+
+
+def bring_home(make):
+    """What us-east-1 couldn't forward joins this function's own queue, which has the alarm."""
+    if not EAST:
+        return
+    queue = make("sqs", "us-east-1")
+    for _ in range(10):
+        waiting = queue.receive_message(QueueUrl=EAST, MaxNumberOfMessages=10, WaitTimeSeconds=2).get("Messages") or []
+        if not waiting:
+            return
+        for one in waiting:
+            make("sqs", None).send_message(QueueUrl=FAILED, MessageBody=one["Body"])
+            queue.delete_message(QueueUrl=EAST, ReceiptHandle=one["ReceiptHandle"])
+
+
+def one_client_each(make):
+    """A client costs time to make: one of each for a run."""
+    made = {}
+
+    def client(service, region=None, **keys):
+        name = (service, region, tuple(sorted(keys.items())))
+        if name not in made:
+            made[name] = make(service, region, **keys)
+        return made[name]
+    return client
+
+
 def handler(event, _context=None, make=watch.client):
     """The two scheduled runs that try again by themselves raise nothing: a failed event goes to the queue, and theirs don't
     belong there."""
+    make = one_client_each(make)
     if event.get("collect") or event.get("retry"):
         try:
             if event.get("collect"):
                 collect(make)
             else:
-                watch.drain([(None, FAILED)], lambda waiting: dispatch(waiting, make), make)
+                try:
+                    bring_home(make)
+                finally:
+                    watch.drain([(None, FAILED)], lambda waiting: waited(waiting, make), make)
         except Exception as error:  # noqa: BLE001
-            print(json.dumps({"failed": sorted(event), "why": why(error)}))
+            print(json.dumps({"failed": sorted(event), "why": watch.why(error)}))
             return "failed"
         return "done"
     dispatch(event, make)
