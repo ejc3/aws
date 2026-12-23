@@ -230,6 +230,30 @@ organization's trail records every read and write of a lock (the lock's id, neve
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.
 
+### Family key copies
+
+`family-key-copies.tf` holds the copies of the keys that Family's identity service stores, outside Cloudflare
+(`docs/family/KEY-COPIES.md` in dolphin-labs-hq/dolphin-labs, step 4). The service writes each copy sealed, as a new
+object in one bucket, and one line a minute to one log. Staging's copies are in Family's staging account; production's
+will be in the backup account. So staging does not show that a restore works with the main account gone.
+
+A copy is locked for 10 days, and nobody can remove it before. No copy may be kept longer than the design says either, so
+there is no replica, no backup and no legal hold, and nobody lengthens a copy's lock. A service control policy refuses those to
+everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
+new copies among them, by a reviewed apply.
+
+It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
+
+**Don't switch it on, or have the service write, before the purge and the recovery key are here.** Until then only S3's
+own lifecycle rules would end a copy, and they have no deadline.
+
+1. Apply with the variable set. The guard comes first, then the rest.
+2. Give the service the `family_key_copies` output, by a pull request in dolphin-labs.
+3. Check that `aws s3api get-object-lock-configuration` says COMPLIANCE and 10 days, and that these are refused to the
+   administering role: `put-object` under `copies/`, `get-object`, `delete-object` with and without a version,
+   `put-object-retention`, `put-object-legal-hold` and `put-bucket-replication`. A refusal counts only beside the same
+   call being allowed where it should be: the service's first copy arrives.
+
 ### Family identity mail
 
 `family-identity-mail.tf` makes the role with which Family's identity service sends its sign-in codes on staging. It may make
@@ -371,6 +395,10 @@ deploy, nor while a deploy is running, which could lose it. Then try again later
 and load again if one is missing.
 
 It opens nothing by itself: which routes exist is a setting in dolphin-labs.
+
+**The same for the key that signs the copies of Family's encryption keys,** once the copies are to be switched on: `copies` in place of
+`app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
+copy is the service's own. Asked again, it prints it again and makes nothing.
 
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
@@ -4444,6 +4472,9 @@ over IPv4 and once over IPv6. After 5 failed or missing minutes in a row, `famil
 message for the whole outage. A release takes staging away for about 2 minutes and stays under that.
 It also speaks when the API reports its deletion sweep late, or says nothing it knows of it, for 5 minutes, and when the public certificate has under
 14 days left, and again under 7.
+
+When the API says `visitorAddress` is neither on nor off for 10 minutes, `family-staging-visitor-address` says so (an
+API without the word counts for neither; its first reading may send one recovery).
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
