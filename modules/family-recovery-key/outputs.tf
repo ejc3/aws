@@ -21,10 +21,7 @@ output "watched" {
   value = {
     key   = aws_kms_key.recovery.arn
     roles = { restore = local.roles.restore, operator = local.roles.operator, key_end = local.roles.key_end } # taking one is told
-    names = concat(
-      values(local.roles),
-      ["${local.prefix}-approver", "${local.prefix}-approvals", var.copies.bucket],
-      [for f in ["copier", "purge", "watch"] : "${var.name}-key-copies-${f}"],
-    )
+    # what the names of all roles, functions, alarms, schedules, logs, tables and buckets of the two modules begin with
+    prefixes = ["${var.name}-key-copies", local.prefix]
   }
 }

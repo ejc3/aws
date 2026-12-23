@@ -33,9 +33,7 @@ JUMP = "AROAEXAMPLEJUMPBOX"
 os.environ.update(
     SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", 
     ACCOUNTS=json.dumps({PROD: "production", BACK: "backup", STAGE: "staging"}), NARROW=json.dumps(["staging"]),
-    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "names": [
-        RESTORE, "family-stage-recovery-approver", "family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-recovery-approvals", "family-stage-key-copies-purge",
-        "family-stage-key-copies-copier", f"family-stage-key-copies-{STAGE}"]}}),
+    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "prefixes": ["family-stage-key-copies", "family-stage-recovery"]}}),
     APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"],
                          "staging": ["OrganizationAccountAccessRole"]}),
     JUMPBOX_ID=JUMP, JUMPBOXES=json.dumps(["i-primary", "i-second"]), TABLE="example-table", HEARTBEAT="example-heartbeat",
@@ -557,6 +555,25 @@ class KeyCopies(Base):
         self.assertEqual(aws.sent[0]["Subject"], "Family: something SERIOUS done in staging. Nobody announced this")
         self.assertNotIn("with an approval", texts(aws)[0])
 
+    def test_another_role_s_use_is_not_approved_whatever_it_calls_its_session(self):
+        who = role("example-other", STAGE)
+        who["sessionContext"]["sourceIdentity"] = "approval-0123"
+        aws = Aws()
+        arrive(aws, on_key("Decrypt", who, readOnly=True), account=STAGE)
+        send(aws)
+        subject, text = self.one(aws)
+        self.assertIn("SERIOUS", subject)
+        self.assertNotIn("with an approval", text)
+
+    def test_muting_the_alarms_and_touching_the_records_is_told(self):
+        for one, says in ((record("DeleteAlarms", "monitoring", asked={"alarmNames": ["example", "family-stage-key-copies-overdue"]}), '"family-stage-key-copies-overdue" (DeleteAlarms)'),
+                          (record("DisableAlarmActions", "monitoring", asked={"alarmNames": ["family-stage-key-copies-overdue"]}), "(DisableAlarmActions)"),
+                          (record("DisableRule", "events", asked={"name": "family-stage-key-copies-purge"}), "(DisableRule)"),
+                          (record("DeleteLogGroup", "logs", asked={"logGroupName": "/family/family-stage-key-copies"}), "(DeleteLogGroup)"),
+                          (record("PutBucketPolicy", "s3", asked={"bucketName": f"family-stage-key-copies-inventory-{STAGE}"}), "(PutBucketPolicy)")):
+            (text,) = self.staging(one)
+            self.assertIn(says, text)
+
     def test_what_happens_to_the_key(self):
         for name, says, serious in (
                 ("PutKeyPolicy", "CHANGED who may use the key that opens", True), ("DisableKey", "SWITCHED OFF the key that opens", True),
@@ -633,7 +650,7 @@ class KeyCopies(Base):
         self.assertRegex(TF, r'KEY_COPIES\s+= jsonencode\(\{ for recovery in module\.family_recovery_key_stage : "staging" => recovery\.watched \}\)')
         self.assertIn('{ for name in keys(module.family_recovery_key_stage) : "staging" => module.family_account.account_id }', TF)
         given = re.search(r'output "watched" \{(.*?)\n\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.S)[1]
-        for word in ("key   = aws_kms_key.recovery.arn", "restore = local.roles.restore", "operator = local.roles.operator", "key_end = local.roles.key_end", "values(local.roles)", "-approver", "-approvals", "var.copies.bucket", '"purge"', '"watch"', '"copier"'):
+        for word in ("key   = aws_kms_key.recovery.arn", "restore = local.roles.restore", "operator = local.roles.operator", "key_end = local.roles.key_end", 'prefixes = ["${var.name}-key-copies", local.prefix]'):
             self.assertIn(word, given)
 
 

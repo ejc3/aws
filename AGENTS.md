@@ -2573,7 +2573,7 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
     It is never "Expected", an apply's own included.
 - **If a message comes again every hour,** the table takes no marks: the log of `family-watch-accounts-send` says why.
 - **The key that opens the copies of Family's encryption keys** (`family-recovery-key.tf`), once it is on: each use, each change or refused try at
-  the key, the four roles, the three functions, the approvals' table and the copies' bucket. A restore's hundreds of uses are one line with
+  the key, the four roles, the three functions, the approvals' table, the copies' buckets, their logs and alarms. An alarm rule that mutes is refused but not told. A restore's hundreds of uses are one line with
   a count. A use without an approval, and a change that opens, lends, stops or ends the key, is `GRAVE`: nobody should be able to. The names come
   from the module's `watched` output (`KEY_COPIES`), and staging is judged by that list alone (`NARROW`): its other role changes
   are not told, as decided. Staging has no heartbeat of its own. An apply on these things there is "Expected" when announced, like the others.

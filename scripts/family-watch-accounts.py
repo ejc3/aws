@@ -51,7 +51,7 @@ READERS = json.loads(os.environ.get("MAIL_READERS", "{}") or "{}")  # {"producti
 MAIL_REGION = os.environ.get("MAIL_REGION", "")
 HEARTBEAT = os.environ.get("HEARTBEAT", "")  # the name of the role without rights, in both accounts
 TABLE = os.environ.get("TABLE", "")
-# What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "roles": {"restore": "<role>", ...}, "names": ["<role, function, ...>"]}}
+# What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "roles": {"restore": "<role>", ...}, "prefixes": ["<what the names of all that belongs to it begin with>"]}}
 KEY_COPIES = json.loads(os.environ.get("KEY_COPIES", "{}") or "{}")
 NARROW = json.loads(os.environ.get("NARROW", "[]") or "[]")  # accounts of which only that is told
 QUIET, HOUR, KEPT = 15 * 60, 3600, 14 * 86400
@@ -212,9 +212,15 @@ def signed_in(record):
 def names_in(record):
     """Every name in what was asked, in what AWS says it touched, and in what it says it refused."""
     asked = record.get("requestParameters")
-    said = [value for value in (asked if isinstance(asked, dict) else {}).values() if isinstance(value, str)]
+    values = [one for value in (asked if isinstance(asked, dict) else {}).values() for one in (value if isinstance(value, list) else [value])]
+    said = [value for value in values if isinstance(value, str)]
     said += [str(one.get("ARN") or one.get("arn")) for one in record.get("resources") or []] + [str(refused_resource(record))]
     return {part for value in said for part in re.split(r"[/:]", value)}
+
+
+def guarded(record, account):
+    """Of those, what belongs to the copies: a role, a function, an alarm, a log, the table, a bucket."""
+    return sorted(name for name in names_in(record) if name.startswith(tuple(KEY_COPIES[account]["prefixes"])))
 
 
 def key_copies(record, account):
@@ -229,7 +235,7 @@ def key_copies(record, account):
         if ours["key"].rsplit("/", 1)[-1] not in names or name.startswith(KEY_LOOKS):
             return None
         return "key" if name in KEY_WORDS and name != "Decrypt" or not str(record.get("readOnly")).lower() == "true" else "use"
-    if not names & set(ours["names"]):
+    if not guarded(record, account):
         return None
     if service == "sts":
         return "role" if names & set(ours["roles"].values()) else None
@@ -239,8 +245,10 @@ def key_copies(record, account):
     return None if reading else "change"
 
 
-def approved(identity):
-    return str((identity.get("sessionContext") or {}).get("sourceIdentity") or "").startswith(APPROVED)
+def approved(identity, account):
+    """The restore's own role, in a session that the approval function named. Another role may call its session what it likes."""
+    role = issuer(identity)
+    return role.get("userName") == KEY_COPIES[account]["roles"]["restore"] and ACCOUNTS.get(str(role.get("accountId"))) == account and str((identity.get("sessionContext") or {}).get("sourceIdentity") or "").startswith(APPROVED)
 
 
 def judge(record, account):
@@ -258,7 +266,7 @@ def judge(record, account):
     if error and not refused and (applier or jumpbox(identity)):
         return None  # as below: it changed nothing, and Terraform tries again
     # nobody can use the key without an approval, so a use without one means that something here no longer holds
-    grave = not error and (name in KEY_GRAVE and about == "key" or about == "use" and not approved(identity))
+    grave = not error and (name in KEY_GRAVE and about == "key" or about == "use" and not approved(identity, account))
     return {"tell": True, "about": about, "grave": grave, "refused": refused, "error": bool(error),
             "apply": applier and not error and not grave and about in ("key", "change")}
 
@@ -328,12 +336,12 @@ def done(record, account):
     about = key_copies(record, account)
     if about in ("key", "use"):
         base, past, rest = KEY_WORDS.get(name) or ("make", "made", f'the call "{name}" on {_KEY}')
-        return base, past, rest + (", with an approval" if about == "use" and approved(record.get("userIdentity") or {}) else "")
+        return base, past, rest + (", with an approval" if about == "use" and approved(record.get("userIdentity") or {}, account) else "")
     if about == "role":
         kinds = {role: kind for kind, role in KEY_COPIES[account]["roles"].items()}
         return "take on", "took on", f"the role {KEY_ROLES[kinds[sorted(names_in(record) & set(kinds))[0]]]}"
     if about == "change" and service != "iam":
-        return "change", "changed", f"what keeps the copies of Family's encryption keys: {short(sorted(names_in(record) & set(KEY_COPIES[account]["names"]))[0])} ({re.sub(r'20[0-9]{6}(v[0-9])?$', '', name)})"
+        return "change", "changed", f"what keeps the copies of Family's encryption keys: {short(guarded(record, account)[0])} ({re.sub(r'20[0-9]{6}(v[0-9])?$', '', name)})"
     if service == "sts" and name == "AssumeRoot":
         return "take on", "took on", f"the root user's powers in {place}"
     if service == "sts" and name.startswith("AssumeRole"):
