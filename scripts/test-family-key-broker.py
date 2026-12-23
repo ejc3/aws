@@ -631,6 +631,16 @@ class WiringTests(unittest.TestCase):
         self.assertIn('dynamodb_replica_table = local.family_key_broker_prod_on ? "family-prod-key-locks" : null', account)
         self.assertRegex(account, r"dynamodb_table_actions = local\.family_key_broker_prod_on \? \[[^\]]*\] : \[\]")
 
+    def test_no_resource_outside_the_modules_is_made_while_production_is_off(self):
+        # A plan cannot run here, so the guard is read: every resource these files add beside the module calls.
+        made = re.findall(r'(?m)^resource "(\w+)" "(\w+)" \{$', WIRING)
+        self.assertGreaterEqual(len(made), 4)
+        for kind, name in made:
+            self.assertRegex(block(WIRING, f'resource "{kind}" "{name}"'),
+                             r"(?m)^  count\s+= local\.family_key_broker_prod_on \? 1 : 0$", f"{kind}.{name}")
+        topic = block(WIRING, 'resource "aws_sns_topic" "family_prod_key_alarm"')
+        self.assertIn("local.family_key_broker_federation.prod.person_token_issuers", topic)
+
     def test_only_the_administering_role_can_silence_productions_key_alarm(self):
         guard = block(WIRING, 'resource "aws_organizations_policy" "family_prod_key_alarm_guard"')
         for action in ("sns:DeleteTopic", "sns:SetTopicAttributes", "sns:Unsubscribe"):

@@ -110,6 +110,11 @@ resource "aws_sns_topic" "family_prod_key_alarm" {
       error_message = "Production's identity service has its own issuer and subject, never staging's."
     }
     precondition {
+      condition = try(length(setintersection(local.family_key_broker_federation.prod.person_token_issuers,
+      local.family_key_broker_federation.stage.person_token_issuers)) == 0, true)
+      error_message = "Production's person tokens have issuers of their own, never staging's."
+    }
+    precondition {
       condition     = var.family_prod_alert_email != null
       error_message = "Production's key alarm needs family_prod_alert_email."
     }
