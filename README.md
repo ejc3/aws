@@ -1967,7 +1967,7 @@ sent to an agent or written in a message.
 | 11 | confirm the address of production's identity service | 1 minute |
 | 12 | make the key of the list of deletions, put it into its secret on a jumpbox, and say where a copy is kept | 15 minutes |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
-| 14 | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
+| 14, or before staging's limit on new connections if that comes first | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
 | 14 | go through the launch list and say go | 30 minutes |
 
 ## Family production backup and recovery
