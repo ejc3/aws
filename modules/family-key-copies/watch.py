@@ -2,8 +2,8 @@
 nothing, and beside its own listing S3's inventory, which S3 makes by itself (dolphin-labs docs/family/KEY-COPIES.md).
 
 Every hour it reports to CloudWatch how many copies are past their day, how many deletions are late, how old the newest whole
-set is, and how many of its own small objects S3's lifecycle rules should have ended. When it can't be sure of what it sees
-it fails, and its silence is an alarm of its own.
+set is, and how many of its own small objects S3's lifecycle rules should have ended. It says what it can tell first. If anything
+didn't fit together, it then fails, which is an alarm of its own, so one odd name hides nothing else.
 """
 
 import csv
@@ -12,6 +12,7 @@ import gzip
 import io
 import json
 import os
+import re
 from urllib.parse import unquote_plus
 
 DAY = timedelta(days=1)
@@ -21,15 +22,19 @@ STOPPED = 2 * DAY
 # how long the purge keeps a last set. overdue() gives it a day more, since it comes four times a day.
 KEPT_UNTIL = 20 * DAY
 DELETION_LATE = timedelta(hours=1)
-# S3 counts lifecycle days from the next midnight, twice here (the object, then the version behind its marker): a rule of 21 days
-# that works ends a version between day 22 and day 24.
-LIFECYCLE_LATE = 26 * DAY
+# S3 counts lifecycle days to the next midnight, twice here (the object, then the version behind its marker), and comes some
+# time after: a rule of 21 days that works ends a version when it is 23 to 24 days old, or somewhat older.
+LIFECYCLE_LATE = 28 * DAY
 LOCKED = 10 * DAY
 INVENTORY_OLD = 3 * DAY
 
 
+KNOWN = re.compile(r"copies/g\d{6}/(entry/\d{12}-\d{12}|part/\d{12}-[0-9a-f]{32}/\d{4}|set/\d{12}-\d{12}|serves(?=/))[-/][0-9a-f]{32}"
+                   r"|deletions/\d{8}T\d{6}Z/(asked|cancelled|done)/[^/]+/[0-9a-f]{32}|canary/\d{8}")
+
+
 class CannotTell(Exception):
-    """What is seen doesn't fit together, so nothing is reported as well."""
+    """What is seen doesn't fit together."""
 
 
 def when(text):
@@ -47,12 +52,16 @@ def listing(s3, bucket):
     return found
 
 
+def known(objects):
+    return [o for o in objects if KNOWN.fullmatch(o[0])]
+
+
 def newest_sets(objects, at):
     """Each generation's newest manifest at a moment: its date, its set's first number, its set's own part."""
     sets = {}
     for name, _, date, marker in objects:
         parts = name.split("/")
-        if not marker and date <= at and len(parts) == 4 and parts[0] == "copies" and parts[2] == "set":
+        if not marker and date <= at and parts[0] == "copies" and parts[2] == "set":
             first, _, own = parts[3].split("-")
             if parts[1] not in sets or date > sets[parts[1]][0]:
                 sets[parts[1]] = (date, first, own)
@@ -61,7 +70,7 @@ def newest_sets(objects, at):
 
 def kept_on_purpose(name, sets, at):
     parts = name.split("/")
-    if parts[0] != "copies" or len(parts) < 4 or parts[1] not in sets:
+    if not KNOWN.fullmatch(name) or parts[0] != "copies" or parts[1] not in sets:
         return False
     date, first, own = sets[parts[1]]
     if not STOPPED < at - date <= KEPT_UNTIL:
@@ -73,7 +82,7 @@ def kept_on_purpose(name, sets, at):
 
 def overdue(objects, now):
     """How many versions and markers should be gone. A new set lets go of an old one, and the purge then has a day for it."""
-    reasons = [(newest_sets(objects, at), at) for at in (now, now - DAY)]
+    reasons = [(newest_sets(known(objects), at), at) for at in (now, now - DAY)]
     count = 0
     for name, _, date, marker in objects:
         if name.startswith("canary/"):
@@ -90,17 +99,21 @@ def late_deletions(objects, now):
     """Deletions asked for that are more than an hour past due and neither cancelled nor done, from the records' names."""
     asked, ended = set(), set()
     for name, _, _, marker in objects:
-        if marker or not name.startswith("deletions/"):
-            continue
-        try:
+        if name.startswith("deletions/") and not marker:
             _, due, state, target, _ = name.split("/")
-            moment = datetime.strptime(due, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-        except ValueError:
-            raise CannotTell("a deletion record has a name this doesn't know") from None
-        if state not in ("asked", "cancelled", "done"):
-            raise CannotTell("a deletion record has a state this doesn't know")
-        (asked if state == "asked" else ended).add((moment, target))
-    return sum(now - moment > DELETION_LATE for moment, _ in asked - ended)
+            (asked if state == "asked" else ended).add((due, target))
+    return sum(now - datetime.strptime(due, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc) > DELETION_LATE for due, _ in asked - ended)
+
+
+def restorable_hours(objects, now):
+    """Since when a restore has nothing new to go by: the newest whole set, and the newest object that says its generation serves,
+    which the service writes again after every set. None at all is as bad as an old one."""
+    dates = {"set": [], "serves": []}
+    for name, _, date, marker in objects:
+        kind = name.split("/")[2:3]
+        if not marker and name.startswith("copies/") and kind[0] in dates:
+            dates[kind[0]].append(date)
+    return max(min(((now - date) / timedelta(hours=1) for date in found), default=9999) for found in dates.values())
 
 
 def inventory(s3, bucket, source, now):
@@ -124,26 +137,36 @@ def inventory(s3, bucket, source, now):
         body = gzip.decompress(s3.get_object(Bucket=bucket, Key=part["key"])["Body"].read()).decode()
         for row in csv.reader(io.StringIO(body)):
             r = dict(zip(columns, row, strict=True))
-            objects.append((unquote_plus(r["Key"]), r["VersionId"], when(r["LastModifiedDate"]), r["IsDeleteMarker"] == "true"))
+            objects.append((unquote_plus(r["Key"]), r["VersionId"], when(r["LastModifiedDate"]), r["IsDeleteMarker"].lower() == "true"))
     return objects, made
 
 
-def watch(s3, bucket, inventory_bucket, now):
-    seen = listing(s3, bucket)
+def compare(seen, s3, bucket, inventory_bucket, now):
+    """How many copies are overdue by S3's own list, once it is sure that this listing lacks nothing."""
     counted, made = inventory(s3, inventory_bucket, bucket, now)
     # Nobody can delete a locked version. One that S3 counted and this didn't see means that this doesn't see everything.
     ids = {version for _, version, _, _ in seen}
     if any(not marker and now - date < LOCKED and version not in ids for _, version, date, marker in counted):
         raise CannotTell("S3's inventory has a locked copy that this listing lacks")
-    sets = [date for date, _, _ in newest_sets(seen, now).values()]
+    return overdue(counted, made)
+
+
+def watch(s3, bucket, inventory_bucket, now):
+    """What it can tell, and what it can't."""
+    seen, problems, counted = listing(s3, bucket), [], 0
+    clear = known(seen)
+    if len(clear) < len(seen):
+        problems.append(f"{len(seen) - len(clear)} objects have a name this doesn't know")
+    try:
+        counted = compare(seen, s3, bucket, inventory_bucket, now)
+    except Exception as error:
+        problems.append(str(error) if isinstance(error, CannotTell) else f"S3's inventory could not be read ({type(error).__name__})")
     return {
-        # either listing is enough, each judged at its own moment
-        "OverdueCopies": max(overdue(seen, now), overdue(counted, made)),
-        "LateDeletions": late_deletions(seen, now),
+        "OverdueCopies": max(overdue(seen, now), counted),  # either list is enough, each judged at its own moment
+        "LateDeletions": late_deletions(clear, now),
         "LifecycleLate": sum(name.startswith("canary/") and now - date >= LIFECYCLE_LATE for name, _, date, _ in seen),
-        # no set at all is as bad as an old one
-        "NewestSetHours": min(((now - date) / timedelta(hours=1) for date in sets), default=9999),
-    }
+        "NewestSetHours": restorable_hours(clear, now),
+    }, problems
 
 
 def leave_todays_object(s3, bucket, now):
@@ -167,5 +190,8 @@ def handler(event, context):
     import boto3
 
     s3, now, bucket = boto3.client("s3"), datetime.now(timezone.utc), os.environ["BUCKET"]
+    numbers, problems = watch(s3, bucket, os.environ["INVENTORY_BUCKET"], now)
+    report(os.environ["ENVIRONMENT"], now, numbers)
     leave_todays_object(s3, bucket, now)
-    report(os.environ["ENVIRONMENT"], now, watch(s3, bucket, os.environ["INVENTORY_BUCKET"], now))
+    if problems:
+        raise CannotTell("; ".join(problems))

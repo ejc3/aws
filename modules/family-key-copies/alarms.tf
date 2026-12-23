@@ -17,7 +17,7 @@ locals {
   watch_alarms = {
     overdue            = { metric = "OverdueCopies", over = 0, says = "A copy of Family's keys is still there after the day it had to be gone. It may hold a deleted household's key: Family's 37-day promise." }
     deletion-late-seen = { metric = "LateDeletions", over = 0, says = "By the deletion records in the bucket, a deletion is more than an hour late." }
-    no-daily-set       = { metric = "NewestSetHours", over = 26, says = "No whole daily set of Family's keys has arrived for 26 hours. If the directory is lost and not restored within 20 days of the last one, every household is lost." }
+    no-daily-set       = { metric = "NewestSetHours", over = 26, says = "No whole daily set of Family's keys that a restore could use has arrived for 26 hours. If the directory is lost and not restored within 20 days of the last one, every household is lost." }
     lifecycle          = { metric = "LifecycleLate", over = 0, says = "S3's own rules for ending old copies are not working. The purge still ends them, without a second line." }
   }
   # Clean runs wanted in a day (the purge) or in 6 hours (the watcher).
@@ -25,6 +25,12 @@ locals {
     purge = { period = 24 * local.hour, says = "The purge of Family's old key copies failed in every run of a day, or did not run." }
     watch = { period = 6 * local.hour, says = "Nothing could tell for 6 hours whether Family's old key copies end on time." }
   }
+}
+
+# An alarm may name a topic that isn't there, and then tells nobody. This fails the plan instead.
+data "aws_sns_topic" "alarms" {
+  provider = aws.copies
+  name     = element(split(":", var.alarm_topic_arn), 5)
 }
 
 resource "aws_cloudwatch_metric_alarm" "quiet" {

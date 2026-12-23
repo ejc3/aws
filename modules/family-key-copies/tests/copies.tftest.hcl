@@ -114,7 +114,7 @@ run "two_functions_with_two_roles_end_the_copies_and_look" {
   command = plan
   assert {
     condition = (
-      { for k, r in aws_cloudwatch_event_rule.function : k => r.schedule_expression } == { purge = "rate(6 hours)", watch = "rate(1 hour)" } &&
+      { for k, r in aws_cloudwatch_event_rule.function : k => r.schedule_expression } == { purge = "cron(20 0/6 * * ? *)", watch = "cron(50 * * * ? *)" } &&
       alltrue([for k, f in aws_lambda_function.function : f.function_name == "family-stage-key-copies-${k}" && f.handler == "${k}.handler"]) &&
       alltrue([for k, r in aws_iam_role.function : r.name == "family-stage-key-copies-${k}"]) &&
       alltrue([for k, p in aws_iam_role_policy.function : p.policy == local.function_role_policies[k]])
