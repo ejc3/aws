@@ -34,13 +34,14 @@ locals {
     "aws-federation/.well-known/jwks.json",
     "aws-federation/.well-known/openid-configuration",
   ]
-  # The service's own addresses that answer without the Access sign-in, since a phone and Family's website can't sign in there:
+  # The service's own addresses that answer without the Access sign-in, since a phone can't sign in there:
   # people sign in at the service itself. Each is named here by itself, in a reviewed change, once dolphin-labs has it open and tested
   # behind the sign-in. None yet. The owner agreed on 2026-12-23 to this for staging only, for the few addresses that the app needs.
-  # Any other use (production, an address for keys or for a household) is a new question to the owner, and is refused below.
+  # Any other use (production, an address for keys or for a household) is a new question to the owner. An address that is not on the second list is refused.
   # Access matches a path and what is under it, so each is one of the app's own, with nothing beneath it.
   family_identity_stage_people_paths = []
-  # What the owner has agreed to so far. A longer list needs their word first.
+  # What the owner's yes covers: signing in, and one's own account. Those who look after Family read this list before the first is named
+  # above. A longer one needs the owner's word first.
   family_identity_stage_agreed_paths = [for name in [
     "signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens",
   ] : "v1/app/${name}"]
