@@ -101,8 +101,28 @@ locals {
         # the key's policy any more.
         Sid      = "TheRoleThatLooksAfterItStays"
         Effect   = "Deny"
-        Action   = "iam:DeleteRole"
+        Action   = ["iam:DeleteRole", "iam:PassRole"]
         Resource = local.admin
+      },
+      {
+        # And only it says who may take it on and what it may do, as in the key broker's rule (modules/family-key-broker).
+        Sid    = "ThatRoleIsChangedOnlyByItself"
+        Effect = "Deny"
+        Action = [
+          "iam:AttachRolePolicy",
+          "iam:DeleteRolePermissionsBoundary",
+          "iam:DeleteRolePolicy",
+          "iam:DetachRolePolicy",
+          "iam:PutRolePermissionsBoundary",
+          "iam:PutRolePolicy",
+          "iam:TagRole",
+          "iam:UntagRole",
+          "iam:UpdateAssumeRolePolicy",
+          "iam:UpdateRole",
+          "iam:UpdateRoleDescription",
+        ]
+        Resource  = local.admin
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.admin } }
       },
       {
         Sid       = "ItsPolicyChangesOnlyFromHere"

@@ -28,6 +28,11 @@ BY_RDS = [{"kms:GrantIsForAWSResource": "true", "kms:ViaService": f"rds.{r}.amaz
 READS = ("kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo")
 
 
+# every change of a role that the key broker's rule keeps to the administering role
+ROLE_CHANGES = [a for a in re.findall(r'"(iam:\w+)"', re.search(r"guarded_iam_actions = \[(.*?)\]", (ROOT / "modules/family-key-broker/policies.tf").read_text(), re.S)[1])
+                if "OpenIDConnect" not in a]
+
+
 def render():
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-database-key/policies.tf").read_text(), re.M | re.S)[1]
     inputs = {"account_id": ACCOUNT, "regions": {"primary": "us-west-1", "replica": "us-west-2"},
@@ -90,8 +95,13 @@ class DatabaseKeyTests(unittest.TestCase):
                 for action in ("kms:RetireGrant", "kms:RevokeGrant"):  # RDS's own grant is what the database runs on
                     self.assertEqual(decide(self.r["guard"], who, action, resource=key), "Deny", (who, action))
                     self.assertEqual(decide(self.r["guard"], who, action, resource=key, extra=BY_RDS[0]), "NoGrant", (who, action))
-            self.assertEqual(decide(self.r["guard"], who, "iam:DeleteRole", resource=ADMIN), "Deny", who)
-            self.assertEqual(decide(self.r["guard"], who, "iam:DeleteRole", resource=STACK), "NoGrant", who)
+            for action in ("iam:DeleteRole", "iam:PassRole"):
+                self.assertEqual(decide(self.r["guard"], who, action, resource=ADMIN), "Deny", (who, action))
+            # the role that looks after the key: only it says who may take it on and what it may do
+            for action in ROLE_CHANGES:
+                self.assertEqual(decide(self.r["guard"], who, action, resource=ADMIN), "NoGrant" if who == ADMIN else "Deny", (who, action))
+            for action in ("iam:DeleteRole", "iam:PassRole", *ROLE_CHANGES):  # every other role is none of this rule's business
+                self.assertEqual(decide(self.r["guard"], who, action, resource=STACK), "NoGrant", (who, action))
             self.assertEqual(decide(self.r["guard"], who, "kms:ScheduleKeyDeletion", resource=KEYS[0][:-1] + "0"), "NoGrant")
         self.assertLessEqual(self.r["size"], 5120)
 

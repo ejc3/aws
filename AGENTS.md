@@ -2580,7 +2580,7 @@ README "Family production database key" has the order and the checks.
   "Authorizing use of a customer managed key" and "Required permissions for copying encrypted snapshots"). Both roles have them through
   RDS alone. A new role that restores is named in the module, in review.
 - **Never rename, delete or make again the role this repository applies with there.** The key would not know the new one, and only AWS Support
-  could then change its policy. The rule refuses the deletion.
+  could then change its policy. The rule refuses the deletion, and a change of that role by anybody but itself.
 - **Tests,** in `drift.yml`: `scripts/test-family-database-key.py` decides each request against the rendered policies, offline, and the
   module's mocked plans.
 
