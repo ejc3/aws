@@ -1484,13 +1484,13 @@ production backup and recovery" and "Family key broker (A7)".
 | 4 | Amazon's approval to mail anybody (W5) | 3 | $0 | yes, the request's text |
 | 5 | The release role and function (A2) | 1 | $1.50 | yes |
 | 6 | The store for nightly dumps (A5) | 2 | $3.80, and $1.70 for each GB in a dump | yes |
-| 7 | The database's own storage key (A5) | the accounts (A1) | $2 | no |
+| 7 | The database's own storage key | the accounts (A1) | $2 | no |
 | 8 | The tunnel, with no public address yet (A3) | the accounts (A1) | $0.40, and $0.40 for sync's | yes, but for sync's own |
-| 9 | The app's stack, its task stopped (O3) | 3, 5, 7, 8 | about $70 | yes, in dolphin-labs |
+| 9 | The app's stack, its task stopped (O3) | 3, 7, 8 | about $70 | yes, in dolphin-labs; its alarms are dolphin-labs-hq/dolphin-labs#8877 |
 | 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size, see there | yes |
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | #1539 |
 | 12 | The erasure ledger (A5) | 6 | about $1 | the table; its writer comes with O4 |
-| 13 | The first start, still without an address | all above | about $25 | yes, in dolphin-labs |
+| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | about $25 | the start, yes; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
 | 14 | The public address (A3, W7) | 13, and the launch list | $0, and the watcher's | no |
 
 **Why this order.** The alerts come first, so that what follows is watched. Mail comes next because Amazon takes days to answer.
@@ -1579,8 +1579,8 @@ soon as step 3 is checked.
 - **How:** the text is in "Family production sign-in email". The jumpbox sends it with `aws sesv2 put-account-details` as
   `FamilyAccountBootstrapRole`. With #1517, only that role and `family-prod-terraform` may change mail settings there. Announce it.
 - **Only the owner:** the yes to the text and the contact address, and any answer Amazon asks for.
-- **It works when** `aws sesv2 get-account --region us-west-1` says `ProductionAccessEnabled: true`, and after step 13, when a code reaches
-  an address nobody has verified.
+- **It works when** `aws sesv2 get-account --region us-west-1` says `ProductionAccessEnabled: true`. That a code reaches an address nobody
+  has verified shows in step 14.
 - **Cost:** $0.
 - **Back:** nothing to undo, because approval sends no mail. After a refusal, answer in the same case.
 
@@ -1595,13 +1595,14 @@ soon as step 3 is checked.
   message, "Old database snapshots are not being ended", until its first run, 12 hours at most.
 - **It works when,** of the list "Before the first release, check" in "Family production API releases", these are done: the GitHub
   environments, the role taken from `main` and refused elsewhere, a clean run of the snapshot check, the reserved slot, and
-  `{"action":"barrier"}`. Try each refusal beside the same call from `main` succeeding, or it proves nothing. The snapshot hold and the
-  rollback need a database and a running task, so they wait for step 13.
+  `{"action":"barrier"}`. Try each refusal beside the same call from `main` succeeding, or it proves nothing. The snapshot hold needs a
+  database and waits for step 13, and the rollback needs a release and waits for step 14.
 - **What it starts:** each staging release then tries a production run, which ends "skipped" for as long as production is stopped
   (dolphin-labs-hq/dolphin-labs#7639, which also needs the `family-prod-smoke` environment, #7638).
 - **Only the owner:** the yes. After that, releases go out without one.
-- **Back:** leave the switch on, because its two tables refuse to be deleted. To stop releases, disable the workflow
-  `family-deploy-api-prod.yml` in GitHub. That takes nobody offline.
+- **Back:** leave the switch on, because its two tables refuse to be deleted. To stop releases, take the
+  `family-prod-smoke` environment out of dolphin-labs' GitHub settings: each run then ends "skipped". That takes nobody offline. (Disabling the
+  workflow stops them too, but should make each staging release end red, since that is what starts it.)
 
 ### 6. The store for nightly dumps
 
@@ -1659,7 +1660,7 @@ two runs: without the `production` block, which makes only the secrets' containe
 - **Only the owner:** the yes, the Sign in with Apple key (W3), the token key and its offline copy (W4), and the most that the database's
   storage may grow to.
 - **It works when** the follow-up plan is empty, the service wants no task, and the database is in two zones with step 7's key.
-- **Its alarms** (dolphin-labs-hq/dolphin-labs#8877) send to step 1's topic.
+- **Its alarms** come with dolphin-labs-hq/dolphin-labs#8877 and send to step 1's topic.
 - **Cost:** about $70, though nothing runs: that is the database.
 - **Back:** the task stays stopped, and the database goes on costing. It refuses to be deleted, so ending it is a reviewed change of its own.
 
@@ -1686,7 +1687,8 @@ us-west-2. With them come the role that uses them and the two tables with the lo
   two public documents at its own address. AWS reads them when the role is made.
 - **Two applies,** as "Family key broker (A7)" has it in #1539. First only the account's rules for us-west-2. Then, once
   `aws dynamodb describe-table` there answers `ResourceNotFoundException` several times in a row and not `AccessDeniedException`, the rest.
-  In one apply, a table could be made too early and be saved as broken, and every later plan would fail.
+  In one apply, a table could be made too early and be saved as broken, and every later plan would fail. ("Family key locks" says how
+  to get out of that.) Announce again before the second apply.
 - **The plan should show** only additions in the production account, the rules for it, and two changes in place: what the account may do in
   us-west-2, and the audit trail, which records each use of the lock tables.
 - **Its alarm** has an email topic of its own, with step 1's address. Confirm it in the same way, and see one message arrive.
@@ -1704,7 +1706,14 @@ It keeps the list of what people deleted, so that a restore doesn't bring it bac
 
 - **Switch:** `family_backup_ledger_enabled`, with step 6 on.
 - **First:** the writer and the replay (O4), which "Family production backup and recovery" asks for before the table is made.
-- **Two applies,** for step 11's reason: the backup account's rules first, then the table with its copy.
+- **Two applies,** for step 11's reason, and announced each time. First the rules:
+  ```bash
+  terraform apply -target=module.family_backup_account.aws_organizations_policy_attachment.recovery \
+    -target=module.family_backup_account.aws_organizations_policy_attachment.recovery_ledger \
+    -target=aws_organizations_policy_attachment.family_backup_ledger
+  ```
+  Then, in the backup account, `aws dynamodb describe-table --region us-west-2 --table-name family-backup-erasure`, until it answers
+  `ResourceNotFoundException` several times in a row and not `AccessDeniedException`. Then the rest.
 - **The plan:** the table with its copy in us-west-2, the container of the ledger's key, and the organization's rules for that one table. The
   account's rules change in place.
 - **Only the owner:** the yes, the ledger key's value, put into `family-backup/erasure-ledger-hmac` from a file that is then deleted, and where
@@ -1716,26 +1725,27 @@ It keeps the list of what people deleted, so that a restore doesn't bring it bac
 
 ### 13. The first start, still without an address
 
-Nobody can reach production yet. This is where the checks happen that need a running app.
+Nobody can reach production yet. This is where the checks happen that need a running app and no visitor.
 
-- **How:** PRODUCTION.md, section 6, "Attaching a reviewed revision while stopped", then `task_count = 1` with step 9's script.
+- **How:** PRODUCTION.md, section 5, "The owner's steps, in order", its third step. It asks for the pinned images in production's own
+  repository, staging's receipt for that very commit, and `{"phase":"drained"}` from step 5's function. Then `task_count = 1`, with step 9's script.
 - **Only the owner:** the yes.
 - **It works when:**
   - the task is healthy and Cloudflare lists the tunnel as connected;
-  - the mail tests in "Family production sign-in email" pass, first with Amazon's test addresses;
   - the dump job has written one dump of made-up content, was refused reading, deleting and changing its lock, and the dump is in us-west-2;
-  - the snapshot hold and the rollback from step 5's list have been seen;
-  - each alarm has gone off once on purpose and cleared.
+  - the snapshot hold from step 5's list has been seen;
+  - each alarm of the app and the database has gone off once on purpose, and cleared.
 - **Cost:** about $25 on top of step 9.
 - **Back:** `task_count = 0`. The data stays.
 
 ### 14. The public address
 
 From here people can reach production. So this is the owner's go (W7), and only with every line of
-dolphin-labs-hq/dolphin-labs#8192 ticked. **The change is still to be written.** It holds:
+dolphin-labs-hq/dolphin-labs#8192 ticked, but for those that need the address itself. **The change is still to be written.** It holds:
 
 - the DNS records of `family-api.dolphin-labs.dev` and of sync's address, leading to the tunnels;
-- an exact-host Access application for each, as decided on dolphin-labs-hq/dolphin-labs#3630;
+- for each of the two hosts exactly, a Cloudflare Access application of the kind "Bypass", which asks for no Cloudflare sign-in. That was
+  decided for the API's host on dolphin-labs-hq/dolphin-labs#3630, and sync's needs the same;
 - the rate limit on the sign-in paths;
 - the outside watcher for production, in two Regions. Its alarms are not in the production account, so it needs its own way to the
   owner, as staging's has (#1522), and not step 1's topic.
@@ -1743,8 +1753,13 @@ dolphin-labs-hq/dolphin-labs#8192 ticked. **The change is still to be written.**
 What to look at:
 
 - **The plan should show** only those. The previews' rule and staging don't change.
-- **It works when,** from networks outside the cloud, over IPv4 and over a real IPv6 address: `/healthz` says 200 and `family: on`,
-  `/family/native/login` says 404, and a phone signs in and syncs. Then the watcher is made to go off once, and clears.
+- **It works when,** before anybody is told of the address:
+  - from networks outside the cloud, over IPv4 and over a real IPv6 address, `/healthz` says 200 and `family: on`, and `/family/native/login` says 404;
+  - the mail tests in "Family production sign-in email" pass, the last of them with an address nobody has verified;
+  - a phone signs in and syncs;
+  - the release workflow's `confirm_bootstrap` has recorded the running version (dolphin-labs-hq/dolphin-labs#7639, after #7638), and the
+    rollback from step 5's list has been seen;
+  - the watcher has been made to go off once, and has cleared.
 - **Only the owner:** the go, and the watcher's confirmation mail.
 - **Cost:** $0 for the address. The watcher is about $4 for each Region.
 - **Back:** take the DNS records away. Family is gone from outside within minutes, and nothing is lost.
