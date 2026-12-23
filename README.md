@@ -570,7 +570,8 @@ jumpbox uses the secret name for the app stack's reviewed
 execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
-and `/healthz` to the API, and every other path is a 404. On
+and `/healthz` to the API. Every other path is a 404, and so is one that isn't in its plain form
+(with `.` or `..` for a segment, or a backslash). On
 `family-live.dolphin-labs.dev`, only the sync connection (`/sync/v<number>/connect`)
 and `/` reach zero-cache, and every other path is a 404. Staging and the pinned legal Worker keep their
 existing configuration.

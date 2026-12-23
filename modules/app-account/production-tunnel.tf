@@ -24,6 +24,9 @@ variable "production_tunnel" {
 
 locals {
   production_tunnel_on = var.production_tunnel != null
+  # The rules below read a path as it is written, so only a path in its plain form gets to them: with a "." or ".." for a segment, or a
+  # backslash, it is a 404. The sync server's own rules need no such rule, since each names one whole path.
+  not_plain_path_regex = "(^|/)\\.\\.?(/|$)|\\\\"
   production_ingress_pointer = local.production_tunnel_on ? merge({
     hostname           = var.production_tunnel.hostname
     tunnel_secret_name = aws_secretsmanager_secret.production_tunnel[0].name
@@ -47,6 +50,11 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "production" {
 
   config = {
     ingress = concat([
+      {
+        hostname = var.production_tunnel.hostname
+        path     = local.not_plain_path_regex
+        service  = "http_status:404"
+      },
       {
         hostname = var.production_tunnel.hostname
         path     = var.production_tunnel.api_path_regex

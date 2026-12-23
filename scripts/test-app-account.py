@@ -381,7 +381,7 @@ class ProductionIngressTests(unittest.TestCase):
         self.assertRegex(tunnel, r'api_path_regex\s+= "\^/\(family/v1/\|healthz\$\)"')
         self.assertRegex(tunnel, r'denied_path_regex\s+= "\^/family/\(native\|zero\)/"')
         self.assertNotIn("production_tunnel", block('module "family_backup_account"', PRODUCTION))
-        # the sync server's own tunnel: its token is in the production account alone, and no address leads there yet
+        # the sync server's own tunnel: its token goes to one secret, in the production account, and no address leads there yet
         self.assertRegex(ingress, r'family_production_sync_host\s+= "family-live\.dolphin-labs\.dev"')
         self.assertRegex(tunnel, r"sync_hostname\s+= local\.family_production_sync_host")
         sync = (MOD / "production-sync.tf").read_text()
