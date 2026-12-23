@@ -23,9 +23,10 @@
 # THE DELETION SWEEP AND THE CERTIFICATE: /healthz says whether what is due for deletion is being deleted (sweep): an alarm
 # after 5 readings in a row that are not ok. "starting" counts for neither. The checks also count the days the public
 # certificate has left, and speak under 14 and again under 7: it renews itself well before that. A replication slot nobody
-# reads (replicationSlots) fills the database's disk: an alarm after 15 readings in a row that are not ok.
+# reads (replicationSlots) fills the database's disk: an alarm after 15 readings in a row that are not ok. The API's word on
+# visitor addresses (visitorAddress): an alarm after 10 readings in a row that are neither on nor off.
 #
-# COST: about $5 a month (9 metrics, 10 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
+# COST: about $5 a month (10 metrics, 11 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
 
 locals {
   family_outside_site = "staging"
@@ -329,7 +330,7 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_slot" {
 
 resource "aws_cloudwatch_metric_alarm" "family_outside_visitor" {
   alarm_name          = "family-${local.family_outside_site}-visitor-address"
-  alarm_description   = "Family's ${local.family_outside_site} API has not said visitorAddress on or off for 10 minutes (misconfigured, refused, or still checking). The API's log says which setting."
+  alarm_description   = "Family's ${local.family_outside_site} API has not said visitorAddress on or off for 10 minutes (misconfigured, refused, or still checking). For misconfigured, search the API's log for 'visitor keys'; for refused, compare the website Worker's FAMILY_VISITOR_KEY with the API's keys and check the clocks. A recovery after refused does not prove a fix: the API forgets it after some hours and at a restart. An API that does not say the word counts for neither."
   namespace           = "FamilyOutside"
   metric_name         = "VisitorAddressBad"
   statistic           = "Maximum"
