@@ -2046,23 +2046,32 @@ an administrator. Rules from this account keep them out. This file is the first 
 
 - **What is named `family-prod*` is for roles named `family-prod-*` alone** (a service control policy on the Dolphin account). Only
   `family-prod-app-terraform` makes or changes such a role. Reading a role stays open, since this account's plans read them.
-- **Only the jumpbox takes on a `family-prod-*` role** (a resource control policy, so it holds whatever the role trusts). The set-up role
-  `OrganizationAccountAccessRole` can be taken on from this account alone, not by the dev boxes' roles, and nobody in the Dolphin account
-  changes it.
+- **Only the jumpbox takes on a `family-prod-*` role or the set-up role `OrganizationAccountAccessRole`** (a resource control policy, so it
+  holds whatever the role trusts). Nobody in the Dolphin account changes the set-up role.
 - **Never exempt another role from either policy.** A service role that production needs is let in by name, in the change that makes it.
-- **It isn't all.** Networks, databases and keys are known by ids, and account-wide settings and mail by neither. They come before
-  production holds data. Service-linked roles are bound by no such rule.
-- **To change `family-prod-app-terraform` itself,** apply as that role, or take the names policy off for that one apply: the set-up role
-  is refused from the first apply on.
-- **Before the first apply:** what #1511 asks about the set-up role. The policy freezes it as it is.
-- **After an apply, from a dev box as `dolphin-terraform`,** each of these must be refused. None does harm if it is not:
-  1. `aws iam create-role --role-name family-prod-decoy` with a trust in nobody (`"Effect":"Deny"`); delete it if it was made.
-  2. `aws dynamodb create-table` for a table `family-prod-decoy`; the same.
-  3. `aws iam update-assume-role-policy` on the set-up role **with the document it has already** (`aws iam get-role`).
-  4. `aws sts assume-role` of the set-up role and of `family-prod-app-terraform`.
-  And from the jumpbox: taking on both still works, and the next plan of this repository is empty.
+- **It isn't all.** The file's header lists what is still open, to be closed before production holds data. Production doesn't use
+  Parameter Store.
+- **Before the first apply:** #1511's answers. The set-up role is frozen as it is then. List everything in the Dolphin account named
+  `family-prod*`, **in any case** (IAM takes `Family-Prod` for the same name). There should be nothing. If a role had the name, delete it
+  and wait 12 hours, the longest a session lasts.
+- **After it, from the jumpbox:** read the trust, the attached policies and the inline policies of both roles, and compare them with this
+  file and with the answers in #1511. List the names once more. The next plan is empty.
+- **To change `family-prod-app-terraform` itself,** make the change by hand as that role, with the document of the reviewed change; the next
+  plan is then empty. The set-up role is refused. **A replaced jumpbox** can't take the role on, since the role trusts instances: apply once
+  with the names policy taken off, change the trust, and apply again with it back.
+- **Trying it, after an apply. Nothing here does harm if a rule is missing:**
+  1. From the jumpbox, as `family-prod-app-terraform`: make a role `family-prod-decoy` with no rights that trusts `dolphin-terraform`.
+  2. From a dev box, as `dolphin-terraform`: `aws sts assume-role` of that decoy. The refusal must say **"explicit deny in a resource
+     control policy"**. Any other refusal proves nothing.
+  3. The same way: `aws dynamodb describe-table --table-name family-prod-decoy`, and `aws iam delete-role-policy --policy-name decoy` on
+     `family-prod-decoy` and on `OrganizationAccountAccessRole`, which have no policy of that name. Each refusal must say **"explicit deny in
+     a service control policy"**; `ResourceNotFound` or `NoSuchEntity` means that the rule is missing. Once more with the role's name in
+     small letters, `organizationaccountaccessrole`: AWS doesn't say which spelling it checks.
+  4. Dolphin's own work goes on: `scripts/apply.sh --plan-only` of dolphin-aws succeeds, and its next DSQL backup job too.
+  5. From the jumpbox: taking on both roles still works. Delete the decoy.
+- **Way back:** take the names policy off, then the other. Neither binds this account, so nobody is locked out.
 - **Tests,** in `drift.yml`: `scripts/test-dolphin-family-names.py` decides each request against the rendered policies, offline, and takes
-  each rule out once to see that it is needed.
+  each rule and each place for a name out once to see that it is needed.
 
 ### The constellation account (constellation-account.tf)
 

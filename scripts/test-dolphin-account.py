@@ -180,10 +180,12 @@ class DolphinBootstrapTests(unittest.TestCase):
                 self.assertEqual(text.count("aws_organizations_account.dolphin"), 3, path.name)
                 self.assertNotIn("local.dolphin_account_id", text, path.name)
                 self.assertEqual(sorted(re.findall(r'^(?:resource|data|module) "(\S+?)"', text, re.M)),
-                                 ["aws_iam_role"] + ["aws_organizations_policy"] * 2 + ["aws_organizations_policy_attachment"] * 2)
+                                 ["aws_iam_role", "aws_iam_role_policies_exclusive", "aws_iam_role_policy", "aws_iam_role_policy_attachments_exclusive"]
+                                 + ["aws_organizations_policy"] * 2 + ["aws_organizations_policy_attachment"] * 2)
+                for made in re.findall(r'^resource "aws_iam_\S+" "\S+" \{\n(.*?)^\}', text, re.M | re.S):
+                    self.assertRegex(made, r"provider\s+= aws\.dolphin\n")
                 role = block(text, 'resource "aws_iam_role" "dolphin_family_production"')
-                self.assertRegex(role, r"provider\s+= aws\.dolphin\n")
-                self.assertEqual(re.findall(r'"Allow"', text), ['"Allow"'])
+                self.assertEqual(text.count('"Allow"'), 2)  # that trust, and the role's one right: roles named family-prod*
                 self.assertIn("Principal = { AWS = aws_iam_role.jumpbox_admin[0].arn }", role)
                 continue
             if path.name == "costume-copy-trial.tf":

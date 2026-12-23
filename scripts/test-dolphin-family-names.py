@@ -24,6 +24,7 @@ decide = broker.decide
 
 SOURCE = (ROOT / "dolphin-family-names.tf").read_text()
 DOLPHIN, MANAGEMENT, STRANGER = "111122223333", "444455556666", "777788889999"
+PREFIX = f"arn:aws:iam::{DOLPHIN}"
 ROLE = f"arn:aws:iam::{DOLPHIN}:role"
 ADMIN, SETUP = f"{ROLE}/family-prod-app-terraform", f"{ROLE}/OrganizationAccountAccessRole"
 TASK = f"{ROLE}/family-prod-task"
@@ -32,7 +33,7 @@ DEV = [f"arn:aws:iam::{MANAGEMENT}:role/example-dev-one", f"arn:aws:iam::{MANAGE
 # An administrator there, a role one of them made a minute ago, names that only look right, the set-up role, a person, root.
 INSIDE = [f"{ROLE}/dolphin-terraform", f"{ROLE}/example-made-just-now", f"{ROLE}/family-production", f"{ROLE}/family-stage-task",
           f"{ROLE}/example/family-prod-task", SETUP, f"{ROLE}/aws-reserved/sso.amazonaws.com/ExampleAdministrator",
-          f"arn:aws:iam::{DOLPHIN}:root"]
+          f"arn:aws:iam::{DOLPHIN}:root", f"{PREFIX}:user/family-prod-example", f"arn:aws:sts::{DOLPHIN}:federated-user/family-prod-example"]
 THINGS = {
     "rds:DeleteDBInstance": f"arn:aws:rds:us-west-1:{DOLPHIN}:db:family-prod",
     "rds:CopyDBSnapshot": f"arn:aws:rds:us-west-2:{DOLPHIN}:snapshot:family-prod-example",
@@ -56,15 +57,21 @@ THINGS = {
     "ses:PutConfigurationSetArchivingOptions": f"arn:aws:ses:us-west-1:{DOLPHIN}:configuration-set/family-prod",
     "ssm:GetParameter": f"arn:aws:ssm:us-west-1:{DOLPHIN}:parameter/family-prod/example",
     "backup:DeleteBackupVault": f"arn:aws:backup:us-west-1:{DOLPHIN}:backup-vault:family-prod-example",
+    "logs:DeleteLogGroup": f"arn:aws:logs:us-west-1:{DOLPHIN}:log-group:family-prod-example",
+    "cloudwatch:PutDashboard": f"arn:aws:cloudwatch::{DOLPHIN}:dashboard/family-prod",
+    "lambda:InvokeFunction": f"arn:aws:lambda:us-west-1:{DOLPHIN}:web-function/family-prod-example",
+    "s3:DeleteAccessPoint": f"arn:aws:s3:us-west-1:{DOLPHIN}:accesspoint/family-prod-example",
 }
+READS = ["iam:Get*", "iam:List*"]
 ROLE_CHANGES = ("iam:CreateRole", "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy", "iam:PutRolePolicy", "iam:DeleteRole",
-                "iam:DeleteRolePolicy", "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:AnActionAwsAddsLater")
+                "iam:DeleteRolePolicy", "iam:DetachRolePolicy", "iam:UpdateRole", "iam:PutRolePermissionsBoundary", "iam:TagRole",
+                "iam:AnActionAwsAddsLater")
 TAKING = ("sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML", "sts:TagSession", "sts:SetSourceIdentity")
 
 
-def render(source=SOURCE):
-    body = re.search(r"^locals \{\n(.*?)^\}", source, re.M | re.S)[1]
-    inputs = {"account": DOLPHIN, "management_account": MANAGEMENT, "jumpbox_role": JUMPBOX, "dev_roles": DEV}
+def render():
+    body = re.search(r"^locals \{\n(.*?)^\}", SOURCE, re.M | re.S)[1]
+    inputs = {"account": DOLPHIN, "jumpbox_role": JUMPBOX}
     expression = ("jsonencode({ names = jsondecode(local.dolphin_family_names_policy), roles = jsondecode(local.dolphin_family_roles_policy),"
                   " sizes = [length(local.dolphin_family_names_policy), length(local.dolphin_family_roles_policy)] })\n")
     with tempfile.TemporaryDirectory(prefix="dolphin-family-names-test-") as tmp:
@@ -86,6 +93,35 @@ class NamesTests(unittest.TestCase):
                 self.assertEqual(decide(self.r["names"], who, action.split(":")[0] + ":AnActionAwsAddsLater", resource=thing), "Deny")
             for who in (ADMIN, TASK):
                 self.assertEqual(decide(self.r["names"], who, action, resource=thing), "NoGrant", (who, action))
+
+    def test_every_place_a_name_can_be_is_needed_and_tried(self):
+        names = self.r["names"]["Statement"][0]
+        for i, place in enumerate(names["Resource"]):
+            without = {"Statement": [{**names, "Resource": names["Resource"][:i] + names["Resource"][i + 1:]}]}
+            missed = [a for a, thing in THINGS.items() if decide(without, INSIDE[0], a, resource=thing) != "Deny"]
+            self.assertTrue(missed, f"no example of {place}")
+
+    def test_what_acts_on_production_under_another_name(self):
+        function, other = (f"arn:aws:lambda:us-west-1:{DOLPHIN}:function:{n}" for n in ("family-prod-api-release", "dolphin-example"))
+        cluster, theirs = (f"arn:aws:ecs:us-west-1:{DOLPHIN}:cluster/{n}" for n in ("family-prod", "dolphin"))
+        cases = [(a, "*", {"lambda:FunctionArn": function}, {"lambda:FunctionArn": other})
+                 for a in ("lambda:CreateEventSourceMapping", "lambda:UpdateEventSourceMapping", "lambda:DeleteEventSourceMapping")]
+        cases += [(a, f"arn:aws:ecs:us-west-1:{DOLPHIN}:task-definition/example:1", {"ecs:cluster": cluster}, {"ecs:cluster": theirs})
+                  for a in ("ecs:RunTask", "ecs:StartTask")]
+        for action, thing, ours, not_ours in cases:
+            for who in INSIDE:
+                self.assertEqual(decide(self.r["names"], who, action, resource=thing, extra=ours), "Deny", (who, action))
+                self.assertEqual(decide(self.r["names"], who, action, resource=thing, extra=not_ours), "NoGrant", (who, action))
+            self.assertEqual(decide(self.r["names"], TASK, action, resource=thing, extra=ours), "NoGrant")
+        path = f"arn:aws:ssm:us-west-1:{DOLPHIN}:parameter"
+        self.assertEqual(decide(self.r["names"], INSIDE[0], "ssm:GetParametersByPath", resource=path + "/"), "Deny")
+        self.assertEqual(decide(self.r["names"], INSIDE[0], "ssm:GetParametersByPath", resource=path + "/dolphin-labs"), "NoGrant")
+
+    def test_the_exceptions_are_these_and_no_more(self):
+        by = {s["Sid"]: s for s in self.r["names"]["Statement"]}
+        self.assertEqual(by["RolesMadeByTheJumpboxsRoleAlone"]["NotAction"], [*READS, "iam:PassRole", "sts:*"])
+        self.assertEqual(by["TheSetUpRoleStaysAsItIs"]["NotAction"], [*READS, "sts:*"])
+        self.assertEqual([s["Sid"] for s in by.values() if "NotResource" in s or "Principal" in s], [])
 
     def test_only_the_jumpboxs_role_makes_or_changes_a_production_role(self):
         for kind in ("role/family-prod-task", "role/family-prod-example/deeper", "policy/family-prod-example",
@@ -121,17 +157,11 @@ class NamesTests(unittest.TestCase):
                     self.assertEqual(decide(policy, who, action, resource=role), "Deny", (who, role))
             self.assertEqual(decide(policy, JUMPBOX, "sts:AssumeRole", resource=role, extra={"aws:PrincipalAccount": MANAGEMENT}), "NoGrant")
 
-    def test_the_set_up_role_is_taken_on_from_this_account_and_not_by_a_dev_box(self):
-        policy = self.r["roles"]
+    def test_the_set_up_role_is_taken_on_by_the_jumpbox_and_nobody_else(self):
         for action in TAKING:
-            for who in [*INSIDE, ADMIN, TASK]:
-                self.assertEqual(decide(policy, who, action, resource=SETUP, extra={"aws:PrincipalAccount": DOLPHIN}), "Deny", who)
-            self.assertEqual(decide(policy, f"arn:aws:iam::{STRANGER}:root", action, resource=SETUP, extra={"aws:PrincipalAccount": STRANGER}), "Deny")
-            self.assertEqual(decide(policy, "lambda.amazonaws.com", action, resource=SETUP), "Deny")
-            for who in DEV:
-                self.assertEqual(decide(policy, who, action, resource=SETUP, extra={"aws:PrincipalAccount": MANAGEMENT}), "Deny", who)
-            for who in (JUMPBOX, f"arn:aws:iam::{MANAGEMENT}:role/example-other"):
-                self.assertEqual(decide(policy, who, action, resource=SETUP, extra={"aws:PrincipalAccount": MANAGEMENT}), "NoGrant", who)
+            for who in [*INSIDE, ADMIN, TASK, *DEV, f"arn:aws:iam::{MANAGEMENT}:role/example-other", f"arn:aws:iam::{STRANGER}:root", "lambda.amazonaws.com"]:
+                self.assertEqual(decide(self.r["roles"], who, action, resource=SETUP), "Deny", (who, action))
+            self.assertEqual(decide(self.r["roles"], JUMPBOX, action, resource=SETUP), "NoGrant")
 
     def test_everything_else_in_the_account_is_left_alone(self):
         site = f"{ROLE}/dolphin-terraform"
@@ -159,28 +189,37 @@ class NamesTests(unittest.TestCase):
             self.assertEqual({s["Effect"] for s in self.r[name]["Statement"]}, {"Deny"})
             self.assertLessEqual(size, limit, name)
 
-    def test_the_role_comes_first_and_the_names_close_last(self):
+    def test_who_may_take_it_on_comes_before_the_role_and_the_names_close_last(self):
         block = lambda kind, name: re.search(rf'^resource "{kind}" "{name}" \{{\n(.*?)^\}}', SOURCE, re.M | re.S)[1]
         names, roles = (block("aws_organizations_policy_attachment", n) for n in ("dolphin_family_names", "dolphin_family_roles"))
         for attachment in (names, roles):
-            self.assertIn("aws_iam_role.dolphin_family_production", attachment)
             self.assertRegex(attachment, r"target_id\s+= aws_organizations_account\.dolphin\.id")
-        self.assertIn("aws_organizations_policy_attachment.dolphin_family_roles", names)
+        self.assertNotIn("aws_iam_role", roles + block("aws_organizations_policy", "dolphin_family_roles"))  # it waits for no role
         role = block("aws_iam_role", "dolphin_family_production")
+        self.assertIn("depends_on = [aws_organizations_policy_attachment.dolphin_family_roles]", role)
+        for last in ("aws_organizations_policy_attachment.dolphin_family_roles", "aws_iam_role_policies_exclusive.dolphin_family_production",
+                     "aws_iam_role_policy_attachments_exclusive.dolphin_family_production"):
+            self.assertIn(last, names)
         self.assertIn('"ec2:SourceInstanceARN" = local.family_admin_instances', role)
         self.assertIn("prevent_destroy = true", role)
-        self.assertNotIn("dolphin_family_production.name", SOURCE)  # it has no rights yet
-        self.assertIn("jumpbox_role       = aws_iam_role.jumpbox_admin[0].arn", SOURCE)
-        self.assertIn("dev_roles          = [aws_iam_role.nextjs_dev.arn, aws_iam_role.dev_server.arn]", SOURCE)
+        self.assertIn("jumpbox_role = aws_iam_role.jumpbox_admin[0].arn", SOURCE)
+
+    def test_the_role_looks_after_productions_roles_and_has_no_other_right(self):
+        policy = re.search(r'^resource "aws_iam_role_policy" "dolphin_family_production" \{\n(.*?)^\}', SOURCE, re.M | re.S)[1]
+        self.assertEqual(re.findall(r'Action\s+= (.*)', policy), ['"iam:*"'])
+        self.assertEqual(re.findall(r'Resource\s+= (.*)', policy), ['"arn:aws:iam::${local.dolphin_family_inputs.account}:*/family-prod*"'])
+        self.assertIn("policy_arns = []", SOURCE)
 
     def test_each_rule_is_needed(self):
         """Taken out one at a time, something above is no longer refused."""
         probes = {
-            "names": [(INSIDE[0], "rds:DeleteDBInstance", THINGS["rds:DeleteDBInstance"], {}), (TASK, "iam:PutRolePolicy", ADMIN, {}),
+            "names": [(INSIDE[0], "rds:DeleteDBInstance", THINGS["rds:DeleteDBInstance"], {}),
+                      (INSIDE[0], "ssm:GetParametersByPath", f"arn:aws:ssm:us-west-1:{DOLPHIN}:parameter/", {}),
+                      (INSIDE[0], "lambda:CreateEventSourceMapping", "*", {"lambda:FunctionArn": THINGS["lambda:UpdateFunctionCode"]}),
+                      (INSIDE[0], "ecs:RunTask", "*", {"ecs:cluster": THINGS["ecs:ExecuteCommand"]}), (TASK, "iam:PutRolePolicy", ADMIN, {}),
                       (INSIDE[0], "iam:PassRole", TASK, {}),
                       (INSIDE[0], "iam:UpdateAssumeRolePolicy", SETUP, {})],
             "roles": [(INSIDE[0], "sts:AssumeRole", TASK, {"aws:PrincipalAccount": DOLPHIN}),
-                      (INSIDE[0], "sts:AssumeRole", SETUP, {"aws:PrincipalAccount": DOLPHIN}),
                       (DEV[0], "sts:AssumeRole", SETUP, {"aws:PrincipalAccount": MANAGEMENT})],
         }
         for name, cases in probes.items():

@@ -6,22 +6,27 @@
 #
 # Two policies on the Dolphin account, which only this (management) account can change:
 #
-#   names    Whatever is named family-prod* there is for roles named family-prod-* alone. Only `family-prod-app-terraform`
+#   names    What is named family-prod* there is for roles named family-prod-* alone. Only `family-prod-app-terraform`
 #            makes or changes such a role. An administrator who makes another role is refused like any other.
 #   roles    `family-prod-app-terraform`, and every other family-prod-* role, can be taken on by the jumpbox alone. This is a rule
 #            on the role, so it holds whoever rewrites the role's own trust. The Dolphin account's set-up role
-#            (OrganizationAccountAccessRole) is the same: this account's administration alone, and nobody changes it.
+#            (OrganizationAccountAccessRole) is the same, and nobody there changes it.
 #
 # dolphin-region-scp.tf warns that an exemption by role name is a bypass, since an administrator there can rewrite a role's trust and
 # take it on. That is why both come together: the first refuses the rewriting, the second the taking on.
 #
-# Not in here yet, and needed before production holds data: production's network, database and keys, which are known by ids and not
-# by name, account-wide settings, and mail. Neither policy binds AWS's service-linked roles. Service roles that production needs
-# (its task's, its release's) are let in by name in the change that makes them.
+# ORDER. First who may take the roles on, before there is one. Then the role, with its rights. Then the names. So at no moment can
+# anybody else take it on, and a session taken on early can't outlive the change. AGENTS.md, "Family's production in the Dolphin
+# account", has what to look at before and after, and how the role is changed later.
 #
-# ORDER. The role first, through the set-up role; then the two policies, which refuse that way from then on. Afterwards the role is
-# changed only by itself, or by taking the names policy off for that apply. Before the first apply, look at whom the set-up role
-# trusts (ejc3/aws#1511): this freezes it as it is.
+# NOT COVERED, and to be closed before production holds data:
+#   - what is known by an id and not by a name: networks, databases by their resource id, keys; and account-wide settings and mail;
+#   - ecs:DeregisterTaskDefinition, which AWS ties to no name;
+#   - S3 access points with another name on a production bucket: each bucket gets a policy of its own that refuses all but
+#     production's roles;
+#   - AWS Config's recorder there runs as an ordinary role, so it will not see production's things. It moves to AWS's own role first.
+# Neither policy binds AWS's service-linked roles. Service roles that production needs (its task's, its release's) are let in by name
+# in the change that makes them.
 
 locals {
   # From inputs alone, so that scripts/test-dolphin-family-names.py renders this block with Terraform's console and checks
@@ -31,23 +36,26 @@ locals {
   dolphin_family_admin  = "${local.dolphin_family_prefix}/${local.dolphin_family_role}"
   dolphin_family_setup  = "${local.dolphin_family_prefix}/OrganizationAccountAccessRole"
 
-  # Every place a thing of production's has a name. One without a name (a network, a key) is not reached by this. Roles have
-  # rules of their own below: this account's plans have to read them.
+  # The places where production's things have names, for the services it will use. Another service is added here before it is used.
+  # Roles have rules of their own below: this account's plans have to read them.
   dolphin_family_named = concat(
     ["arn:aws:s3:::family-prod*"],
     [for part in [
-      "backup:*:%s:backup-vault:family-prod*",
+      "backup:*:%s:*:family-prod*",
+      "cloudwatch:*:%s:*/family-prod*",
       "cloudwatch:*:%s:alarm:family-prod*",
-      "dynamodb:*:%s:table/family-prod*",
+      "dynamodb:*:%s:*/family-prod*",
       "ecr:*:%s:repository/family-prod*",
       "ecs:*:%s:*/family-prod*",
       "events:*:%s:*/family-prod*",
       "kms:*:%s:alias/family-prod*",
+      "lambda:*:%s:*/family-prod*",
       "lambda:*:%s:*:family-prod*",
       "logs:*:%s:log-group:/aws/*/family-prod*",
       "logs:*:%s:log-group:/family-prod*",
       "logs:*:%s:log-group:family-prod*",
       "rds:*:%s:*:family-prod*",
+      "s3:*:%s:accesspoint/family-prod*",
       "scheduler:*:%s:*/family-prod*",
       "secretsmanager:*:%s:secret:family-prod*",
       "ses:*:%s:*/family-prod*",
@@ -66,6 +74,36 @@ locals {
         Action    = "*"
         Resource  = local.dolphin_family_named
         Condition = { ArnNotLike = { "aws:PrincipalArn" = "${local.dolphin_family_prefix}/family-prod-*" } }
+      },
+      {
+        # Asking for every parameter under "/" would return production's as well: AWS checks the path asked for, and no other.
+        Sid       = "NoParametersByTheWholeTree"
+        Effect    = "Deny"
+        Action    = "ssm:GetParametersByPath"
+        Resource  = "arn:aws:ssm:*:${local.dolphin_family_inputs.account}:parameter/"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "${local.dolphin_family_prefix}/family-prod-*" } }
+      },
+      {
+        # What sets a function off is a thing apart, without the function's name.
+        Sid      = "NoTriggerOnProductionsFunctions"
+        Effect   = "Deny"
+        Action   = ["lambda:CreateEventSourceMapping", "lambda:DeleteEventSourceMapping", "lambda:UpdateEventSourceMapping"]
+        Resource = "*"
+        Condition = {
+          ArnLike    = { "lambda:FunctionArn" = "arn:aws:lambda:*:${local.dolphin_family_inputs.account}:function:family-prod*" }
+          ArnNotLike = { "aws:PrincipalArn" = "${local.dolphin_family_prefix}/family-prod-*" }
+        }
+      },
+      {
+        # A task is started by its definition's name, whatever the cluster.
+        Sid      = "NobodysTaskInProductionsCluster"
+        Effect   = "Deny"
+        Action   = ["ecs:RunTask", "ecs:StartTask"]
+        Resource = "*"
+        Condition = {
+          ArnLike    = { "ecs:cluster" = "arn:aws:ecs:*:${local.dolphin_family_inputs.account}:cluster/family-prod*" }
+          ArnNotLike = { "aws:PrincipalArn" = "${local.dolphin_family_prefix}/family-prod-*" }
+        }
       },
       {
         # Reading one is open to all, as it is for every role there.
@@ -106,22 +144,14 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.dolphin_family_inputs.jumpbox_role } }
       },
       {
-        # Whoever is not of this account at all, Dolphin's own administrators first of all.
-        Sid       = "TheSetUpRoleForThisAccount"
+        # Named, not kept out one by one: whoever else is of this account is refused as well. Without this policy nobody is locked
+        # out, and this account can always take it off.
+        Sid       = "TheSetUpRoleForTheJumpbox"
         Effect    = "Deny"
         Principal = "*"
         Action    = "sts:*"
         Resource  = local.dolphin_family_setup
-        Condition = { StringNotEquals = { "aws:PrincipalAccount" = local.dolphin_family_inputs.management_account } }
-      },
-      {
-        # And not the dev boxes' roles, which are of this account.
-        Sid       = "TheSetUpRoleNotForTheDevBoxes"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "sts:*"
-        Resource  = local.dolphin_family_setup
-        Condition = { ArnEquals = { "aws:PrincipalArn" = local.dolphin_family_inputs.dev_roles } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.dolphin_family_inputs.jumpbox_role } }
       },
     ]
   })
@@ -129,10 +159,8 @@ locals {
 
 locals {
   dolphin_family_inputs = {
-    account            = aws_organizations_account.dolphin.id
-    management_account = data.aws_caller_identity.current.account_id
-    jumpbox_role       = aws_iam_role.jumpbox_admin[0].arn
-    dev_roles          = [aws_iam_role.nextjs_dev.arn, aws_iam_role.dev_server.arn]
+    account      = aws_organizations_account.dolphin.id
+    jumpbox_role = aws_iam_role.jumpbox_admin[0].arn
   }
 }
 
@@ -151,11 +179,39 @@ resource "aws_iam_role" "dolphin_family_production" {
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.family_admin_instances } }
     }]
   })
-  tags = { Name = local.dolphin_family_role, Managed = "terraform" }
+  tags       = { Name = local.dolphin_family_role, Managed = "terraform" }
+  depends_on = [aws_organizations_policy_attachment.dolphin_family_roles]
   lifecycle { prevent_destroy = true }
 }
 
-# No rights yet: it gets them with the first thing of production's. Until then it only holds its name.
+# Enough to look after itself and to make production's roles. The rest comes with the first thing of production's.
+resource "aws_iam_role_policy" "dolphin_family_production" {
+  provider = aws.dolphin
+  name     = "production-roles"
+  role     = aws_iam_role.dolphin_family_production.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "ProductionsRolesAndTheirPolicies"
+      Effect   = "Allow"
+      Action   = "iam:*"
+      Resource = "arn:aws:iam::${local.dolphin_family_inputs.account}:*/family-prod*"
+    }]
+  })
+}
+
+# A policy that somebody else put on the role shows in the plan.
+resource "aws_iam_role_policies_exclusive" "dolphin_family_production" {
+  provider     = aws.dolphin
+  role_name    = aws_iam_role.dolphin_family_production.name
+  policy_names = [aws_iam_role_policy.dolphin_family_production.name]
+}
+
+resource "aws_iam_role_policy_attachments_exclusive" "dolphin_family_production" {
+  provider    = aws.dolphin
+  role_name   = aws_iam_role.dolphin_family_production.name
+  policy_arns = []
+}
 
 resource "aws_organizations_policy" "dolphin_family_names" {
   name        = "dolphin-family-names"
@@ -172,9 +228,13 @@ resource "aws_organizations_policy" "dolphin_family_names" {
 }
 
 resource "aws_organizations_policy_attachment" "dolphin_family_names" {
-  policy_id  = aws_organizations_policy.dolphin_family_names.id
-  target_id  = aws_organizations_account.dolphin.id
-  depends_on = [aws_iam_role.dolphin_family_production, aws_organizations_policy_attachment.dolphin_family_roles]
+  policy_id = aws_organizations_policy.dolphin_family_names.id
+  target_id = aws_organizations_account.dolphin.id
+  depends_on = [
+    aws_organizations_policy_attachment.dolphin_family_roles,
+    aws_iam_role_policies_exclusive.dolphin_family_production,
+    aws_iam_role_policy_attachments_exclusive.dolphin_family_production,
+  ]
 }
 
 resource "aws_organizations_policy" "dolphin_family_roles" {
@@ -192,7 +252,6 @@ resource "aws_organizations_policy" "dolphin_family_roles" {
 }
 
 resource "aws_organizations_policy_attachment" "dolphin_family_roles" {
-  policy_id  = aws_organizations_policy.dolphin_family_roles.id
-  target_id  = aws_organizations_account.dolphin.id
-  depends_on = [aws_iam_role.dolphin_family_production]
+  policy_id = aws_organizations_policy.dolphin_family_roles.id
+  target_id = aws_organizations_account.dolphin.id
 }

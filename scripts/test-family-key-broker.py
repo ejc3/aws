@@ -104,7 +104,7 @@ def condition_holds(op, key, expected, request):
         return all(v in as_list(expected) for v in (actual or []))
     if op == "StringEquals":
         return actual is not None and actual in as_list(expected)
-    if op == "ArnEquals":  # IAM treats ArnEquals as ArnLike: * and ? are wildcards
+    if op in ("ArnEquals", "ArnLike"):  # IAM treats ArnEquals as ArnLike: * and ? are wildcards
         return actual is not None and any(fnmatchcase(actual, e) for e in as_list(expected))
     if op == "Bool":
         return actual is not None and str(actual).lower() in [str(e).lower() for e in as_list(expected)]
