@@ -1674,8 +1674,8 @@ $5 a month for the whole account, isn't in it.
 - **The plan:** 45 to add. 29 are the topics, the two delivery functions and their own alarms (`module.family_prod_alerts`). 2 are the empty
   Telegram secret and the rule on who uses it. 14 are the check that ends old test databases (`module.family_prod_scratch_expiry`), which comes
   on with the alerts.
-- **Right after the apply:** `scripts/family-alerts-secret.sh production`. It gives the function the bot's token and the owner's chat, which are in this
-  account already, and shows neither.
+- **Right after the apply:** `scripts/family-alerts-secret.sh production`. It gives the function the bot's token and the owner's chat from two secrets of
+  this account, and shows neither. The first, `family/telegram-bot`, has to be filled before: it is the same one that staging's alarms use.
 - **Only the owner:**
   - the yes;
   - the bot's token and chat, or the word that Family's existing bot and chat are to be used;
@@ -1960,7 +1960,7 @@ sent to an agent or written in a message.
 | When | What | How long |
 | --- | --- | --- |
 | each step | say yes to it, after the plan has been summed up | 2 minutes |
-| 1 | say that Family's existing Telegram bot and chat are to be used for alarms, or make a new bot and put its token into the secret on a jumpbox | 1 minute, or 10 |
+| before 1 | copy the bot's token from the chat with @BotFather into `family/telegram-bot` on a jumpbox, and press Start in the chat with the bot (once, for staging and production; the owner agreed to this bot on 2026-12-23) | 5 minutes |
 | 1, 2, 11, 14 | pass on the link from Amazon's confirmation mail, **without clicking it** (step 14 only if a new address is subscribed) | 2 minutes each |
 | 1, 2 | say that the test message arrived, by mail and on Telegram | 1 minute each |
 | 4 | read and approve the request to Amazon, and name the contact address | 10 minutes |
