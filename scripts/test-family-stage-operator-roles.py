@@ -67,14 +67,12 @@ def holds(op, key, expected, request):
     """Only the operators these policies use. An absent key fails a plain operator and passes an IfExists one."""
     actual = request.get(key)
     if actual is None:
-        assert op in ("StringEquals", "ArnEquals", "ArnLikeIfExists", "BoolIfExists"), f"unmodelled operator {op}"
+        assert op in ("StringEquals", "ArnEquals", "ArnLikeIfExists", "StringEqualsIfExists"), f"unmodelled operator {op}"
         return op.endswith("IfExists")
-    if op == "StringEquals":
+    if op in ("StringEquals", "StringEqualsIfExists"):
         return actual in as_list(expected)
     if op in ("ArnEquals", "ArnLikeIfExists"):  # IAM treats both as ArnLike
         return any(fnmatchcase(actual, e) for e in as_list(expected))
-    if op == "BoolIfExists":
-        return actual.lower() == expected.lower()
     raise AssertionError(f"unmodelled operator {op}")
 
 
@@ -96,9 +94,11 @@ LOOKING = [
     ("ecs:DescribeTaskDefinition", "*", HERE), ("ecs:ListTaskDefinitions", "*", HERE),
     ("ecr:DescribeImages", API_IMAGES),
 ]
-READING_LOGS = [(action, LOGS + group + ":log-stream:api/api/abc")
+# GetLogEvents is decided on the stream, the other two on the group.
+READING_LOGS = [(action, LOGS + group + end)
                 for group in ("/family/nonprod", "/aws/lambda/family-stage-api-release")
-                for action in ("logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams")]
+                for action, end in (("logs:FilterLogEvents", ":*"), ("logs:DescribeLogStreams", ":*"),
+                                    ("logs:GetLogEvents", ":log-stream:api/api/abc"))]
 RELEASING = [
     ("ecs:RegisterTaskDefinition", ecs("task-definition/family:12")),
     ("ecs:DeregisterTaskDefinition", "*", HERE),
@@ -120,6 +120,10 @@ REFUSED = [
     ("ecs:DeregisterTaskDefinition", "*", ELSEWHERE), ("ecs:DescribeTaskDefinition", "*", ELSEWHERE),
     ("ecs:DescribeServices", ecs("service/family/family", OTHER)), ("ecs:DescribeServices", ecs("service/other/other")),
     ("ecs:ListTasks", "*", {"ecs:cluster": ecs("cluster/other")}), ("ecs:ListTasks", "*"),
+    ("ecs:DescribeTasks", ecs("task/other/abc")), ("ecs:DescribeTasks", ecs("task/family/abc", OTHER)),
+    ("ecs:DescribeServiceDeployments", ecs("service-deployment/other/other/abc")),
+    ("ecs:DescribeServiceRevisions", ecs("service-revision/other/other/123")),
+    ("ecr:DescribeImages", API_IMAGES.replace("family/api", "other/api")), ("ecr:DescribeImages", API_IMAGES.replace(STAGE, OTHER)),
     # A shell into the task, a task outside the service, the service or its cluster gone.
     ("ecs:UpdateService", SERVICE, {"ecs:enable-execute-command": "true"}), ("ecs:ExecuteCommand", ecs("task/family/abc")),
     ("ecs:RunTask", ecs("task-definition/family:12")), ("ecs:StartTask", ecs("task-definition/family:12")),
@@ -147,7 +151,9 @@ REFUSED = [
     ("ecr:GetAuthorizationToken", "*"), ("lambda:InvokeFunction", f"arn:aws:lambda:{REGION}:{STAGE}:function:family-stage-api-release"),
     # Other logs, and changing any.
     ("logs:GetLogEvents", LOGS + "/aws/rds/instance/family/postgresql:log-stream:a"),
-    ("logs:FilterLogEvents", LOGS + "/family/nonprod-other:log-stream:a"), ("logs:DeleteLogGroup", LOGS + "/family/nonprod:*"),
+    ("logs:GetLogEvents", LOGS.replace(STAGE, OTHER) + "/family/nonprod:log-stream:a"),
+    ("logs:GetLogEvents", LOGS.replace(REGION, "us-west-2") + "/family/nonprod:log-stream:a"),
+    ("logs:FilterLogEvents", LOGS + "/family/nonprod-other:*"), ("logs:DeleteLogGroup", LOGS + "/family/nonprod:*"),
     ("logs:PutLogEvents", LOGS + "/family/nonprod:log-stream:a"), ("logs:DeleteLogStream", LOGS + "/family/nonprod:log-stream:a"),
 ]
 

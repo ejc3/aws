@@ -7,16 +7,18 @@
 #   family-stage-release  registers and deregisters task definitions of the family `family`, points that one service at
 #                         one of them, and passes only that task's two roles. It reads what it needs for that, no logs.
 #
-# Neither reads a secret, Terraform's state or the database, and neither is in the production account. Staging's outside
+# Neither can itself read a secret, Terraform's state or the database, and neither is in the production account. Staging's outside
 # alarms (family-outside.tf) are in this repository's own account, where nextjs-dev-role reads them already.
 #
 # What IAM can't rule out: whoever says what a task runs can have it use what that task is given. So family-stage-release
-# reaches staging's secrets INDIRECTLY, through a task definition of its own. Its principals can take `family-terraform`
-# already, so it adds nobody new; it isn't a role to give to anyone who may not see those secrets. DeregisterTaskDefinition
-# takes no resource (AWS's service authorization reference): in this account it covers every family, and `family` is the only one.
+# reaches what staging's task can INDIRECTLY, through a task definition of its own: its secrets, its database, its mail. Its
+# principals can take `family-terraform` already, so it adds nobody new; it isn't a role to give to anyone who may not see
+# those secrets. Two more limits of IAM (AWS's service authorization reference): DeregisterTaskDefinition takes no resource,
+# so it covers every family in this account, and `family` is the only one; and UpdateService on that one service can also
+# change its count, its deployment settings and its network.
 #
-# TRUST: nextjs-dev-role, granted by nextjs-dev-fcvm-parity.tf. That is the owner's nextjs-ct container alone: every member
-# container's session denies sts:AssumeRole (nextjs-ct-user-data.tf, OwnerOnlyRoles).
+# TRUST: nextjs-dev-role, granted by nextjs-dev-fcvm-parity.tf. That is the owner's nextjs-ct container and the host it runs
+# on: every member container's session denies sts:AssumeRole (nextjs-ct-user-data.tf, OwnerOnlyRoles).
 
 locals {
   family_stage_operator = {
@@ -66,7 +68,7 @@ locals {
       Condition = { ArnEquals = { "ecs:cluster" = local.family_stage_cluster } }
     },
     {
-      # Neither takes a resource. A task definition names its secrets; it doesn't hold them.
+      # Neither takes a resource. A task definition only names its `secrets`; its plain `environment` values can be read.
       Sid       = "ReadTaskDefinitions"
       Effect    = "Allow"
       Action    = ["ecs:DescribeTaskDefinition", "ecs:ListTaskDefinitions"]
@@ -118,8 +120,8 @@ locals {
         Action   = "ecs:UpdateService"
         Resource = "${local.family_stage_ecs}:service/family/family"
         Condition = {
-          ArnLikeIfExists = { "ecs:task-definition" = "${local.family_stage_ecs}:task-definition/family:*" }
-          BoolIfExists    = { "ecs:enable-execute-command" = "false" }
+          ArnLikeIfExists      = { "ecs:task-definition" = "${local.family_stage_ecs}:task-definition/family:*" }
+          StringEqualsIfExists = { "ecs:enable-execute-command" = "false" }
         }
       },
       {
