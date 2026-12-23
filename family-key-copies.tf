@@ -40,9 +40,9 @@ module "family_key_copies_stage" {
     # dolphin-labs services/identity signs the copier's tokens with this subject, and the broker's with another.
     subject = "family-identity-stage:copier"
   }
-  # modules/family-alerts' topic in the staging account. It is made there first: an alarm that names a topic that isn't there tells
-  # nobody.
-  alarm_topic_arn = "arn:aws:sns:${var.aws_region}:${module.family_account.account_id}:family-alerts"
+  # The staging account's own way to the owner. While that is off this is null, and the module refuses the plan: an alarm that
+  # names no topic tells nobody.
+  alarm_topic_arn = one(module.family_staging_alerts[*].ingress_topic_arn)
   armed           = var.family_key_copies_stage_armed
   depends_on      = [module.family_account, aws_organizations_organization.security]
 }

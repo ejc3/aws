@@ -173,3 +173,9 @@ run "a_topic_of_another_account_is_refused" {
   variables { alarm_topic_arn = "arn:aws:sns:us-west-1:444455556666:family-alerts" }
   expect_failures = [var.alarm_topic_arn]
 }
+
+run "no_topic_no_copies" {
+  command = plan
+  variables { alarm_topic_arn = null }
+  expect_failures = [var.alarm_topic_arn]
+}

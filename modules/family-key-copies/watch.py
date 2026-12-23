@@ -106,14 +106,15 @@ def late_deletions(objects, now):
 
 
 def restorable_hours(objects, now):
-    """Since when a restore has nothing new to go by: the newest whole set, and the newest object that says its generation serves,
-    which the service writes again after every set. None at all is as bad as an old one."""
-    dates = {"set": [], "serves": []}
+    """How long ago a generation last had both: a whole set, and the object that says it serves, which the service writes again
+    after every set. A restore that was given up leaves a set and no such object, and that quiets nothing. None is as bad as old."""
+    newest = {}
     for name, _, date, marker in objects:
-        kind = name.split("/")[2:3]
-        if not marker and name.startswith("copies/") and kind[0] in dates:
-            dates[kind[0]].append(date)
-    return max(min(((now - date) / timedelta(hours=1) for date in found), default=9999) for found in dates.values())
+        parts = name.split("/")
+        if not marker and parts[0] == "copies" and parts[2] in ("set", "serves"):
+            kinds = newest.setdefault(parts[1], {})
+            kinds[parts[2]] = max(kinds.get(parts[2], date), date)
+    return min(((now - min(kinds.values())) / timedelta(hours=1) for kinds in newest.values() if len(kinds) == 2), default=9999)
 
 
 def inventory(s3, bucket, source, now):

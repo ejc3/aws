@@ -218,8 +218,8 @@ It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switch
 
 Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days, and keeps the last
 whole daily set up to 20 days when no new one arrives. The watcher, every hour, looks with other code and another role
-whether that happens, and compares its own listing with S3's inventory. Their alarms go to the account's `family-alerts`
-topic (`modules/family-alerts`), which has to exist first.
+whether that happens, and compares its own listing with S3's inventory. Their alarms go to the staging account's
+`family-alerts` topic (`family-staging-alerts.tf`), so `family_staging_alerts_enabled` has to be on first.
 
 **Don't switch it on, or have the service write, before the recovery key is here.**
 

@@ -27,12 +27,6 @@ locals {
   }
 }
 
-# An alarm may name a topic that isn't there, and then tells nobody. This fails the plan instead.
-data "aws_sns_topic" "alarms" {
-  provider = aws.copies
-  name     = element(split(":", var.alarm_topic_arn), 5)
-}
-
 resource "aws_cloudwatch_metric_alarm" "quiet" {
   provider            = aws.copies
   alarm_name          = "${local.prefix}-quiet"

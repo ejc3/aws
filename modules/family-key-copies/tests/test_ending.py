@@ -315,6 +315,15 @@ class WatchTests(unittest.TestCase):
             del b.objects[version]
         self.assertGreater(look(b)["NewestSetHours"], 26)
 
+    def test_a_restore_that_was_given_up_quiets_nothing(self):
+        b = Bucket()
+        b.whole_set(1, 9, days(5))
+        b.serves(days(5))
+        b.whole_set(10, 19, hours(1), g=G2)
+        self.assertEqual(look(b)["NewestSetHours"], 120)
+        b.serves(hours(1), g=G2)
+        self.assertEqual(look(b)["NewestSetHours"], 1)
+
     def test_lifecycle_has_the_days_that_a_working_rule_needs(self):
         b = self.healthy()
         b.put("canary/20261101", days(28) - hours(1))
