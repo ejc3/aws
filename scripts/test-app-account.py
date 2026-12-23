@@ -256,7 +256,10 @@ class ProductionAccountTests(unittest.TestCase):
 
     def test_budget_alert_is_production_only(self):
         self.assertRegex(block('module "family_prod_account"', PRODUCTION), r'monthly_budget_usd\s+= 150')
-        self.assertNotIn('monthly_budget_usd', block('module "family_backup_account"', PRODUCTION))
+        # the backup account's comes with its alerts, and with a recipient
+        backup = block('module "family_backup_account"', PRODUCTION)
+        self.assertRegex(backup, r'monthly_budget_usd\s+= var\.family_backup_alerts_enabled \? 10 : null\n')
+        self.assertRegex(backup, r'budget_email\s+= local\.browser_manager_owner\n')
         self.assertIn('to   = aws_budgets_budget.monthly[0]', ACCOUNT)
 
     def test_audit_encryption_accepts_exact_accounts_without_config_access(self):
@@ -386,6 +389,14 @@ class ProductionIngressTests(unittest.TestCase):
         self.assertRegex(tunnel, r'api_path_regex\s+= "\^/\(family/v1/\|healthz\$\)"')
         self.assertRegex(tunnel, r'denied_path_regex\s+= "\^/family/\(native\|zero\)/"')
         self.assertNotIn("production_tunnel", block('module "family_backup_account"', PRODUCTION))
+        # the sync server's own tunnel: its token goes to one secret, in the production account, and no address leads there yet
+        self.assertRegex(ingress, r'family_production_sync_host\s+= "family-live\.dolphin-labs\.dev"')
+        self.assertRegex(tunnel, r"sync_hostname\s+= local\.family_production_sync_host")
+        sync = (MOD / "production-sync.tf").read_text()
+        self.assertEqual(sync.count("cloudflared_token.production_sync[0].token"), 1)
+        self.assertEqual(len(re.findall(r"provider\s+= aws\.app", sync)), 2)
+        self.assertNotRegex(sync, r'resource "cloudflare_(dns_record|zero_trust_access)')
+        self.assertNotIn("api_port", sync)
 
 
 if __name__ == "__main__":
