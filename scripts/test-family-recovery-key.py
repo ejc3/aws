@@ -244,7 +244,7 @@ class RecoveryKeyTests(unittest.TestCase):
         self.assertEqual(re.findall(r"target_id\s+= (\S+)", main), ["var.account_id"])
         self.assertEqual(main.count("aws_organizations_policy.outsiders.id"), 1)
         self.assertRegex(main, r"\n  key_arn\s+= aws_kms_key\.recovery\.arn\n")  # the test's own ARN stands for this one
-        # its id leaves the module only for the watcher's list, and nothing attaches it anywhere else
+        # its id leaves the module only for the watcher's list, and no attachment in the root takes one from there
         for path in ROOT.glob("*.tf"):
             for attachment in re.findall(r'^resource "aws_organizations_policy_attachment" "\w+" \{\n(.*?)^\}', path.read_text(), re.M | re.S):
                 self.assertNotRegex(attachment, r"organization_policies|family_watch_rules|family_recovery_key", path.name)
