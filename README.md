@@ -564,10 +564,12 @@ API and one for the sync server, so that a release of one doesn't interrupt the
 other. Their `TUNNEL_TOKEN`s go to `family-prod/prod/tunnel` and
 `family-prod/prod/sync-tunnel` in the production account.
 Once the secret versions exist, the `ingress` object in `/infra/family-prod`
-contains the two declared hostnames and secret names only. The designated production
-jumpbox uses the secret name for the app stack's reviewed
-`production.tunnel_secret_name` input (O3). The app stack grants its task
-execution role access to that secret. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
+contains the two declared hostnames and secret names only. The app stack (O3) takes
+both secret names and runs a connector for each: `ingress.tunnel_secret_name` is its
+reviewed `production.tunnel_secret_name` input, and `ingress.sync_tunnel_secret_name`
+is the sync service's. It grants its task execution roles access to those secrets.
+**The switch waits until the app stack has the second connector** (dolphin-labs-hq/dolphin-labs#8006): with
+only the first, no client could sync, since the API's tunnel carries no sync connection. [Family production checklist](https://github.com/dolphin-labs-hq/dolphin-labs/blob/main/docs/family/PRODUCTION.md#10-the-checklist-in-order)
 
 On `family-api.dolphin-labs.dev`, the first matching rule sends `/family/v1/`
 and `/healthz` to the API. Every other path is a 404, and so is one that isn't in its plain form
@@ -597,10 +599,12 @@ After it, from networks outside the cloud, over IPv4 and over a real IPv6 addres
 - another name under `dolphin-labs.dev` still asks for the previews' sign-in;
 - more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
 
-Before the website's sign-in opens in production, it gets a way of its own to the API: its Worker calls the same paths for all its visitors, and
-they can share one count. Staging's website shares one from the day of the switch.
+The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
+by which the API knows the visitor. So before the website's sign-in opens in production, those calls get a path of their own under `/family/v1/` that the API
+serves only with that signature. Staging's website shares one count from the day of the switch.
 
-To close it again: the switch off. The records go, and the data stays.
+To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
+whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
 
 Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets
