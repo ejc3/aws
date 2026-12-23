@@ -290,6 +290,7 @@ const hub = ({ before = {}, after = {}, moved = "0", fails } = {}) => {
     asked.push(`${url} ${query}`);
     if (fails && url.includes(fails)) return failed("example 403");
     const which = /[?&]status=([a-z_]+)/.exec(url)?.[1];
+    if (query.includes('"completed"')) return ok("0\n"); // the one that runs is far down the list
     return ok(`${which ? ((state.loaded ? after : before)[which] ?? 0) : moved}\n`);
   };
   const run = (status) => () => ((state.loaded = true), { status });
@@ -299,11 +300,22 @@ const hub = ({ before = {}, after = {}, moved = "0", fails } = {}) => {
 /** In the order that a run goes through them. */
 const STATES = ["requested", "waiting", "pending", "queued", "in_progress"];
 
+test("a deploy between two of its jobs, back from running to waiting, is seen by the first question", () => {
+  const asked = [];
+  let loaded = false;
+  // running whenever a waiting one is asked for, and waiting whenever a running one is
+  const ask = ([url, , query]) => (asked.push(url), ok(query.includes('"completed"') ? "1\n" : "0\n"));
+  assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask), /run is going on.*nothing was loaded/);
+  assert.equal(loaded, false);
+  assert.equal(asked.length, 1);
+});
+
 test("a deploy that moves on while it is asked for is not missed", () => {
   // it goes one state further with each question, from wherever it is
   for (let start = 0; start < STATES.length; start++) {
     let at = start;
-    const ask = ([url]) => {
+    const ask = ([url, , query]) => {
+      if (query.includes('"completed"')) return ok("0\n");
       const here = url.includes(`status=${STATES[Math.min(at++, STATES.length - 1)]}&`);
       return ok(`${here ? 1 : 0}\n`);
     };

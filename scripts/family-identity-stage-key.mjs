@@ -121,12 +121,15 @@ const knows = (check, name) =>
   check.split("\n").some((line) => line === `const ${name} = "${name}";` || (/^\s*mayHold: \[/.test(line) && line.includes(`"${name}"`)));
 
 /**
- * Why it can't be ruled out that a deploy is running, or null. By state: a run that is started again keeps its old place in the list. In the
- * order that a run goes through them, so one that moves on between two questions is seen at the later one.
+ * Why it can't be ruled out that a deploy is running, or null. First the newest runs in one question: between two of its jobs a run may
+ * go back from running to waiting, and one question sees it wherever it is. Then by state, since a run that is started again keeps its
+ * old place in the list, which may be further down.
  */
 function deploying(ask) {
-  for (const state of ["requested", "waiting", "pending", "queued", "in_progress"]) {
-    const runs = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?status=${state}&per_page=1`, "--jq", ".total_count"]);
+  const newest = ["per_page=100", '[.workflow_runs[] | select(.status != "completed")] | length'];
+  const states = ["requested", "waiting", "pending", "queued", "in_progress"].map((state) => [`status=${state}&per_page=1`, ".total_count"]);
+  for (const [which, count] of [newest, ...states]) {
+    const runs = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?${which}`, "--jq", count]);
     if (runs.status !== 0) return `could not see whether a deploy is running: ${runs.stderr.trim()}`;
     if (runs.stdout.trim() !== "0") return `a ${DEPLOY} run is going on: wait for its end`;
   }
