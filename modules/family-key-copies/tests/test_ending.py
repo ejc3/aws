@@ -145,9 +145,7 @@ class PurgeTests(unittest.TestCase):
         self.assertEqual(watch.overdue(watch.listing(b, "b"), b.now + days(3)), 0)
         b.now += days(21)
         run(b)
-        self.assertEqual(set(b.objects), {newest})
-        run(b)
-        self.assertEqual(b.objects, {})  # and only one run longer than the last set
+        self.assertEqual(b.objects, {})  # and not a run longer than the last set, or the watcher would call it overdue
         b.serves(days(13))
         self.assertEqual(watch.overdue(watch.listing(b, "b"), b.now), 1)
 

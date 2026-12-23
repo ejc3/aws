@@ -64,10 +64,10 @@ def is_kept(name, kept):
     return False
 
 
-def newest_serves(copies):
-    """The newest object that says a generation serves, for each that still has a whole set. It holds no key, and without it no
-    restore takes the generation, so it goes with the last set and not before."""
-    whole = {found[1] for name, _, _, marker in copies if not marker and (found := SET.fullmatch(name))}
+def newest_serves(copies, staying):
+    """The newest object that says a generation serves, for each that keeps a whole set after this run. It holds no key, and
+    without it no restore takes the generation, so it goes with the last set, in the same run."""
+    whole = {found[1] for copy in copies if not copy[3] and staying(copy) and (found := SET.fullmatch(copy[0]))}
     newest = {}
     for name, version, date, marker in copies:
         found = SERVES.fullmatch(name)
@@ -78,10 +78,15 @@ def newest_serves(copies):
 
 def due(s3, bucket, now):
     copies = list(listed(s3, bucket, COPIES))
-    kept, serving = sets_to_keep(copies, now), newest_serves(copies)
-    # A marker hides a copy and holds none. A name this doesn't know ends like any other copy.
-    ending = [c for c in copies if now - c[2] > COPY_ENDS and c[1] not in serving
-              and (c[3] or now - c[2] > NOTHING_AFTER or not is_kept(c[0], kept))]
+    kept = sets_to_keep(copies, now)
+
+    def staying(copy):
+        # A marker hides a copy and holds none. A name this doesn't know ends like any other copy.
+        name, _, date, marker = copy
+        return now - date <= COPY_ENDS or not marker and now - date <= NOTHING_AFTER and is_kept(name, kept)
+
+    serving = newest_serves(copies, staying)
+    ending = [c for c in copies if not staying(c) and c[1] not in serving]
     ending += [r for r in listed(s3, bucket, RECORDS) if now - r[2] > RECORD_ENDS]
     return ending, kept
 
