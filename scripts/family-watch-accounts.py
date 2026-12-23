@@ -55,7 +55,7 @@ SHOWN, TARGETS = 15, 5
 CAN_CHANGE_ALL = "which can change everything"
 SSO_ROLE = "AWSReservedSSO_"  # a role that IAM Identity Center makes for people it lets in
 SSO_ITSELF = ":role/aws-service-role/sso.amazonaws.com/"
-REPORTS_ALLOWED = {"BOUNCE", "COMPLAINT", "DELIVERY_DELAY"}  # what a report about sent mail may be about: that it didn't arrive
+REPORTS_ALLOWED = {"BOUNCE", "COMPLAINT"}  # what a report about sent mail may be about
 READS = ("BatchGet", "Describe", "Get", "List", "Lookup", "Search")
 UNNAMED = "(AWS's record doesn't say which)"
 

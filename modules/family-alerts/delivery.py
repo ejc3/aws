@@ -25,8 +25,8 @@ CATEGORIES = {
     **{f"family-{environment}-key-copies-{name}": words for environment in ("stage", "prod") for name, words in KEY_COPIES.items()},
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
+    "family-staging-backup-stale": "The database's backup is old, or nothing is checking it",
     "family-staging-mail-bounced": "Sign-in codes are bouncing",
-    "family-staging-mail-delayed": "Sign-in codes are delayed",
     # The app's own alarms (dolphin-labs apps/family/infra/modules/app/alarms.tf).
     **{f"family-{env}-{name}": words for env in ("staging", "prod") for name, words in (
         ("task-stopped", "A server task stopped"),
