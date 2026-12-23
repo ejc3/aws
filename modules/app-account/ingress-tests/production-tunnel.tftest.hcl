@@ -17,8 +17,8 @@ variables {
     hostname           = "family-sync-stage.example.com"
     access_team_domain = "https://example-team.cloudflareaccess.com"
     access_aud         = "example-audience"
-    tunnel_token       = "example-token"
   }
+  stage_tunnel_token = "example-token"
 }
 
 run "staging_keeps_its_token_and_pointer_in_the_account" {
@@ -38,14 +38,20 @@ run "staging_keeps_its_token_and_pointer_in_the_account" {
     )
     error_message = "Staging retains its original secret and pointer."
   }
+  # The root shows the pointer in an output, and Terraform stops every plan at one that holds something sensitive.
+  assert {
+    condition     = !issensitive(local.pointer) && !issensitive(local.pointer.stage) && issensitive(aws_secretsmanager_secret_version.tunnel[0].secret_string)
+    error_message = "The pointer can be shown, and the token can't."
+  }
 }
 
 run "dormant_production_routes_and_pointer" {
   command = plan
 
   variables {
-    app        = "family-prod"
-    stage_host = null
+    app                = "family-prod"
+    stage_host         = null
+    stage_tunnel_token = null
     production_tunnel = {
       cloudflare_account_id = "0123456789abcdef0123456789abcdef"
       hostname              = "family-api.example.com"

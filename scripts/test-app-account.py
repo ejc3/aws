@@ -344,10 +344,10 @@ class StageTests(unittest.TestCase):
         output = block('output "tunnel_token"', HOST_OUT)
         self.assertIn("value     = data.cloudflare_zero_trust_tunnel_cloudflared_token.stage.token", output)
         self.assertIn("sensitive = true", output)
-        self.assertIn("tunnel_token       = module.family_stage_host.tunnel_token", FAMILY)
-        self.assertEqual(STAGE.count("var.stage_host.tunnel_token"), 1)
+        self.assertIn("stage_tunnel_token = module.family_stage_host.tunnel_token", FAMILY)
+        self.assertEqual(STAGE.count("var.stage_tunnel_token"), 1)
         self.assertIn('name                    = "${var.app}/nonprod/tunnel"', secret)
-        self.assertIn("secret_string = jsonencode({ TUNNEL_TOKEN = var.stage_host.tunnel_token })", version)
+        self.assertIn("secret_string = jsonencode({ TUNNEL_TOKEN = var.stage_tunnel_token })", version)
         self.assertNotIn("token", OUT)
 
 
@@ -482,8 +482,11 @@ class StageHostMoveTests(unittest.TestCase):
         left = [a for path in sorted(MOD.glob("*.tf")) for a in declared(path.read_text())]
         self.assertEqual([a for a in left if not re.search(r"\.(production|sender\w*)$", a)], [])
         call = block("stage_host = {", block('module "family_account"', FAMILY))
-        for key in ("hostname", "access_team_domain", "access_aud", "site_access_aud", "tunnel_token"):
+        for key in ("hostname", "access_team_domain", "access_aud", "site_access_aud"):
             self.assertRegex(call, rf"(?m)^\s+{key}\s+= module\.family_stage_host\.{key}$")
+        # A sensitive value among them would make the whole pointer sensitive, and every plan stop at the root's output of it.
+        self.assertNotIn("tunnel_token", call)
+        self.assertNotIn("sensitive", block('output "family_terraform"', FAMILY))
 
     def test_the_sync_path_has_one_definition_for_both_tunnels(self):
         link = HOST_MOD / "sync-path.tf"

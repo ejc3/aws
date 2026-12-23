@@ -65,8 +65,8 @@ module "family_account" {
     access_team_domain = module.family_stage_host.access_team_domain
     access_aud         = module.family_stage_host.access_aud
     site_access_aud    = module.family_stage_host.site_access_aud
-    tunnel_token       = module.family_stage_host.tunnel_token
   }
+  stage_tunnel_token = module.family_stage_host.tunnel_token
   # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
   # the Family account from sign-in@ this subdomain; its task role may send from that address only.
   email_sender = local.family_email_sender

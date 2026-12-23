@@ -112,9 +112,20 @@ variable "stage_host" {
     access_team_domain = string
     access_aud         = string
     site_access_aud    = optional(string)
-    tunnel_token       = string
   })
   default = null
+}
+
+# Apart from stage_host: a sensitive value in there makes Terraform take the whole pointer for sensitive, and every plan then stops
+# at the output that shows it.
+variable "stage_tunnel_token" {
+  type      = string
+  sensitive = true
+  default   = null
+  validation {
+    condition     = (var.stage_tunnel_token == null) == (var.stage_host == null)
+    error_message = "A staging host comes with its connector's token, and the token with the host."
+  }
 }
 
 # The app's sending domain (optional, email.tf): an SES identity in the app's account for `domain` (a

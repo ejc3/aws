@@ -24,5 +24,5 @@ resource "aws_secretsmanager_secret_version" "tunnel" {
   count         = local.stage_on ? 1 : 0
   provider      = aws.app
   secret_id     = aws_secretsmanager_secret.tunnel[0].id
-  secret_string = jsonencode({ TUNNEL_TOKEN = var.stage_host.tunnel_token })
+  secret_string = jsonencode({ TUNNEL_TOKEN = var.stage_tunnel_token })
 }
