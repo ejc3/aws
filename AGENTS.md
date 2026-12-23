@@ -2039,6 +2039,31 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   DynamoDB replicas). A new Dolphin region is added to `local.dolphin_security_regions`, which
   extends monitoring and the policy together.
 
+### Family's production in the Dolphin account (dolphin-family-names.tf)
+
+Family's production is to run in the Dolphin account (dolphin-labs `docs/family/DOLPHIN-ACCOUNT.md`), where anyone on the dev boxes can be
+an administrator. Rules from this account keep them out. This file is the first part, before anything of production's exists there:
+
+- **What is named `family-prod*` is for roles named `family-prod-*` alone** (a service control policy on the Dolphin account). Only
+  `family-prod-app-terraform` makes or changes such a role. Reading a role stays open, since this account's plans read them.
+- **Only the jumpbox takes on a `family-prod-*` role** (a resource control policy, so it holds whatever the role trusts). The set-up role
+  `OrganizationAccountAccessRole` can be taken on from this account alone, not by the dev boxes' roles, and nobody in the Dolphin account
+  changes it.
+- **Never exempt another role from either policy.** A service role that production needs is let in by name, in the change that makes it.
+- **It isn't all.** Networks, databases and keys are known by ids, and account-wide settings and mail by neither. They come before
+  production holds data. Service-linked roles are bound by no such rule.
+- **To change `family-prod-app-terraform` itself,** apply as that role, or take the names policy off for that one apply: the set-up role
+  is refused from the first apply on.
+- **Before the first apply:** what #1511 asks about the set-up role. The policy freezes it as it is.
+- **After an apply, from a dev box as `dolphin-terraform`,** each of these must be refused. None does harm if it is not:
+  1. `aws iam create-role --role-name family-prod-decoy` with a trust in nobody (`"Effect":"Deny"`); delete it if it was made.
+  2. `aws dynamodb create-table` for a table `family-prod-decoy`; the same.
+  3. `aws iam update-assume-role-policy` on the set-up role **with the document it has already** (`aws iam get-role`).
+  4. `aws sts assume-role` of the set-up role and of `family-prod-app-terraform`.
+  And from the jumpbox: taking on both still works, and the next plan of this repository is empty.
+- **Tests,** in `drift.yml`: `scripts/test-dolphin-family-names.py` decides each request against the rendered policies, offline, and takes
+  each rule out once to see that it is needed.
+
 ### The constellation account (constellation-account.tf)
 
 ejc3/constellation (private) gets a member account of its own, `constellation`, in OU `Constellation` at the org root, built

@@ -104,6 +104,9 @@ jobs:
           terraform -chdir=modules/fcvm-fleet-region init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/fcvm-fleet-region test -no-color
 
+      - name: "Dolphin: what is named family-prod is for Family's production roles, which only the jumpbox takes on (rendered policies, offline)"
+        run: python3 -S -B scripts/test-dolphin-family-names.py
+
       - name: "Family key locks: who may read, write, list or keep a lock (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-locks.py
 

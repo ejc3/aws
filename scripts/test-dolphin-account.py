@@ -172,6 +172,20 @@ class DolphinBootstrapTests(unittest.TestCase):
                 self.assertNotIn("local.dolphin_account_id", text, path.name)
                 self.assertNotRegex(text, r'Principal|sts:AssumeRole|"Allow"', path.name)
                 continue
+            if path.name == "dolphin-family-names.tf":
+                # It refuses, and lets the Dolphin account do nothing here (test-dolphin-family-names.py). The one role it makes
+                # is in the Dolphin account and trusts this one's jumpboxes; the rest are organization policies on that account.
+                text = path.read_text()
+                self.assertEqual(text.count("aws_organizations_account.dolphin.id"), 3, path.name)  # the inputs, two targets
+                self.assertEqual(text.count("aws_organizations_account.dolphin"), 3, path.name)
+                self.assertNotIn("local.dolphin_account_id", text, path.name)
+                self.assertEqual(sorted(re.findall(r'^(?:resource|data|module) "(\S+?)"', text, re.M)),
+                                 ["aws_iam_role"] + ["aws_organizations_policy"] * 2 + ["aws_organizations_policy_attachment"] * 2)
+                role = block(text, 'resource "aws_iam_role" "dolphin_family_production"')
+                self.assertRegex(role, r"provider\s+= aws\.dolphin\n")
+                self.assertEqual(re.findall(r'"Allow"', text), ['"Allow"'])
+                self.assertIn("Principal = { AWS = aws_iam_role.jumpbox_admin[0].arn }", role)
+                continue
             if path.name == "costume-copy-trial.tf":
                 # The trial copy (#1212, temporary) makes nothing in the management account: every resource is in one of
                 # the two member accounts. The id names its buckets there and that account's own administration role, and

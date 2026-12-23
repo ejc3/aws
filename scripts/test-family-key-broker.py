@@ -112,7 +112,7 @@ def condition_holds(op, key, expected, request):
         return actual is None or actual in as_list(expected)
     if op == "StringNotEquals":
         return actual is None or actual not in as_list(expected)
-    if op == "ArnNotEquals":
+    if op in ("ArnNotEquals", "ArnNotLike"):
         return actual is None or not any(fnmatchcase(actual, e) for e in as_list(expected))
     raise AssertionError(f"unmodelled operator {op}")
 
