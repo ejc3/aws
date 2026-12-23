@@ -10,7 +10,9 @@
 # It takes a wrong label away at once. It gives one only to a Mac that dolphin-labs' mac-ready.yml has passed for that
 # label on `main` in the last 24 hours: otherwise it starts that check, a few minutes on the Mac itself, and exits 3;
 # run it again when the check is over. A Mac without what a label's jobs need fails them in seconds, so it is free
-# again at once and takes the next: macrun-unit-17 failed 8 in its first hour (#1468).
+# again at once and takes the next: macrun-unit-17 failed 8 in its first hour (#1468). The check also fails a Mac whose
+# selected Xcode is not the one dolphin-labs' workflows name, so a listed Mac on another Xcode keeps the labels it has
+# and gets a lost one back only once its Xcode is that one.
 #
 # The listeners (owner, 2026-11-27: "MacBook Pro can be used for Mac testing", dolphin-labs #2650):
 #   mini-4               the Mac mini's CI VM `ci` (scripts/mac-vm-setup.sh), which also keeps `mini-simulator`
@@ -124,25 +126,38 @@ for entry in "${MANAGED[@]}"; do
   done
 done
 
-for entry in "${MANAGED[@]}"; do
-  label=${entry%%:*}
-  holders=" ${entry#*:} "
-  changed=0
+# wrong <entry of MANAGED>: a line for each runner whose label is wrong, "add" or "remove" before its row of $runners.
+wrong() {
+  local holders=" ${1#*:} " label=${1%%:*} id name labels holds
   while IFS=$'\t' read -r id name labels; do
     [[ -n $id ]] || continue
-    [[ $id =~ ^[1-9][0-9]*$ ]] || { echo "unexpected runner id $id" >&2; exit 1; }
+    [[ $id =~ ^[1-9][0-9]*$ ]] || { echo "unexpected runner id $id" >&2; return 1; }
     holds=false
     [[ ",$labels," == *",$label,"* ]] && holds=true
     if [[ $holders == *" $name "* && $holds == false ]]; then
-      changed=1
-      ready "$id" "$name" "$labels" "$label" || continue
-      act "$name: add $label" -X POST "orgs/$CI_ORG/actions/runners/$id/labels" -f "labels[]=$label"
+      printf 'add\t%s\t%s\t%s\n' "$id" "$name" "$labels"
     elif [[ $holders != *" $name "* && $holds == true ]]; then
-      act "$name: remove $label (not listed for it)" -X DELETE "orgs/$CI_ORG/actions/runners/$id/labels/$label"
-      changed=1
+      printf 'remove\t%s\t%s\t%s\n' "$id" "$name" "$labels"
     fi
   done <<<"$runners"
-  [[ $changed == 1 ]] || echo "   $label: on${holders% } and no other runner, as it should be"
+}
+
+# Every wrong label goes before one is given: a check that cannot be started stops the giving, never the taking away.
+for what in remove add; do
+  for entry in "${MANAGED[@]}"; do
+    label=${entry%%:*}
+    rows=$(wrong "$entry")
+    [[ -n $rows || $what == add ]] || echo "   $label: on ${entry#*:} and no other runner, as it should be"
+    while IFS=$'\t' read -r todo id name labels; do
+      [[ $todo == "$what" ]] || continue
+      if [[ $what == remove ]]; then
+        act "$name: remove $label (not listed for it)" -X DELETE "orgs/$CI_ORG/actions/runners/$id/labels/$label"
+      else
+        ready "$id" "$name" "$labels" "$label" || continue
+        act "$name: add $label" -X POST "orgs/$CI_ORG/actions/runners/$id/labels" -f "labels[]=$label"
+      fi
+    done <<<"$rows"
+  done
 done
 
 if [[ $waiting == 1 ]]; then

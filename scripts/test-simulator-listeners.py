@@ -180,6 +180,15 @@ class SimulatorListeners(unittest.TestCase):
             self.assertEqual((result.returncode, calls), (1, []), refused)
             self.assertIn("no label was given", result.stderr)
 
+    def test_a_check_that_cannot_be_started_does_not_keep_a_wrong_label_on(self):
+        # The wrong label is a later one in the list than the one that waits for a check.
+        runners = self.without("ios-simulator")
+        runners[1] = runner(703, "mini-3", "ios-simulator", "ios-fast", "ios-pool")
+        for refused in ("actions/workflows/mac-ready.yml/runs", "actions/workflows/mac-ready.yml/dispatches"):
+            result, calls = self.run_script(runners, refused="repos/dolphin-labs-hq/dolphin-labs/" + refused)
+            self.assertEqual((result.returncode, calls),
+                             (1, ["-X DELETE orgs/dolphin-labs-hq/actions/runners/703/labels/ios-pool --silent"]), refused)
+
     def test_it_never_touches_a_label_it_does_not_manage(self):
         runners = [dict(r) for r in self.RIGHT]
         runners[0] = runner(717, "mini-4", "ios-pool", "ios-simulator", "ios-audio", "ios-fast")  # gww-ios, mini... gone
