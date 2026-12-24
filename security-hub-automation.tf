@@ -122,9 +122,9 @@ locals {
   ]
 
   # EC2.18 / EC2.19 (open to the internet) on exactly the groups that open SSH (22) and Eternal Terminal (2022; on the
-  # Next.js box's group also 2023, Connor's container's) to the world, by design TODAY: key-only SSH is one of the fleet's
+  # Next.js box's group also 2023-2025, Connor's, Colin's, and Colton's containers') to the world, by design TODAY: key-only SSH is one of the fleet's
   # two ways in. A new or other group opened to the internet still alerts. The suppression is per group, not per port, so
-  # the test pins these groups' public ports to 22 and 2022 (and that one 2023).
+  # the test pins these groups' public ports to 22 and 2022 (and 2023-2025 on nextjs-dev).
   security_hub_open_ssh_rule = {
     name                = "public-ssh-by-design"
     order               = 7

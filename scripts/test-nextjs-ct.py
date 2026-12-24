@@ -429,7 +429,7 @@ class EternalTerminalTests(unittest.TestCase):
     def test_the_build_is_pinned_and_checked_and_each_listed_account_gets_its_own_port(self):
         self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = local\.et_release\.sha256\.aarch64, ports = local\.nextjs_ct_et_ports \}')
         self.assertRegex((ROOT / "jumpbox2-user-data.tf").read_text(), r'aarch64 = "[0-9a-f]{64}"\n\s+x86_64  = "[0-9a-f]{64}"')
-        self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }", CT_USER_DATA)
+        self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023, colin = 2024, colton = 2025 }", CT_USER_DATA)
         provision = (SCRIPTS / "ct" / "provision").read_text()
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)
         self.assertIn(".eternal_terminal.ports[$u]", provision)
@@ -481,7 +481,7 @@ class EternalTerminalTests(unittest.TestCase):
 
     def test_each_port_is_open_in_the_security_group(self):
         sg = (ROOT / "nextjs-dev.tf").read_text()
-        for port in (2022, 2023):
+        for port in (2022, 2023, 2024, 2025):
             self.assertRegex(sg, r"from_port\s+= %d\n\s+to_port\s+= %d\n\s+protocol\s+= \"tcp\"" % (port, port))
 
     def test_the_firewall_forwards_the_port_from_outside_to_that_container_only(self):
