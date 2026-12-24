@@ -71,10 +71,11 @@ If filtering fails, stop before posting. Continue to check other private informa
    after 45 minutes without one): between items, at least every 15 minutes while waiting on CI or a reviewer, and right
    before every push, merge or apply. If a claim ever prints `other`, another session has taken over: stop at once,
    without pushing, merging or applying.
-   **Then, while the issue about taking the merge queue's bypass off dolphin-labs' `main` is open here:**
-   `scripts/dolphin-labs-main-bypass.py settle --issue <its number>`, from ~/aws on `main`, in every run and before anything
-   else. It does nothing unless a trial of that change died in the middle; then it puts the ruleset back as it was. It
-   can't take the bypass off, so it needs nobody's word. If it says that it could not, that goes to the top of the report.
+   **Then the merge queue's bypass on dolphin-labs' `main` (#1625), in every run and before anything else, as long as
+   this paragraph is here, whether that issue is open or closed:** `timeout 300 scripts/dolphin-labs-main-bypass.py settle
+   --issue 1625`, from ~/aws on `main`, with the sign-in that administers dolphin-labs. It does nothing unless the bypass is
+   off and no trial has shown that it may be; then it puts it back. It can't take it off, so it needs nobody's word.
+   **Any exit but 0 goes to the top of the report:** then nobody knows whether that ruleset is as it should be.
 1. **Find work.** Open PRs and issues authored by `ejc3` in `ejc3/aws` and `ejc3/agents-md`:
    `gh pr list -R <repo> --author ejc3 --state open --limit 500` and `gh issue list -R <repo> --author ejc3 --state open
    --limit 500` for each (the default limit is 30). Keep `~/.local/state/pr-watch/state.json`, every item and every `unapplied` entry keyed by `<repo>#<number>` (both

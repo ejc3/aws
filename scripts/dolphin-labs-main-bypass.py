@@ -9,13 +9,15 @@
 Run it on the jumpbox as someone who administers dolphin-labs (`gh`'s own sign-in). N is an issue of ejc3/aws.
 
 The trial. Once a minute it looks at the queue's batches. It puts the bypass back at once when a batch has had its four
-checks green for over 10 minutes and has not landed, when the alarm for a CI controller that is down has an open issue,
-when the repository's owner comments `put it back` on the issue, or when GitHub could not be read for 10 minutes. When
-the time is up it leaves the bypass off only if at least three batches have landed since with their four checks green.
-However it ends, a crash or a signal included, anything but that puts the bypass back.
+checks green for over 10 minutes and has not landed, when an alarm for a CI controller that is down has an open issue,
+when `put it back` is commented on the issue from the repository owner's account, when GitHub could not be read for 10
+minutes, or when somebody else has put it back already. When the time is up it leaves the bypass off only if at least
+three batches have landed since with their four checks green. However it ends, a crash or a signal included, anything but
+that puts the bypass back. The owner and their agents share that account and need not be told apart: the comment only
+brings back what was there before.
 
-If the whole process dies (a kill, a reboot), its comment on the issue still says `running`, with the time of its last
-look. `settle` then puts the bypass back. Without such a comment nothing is taken off. A forged comment can only bring back what is there today.
+If the whole process dies (a kill, a reboot), `settle` puts the bypass back: whenever it is off, and the trial's comment
+on the issue says neither `kept` nor `running` with a sign of life from the last 15 minutes.
 
 It sends the bypass list alone, so no rule can change with it, and reads everything back. `off` refuses a list with anybody
 else on it: that is somebody's decision, not this script's to drop. `on` adds the queue's App whatever else is there, for
@@ -31,6 +33,7 @@ import subprocess
 import sys
 import time
 
+LIMIT = 60  # A call that hangs is one that failed.
 REPOSITORY = "repos/dolphin-labs-hq/dolphin-labs"
 ISSUES = "repos/ejc3/aws/issues"
 NAME = "main-pr-required"
@@ -49,7 +52,9 @@ BLIND = 10 * 60
 NEEDED = 3
 SAY = 5 * 60
 DEAD = 15 * 60
-ALARM = "dolphin-ci-controller-down"
+ALARMS = {"dolphin-ci-controller-down", "dolphin-ci-controller-silent"}
+# What one look costs of GitHub's 5,000 points an hour for GraphQL, measured.
+POINTS = 18
 WORD = "put it back"
 MARK = "<!-- dolphin-labs-main-bypass: {} -->"
 
@@ -63,7 +68,7 @@ BATCH = f"""number state mergedAt headRefName author {{ login }}
         actions: checkSuites(first: 30, filterBy: {{appId: {ACTIONS}}}) {{ nodes {{
           {CHECK % ("preflight", CHECKS[3])} }} }} }} }} }}"""
 SEEN = """query { repository(owner: "dolphin-labs-hq", name: "dolphin-labs") {
-  refs(refPrefix: "refs/heads/merge-queue/", first: 60) { pageInfo { hasNextPage } nodes {
+  refs(refPrefix: "refs/heads/merge-queue/", first: 30) { pageInfo { hasNextPage } nodes {
     associatedPullRequests(first: 1, states: OPEN) { nodes { %s } } } }
   pullRequests(last: 10, states: MERGED, orderBy: {field: UPDATED_AT, direction: ASC}) { nodes { %s } }
   issues(first: 50, states: OPEN, labels: ["alert"], orderBy: {field: CREATED_AT, direction: DESC}) { nodes { title } } } }""" % (BATCH, BATCH)
@@ -82,10 +87,22 @@ class Ended(BaseException):
 
 
 def gh(*args, body=None):
-    done = subprocess.run(["gh", "api", *args], input=json.dumps(body) if body else None, text=True, capture_output=True)
-    if done.returncode:
-        raise Refused(f"gh api {' '.join(args)[:120]}: {done.stderr.strip()[:300]}")
-    return json.loads(done.stdout)
+    said = f"gh api {' '.join(args)[:120]}"
+    try:
+        done = subprocess.run(["gh", "api", *args], input=json.dumps(body) if body else None, text=True, capture_output=True, timeout=LIMIT)
+        if done.returncode:
+            raise Refused(f"{said}: {done.stderr.strip()[:300]}")
+        return json.loads(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as problem:
+        raise Refused(f"{said}: {type(problem).__name__} {str(problem)[:200]}") from problem
+
+
+def tell(text, to=None):
+    """Nobody listening any more is no reason to stop."""
+    try:
+        print(text, file=to or sys.stdout, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 # --- the ruleset -----------------------------------------------------------------------
@@ -103,15 +120,22 @@ def read():
     return path, {field: live[field] for field in FIELDS}
 
 
-def is_queue(actor):
-    return all(actor.get(key) == value for key, value in QUEUE.items())
+def is_queue(actor, keys=("actor_id", "actor_type", "bypass_mode")):
+    return all(actor.get(key) == QUEUE[key] for key in keys)
+
+
+def others(ruleset):
+    return [actor for actor in ruleset["bypass_actors"] if not is_queue(actor, ("actor_id", "actor_type"))]
+
+
+def is_off():
+    return not any(is_queue(actor) for actor in read()[1]["bypass_actors"])
 
 
 def may_go(ruleset):
     """Refuses to take the bypass off a ruleset that would then hold the queue to less than meant, or let others past."""
-    others = [actor for actor in ruleset["bypass_actors"] if not is_queue(actor)]
-    if others:
-        raise Refused(f"others may bypass {NAME} too, and this script knows nothing of them: {json.dumps(others)}")
+    if others(ruleset):
+        raise Refused(f"others may bypass {NAME} too, and this script knows nothing of them: {json.dumps(others(ruleset))}")
     if ruleset["enforcement"] != "active":
         raise Refused(f"{NAME} is {ruleset['enforcement']}, not active")
     if ruleset["target"] != "branch" or "~DEFAULT_BRANCH" not in ruleset["conditions"]["ref_name"]["include"]:
@@ -134,7 +158,7 @@ def change(bypass, write=True):
         may_go(before)
     if there == (bypass == "on"):
         return f"the queue's bypass is already {bypass}; nothing to do"
-    wanted = before["bypass_actors"] + [QUEUE] if bypass == "on" else []
+    wanted = others(before) + [QUEUE] if bypass == "on" else []
     if not write:
         return f"bypass_actors {json.dumps(before['bypass_actors'])} -> {json.dumps(wanted)}; nothing written, add --apply"
     try:
@@ -188,13 +212,14 @@ def look(since, issue):
         raise Refused(f"GitHub's answer has errors: {json.dumps(answer['errors'])[:300]}")
     seen = answer["data"]["repository"]
     if seen["refs"]["pageInfo"]["hasNextPage"]:
-        raise Refused("there are over 60 branches of the queue's: not every batch can be seen")
+        raise Refused("there are over 30 branches of the queue's: not every batch can be seen")
 
     def batches(pulls):
         for one in pulls:
-            ours = (one["author"] or {}).get("login") == "dolphin-labs-merge-queue"
+            if (one["author"] or {}).get("login") != "dolphin-labs-merge-queue" or not one["headRefName"].startswith("merge-queue/batch-"):
+                continue
             green = green_since(one["commits"]["nodes"][0]["commit"])
-            if ours and green and one["headRefName"].startswith("merge-queue/batch-"):
+            if green:
                 yield one, green
 
     merged = batches(seen["pullRequests"]["nodes"])
@@ -203,8 +228,9 @@ def look(since, issue):
     # What it waited before the change says nothing about the change.
     waiting = {one["number"]: max(green, since) for one, green in opened}
     why = None
-    if any(ALARM == one["title"] for one in seen["issues"]["nodes"]):
-        why = f"the alarm {ALARM} has an open issue"
+    ringing = ALARMS & {one["title"] for one in seen["issues"]["nodes"]}
+    if ringing:
+        why = f"the alarm {min(ringing)} has an open issue"
     stamp = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for one in gh(f"{ISSUES}/{issue}/comments?since={stamp}&per_page=100"):
         said = one["body"].strip().lower().rstrip(".!")
@@ -229,50 +255,59 @@ class Note:
         if made["author_association"] != "OWNER":
             raise Refused("`settle` reads the owner's comments only, and this account is not ejc3's: nothing was changed")
 
-    def attempt(self, state, text):
-        """The note never stands in the way of the ruleset."""
-        try:
-            self.write(state, text)
-        except Refused as problem:
-            print(f"the note on the issue was not written: {problem}", file=sys.stderr)
+    def attempt(self, state, text, tries=1):
+        """Whether it was written. The note never stands in the way of the ruleset."""
+        for _ in range(tries):
+            try:
+                self.write(state, text)
+                return True
+            except Exception as problem:
+                tell(f"the note on the issue was not written: {type(problem).__name__} {problem}", sys.stderr)
+            if tries > 1:
+                time.sleep(30)
+        return False
 
 
-def put_back():
-    """Until it is back. Only GitHub being away or a changed list can keep it from that, and then a person has to know."""
-    for _ in range(60):
+def put_back(tries=60):
+    """Until it is back. Only GitHub being away, or an account that may not, can keep it from that, and then a person has to know."""
+    for _ in range(tries):
         try:
             return change("on")
-        except Refused as problem:
-            print(f"NOT BACK YET: {problem}", file=sys.stderr, flush=True)
+        except Exception as problem:
+            tell(f"NOT BACK YET: {type(problem).__name__} {problem}", sys.stderr)
         time.sleep(30)
-    raise Unsettled(f"THE BYPASS COULD NOT BE PUT BACK in 30 minutes: do it by hand, {NAME} in dolphin-labs' settings")
+    raise Unsettled(f"THE BYPASS COULD NOT BE PUT BACK in {tries // 2} minutes: do it by hand, {NAME} in dolphin-labs' settings")
 
 
 def watched(since, until, issue, note):
     """Looks until there is an answer: `(kept, why)`."""
-    landed, seen_at, said_at = set(), since, since
+    landed, seen_at, said_at, first = set(), since, since, {}
     while True:
         now = time.time()
         try:
+            if not is_off():
+                return False, "it was put back by somebody or something else, so what landed since proves nothing"
             new, waiting, why = look(since, issue)
             seen_at = now
             landed |= new
+            # Each try to land may have a check judged and dated anew. What counts is when it was first seen green in one go.
+            first = {n: min(green, first.get(n, green)) for n, green in waiting.items()}
         except Exception as problem:  # A form of GitHub's answer that nobody thought of is no reason to stop looking.
-            print(f"could not look: {type(problem).__name__} {problem}", file=sys.stderr, flush=True)
-            waiting, why = {}, None
+            tell(f"could not look: {type(problem).__name__} {problem}", sys.stderr)
+            why = None
             if now - seen_at > BLIND:
                 return False, "GitHub could not be read for 10 minutes"
         numbers = ", ".join(f"dolphin-labs-hq/dolphin-labs#{n}" for n in sorted(landed)) or "none"
-        stuck = [n for n, green in waiting.items() if now - green > STUCK]
+        stuck = [n for n, green in first.items() if now - green > STUCK]
         if why:
             return False, why
         if stuck:
             return False, f"batch dolphin-labs-hq/dolphin-labs#{stuck[0]} has had its four checks green for over 10 minutes and has not landed"
         # A look that failed decides nothing, and neither does one with a batch still on its way in from before the end.
-        if now >= until and seen_at == now and not any(green < until for green in waiting.values()):
+        if now >= until and seen_at == now and not any(green < until for green in first.values()):
             enough = len(landed) >= NEEDED
             return enough, f"{len(landed)} batches landed with their four checks green ({numbers}), {NEEDED} are needed"
-        print(f"{clock(now)} landed: {len(landed)}, green and open: {len(waiting)}", flush=True)
+        tell(f"{clock(now)} landed: {len(landed)}, green and open: {len(first)}")
         if now - said_at >= SAY:
             said_at = now
             note.attempt("running", f"The bypass is off since {clock(since)} UTC, on trial until {clock(until)}. Last look at {clock(now)}; landed since: {numbers}.")
@@ -294,29 +329,37 @@ def trial(minutes, issue):
         raise Refused("the bypass is off already: is another trial running? `settle` says so")
     if latest(issue)[0] == "running":
         raise Refused(f"the last note on #{issue} says that a trial is running: `settle` first")
+    left = gh("rate_limit")["resources"]["graphql"]["remaining"]
+    if left < 2 * POINTS * min(minutes, 60):
+        raise Refused(f"this account has {left} of GitHub's points left this hour, too few to watch with: wait for the next")
     note = Note(issue)
     since = time.time()
     until = since + minutes * 60
     kept, why = False, "it ended before its first look"
     try:
-        for each in signals:
-            signal.signal(each, ended)
-        # Before the change, so that a process that dies right after it is noticed.
-        note.write("running", f"The bypass comes off now, {clock(since)} UTC, on trial until {clock(until)}. It goes back by itself unless the trial succeeds.")
-        print(change("off"), flush=True)
-        kept, why = watched(since, until, issue, note)
-    except (Exception, Ended) as problem:
-        kept, why = False, f"the trial was cut short: {type(problem).__name__} {problem}"
-        if note.path is None:
-            raise Refused(f"nothing was changed: {why}") from problem
+        try:
+            for each in signals:
+                signal.signal(each, ended)
+            # Before the change, so that a process that dies right after it is noticed.
+            note.write("running", f"The bypass comes off now, {clock(since)} UTC, on trial until {clock(until)}. It goes back by itself unless the trial succeeds.")
+            tell(change("off"))
+            kept, why = watched(since, until, issue, note)
+        except (Exception, Ended) as problem:
+            kept, why = False, f"the trial was cut short: {type(problem).__name__} {problem}"
+            if note.path is None:
+                raise Refused(f"nothing was changed: {why}") from problem
+        finally:
+            for each in signals:
+                signal.signal(each, signal.SIG_IGN)
     finally:
-        for each in signals:
-            signal.signal(each, signal.SIG_IGN)
+        # Of its own, so that a signal in the lines above can't skip it.
         if note.path and not kept:
-            print(put_back(), flush=True)
+            tell(put_back())
     said = "**The bypass stays off.**" if kept else "**The bypass is back as it was.**"
-    note.attempt("kept" if kept else "back", f"{said} {clock(since)} to {clock(time.time())} UTC: {why}.")
-    print(f"{'kept off' if kept else 'put back'}: {why}")
+    written = note.attempt("kept" if kept else "back", f"{said} {clock(since)} to {clock(time.time())} UTC: {why}.", tries=20)
+    tell(f"{'kept off' if kept else 'put back'}: {why}")
+    if kept and not written:
+        raise Unsettled("THE TRIAL SUCCEEDED, but its note could not be written: `settle` will put the bypass back")
     return kept
 
 
@@ -336,12 +379,15 @@ def latest(issue):
 
 def settle(issue):
     state, at = latest(issue)
-    if state != "running":
-        return f"no trial is running (the last one: {state or 'none yet'})"
-    if time.time() - at < DEAD:
+    off = is_off()
+    if state == "running" and time.time() - at < DEAD:
         return f"a trial is running and wrote at {clock(at)} UTC: nothing to do"
-    done = put_back()
-    Note(issue).attempt("back", f"**The bypass is back as it was.** The trial had not written since {clock(at)} UTC, so it counts as dead.")
+    if state == "kept" or state != "running" and not off:
+        return f"no trial is running (the last one: {state or 'none yet'}), the bypass is {'off' if off else 'on'}: nothing to do"
+    # Whoever took it off, and whatever became of the note: nobody has said that it proved good.
+    done = put_back(tries=4)
+    last = f"The trial had not written since {clock(at)} UTC, so it counts as dead." if state == "running" else "It was off, and no trial here had shown that it may be."
+    Note(issue).attempt("back", f"**The bypass is back as it was.** {last}")
     return done
 
 

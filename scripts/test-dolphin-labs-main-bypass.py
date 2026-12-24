@@ -76,6 +76,10 @@ class World:
         self.comments = []
         self.sent = []
         self.before = lambda method, path: None
+        self.points = 5000
+        self.errors = lambda minute: None
+        self.branches = lambda minute: False
+        self.rulesets = [{"id": 28, "name": "merge-queue-batches"}, {"id": 7, "name": "main-pr-required"}]
         self.me = "OWNER"
         module.gh = self.gh
         module.time = self
@@ -107,8 +111,10 @@ class World:
         if path == "graphql":
             pulls = self.pulls(self.minute())
             opened = [one for one in pulls if one["state"] == "OPEN"]
+            if self.errors(self.minute()):
+                return {"data": {"repository": None}, "errors": [{"message": "timeout"}]}
             return {"data": {"repository": {
-                "refs": {"pageInfo": {"hasNextPage": False}, "nodes": [{"associatedPullRequests": {"nodes": [one]}} for one in opened] + [{"associatedPullRequests": {"nodes": []}}]},
+                "refs": {"pageInfo": {"hasNextPage": self.branches(self.minute())}, "nodes": [{"associatedPullRequests": {"nodes": [one]}} for one in opened] + [{"associatedPullRequests": {"nodes": []}}]},
                 "pullRequests": {"nodes": [one for one in pulls if one["state"] == "MERGED"]},
                 "issues": {"nodes": [{"title": title} for title in self.alerts(self.minute())]},
             }}}
@@ -119,14 +125,22 @@ class World:
                 one = self.comments[int(path.rsplit("/", 1)[1]) - 1]
                 one.update(body=body["body"], updated_at=stamp(self.now))
                 return dict(one)
-            return copy.deepcopy([one for one in self.comments]) if "page=2" not in path else []
+            if "since=" in path:
+                since = path.split("since=")[1].split("&")[0]
+                return copy.deepcopy([one for one in self.comments if one["updated_at"] >= since])
+            page = int(path.split("&page=")[1])
+            return copy.deepcopy(self.comments[(page - 1) * 100:page * 100])
+        if path == "rate_limit":
+            return {"resources": {"graphql": {"remaining": self.points}}}
         if method == "PUT":
             assert path == "repos/dolphin-labs-hq/dolphin-labs/rulesets/7", path
             self.sent.append((self.minute(), body))
             self.ruleset.update(body)
             return copy.deepcopy(self.ruleset)
         if "/rulesets?" in path:
-            return [{"id": 28, "name": "merge-queue-batches"}, {"id": 7, "name": self.ruleset["name"]}]
+            # GitHub's own default is 30 a page and the organization's with them.
+            assert path.endswith("/rulesets?includes_parents=false&per_page=100"), path
+            return [{**one, "name": self.ruleset["name"]} if one["id"] == 7 else one for one in self.rulesets]
         assert path == "repos/dolphin-labs-hq/dolphin-labs/rulesets/7", path
         return copy.deepcopy(self.ruleset)
 
@@ -198,6 +212,17 @@ class TheRuleset(Case):
                 self.assertEqual(code, "refused", said)
                 self.assertIn(why, said)
         self.assertEqual((self.world.sent, self.world.comments), ([], []))
+
+    def test_two_rulesets_of_that_name_are_one_too_many(self):
+        self.world.rulesets.append({"id": 8, "name": "main-pr-required"})
+        for what in ("on", "off"):
+            code, said = self.run_it(what)
+            self.assertEqual((code, "found 2" in said), ("refused", True), said)
+
+    def test_the_queue_listed_in_another_mode_is_still_the_queue(self):
+        self.world.ruleset["bypass_actors"] = [{**QUEUE, "bypass_mode": "always"}, OTHER]
+        self.assertEqual(self.run_it("on", "--apply")[0], 0)
+        self.assertEqual(self.world.ruleset["bypass_actors"], [OTHER, QUEUE])
 
     def test_a_key_that_github_adds_to_an_actor_makes_nobody_a_stranger(self):
         self.world.ruleset["bypass_actors"] = [{**QUEUE, "new": 1}]
@@ -276,7 +301,7 @@ class TheTrial(Case):
     def test_what_landed_before_or_not_green_or_is_no_batch_does_not_count(self):
         self.world.pulls = lambda minute: [
             batch(1, green=-9, landed=-5), batch(2, landed=1, checks={"unit": [(1, "FAILURE", 0)]}), batch(3, landed=1, head="fix"),
-            batch(4, landed=1, by="somebody"), batch(5, landed=1, checks={"review": None}), batch(6, landed=1, checks={"decision": []}),
+            {**batch(4, landed=1, by="somebody"), "commits": {"nodes": []}}, batch(5, landed=1, checks={"review": None}), batch(6, landed=1, checks={"decision": []}),
             batch(7, landed=1), batch(8, landed=2)]
         self.back("2 batches landed", at=60)
 
@@ -290,12 +315,27 @@ class TheTrial(Case):
         self.world.pulls = lambda minute: [batch(7, green=5, checks={"preflight": tried(minute)})] if minute >= 5 else []
         self.back("#7 has had its four checks green", at=16)
 
+    def test_nor_does_a_check_that_is_judged_anew_and_dated_so(self):
+        for alias in ("review", "unit", "decision"):
+            self.setUp()
+
+            def pulls(minute):
+                anew = int(minute)
+                return [batch(7, green=5, checks={alias: ("SUCCESS", anew) if alias == "review" else [(anew, "SUCCESS", anew)]})] if minute >= 5 else []
+            self.world.pulls = pulls
+            self.back("#7 has had its four checks green", at=16)
+
+    def test_but_a_look_that_saw_it_not_green_does(self):
+        three = [batch(n, green=n, landed=n) for n in (1, 2, 3)]
+        self.world.pulls = lambda minute: three + ([] if minute > 26 else [batch(7, green=5 if minute < 14 else 18, checks={"unit": [(1, "FAILURE", 14)]} if 14 <= minute < 18 else None)])
+        self.assertEqual(self.trial()[0], 0)
+
     def test_what_a_batch_waited_before_the_change_is_not_held_against_it(self):
         self.world.pulls = lambda minute: [batch(7, green=-30)]
         self.back("#7 has had its four checks green", at=11)
 
     def test_a_batch_that_is_red_or_open_in_one_check_waits_rightly(self):
-        for alias, run in (("unit", [(1, "SUCCESS", 0), (2, None, 0)]), ("decision", [(1, "FAILURE", 0)]), ("preflight", [(1, "SUCCESS", 0), (2, "FAILURE", 0)])):
+        for alias, run in (("review", ("PENDING", 0)), ("unit", [(1, "SUCCESS", 0), (2, None, 0)]), ("decision", [(1, "FAILURE", 0)]), ("preflight", [(1, "SUCCESS", 0), (2, "FAILURE", 0)])):
             self.setUp()
             self.world.pulls = lambda minute, c={alias: run}: [batch(7, checks=c)] + [batch(n, green=n, landed=n) for n in (1, 2, 3) if n <= minute]
             self.assertEqual(self.trial()[0], 0, alias)
@@ -311,9 +351,41 @@ class TheTrial(Case):
         self.assertEqual(self.trial()[0], 0)
         self.assertLess(self.world.minute(), 64)
 
-    def test_the_controllers_alarm_brings_it_back(self):
-        self.world.alerts = lambda minute: ["dolphin-ci-controller-behind"] + (["dolphin-ci-controller-down"] if minute >= 7 else [])
-        self.back("dolphin-ci-controller-down has an open issue", at=7)
+    def test_the_controllers_alarms_bring_it_back(self):
+        for alarm in ("dolphin-ci-controller-down", "dolphin-ci-controller-silent"):
+            self.setUp()
+            self.world.alerts = lambda minute: ["dolphin-ci-controller-behind"] + ([alarm] if minute >= 7 else [])
+            self.back(f"{alarm} has an open issue", at=7)
+
+    def test_landings_prove_nothing_once_somebody_has_put_it_back(self):
+        def pulls(minute):
+            if minute >= 30:
+                self.world.ruleset["bypass_actors"] = [QUEUE]
+            return [batch(n, green=n, landed=n) for n in (1, 2, 3)]
+        self.world.pulls = pulls
+        code, said = self.trial()
+        self.assertEqual((code, len(self.world.sent)), (3, 1), said)
+        self.assertIn("put back by somebody", self.world.comments[-1]["body"])
+        self.assertIn("dolphin-labs-main-bypass: back", self.world.comments[-1]["body"])
+
+    def test_it_does_not_begin_with_too_few_points_to_watch_with(self):
+        self.world.points = 2159
+        code, said = self.trial()
+        self.assertEqual((code, self.world.sent, self.world.comments), ("refused", [], []), said)
+        self.world.points = 2160
+        self.assertEqual(self.trial()[0], 3)
+
+    def test_an_answer_with_errors_or_too_many_branches_is_a_look_that_failed(self):
+        for what in ("errors", "branches"):
+            self.setUp()
+            self.world.pulls = lambda minute: [batch(n, green=n, landed=n) for n in (1, 2, 3)]
+            setattr(self.world, what, lambda minute: minute >= 20)
+            self.back("could not be read for 10 minutes", at=30)
+
+    def test_the_end_is_not_decided_on_a_look_that_failed(self):
+        self.world.pulls = lambda minute: [batch(n, green=n, landed=n) for n in (1, 2, 3)] + ([batch(7, green=58)] if minute >= 63 else [])
+        self.world.errors = lambda minute: 58 <= minute < 63
+        self.back("#7 has had its four checks green", at=69)
 
     def test_the_owners_word_brings_it_back_and_nobody_elses(self):
         self.world.comment("put it back", at=-20)
@@ -348,6 +420,30 @@ class TheTrial(Case):
     def test_an_answer_of_another_form_is_a_look_that_failed(self):
         self.world.pulls = lambda minute: [{"number": 1, "state": "OPEN"}]
         self.back("could not be read for 10 minutes", at=11)
+
+    def test_a_head_review_that_came_last_is_the_moment_it_turned_green(self):
+        self.world.pulls = lambda minute: [batch(7, green=2, checks={"review": ("SUCCESS", 20)})] if minute >= 20 else []
+        self.back("#7 has had its four checks green", at=31)
+
+    def test_putting_it_back_survives_what_nobody_thought_of(self):
+        tries = []
+
+        def odd(method, path):
+            if method == "PUT" and self.world.sent:
+                tries.append(1)
+                if len(tries) < 4:
+                    raise [KeyError("x"), OSError("no gh"), TypeError("y")][len(tries) - 1]
+        self.world.before = odd
+        self.back("0 batches landed")
+        self.assertEqual(len(tries), 4)
+
+    def test_nobody_reading_its_output_stops_nothing(self):
+        class Closed(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError
+        with contextlib.redirect_stdout(Closed()), contextlib.redirect_stderr(Closed()):
+            self.assertFalse(self.module.trial(60, 9))
+        self.assertTrue(self.world.bypass())
 
     def test_putting_it_back_goes_on_until_it_is_back(self):
         tries = []
@@ -385,6 +481,18 @@ class TheTrial(Case):
         self.world.sleep, self.world.before = sleep, again
         self.back("Ended SIGTERM", at=4)
 
+    def test_a_signal_at_the_very_end_of_the_trial_brings_it_back_too(self):
+        real, ended = signal.signal, []
+
+        def in_the_last_lines(number, handler):
+            if handler is signal.SIG_IGN and not ended:
+                ended.append(1)
+                os.kill(os.getpid(), signal.SIGINT)
+            return real(number, handler)
+        with unittest.mock.patch.object(signal, "signal", in_the_last_lines), self.assertRaises(self.module.Ended), contextlib.redirect_stdout(io.StringIO()):
+            self.module.trial(60, 9)
+        self.assertTrue(self.world.bypass())
+
     def test_nothing_is_taken_off_without_a_note_that_settle_can_go_by(self):
         def away(method, path):
             if method == "POST":
@@ -398,13 +506,21 @@ class TheTrial(Case):
         self.assertEqual(self.trial()[0], 3)
         self.assertEqual(self.world.sent, [])
 
-    def test_a_note_that_cannot_be_updated_stops_nothing(self):
-        def away(method, path):
-            if method == "PATCH":
-                raise self.module.Refused("HTTP 502")
-        self.world.before = away
+    def test_the_note_of_a_good_trial_is_written_until_it_is_there(self):
         self.world.pulls = lambda minute: [batch(n, green=n, landed=n) for n in (1, 2, 3)]
+
+        def away(method, path):
+            if method == "PATCH" and self.world.minute() < until:
+                raise self.module.Refused("HTTP 502")
+        self.world.before, until = away, 65
         self.assertEqual(self.trial()[0], 0)
+        self.assertIn("dolphin-labs-main-bypass: kept", self.world.comments[-1]["body"])
+        self.setUp()
+        self.world.pulls = lambda minute: [batch(n, green=n, landed=n) for n in (1, 2, 3)]
+        self.world.before, until = away, 999
+        code, said = self.trial()
+        self.assertEqual(code, "unsettled")
+        self.assertIn("`settle` will put the bypass back", said)
 
     def test_a_second_trial_beside_the_first_is_refused(self):
         self.world.ruleset["bypass_actors"] = []
@@ -440,7 +556,7 @@ class ADeadTrial(Case):
             code, said = self.run_it("settle", "--issue", "9")
             self.assertEqual((code, self.world.bypass()), (0, back), said)
         self.assertIn("counts as dead", self.world.comments[-1]["body"])
-        self.assertIn("no trial is running (the last one: back)", self.run_it("settle", "--issue", "9")[1])
+        self.assertIn("no trial is running (the last one: back), the bypass is on", self.run_it("settle", "--issue", "9")[1])
 
     def test_one_that_died_right_after_the_change_is_noticed_too(self):
         self.died(1)
@@ -459,6 +575,33 @@ class ADeadTrial(Case):
     def test_a_strangers_note_is_not_read(self):
         self.world.comment("<!-- dolphin-labs-main-bypass: running -->", by="NONE", at=-99)
         self.assertIn("none yet", self.run_it("settle", "--issue", "9")[1])
+
+    def test_off_without_a_trial_that_proved_it_is_put_back_whatever_the_note_says(self):
+        for note in (None, "<!-- dolphin-labs-main-bypass: back -->"):
+            self.setUp()
+            self.world.ruleset["bypass_actors"] = []
+            if note:
+                self.world.comment(note, at=-99)
+            self.assertEqual(self.run_it("settle", "--issue", "9")[0], 0)
+            self.assertTrue(self.world.bypass())
+            self.assertIn("no trial here had shown", self.world.comments[-1]["body"])
+
+    def test_the_note_is_found_behind_a_hundred_other_comments(self):
+        for _ in range(150):
+            self.world.comment("words", at=-99)
+        self.world.comment("<!-- dolphin-labs-main-bypass: kept -->", at=-98)
+        self.world.ruleset["bypass_actors"] = []
+        self.assertIn("the last one: kept", self.run_it("settle", "--issue", "9")[1])
+
+    def test_an_account_that_may_not_is_told_within_two_minutes(self):
+        self.world.ruleset["bypass_actors"] = []
+
+        def away(method, path):
+            if method == "PUT":
+                raise self.module.Refused("HTTP 403")
+        self.world.before = away
+        self.assertEqual(self.run_it("settle", "--issue", "9")[0], "unsettled")
+        self.assertLessEqual(self.world.minute(), 2)
 
     def test_settle_needs_its_issue(self):
         self.assertEqual(self.run_it("settle")[0], 2)
@@ -490,6 +633,17 @@ else:
             done = run()
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(json.loads((here / "live").read_text())["bypass_actors"], [QUEUE])
+            # A call that hangs is one that failed, and so is an answer that is none.
+            (here / "gh").rename(here / "real")
+            for body, why in (("sleep 9", "TimeoutExpired"), ("echo '<html>'", "JSONDecodeError")):
+                (here / "gh").write_text(f"#!/bin/sh\n{body}\n")
+                (here / "gh").chmod(0o755)
+                with unittest.mock.patch.dict(os.environ, env):
+                    module = load()
+                    module.LIMIT = 0.2
+                    with self.assertRaisesRegex(module.Refused, why):
+                        module.gh("x")
+            (here / "real").replace(here / "gh")
             (here / "live").unlink()
             done = run()
             self.assertEqual(done.returncode, 1)
