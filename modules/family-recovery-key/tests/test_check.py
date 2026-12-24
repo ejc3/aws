@@ -102,31 +102,13 @@ def is_rule(Name, **more):
     return {"Name": Name, "State": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS", "EventPattern": json.dumps(check.patterns("family-stage", "111122223333")[tells]), **more}
 
 
-# ECS and Batch: the restores' own cluster with a restore in it, another cluster with a service and a task of its own.
+# ECS and Batch: the restores' own cluster with nothing in it, another cluster with a service and a task of its own.
 CLUSTERS = [f"arn:aws:ecs:{HERE}:cluster/{one}" for one in ("family-stage-restores", "family")]
 RESTORE, APP = (f"arn:aws:ecs:{HERE}:task-definition/{one}:3" for one in ("family-stage-restore-keys", "family"))
 
 
-DIGEST = "sha256:" + "0" * 64
-
-
-def container(family, **changed):
-    """As modules/family-restore-tasks registers it, and what AWS adds."""
-    return {"name": "restore", "image": f"111122223333.dkr.ecr.us-west-1.amazonaws.com/{family}@{DIGEST}", "essential": True, "command": ["serve"], "cpu": 0, "portMappings": [],
-            "mountPoints": [], "volumesFrom": [], "systemControls": [], "linuxParameters": {"initProcessEnabled": True}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
-            "environment": [{"name": "RESTORE_ENVIRONMENT", "value": "staging"}], **changed}
-
-
-def definition(taskDefinition, role=None, inside=None, **changed):
-    family = taskDefinition.split("/")[1].split(":")[0]
-    return {"taskDefinition": {"taskDefinitionArn": taskDefinition, "registeredAt": NOW, "taskRoleArn": role or f"{ROLES}{family}", "executionRoleArn": f"{ROLES}{'family-stage-restore' if 'restore' in family else 'family'}-execution",
-                               "networkMode": "awsvpc", "volumes": [], "containerDefinitions": [container(family, **(inside or {}))], **changed}}
-
-
-def running(task, **changed):
-    """A task as AWS tells of it when nothing was given at its start."""
-    return {"taskArn": task, "taskDefinitionArn": RESTORE if "restores" in task else APP, "launchType": "FARGATE", "startedAt": NOW, "containers": [{"name": "restore", "imageDigest": DIGEST}],
-            "overrides": {"containerOverrides": [{"name": "restore"}], "inferenceAcceleratorOverrides": []}, **changed}
+def definition(taskDefinition, role=None):
+    return {"taskDefinition": {"taskDefinitionArn": taskDefinition, "registeredAt": NOW, "taskRoleArn": role or f"{ROLES}{taskDefinition.split('/')[1].split(':')[0]}"}}
 
 
 def standing(**changed):
@@ -137,8 +119,8 @@ def standing(**changed):
         "list_clusters": lambda nextToken=None: {"clusterArns": CLUSTERS[1:]} if nextToken else {"clusterArns": CLUSTERS[:1], "nextToken": "2"},
         "list_services": listed("serviceArns", family_stage_restores=[], family=[f"arn:aws:ecs:{HERE}:service/family/{n}" for n in range(12)]),
         "describe_services": lambda cluster, services: {"services": [{"serviceName": one.rsplit("/", 1)[1], "taskDefinition": APP, "deployments": [{"taskDefinition": APP}]} for one in services]} if len(services) <= 10 else None,
-        "list_tasks": listed("taskArns", family_stage_restores=["task/family-stage-restores/1"], family=["task/family/2"]),
-        "describe_tasks": lambda cluster, tasks: {"tasks": [running(one) for one in tasks]},
+        "list_tasks": listed("taskArns", family_stage_restores=[], family=["task/family/2"]),
+        "describe_tasks": lambda cluster, tasks: {"tasks": [{"taskArn": one, "taskDefinitionArn": RESTORE if "restores" in one else APP} for one in tasks]},
         "describe_task_definition": definition, "list_daemon_task_definitions": lambda status, nextToken=None: {"daemonTaskDefinitions": []},
         "describe_daemon_task_definition": {"daemonTaskDefinition": {}}, "describe_job_definitions": lambda status, nextToken=None: {"jobDefinitions": []}, **changed}
     return calls
@@ -304,50 +286,26 @@ class CheckTests(unittest.TestCase):
             code, said = run(aws(), other=beside(describe_task_definition=roles, **changed))
             self.assertEqual(code, 1, words)
             self.assertIn(words, said)
-        def tasks(where, **more):
-            """The one task of that cluster, with something else about it."""
-            return lambda cluster, tasks: {"tasks": [running(one, **(more if f"/{where}/" in one else {})) for one in tasks]}
-
-        role = {"overrides": {"containerOverrides": [{"name": "x"}], "taskRoleArn": f"{ROLES}family-stage-restore-database"}}
-        for changed, words in ((tasks("family", **role), "a task outside the restores' cluster runs with a restore's role: family/2"), (tasks("family-stage-restores", **role), "isn't as reviewed: family-stage-restores/1: something was given to it at its start"),
-                               (tasks("family-stage-restores", taskDefinitionArn=APP), "a task that is no restore runs in the restores' cluster")):
-            code, said = run(aws(), other=beside(describe_tasks=changed))
-            self.assertEqual(code, 1, words)
-            self.assertIn(words, said)
-        # each field that a start can give today, and one of tomorrow, for the task and for its container
-        given = [{one: value} for one, value in (("taskRoleArn", f"{ROLES}other"), ("executionRoleArn", f"{ROLES}other"), ("cpu", "4096"), ("memory", "8192"), ("ephemeralStorage", {"sizeInGiB": 100}),
-                                                 ("inferenceAcceleratorOverrides", [{"deviceName": "x"}]), ("notKnownYet", 0))]
-        given += [{"containerOverrides": [{"name": "restore", one: value}]} for one, value in (
-            ("command", ["x"]), ("environment", [{"name": "X", "value": "x"}]), ("environmentFiles", [{"value": "x", "type": "s3"}]), ("cpu", 1), ("memory", 1), ("memoryReservation", 1),
-            ("resourceRequirements", [{"type": "GPU", "value": "1"}]), ("notKnownYet", False))]
-        given += [{"containerOverrides": [{"name": "beside"}]}, {"containerOverrides": [{"name": "restore"}, {"name": "restore", "command": ["x"]}]}]
-        for one in given:
-            with self.subTest(given=one):
-                code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", overrides=one)))
-                self.assertEqual((code, "something was given to it at its start" in said), (1, True))
-        for one in ({}, None, {"containerOverrides": []}):  # nothing at all is as good as the untouched task's
-            self.assertEqual(run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", overrides=one)))[0], 0, one)
-        for more, words in (({"launchType": "EC2"}, "on Fargate"), ({"launchType": None}, "on Fargate"), ({"containers": []}, "other containers"), ({"containers": [{"name": "restore"}]}, "not named by the accepted digest"),
-                            ({"containers": [{"name": "restore", "imageDigest": DIGEST}, {"name": "beside", "imageDigest": DIGEST}]}, "other containers"),
-                            ({"containers": [{"name": "restore", "imageDigest": "sha256:" + "1" * 64}]}, "not named by the accepted digest")):
+        given = {"overrides": {"containerOverrides": [{"name": "x"}], "taskRoleArn": f"{ROLES}family-stage-restore-database"}}  # a role that is given at the start
+        code, said = run(aws(), other=beside(describe_tasks=lambda cluster, tasks: {"tasks": [{"taskArn": one, "taskDefinitionArn": APP, **given} for one in tasks]}))
+        self.assertEqual(code, 1)
+        self.assertIn("a task outside the restores' cluster runs with a restore's role: family/2", said)
+        # In the restores' own cluster nothing may run, however good it looks: untouched and by its name a restore, with something given at its start (known
+        # today or not), by another revision or name, on a machine, or still starting. It's named by what AWS says of it, never by what its starter wrote.
+        one = "task/family-stage-restores/1"
+        there = standing(list_tasks=lambda cluster, nextToken=None: {"taskArns": [one] if cluster.endswith("/family-stage-restores") else []})["list_tasks"]
+        good = {"taskArn": one, "taskDefinitionArn": RESTORE, "launchType": "FARGATE", "lastStatus": "RUNNING", "startedAt": NOW, "startedBy": "example\nFOUND: x",
+                "containers": [{"name": "restore", "imageDigest": "x"}], "overrides": {"containerOverrides": [{"name": "restore"}], "inferenceAcceleratorOverrides": []}}
+        for more in ({}, *({"overrides": {field: value}} for field, value in (("taskRoleArn", "x"), ("executionRoleArn", "x"), ("cpu", "4096"), ("memory", "8192"), ("ephemeralStorage", {"sizeInGiB": 100}), ("notKnownYet", "x"))),
+                     *({"overrides": {"containerOverrides": [{"name": "restore", field: ["x"]}]}} for field in ("command", "environment", "environmentFiles", "notKnownYet")),
+                     {"taskDefinitionArn": RESTORE[:-1] + "9"}, {"taskDefinitionArn": RESTORE.replace("-keys", "-database")}, {"taskDefinitionArn": APP}, {"launchType": "EC2"},
+                     {"lastStatus": "PENDING", "startedAt": None, "createdAt": NOW, "containers": []}):
             with self.subTest(task=more):
-                code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", **more)))
-                self.assertEqual((code, words in said), (1, True), said)
-        # a definition of the right name that isn't the reviewed one, registered while nobody was kept from it
-        for more, words in (({"inside": {"command": ["x"]}}, "container's command"), ({"inside": {"environment": []}}, "container's environment"), ({"inside": {"image": f"example.invalid/x@{DIGEST}"}}, "from another place"),
-                            ({"inside": {"secrets": [{"name": "x"}]}}, "container's secrets"), ({"role": f"{ROLES}family-stage-restore-database"}, "another task role"), ({"executionRoleArn": f"{ROLES}other"}, "another execution role"),
-                            ({"volumes": [{"name": "x"}]}, "it has volumes"), ({"notKnownYet": "x"}, "a field that is not known")):
-            other_one = lambda taskDefinition, more=more: definition(taskDefinition, **(more if taskDefinition == RESTORE else {}))
-            with self.subTest(definition=more):
-                code, said = run(aws(), other=beside(describe_task_definition=other_one))
-                self.assertEqual((code, words in said), (1, True), said)
-        # the database's restore is registered in the same form
-        self.assertEqual(run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", taskDefinitionArn=RESTORE.replace("-keys", "-database"))))[0], 0)
-        # a restore that is running is named by what AWS says of it, never by what its starter wrote, and is no finding
-        code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", startedBy="example\nFOUND: x", startedAt=NOW)))
-        self.assertEqual(code, 0)
-        self.assertIn(f"RUNNING: family-stage-restores/1, since 2027-01-05 00:00:00+00:00, family-stage-restore-keys:3 with {DIGEST}. Is it yours, and is that the image you accepted? The message about its start says who started it\n", said)
-        self.assertNotIn("FOUND", said)
+                code, said = run(aws(), other=beside(list_tasks=there, describe_tasks=lambda cluster, tasks: {"tasks": [{**good, **more}]}))
+                self.assertEqual(code, 1)
+                revision = more.get("taskDefinitionArn", RESTORE).rsplit("/", 1)[1]
+                self.assertIn(f"FOUND: a task runs in the restores' cluster: family-stage-restores/1, {revision}, since 2027-01-05 00:00:00+00:00. Stop it", said)
+                self.assertNotIn("FOUND: x", said)
         for name in standing():
             if name != "describe_daemon_task_definition":
                 self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1], name)
@@ -367,10 +325,10 @@ class CheckTests(unittest.TestCase):
             self.assertIn("family-stage-restore-keys: may be taken by others than the container service", said)
 
     def test_the_hourly_look_is_called_by_its_schedule_alone(self):
-        for policy in ([SCHEDULE, SCHEDULE], [], [{**SCHEDULE, "Principal": "*"}], [{**SCHEDULE, "Condition": {}}]):
+        for policy in ([SCHEDULE, SCHEDULE], [], [{**SCHEDULE, "Principal": "*"}], [{**SCHEDULE, "Condition": {}}], [{**SCHEDULE, "Action": "lambda:*"}]):
             code, said = run(aws(of="family-stage-recovery-check", get_policy={"Policy": json.dumps({"Statement": policy})}))
             self.assertIn("check: somebody besides its schedule", said)
-        for policy in ([FROM_THE_TOPIC, FROM_THE_TOPIC], [SCHEDULE], [{**FROM_THE_TOPIC, "Condition": {}}]):
+        for policy in ([FROM_THE_TOPIC, FROM_THE_TOPIC], [SCHEDULE], [{**FROM_THE_TOPIC, "Condition": {}}], [{**FROM_THE_TOPIC, "Action": "lambda:*"}]):
             code, said = run(aws(of="family-stage-recovery-phone", get_policy={"Policy": json.dumps({"Statement": policy})}))
             self.assertIn("phone: somebody besides its schedule or its topic", said)
 

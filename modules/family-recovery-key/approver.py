@@ -182,6 +182,8 @@ def approve(event, settings, clients, now):
     program = names[0]
     if purpose not in settings["programs"][program]["purposes"]:
         raise Refused("that program is not approved for this purpose")
+    if overridden(found[0], settings["programs"][program]["containers"]):
+        raise Refused("something of the task was overridden at its start: start it anew, with nothing given")
     digests = {c.get("imageDigest") for c in found[0].get("containers", [])}
     if len(digests) != 1 or not DIGEST.fullmatch(str(next(iter(digests)))):
         raise Refused("the task's image can't be told")

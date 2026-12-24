@@ -12,16 +12,9 @@ key's ARN, the digests of the reviewed code by function, and each role as review
 Ends with 0 only if it could look at everything and found nothing.
 """
 import hashlib
-import importlib.util
 import json
-from pathlib import Path
 import re
 import sys
-
-# what a restore's task and its definition have to be is said in one place, by which the hand-out goes too
-spec = importlib.util.spec_from_file_location("family_recovery_key_approver", Path(__file__).resolve().parents[1] / "modules/family-recovery-key/approver.py")
-approver = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(approver)
 
 REGION = "us-west-1"
 FUNCTIONS = ("approver", "check", "handout", "phone")
@@ -104,7 +97,7 @@ def check_one(aws, name, kind, code):
             "check": ("events", {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{REGION}:{account}:rule/{function}"}}),
             "phone": ("sns", {"StringEquals": {"AWS:SourceAccount": account}, "ArnLike": {"AWS:SourceArn": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}})}[kind]
         if len(policy) != 1 or policy[0].get("Principal") != {"Service": f"{service}.amazonaws.com"} or policy[0].get("Effect") != "Allow" or \
-                policy[0].get("Condition") != condition:
+                policy[0].get("Action") != "lambda:InvokeFunction" or policy[0].get("Condition") != condition:
             found.append("somebody besides its schedule or its topic is allowed to call it")
     elif not absent(aws.get_policy, FunctionName=function):
         found.append("somebody outside the account, or a service, is allowed to call it")
@@ -170,40 +163,16 @@ def tokens(call, key, token="nextToken", **asked):
         more = {token: page[token]}
 
 
-def unlike(task, registered, name):
-    """What of a restore's running task isn't as reviewed, or None. That its image is the accepted one only a person can tell, by the digest."""
-    family, account = registered["taskDefinitionArn"].rsplit("/", 1)[1].split(":")[0], registered["taskDefinitionArn"].split(":")[4]
-    if approver.overridden(task, ["restore"]):
-        return "something was given to it at its start"
-    if task.get("launchType") != "FARGATE":
-        return "it doesn't run on Fargate"
-    containers = task.get("containers") or []
-    if [one.get("name") for one in containers] != ["restore"]:
-        return "it has other containers than the one"
-    digest = str(containers[0].get("imageDigest"))
-    # both restores are registered in the same form (modules/family-restore-tasks)
-    wrong = approver.definition_is(registered, "runner", {"environment": {"family-stage": "stage", "family-prod": "production"}[name]}, digest, f"arn:aws:iam::{account}:role/{family}")
-    if wrong:
-        return f"its definition is not the reviewed one: {wrong}"
-    if registered["containerDefinitions"][0]["image"] != f"{account}.dkr.ecr.{REGION}.amazonaws.com/{family}@{digest}":
-        return "its image is from another place"
-    return None
-
-
-def standing(aws, name, note=print):
+def standing(aws, name):
     """What runs or could be started with a role of the restores and isn't a restore a person started: a service goes on by itself, a daemon
-    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones. A restore that is running just as
-    reviewed is no finding, and is named for the person at the screen: they know whether it's theirs."""
+    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones. And in the restores' own cluster
+    nothing may run at all: that it's a reviewed restore, started as reviewed, can't be told from here for sure, and one that is good can be started again."""
     ours, ecs, known, found = f"role/{name}-restore-", aws["ecs"], {}, []
-    families = (f"{name}-restore-database", f"{name}-restore-keys")
-
-    def registered(definition):
-        if definition not in known:
-            known[definition] = ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"]
-        return known[definition]
 
     def takes(definition):
-        return ours in json.dumps(registered(definition), default=str)
+        if definition not in known:
+            known[definition] = ours in json.dumps(ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"], default=str)
+        return known[definition]
 
     def described(call, key, listed, size, **asked):
         for i in range(0, len(listed), size):
@@ -219,18 +188,12 @@ def standing(aws, name, note=print):
             if any(takes(definition) for definition in sorted(used - {None})):
                 found.append(f"a service runs with a restore's role: {short}/{service['serviceName']}")
         for task in described(ecs.describe_tasks, "tasks", list(tokens(ecs.list_tasks, "taskArns", cluster=cluster)), 100, cluster=cluster):
-            which, given = f"{short}/{task['taskArn'].rsplit('/', 1)[1]}", task.get("overrides") or {}
-            if short != f"{name}-restores":
-                if takes(task["taskDefinitionArn"]) or ours in json.dumps(given, default=str):  # a role can be given at the start, too
-                    found.append(f"a task outside the restores' cluster runs with a restore's role: {which}")
-            elif task["taskDefinitionArn"].rsplit("/", 1)[1].split(":")[0] not in families:
-                found.append(f"a task that is no restore runs in the restores' cluster: {which}")
-            elif odd := unlike(task, registered(task["taskDefinitionArn"]), name):
-                found.append(f"a restore's task isn't as reviewed: {which}: {odd}")
-            else:
-                # not startedBy: that is whatever its starter wrote
-                note(f"RUNNING: {which}, since {task.get('startedAt') or task.get('createdAt')}, {task['taskDefinitionArn'].rsplit('/', 1)[1]} with {task['containers'][0]['imageDigest']}. "
-                     "Is it yours, and is that the image you accepted? The message about its start says who started it")
+            which = f"{short}/{task['taskArn'].rsplit('/', 1)[1]}"
+            if short == f"{name}-restores":  # and not startedBy: that is whatever its starter wrote
+                found.append(f"a task runs in the restores' cluster: {which}, {task['taskDefinitionArn'].rsplit('/', 1)[1]}, since {task.get('startedAt') or task.get('createdAt')}. "
+                             "Stop it, for which the rules stay on, and start a restore again only afterwards")
+            elif takes(task["taskDefinitionArn"]) or ours in json.dumps(task.get("overrides") or {}, default=str):  # a role can be given at the start, too
+                found.append(f"a task outside the restores' cluster runs with a restore's role: {which}")
     if not hasattr(ecs, "list_daemon_task_definitions"):
         raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
     for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):
@@ -293,8 +256,9 @@ def readers(aws, name, account, mail):
         found.append("the restores' topic: its policy lets others than its four event rules in, or doesn't keep out everybody but the two functions")
     for tells, pattern in patterns(name, account).items():
         is_ = aws["events"].describe_rule(Name=f"{name}-restore-{tells}")
-        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or added(is_, OF_A_RULE) or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
-            found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one")
+        more = added(is_, OF_A_RULE)
+        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or more or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
+            found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one" + (f", or has more settings ({', '.join(more)})" if more else ""))
     for rule in rules:
         targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
         if [one["Arn"] for one in targets] != [topic] or any(added(one, OF_A_TARGET) for one in targets):
@@ -357,7 +321,7 @@ def main(arguments, client=None):
         return 1
     for line in found:
         print(f"FOUND: {line}")
-    print("Take the rules off, remove it, put them on and check again." if found else "The four functions are the reviewed ones, and nothing was put in beside them.")
+    print("Remove it and check again. What the rules hold comes off only while they are off." if found else "The four functions are the reviewed ones, and nothing was put in beside them.")
     return 1 if found else 0
 
 

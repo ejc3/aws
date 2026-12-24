@@ -49,6 +49,10 @@ class ApproverTests(unittest.TestCase):
                             ({"purpose": "drill"}, "trial or restore"), ({"purpose": "restore"}, "not approved for this purpose"),
                             ({"environment": "production"}, "this is stage"), ({"pair": 1}, "pair"), ({"restore": "a b"}, "restore")]:
             self.refused({**event, **change}, why)
+        for given in ({"cpu": "4096"}, {"notKnownYet": "x"}, {"containerOverrides": [{"name": "restore", "environment": ["x"]}]}):
+            was, self.account.tasks[TASK]["overrides"] = self.account.tasks[TASK]["overrides"], given
+            self.refused(event, "overridden at its start")
+            self.account.tasks[TASK]["overrides"] = was
         self.account.tasks[TASK]["containers"][0]["imageDigest"] = "sha256:" + "1" * 64
         self.refused(event, "not accepted")
 
