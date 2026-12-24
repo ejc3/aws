@@ -64,12 +64,25 @@ run "the_function_touches_the_one_schedule_and_the_one_task" {
     error_message = "The function reads the proofs and its own notes, and changes the copy's own task and schedule, nothing of the API's."
   }
   assert {
-    condition = alltrue([for s in jsondecode(aws_iam_role_policy.image.policy).Statement : (
-      s.Action != "iam:PassRole" ? true : s.Condition.StringEquals["iam:PassedToService"] == (can(tolist(s.Resource)) ? "ecs-tasks.amazonaws.com" : "scheduler.amazonaws.com")
-      ) && (
-      s.Action != "ecs:RunTask" ? true : s.Condition.ArnEquals["ecs:cluster"] == "arn:aws:ecs:us-west-1:111122223333:cluster/family-prod"
-    )])
-    error_message = "Each role is passed to its own service alone, and the check runs on Family's cluster."
+    condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.image.policy).Statement : join(",", flatten([s.Action, s.Action == "iam:PassRole" ? flatten([s.Resource]) : []])) => s.Condition if can(s.Condition) }) == jsonencode({
+      "ecs:DescribeTaskDefinition" = { StringEquals = { "aws:RequestedRegion" = "us-west-1" } }
+      "ecs:DescribeTasks"          = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-1:111122223333:cluster/family-prod" } }
+      "ecs:RegisterTaskDefinition" = {
+        "ForAllValues:StringEquals" = { "aws:TagKeys" = ["FamilyCommit", "ReleaseBroker"] }
+        StringEquals                = { "aws:RequestTag/ReleaseBroker" = "family-prod-dump-image" }
+      }
+      "ecs:RunTask" = {
+        ArnEquals            = { "ecs:cluster" = "arn:aws:ecs:us-west-1:111122223333:cluster/family-prod" }
+        StringEqualsIfExists = { "ecs:enable-execute-command" = "false" }
+      }
+      "ecs:TagResource" = {
+        "ForAllValues:StringEquals" = { "aws:TagKeys" = ["FamilyCommit", "ReleaseBroker"] }
+        StringEquals                = { "ecs:CreateAction" = "RegisterTaskDefinition" }
+      }
+      "iam:PassRole,arn:aws:iam::111122223333:role/family-prod-dump,arn:aws:iam::111122223333:role/family-prod-dump-execution" = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      "iam:PassRole,arn:aws:iam::111122223333:role/family-prod-dump-schedule"                                                  = { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } }
+    })
+    error_message = "Each right has its bounds: Family's cluster, no way in, the two tags, and each role to its own service."
   }
   assert {
     condition     = aws_lambda_function.image.reserved_concurrent_executions == 1 && aws_dynamodb_table.journal.deletion_protection_enabled
@@ -157,6 +170,10 @@ run "each_job_has_a_role_of_its_own_and_does_its_own_part" {
       }
     })
     error_message = "Staging publishes, production's job reads it there, writes it here and asks the function."
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.release.policy).Statement : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"][0] if s.Action == "dynamodb:GetItem"] == ["dump/*"]
+    error_message = "The workflow reads the copy's own proofs."
   }
 }
 

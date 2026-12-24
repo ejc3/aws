@@ -1,12 +1,13 @@
-"""Gives production's nightly copy the program of the release that is live, once that program has looked at the database.
+"""Gives production's nightly copy the program of the newest release that was tried, once that program has looked at the database.
 
-The program that makes the copy refuses a database with tables it doesn't know. So after each release of the API, whatever became of it, its
-workflow asks here for the copy's program of the same commit:
+The program that makes the copy refuses a database with tables it doesn't know, and a release that went back leaves its tables. So after each
+release of the API, whatever became of it, a workflow asks here for the copy's program of the same commit:
   start    takes the task as dolphin-labs' stack last made it, registers it with the new image, and runs that once with `check`, which only looks
-  finish   asked until the check has ended: only a good one gives the schedule the new task. Then one copy is made at once, at most one a day this
-           way, since the last night's may have been refused by the older program
-It never goes back: an older program would refuse what a newer release has left in the database. This is a function of its own so that no
-fault here holds up a release (modules/family-api-release)."""
+  finish   asked until the check has ended: only a good one gives the schedule the new task. Then one copy is started at once, at most one a day
+           this way, since the last night's may have been refused by the older program
+It never goes back: an older program would refuse what a newer release has left in the database. While the schedule is off it touches nothing and
+connects to nothing: somebody may be restoring. Each step is noted before the next, so that asking again goes on where an answer got lost. This
+is a function of its own so that no fault here holds up a release (modules/family-api-release)."""
 
 import copy
 import os
@@ -23,19 +24,31 @@ TASK_FIELDS = {
     "family", "taskRoleArn", "executionRoleArn", "networkMode", "containerDefinitions", "volumes", "placementConstraints",
     "requiresCompatibilities", "cpu", "memory", "ephemeralStorage", "runtimePlatform",
 }
+# What else Describe answers: about the revision, nothing of the stack's.
+TASK_ANSWERS = {
+    "taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities", "registeredAt", "registeredBy", "deregisteredAt",
+}
 # What an update of a schedule takes of what a look at it answers. Whatever is left out would be reset.
 SCHEDULE_FIELDS = {
     "Name", "GroupName", "ScheduleExpression", "ScheduleExpressionTimezone", "StartDate", "EndDate", "Description", "State",
     "KmsKeyArn", "Target", "FlexibleTimeWindow", "ActionAfterCompletion",
 }
-
-
+SCHEDULE_ANSWERS = {"Arn", "CreationDate", "LastModificationDate", "ResponseMetadata"}
+OFF = "the schedule is off"
 DAY = 86400
 KNOWN = 600  # seconds after which ECS knows a task it has just started, whatever the delay
 
 
 def fits(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def only(kept, dropped, found):
+    """What may be sent back. A field that is neither is a setting that this would lose without a word."""
+    strange = sorted(key for key, value in found.items() if value and key not in kept | dropped)
+    if strange:
+        raise ValueError(f"Not known here, and would be lost: {', '.join(strange)}")
+    return copy.deepcopy({key: value for key, value in found.items() if key in kept})
 
 
 def check_event(event):
@@ -81,10 +94,13 @@ class Image:
         accepted = (now or {}).get("accepted_stage_run", 0)
         if proved < accepted:
             return {"answer": "kept", "why": "a newer release's program is in use"}
-        before = self.schedule()["Target"]["EcsParameters"]["TaskDefinitionArn"]
+        schedule = self.schedule()
+        if schedule.get("State") != "ENABLED":
+            return {"answer": "off", "why": OFF}
+        before = schedule["Target"]["EcsParameters"]["TaskDefinitionArn"]
         # The newest and not the schedule's own: the stack registers a changed setting and leaves the schedule to this function.
         definition = self.newest()
-        config = copy.deepcopy({key: value for key, value in definition.items() if key in TASK_FIELDS})
+        config = only(TASK_FIELDS, TASK_ANSWERS, definition)
         image = f"{self.repository}@{digest}"
         target = definition["taskDefinitionArn"]
         if config["containerDefinitions"][0]["image"] != image:
@@ -101,19 +117,19 @@ class Image:
         return self.check(record)
 
     def proof(self, commit, digest):
-        """The staging run that proved this image, by its number: they only grow."""
-        proof = self.tested.get_item(Key={"commit": f"dump/{commit}"}, ConsistentRead=True).get("Item", {})
-        if proof.get("digest") != digest or not fits(NUMBER, proof.get("stage_run_id")):
-            raise ValueError("This image has not been proved on staging")
+        """The staging run that proved the API of this commit. They only grow, and follow main. The image's own may be built again, late."""
+        proof, api = (self.tested.get_item(Key={"commit": key}, ConsistentRead=True).get("Item", {}) for key in (f"dump/{commit}", commit))
+        if proof.get("digest") != digest or not fits(NUMBER, api.get("stage_run_id")):
+            raise ValueError("This image has not been proved on staging, or its API has not")
         found = self.ecr.batch_get_image(repositoryName="family-prod/dump", imageIds=[{"imageDigest": digest}])
         if found.get("failures") or {image["imageId"]["imageDigest"] for image in found.get("images", [])} != {digest}:
             raise ValueError("The image is not in production's repository")
-        return int(proof["stage_run_id"])
+        return int(api["stage_run_id"])
 
     def schedule(self):
         schedule = self.scheduler.get_schedule(GroupName=NAME, Name=NAME)
         self.revision(schedule["Target"]["EcsParameters"]["TaskDefinitionArn"])
-        return {key: value for key, value in schedule.items() if key in SCHEDULE_FIELDS}
+        return only(SCHEDULE_FIELDS, SCHEDULE_ANSWERS, schedule)
 
     def revision(self, arn):
         if not isinstance(arn, str) or not arn.startswith(self.definitions) or not fits(NUMBER, arn.removeprefix(self.definitions)):
@@ -132,8 +148,8 @@ class Image:
             raise ValueError("The copy's image is not pinned in production's repository")
         return definition
 
-    def run(self, record, what, **more):
-        network = self.schedule()["Target"]["EcsParameters"]["NetworkConfiguration"]["awsvpcConfiguration"]
+    def run(self, schedule, record, what, **more):
+        network = schedule["Target"]["EcsParameters"]["NetworkConfiguration"]["awsvpcConfiguration"]
         ran = self.ecs.run_task(
             cluster=CLUSTER, taskDefinition=record["target"], launchType="FARGATE", count=1, enableExecuteCommand=False,
             startedBy="family-prod-dump-image", clientToken=f"dump-{what}-{int(record['run_number'])}-{int(record['version'])}",
@@ -146,21 +162,30 @@ class Image:
         return ran["tasks"][0]["taskArn"]
 
     def check(self, record):
-        task = self.run(record, "check", overrides={"containerOverrides": [{"name": CONTAINER, "command": CHECK}]})
+        schedule = self.schedule()
+        if schedule.get("State") != "ENABLED":
+            return {"answer": "off", "why": OFF}
+        task = self.run(schedule, record, "check", overrides={"containerOverrides": [{"name": CONTAINER, "command": CHECK}]})
         record.update(task=task, started=int(self.clock()))
         return self.save(record, "checking")
 
     def finish(self, record):
         if record["phase"] == "prepared":
             raise ValueError("The check has not been started. Ask for the start again.")
-        if record["phase"] != "checking":
-            return self.answer(record)
-        tasks = self.ecs.describe_tasks(cluster=CLUSTER, tasks=[record["task"]]).get("tasks", [])
-        if tasks[0].get("lastStatus") != "STOPPED" if tasks else self.clock() - int(record["started"]) < KNOWN:
-            return self.answer(record)
-        codes = [c.get("exitCode") for c in tasks[0].get("containers", []) if c.get("name") == CONTAINER] if tasks else []
-        if codes != [0]:  # ended otherwise, never begun, or so long ago that ECS has forgotten it
-            return self.save(record, "failed")
+        if record["phase"] == "checking":
+            tasks = self.ecs.describe_tasks(cluster=CLUSTER, tasks=[record["task"]]).get("tasks", [])
+            if tasks[0].get("lastStatus") != "STOPPED" if tasks else self.clock() - int(record["started"]) < KNOWN:
+                return self.answer(record)
+            codes = [c.get("exitCode") for c in tasks[0].get("containers", []) if c.get("name") == CONTAINER] if tasks else []
+            # a failure: ended otherwise, never begun, or so long ago that ECS has forgotten it
+            self.save(record, "passed" if codes == [0] else "failed")
+        if record["phase"] == "passed":
+            self.give(record)
+        if record["phase"] == "copying":
+            self.copy_now(record)
+        return self.answer(record)
+
+    def give(self, record):
         schedule = self.schedule()
         parameters = schedule["Target"]["EcsParameters"]
         if parameters["TaskDefinitionArn"] not in (record["before"], record["target"]):
@@ -169,21 +194,26 @@ class Image:
             parameters["TaskDefinitionArn"] = record["target"]
             self.scheduler.update_schedule(**schedule)
         record["accepted_stage_run"] = record["stage_run"]
-        answer = self.save(record, "set")
-        return {**answer, "copy": self.copy_now(record)}
+        if self.clock() - int(record["copied"]) < DAY:
+            record["copy"] = "one was started today already"
+            self.save(record, "set")
+        else:  # it counts from here on, whatever comes of it: never two a day
+            record["copied"] = int(self.clock())
+            self.save(record, "copying")
 
     def copy_now(self, record):
         """The task as the schedule starts it. The schedule has its new image whatever becomes of this, so nothing here is an error."""
-        if self.clock() - int(record["copied"]) < DAY:
-            return "made today already"
         try:
-            self.run(record, "copy")
-            record["copied"] = int(self.clock())
-            self.save(record, "set")
-            return "started"
+            schedule = self.schedule()
+            if schedule.get("State") != "ENABLED":
+                record["copy"] = OFF
+            else:
+                self.run(schedule, record, "copy")
+                record["copy"] = "started"
         except Exception as error:  # noqa: BLE001
             print(f"no copy was started now: {type(error).__name__}")
-            return "not started"
+            record["copy"] = "not started"
+        self.save(record, "set")
 
     def save(self, record, phase):
         record["phase"] = phase
@@ -197,7 +227,9 @@ class Image:
 
     @staticmethod
     def answer(record):
-        return {"answer": {"prepared": "checking"}.get(record["phase"], record["phase"]), "commit": record["commit"]}
+        phase = record["phase"]
+        said = {"answer": phase if phase in ("set", "failed") else "checking", "commit": record["commit"]}
+        return {**said, "copy": record["copy"]} if phase == "set" else said
 
 
 def handler(event, context):

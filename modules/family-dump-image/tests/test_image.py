@@ -2,12 +2,13 @@
 
 Run from the repo root:  python3 -S -B modules/family-dump-image/tests/test_image.py"""
 import copy
+from decimal import Decimal
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from image import CHECK, Image, NAME  # noqa: E402
+from image import CHECK, Image, NAME, SCHEDULE_FIELDS, TASK_FIELDS  # noqa: E402
 
 ACCOUNT, REGION = "111122223333", "us-west-1"
 REPO = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/family-prod/dump"
@@ -37,6 +38,7 @@ class Aws:
     def prove(self, which, run):
         commit, digest = which
         self.proofs[f"dump/{commit}"] = {"commit": f"dump/{commit}", "digest": digest, "stage_run_id": str(run)}
+        self.proofs[commit] = {"commit": commit, "digest": "sha256:" + "f" * 64, "stage_run_id": str(run)}  # the API's
         self.images.add(digest)
 
     def did(self, name, **asked):
@@ -49,7 +51,8 @@ class Aws:
     def get_item(self, Key, ConsistentRead):
         assert ConsistentRead
         found = self.proofs.get(Key["commit"]) if "commit" in Key else self.item
-        return {"Item": copy.deepcopy(found)} if found else {}
+        # numbers come back as DynamoDB gives them
+        return {"Item": {k: Decimal(v) if type(v) is int else copy.deepcopy(v) for k, v in found.items()}} if found else {}
 
     def put_item(self, Item, ConditionExpression, ExpressionAttributeNames, ExpressionAttributeValues=None):
         if ExpressionAttributeValues is None:
@@ -57,6 +60,7 @@ class Aws:
             fits = self.item is None
         else:
             fits = self.item is not None and self.item["version"] == ExpressionAttributeValues[":read"]
+        self.did("save", phase=Item["phase"])
         if not fits:
             raise RuntimeError("ConditionalCheckFailedException")
         self.item = copy.deepcopy(Item)
@@ -71,6 +75,7 @@ class Aws:
         return {"taskDefinition": copy.deepcopy(self.definitions[f"{TASKS}{len(self.definitions)}"])}
 
     def register_task_definition(self, tags, **config):
+        assert set(config) <= TASK_FIELDS
         arn = f"{TASKS}{len(self.definitions) + 1}"
         self.definitions[arn] = {**copy.deepcopy(config), "taskDefinitionArn": arn, "status": "ACTIVE"}
         self.did("register", tags=tags, **config)
@@ -91,6 +96,7 @@ class Aws:
         return copy.deepcopy(self.kept)
 
     def update_schedule(self, **schedule):
+        assert set(schedule) <= SCHEDULE_FIELDS
         self.kept = {**schedule, "Arn": "example", "CreationDate": "example", "ResponseMetadata": {}}
         self.did("update", **schedule)
 
@@ -129,10 +135,11 @@ class Tests(unittest.TestCase):
         copy_, = self.copies()
         self.assertEqual((copy_["taskDefinition"], copy_["cluster"], copy_["enableExecuteCommand"]), (self.aws.task, "family-prod", False))
         self.assertEqual({k: v for k, v in copy_.items() if k != "clientToken"}, {k: v for k, v in self.checks()[0].items() if k not in ("clientToken", "overrides")})
-        self.assertNotIn("copy", self.image.dispatch(done))
+        self.assertEqual(self.image.dispatch(done)["copy"], "started")
+        self.assertEqual(len(self.copies()), 1)
         self.aws.now += 3600
         self.start(TWO, 2)
-        self.assertEqual(self.image.dispatch({**done, "run_number": 2})["copy"], "made today already")
+        self.assertEqual(self.image.dispatch({**done, "run_number": 2})["copy"], "one was started today already")
         self.aws.now += 86400
         self.start(THREE, 3)
         self.assertEqual(self.image.dispatch({**done, "run_number": 3})["copy"], "started")
@@ -141,10 +148,85 @@ class Tests(unittest.TestCase):
     def test_a_copy_that_doesn_t_start_takes_nothing_from_the_image(self):
         self.start(ONE, 1)
         self.aws.lost = "run"
-        self.assertEqual(self.image.dispatch({"action": "finish", "run_number": 1}), {"answer": "set", "commit": ONE[0], "copy": "not started"})
+        done = {"action": "finish", "run_number": 1}
+        self.assertEqual(self.image.dispatch(done), {"answer": "set", "commit": ONE[0], "copy": "not started"})
+        self.assertEqual((self.image.dispatch(done)["copy"], self.aws.task), ("not started", TASKS + "2"))
+        # it may have started all the same, so it counts
+        self.start(TWO, 2)
+        self.assertEqual(self.image.dispatch({**done, "run_number": 2})["copy"], "one was started today already")
+
+    def test_wherever_an_answer_is_lost_asking_again_goes_on(self):
+        for phase in ("passed", "copying", "set"):
+            with self.subTest(phase):
+                self.setUp()
+                self.start(ONE, 1)
+                real, lost = self.aws.put_item, []
+
+                def put_item(Item, **more):
+                    if Item["phase"] == phase and not lost:
+                        lost.append(phase)
+                        raise TimeoutError(phase)  # and it was not written
+                    real(Item=Item, **more)
+
+                self.aws.put_item = put_item
+                with self.assertRaises(TimeoutError):
+                    self.finish(1)
+                self.assertEqual(self.image.dispatch({"action": "finish", "run_number": 1}), {"answer": "set", "commit": ONE[0], "copy": "started"})
+                self.assertEqual(self.aws.task, TASKS + "2")
+                self.assertEqual(len({ran["clientToken"] for ran in self.copies()}), 1)  # ECS starts one task for one token
+                self.assertEqual(int(self.aws.item["accepted_stage_run"]), 100)
+
+    def test_ecs_may_forget_the_check_once_it_has_passed(self):
+        self.start(ONE, 1)
+        self.aws.lost = "update"
+        with self.assertRaises(TimeoutError):
+            self.finish(1)
+        self.aws.status, self.aws.now = None, self.aws.now + 90_000
         self.assertEqual((self.finish(1), self.aws.task), ("set", TASKS + "2"))
-        self.start(TWO, 2)  # and the next release tries again
-        self.assertEqual(self.image.dispatch({"action": "finish", "run_number": 2})["copy"], "started")
+
+    def test_two_at_once_do_not_both_write(self):
+        self.start(ONE, 1)
+        read = self.aws.get_item(Key={"name": NAME}, ConsistentRead=True)["Item"]
+        self.finish(1)
+        with self.assertRaisesRegex(RuntimeError, "Conditional"):
+            self.image.finish(read)
+        self.assertEqual(len(self.copies()), 1)
+
+    def test_while_the_schedule_is_off_nothing_connects_to_the_database(self):
+        self.aws.kept["State"] = "DISABLED"
+        off = {"answer": "off", "why": "the schedule is off"}
+        event = {"action": "start", "commit": ONE[0], "digest": ONE[1], "run_number": 1}
+        self.assertEqual((self.image.dispatch(event), self.aws.calls), (off, []))
+        self.aws.kept["State"] = "ENABLED"  # it was only off for a while: the same run may ask again
+        self.assertEqual((self.start(ONE, 1), self.finish(1)), ("checking", "set"))
+
+    def test_turned_off_between_the_start_and_the_end_it_gets_its_image_and_makes_no_copy(self):
+        self.start(ONE, 1)
+        self.aws.kept["State"] = "DISABLED"
+        self.assertEqual(self.image.dispatch({"action": "finish", "run_number": 1}), {"answer": "set", "commit": ONE[0], "copy": "the schedule is off"})
+        self.assertEqual((self.copies(), self.aws.kept["State"], self.aws.task), ([], "DISABLED", TASKS + "2"))
+
+    def test_an_older_release_built_again_late_is_still_older(self):
+        self.start(TWO, 1)
+        self.finish(1)
+        self.aws.proofs[f"dump/{ONE[0]}"]["stage_run_id"] = "900"  # its image alone: the API's run was 100
+        self.assertEqual((self.start(ONE, 2), self.aws.task), ("kept", TASKS + "2"))
+        self.assertEqual((self.start(THREE, 3), self.finish(3)), ("checking", "set"))
+
+    def test_without_the_api_s_proof_there_is_none(self):
+        del self.aws.proofs[ONE[0]]
+        with self.assertRaisesRegex(ValueError, "proved"):
+            self.start(ONE, 1)
+
+    def test_a_setting_that_it_would_lose_stops_it(self):
+        self.aws.definitions[TASKS + "1"].update(enableFaultInjection=False, inferenceAccelerators=[])  # said, and nothing set
+        self.assertEqual(self.start(ONE, 1), "checking")
+        self.aws.definitions[TASKS + "2"]["pidMode"] = "task"
+        with self.assertRaisesRegex(ValueError, "pidMode"):
+            self.start(TWO, 2)
+        self.aws.kept["Example"] = "x"
+        with self.assertRaisesRegex(ValueError, "Example"):
+            self.finish(1)
 
     def test_after_a_failed_check_there_is_no_copy(self):
         self.aws.exit = 1
