@@ -253,6 +253,41 @@ class Tests(unittest.TestCase):
         self.aws.exit = 1
         self.assertEqual((self.start(TWO, 2), self.finish(2), self.aws.task, self.look()), ("checking", "failed", TASKS + "1", "strayed"))
 
+    def test_a_setting_that_the_stack_changed_is_noticed_and_taken_over(self):
+        self.start(THREE, 1)
+        self.finish(1)
+        self.assertEqual(self.look(), "fine")
+        changed = {**copy.deepcopy(self.aws.definitions[TASKS + "1"]), "taskDefinitionArn": TASKS + "3", "memory": "2048"}  # with the stack's own first image
+        self.aws.definitions[TASKS + "3"] = changed
+        self.assertEqual(self.look(), "strayed")
+        self.assertEqual((self.start(TWO, 2), self.finish(2), self.look()), ("checking", "set", "fine"))
+        now = self.aws.definitions[self.aws.task]
+        self.assertEqual((now["memory"], now["containerDefinitions"][0]["image"]), ("2048", f"{REPO}@{THREE[1]}"))
+
+    def test_what_was_made_here_and_failed_is_no_change_of_the_stack_s(self):
+        self.start(ONE, 1)
+        self.finish(1)
+        self.aws.exit = 1
+        self.assertEqual((self.start(TWO, 2), self.finish(2), self.look()), ("checking", "failed", "fine"))
+
+    def test_an_old_run_says_that_it_can_t_put_it_right(self):
+        self.start(ONE, 1)
+        self.finish(1)
+        self.start(TWO, 5)
+        self.finish(5)
+        self.assertEqual(self.start(ONE, 1), "kept")
+        self.stray()
+        with self.assertRaisesRegex(ValueError, "Start a new run"):
+            self.start(ONE, 1)
+        self.assertEqual((self.start(TWO, 6), self.finish(6)), ("checking", "set"))
+
+    def test_before_the_first_it_needs_no_schedule(self):
+        def none(**_):
+            raise LookupError("ResourceNotFoundException")
+
+        self.aws.get_schedule = none
+        self.assertEqual(self.look(), "fine")
+
     def test_nothing_has_strayed_before_the_first_and_while_one_is_given(self):
         self.assertEqual(self.look(), "fine")
         self.start(ONE, 1)

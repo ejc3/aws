@@ -1788,7 +1788,7 @@ Each job has a role of its own, for that workflow on `main` in its own environme
 - **After every apply of dolphin-labs' stack that changes the copy's task or its schedule,** run `family-dump-release.yml` by hand for the newest
   release. The function takes over the changed setting, and puts the right image back if the schedule was made anew or the apply was planned
   before a release. If that is forgotten, the next release does it, and until then `family-prod-dump-strayed` tells: the function looks twice a day whether
-  the schedule still has what it was given.
+  the schedule still has what it was given, and whether the stack has changed the task since. An old run that is started again can't put it right and says so.
 - **For a restore,** turn the schedule off. The function then answers `off` and connects to nothing. Turn it on afterwards, and run
   the workflow again.
 - **To stop it,** set `FAMILY_PROD_DUMP` to something else. The schedule goes on with the image it has. Leave `family_prod_dump_image_enabled` on: the
