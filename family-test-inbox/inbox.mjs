@@ -153,7 +153,9 @@ export default {
     const messages = []
     for (const { name } of found.reverse()) {
       const raw = await env.MAIL.get(name)
-      if (raw !== null) messages.push({ id: name.slice(to.length + 1), raw })
+      // Listed and not yet readable (KV takes a moment): left for the next ask.
+      if (raw === null) continue
+      messages.push({ id: name.slice(to.length + 1), raw })
       await env.MAIL.delete(name)
     }
     return Response.json({ messages }, { headers: { 'cache-control': 'no-store' } })

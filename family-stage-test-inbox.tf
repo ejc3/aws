@@ -126,7 +126,8 @@ resource "cloudflare_email_routing_rule" "family_stage_test_inbox" {
   matchers = [{ type = "literal", field = "to", value = "${local.family_stage_test_inbox.local_part}@${local.family_stage_test_inbox.domain}" }]
   actions  = [{ type = "worker", value = [cloudflare_workers_script.family_stage_test_inbox.script_name] }]
 
-  depends_on = [cloudflare_email_routing_dns.dolphin]
+  # The check writes to check+<detail>@: without subaddressing the rule would not match.
+  depends_on = [cloudflare_email_routing_dns.dolphin, terraform_data.lights_receipts_subaddressing]
 }
 
 resource "aws_sesv2_email_identity" "family_stage_test_inbox_recipient" {
