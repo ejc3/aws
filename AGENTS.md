@@ -2854,7 +2854,12 @@ The ruleset `merge-queue-batches` there restricts creating, updating and deletin
 actor is the queue's own GitHub App, `dolphin-labs-merge-queue` (owner, 2026-11-28, dolphin-labs#2515). Never add
 another bypass actor: the queue's gates trust a batch because the App pushed it.
 
-- It is the one ruleset Terraform manages. `main-pr-required` on the same repository is not in Terraform.
+- It is the one ruleset Terraform manages. `main-pr-required` on the same repository is not in Terraform, on purpose:
+  dolphin-labs' `tools/ci-controller-rollback.sh` writes it in an emergency, and the next apply here would undo that.
+- **The queue's App may merge past `main-pr-required`** (its one bypass actor, for pull requests). That comes off with
+  `scripts/dolphin-labs-main-bypass.py off --apply`, once the owner has said yes, and back with `on --apply`: seconds,
+  nothing to deploy. Without `--apply` it only says what would change. It is run on the jumpbox. Put it back when
+  batches are green and GitHub still refuses them, or when the CI controller is down and an open batch has to land.
 - It goes through the administration agent's GitHub App (`github.dolphin_labs_ci`), which needs the repository's
   Administration write for it, as it does for the environments it manages.
 - A batch branch the queue left behind can be deleted only with the App's token; the queue deletes a closed batch's
