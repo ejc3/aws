@@ -540,6 +540,7 @@ jobs:
         run: |
           python3 -S -B modules/family-api-release/tests/test_release.py
           python3 -S -B modules/family-api-release/tests/test_snapshots.py
+          python3 -S -B modules/family-dump-image/tests/test_image.py
           python3 -S -B modules/family-backup/tests/test_dumps.py
           python3 -S -B modules/family-scratch-expiry/tests/test_scratch.py
           python3 -S -B scripts/test-family-production-copies.py
