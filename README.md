@@ -468,6 +468,17 @@ be loaded again.
 server can't reach the directory from then until the new half is in `family-note`. For that, dolphin-labs' stack first has to let
 `OrganizationAccountAccessRole` read this one secret, a reviewed change there. Then run step 3's command again: it puts the new half in and leaves the key as it is.
 
+### Family's website at the directory (staging)
+
+Family's staging website signs people in at the identity service, through its Worker (dolphin-labs-hq/dolphin-labs#9134). It gets through Access with a token
+of its own (`family-directory-site.tf`).
+
+1. Apply. It makes the token, one Access application with its policy, and `workers-stage/family/terraform` (administration only).
+2. On the primary jumpbox, while no `family-deploy-web` runs in dolphin-labs: `scripts/workers-stage-secrets.sh family`. It gives the Worker both halves, and the
+   visitor key below if there is one. `npx --yes wrangler@4.147.0 secret list --name family-stage` then names both. Nothing uses them before dolphin-labs switches that sign-in on.
+
+It lasts a year and is renewed as the server's is (above), with nothing to load. **If it leaks:** raise its `client_secret_version`, apply, and run step 2 again.
+
 ### Family staging MCP
 
 `family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind

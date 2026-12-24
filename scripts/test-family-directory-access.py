@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""family-directory-access.tf: Family's staging server has an Access token of its own for the directory, let in to the addresses the
-server calls and to nothing else, held for administration alone, and renewed before it ends."""
+"""family-directory-access.tf, family-directory-site.tf: Family's staging server has an Access token of its own for the directory, let in to the addresses the
+server calls and to nothing else, held for administration alone, and renewed before it ends. So has its website, for the app's addresses."""
 import re
 import unittest
 from pathlib import Path
@@ -72,6 +72,41 @@ class Values(unittest.TestCase):
         self.assertIn('duration   = "8760h"', token)
         self.assertIn("prevent_destroy = true", token)
         self.assertIn('timecmp(plantimestamp(), timeadd(%s.family_directory_server.expires_at, "-1440h")) < 0' % TOKEN, TF)
+
+
+class Website(unittest.TestCase):
+    """The same for the website, checked by what differs: with these names put back, the two files make the same things."""
+
+    SITE = (ROOT / "family-directory-site.tf").read_text()
+
+    def same(self, kind, *swap):
+        name = lambda n: n if kind.startswith("cloudflare") else n.replace("directory_server", "directory_access")
+        a, b = block(kind, name("family_directory_server")), block(kind, "family_directory_site", self.SITE)
+        b = b.replace("family_directory_site", name("family_directory_server"))
+        for was, now in swap:
+            self.assertIn(was, b)
+            b = b.replace(was, now)
+        self.assertEqual(re.sub(r"\s+", " ", b), re.sub(r"\s+", " ", a))
+
+    def test_the_token_its_policy_and_who_reads_it(self):
+        self.same(TOKEN, ("family-stage-website-directory", "family-stage-server-directory"))
+        self.same(POLICY, ("Family's website", "Family's own server"))
+        self.same("aws_secretsmanager_secret_policy")
+        version = block("aws_secretsmanager_secret_version", "family_directory_site", self.SITE)
+        self.assertEqual(re.findall(r"(\w+)\s+= %s\.family_directory_site\.(client_id|client_secret)\n" % TOKEN, version),
+                         [("FAMILY_DIRECTORY_ACCESS_ID", "client_id"), ("FAMILY_DIRECTORY_ACCESS_SECRET", "client_secret")])
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.family_directory_site]", version)
+        self.assertIn('timecmp(plantimestamp(), timeadd(%s.family_directory_site.expires_at, "-1440h")) < 0' % TOKEN, self.SITE)
+
+    def test_it_opens_the_apps_addresses_and_nowhere_else(self):
+        self.assertIn('family_directory_site_path = "v1/app"', code(self.SITE))
+        app = block(ACCESS, "family_directory_site", self.SITE)
+        address = "${local.family_identity_stage_hostname}/${local.family_directory_site_path}"
+        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), [address] * 2)
+        server = policies(block(ACCESS, "family_directory_server"))
+        self.assertEqual(policies(app), server[:4] + [("family_directory_site", "5")])
+        for thing in (TOKEN + ".family_directory_site.id", POLICY + ".family_directory_site.id", TOKEN + ".family_directory_site.client_secret"):
+            self.assertEqual(code(EVERYTHING).count(thing), 1)
 
 
 if __name__ == "__main__":
