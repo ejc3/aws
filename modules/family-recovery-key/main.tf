@@ -15,11 +15,13 @@ data "aws_region" "copies" {
 }
 
 locals {
-  tags    = { Purpose = local.prefix, Managed = "terraform" }
-  key_arn = aws_kms_key.recovery.arn
+  tags             = { Purpose = local.prefix, Managed = "terraform" }
+  key_arn          = aws_kms_key.recovery.arn
+  practice_key_arn = aws_kms_key.practice.arn
   # Apart from the policies below: those name the key, and the key's own policy needs the roles first.
   trusts = {
     restore  = { by = local.restore_trust, says = "opens the copies of the identity service's keys, for one approved run and an hour" }
+    practice = { by = local.restore_trust, says = "opens made-up copies with a made-up key, for one approved run and an hour" }
     operator = { by = local.person_trust, says = "a person on an administration machine approves a restore" }
     key_end  = { by = local.person_trust, says = "a person on an administration machine asks for the recovery key's end, 30 days ahead, or calls it off" }
   }
@@ -28,6 +30,7 @@ locals {
     approver = local.approver_policy
     handout  = local.handout_policy
     check    = local.check_policy
+    practice = local.practice_policy
     operator = local.operator_policy
     key_end  = local.key_end_policy
   }
@@ -52,15 +55,18 @@ locals {
     }
     handout = {
       files = merge(
-        { for name in ["handout.py", "caller.py", "approver.py"] : name => file("${path.module}/${name}") },
+        { for name in ["handout.py", "caller.py", "approver.py", "check.py"] : name => file("${path.module}/${name}") },
         { for purpose, session in local.sessions : "session-${purpose}.json" => session },
       )
       settings = merge(local.settings, {
-        USES         = aws_dynamodb_table.table["uses"].name
-        RESTORE_ROLE = local.role_arns.restore
-        KEY          = local.key_arn
-        RULES        = local.rules_name
-        PLACE        = jsonencode({ account = var.account_id, region = var.region, subnets = var.restores.subnets, security_groups = var.restores.security_groups })
+        USES          = aws_dynamodb_table.table["uses"].name
+        RESTORE_ROLE  = local.role_arns.restore
+        PRACTICE_ROLE = local.role_arns.practice
+        LOG_GROUP     = aws_cloudwatch_log_group.function["handout"].name
+        KEPT_DAYS     = tostring(local.log_days)
+        KEY           = local.key_arn
+        RULES         = local.rules_name
+        PLACE         = jsonencode({ account = var.account_id, region = var.region, subnets = var.restores.subnets, security_groups = var.restores.security_groups })
       })
     }
     check = {
@@ -74,7 +80,7 @@ locals {
         RULES       = local.rules_name
         LOG_GROUP   = aws_cloudwatch_log_group.function["handout"].name
         KEPT_DAYS   = tostring(local.log_days)
-        EXPECTED    = var.opened_key == null ? "off" : "on" # until a copy was opened there are no rules to miss
+        EXPECTED    = var.practised ? "on" : "off" # before that there are no rules to miss
       }
     }
   }
@@ -153,6 +159,92 @@ resource "terraform_data" "one_key" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# ------------------------------------------------------------------------------------------ the statements about it
+# Since when the rules hold, and that the key opened something under them. scripts/family-recovery-key-say.py writes both after looking.
+# Whenever the rules go on or off, both begin anew as something that no reader takes: nothing said before counts any longer.
+resource "terraform_data" "rules" {
+  triggers_replace = var.rules_on
+}
+
+resource "aws_ssm_parameter" "statement" {
+  provider    = aws.copies
+  for_each    = { rules = local.rules_name, ready = local.ready_name }
+  name        = each.value
+  description = "${var.name}: written by scripts/family-recovery-key-say.py after looking (ejc3/aws README, \"Family recovery key\")."
+  type        = "String"
+  value       = jsonencode({ v = 1, being = "looked at" })
+  tags        = local.tags
+  lifecycle {
+    ignore_changes       = [value]
+    replace_triggered_by = [terraform_data.rules]
+  }
+}
+
+# ------------------------------------------------------------------------------------------ for practice
+# Another key of the same kind and a place with made-up copies. Whoever opens these has opened nothing real. It may go any time.
+resource "aws_kms_key" "practice" {
+  provider                 = aws.copies
+  description              = "${var.name}: opens made-up copies, for practice (ejc3/aws modules/family-recovery-key)."
+  key_usage                = "ENCRYPT_DECRYPT"
+  customer_master_key_spec = "RSA_4096"
+  deletion_window_in_days  = 7
+  policy                   = local.practice_key_policy
+  tags                     = local.tags
+  depends_on               = [aws_iam_role.taken]
+}
+
+resource "aws_kms_alias" "practice" {
+  provider      = aws.copies
+  name          = "alias/${local.prefix}-practice"
+  target_key_id = aws_kms_key.practice.key_id
+}
+
+data "aws_kms_public_key" "practice" {
+  provider = aws.copies
+  key_id   = aws_kms_key.practice.arn
+}
+
+resource "aws_s3_bucket" "practice" {
+  provider      = aws.copies
+  bucket        = local.practice_bucket
+  force_destroy = true
+  tags          = local.tags
+}
+
+resource "aws_s3_bucket_versioning" "practice" {
+  provider = aws.copies
+  bucket   = aws_s3_bucket.practice.id
+  versioning_configuration {
+    status = "Enabled" # a restore reads versions
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "practice" {
+  provider                = aws.copies
+  bucket                  = aws_s3_bucket.practice.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_policy" "practice" {
+  provider = aws.copies
+  bucket   = aws_s3_bucket.practice.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyOverTls"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = [local.practice_bucket_arn, "${local.practice_bucket_arn}/*"]
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }]
+  })
+  depends_on = [aws_s3_bucket_public_access_block.practice]
 }
 
 resource "aws_kms_alias" "recovery" {
@@ -276,13 +368,14 @@ resource "aws_organizations_policy_attachment" "rule" {
     aws_cloudwatch_metric_alarm.refused,
     aws_cloudwatch_metric_alarm.check,
     aws_cloudwatch_metric_alarm.check_silent,
+    aws_ssm_parameter.statement,
     aws_cloudwatch_event_target.check,
     aws_lambda_permission.check,
   ]
   lifecycle {
     precondition {
-      condition     = var.opened_key == aws_kms_key.recovery.key_id
-      error_message = "Not before a copy was opened with this very key: opened_key is not its id."
+      condition     = var.practised
+      error_message = "Not before the hand-out was practised on made-up copies, each refusal included."
     }
   }
 }

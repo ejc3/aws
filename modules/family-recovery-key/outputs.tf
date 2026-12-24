@@ -9,9 +9,12 @@ output "recovery_key" {
     approver       = local.function_arn.approver
     handout        = local.function_arn.handout # what a restore's task may call (modules/family-restore-tasks)
     account        = var.account_id
-    admin_role     = var.admin_role_arn
-    rules          = { (aws_organizations_policy.guard.name) = local.inside_rule, (aws_organizations_policy.outsiders.name) = local.outside_rule }
-    code           = { for f, zip in data.archive_file.function : f => zip.output_base64sha256 } # what scripts/family-recovery-key-check.py and -say.py compare with
+    practice       = { arn = aws_kms_key.practice.arn, public_key_pem = data.aws_kms_public_key.practice.public_key_pem, bucket = local.practice_bucket }
+    # each role as reviewed: who may take it and what it may, for the check after the rules go on
+    roles      = { for kind, policy in local.role_policies : local.roles[kind] => { trust = contains(local.functions, kind) ? local.function_trust : local.trusts[kind].by, policy = policy } }
+    admin_role = var.admin_role_arn
+    rules      = { (aws_organizations_policy.guard.name) = local.inside_rule, (aws_organizations_policy.outsiders.name) = local.outside_rule }
+    code       = { for f, zip in data.archive_file.function : f => zip.output_base64sha256 } # what scripts/family-recovery-key-check.py and -say.py compare with
   }
 }
 
@@ -28,8 +31,8 @@ output "watched" {
     # Who uses the two functions and the two tables in the ordinary course. Anybody else, and every refused try, is told.
     callers = { (local.roles.approver) = [local.roles.operator], (local.roles.handout) = [var.restores.runner.role] }
     tables  = [for f in local.functions : local.roles[f]]
-    # The hourly look asks for this one change, which the rules refuse on purpose.
-    look = { role = local.roles.check, log = "/aws/lambda/${local.roles.handout}", days = local.log_days }
+    # The hourly look and each hand-out ask for this one change, which the rules refuse on purpose.
+    look = { roles = [local.roles.check, local.roles.handout], log = "/aws/lambda/${local.roles.handout}", days = local.log_days }
     # what the names of all roles, functions, alarms, schedules, logs, tables and buckets of the two modules begin with
     prefixes = ["${var.name}-key-copies", local.prefix]
   }

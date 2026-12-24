@@ -11,6 +11,7 @@ locals {
     approver = "${local.prefix}-approver"
     handout  = "${local.prefix}-handout"
     check    = "${local.prefix}-check"
+    practice = "${local.prefix}-practice"
     operator = "${local.prefix}-operator"
     key_end  = "${local.prefix}-key-end"
   }
@@ -23,8 +24,9 @@ locals {
   # Since when the two rules are on, or that they are off. Written from the management account after it has looked (README).
   rules_name = "/family/${local.prefix}/rules"
   rules_arn  = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.rules_name}"
-  # That a copy was opened under them, for the release checks of the identity service (family-recovery-key-ready.tf).
-  ready_arn = "arn:aws:ssm:${var.region}:${var.account_id}:parameter/infra/${var.name}/recovery-key-ready"
+  # That the key opened something under them, for the release checks of the identity service (family-recovery-key-ready.tf).
+  ready_name = "/family/${local.prefix}/ready"
+  ready_arn  = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.ready_name}"
 
   # The one task that may ask for a session, and where it runs (modules/family-restore-tasks).
   runner_role_arn = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
@@ -150,6 +152,7 @@ locals {
 
   # ------------------------------------------------------------------------------------------ the roles
   # A restore's session comes from the function that hands it out alone, and carries the approval's id wherever it goes.
+  # The practice role's comes from there too: it opens made-up copies with a made-up key, and has no right to the real ones.
   restore_trust = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -175,19 +178,49 @@ locals {
     ]
   })
 
+  practice_bucket     = "${local.prefix}-practice-${var.account_id}"
+  practice_bucket_arn = "arn:aws:s3:::${local.practice_bucket}"
+  practice_actions    = ["kms:Decrypt", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
+  practice_allows = [
+    { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.practice_bucket_arn },
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.practice_bucket_arn}/copies/*" },
+    { Effect = "Allow", Action = "kms:Decrypt", Resource = local.practice_key_arn },
+  ]
+  practice_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = concat(local.practice_allows, [{ Effect = "Deny", NotAction = local.practice_actions, Resource = "*" }])
+  })
+  practice_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "LookAfterIt", Effect = "Allow", Principal = { AWS = var.admin_role_arn }, Action = "kms:*", Resource = "*" },
+      {
+        Sid       = "PracticeOpensMadeUpCopies"
+        Effect    = "Allow"
+        Principal = { AWS = local.role_arns.practice }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } }
+      },
+    ]
+  })
+
   # What one hand-out carries, by the approval's purpose: less than the role may, only from the restores' own network, and until
   # @END@, which the function puts in. AWS takes at most 2,048 characters. A purpose without a file here gets no session.
+  session_ends = [
+    { Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = "@END@" } } },
+    { Effect = "Deny", Action = "*", Resource = "*", Condition = { StringNotEquals = { "aws:SourceVpc" = var.restores.vpc } } },
+  ]
   sessions = {
+    practice = jsonencode({ Version = "2012-10-17", Statement = concat(local.practice_allows, local.session_ends) })
     trial = jsonencode({
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
         { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
         { Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
         { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
-        { Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = "@END@" } } },
-        { Effect = "Deny", Action = "*", Resource = "*", Condition = { StringNotEquals = { "aws:SourceVpc" = var.restores.vpc } } },
-      ]
+      ], local.session_ends)
     })
   }
 
@@ -198,12 +231,13 @@ locals {
   log_actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
 
   # Writes down what a person approved, after the message about it is on its way. It has no way to a session.
-  approver_actions = concat(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ecs:DescribeTasks", "sns:Publish"], local.log_actions)
+  approver_actions = concat(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "sns:Publish"], local.log_actions)
   approver_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       { Sid = "TheApprovals", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"], Resource = local.table_arn.approvals },
       { Sid = "LookAtTheTask", Effect = "Allow", Action = "ecs:DescribeTasks", Resource = local.cluster_tasks },
+      { Sid = "AndWhatItRuns", Effect = "Allow", Action = "ecs:DescribeTaskDefinition", Resource = "*" }, # AWS has no narrower form
       { Sid = "TellTheOwner", Effect = "Allow", Action = "sns:Publish", Resource = local.topic_arn },
       { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.approver}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.approver_actions, Resource = "*" },
@@ -212,7 +246,7 @@ locals {
 
   # Reads what was approved, writes down the use, and only then takes the restore's role for the one task.
   handout_actions = concat(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ec2:DescribeNetworkInterfaces",
-  "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "sns:Publish", "ssm:GetParameter", "sts:AssumeRole", "sts:SetSourceIdentity"], local.log_actions)
+  "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "logs:PutRetentionPolicy", "sns:Publish", "ssm:GetParameter", "sts:AssumeRole", "sts:SetSourceIdentity"], local.log_actions)
   handout_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -229,6 +263,15 @@ locals {
         Resource  = local.role_arns.restore
         Condition = { ArnEquals = { "lambda:SourceFunctionArn" = local.function_arn.handout } }
       },
+      {
+        Sid       = "OrTheOneForPractice"
+        Effect    = "Allow"
+        Action    = ["sts:AssumeRole", "sts:SetSourceIdentity"]
+        Resource  = local.role_arns.practice
+        Condition = { ArnEquals = { "lambda:SourceFunctionArn" = local.function_arn.handout } }
+      },
+      # The harmless change that the rules refuse. Unless they do, right before it hands out, nobody gets a session for the real copies.
+      { Sid = "WhetherTheRulesHold", Effect = "Allow", Action = "logs:PutRetentionPolicy", Resource = [local.function_log.handout, "${local.function_log.handout}:*"] },
       { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.handout}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.handout_actions, Resource = "*" },
     ]
@@ -316,7 +359,7 @@ locals {
         Sid       = "OnlyThisFunctionTakesTheRestoresRole"
         Effect    = "Deny"
         Action    = ["sts:AssumeRole", "sts:SetSourceIdentity"]
-        Resource  = local.role_arns.restore
+        Resource  = [local.role_arns.restore, local.role_arns.practice]
         Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = local.function_arn.handout } }
       },
       # PassRole too: the function's role on another function would be another way to a session.
@@ -365,6 +408,22 @@ locals {
         Resource  = local.table_arn.uses
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.handout } }
       },
+      # And only from the function itself: a session of its role that was taken while the rules were off would write on for hours. Apart from
+      # the two above, since keys in one condition refuse only when all of them are wrong.
+      {
+        Sid       = "AnApprovalFromItsFunctionAlone"
+        Effect    = "Deny"
+        Action    = local.table_writes
+        Resource  = local.table_arn.approvals
+        Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = local.function_arn.approver } }
+      },
+      {
+        Sid       = "AUseFromItsFunctionAlone"
+        Effect    = "Deny"
+        Action    = local.table_writes
+        Resource  = local.table_arn.uses
+        Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = local.function_arn.handout } }
+      },
       {
         Sid       = "NobodyElseReadsThem"
         Effect    = "Deny"
@@ -406,7 +465,7 @@ locals {
       {
         Sid      = "TheTablesStay"
         Effect   = "Deny"
-        Action   = ["dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable", "dynamodb:PutResourcePolicy", "dynamodb:RestoreTable*", "dynamodb:UpdateTable", "dynamodb:UpdateTimeToLive"]
+        Action   = ["dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable", "dynamodb:EnableKinesis*", "dynamodb:PutResourcePolicy", "dynamodb:RestoreTable*", "dynamodb:UpdateKinesis*", "dynamodb:UpdateTable", "dynamodb:UpdateTimeToLive"]
         Resource = values(local.table_arn)
       },
     ]

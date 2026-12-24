@@ -1,11 +1,11 @@
-# Whether real households may use Family's identity service on staging: only once a copy of its keys was opened with the recovery key
-# under the rules that guard it (family-recovery-key.tf). scripts/family-recovery-key-say.py writes that down after looking, and the
+# Whether real households may use Family's identity service on staging: only once the recovery key has opened a copy
+# of its keys under the rules that guard it (family-recovery-key.tf). scripts/family-recovery-key-say.py writes that down after looking, and the
 # release of the service (dolphin-labs) reads it before it lets anybody but listed accounts sign in. If it can't be read, nobody else can.
 #
 # This is the role it reads it with: that one workflow, on main, in its environment, and that one parameter. Off with the key.
 locals {
   family_recovery_key_ready = {
-    for env, key in module.family_recovery_key_stage : env => "arn:aws:ssm:${var.aws_region}:${module.family_account.account_id}:parameter/infra/family-stage/recovery-key-ready"
+    for env, key in module.family_recovery_key_stage : env => "arn:aws:ssm:${var.aws_region}:${module.family_account.account_id}:parameter/family/family-stage-recovery/ready"
   }
 }
 
