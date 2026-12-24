@@ -301,7 +301,11 @@ resource "aws_iam_role_policy" "schedule" {
         Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.this.arn } }
       },
       {
-        Effect    = "Allow", Action = "iam:PassRole", Resource = [aws_iam_role.execution.arn, aws_iam_role.task.arn]
+        Effect    = "Allow", Action = "iam:PassRole", Resource = aws_iam_role.execution.arn
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      },
+      {
+        Effect    = "Allow", Action = "iam:PassRole", Resource = aws_iam_role.task.arn
         Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
       },
     ]

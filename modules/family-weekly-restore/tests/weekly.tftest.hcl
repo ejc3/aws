@@ -143,7 +143,10 @@ run "the_schedule_starts_this_task_and_the_alarm_waits_eight_days" {
   assert {
     condition = jsonencode([for s in jsondecode(aws_iam_role_policy.schedule.policy).Statement : [s.Action, s.Resource]]) == jsonencode([
       ["ecs:RunTask", "arn:aws:ecs:us-west-1:444455556666:task-definition/family-weekly-restore:*"],
-      ["iam:PassRole", ["arn:aws:iam::444455556666:role/family-weekly-restore-execution", "arn:aws:iam::444455556666:role/family-weekly-restore"]],
+      ["iam:PassRole", "arn:aws:iam::444455556666:role/family-weekly-restore-execution"],
+      ["iam:PassRole", "arn:aws:iam::444455556666:role/family-weekly-restore"],
+      ]) && alltrue([for s in jsondecode(aws_iam_role_policy.schedule.policy).Statement :
+      s.Condition.StringEquals["iam:PassedToService"] == "ecs-tasks.amazonaws.com" if s.Action == "iam:PassRole"
     ])
     error_message = "This task with its two roles."
   }
