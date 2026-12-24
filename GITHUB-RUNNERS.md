@@ -869,8 +869,10 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   is available (about 15-30 minutes). Only when no region has a build does a host boot Canonical's image, from that
   region's own public parameter. A repo without `image` boots Canonical's image of the region.
 - **Pools.** Each size tries c7a, c7i, c8i, c6a and c6i spot across each region's runner subnets (us-west-1c and us-west-1a;
-  then Ohio's us-east-2a, b and c, which are tried first). It falls
-  to the next pool only on capacity refusals (`InsufficientInstanceCapacity`, `Unsupported`, ...).
+  then Ohio's us-east-2c, a and b, which are tried first). A type is tried in every zone of a region before the next type.
+  Ohio starts in us-east-2c (`runner_app_first_zone` in `runner-app.tf`): from 2026-12-19 to 12-24 its c7a.8xlarge was the
+  cheapest of the three zones in every hour, $0.572/h on average against $0.640 in us-east-2a, where Ohio launches used to
+  begin. It falls to the next pool only on capacity refusals (`InsufficientInstanceCapacity`, `Unsupported`, ...).
   A pool (type and zone) that refused goes to the back of the order for ten minutes, for every repo and round
   (`pools/refused` in the budget table), so the next launch starts with one that has not just said no; refused pools are
   still tried, last. On 2026-11-22 (issue #991) c7a in us-west-1c refused about 108 launches in four hours, and each of
@@ -1157,9 +1159,12 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   missing grant never touches the launch token.
 - **Spreading the risk.** Each size already tries five instance families (c7a, c7i, c8i, c6a, c6i) across the runner
   subnets, but in a fixed order, so a burst lands mostly on the first pool with capacity (both losses above were
-  c7a.2xlarge in one AZ). A capacity-optimized fleet request (`CreateFleet`) would pick the deepest pool, but it needs a
-  launch template and new IAM, and it changes the launch path the claims and handoff are built around. On-demand
-  fallback costs about three times the spot price the budget buckets assume. Neither is done; the rerun covers a loss.
+  c7a.2xlarge in one AZ). From 2026-12-13 to 12-24 the launcher recorded 146 hosts reclaimed mid-job, 135 of them in
+  us-east-2a, at most 8 in one minute. 18 of 30,962 c7a.8xlarge there went that way, 35 of 12,648 c7a.2xlarge, and 41 of
+  963 c7i.2xlarge, which launches fell to when us-east-2a had no c7a.2xlarge left. So the walk now tries c7a in all three
+  zones first. Splitting c7a.8xlarge evenly over the zones would cost about $13 a day more than starting in us-east-2c.
+  A capacity-optimized fleet request (`CreateFleet`) would pick the deepest pool, but it needs a launch template and new
+  IAM, and it changes the launch path the claims and handoff are built around. On-demand fallback costs about three times the spot price the budget buckets assume. Neither is done; the rerun covers a loss.
 - **Isolation.** Security group `github-app-runner-sg` has **no inbound** at all, and fcvm's
   `github-runner-sg` does not admit it (its SSH rule is self-referencing, not the VPC CIDR).
   Jobs run as their own role, `github-app-runner-instance-role` (profile

@@ -1880,27 +1880,28 @@ class Issue991Tests(unittest.TestCase):
         app, ec2, *_ = load_app()
         self.zone_refuses(ec2, "subnet-c")
         self.assertEqual(self.deliver(app, 7)["outcome"], "launched")
-        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-c"), ("c7i.16xlarge", "subnet-c"),
-                                                    ("c7a.16xlarge", "subnet-a")], "every type in us-west-1c, then us-west-1a")
+        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-c"), ("c7a.16xlarge", "subnet-a")],
+                         "the same type in the other zone before the next type")
         # Remembered across launches (and repos): the next launch tries us-west-1a first and needs one attempt.
         ec2.attempts = []
         self.assertEqual(self.deliver(app, 8)["outcome"], "launched")
         self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-a")])
         stored = json.loads(app.fake_dynamo.state["pools/refused"]["pools"]["S"])
-        self.assertEqual(set(stored), {"c7a.16xlarge@us-west-1c", "c7i.16xlarge@us-west-1c"})
+        self.assertEqual(set(stored), {"c7a.16xlarge@us-west-1c"})
         # Refused pools go last, not away: once us-west-1a refuses too, us-west-1c is still tried.
         ec2.refuse = {"c7a.16xlarge", "c7i.16xlarge"}
         ec2.attempts = []
         self.assertEqual(self.deliver(app, 9)["outcome"], "failed")
-        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-a"), ("c7i.16xlarge", "subnet-a"),
-                                                    ("c7a.16xlarge", "subnet-c"), ("c7i.16xlarge", "subnet-c")])
+        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-a"), ("c7i.16xlarge", "subnet-c"),
+                                                    ("c7i.16xlarge", "subnet-a"), ("c7a.16xlarge", "subnet-c")])
 
     def test_a_refused_type_moves_to_the_next_type_and_is_forgotten_after_ten_minutes(self):
         app, ec2, *_ = load_app()
         ec2.refuse = {"c7a.8xlarge"}
         labels = ("self-hosted", "cc-games", "l")
         self.assertEqual(self.deliver(app, 7, labels)["outcome"], "launched")
-        self.assertEqual(self.pools(ec2.attempts), [("c7a.8xlarge", "subnet-c"), ("c7i.8xlarge", "subnet-c")])
+        self.assertEqual(self.pools(ec2.attempts), [("c7a.8xlarge", "subnet-c"), ("c7a.8xlarge", "subnet-a"),
+                                                    ("c7i.8xlarge", "subnet-c")])
         ec2.attempts = []
         self.assertEqual(self.deliver(app, 8, labels)["outcome"], "launched")
         self.assertEqual(self.pools(ec2.attempts), [("c7i.8xlarge", "subnet-c")], "the refused type is not tried first again")
