@@ -272,7 +272,7 @@ whether that happens, and compares its own listing with S3's inventory. Their al
 Whoever can use this key and read the bucket can read every family, so nobody has standing use: a restore needs an
 approval, which works once and ends within hours, and its session ends with it.
 
-It is off: `family_recovery_key_stage_enabled` is false, and so is the rules' own switch. Once on, it stays: without this key the copies can't be opened.
+It is off: in `family-recovery-key.tf`, `enabled` and `rules_on` are false. Once on, it stays: without this key the copies can't be opened.
 
 **What an administrator can't do any more, once the rules are on.** "Administrator" is anybody in the account that holds the copies: its
 root user, its apply role, and the role this repository applies with.
@@ -294,8 +294,8 @@ What still can be done: the role this repository applies with, and no other, may
 and read its policy and public half. Everything in the account that isn't named here is as before.
 
 **To change something these rules protect,** or if one is ever in the way: reviewed pull requests and three applies from the
-jumpbox. The first sets `family_recovery_key_stage_rules_on = false` and nothing else: it takes both rules off the account
-and leaves them written. The second makes the change. The third sets it to true again. In one apply the change would be
+jumpbox. The first sets `rules_on = false`, with its own number in `lifted`, and nothing else: it takes both rules off the account
+and leaves them written. The second makes the change. The third sets it to true again and `lifted` to null. In one apply the change would be
 refused, since Terraform doesn't wait for the rules to be gone. The owner is told when they go and when they are back
 (`family-watch.tf`), so announce it first (`scripts/family-announce.sh`). While they are off, the key's own policy still lets only the
 restore's role open a copy, but the function and the roles are as open to the account's administrators as any other.
@@ -314,17 +314,18 @@ on purpose: it would otherwise make a new key and leave the one that the copies 
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
 **It can't be switched on yet.** Decided on 2026-12-24: a person approves one named run of a restore, and a second function hands the session to
-that run alone, once. It comes in a pull request of its own. Until it is here with its refusals proved, a plan with the
-switch on is refused, and `scripts/test-family-recovery-key.py` fails. The part "To approve a restore" below changes with it.
+that run alone, once. It comes in a pull request of its own. Until it is here, a plan with `enabled` is refused. Until each refusal is proved and the
+owner is told of each use, `scripts/test-family-recovery-key.py` fails. The switches are locals, so no value can be given by hand past both. The part
+"To approve a restore" below changes with that function.
 
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
-1. Apply with `family_recovery_key_stage_enabled` set, the rules still off. **Made-up households only,** until step 5 is done.
+1. Set `enabled` in a reviewed change and apply, the rules still off. **Made-up households only,** until step 5 is done.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
-3. Open one copy in AWS, with a person's approval for a named run, and try each refusal. Record the day and the pull request with the results in
-   `family_recovery_key_stage_opened`. Without that a plan with the rules on is refused.
-4. Set `family_recovery_key_stage_rules_on` in a reviewed change, and apply. Run the check above. Then open one copy again, under the rules.
+3. Open one copy in AWS, with a person's approval for a named run, and try each refusal.
+4. In one reviewed change, record that in `opened` (the day, the pull request with the results, and the key's id) and set `rules_on`. Apply: the rules go on
+   only if it was this very key. Run the check above. Then open one copy again, under the rules.
 5. Prove each refusal under them: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
    follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
    KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. Only then,
