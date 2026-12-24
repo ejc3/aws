@@ -180,3 +180,15 @@ run "only_the_four_rules_publish_to_the_owner" {
     error_message = "What is compared is what is applied."
   }
 }
+
+run "a_record_is_not_taken_away_and_the_pull_is_of_the_two_images_alone" {
+  command = apply
+  assert {
+    condition     = alltrue([for verb in ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutLifecycleConfiguration"] : strcontains(aws_s3_bucket_policy.records.policy, verb)])
+    error_message = "A line of the record is neither deleted nor expired."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.execution.policy, "repository/*") && strcontains(aws_iam_role.execution.assume_role_policy, "aws:SourceAccount")
+    error_message = "The pull is of the restore's own images, for this account's tasks."
+  }
+}

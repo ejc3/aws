@@ -170,6 +170,14 @@ resource "aws_s3_bucket_policy" "records" {
         Resource  = "${local.records}/restore-reports/*"
         Condition = { Null = { "s3:if-none-match" = "true" } }
       },
+      {
+        # nobody takes a line away or puts a marker over it, and no rule expires one
+        Sid       = "NoLineIsTakenAway"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutLifecycleConfiguration", "s3:BypassGovernanceRetention"]
+        Resource  = [local.records, "${local.records}/*"]
+      },
     ]
   })
 }
@@ -230,7 +238,7 @@ resource "aws_iam_role" "execution" {
   name = "${var.name}-restore-execution"
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }]
+    Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole", Condition = { StringEquals = { "aws:SourceAccount" = var.account_id } } }]
   })
 }
 
@@ -244,7 +252,7 @@ resource "aws_iam_role_policy" "execution" {
       {
         Effect   = "Allow"
         Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-        Resource = "arn:aws:ecr:${local.here}:repository/*"
+        Resource = [for r in aws_ecr_repository.restore : r.arn]
       },
     ]
   })
