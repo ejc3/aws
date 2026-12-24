@@ -16,7 +16,7 @@
 #
 # and nothing else; a job asking for any other label is never served here.
 #
-# SIZES. Diversified x86 compute pools, tried in order, each subnet in turn. x86 because every
+# SIZES. Diversified x86 compute pools: each type in turn, in every zone of the region before the next type. x86 because every
 # one of these pools scored 9/10 for spot placement in us-west-1 against 3/10 for arm64
 # (2026-09-27), and the repos' toolchains (Playwright webkit, semgrep, SwiftShader) are known
 # good there. c7a first: its vCPUs are whole cores, and this work is CPU-bound.
@@ -111,8 +111,8 @@ locals {
     burst_max       = 64  # hosts per repo in burst: the most hosts 512 vCPUs can be (64 `s`)
     burst_max_vcpus = 512 # vCPUs per repo in burst
     # Throttle when the bucket would empty within this long at the current burn. One repo at its full burst (512 vCPUs
-    # of `s`, $14.85/h) loses $12.77/h net of the refill, so a 1-hour lookahead would never fire before the $15
-    # reserve; 2 hours throttles it at about $25.50.
+    # of `s`, $14.85/h at us-west-1's price, $12.16/h at Ohio's) loses $12.77/h ($10.08/h) net of the refill, so a 1-hour
+    # lookahead would never fire before the $15 reserve; 2 hours throttles it at about $25.50 ($20.20).
     lookahead_hours       = 2
     reserve_fraction      = 0.15 # throttle also when the level is under this fraction of capacity ($15)
     resume_fraction       = 0.30 # back to burst only at this fraction ($30), so the mode does not flap
@@ -141,8 +141,8 @@ locals {
   }
   # throttled_vcpus: the vCPUs the group's repos may hold together while throttled. The refill rate (daily_usd / 24 an
   # hour), less the overhead of every host the throttled caps allow (the sum of the group's throttled_max, each at
-  # host_hour_usd), at vcpu_hour_usd, rounded down: imagine 72 vCPUs (8 hosts, $50 a day), dolphin 362 (14 hosts,
-  # $240 a day; 584 at $384 during launch week) and constellation 74 (4 hosts, $50 a day).
+  # host_hour_usd), at vcpu_hour_usd (both the dearest region's, runner_cost), rounded down: imagine 72 vCPUs (8 hosts,
+  # $50 a day), dolphin 362 (14 hosts, $240 a day; 584 at $384 during launch week) and constellation 74 (4 hosts, $50 a day).
   # Held there, the group spends no more than it refills. A group holding nothing may still launch one host of any size
   # (app_runner.py ensure_runner), so a job larger than this cap never waits forever; one `xl` host alone ($1.74/h) is
   # still under the refill ($2.08/h).
@@ -159,8 +159,9 @@ locals {
   runner_app_budget_group = merge([for name, g in local.runner_budget_groups : { for repo in g.repos : repo => name }]...)
 
   # COST. Constants, never the pricing APIs at run time, each set slightly high on purpose: the bucket should throttle a
-  # little early rather than late. Still us-west-1's while the pools also launch in Ohio (runner_app_regions): Ohio's
-  # spot was about 45% lower on 2026-12-12, so the bucket now overstates most hours, and a fallback hour costs this.
+  # little early rather than late. The first two are the dearest region's (us-west-1): they hold for a host in any region
+  # without prices of its own below, for a host not launched yet, and for throttled_vcpus, so that a throttled group stays
+  # within its refill wherever its hosts land.
   runner_cost = {
     # Spot, us-west-1, every type in runner_app_sizes on 2026-10-17 (describe-spot-price-history, both AZs):
     # s (2xlarge) $0.175-0.205/h = $0.0218-0.0257 per vCPU-hour; l (8xlarge) $0.605-0.664/h = $0.0189-0.0208;
@@ -170,6 +171,16 @@ locals {
     # since 2024-02-01), plus its 80 GB gp3 root volume at $0.096/GB-month in us-west-1 (80 x 0.096 / 730 h = $0.0105/h).
     # $0.0155/h, rounded up.
     host_hour_usd = 0.016
+    # The cheaper regions' own [vcpu_hour_usd, host_hour_usd], for the hosts that run there (app_runner.py host_rate).
+    regions = {
+      # Ohio, where all but 2 of the 32,527 launches of 2026-12-19 06:00Z to 12-24 06:00Z went. Spot there over those five
+      # days (describe-spot-price-history, averaged over time, us-east-2a, which took 99.8% of them): c7a.8xlarge $0.640/h
+      # ($0.0200 per vCPU-hour), c7a.2xlarge $0.169 ($0.0211), c7a.16xlarge $1.156 ($0.0181); the dearest type launched
+      # there, c8i.2xlarge, $0.0213. 0.022 is above each, and above every two-day average of the three c7a types since
+      # 2026-11-20 (the highest: $0.687, $0.175 and $1.244/h). One price per vCPU serves every size: `s` is 5% above `l`.
+      # Per host-hour: the same $0.005/h address plus 80 GB of gp3 at $0.08/GB-month in Ohio, $0.0138/h, rounded up.
+      "us-east-2" = [0.022, 0.014]
+    }
   }
 
   # A repo whose token gate is false is left out of the controller's REPOS as well: with no token its every reconcile
@@ -260,11 +271,20 @@ locals {
     "us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }
     "us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }
   } : {}
+  # The zone a region's walk starts in; its other zones follow in their usual order. Ohio's us-east-2c: from 2026-12-19
+  # 06:00Z to 12-24 06:00Z its c7a.8xlarge was the cheapest of the three in every hour ($0.572/h on average, against $0.640
+  # in us-east-2a and $0.643 in us-east-2b), and c7a.2xlarge cost the same as in us-east-2a within 2%. Over the 33 days from
+  # 2026-11-21 it was the cheapest on 25, by $0.07 on average. A constant, not a price read at launch: choosing the zone
+  # by the day before, once a week, would have cost slightly more over those weeks.
+  runner_app_first_zone = { "us-east-2" = "us-east-2c" }
   # The controller's LAUNCH_NETWORKS: each subnet a [subnet_id, availability_zone] pair (Lambda's environment is 4 KB).
   runner_app_launch_networks = var.enable_github_runner ? [for r in local.runner_app_regions : {
     region            = r
     security_group_id = local.runner_app_networks[r].security_group.id
-    subnets           = [for subnet in local.runner_app_networks[r].subnets : [subnet.id, subnet.availability_zone]]
+    subnets = [for subnet in concat(
+      [for s in local.runner_app_networks[r].subnets : s if s.availability_zone == lookup(local.runner_app_first_zone, r, "")],
+      [for s in local.runner_app_networks[r].subnets : s if s.availability_zone != lookup(local.runner_app_first_zone, r, "")],
+    ) : [subnet.id, subnet.availability_zone]]
   }] : []
   # For IAM: built from the same entries, so a pool the controller tries is always one it may launch into.
   runner_app_subnet_arns = var.enable_github_runner ? flatten([for r in local.runner_app_regions : local.runner_app_networks[r].subnets[*].arn]) : []
@@ -671,6 +691,7 @@ locals {
     }, g.launch_week == null ? {} : { launch_week = g.launch_week }) })
     VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)
     HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)
+    REGION_COST   = jsonencode(local.runner_cost.regions)
   } : {}
 }
 
@@ -1455,15 +1476,15 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_tick_silent" {
 
 # ejc3/imagine's spend, measured apart from the bucket: LiveVcpus is the controller's own host count, not the bucket's
 # arithmetic, so this is the backstop that catches the bucket draining too little. While bursting, the bucket lets a
-# group spend at most its full capacity plus a day's refill in any day ($150: 232 vCPUs held all day at runner_cost),
-# and the hosts still running when it throttles come on top (no host outlives 3 hours: 3 h of 512 vCPUs is 64 averaged
-# over the day). Throttled, Imagine holds at most its group's 72 vCPUs. So a day in which every hour averages more than
-# 232 + 64 = 296 vCPUs is more than the bucket can allow. Until the bucket this fired at 128 vCPUs in 6 of 24 hours,
+# group spend at most its full capacity plus a day's refill in any day ($150: 285 vCPUs held all day at the cheapest
+# region's price in runner_cost, Ohio's), and the hosts still running when it throttles come on top (no host outlives 3
+# hours: 3 h of 512 vCPUs is 64 averaged over the day). Throttled, Imagine holds at most its group's 72 vCPUs. So a day in which every hour averages more than
+# 285 + 64 = 349 vCPUs is more than the bucket can allow. Until the bucket this fired at 128 vCPUs in 6 of 24 hours,
 # which bursting now reaches on an ordinary busy day; the bucket enforces the spend, and this is retuned to a backstop.
 # Missing data is the reconcile-silent alarm's to report.
 locals {
   imagine_runner_alarm_vcpus = (
-    ceil(local.runner_budget.imagine.daily_usd * (1 + local.runner_budget.imagine.capacity_days) / 24 / local.runner_cost.vcpu_hour_usd)
+    ceil(local.runner_budget.imagine.daily_usd * (1 + local.runner_budget.imagine.capacity_days) / 24 / min(local.runner_cost.vcpu_hour_usd, [for c in values(local.runner_cost.regions) : c[0]]...))
     + ceil(local.runner_budget.imagine.burst_max_vcpus * 3 / 24)
   )
 }

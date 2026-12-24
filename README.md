@@ -420,14 +420,13 @@ takes the role with the federation token it already has for its key and its lock
 
 ### Family web staging
 
-Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms
-the existing staging review account belongs to the designated synthetic household. Add
-the object with `review_email` and `household_id` (a string) to the protected `people/addresses`
-input alongside its existing keys, then apply from the jumpbox. Keep both values out of Git
-and logs.
+The review account's address is `family_stage_smoke.review_email` in the protected
+`people/addresses`, and nowhere in Git or a log. Somebody who knows it puts it there with
+`scripts/family-review-address.sh`. Its household is made up, and holds nobody's own things:
+whoever knows the address can sign in. Only the staging key service gets the address ("The
+accounts that a release's checks sign in as", below).
 
-Terraform sets the `FAMILY_STAGE_REVIEW_EMAIL` secret and the `FAMILY_STAGE_SMOKE_HOUSEHOLD`
-and `FAMILY_STAGE_SYNC_URL` variables in the `dolphin-labs` repository's main-only
+Terraform sets the `FAMILY_STAGE_SYNC_URL` variable in the `dolphin-labs` repository's main-only
 `cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
 
 Before releasing the web build, copy the public `stage.site_access_aud` from `/infra/family`
@@ -438,7 +437,7 @@ Cloudflare Access.
 
 The workflow stops before deploying if a required input is missing. The browser smoke opens
 the Worker with its existing hostname-scoped Access service token. It then signs in to Family
-with the synthetic review account, verifies household membership and cleans up the changes it makes.
+with staging's checking account (below), verifies household membership and cleans up the changes it makes.
 
 ### Family staging's checking account
 
@@ -487,6 +486,45 @@ step 3. The old code stops within 30 seconds, and whoever is
 signed in with it is out within three hours. **What they paired stays:** in the checks' household, remove any screen, home bridge or
 publish token that no check made. The address is of no use
 without the code, so leave it: the household is that address's.
+
+### Family staging's visitor key
+
+Family's staging website signs people in through its Worker, so the API sees one address for all its visitors and counts them as one. With a
+key that only the two of them hold, the Worker tells the API who the visitor is, and each is counted alone (dolphin-labs
+`docs/family/FAMILY.md`, "The website's visitors"; dolphin-labs-hq/dolphin-labs#8984 and #8991). It is off: there is no container, and sign-in works as before.
+
+**Nobody makes, types or sees the key.** `scripts/family-visitor-key.sh` makes it on a jumpbox and gives it to both sides through pipes:
+
+| Where | Name | Who writes it |
+| --- | --- | --- |
+| `workers-stage/family`, this account, administration only | `FAMILY_VISITOR_KEY` | the script: this is the record |
+| `constellation/nonprod/family-visitor`, the Family account | `FAMILY_VISITOR_KEYS` | the script; Family's stack makes the container |
+| the Worker `family-stage` | `FAMILY_VISITOR_KEY` | the script alone, once the API has it. `scripts/workers-stage-secrets.sh family` called by hand gives only the directory's token and leaves this one as it is |
+
+In this order:
+
+1. **In dolphin-labs:** #8984 and #8991 are on `main`, the website and the API are released with them, and Family's stack is applied once with
+   `visitor_address` still off. That makes the API's empty container. That stack is applied from the owner's nextjs container or the Arm metal
+   box, and no other machine may.
+2. **Here:** `local.family_visitor_key_enabled = true` in `workers-stage-secrets.tf`, in a reviewed change, and apply. The plan adds two things, the
+   container and its policy.
+3. **On a jumpbox:** `scripts/family-visitor-key.sh load`. It refuses while the website is being deployed, since a deploy could lose the key: then try again. The API doesn't use the key before step 4. Until then the
+   Worker tries the website's own path, is told that it isn't there, and signs people in the way it did. Its log says so once a minute at most.
+4. **In dolphin-labs:** `visitor_address = true` in `apps/family/.private/family.tfvars`, and Family's stack again. Its task is replaced, which takes staging away
+   for about two minutes, so announce it.
+5. **Check,** all three:
+   - `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .visitorAddress` says `"on"`;
+   - `npx --yes wrangler@4.147.0 secret list --name family-stage` names `FAMILY_VISITOR_KEY`;
+   - sign in on the website by an emailed code, with `wrangler tail family-stage` open. It shows the sign-in's calls, and none of them with "the API did not take a
+     signed sign-in call" or "FAMILY_VISITOR_KEY is not set". The first means that the two keys differ: run `load`.
+
+**To change the key,** `scripts/family-visitor-key.sh change`. It takes about two minutes, and sign-in goes on throughout: the API gets the new key
+beside the old one, then the Worker gets the new one, then the API loses the old one. **If `load` or `change` stops on
+the way, run it again:** it goes on from what is there. Only one runs at a time, on whichever jumpbox: the parameter `/family-staging/visitor-key-change` is there
+meanwhile, and says where and since when. If a machine was lost in the middle, it stays, and the next run says how to take it away. The last line has to be "both sides were given the same key". **To go back,** `visitor_address = false`:
+the website's visitors share one count again, and sign-in works.
+
+It costs $0.40 a month here and $0.40 in the Family account. Production gets a key of its own, in a change of its own, before its website signs people in.
 
 ### Family's calendar connections (production)
 
@@ -568,10 +606,13 @@ node scripts/family-identity-stage-key.mjs checks &&
 - **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
   same mailbox, for a made-up household of two: the same with `+second` before the `@`, or `-second` where there is a `+` already. Whoever knows one of them can
   sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
+  **If it says that the address isn't there:** somebody who knows it runs `scripts/family-review-address.sh` in the applied checkout. It asks for the address twice without
+  showing it, leaves everything else in `people/addresses` as it is, and then runs `review` and `load` itself. Up to the moment the address is stored, whatever is wrong changes nothing; after it, running
+  the script again goes on from there. Asked again, `review` makes nothing, and it fails where the service's container has another address than `people/addresses`.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
 - **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
-  clean up in its household is in dolphin-labs' document. After another address in `people/addresses`: `review anew`, then `load`. That puts
+  clean up in its household is in dolphin-labs' document. For another address: `scripts/family-review-address.sh anew`. That puts
   nobody out who has signed in with the old ones: end those accounts' sign-ins and screens too.
 - **Nothing outside the Worker has the checks' codes yet.** The check that signs in with them comes with dolphin-labs' first open routes, and gets them then.
 
@@ -2410,6 +2451,54 @@ describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
 
+### Family's restores: who may start one
+
+**A proposal, off, and not to be switched on yet:** neither the tasks nor their roles are made. The design is dolphin-labs' `docs/family/RESTORE-RUNNER.md`
+(dolphin-labs-hq/dolphin-labs#9448). It is for both restores, of the key directory and of Family's own database.
+
+`modules/family-restore-rules` is one organization rule on the account that runs them. It gives nobody a right:
+
+| What | Who may |
+| --- | --- |
+| Say what runs: register the task definitions | the role this repository applies with, which starts no task at all in that account. For the key directory's restore a person has to accept each one as well ("Family recovery key") |
+| Start one, and attach to it, in the one cluster made for it. Nothing else runs in that cluster | the owner's own role for a restore |
+| Pass the tasks' roles, to a task alone | those two |
+| Keep one running as a service | nobody. The role this repository applies with makes no service at all in that account, and nobody a daemon or a batch job: the account uses neither |
+| Change the tasks' roles, the role that starts them, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription; add a subscription | nobody, while the rule is on |
+| Write to that topic, where an approval's code goes | the two functions of the recovery key, and AWS's own event rules |
+| Change the role this repository applies with | that role alone |
+
+So whoever decides what runs is never who starts it. Another Region needs no rule of its own: in the second one, production's and the backup account's rules let
+through only what is named, and nothing of the container service is.
+
+**To switch it on,** once the tasks, the roles and the alarm exist and with the owner's yes:
+
+1. The tasks' roles and the owner's role have their policies written into them, and none attached. The owner's role is a role of that account.
+2. Every subscription of the topic is there, since none can be added or taken away afterwards: the owner's mail and `family-<env>-recovery-phone`, and no other. The check of
+   the recovery key says so ("Family recovery key"), and that nobody else may write there. The mail is confirmed by the jumpbox with `--authenticate-on-unsubscribe true`, as in "Family production: switching it on, in order", step 1.
+3. `aws organizations list-policies-for-target` on the account shows room for one more. AWS allows ten.
+4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with `family-<env>-recovery-approver` and
+   `-handout` as `publishers`, and `family_restore_records` with the buckets of the copies and of the records. The security
+   trail then keeps each read and write there.
+5. Run the check of the recovery key again, and each time the rule goes back on. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
+   that somebody made while the rule was off, and which would go on.
+6. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
+   exact revision.
+
+In the backup account the weekly test restore can then no longer be started by hand with the applying role. The owner's role starts it, and its policy
+there says so before the rule goes on:
+
+- `ecs:RunTask` on `task-definition/family-weekly-restore:*`, in the cluster `family-weekly-restore`;
+- `iam:PassRole` for `family-weekly-restore` and `family-weekly-restore-execution`, to `ecs-tasks.amazonaws.com`;
+- `scheduler:GetSchedule` on `schedule/family-weekly-restore/family-weekly-restore`, from which the command takes its network.
+
+The schedule goes on as before: it has a role of its own, which this rule leaves alone.
+
+**To change what it protects,** three applies: `rules_on = false` alone, then the change, then `true` again. A new image or task definition needs none of that.
+
+**Cost:** the rule is free. The trail's extra entries are $0.10 for 100,000, for reads and writes: one write a minute comes to about 45,000 a month, and each
+restore or drill reads every copy once. So $0.10 to $0.50 a month for each environment.
+
 ### Family production's nightly copy: its image
 
 dolphin-labs makes the schedule `family-prod-dump`, its task and both image repositories (`apps/family/infra/modules/app/dump.tf`).
@@ -3489,8 +3578,9 @@ jobs on 2026-12-14 (owner, #1374/#1375: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 
 alone for light jobs, while the Air's `air-1` (6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52) joined `ios-pool`. A job that may run on any Mac's simulator asks
 for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
 `--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
-API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
-labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
+API only: it never registers a runner or mints a token. It gives a label only to a Mac that dolphin-labs' `mac-ready.yml` has passed for
+it in the last day, and otherwise starts that check and asks to be run again (#1468). Re-registering a runner
+(`config.sh --replace`) resets its labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
 runner is registered by kid-sports-highlights' `scripts/ci-vm.sh`. General builds and archives can still use all four mini runners. Setup adds a missing
 simulator label to the existing registration through GitHub, preserving its other labels and active job.
 
