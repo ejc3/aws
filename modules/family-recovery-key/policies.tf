@@ -9,13 +9,26 @@ locals {
   roles = {
     restore  = "${var.name}-key-copies-restore" # the name that the bucket's policy lets read (modules/family-key-copies)
     approver = "${local.prefix}-approver"
+    handout  = "${local.prefix}-handout"
+    check    = "${local.prefix}-check"
     operator = "${local.prefix}-operator"
     key_end  = "${local.prefix}-key-end"
   }
   role_arns    = { for k, name in local.roles : k => "arn:aws:iam::${var.account_id}:role/${name}" }
-  approver_log = "${local.arn.logs}:log-group:/aws/lambda/${local.prefix}-approver"
-  function_arn = "${local.arn.lambda}:function:${local.prefix}-approver"
-  table_arn    = "${local.arn.dynamodb}:table/${local.prefix}-approvals"
+  functions    = ["approver", "handout", "check"]
+  function_log = { for f in local.functions : f => "${local.arn.logs}:log-group:/aws/lambda/${local.roles[f]}" }
+  function_arn = { for f in local.functions : f => "${local.arn.lambda}:function:${local.roles[f]}" }
+  # One writer each, so that neither function can change what the other wrote.
+  table_arn = { for table in ["approvals", "uses"] : table => "${local.arn.dynamodb}:table/${local.prefix}-${table}" }
+  # Since when the two rules are on, or that they are off. Written from the management account after it has looked (README).
+  rules_name = "/family/${local.prefix}/rules"
+  rules_arn  = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.rules_name}"
+
+  # The one task that may ask for a session, and where it runs (modules/family-restore-tasks).
+  runner_role_arn = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
+  cluster_arn     = "arn:aws:ecs:${var.region}:${var.account_id}:cluster/${var.restores.cluster}"
+  cluster_tasks   = "arn:aws:ecs:${var.region}:${var.account_id}:task/${var.restores.cluster}/*"
+  topic_arn       = "arn:aws:sns:${var.region}:${var.account_id}:${var.restores.topic}"
 
   # The longest that AWS lets a key wait for its end. It is the time to call it off, not 30 days more of use.
   end_waits_days = 30
@@ -43,7 +56,8 @@ locals {
     "iam:UpdateAssumeRolePolicy",
     "iam:UpdateRole",
   ]
-  approval_writes = ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQL*", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+  table_writes = ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQL*", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+  table_reads  = ["dynamodb:BatchGetItem", "dynamodb:ConditionCheckItem", "dynamodb:CreateBackup", "dynamodb:ExportTableToPointInTime", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"]
 
   key_policy = jsonencode({
     Version = "2012-10-17"
@@ -89,6 +103,14 @@ locals {
         Condition = { NumericEquals = { "kms:ScheduleKeyDeletionPendingWindowInDays" = tostring(local.end_waits_days) } }
       },
       {
+        # Neither opens anything. Without them, an end that was asked for couldn't be called off once the management account is gone.
+        Sid       = "AndCallItOff"
+        Effect    = "Allow"
+        Principal = { AWS = local.role_arns.key_end }
+        Action    = ["kms:CancelKeyDeletion", "kms:EnableKey"]
+        Resource  = "*"
+      },
+      {
         Sid       = "NobodyElseOpensThem"
         Effect    = "Deny"
         Principal = "*"
@@ -125,13 +147,13 @@ locals {
   })
 
   # ------------------------------------------------------------------------------------------ the roles
-  # A restore's session comes from the approval function alone, and carries the approval's id wherever it goes.
+  # A restore's session comes from the function that hands it out alone, and carries the approval's id wherever it goes.
   restore_trust = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Sid       = "OnlyTheApprovalFunction"
+      Sid       = "OnlyTheHandOut"
       Effect    = "Allow"
-      Principal = { AWS = local.role_arns.approver }
+      Principal = { AWS = local.role_arns.handout }
       Action    = ["sts:AssumeRole", "sts:SetSourceIdentity"]
       Condition = { StringLike = { "sts:SourceIdentity" = "approval-*" } }
     }]
@@ -151,24 +173,76 @@ locals {
     ]
   })
 
-  approver_trust = jsonencode({
+  # What one hand-out carries, by the approval's purpose: less than the role may, only from the restores' own network, and until
+  # @END@, which the function puts in. AWS takes at most 2,048 characters. A purpose without a file here gets no session.
+  sessions = {
+    trial = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
+        { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
+        { Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
+        { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
+        { Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = "@END@" } } },
+        { Effect = "Deny", Action = "*", Resource = "*", Condition = { StringNotEquals = { "aws:SourceVpc" = var.restores.vpc } } },
+      ]
+    })
+  }
+
+  function_trust = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }]
   })
-  approver_actions = ["dynamodb:PutItem", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents", "sts:AssumeRole", "sts:SetSourceIdentity"]
+  log_actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+
+  # Writes down what a person approved, after the message about it is on its way. It has no way to a session.
+  approver_actions = concat(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ecs:DescribeTasks", "sns:Publish"], local.log_actions)
   approver_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Sid = "TheApprovals", Effect = "Allow", Action = ["dynamodb:PutItem", "dynamodb:UpdateItem"], Resource = local.table_arn },
+      { Sid = "TheApprovals", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"], Resource = local.table_arn.approvals },
+      { Sid = "LookAtTheTask", Effect = "Allow", Action = "ecs:DescribeTasks", Resource = local.cluster_tasks },
+      { Sid = "TellTheOwner", Effect = "Allow", Action = "sns:Publish", Resource = local.topic_arn },
+      { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.approver}:*" },
+      { Sid = "NothingElse", Effect = "Deny", NotAction = local.approver_actions, Resource = "*" },
+    ]
+  })
+
+  # Reads what was approved, writes down the use, and only then takes the restore's role for the one task.
+  handout_actions = concat(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ecs:DescribeTaskDefinition",
+  "ecs:DescribeTasks", "sns:Publish", "ssm:GetParameter", "sts:AssumeRole", "sts:SetSourceIdentity"], local.log_actions)
+  handout_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "ReadTheApprovals", Effect = "Allow", Action = ["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:Query"], Resource = local.table_arn.approvals },
+      { Sid = "TheUses", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.table_arn.uses },
+      { Sid = "LookAtTheTask", Effect = "Allow", Action = "ecs:DescribeTasks", Resource = local.cluster_tasks },
+      { Sid = "AndWhatItRuns", Effect = "Allow", Action = "ecs:DescribeTaskDefinition", Resource = "*" }, # AWS has no narrower form
+      { Sid = "WhetherTheRulesAreOn", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.rules_arn },
+      { Sid = "TellTheOwner", Effect = "Allow", Action = "sns:Publish", Resource = local.topic_arn },
       {
         Sid       = "TakeTheRestoresRole"
         Effect    = "Allow"
         Action    = ["sts:AssumeRole", "sts:SetSourceIdentity"]
         Resource  = local.role_arns.restore
-        Condition = { ArnEquals = { "lambda:SourceFunctionArn" = local.function_arn } }
+        Condition = { ArnEquals = { "lambda:SourceFunctionArn" = local.function_arn.handout } }
       },
-      { Sid = "ItsOwnLog", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${local.approver_log}:*" },
-      { Sid = "NothingElse", Effect = "Deny", NotAction = local.approver_actions, Resource = "*" },
+      { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.handout}:*" },
+      { Sid = "NothingElse", Effect = "Deny", NotAction = local.handout_actions, Resource = "*" },
+    ]
+  })
+
+  # Each hour, whether the rules really hold: it asks for one harmless change that its own rights allow and the rules refuse, and looks
+  # for entries in the two tables that no function wrote.
+  check_actions = concat(["dynamodb:Scan", "logs:PutRetentionPolicy", "ssm:GetParameter"], local.log_actions)
+  check_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "WhatStandsInTheTables", Effect = "Allow", Action = "dynamodb:Scan", Resource = values(local.table_arn) },
+      { Sid = "TheChangeThatIsRefused", Effect = "Allow", Action = "logs:PutRetentionPolicy", Resource = [local.function_log.handout, "${local.function_log.handout}:*"] },
+      { Sid = "WhetherTheRulesAreOn", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.rules_arn },
+      { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.check}:*" },
+      { Sid = "NothingElse", Effect = "Deny", NotAction = local.check_actions, Resource = "*" },
     ]
   })
 
@@ -187,30 +261,31 @@ locals {
   operator_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Sid = "ApproveARestore", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = local.function_arn },
+      { Sid = "ApproveARestore", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = local.function_arn.approver },
       { Sid = "NothingElse", Effect = "Deny", NotAction = "lambda:InvokeFunction", Resource = "*" },
     ]
   })
+  key_end_actions = ["kms:CancelKeyDeletion", "kms:EnableKey", "kms:ScheduleKeyDeletion"]
   key_end_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Sid = "AskForTheKeysEnd", Effect = "Allow", Action = "kms:ScheduleKeyDeletion", Resource = local.key_arn },
-      { Sid = "NothingElse", Effect = "Deny", NotAction = "kms:ScheduleKeyDeletion", Resource = "*" },
+      { Sid = "AskForTheKeysEndOrCallItOff", Effect = "Allow", Action = local.key_end_actions, Resource = local.key_arn },
+      { Sid = "NothingElse", Effect = "Deny", NotAction = local.key_end_actions, Resource = "*" },
     ]
   })
 
-  # The approvals: only the function writes one.
-  table_policy = jsonencode({
+  # Only its one function writes a table.
+  table_policy = { for table, writer in { approvals = "approver", uses = "handout" } : table => jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Sid       = "OnlyTheApprovalFunctionWrites"
+      Sid       = "OnlyItsOneFunctionWrites"
       Effect    = "Deny"
       Principal = "*"
       Action    = ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PutItem", "dynamodb:UpdateItem"]
-      Resource  = local.table_arn
-      Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.approver } }
+      Resource  = local.table_arn[table]
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns[writer] } }
     }]
-  })
+  }) }
 
   # ------------------------------------------------------------------------------------------ the two organization rules
   # AWS has no waiting period for a policy change, so accounts are kept apart instead. The first binds everybody in this
@@ -240,59 +315,97 @@ locals {
         Effect    = "Deny"
         Action    = ["sts:AssumeRole", "sts:SetSourceIdentity"]
         Resource  = local.role_arns.restore
-        Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = local.function_arn } }
+        Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = local.function_arn.handout } }
       },
       # PassRole too: the function's role on another function would be another way to a session.
       { Sid = "TheRolesStayAsTheyAre", Effect = "Deny", Action = local.role_actions, Resource = values(local.role_arns) },
       {
-        Sid    = "TheFunctionStaysAsItIs"
+        Sid    = "TheFunctionsStayAsTheyAre"
         Effect = "Deny"
         Action = ["lambda:Add*", "lambda:Create*", "lambda:Delete*", "lambda:Publish*", "lambda:Put*", "lambda:Remove*",
         "lambda:Update*"]
-        Resource = [local.function_arn, "${local.function_arn}:*"]
+        Resource = "${local.arn.lambda}:function:${local.prefix}-*"
       },
       {
-        # A queue or a stream in front of the function would call it with whatever it holds.
-        Sid       = "NothingElseIsPutInFrontOfIt"
+        # A queue or a stream in front of a function would call it with whatever it holds.
+        Sid       = "NothingElseIsPutInFrontOfThem"
         Effect    = "Deny"
         Action    = ["lambda:CreateEventSourceMapping", "lambda:UpdateEventSourceMapping"]
         Resource  = "*"
-        Condition = { ArnLike = { "lambda:FunctionArn" = [local.function_arn, "${local.function_arn}:*"] } }
+        Condition = { ArnLike = { "lambda:FunctionArn" = "${local.arn.lambda}:function:${local.prefix}-*" } }
+      },
+      # What approves is called by a person alone, and what hands out by a restore's task alone: neither can do the other's part.
+      {
+        Sid       = "OnlyAPersonApproves"
+        Effect    = "Deny"
+        Action    = "lambda:Invoke*"
+        Resource  = "${local.function_arn.approver}*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.operator } }
       },
       {
-        Sid       = "OnlyTheOperatorCallsIt"
+        Sid       = "OnlyARestoresTaskAsks"
         Effect    = "Deny"
-        Action    = ["lambda:InvokeAsync", "lambda:InvokeFunction", "lambda:InvokeFunctionUrl"]
-        Resource  = [local.function_arn, "${local.function_arn}:*"]
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.operator } }
+        Action    = "lambda:Invoke*"
+        Resource  = "${local.function_arn.handout}*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.runner_role_arn } }
       },
       {
         Sid       = "OnlyTheFunctionWritesAnApproval"
         Effect    = "Deny"
-        Action    = local.approval_writes
-        Resource  = local.table_arn
+        Action    = local.table_writes
+        Resource  = local.table_arn.approvals
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.approver } }
       },
       {
-        # Who approved and who took a session is written here.
-        Sid    = "TheFunctionsLogStays"
+        Sid       = "OnlyTheHandOutWritesAUse"
+        Effect    = "Deny"
+        Action    = local.table_writes
+        Resource  = local.table_arn.uses
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.handout } }
+      },
+      {
+        Sid       = "NobodyElseReadsThem"
+        Effect    = "Deny"
+        Action    = local.table_reads
+        Resource  = values(local.table_arn)
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for f in local.functions : local.role_arns[f]] } }
+      },
+      {
+        # Written after every look from the management account, with the role this repository applies with.
+        Sid       = "OnlyTheApplySaysThatTheRulesAreOn"
+        Effect    = "Deny"
+        Action    = ["ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:PutParameter", "ssm:UnlabelParameterVersion"]
+        Resource  = local.rules_arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
+      },
+      {
+        # Who approved and who got a session is written here.
+        Sid    = "TheFunctionsLogsStay"
         Effect = "Deny"
         Action = ["logs:AssociateKmsKey", "logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:DeleteRetentionPolicy", "logs:PutDataProtectionPolicy",
         "logs:PutRetentionPolicy", "logs:PutTransformer"]
-        Resource = [local.approver_log, "${local.approver_log}:*"]
+        Resource = "${local.arn.logs}:log-group:/aws/lambda/${local.prefix}-*"
       },
       {
-        Sid       = "OnlyTheFunctionWritesItsLog"
+        Sid       = "OnlyTheFunctionsWriteThem"
         Effect    = "Deny"
         Action    = "logs:PutLogEvents"
-        Resource  = "${local.approver_log}:*"
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.approver } }
+        Resource  = "${local.arn.logs}:log-group:/aws/lambda/${local.prefix}-*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for f in local.functions : local.role_arns[f]] } }
       },
       {
-        Sid      = "TheApprovalsStay"
+        # The hourly look, what starts it, and the alarms on it and on a refused try.
+        Sid    = "TheHourlyLookStays"
+        Effect = "Deny"
+        Action = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState",
+        "events:DeleteRule", "events:DisableRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets"]
+        Resource = ["arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.prefix}-*", "arn:aws:events:${var.region}:${var.account_id}:rule/${local.prefix}-*"]
+      },
+      {
+        Sid      = "TheTablesStay"
         Effect   = "Deny"
         Action   = ["dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable", "dynamodb:PutResourcePolicy", "dynamodb:RestoreTable*", "dynamodb:UpdateTable", "dynamodb:UpdateTimeToLive"]
-        Resource = local.table_arn
+        Resource = values(local.table_arn)
       },
     ]
   })

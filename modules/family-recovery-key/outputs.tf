@@ -6,8 +6,9 @@ output "recovery_key" {
     algorithm      = "RSAES_OAEP_SHA_256"
     operator_role  = local.role_arns.operator
     key_end_role   = local.role_arns.key_end
-    approver       = local.function_arn
-    approver_code  = data.archive_file.approver.output_base64sha256 # what scripts/family-recovery-key-check.py compares with
+    approver       = local.function_arn.approver
+    handout        = local.function_arn.handout                                                  # what a restore's task may call (modules/family-restore-tasks)
+    code           = { for f, zip in data.archive_file.function : f => zip.output_base64sha256 } # what scripts/family-recovery-key-check.py compares with
   }
 }
 
