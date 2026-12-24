@@ -123,6 +123,7 @@ locals {
   # replacements and disabled-host gates cannot leave authority over stale ENIs.
   dev_server_ipv6_network_interface_arns = concat(
     aws_network_interface.firecracker_dev[*].arn,
+    aws_network_interface.firecracker_dev_ohio[*].arn,
     aws_network_interface.x86_dev[*].arn,
   )
 }

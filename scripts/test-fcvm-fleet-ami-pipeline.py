@@ -254,12 +254,12 @@ class FactoryTests(unittest.TestCase):
         self.assertIn('Principal = { AWS = aws_iam_role.dev_server.arn }', read)
         self.assertIn('Action = ["s3:GetObject", "s3:GetObjectVersion"]', read)
         self.assertIn('Resource = "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/*/diagnostics/*"', read)
-        self.assertIn('ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn }', read)
+        self.assertIn('ArnEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn }', read)
         listing = re.search(r'Sid = "FcvmArmListsBuilders".*?\} \} \}', flat).group(0)
         self.assertIn('Action = ["s3:ListBucket", "s3:ListBucketVersions"]', listing)
         self.assertIn('Resource = aws_s3_bucket.fcvm_ami_pipeline.arn,', listing)
         self.assertIn('StringLike = { "s3:prefix" = "builders/*" }', listing)
-        self.assertIn('"ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn', listing)
+        self.assertIn('"ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn', listing)
         # The dev role writes nothing here and reads no run inputs.
         for sid in ("FcvmArmReadsBuilderDiagnostics", "FcvmArmListsBuilders"):
             stmt = re.search(r'Sid = "%s".*?\} \} \}' % sid, flat).group(0)

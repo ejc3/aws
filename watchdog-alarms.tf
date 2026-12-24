@@ -108,9 +108,15 @@ resource "aws_cloudwatch_metric_alarm" "parallel_watchdog_ohio_not_running" {
 resource "aws_cloudwatch_event_rule" "watchdog_alarm_relay_ohio" {
   provider    = aws.ohio
   name        = "watchdog-alarm-relay"
-  description = "Send the Ohio parallel-box watchdog's alarms to us-west-1, where the alert topic is"
+  description = "Send the Ohio watchdog and dev-server alarms to us-west-1, where the alert topic is"
   event_pattern = jsonencode(merge(local.watchdog_alarm_pattern, {
-    resources = [aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_errors.arn, aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_not_running.arn]
+    resources = concat(
+      [
+        aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_errors.arn,
+        aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_not_running.arn,
+      ],
+      aws_cloudwatch_metric_alarm.dev_server_status_ohio[*].arn,
+    )
   }))
 }
 
