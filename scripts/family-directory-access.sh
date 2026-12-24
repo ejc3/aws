@@ -28,6 +28,6 @@ there() (
     --secret-string file:///dev/stdin --query Name --output text
 )
 aws secretsmanager get-secret-value --region us-west-1 --secret-id "$FROM" --query SecretString --output text |
-  jq -ce 'select((keys == ["FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"]) and all(.[]; type == "string")
+  jq -ce 'select(type == "object" and (keys == ["FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"]) and all(.[]; type == "string")
     and (.FAMILY_DIRECTORY_ACCESS_ID | test("\\A[!-~]{8,200}[.]access\\z")) and (.FAMILY_DIRECTORY_ACCESS_SECRET | test("\\A[!-~]{32,200}\\z")))' | there ||
-  { echo "nothing was stored: $FROM doesn't hold the whole token (it comes with the apply here), or $TO isn't there yet (dolphin-labs' apply makes it)" >&2; exit 1; }
+  { echo "could not store it, or could not hear that it was stored. AWS's own words are above, if it said any. Else $FROM doesn't hold the whole token (it comes with the apply here). $TO comes with dolphin-labs' apply. Then run this again" >&2; exit 1; }
