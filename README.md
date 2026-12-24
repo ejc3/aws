@@ -481,6 +481,11 @@ the domain's verification as a recipient, because its mail is still in Amazon's 
 test-event-pattern` with the rule's own pattern: an AssumedRole session whose `sessionIssuer.arn` is the reader's matches,
 another role's doesn't. The whole path to the owner is proved only by the role's first real call.
 
+**The flood alarm:** after the apply, in dev-staging, `aws cloudwatch set-alarm-state --alarm-name
+family-stage-test-inbox-flood --state-value ALARM --state-reason "trying the alarm"`, and see that the message arrives. It
+is the only thing that hears of a flood: there is no ceiling on what one costs (about $0.10 to $0.20 for 1,000 small
+messages). `family_stage_test_inbox_enabled = false` and an apply stop it.
+
 **Alerts to expect from the apply:** Access Analyzer will most likely report the reader role as trusted from outside, and
 dev-staging forwards its findings, `PutRolePolicy` calls and the `UpdateAssumeRolePolicy` on `security-findings-forward`
 (the watch on the reader needs it) to the owner's alerts. They are this change; don't silence them

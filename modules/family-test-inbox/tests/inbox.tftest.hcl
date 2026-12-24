@@ -43,7 +43,7 @@ run "the_filter_is_asked_first_and_waited_for" {
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.flood[0].threshold == 100
+    condition     = aws_cloudwatch_metric_alarm.flood[0].threshold == 30
     error_message = "A flood must be heard of."
   }
 

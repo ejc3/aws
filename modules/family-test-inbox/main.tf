@@ -37,7 +37,7 @@ variable "sender" {
 variable "alarm_topics" {
   type        = list(string)
   default     = []
-  description = "Where to say that much mail arrives, or that the rule could not be run. A list, so that a plan knows whether there is one. Empty: no alarms."
+  description = "Where to say that much mail arrives. A list, so that a plan knows whether there is one. Empty: no alarm."
 }
 
 variable "reader" {
@@ -320,7 +320,7 @@ resource "aws_iam_role_policy" "reader" {
 resource "aws_cloudwatch_metric_alarm" "flood" {
   count               = length(var.alarm_topics) == 0 ? 0 : 1
   alarm_name          = "${var.name}-flood"
-  alarm_description   = "More than 100 messages in an hour arrived at the test inbox (SES email receiving; modules/family-test-inbox)."
+  alarm_description   = "More than 30 messages in an hour arrived at the test inbox, where a check run brings about six. Every one costs money. To stop it: family_stage_test_inbox_enabled = false, and apply."
   namespace           = "AWS/SES"
   metric_name         = "Received"
   dimensions          = { RuleName = aws_ses_receipt_rule.family_only.name }
@@ -328,7 +328,7 @@ resource "aws_cloudwatch_metric_alarm" "flood" {
   period              = 3600
   evaluation_periods  = 1
   comparison_operator = "GreaterThanThreshold"
-  threshold           = 100
+  threshold           = 30
   treat_missing_data  = "notBreaching"
   alarm_actions       = var.alarm_topics
   tags                = local.tags
