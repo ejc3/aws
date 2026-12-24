@@ -24,7 +24,7 @@
 #   1. local.lights_prod_receipts_enabled, on: the function, its role, logs, URL and alarms, the key's grant, and the
 #      deploy's grant and variable. No mail rule and no setting: nothing can reach the function, and Cloudflare refuses
 #      lights-receipts+<token> as it does any unknown address.
-#   2. local.lights_prod_receipts_routed, off until the function has its real code: the mail rule, and the four settings
+#   2. local.lights_prod_receipts_routed, on once the function has its real code: the mail rule, and the four settings
 #      in production's container. The output's precondition refuses a plan with this one on and the first off.
 #
 # ORDER:
@@ -53,7 +53,7 @@
 locals {
   # The two switches, above.
   lights_prod_receipts_enabled = true
-  lights_prod_receipts_routed  = false
+  lights_prod_receipts_routed  = true
 
   # The rule also needs the zone, and the Worker it sends to (lights-prod.tf's ORDER, step 2).
   lights_prod_receipts_route = local.lights_prod_receipts_enabled && local.lights_prod_receipts_routed && local.dolphin_enabled && local.lights_prod_domain

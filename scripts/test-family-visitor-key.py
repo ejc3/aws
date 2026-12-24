@@ -44,6 +44,8 @@ if args[0] == "ssm":
 assert (here / "lock").exists() or os.environ.get("ALONE"), "a key is read or written without the lock"
 name = args[args.index("--secret-id") + 1]
 if name == "cloudflare-workers-deploy-token": print("cfat_fake"); sys.exit(0)
+if name == "workers-stage/family/terraform":  # Terraform's, and always there
+    print(os.environ.get("SITE_TOKEN", '{"FAMILY_DIRECTORY_ACCESS_ID": "example.access", "FAMILY_DIRECTORY_ACCESS_SECRET": "example-half"}')); sys.exit(0)
 f = here / name.replace("/", "_")
 kept = json.loads(f.read_text()) if f.exists() else []
 if args[1] == "put-secret-value":
@@ -78,7 +80,8 @@ def check():
     api, worker = here / "constellation_nonprod_family-visitor", here / "worker"
     if worker.exists():
         known = json.loads(json.loads(api.read_text())[-1])["FAMILY_VISITOR_KEYS"].split(",") if api.exists() else []
-        if json.loads(worker.read_text())["FAMILY_VISITOR_KEY"] not in known: (here / "apart").touch()
+        signs = json.loads(worker.read_text()).get("FAMILY_VISITOR_KEY")
+        if signs and signs not in known: (here / "apart").touch()
 """
 # What GitHub says of deploys of the website. DEPLOYS has one word for each time the script looks: how many are in the state STATE, or "?" for
 # no answer. After those there are none. RUNS is every run there ever was, newest first: how many days ago it was made, and whether it ended just now.
@@ -320,15 +323,35 @@ class Script(unittest.TestCase):
 class Loader(unittest.TestCase):
     setUp, environment = Script.setUp, Script.environment
 
-    def test_the_worker_takes_the_one_key_and_nothing_else(self):
-        key = "ab" * 32
-        for held, good in (({"FAMILY_VISITOR_KEY": key}, True), ({"FAMILY_VISITOR_KEY": f"{key},{key}"}, False),
-                           ({"FAMILY_VISITOR_KEYS": key}, False), ({"FAMILY_VISITOR_KEY": key, "FAMILY_API_ORIGIN": "x"}, False)):
-            (self.here / "workers-stage_family").write_text(json.dumps([json.dumps(held)]))
-            (self.here / "worker").unlink(missing_ok=True)
-            r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=self.environment(ALONE="1"), timeout=60)
-            self.assertEqual((r.returncode == 0, (self.here / "worker").exists()), (good, good), r.stderr)
-            self.assertNotIn(key, r.stdout + r.stderr)
+    TOKEN = {"FAMILY_DIRECTORY_ACCESS_ID": "example.access", "FAMILY_DIRECTORY_ACCESS_SECRET": "example-half"}
+
+    def load(self, held, **more):
+        f = self.here / "workers-stage_family"
+        f.unlink(missing_ok=True)
+        if held is not None:
+            f.write_text(json.dumps([json.dumps(held)]))
+        (self.here / "worker").unlink(missing_ok=True)
+        r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=self.environment(ALONE="1", **more), timeout=60)
+        given = json.loads((self.here / "worker").read_text()) if (self.here / "worker").exists() else None
+        self.assertEqual(r.returncode == 0, given is not None, r.stderr)
+        for secret in ("example-half", "ab" * 32):
+            self.assertNotIn(secret, r.stdout + r.stderr)
+        return given
+
+    def test_the_script_s_call_gives_the_token_and_the_one_key_and_nothing_else(self):
+        key, too = "ab" * 32, {"FAMILY_VISITOR_KEY_TOO": "1"}
+        self.assertEqual(self.load({"FAMILY_VISITOR_KEY": key}, **too), {**self.TOKEN, "FAMILY_VISITOR_KEY": key})
+        for held in (None, {"FAMILY_VISITOR_KEY": f"{key},{key}"}, {"FAMILY_VISITOR_KEYS": key}, {"FAMILY_VISITOR_KEY": key, "FAMILY_API_ORIGIN": "x"},
+                     {"FAMILY_DIRECTORY_ACCESS_ID": "x", "FAMILY_VISITOR_KEY": key}):
+            self.assertIsNone(self.load(held, **too), held)
+
+    def test_called_by_itself_it_gives_the_token_alone_whatever_key_is_recorded(self):
+        # a key that is recorded may be one that the API doesn't know yet: a change may have stopped there
+        for held in (None, {"FAMILY_VISITOR_KEY": "ab" * 32}):
+            self.assertEqual(self.load(held), self.TOKEN)
+        self.assertNotIn("--secret-id workers-stage/family ", (self.here / "log").read_text() + " ")
+        for token in ({"FAMILY_DIRECTORY_ACCESS_ID": "example.access"}, {**self.TOKEN, "OTHER": "x"}, {**self.TOKEN, "FAMILY_DIRECTORY_ACCESS_SECRET": ""}):
+            self.assertIsNone(self.load(None, SITE_TOKEN=json.dumps(token)))
 
 
 class Off(unittest.TestCase):

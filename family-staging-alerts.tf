@@ -24,7 +24,7 @@ variable "family_staging_alerts_enabled" {
 
 variable "family_staging_sign_in_events_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Make the staging sending identity use the configuration set. Only after the API's task may send on it."
   validation {
     condition     = !var.family_staging_sign_in_events_enabled || var.family_staging_alerts_enabled
@@ -275,6 +275,13 @@ data "aws_iam_principal_policy_simulation" "family_staging_task_email" {
     key    = "ses:FromAddress"
     type   = "string"
     values = ["${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"]
+  }
+
+  # The simulator has no Region of its own, and without one the account's rule on Regions refuses everything.
+  context {
+    key    = "aws:RequestedRegion"
+    type   = "string"
+    values = [local.family_primary_region]
   }
 
   lifecycle {

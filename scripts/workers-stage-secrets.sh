@@ -19,7 +19,8 @@
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with; the load refuses any other name.
-# family (Worker family-stage) holds the one key that scripts/family-visitor-key.sh makes, and which that script loads.
+# family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
+# scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
@@ -35,7 +36,7 @@ MANAGED_CONTAINER="" # set: workers-stage/SITE/terraform exists too (Terraform w
 case "$SITE" in
   dolphin-films) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID ;;
   dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;
-  lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
+  family | lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
   *) SOURCE_ACCOUNT="" ;;
 esac
 
@@ -84,6 +85,9 @@ try:
 except (ValueError, TypeError, KeyError):
     sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
 ') || exit 1
+elif [[ "$SITE" == family && "${FAMILY_VISITOR_KEY_TOO:-}" != 1 ]]; then
+  OUT_OF_BAND=""
+  echo "the visitor key, if there is one, stays as it is: scripts/family-visitor-key.sh gives it, after the API has it" >&2
 else
   OUT_OF_BAND=$(read_or_say "workers-stage/$SITE") || exit 1
 fi
@@ -137,7 +141,7 @@ JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKI
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
-    if not os.environ[label] and label == "MANAGED":
+    if not os.environ[label] and (label == "MANAGED" or sys.argv[1] == "family"):
         continue
     try:
         d = json.loads(os.environ[label])
@@ -189,9 +193,12 @@ if sys.argv[1] == "lights-mcp":
     if missing:
         sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "family":
+    token = {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}
+    if set(json.loads(os.environ["MANAGED"] or "{}")) != token:
+        sys.exit("workers-stage/family/terraform must hold both halves of the token for the directory, and nothing else (family-directory-site.tf)")
     # One key, the one the Worker signs with (scripts/family-visitor-key.sh). Two with a comma are the list for the API, and the Worker
     # would sign nothing with that.
-    if set(merged) != {"FAMILY_VISITOR_KEY"} or not re.fullmatch(r"[0-9a-f]{64}", merged["FAMILY_VISITOR_KEY"]):
+    if set(merged) - token - {"FAMILY_VISITOR_KEY"} or not re.fullmatch(r"[0-9a-f]{64}", merged.get("FAMILY_VISITOR_KEY", "0" * 64)):
         sys.exit("workers-stage/family must hold FAMILY_VISITOR_KEY, one key, and nothing else (scripts/family-visitor-key.sh makes it)")
 if sys.argv[1] == "family-identity":
     # The federation signing key, the two others if they are there, and nothing else (family-identity-stage.tf). The deploy
