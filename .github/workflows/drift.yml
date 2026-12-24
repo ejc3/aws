@@ -101,6 +101,9 @@ jobs:
       - name: Verify the Browser Run worker credential boundary
         run: python3 -S -B scripts/test-browser-run-worker.py
 
+      - name: "Family staging's visitor key: off, made by a script that gives both sides the same key and shows it to nobody (scripts/family-visitor-key.sh)"
+        run: python3 -S -B scripts/test-family-visitor-key.py
+
       - name: "Family key broker: who may use, administer, delete or disable the keys (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-broker.py
 
@@ -133,6 +136,9 @@ jobs:
           terraform -chdir=modules/family-key-locks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-locks test -no-color
 
+      - name: "Family's restores: who may register, start and attach to one (rendered policies, offline)"
+        run: python3 -S -B scripts/test-family-restore-rules.py
+
       - name: "Family production database key: who may let RDS use it, and that nobody can end it (rendered policies, mocked plans)"
         run: |
           python3 -S -B scripts/test-family-database-key.py
@@ -155,11 +161,19 @@ jobs:
           terraform -chdir=modules/family-restore-tasks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-restore-tasks test -no-color
 
+      - name: "The security trail's selectors that can be off, as Terraform makes them (offline)"
+        run: SECURITY_TEST_TERRAFORM="$(command -v terraform)" python3 -S -B scripts/test-security-delivery.py TrailSelectorTests
+
       - name: "Family recovery key: who may open the copies, approve it, or change any of that (rendered policies, offline)"
         run: |
           python3 -S -B scripts/test-family-recovery-key.py
           python3 -S -B modules/family-recovery-key/tests/test_approver.py
+          python3 -S -B modules/family-recovery-key/tests/test_caller.py
+          python3 -S -B modules/family-recovery-key/tests/test_handout.py
+          python3 -S -B modules/family-recovery-key/tests/test_hourly.py
           python3 -S -B modules/family-recovery-key/tests/test_check.py
+          python3 -S -B modules/family-recovery-key/tests/test_say.py
+          python3 -S -B modules/family-recovery-key/tests/test_phone.py
 
       - name: "Family recovery key: mocked plans (no credentials)"
         run: |

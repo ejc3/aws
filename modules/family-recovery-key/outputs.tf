@@ -6,8 +6,17 @@ output "recovery_key" {
     algorithm      = "RSAES_OAEP_SHA_256"
     operator_role  = local.role_arns.operator
     key_end_role   = local.role_arns.key_end
-    approver       = local.function_arn
-    approver_code  = data.archive_file.approver.output_base64sha256 # what scripts/family-recovery-key-check.py compares with
+    approver       = local.function_arn.approver
+    handout        = local.function_arn.handout # what a restore's task may call (modules/family-restore-tasks)
+    account        = var.account_id
+    practice       = { arn = aws_kms_key.practice.arn, public_key_pem = data.aws_kms_public_key.practice.public_key_pem, bucket = local.practice_bucket }
+    mail_sha256    = nonsensitive(sha256(lower(var.owner_mail)))
+    runner         = var.restores.runner.role # the restore's task: who is asking is told by its role's sessions, so nobody else may take it
+    # each role as reviewed: who may take it and what it may, for the check after the rules go on
+    roles      = { for kind, policy in local.role_policies : local.roles[kind] => { trust = contains(local.functions, kind) ? local.function_trust : local.trusts[kind].by, policy = policy } }
+    admin_role = var.admin_role_arn
+    rules      = { (aws_organizations_policy.guard.name) = local.inside_rule, (aws_organizations_policy.outsiders.name) = local.outside_rule }
+    code       = { for f, zip in data.archive_file.function : f => zip.output_base64sha256 } # what scripts/family-recovery-key-check.py and -say.py compare with
   }
 }
 
@@ -21,7 +30,17 @@ output "watched" {
   value = {
     key   = aws_kms_key.recovery.arn
     roles = { restore = local.roles.restore, operator = local.roles.operator, key_end = local.roles.key_end } # taking one is told
+    # Who uses the two functions and the two tables in the ordinary course. Anybody else, and every refused try, is told.
+    callers = { (local.roles.approver) = [local.roles.operator], (local.roles.handout) = [var.restores.runner.role] }
+    tables  = [for f in local.readers : local.roles[f]]
+    # The hourly look and each hand-out ask for this one change, which the rules refuse on purpose.
+    look = { roles = [local.roles.check, local.roles.handout], log = "/aws/lambda/${local.roles.handout}", days = local.log_days }
     # what the names of all roles, functions, alarms, schedules, logs, tables and buckets of the two modules begin with
     prefixes = ["${var.name}-key-copies", local.prefix]
   }
+}
+
+# What security-monitoring.tf records each use of, a refused one included.
+output "recorded" {
+  value = { tables = values(local.table_arn), functions = [local.function_arn.approver, local.function_arn.handout] }
 }

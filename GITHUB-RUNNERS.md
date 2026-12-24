@@ -869,8 +869,10 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   is available (about 15-30 minutes). Only when no region has a build does a host boot Canonical's image, from that
   region's own public parameter. A repo without `image` boots Canonical's image of the region.
 - **Pools.** Each size tries c7a, c7i, c8i, c6a and c6i spot across each region's runner subnets (us-west-1c and us-west-1a;
-  then Ohio's us-east-2a, b and c, which are tried first). It falls
-  to the next pool only on capacity refusals (`InsufficientInstanceCapacity`, `Unsupported`, ...).
+  then Ohio's us-east-2c, a and b, which are tried first). A type is tried in every zone of a region before the next type.
+  Ohio starts in us-east-2c (`runner_app_first_zone` in `runner-app.tf`): from 2026-12-19 to 12-24 its c7a.8xlarge was the
+  cheapest of the three zones in every hour, $0.572/h on average against $0.640 in us-east-2a, where Ohio launches used to
+  begin. It falls to the next pool only on capacity refusals (`InsufficientInstanceCapacity`, `Unsupported`, ...).
   A pool (type and zone) that refused goes to the back of the order for ten minutes, for every repo and round
   (`pools/refused` in the budget table), so the next launch starts with one that has not just said no; refused pools are
   still tried, last. On 2026-11-22 (issue #991) c7a in us-west-1c refused about 108 launches in four hours, and each of
@@ -924,8 +926,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's.
 
   The prices below are us-west-1's, the fallback once Ohio goes first; Ohio's were about 45% lower on 2026-12-12 (`c7i.2xlarge` $0.13/h,
-  `c7i.8xlarge` $0.40/h). `runner_cost` in `runner-app.tf` keeps us-west-1's on purpose: the budget bucket should throttle
-  early rather than late, and a fallback hour costs that much.
+  `c7i.8xlarge` $0.40/h). The budget bucket charges a host at its own region's price (`runner_cost` in `runner-app.tf`,
+  [Budget buckets](#budget-buckets)).
 
   | Size | Instance types (tried in order) | vCPUs | Lifecycle & typical boot | Measured `us-west-1` spot (2026-12-07) |
   | --- | --- | ---: | --- | --- |
@@ -934,7 +936,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   | `l` / `lq` / `lp` | `c7a/c7i/c8i/c6a/c6i.8xlarge` | 32 | 1 job/VM (`lq` merge queue/main, `lp` priority deploys), ~35–55 s boot, powers off on exit | $0.832–$0.895/h (~$0.0144/min) |
   | `xl` | `c7a/c7i/c8i/c6a/c6i.16xlarge` | 64 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $1.188–$1.276/h (~$0.0205/min) |
 
-  Note on short (seconds-long) jobs (#1292): `s` launches one ephemeral 8-vCPU VM per job (1-minute EC2 billing minimum, ~$0.0035/job, ~40 s cold boot). For `dolphin-labs-hq/dolphin-labs`'s high-volume seconds-long jobs (`head review`, `review decision`, `changes`, tip checks), use the dedicated **warm tiny pool** (`runner-warm-tiny.tf`, label `[self-hosted, Linux, X64, dolphin, tiny]`):
+  Note on short (seconds-long) jobs (#1292): `s` launches one ephemeral 8-vCPU VM per job (1-minute EC2 billing minimum, ~$0.0035/job, ~40 s cold boot). For `dolphin-labs-hq/dolphin-labs`'s high-volume seconds-long jobs (`head review`, `review decision`, `changes`, tip checks), there is a dedicated **warm tiny pool** (`runner-warm-tiny.tf`, label `[self-hosted, Linux, X64, dolphin, tiny]`), **off since December 2026** (`warm_tiny_hosts = 0`): no job used it, and a job that names its label waits for good. Set `warm_tiny_hosts` to 2 to bring it back:
 
   | Label | Hosts & types | Slots | Lifecycle & pickup | Measured `us-west-1` spot (2026-12-08) |
   | --- | --- | ---: | --- | --- |
@@ -1157,9 +1159,12 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   missing grant never touches the launch token.
 - **Spreading the risk.** Each size already tries five instance families (c7a, c7i, c8i, c6a, c6i) across the runner
   subnets, but in a fixed order, so a burst lands mostly on the first pool with capacity (both losses above were
-  c7a.2xlarge in one AZ). A capacity-optimized fleet request (`CreateFleet`) would pick the deepest pool, but it needs a
-  launch template and new IAM, and it changes the launch path the claims and handoff are built around. On-demand
-  fallback costs about three times the spot price the budget buckets assume. Neither is done; the rerun covers a loss.
+  c7a.2xlarge in one AZ). From 2026-12-13 to 12-24 the launcher recorded 146 hosts reclaimed mid-job, 135 of them in
+  us-east-2a, at most 8 in one minute. 18 of 30,962 c7a.8xlarge there went that way, 35 of 12,648 c7a.2xlarge, and 41 of
+  963 c7i.2xlarge, which launches fell to when us-east-2a had no c7a.2xlarge left. So the walk now tries c7a in all three
+  zones first. Splitting c7a.8xlarge evenly over the zones would cost about $13 a day more than starting in us-east-2c.
+  A capacity-optimized fleet request (`CreateFleet`) would pick the deepest pool, but it needs a launch template and new
+  IAM, and it changes the launch path the claims and handoff are built around. On-demand fallback costs about three times the spot price the budget buckets assume. Neither is done; the rerun covers a loss.
 - **Isolation.** Security group `github-app-runner-sg` has **no inbound** at all, and fcvm's
   `github-runner-sg` does not admit it (its SSH rule is self-referencing, not the VPC CIDR).
   Jobs run as their own role, `github-app-runner-instance-role` (profile
@@ -1194,12 +1199,19 @@ a week, so a quiet stretch banks room for a busy day.
   minutes) and before every launch decision, the controller refills it by $50 / 86,400 s for each second since the last
   update, at most to **$100 (two days' budget)**, and drains what the group's hosts cost over the same interval. The
   level never goes below zero.
-- **The cost.** vCPU-seconds of the group's hosts at **$0.027 per vCPU-hour**, plus **$0.016 per host-hour** for each
-  host's 80 GB gp3 volume and public IPv4 address. Both are constants in `runner_cost`, never the pricing APIs at run
-  time, and both are set a little high on purpose:
+- **The cost.** vCPU-seconds of the group's hosts in Ohio at **$0.022 per vCPU-hour**, plus **$0.014 per host-hour** for
+  each host's 80 GB gp3 volume and public IPv4 address; in us-west-1 at **$0.027** and **$0.016**. An `l` hour is $0.72 in
+  Ohio and $0.88 in us-west-1, an `s` hour $0.19 and $0.23. All are constants in `runner_cost`, never the pricing APIs at
+  run time, and all are set a little high on purpose. us-west-1's, the dearest, also stand for a host in a region without
+  prices of its own, for a launch EC2 does not list yet, and for `throttled_vcpus`; the dollars an
+  hour below are at them unless they name Ohio.
+  - Spot in Ohio from 2026-12-19 to 12-24, averaged over time in us-east-2a, where 99.8% of the hosts ran: c7a.8xlarge
+    $0.640/h ($0.0200 per vCPU-hour), c7a.2xlarge $0.169 ($0.0211), c7a.16xlarge $1.156 ($0.0181). $0.022 is also above
+    every two-day average of the three since 2026-11-20 (at most $0.687, $0.175 and $1.244). gp3 there is
+    $0.08/GB-month: with the address $0.0138/h, rounded up to $0.014.
   - Spot in us-west-1 on 2026-10-17, every type in the pools, both AZs: `s` $0.175-0.205/h ($0.0218-0.0257 per
     vCPU-hour), `l` $0.605-0.664/h ($0.0189-0.0208), `xl` $0.986-1.351/h ($0.0154-0.0211). $0.027 is above the dearest,
-    c7a.2xlarge at $0.0257.
+    c7a.2xlarge at $0.0257. From 2026-12-19 to 12-24 the c7a types, launched first, averaged at most $0.0258 there.
   - $0.005/h per public IPv4 address (AWS's charge since 2024-02-01), plus 80 GB at $0.096/GB-month for gp3 in
     us-west-1, which is $0.0105/h. Together $0.0155, rounded up to $0.016.
   - A host still live is charged from the later of the last update and its launch. A host launched since the last update
@@ -1259,7 +1271,7 @@ a week, so a quiet stretch banks room for a busy day.
     those days remains in the rolling 168-hour total until it ages out. This alarm never blocks admissions. It can fire on legitimate use (a week that started with a full bucket, or burst hosts
     running on after a throttle), and then it says a week cost more than its budget.
   - `imagine-runner-hours-daily` was `LiveVcpus` above 128 in 6 of 24 hours, which bursting now reaches on an ordinary
-    busy day. It is now `LiveVcpus` above 296 in every one of the last 24 hours: $150 a day is 232 vCPUs held all day,
+    busy day. It is now `LiveVcpus` above 349 in 20 of the last 24 hours: $150 a day is 285 vCPUs held all day in Ohio,
     and hosts still running when the bucket throttles can add 3 hours of 512 vCPUs, 64 averaged over the day. It reads
     the controller's own host count, not the bucket, so it catches the bucket draining too little. Throttled, Imagine
     holds at most 72 vCPUs, well under it.

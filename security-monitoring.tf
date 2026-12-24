@@ -358,6 +358,50 @@ resource "aws_cloudtrail" "security" {
       equals = local.family_key_lock_tables
     }
   }
+  # Every read and write of the copies of Family's keys and of a restore's record (family-restore-rules.tf), once there are any.
+  dynamic "advanced_event_selector" {
+    for_each = length(local.family_restore_records) > 0 ? [local.family_restore_records] : []
+    content {
+      name = "Family restores: the copies and the records"
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Data"]
+      }
+      field_selector {
+        field  = "resources.type"
+        equals = ["AWS::S3::Object"]
+      }
+      field_selector {
+        field       = "resources.ARN"
+        starts_with = advanced_event_selector.value
+      }
+    }
+  }
+  # Every call of the functions that approve and hand out the use of Family's recovery key, and every use of their tables
+  # (family-recovery-key.tf), once there are any. AWS records who asked and for what, and never what a code or a session is.
+  dynamic "advanced_event_selector" {
+    for_each = {
+      for type, arns in {
+        "AWS::DynamoDB::Table"  = flatten([for key in module.family_recovery_key_stage : key.recorded.tables])
+        "AWS::Lambda::Function" = flatten([for key in module.family_recovery_key_stage : key.recorded.functions])
+      } : type => arns if length(arns) > 0
+    }
+    content {
+      name = "Family recovery key: ${advanced_event_selector.key}"
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Data"]
+      }
+      field_selector {
+        field  = "resources.type"
+        equals = [advanced_event_selector.key]
+      }
+      field_selector {
+        field  = "resources.ARN"
+        equals = advanced_event_selector.value
+      }
+    }
+  }
   depends_on = [aws_organizations_organization.security, aws_s3_bucket_policy.security_audit, aws_s3_bucket_object_lock_configuration.security_audit]
   lifecycle { prevent_destroy = true }
 }

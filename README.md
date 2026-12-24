@@ -269,8 +269,23 @@ whether that happens, and compares its own listing with S3's inventory. Their al
 
 `family-recovery-key.tf` holds the key that opens the copies in "Family key copies" (dolphin-labs-hq/dolphin-labs
 `docs/family/KEY-COPIES.md`, "The recovery key"). The identity service has its public half and seals each copy to it.
-Whoever can use this key and read the bucket can read every family, so nobody has standing use: a restore needs an
-approval, which works once and ends within hours, and its session ends with it.
+Whoever can use this key and read the bucket can read every family, so nobody has standing use. A person approves one named run
+of a restore, and has 15 minutes to use that approval, once. The session goes to that run alone and ends after an hour. **A session for real
+copies exists only while the two rules below are on:** the function has AWS refuse it a harmless change right before each one.
+
+| Function | Called by | Does | Can't |
+| --- | --- | --- | --- |
+| `family-<env>-recovery-approver` | a person, as `family-<env>-recovery-operator` | accepts a restore's program by its image's digest and whole definition, takes that back, approves one run | take the restore's role |
+| `family-<env>-recovery-handout` | the restore's task | checks which task asks, the approval, the code a person typed, what the task runs and that the rules hold, tells the owner, writes down the use, then answers with the session | write an approval |
+| `family-<env>-recovery-check` | a schedule, each hour | asks for a harmless change that the rules refuse, and looks for entries that no function wrote | change anything |
+
+| `family-<env>-recovery-phone` | the restores' topic | sends the owner's phone what the topic is told | anything else |
+
+The first two send their message before they write anything. If it isn't taken, nothing is approved and nothing handed out. (A wrong code is the other
+way round: it spends the approval first.)
+
+**Practice** has a role, a key and a bucket of its own (`family-<env>-recovery-practice`), with made-up copies. It has no right to anything real, so it
+is handed out while the rules are off as well.
 
 It is off: in `family-recovery-key.tf`, `enabled` and `rules_on` are false. Once on, it stays: without this key the copies can't be opened.
 
@@ -282,16 +297,21 @@ root user, its apply role, and the role this repository applies with.
 | `family-<env>-recovery-key-guard` (service control policy, on the account) | open a copy with the key | the restore's role, with an approval |
 | | change the key's policy, lend it by a grant, take a grant back, or switch the key off | nobody |
 | | ask for the key's end | the role `family-<env>-recovery-key-end`, from an administration machine, 30 days ahead |
-| | change, delete or pass on the four roles: the restore's, the function's, the operator's, the one for the key's end | nobody |
-| | change, delete or replace the approval function, or put anything in front of it | nobody |
-| | call that function | the role `family-<env>-recovery-operator`, from an administration machine |
-| | write an approval, or delete or reconfigure their table | the function writes them |
-| | delete, mask or shorten the function's log, or write into it | the function writes it |
-| | take the restore's role with the function's role, from any other function | this one function |
+| | change, delete or pass on the eight roles: the restore's, the one for practice, the four functions', the operator's, the one for the key's end | nobody |
+| | change, delete or replace the four functions, or put anything in front of them | nobody |
+| | call the function that approves | the role `family-<env>-recovery-operator`, from an administration machine |
+| | call the function that hands out | the restore's task role |
+| | call the one that writes to the phone, or change its secret | nobody: AWS's topic calls it, and it alone reads the secret |
+| | write an approval, or a use of one, also with the function's own role from anywhere else | the one function that writes each |
+| | read either table, delete it or reconfigure it | three of the functions read them |
+| | say how things stand (the parameters `/family/family-<env>-recovery/rules` and `/ready`) | the role this repository applies with |
+| | delete, mask or shorten the functions' logs, or write into them | the functions write them |
+| | change what starts the hourly look, or the alarms on it and on a refused try | nobody |
+| | take the restore's role, or the one for practice, with the hand-out's role from any other function | this one function |
 | `family-<env>-recovery-key-outsiders` (resource control policy, on the key) | the first three, for callers from every account, this repository's management account included | the same as above |
 
-What still can be done: the role this repository applies with, and no other, may call off the key's end, switch the key on again,
-and read its policy and public half. Everything in the account that isn't named here is as before.
+What still can be done: the role this repository applies with and the role `family-<env>-recovery-key-end` may call off the key's end
+and switch the key on again. Only the first reads its policy and public half. Everything in the account that isn't named here is as before.
 
 **To change something these rules protect,** or if one is ever in the way: reviewed pull requests and three applies from the
 jumpbox. The first sets `rules_on = false`, with its own number in `lifted`, and nothing else: it takes both rules off the account
@@ -303,46 +323,78 @@ restore's role open a copy, but the function and the roles are as open to the ac
 **So each time the rules go on, the first time too,** run, as the role this repository applies with:
 
 ```bash
-python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -r .stage.approver_code)"
+python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 ```
 
-It compares the function with the reviewed one and looks for what somebody could have put beside it while the rules were off,
-which Terraform doesn't show. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
+which Terraform doesn't show: another policy, trust or longer session, a grant, somebody else who may take the role of the restore's task, or somebody else who gets the messages with
+the codes or may write them, or anything that would drop them on the way. And a service, a task, a daemon or a batch job that runs or could run with a restore's role. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+
+**Then say how things stand,** on the primary jumpbox with its own role. The hand-out and the release checks go by it, and refuse without it:
+
+```bash
+terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage rules on   # or off, after they were taken off
+```
+
+It says "on" only after its own look: both rules on the account as reviewed, the check above clear, one harmless change refused by AWS, and no entry in
+the two tables that no function wrote or that is later than now. It counts from that moment, so each program is accepted anew afterwards. Whenever the
+rules go on or off, the apply itself makes both statements unreadable, so none is ever left over. If anything can't be seen, nothing is said, and
+nothing real is handed out. An alarm tells every hour of a missing or wrong statement, and another one of rules that are off.
 
 **While the key waits for its end, apply nothing here.** To Terraform such a key looks gone. The plan then fails on `terraform_data.one_key`,
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
-**It can't be switched on yet.** Decided on 2026-12-24: a person approves one named run of a restore, and a second function hands the session to
-that run alone, once. It comes in a pull request of its own. Until it is here, a plan with `enabled` is refused. Until each refusal is proved and the
-owner is told of each use, `scripts/test-family-recovery-key.py` fails. The switches are locals, so no value can be given by hand past both. The part
-"To approve a restore" below changes with that function.
+**It can't be switched on yet.** The plan refuses `enabled` until there is a place where a restore runs (`modules/family-restore-tasks`), named in
+`family_recovery_key_restores`. `scripts/test-family-recovery-key.py` holds the rest: with `enabled` it fails if one refusal isn't proved, in the functions'
+tests and on the rules, or if the owner isn't told of each use. Switching it on also needs the owner's own yes. The plan's own look at the functions' code only catches an old one; that test is the hold.
+The switches are locals, so no value can be given by hand past either.
 
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
-1. Set `enabled` in a reviewed change and apply, the rules still off. **Made-up households only,** until step 5 is done.
-2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
-3. Open one copy in AWS, with a person's approval for a named run, and try each refusal.
-4. In one reviewed change, record that in `opened` (the day, the pull request with the results, and the key's id) and set `rules_on`. Apply: the rules go on
-   only if it was this very key. Run the check above. Then open one copy again, under the rules.
-5. Prove each refusal under them: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
-   follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
-   KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. Only then,
-   and with step 4's copy opened under the rules, may a real household's copies be sealed to this key.
+1. Set `enabled` in a reviewed change and apply, the rules still off, and say `rules off` (above). Then fill `family-stage-recovery/telegram` with the command in
+   "Family staging's alarms", step 2, and that name after `--secret-id`. Once the rules are on nobody can, so a new token takes three applies. The owner confirms
+   the topic's mail with `--authenticate-on-unsubscribe true`.
+2. **Practice:** put made-up copies into the practice bucket, sealed to the practice key (both are in the output). Let a restore's task open one with purpose
+   `practice`, and try each refusal: no approval, a used one, an ended one, one for another task, a wrong code, a program that wasn't accepted, another definition. Each
+   sends a message, and so does each call that AWS refuses before a function runs (within minutes, from the account's records). Only "there is no
+   approval yet" is quiet.
+3. In one reviewed change, record that in `practised` (the day, and the pull request with the results) and set `rules_on`. Apply, run the check above, say `rules on`.
+4. Accept the program again, and **see that message on the owner's phone:** once the rules are on nobody can read whose chat is in the secret, so this is the proof. A day later, with purpose `trial`, open a made-up copy that was sealed by hand to the real key, and prove each refusal of the
+   rules: the same request allowed where it should be and refused where it shouldn't, and the message that followed. KEY-COPIES.md, "Each refusal is
+   proved", has the list. For the key's end, use a key made for the test, never this one.
+5. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs. Only now does it seal copies to it.
+6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234'`, with the pull request that
+   has the run's results. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
+   results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
 
-**To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
-goes from the call into the environment, never into a file, a command line or a log:
+An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
+`family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
+never the look of a message:** the bot is the one of Family's other alarms, so whoever has its token can write as it. The chat has to be the owner's alone.
+
+The alarms go to the topic `family-alerts` and its functions, which the copies' own rule keeps as they are ("Family key copies"). So that one is on first.
+
+**To approve a restore,** on an administration machine, as the operator's role. First, once for each new version of the restore's program,
+accept it. Take the digest from the build's own signed record on GitHub, not from a file or from what a program prints:
 
 ```bash
 call() { aws lambda invoke --function-name family-stage-recovery-approver --cli-binary-format raw-in-base64-out --payload "$1" /dev/fd/3 3>&1 >/dev/null; }
-id=$(call '{"op": "approve", "minutes": 60}' | jq -r .id)
-session=$(call "{\"op\": \"take\", \"id\": \"$id\"}")
-export AWS_ACCESS_KEY_ID=$(printf %s "$session" | jq -r .AccessKeyId) AWS_SECRET_ACCESS_KEY=$(printf %s "$session" | jq -r .SecretAccessKey) AWS_SESSION_TOKEN=$(printf %s "$session" | jq -r .SessionToken)
-unset session
+call '{"op": "accept", "program": "runner", "definition": "<the task definition's ARN with its revision>", "digest": "sha256:<digest>", "why": "<in a few words>"}'
 ```
 
-If the answer is lost, the approval is spent: make another.
+Each acceptance stays as a record, with its time and reason, and the same program can be accepted again. For a `trial` one counts after a day, so that a
+strange one can still be taken back. `practice` doesn't wait, and neither does a real restore, which can't lose a day: the message about its approval then
+says first that the program was accepted today.
+
+Then start the restore. When it asks for an approval, it shows the task, the restore's id and the new pair. Approve exactly that:
+
+```bash
+call '{"op": "approve", "task": "<the task's ARN>", "purpose": "trial", "restore": "<the restore's id>", "environment": "stage", "pair": 2}'
+```
+
+The owner gets a message with the same lines and a code. If they match the restore's screen, type the code there within 15 minutes. A wrong
+code spends the approval: make another, and only the newest one counts. For practice the purpose is `practice`. `"op": "withdraw"` takes an accepted program back for good.
 
 **To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
 administration machine, and with the 30 days written out, since a request without them is refused:
@@ -351,7 +403,8 @@ administration machine, and with the 30 days written out, since a request withou
 aws kms schedule-key-deletion --pending-window-in-days 30 --key-id "$(terraform output -json family_recovery_key | jq -r .stage.arn)"
 ```
 
-From then on no copy can be opened. It can be called off for 30 days (above), and the copies themselves end within 20.
+From then on no copy can be opened. The same role can call it off for 30 days (`aws kms cancel-key-deletion`, then `aws kms enable-key`), and the
+copies themselves end within 20. A restore that is running is stopped first (`aws ecs stop-task`): its session lives only in that task.
 
 ### Family identity mail
 
@@ -365,14 +418,13 @@ takes the role with the federation token it already has for its key and its lock
 
 ### Family web staging
 
-Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms
-the existing staging review account belongs to the designated synthetic household. Add
-the object with `review_email` and `household_id` (a string) to the protected `people/addresses`
-input alongside its existing keys, then apply from the jumpbox. Keep both values out of Git
-and logs.
+The review account's address is `family_stage_smoke.review_email` in the protected
+`people/addresses`, and nowhere in Git or a log. Somebody who knows it puts it there with
+`scripts/family-review-address.sh`. Its household is made up, and holds nobody's own things:
+whoever knows the address can sign in. Only the staging key service gets the address ("The
+accounts that a release's checks sign in as", below).
 
-Terraform sets the `FAMILY_STAGE_REVIEW_EMAIL` secret and the `FAMILY_STAGE_SMOKE_HOUSEHOLD`
-and `FAMILY_STAGE_SYNC_URL` variables in the `dolphin-labs` repository's main-only
+Terraform sets the `FAMILY_STAGE_SYNC_URL` variable in the `dolphin-labs` repository's main-only
 `cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
 
 Before releasing the web build, copy the public `stage.site_access_aud` from `/infra/family`
@@ -383,7 +435,7 @@ Cloudflare Access.
 
 The workflow stops before deploying if a required input is missing. The browser smoke opens
 the Worker with its existing hostname-scoped Access service token. It then signs in to Family
-with the synthetic review account, verifies household membership and cleans up the changes it makes.
+with staging's checking account (below), verifies household membership and cleans up the changes it makes.
 
 ### Family staging's checking account
 
@@ -432,6 +484,45 @@ step 3. The old code stops within 30 seconds, and whoever is
 signed in with it is out within three hours. **What they paired stays:** in the checks' household, remove any screen, home bridge or
 publish token that no check made. The address is of no use
 without the code, so leave it: the household is that address's.
+
+### Family staging's visitor key
+
+Family's staging website signs people in through its Worker, so the API sees one address for all its visitors and counts them as one. With a
+key that only the two of them hold, the Worker tells the API who the visitor is, and each is counted alone (dolphin-labs
+`docs/family/FAMILY.md`, "The website's visitors"; dolphin-labs-hq/dolphin-labs#8984 and #8991). It is off: there is no container, and sign-in works as before.
+
+**Nobody makes, types or sees the key.** `scripts/family-visitor-key.sh` makes it on a jumpbox and gives it to both sides through pipes:
+
+| Where | Name | Who writes it |
+| --- | --- | --- |
+| `workers-stage/family`, this account, administration only | `FAMILY_VISITOR_KEY` | the script: this is the record |
+| `constellation/nonprod/family-visitor`, the Family account | `FAMILY_VISITOR_KEYS` | the script; Family's stack makes the container |
+| the Worker `family-stage` | `FAMILY_VISITOR_KEY` | the script alone, once the API has it. `scripts/workers-stage-secrets.sh family` called by hand gives only the directory's token and leaves this one as it is |
+
+In this order:
+
+1. **In dolphin-labs:** #8984 and #8991 are on `main`, the website and the API are released with them, and Family's stack is applied once with
+   `visitor_address` still off. That makes the API's empty container. That stack is applied from the owner's nextjs container or the Arm metal
+   box, and no other machine may.
+2. **Here:** `local.family_visitor_key_enabled = true` in `workers-stage-secrets.tf`, in a reviewed change, and apply. The plan adds two things, the
+   container and its policy.
+3. **On a jumpbox:** `scripts/family-visitor-key.sh load`. It refuses while the website is being deployed, since a deploy could lose the key: then try again. The API doesn't use the key before step 4. Until then the
+   Worker tries the website's own path, is told that it isn't there, and signs people in the way it did. Its log says so once a minute at most.
+4. **In dolphin-labs:** `visitor_address = true` in `apps/family/.private/family.tfvars`, and Family's stack again. Its task is replaced, which takes staging away
+   for about two minutes, so announce it.
+5. **Check,** all three:
+   - `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .visitorAddress` says `"on"`;
+   - `npx --yes wrangler@4.147.0 secret list --name family-stage` names `FAMILY_VISITOR_KEY`;
+   - sign in on the website by an emailed code, with `wrangler tail family-stage` open. It shows the sign-in's calls, and none of them with "the API did not take a
+     signed sign-in call" or "FAMILY_VISITOR_KEY is not set". The first means that the two keys differ: run `load`.
+
+**To change the key,** `scripts/family-visitor-key.sh change`. It takes about two minutes, and sign-in goes on throughout: the API gets the new key
+beside the old one, then the Worker gets the new one, then the API loses the old one. **If `load` or `change` stops on
+the way, run it again:** it goes on from what is there. Only one runs at a time, on whichever jumpbox: the parameter `/family-staging/visitor-key-change` is there
+meanwhile, and says where and since when. If a machine was lost in the middle, it stays, and the next run says how to take it away. The last line has to be "both sides were given the same key". **To go back,** `visitor_address = false`:
+the website's visitors share one count again, and sign-in works.
+
+It costs $0.40 a month here and $0.40 in the Family account. Production gets a key of its own, in a change of its own, before its website signs people in.
 
 ### Family's calendar connections (production)
 
@@ -513,10 +604,13 @@ node scripts/family-identity-stage-key.mjs checks &&
 - **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
   same mailbox, for a made-up household of two: the same with `+second` before the `@`, or `-second` where there is a `+` already. Whoever knows one of them can
   sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
+  **If it says that the address isn't there:** somebody who knows it runs `scripts/family-review-address.sh` in the applied checkout. It asks for the address twice without
+  showing it, leaves everything else in `people/addresses` as it is, and then runs `review` and `load` itself. Up to the moment the address is stored, whatever is wrong changes nothing; after it, running
+  the script again goes on from there. Asked again, `review` makes nothing, and it fails where the service's container has another address than `people/addresses`.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
 - **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
-  clean up in its household is in dolphin-labs' document. After another address in `people/addresses`: `review anew`, then `load`. That puts
+  clean up in its household is in dolphin-labs' document. For another address: `scripts/family-review-address.sh anew`. That puts
   nobody out who has signed in with the old ones: end those accounts' sign-ins and screens too.
 - **Nothing outside the Worker has the checks' codes yet.** The check that signs in with them comes with dolphin-labs' first open routes, and gets them then.
 
@@ -2355,6 +2449,54 @@ describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
 
+### Family's restores: who may start one
+
+**A proposal, off, and not to be switched on yet:** neither the tasks nor their roles are made. The design is dolphin-labs' `docs/family/RESTORE-RUNNER.md`
+(dolphin-labs-hq/dolphin-labs#9448). It is for both restores, of the key directory and of Family's own database.
+
+`modules/family-restore-rules` is one organization rule on the account that runs them. It gives nobody a right:
+
+| What | Who may |
+| --- | --- |
+| Say what runs: register the task definitions | the role this repository applies with, which starts no task at all in that account. For the key directory's restore a person has to accept each one as well ("Family recovery key") |
+| Start one, and attach to it, in the one cluster made for it. Nothing else runs in that cluster | the owner's own role for a restore |
+| Pass the tasks' roles, to a task alone | those two |
+| Keep one running as a service | nobody. The role this repository applies with makes no service at all in that account, and nobody a daemon or a batch job: the account uses neither |
+| Change the tasks' roles, the role that starts them, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription; add a subscription | nobody, while the rule is on |
+| Write to that topic, where an approval's code goes | the two functions of the recovery key, and AWS's own event rules |
+| Change the role this repository applies with | that role alone |
+
+So whoever decides what runs is never who starts it. Another Region needs no rule of its own: in the second one, production's and the backup account's rules let
+through only what is named, and nothing of the container service is.
+
+**To switch it on,** once the tasks, the roles and the alarm exist and with the owner's yes:
+
+1. The tasks' roles and the owner's role have their policies written into them, and none attached. The owner's role is a role of that account.
+2. Every subscription of the topic is there, since none can be added or taken away afterwards: the owner's mail and `family-<env>-recovery-phone`, and no other. The check of
+   the recovery key says so ("Family recovery key"), and that nobody else may write there. The mail is confirmed by the jumpbox with `--authenticate-on-unsubscribe true`, as in "Family production: switching it on, in order", step 1.
+3. `aws organizations list-policies-for-target` on the account shows room for one more. AWS allows ten.
+4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with `family-<env>-recovery-approver` and
+   `-handout` as `publishers`, and `family_restore_records` with the buckets of the copies and of the records. The security
+   trail then keeps each read and write there.
+5. Run the check of the recovery key again, and each time the rule goes back on. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
+   that somebody made while the rule was off, and which would go on.
+6. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
+   exact revision.
+
+In the backup account the weekly test restore can then no longer be started by hand with the applying role. The owner's role starts it, and its policy
+there says so before the rule goes on:
+
+- `ecs:RunTask` on `task-definition/family-weekly-restore:*`, in the cluster `family-weekly-restore`;
+- `iam:PassRole` for `family-weekly-restore` and `family-weekly-restore-execution`, to `ecs-tasks.amazonaws.com`;
+- `scheduler:GetSchedule` on `schedule/family-weekly-restore/family-weekly-restore`, from which the command takes its network.
+
+The schedule goes on as before: it has a role of its own, which this rule leaves alone.
+
+**To change what it protects,** three applies: `rules_on = false` alone, then the change, then `true` again. A new image or task definition needs none of that.
+
+**Cost:** the rule is free. The trail's extra entries are $0.10 for 100,000, for reads and writes: one write a minute comes to about 45,000 a month, and each
+restore or drill reads every copy once. So $0.10 to $0.50 a month for each environment.
+
 ### Family production's nightly copy: its image
 
 dolphin-labs makes the schedule `family-prod-dump`, its task and both image repositories (`apps/family/infra/modules/app/dump.tf`).
@@ -3434,8 +3576,9 @@ jobs on 2026-12-14 (owner, #1374/#1375: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 
 alone for light jobs, while the Air's `air-1` (6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52) joined `ios-pool`. A job that may run on any Mac's simulator asks
 for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
 `--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
-API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
-labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
+API only: it never registers a runner or mints a token. It gives a label only to a Mac that dolphin-labs' `mac-ready.yml` has passed for
+it in the last day, and otherwise starts that check and asks to be run again (#1468). Re-registering a runner
+(`config.sh --replace`) resets its labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
 runner is registered by kid-sports-highlights' `scripts/ci-vm.sh`. General builds and archives can still use all four mini runners. Setup adds a missing
 simulator label to the existing registration through GitHub, preserving its other labels and active job.
 

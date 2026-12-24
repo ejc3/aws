@@ -1,20 +1,33 @@
 #!/usr/bin/env python3
 """After Family's recovery key is made, and each time its two rules go back on: is anything there that was put in while they were off?
 
-The rules keep the approval function and its role as they are, and Terraform doesn't see what is added beside them: a second function
-with the same role, other code in the function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
-queue in front of it. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
+The rules keep the four functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
+with the same role, other code in a function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
+queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. Nor who gets the messages with the codes, nor what somebody started with a restore's role that would go on. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
-  python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -r .stage.approver_code)"
+  python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 
-on an administration machine, with credentials for the role this repository applies with in the copies' account. The second argument is the
-digest of the reviewed code.
+on an administration machine, with credentials for the role this repository applies with in the copies' account. The second argument has the
+key's ARN, the digests of the reviewed code by function, and each role as reviewed.
 Ends with 0 only if it could look at everything and found nothing.
 """
+import hashlib
+import json
 import re
 import sys
 
 REGION = "us-west-1"
+FUNCTIONS = ("approver", "check", "handout", "phone")
+# What AWS records of a restore's task goes to the topic by these rules, and by no other (modules/family-restore-tasks).
+TELLS = ("attached", "registered", "started", "taken")
+ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator", "recovery-phone", "recovery-practice")
+# What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
+SETTINGS = {
+    "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
+    "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "READY", "RULES", "USES"},
+    "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEPT_DAYS", "KEY", "LOG_GROUP", "PLACE", "PRACTICE_ROLE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
+    "phone": {"ENVIRONMENT", "SECRET", "TOPIC"},
+}
 
 
 # What AWS says of every function and what decides nothing here.
@@ -48,14 +61,33 @@ def absent(call, **asked):
     return False
 
 
-def check(aws, name, code):
-    function, found = f"{name}-recovery-approver", []
+def same(variables, name, kind, account):
+    """Whether a function is told what the reviewed one is. Who may ask, for what and from where is compared by the plan, which reads it too."""
+    expected = {"ENVIRONMENT": {"family-stage": "stage", "family-prod": "production"}[name], "ACCOUNT": account,
+                "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules", "READY": f"/family/{name}-recovery/ready", "SECRET": f"{name}-recovery/telegram",
+                "RESTORE_ROLE": f"arn:aws:iam::{account}:role/{name}-key-copies-restore", "PRACTICE_ROLE": f"arn:aws:iam::{account}:role/{name}-recovery-practice", "LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365",
+                "CLUSTER": f"arn:aws:ecs:{REGION}:{account}:cluster/{name}-restores", "TOPIC": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}
+    return set(variables) == SETTINGS[kind] and all(variables[key] == value for key, value in expected.items() if key in variables)
+
+
+def check_one(aws, name, kind, code):
+    function, found = f"{name}-recovery-{kind}", []
     holders = [one["FunctionName"] for one in pages(aws.list_functions, "Functions", FunctionVersion="ALL") if one["Role"].endswith(f":role/{function}")]
     if function not in holders:
         raise RuntimeError(f"{function} isn't there with its own role")
     if len(holders) > 1:
         found.append(f"its role is on {len(holders)} functions or versions, and may be on one: {', '.join(sorted(holders))}")
-    if not absent(aws.get_policy, FunctionName=function):
+    held = aws.get_function_configuration(FunctionName=function)
+    account = held["Role"].split(":")[4]
+    if kind in ("check", "phone"):  # its schedule or its topic, and nobody else
+        policy = json.loads(aws.get_policy(FunctionName=function)["Policy"])["Statement"]
+        service, condition = {
+            "check": ("events", {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{REGION}:{account}:rule/{function}"}}),
+            "phone": ("sns", {"StringEquals": {"AWS:SourceAccount": account}, "ArnLike": {"AWS:SourceArn": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}})}[kind]
+        if len(policy) != 1 or policy[0].get("Principal") != {"Service": f"{service}.amazonaws.com"} or policy[0].get("Effect") != "Allow" or \
+                policy[0].get("Condition") != condition:
+            found.append("somebody besides its schedule or its topic is allowed to call it")
+    elif not absent(aws.get_policy, FunctionName=function):
         found.append("somebody outside the account, or a service, is allowed to call it")
     versions = [one["Version"] for one in pages(aws.list_versions_by_function, "Versions", FunctionName=function)]
     if versions != ["$LATEST"]:
@@ -64,19 +96,20 @@ def check(aws, name, code):
                             (aws.list_event_source_mappings, "EventSourceMappings", "a queue or stream in front of it")):
         if list(pages(call, key, FunctionName=function)):
             found.append(f"it has {what}")
+    if aws.get_function_concurrency(FunctionName=function).get("ReservedConcurrentExecutions") is not None:
+        found.append("a number of its own limits how often it runs: with none left, its calls wait and are dropped")
     if not absent(aws.get_function_event_invoke_config, FunctionName=function):
         found.append("its answers may be sent somewhere")
-    held = aws.get_function_configuration(FunctionName=function)
     # Inactive is a function that nobody has called for weeks, and this one is called only for a restore.
     if held.get("State") not in ("Active", "Inactive") or held.get("LastUpdateStatus") != "Successful":
         raise RuntimeError(f"{function} is {held.get('State')}, its last change {held.get('LastUpdateStatus')}. If AWS is still at it, run this again in a "
                            "minute. If one says Failed, find out why first")
     if held["CodeSha256"] != code:
         found.append("its code is not the reviewed one")
-    settings = {"Handler": "approver.handler", "Runtime": "python3.13", "PackageType": "Zip"}
+    settings = {"Handler": f"{kind}.handler", "Runtime": "python3.13", "PackageType": "Zip"}
     odd = [key for key, value in settings.items() if held.get(key) != value]
     variables = (held.get("Environment") or {}).get("Variables") or {}
-    if variables != {"TABLE": f"{name}-recovery-approvals", "RESTORE_ROLE": f"{held['Role'].rsplit('/', 1)[0]}/{name}-key-copies-restore"}:
+    if not same(variables, name, kind, account):
         odd.append("Environment")
     # The whole of it: a level could keep what the function writes out of its log.
     logging = held.get("LoggingConfig") or {}
@@ -98,21 +131,178 @@ def check(aws, name, code):
     return found
 
 
+def plain(statement):
+    """A policy's statement in one form: AWS gives a single value back with or without a list, and "*" as {"AWS": "*"}."""
+    listed = lambda value: sorted(str(one) for one in (value if isinstance(value, list) else [value]))
+    principal = statement.get("Principal")
+    return {"Effect": statement.get("Effect"), "Principal": {kind: listed(who) for kind, who in ({"AWS": "*"} if principal == "*" else principal or {}).items()},
+            "Action": [action.lower() for action in listed(statement.get("Action"))], "Resource": listed(statement.get("Resource")),
+            "Condition": {operator: {key: listed(value) for key, value in keys.items()} for operator, keys in (statement.get("Condition") or {}).items()},
+            **{key: value for key, value in statement.items() if key.startswith("Not")}}
+
+
+def tokens(call, key, token="nextToken", **asked):
+    more = {}
+    while True:
+        page = call(**asked, **more)
+        yield from page.get(key) or []
+        if not page.get(token):
+            return
+        more = {token: page[token]}
+
+
+def standing(aws, name):
+    """What runs or could be started with a role of the restores and isn't a restore a person started: a service goes on by itself, a daemon
+    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones."""
+    ours, ecs, known, found = f"role/{name}-restore-", aws["ecs"], {}, []
+
+    def takes(definition):
+        if definition not in known:
+            known[definition] = ours in json.dumps(ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"], default=str)
+        return known[definition]
+
+    def described(call, key, listed, size, **asked):
+        for i in range(0, len(listed), size):
+            page = call(**asked, **{key: listed[i:i + size]})
+            if [one for one in page.get("failures") or [] if one.get("reason") != "MISSING"]:
+                raise RuntimeError(f"AWS didn't describe all {key}")
+            yield from page[key]
+
+    for cluster in tokens(ecs.list_clusters, "clusterArns"):
+        short = cluster.rsplit("/", 1)[1]
+        for service in described(ecs.describe_services, "services", list(tokens(ecs.list_services, "serviceArns", cluster=cluster)), 10, cluster=cluster):
+            used = {service.get("taskDefinition"), *(one.get("taskDefinition") for kind in ("deployments", "taskSets") for one in service.get(kind) or [])}
+            if any(takes(definition) for definition in sorted(used - {None})):
+                found.append(f"a service runs with a restore's role: {short}/{service['serviceName']}")
+        for task in described(ecs.describe_tasks, "tasks", list(tokens(ecs.list_tasks, "taskArns", cluster=cluster)), 100, cluster=cluster):
+            if short != f"{name}-restores" and takes(task["taskDefinitionArn"]):
+                found.append(f"a task outside the restores' cluster runs with a restore's role: {short}/{task['taskArn'].rsplit('/', 1)[1]}")
+    if not hasattr(ecs, "list_daemon_task_definitions"):
+        raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
+    for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):
+        if ours in json.dumps(ecs.describe_daemon_task_definition(daemonTaskDefinition=one["arn"])["daemonTaskDefinition"], default=str):
+            found.append(f"a daemon may run with a restore's role: {one['arn'].rsplit('/', 1)[1]}")
+    for one in tokens(aws["batch"].describe_job_definitions, "jobDefinitions", status="ACTIVE"):
+        if ours in json.dumps(one, default=str):
+            found.append(f"a batch job may run with a restore's role: {one['jobDefinitionArn'].rsplit('/', 1)[1]}")
+    return found
+
+
+def patterns(name, account):
+    """What the four event rules tell of, as modules/family-restore-tasks has it."""
+    families = [f"{name}-restore-database", f"{name}-restore-keys"]
+    details = {
+        "attached": {"eventName": ["ExecuteCommand"], "requestParameters": {"cluster": [{"wildcard": f"*{name}-restores"}]}},
+        "registered": {"eventName": ["RegisterTaskDefinition"], "requestParameters": {"family": families}},
+        "started": {"eventName": ["RunTask", "StartTask"], "requestParameters": {"taskDefinition": [{"wildcard": f"*{family}*"} for family in families]}},
+        "taken": {"eventName": ["AssumeRole"], "requestParameters": {"roleArn": [f"arn:aws:iam::{account}:role/{name}-restore-person"]}}}
+    return {tells: {"source": ["aws.sts" if tells == "taken" else "aws.ecs"], "account": [account], "detail-type": ["AWS API Call via CloudTrail"], "detail": detail} for tells, detail in details.items()}
+
+
+def ordered(value):
+    """The same pattern in one order: EventBridge doesn't care for it."""
+    if isinstance(value, dict):
+        return {key: ordered(one) for key, one in sorted(value.items())}
+    return sorted((ordered(one) for one in value), key=str) if isinstance(value, list) else value
+
+
+def readers(aws, name, account, mail):
+    """Who gets the messages with the codes, and who may write there. Whoever subscribed before the rules went on would go on getting them."""
+    topic, found = f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses", []
+    subscribed = list(tokens(aws["sns"].list_subscriptions_by_topic, "Subscriptions", "NextToken", TopicArn=topic))
+    if sorted(one["Protocol"] for one in subscribed) != ["email", "lambda"] or \
+            [one["Endpoint"] for one in subscribed if one["Protocol"] == "lambda"] != [f"arn:aws:lambda:{REGION}:{account}:function:{name}-recovery-phone"]:
+        found.append(f"the restores' topic: {len(subscribed)} subscriptions, and it has to be the owner's mail and the function for the phone")
+    if any(hashlib.sha256(one["Endpoint"].lower().encode()).hexdigest() != mail for one in subscribed if one["Protocol"] == "email"):
+        found.append("the restores' topic: the mail goes to another address than the reviewed one")
+    for one in subscribed:
+        held = aws["sns"].get_subscription_attributes(SubscriptionArn=one["SubscriptionArn"])["Attributes"] if one["SubscriptionArn"].startswith(topic) else {}
+        if held.get("PendingConfirmation") != "false" or held.get("ConfirmationWasAuthenticated") != "true":
+            found.append(f"the restores' topic: the {one['Protocol']} subscription isn't confirmed so that only a signed request ends it")
+        # The functions say nothing beside the message, so a filter would drop every code and nobody would hear. A queue for what didn't
+        # arrive would keep the codes.
+        kept = [key for key in ("FilterPolicy", "RedrivePolicy", "ReplayPolicy") if held.get(key) not in (None, "", "{}")]
+        if kept:
+            found.append(f"the restores' topic: the {one['Protocol']} subscription drops messages or puts them somewhere else ({', '.join(kept)})")
+    rules = [f"arn:aws:events:{REGION}:{account}:rule/{name}-restore-{tells}" for tells in TELLS]
+    held = aws["sns"].get_topic_attributes(TopicArn=topic)["Attributes"]
+    if held.get("KmsMasterKeyId") or aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"):
+        found.append("the restores' topic: it is sealed with a key, or something masks, stops or copies messages by what they say")
+    said = [plain(statement) for statement in json.loads(held["Policy"])["Statement"]]
+    publishers = sorted(f"arn:aws:iam::{account}:role/{name}-recovery-{function}" for function in ("approver", "handout"))
+    expected = [  # modules/family-restore-tasks, topic_policy
+        {"Effect": "Allow", "Principal": {"Service": ["events.amazonaws.com"]}, "Action": ["sns:publish"], "Resource": [topic], "Condition": {"ArnEquals": {"aws:SourceArn": rules}}},
+        {"Effect": "Deny", "Principal": {"AWS": ["*"]}, "Action": ["sns:publish"], "Resource": [topic],
+         "Condition": {"ArnNotEquals": {"aws:PrincipalArn": publishers}, "BoolIfExists": {"aws:PrincipalIsAWSService": ["false"]}}}]
+    if sorted(said, key=str) != sorted(expected, key=str):
+        found.append("the restores' topic: its policy lets others than its four event rules in, or doesn't keep out everybody but the two functions")
+    for tells, pattern in patterns(name, account).items():
+        is_ = aws["events"].describe_rule(Name=f"{name}-restore-{tells}")
+        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or is_.get("ScheduleExpression") or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
+            found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one")
+    for rule in rules:
+        targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
+        if [one["Arn"] for one in targets] != [topic] or any(one.get(own) for one in targets for own in ("Input", "InputPath", "InputTransformer")):
+            found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded")
+    return found
+
+
+def check(aws, name, key):
+    """key: what Terraform's output says of it."""
+    found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, key["code"][kind])]
+    for role in (f"{name}-{end}" for end in ROLES):
+        own, attached = aws["iam"].list_role_policies(RoleName=role), aws["iam"].list_attached_role_policies(RoleName=role)
+        if own["PolicyNames"] != ["all-it-may"] or attached["AttachedPolicies"] or own.get("IsTruncated") or attached.get("IsTruncated"):
+            found.append(f"{role}: has another policy than its own")
+            continue
+        held, reviewed_ = aws["iam"].get_role(RoleName=role)["Role"], key["roles"][role]
+        if held["AssumeRolePolicyDocument"] != json.loads(reviewed_["trust"]):
+            found.append(f"{role}: may be taken by others than reviewed")
+        if aws["iam"].get_role_policy(RoleName=role, PolicyName="all-it-may")["PolicyDocument"] != json.loads(reviewed_["policy"]):
+            found.append(f"{role}: may do something else than reviewed")
+        # A longer one is a sign that somebody took a session while the rules were off, which could still be going.
+        if held["MaxSessionDuration"] != 3600 or held.get("PermissionsBoundary"):
+            found.append(f"{role}: its sessions may be longer than an hour, or it has a boundary")
+    # The hand-out knows a task by its role's session, which is named after it. Whoever else could take that role could name one like a task.
+    trust = aws["iam"].get_role(RoleName=key["runner"])["Role"]["AssumeRolePolicyDocument"]["Statement"]
+    account = key["arn"].split(":")[4]
+    if not trust or any(s.get("Effect") != "Allow" or s.get("Principal") != {"Service": "ecs-tasks.amazonaws.com"} or s.get("Action") != "sts:AssumeRole" or
+                        (s.get("Condition") or {}).get("StringEquals", {}).get("aws:SourceAccount") != account for s in trust):
+        found.append(f"{key['runner']}: may be taken by others than the container service")
+    found += readers(aws, name, account, key["mail_sha256"]) + standing(aws, name)
+    # a grant lets somebody use the key past its policy
+    if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
+        found.append("the key: is lent to somebody by a grant")
+    return found
+
+
+def reviewed(text, name):
+    """What Terraform says of the key, or None if that isn't what it is."""
+    try:
+        given = json.loads(text)
+        key, codes = given["arn"], given["code"]
+        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
+    except (ValueError, KeyError, TypeError):
+        return None
+    return given if good else None
+
+
 def main(arguments, client=None):
-    if len(arguments) != 2 or not re.fullmatch(r"family-(stage|prod)", arguments[0]) or not re.fullmatch(r"[A-Za-z0-9+/]{43}=", arguments[1]):
-        print("usage: family-recovery-key-check.py family-stage|family-prod <digest of the reviewed code>", file=sys.stderr)
+    given = reviewed(arguments[1], arguments[0]) if len(arguments) == 2 and re.fullmatch(r"family-(stage|prod)", arguments[0]) else None
+    if given is None:
+        print("usage: family-recovery-key-check.py family-stage|family-prod '<terraform's output for it, as JSON>'", file=sys.stderr)
         return 2
     if client is None:
         import boto3
-        client = boto3.client("lambda", region_name=REGION)
+        client = {name: boto3.client(name, region_name=REGION) for name in ("lambda", "iam", "kms", "sns", "events", "ecs", "batch")}
     try:
-        found = check(client, *arguments)
+        found = check(client, arguments[0], given)
     except Exception as error:
         print(f"NOT CHECKED: {error}. Don't rely on the rules until this has run.", file=sys.stderr)
         return 1
     for line in found:
         print(f"FOUND: {line}")
-    print("Take the rules off, remove it, put them on and check again." if found else "The approval function is the reviewed one, and nothing was put in beside it.")
+    print("Take the rules off, remove it, put them on and check again." if found else "The four functions are the reviewed ones, and nothing was put in beside them.")
     return 1 if found else 0
 
 

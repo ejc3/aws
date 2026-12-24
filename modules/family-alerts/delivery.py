@@ -21,7 +21,18 @@ KEY_COPIES = {
     "purge-silent": "Old copies of the encryption keys are not being deleted",
     "watch-silent": "Nobody can tell whether old copies of the encryption keys are being deleted",
 }
+# What a person approves before the copies can be opened, and whether the rules around it hold (modules/family-recovery-key).
+RECOVERY_KEY = {
+    "approver-refused": "A request to approve the use of the recovery key was refused, or failed",
+    "handout-refused": "A request to use the recovery key was refused, or failed",
+    "phone-failed": "A message about a restore did not reach the owner's phone. The mail has it",
+    "phone-held-back": "A message about a restore is held back on its way to the owner's phone. The mail has it",
+    "check-off": "The rules around the recovery key are off",
+    "check-found": "Something around the recovery key is not as it has to be, or can't be told",
+    "check-silent": "Nobody has checked the rules around the recovery key for 3 hours",
+}
 CATEGORIES = {
+    **{f"family-{environment}-recovery-{name}": words for environment in ("stage", "prod") for name, words in RECOVERY_KEY.items()},
     **{f"family-{environment}-key-copies-{name}": words for environment in ("stage", "prod") for name, words in KEY_COPIES.items()},
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
