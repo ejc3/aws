@@ -1775,8 +1775,8 @@ Each job has a role of its own, for that workflow on `main` in its own environme
    variable `FAMILY_DUMP_IMAGE` to `on` in dolphin-labs. Staging builds and proves an image from the next release on. Staging's stack has to have
    made the repository `family/dump` by then.
 2. Apply dolphin-labs' production stack without `dump`. That makes the repository `family-prod/dump`.
-3. Run `family-dump-release.yml` by hand for the newest release. It copies the image, and then **ends red, this once**, since there is no
-   schedule yet. The digest is the one recorded under `dump/<commit>`.
+3. Run `family-dump-release.yml` by hand with the newest release's commit and `only_copy` on. It copies the image and stops there. The digest is
+   the one recorded under `dump/<commit>`.
 4. Apply dolphin-labs' production stack with `dump` and that digest. **In the same step** set `family_backup_dumps_expected = true` here, so
    that there is never a schedule without the alarm for a missing night.
 5. Start the task once by hand and watch it end well, before the first night.
