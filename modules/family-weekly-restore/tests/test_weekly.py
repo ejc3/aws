@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -84,6 +85,15 @@ class Watch(unittest.TestCase):
 
     def test_without_a_pass_it_gives_no_number(self):
         self.assertEqual(call({"source": "aws.events"}, Metrics()), ({"hours": None}, []))
+
+
+class Told(unittest.TestCase):
+    def test_the_alarm_reaches_the_owner_in_words(self):
+        name, = re.findall(r'alarm_name\s*= "([^"]+)"', (HERE / "main.tf").read_text())
+        found = importlib.util.spec_from_file_location("delivery", HERE.parent / "family-alerts/delivery.py")
+        delivery = importlib.util.module_from_spec(found)
+        found.loader.exec_module(delivery)
+        self.assertIn("weekly test restore", delivery.CATEGORIES[name])
 
 
 FAKE_AWS = r'''#!/usr/bin/env bash

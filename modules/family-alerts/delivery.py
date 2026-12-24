@@ -38,6 +38,7 @@ CATEGORIES = {
        for region in ("us-west-1", "us-west-2")},
     "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
     "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
+    "family-backup-weekly-restore-overdue": "No database dump has passed its weekly test restore for 8 days",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",

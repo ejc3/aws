@@ -34,6 +34,7 @@ locals {
 resource "aws_ecr_repository" "program" {
   name                 = "family-backup/dump"
   image_tag_mutability = "MUTABLE" # `current` moves with each image that production's schedule was given
+  force_delete         = true      # only copies of images: with the switch off, everything here goes
   image_scanning_configuration { scan_on_push = true }
 }
 
@@ -105,6 +106,7 @@ data "aws_availability_zones" "here" {
   state = "available"
 }
 
+# Its default group is emptied in default-security-groups.tf, as every network's is.
 resource "aws_vpc" "this" {
   cidr_block           = "10.79.0.0/24"
   enable_dns_hostnames = true
@@ -135,11 +137,6 @@ resource "aws_route_table_association" "this" {
   count          = 2
   subnet_id      = aws_subnet.this[count.index].id
   route_table_id = aws_route_table.this.id
-}
-
-# The network's own group admits nothing, so that whatever is started here without a group is shut.
-resource "aws_default_security_group" "this" {
-  vpc_id = aws_vpc.this.id
 }
 
 resource "aws_security_group" "task" {
