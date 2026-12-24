@@ -24,11 +24,12 @@ class Failed(Exception):
 
 CODE = "A" * 43 + "="
 KEY = "arn:aws:kms:us-west-1:111122223333:key/01234567-89ab-4cde-8123-456789abcdef"
-GIVEN = json.dumps({"arn": KEY, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x"})
+GIVEN = json.dumps({"arn": KEY, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
 HERE = "us-west-1:111122223333"
 TOLD = {
     "ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
     "RESTORE_ROLE": f"{ROLES}family-stage-key-copies-restore", "LOG_GROUP": "/aws/lambda/family-stage-recovery-handout", "KEPT_DAYS": "365", "CLUSTER": f"arn:aws:ecs:{HERE}:cluster/family-stage-restores",
+    "PRACTICE_ROLE": f"{ROLES}family-stage-recovery-practice",
     "TOPIC": f"arn:aws:sns:{HERE}:family-stage-restore-uses", "PROGRAMS": "{}", "PLACE": "{}", "KEY": "example", "EXPECTED": "off"}
 SCHEDULE = {"Effect": "Allow", "Principal": {"Service": "events.amazonaws.com"}, "Action": "lambda:InvokeFunction",
             "Condition": {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{HERE}:rule/family-stage-recovery-check"}}}
@@ -76,8 +77,10 @@ def aws(of=FUNCTION, **changed):
 
 def beside(**changed):
     """AWS's answers about the roles and the key."""
-    calls = {"list_role_policies": {"PolicyNames": ["all-it-may"]}, "list_attached_role_policies": {"AttachedPolicies": []}, "list_grants": {"Grants": []}, **changed}
-    return mock.Mock(spec=list(calls), **{f"{name}.{'side_effect' if isinstance(got, Exception) else 'return_value'}": got for name, got in calls.items()})
+    calls = {"list_role_policies": {"PolicyNames": ["all-it-may"]}, "list_attached_role_policies": {"AttachedPolicies": []}, "list_grants": {"Grants": []},
+             "get_role": lambda RoleName: {"Role": {"AssumeRolePolicyDocument": {"by": RoleName.removeprefix("family-stage-")}, "MaxSessionDuration": 3600}},
+             "get_role_policy": lambda RoleName, PolicyName: {"PolicyDocument": {"may": RoleName.removeprefix("family-stage-")}}, **changed}
+    return mock.Mock(spec=list(calls), **{f"{name}.{'side_effect' if isinstance(got, Exception) or callable(got) else 'return_value'}": got for name, got in calls.items()})
 
 
 def run(client, *arguments, other=None):
@@ -152,11 +155,15 @@ class CheckTests(unittest.TestCase):
     def test_a_right_that_was_given_to_a_role_or_on_the_key_is_found(self):
         for changed, words in (({"list_role_policies": {"PolicyNames": ["all-it-may", "more"]}}, "family-stage-key-copies-restore: has another policy"), ({"list_role_policies": {"PolicyNames": []}}, "has another policy"),
                                ({"list_role_policies": {"PolicyNames": ["all-it-may"], "IsTruncated": True}}, "has another policy"),
-                               ({"list_attached_role_policies": {"AttachedPolicies": [{"PolicyName": "x"}]}}, "family-stage-recovery-key-end: has another policy"), ({"list_grants": {"Grants": [{}]}}, "the key: is lent to somebody")):
+                               ({"list_attached_role_policies": {"AttachedPolicies": [{"PolicyName": "x"}]}}, "family-stage-recovery-key-end: has another policy"), ({"list_grants": {"Grants": [{}]}}, "the key: is lent to somebody"),
+                               ({"get_role": {"Role": {"AssumeRolePolicyDocument": {"by": "x"}, "MaxSessionDuration": 3600}}}, "family-stage-recovery-approver: may be taken by others"),
+                               ({"get_role_policy": {"PolicyDocument": {"may": "x"}}}, "family-stage-recovery-practice: may do something else"),
+                               ({"get_role": lambda RoleName: {"Role": {"AssumeRolePolicyDocument": {"by": RoleName.removeprefix("family-stage-")}, "MaxSessionDuration": 43200}}},
+                                "family-stage-recovery-approver: its sessions may be longer")):
             code, said = run(aws(), other=beside(**changed))
             self.assertEqual(code, 1)
             self.assertIn(words, said)
-        for name in ("list_role_policies", "list_attached_role_policies", "list_grants"):
+        for name in ("list_role_policies", "list_attached_role_policies", "list_grants", "get_role", "get_role_policy"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
 
     def test_the_hourly_look_is_called_by_its_schedule_alone(self):

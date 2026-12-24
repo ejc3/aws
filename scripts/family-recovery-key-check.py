@@ -3,12 +3,12 @@
 
 The rules keep the three functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
 with the same role, other code in a function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
-queue in front of it. Nor another policy on one of the roles, or a grant on the key. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
+queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
   python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 
 on an administration machine, with credentials for the role this repository applies with in the copies' account. The second argument has the
-key's ARN and the digests of the reviewed code, by function.
+key's ARN, the digests of the reviewed code by function, and each role as reviewed.
 Ends with 0 only if it could look at everything and found nothing.
 """
 import json
@@ -17,12 +17,12 @@ import sys
 
 REGION = "us-west-1"
 FUNCTIONS = ("approver", "check", "handout")
-ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator")
+ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator", "recovery-practice")
 # What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
 SETTINGS = {
     "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
     "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "RULES", "USES"},
-    "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEY", "PLACE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
+    "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEPT_DAYS", "KEY", "LOG_GROUP", "PLACE", "PRACTICE_ROLE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
 }
 
 
@@ -61,7 +61,7 @@ def same(variables, name, kind, account):
     """Whether a function is told what the reviewed one is. Who may ask, for what and from where is compared by the plan, which reads it too."""
     expected = {"ENVIRONMENT": {"family-stage": "stage", "family-prod": "production"}[name], "ACCOUNT": account,
                 "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules",
-                "RESTORE_ROLE": f"arn:aws:iam::{account}:role/{name}-key-copies-restore", "LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365",
+                "RESTORE_ROLE": f"arn:aws:iam::{account}:role/{name}-key-copies-restore", "PRACTICE_ROLE": f"arn:aws:iam::{account}:role/{name}-recovery-practice", "LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365",
                 "CLUSTER": f"arn:aws:ecs:{REGION}:{account}:cluster/{name}-restores", "TOPIC": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}
     return set(variables) == SETTINGS[kind] and all(variables[key] == value for key, value in expected.items() if key in variables)
 
@@ -122,31 +122,41 @@ def check_one(aws, name, kind, code):
     return found
 
 
-def check(aws, name, key, codes):
-    found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, codes[kind])]
+def check(aws, name, key):
+    """key: what Terraform's output says of it."""
+    found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, key["code"][kind])]
     for role in (f"{name}-{end}" for end in ROLES):
         own, attached = aws["iam"].list_role_policies(RoleName=role), aws["iam"].list_attached_role_policies(RoleName=role)
         if own["PolicyNames"] != ["all-it-may"] or attached["AttachedPolicies"] or own.get("IsTruncated") or attached.get("IsTruncated"):
             found.append(f"{role}: has another policy than its own")
+            continue
+        held, reviewed_ = aws["iam"].get_role(RoleName=role)["Role"], key["roles"][role]
+        if held["AssumeRolePolicyDocument"] != json.loads(reviewed_["trust"]):
+            found.append(f"{role}: may be taken by others than reviewed")
+        if aws["iam"].get_role_policy(RoleName=role, PolicyName="all-it-may")["PolicyDocument"] != json.loads(reviewed_["policy"]):
+            found.append(f"{role}: may do something else than reviewed")
+        # A longer one is a sign that somebody took a session while the rules were off, which could still be going.
+        if held["MaxSessionDuration"] != 3600 or held.get("PermissionsBoundary"):
+            found.append(f"{role}: its sessions may be longer than an hour, or it has a boundary")
     # a grant lets somebody use the key past its policy
-    if aws["kms"].list_grants(KeyId=key)["Grants"]:
+    if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
         found.append("the key: is lent to somebody by a grant")
     return found
 
 
-def reviewed(text):
-    """The key's ARN and the digests by function, or None if that isn't what it is."""
+def reviewed(text, name):
+    """What Terraform says of the key, or None if that isn't what it is."""
     try:
         given = json.loads(text)
         key, codes = given["arn"], given["code"]
-        good = sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
+        good = sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
     except (ValueError, KeyError, TypeError):
         return None
-    return (key, codes) if good else None
+    return given if good else None
 
 
 def main(arguments, client=None):
-    given = reviewed(arguments[1]) if len(arguments) == 2 and re.fullmatch(r"family-(stage|prod)", arguments[0]) else None
+    given = reviewed(arguments[1], arguments[0]) if len(arguments) == 2 and re.fullmatch(r"family-(stage|prod)", arguments[0]) else None
     if given is None:
         print("usage: family-recovery-key-check.py family-stage|family-prod '<terraform's output for it, as JSON>'", file=sys.stderr)
         return 2
@@ -154,7 +164,7 @@ def main(arguments, client=None):
         import boto3
         client = {name: boto3.client(name, region_name=REGION) for name in ("lambda", "iam", "kms")}
     try:
-        found = check(client, arguments[0], *given)
+        found = check(client, arguments[0], given)
     except Exception as error:
         print(f"NOT CHECKED: {error}. Don't rely on the rules until this has run.", file=sys.stderr)
         return 1

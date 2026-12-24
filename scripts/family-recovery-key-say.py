@@ -6,13 +6,16 @@
   terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage opened '#1234'
 
 rules    since when the two organization rules hold, or that they are off. The function that hands out a session goes by it. "on" is said
-         only if both are on the account as reviewed, scripts/family-recovery-key-check.py finds nothing, and AWS refuses this very
-         role a harmless change. It counts from that moment: every program has to be accepted anew afterwards.
-opened   that a copy was opened with this key under those rules, by AWS's own record of it. The release checks of Family's identity
-         service (dolphin-labs) let nobody but listed accounts sign in without it. '#1234' is the pull request with the results.
+         only if both are on the account as reviewed, scripts/family-recovery-key-check.py finds nothing, AWS refuses this very role a
+         harmless change, and no entry in the two tables is strange or later than that moment. It counts from then: every program has to be
+         accepted anew afterwards.
+opened   that this key opened something under those rules, for an approved run whose session began after they were on: AWS's own record says
+         so. It doesn't say what was opened. That it was a copy which the service itself had sealed stands in the results of that run, in the
+         pull request '#1234'. The release checks of Family's identity service (dolphin-labs) let nobody but listed accounts sign in without this.
 
-On an administration machine, with the management account's role. Each statement is first made unreadable, and written again only after every look:
-if anything can't be seen, there is none, and both readers then refuse. README, "Family recovery key", says when to run which.
+On an administration machine, with the management account's role. Whenever the rules go on or off, Terraform makes both unreadable. So does this,
+first, and writes one again only after every look: if anything can't be seen, there is none, and both readers then refuse. README, "Family recovery
+key", says when to run which.
 """
 from datetime import datetime, timezone
 import importlib.util
@@ -46,8 +49,13 @@ def written(at):
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def moment(text):
+    """What a record says, or long ago if it says nothing."""
+    return datetime.fromisoformat(text.replace("Z", "+00:00")) if text else datetime.min.replace(tzinfo=timezone.utc)
+
+
 def places(name):
-    return {"rules": f"/family/{name}-recovery/rules", "opened": f"/infra/{name}/recovery-key-ready"}
+    return {"rules": f"/family/{name}-recovery/rules", "opened": f"/family/{name}-recovery/ready"}
 
 
 def put(ssm, name, value):
@@ -76,12 +84,21 @@ def attached(organizations, account, rules):
 def rules_are_on(clients, name, key):
     if attached(clients["organizations"], key["account"], key["rules"]) != set(key["rules"]):
         raise No("the two rules are not both on the account")
-    found = check.check(clients, name, key["arn"], key["code"])
+    found = check.check(clients, name, key)
     if found:
         raise No("something was put in while the rules were off: " + "; ".join(found))
     # The rules are written down a moment before they reach every part of AWS. So this role asks for what they refuse.
     if not look.rules_hold(clients["logs"], {"LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365"}):
         raise No("AWS doesn't refuse yet what the rules refuse: wait a few minutes and run this again")
+
+
+def entries_after(functions, name, moment):
+    """The rules keep even this role out of the tables. So the hourly look's function counts, whose code was compared just now."""
+    asked = functions.invoke(FunctionName=f"{name}-recovery-check", Payload=json.dumps({"tables_after": int(moment.timestamp())}).encode())
+    said = json.loads(asked["Payload"].read())
+    if asked.get("FunctionError") or not isinstance(said, dict) or type(said.get("entries")) is not int:
+        raise No("the two tables could not be looked at")
+    return said["entries"]
 
 
 def say_rules(clients, name, key, state, now):
@@ -91,24 +108,30 @@ def say_rules(clients, name, key, state, now):
         rules_are_on(clients, name, key)
     elif attached(clients["organizations"], key["account"], key["rules"]):
         raise No("a rule is still on the account")
-    at = written(now())
+    at_once = now()
+    if state == "on":
+        strange = entries_after(clients["lambda"], name, at_once)
+        if strange:
+            raise No(f"{strange} entries in the two tables are strange, or later than now: see the check function's log and take the rules off to remove them")
+    at = written(at_once)
     put(clients["ssm"], places(name)["rules"], json.dumps({
         "v": 1, "environment": ENVIRONMENT[name], "account": key["account"], "key": key["arn"], "rules": state, "since": at if state == "on" else None, "written_at": at}))
-    return f"said: the rules are {state}" + (f" since {at}. Every program has to be accepted anew" if state == "on" else ". Only a trial with made-up households can be handed out")
+    return f"said: the rules are {state}" + (f" since {at}. Every program has to be accepted anew" if state == "on" else ". Only practice is handed out")
 
 
 def openings(cloudtrail, name, key, since):
-    """When the restore's role opened something with this key, by AWS's own records."""
+    """When the restore's role opened something with this key, by AWS's own records, in a session that began after `since`."""
     more = {}
     while True:
         page = cloudtrail.lookup_events(LookupAttributes=[{"AttributeKey": "EventName", "AttributeValue": "Decrypt"}], StartTime=since, **more)
         for event in page["Events"]:
             record = json.loads(event["CloudTrailEvent"])
             session = (record.get("userIdentity") or {}).get("sessionContext") or {}
-            issuer = session.get("sessionIssuer") or {}
+            issuer, attributes = session.get("sessionIssuer") or {}, session.get("attributes") or {}
             if record.get("errorCode") is None and key["arn"] in [r.get("ARN") for r in record.get("resources") or []] and \
-                    issuer.get("arn") == f"arn:aws:iam::{key['account']}:role/{name}-key-copies-restore" and str(session.get("sourceIdentity") or "").startswith("approval-"):
-                yield datetime.fromisoformat(record["eventTime"].replace("Z", "+00:00"))
+                    issuer.get("arn") == f"arn:aws:iam::{key['account']}:role/{name}-key-copies-restore" and str(session.get("sourceIdentity") or "").startswith("approval-") and \
+                    moment(attributes.get("creationDate")) > since:
+                yield moment(record["eventTime"])
         if not page.get("NextToken"):
             return
         more = {"NextToken": page["NextToken"]}
@@ -122,14 +145,14 @@ def say_opened(clients, name, key, where, now):
         raise No("; ".join(wrong) or "the rules are off")
     rules_are_on(clients, name, key)
     since = json.loads(clients["ssm"].get_parameter(Name=places(name)["rules"])["Parameter"]["Value"])["since"]
-    began = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    began = moment(since)
     opened = max((at for at in openings(clients["cloudtrail"], name, key, began) if began < at <= now()), default=None)
     if opened is None:
-        raise No(f"AWS has no record of a copy opened with this key since {since}. A record can take 15 minutes to appear")
+        raise No(f"AWS has no record that a session from after {since} opened anything with this key. A record can take 15 minutes to appear")
     put(clients["ssm"], places(name)["opened"], json.dumps({
         "v": 1, "environment": ENVIRONMENT[name], "account": key["account"], "key": key["arn"], "opened": written(opened), "opened_in": f"ejc3/aws{where}",
         "rules_since": since, "written_at": written(now())}))
-    return f"said: a copy was opened under the rules on {written(opened)}"
+    return f"said: the key opened something under the rules on {written(opened)}"
 
 
 def real(key):
@@ -146,7 +169,7 @@ def main(arguments, text, connect=real, now=lambda: datetime.now(timezone.utc)):
         arguments[1] == "rules" and arguments[2] in ("on", "off") or arguments[1] == "opened" and re.fullmatch(r"#\d{4,}", arguments[2]))
     try:
         key = json.loads(text)["stage" if arguments[0] == "family-stage" else "production"] if fits else None
-        whole = bool(key and all(key[part] for part in ("account", "admin_role", "arn", "code"))) and len(key["rules"]) == 2
+        whole = bool(key and all(key[part] for part in ("account", "admin_role", "arn", "code", "roles"))) and len(key["rules"]) == 2
     except (ValueError, KeyError, TypeError):
         whole = False
     if not whole:

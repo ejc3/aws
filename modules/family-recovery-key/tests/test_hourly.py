@@ -1,9 +1,14 @@
 """The hourly look (check.py) against a made-up AWS. Offline: python3 -S -B modules/family-recovery-key/tests/test_hourly.py"""
+import contextlib
 from datetime import datetime, timezone
+import io
 import json
+import os
 from pathlib import Path
 import sys
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check  # noqa: E402
@@ -61,18 +66,18 @@ class HourlyTests(unittest.TestCase):
     def setUp(self):
         self.aws = Aws()
 
-    def found(self, words, **how):
-        found = self.aws.look(**how)
+    def found(self, words, off=False, **how):
+        said, found = self.aws.look(**how)
         self.assertTrue(any(words in one for one in found), (words, found))
+        self.assertEqual(said, off)
 
     def test_rules_that_refuse_and_a_statement_that_says_so_are_the_only_all_clear(self):
-        self.assertEqual(self.aws.look(), [])
+        self.assertEqual(self.aws.look(), (False, []))
         self.assertEqual(self.aws.asked, [{"logGroupName": "/aws/lambda/example-handout", "retentionInDays": 365}])
 
     def test_a_change_that_goes_through_is_found(self):
         self.aws.refusal = None
-        self.found("don't hold")
-        self.found("the rules are off")
+        self.found("don't hold", off=True)
 
     def test_a_refusal_for_another_reason_tells_nothing(self):
         for error in (Failed("AccessDeniedException", "no identity-based policy allows the logs:PutRetentionPolicy action"), Failed("ThrottlingException"), TimeoutError("x"),
@@ -82,8 +87,8 @@ class HourlyTests(unittest.TestCase):
 
     def test_before_a_copy_was_opened_no_rules_are_missed(self):
         self.aws.said, self.aws.refusal = Aws.rules("off"), None
-        self.assertEqual(self.aws.look(expected="off"), [])
-        self.found("the rules are off", expected="on")
+        self.assertEqual(self.aws.look(expected="off"), (False, []))
+        self.assertEqual(self.aws.look(expected="on"), (True, []))  # a lift that was said: off, and nothing else is wrong
 
     def test_a_statement_that_is_missing_wrong_or_left_over_is_found(self):
         for said, words in ((Failed("ParameterNotFound"), "is missing"), (Failed("AccessDeniedException"), "could not be read"), ("not json", "could not be read"), ("[]", "doesn't read"),
@@ -91,14 +96,14 @@ class HourlyTests(unittest.TestCase):
                             (Aws.rules("on", since="2027-01-06T00:00:00Z"), "doesn't read"), (Aws.rules("on", since=None), "doesn't read"), (Aws.rules("off", since="2027-01-01T00:00:00Z"), "doesn't read"),
                             (Aws.rules("on", written_at="2027-01-06T00:00:00Z"), "doesn't read"), (Aws.rules("perhaps"), "doesn't read"), (Aws.rules("off"), "said to be off")):
             self.aws.said = said
-            self.found(words)
+            self.found(words, off=words == "said to be off")
 
     def test_what_the_functions_write_is_known(self):
         for ask in (lambda code: code, lambda code: "ABCDEFGH" if code != "ABCDEFGH" else "ABCDEFGJ"):  # given, and spent by a wrong code
             self.aws.account.ask(ask(self.aws.account.approve()))
         self.aws.account.approve(restore="r_second")
         self.assertEqual({item["how"]["S"] for item in self.aws.account.dynamodb.items["uses"].values() if "how" in item}, {"given", "wrong code"})
-        self.assertEqual(self.aws.look(), [])
+        self.assertEqual(self.aws.look(), (False, []))
 
     def test_what_no_function_wrote_is_found(self):
         self.aws.account.ask(self.aws.account.approve())
@@ -113,17 +118,48 @@ class HourlyTests(unittest.TestCase):
             tables[table]["stranger"] = item
             self.found("1 entries in the tables")
             del tables[table]["stranger"]
-        self.assertEqual(self.aws.look(), [])
+        self.assertEqual(self.aws.look(), (False, []))
 
     def test_a_use_outlives_the_approval_that_a_later_one_replaced(self):
         self.aws.account.ask(self.aws.account.approve())
         self.aws.account.approve(now=NOW + 60)
-        self.assertEqual(self.aws.look(now=NOW + 60), [])
+        self.assertEqual(self.aws.look(now=NOW + 60), (False, []))
 
     def test_tables_that_cannot_be_read_are_said_and_the_rest_is_still_looked_at(self):
         self.aws.unread, self.aws.refusal = Failed("AccessDeniedException"), None
-        self.found("could not be read")
-        self.found("don't hold")
+        self.found("could not be read", off=True)
+        self.found("don't hold", off=True)
+
+    def test_what_is_wrong_is_told_also_while_the_rules_are_off(self):
+        self.aws.said, self.aws.refusal = Aws.rules("off"), None
+        self.aws.account.dynamodb.items["approvals"]["stranger"] = {"about": {"S": "x"}, "entry": {"S": "x"}}
+        self.found("1 entries in the tables", off=True)
+
+    def run_handler(self, event):
+        boto3 = types.ModuleType("boto3")
+        boto3.client = lambda name: self.aws
+        settings = {"ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "KEY": SETTINGS["key"], "RULES": "/example/rules", "LOG_GROUP": "/aws/lambda/example-handout",
+                    "KEPT_DAYS": "365", "APPROVALS": "approvals", "USES": "uses", "EXPECTED": "on"}
+        with mock.patch.dict(sys.modules, boto3=boto3), mock.patch.dict(os.environ, settings), mock.patch("time.time", lambda: NOW), contextlib.redirect_stdout(io.StringIO()) as out:
+            return check.handler(event, None), out.getvalue()
+
+    def test_its_numbers_are_the_ones_the_alarms_read(self):
+        self.aws.refusal = None
+        _, said = self.run_handler({"source": "aws.events"})
+        numbers = json.loads(said)
+        self.assertEqual((numbers["Looked"], numbers["RulesOff"], numbers["Wrong"], numbers["Environment"]), (1, 1, 1, "stage"))
+        metrics = numbers["_aws"]["CloudWatchMetrics"][0]
+        alarms = (Path(__file__).resolve().parents[1] / "alarms.tf").read_text()
+        self.assertIn(f'namespace           = "{metrics["Namespace"]}"', alarms)
+        for metric in metrics["Metrics"]:
+            self.assertIn(f'= "{metric["Name"]}"', alarms)
+
+    def test_asked_for_the_tables_alone_it_allows_nothing_later_than_that_moment(self):
+        self.assertEqual(self.run_handler({"tables_after": NOW}), ({"entries": 0}, ""))
+        self.aws.account.accept(NOW + 30)  # within the hourly look's slack, and not here
+        self.assertEqual(self.aws.look()[1], [])
+        self.assertEqual(self.run_handler({"tables_after": NOW})[0], {"entries": 1})
+        self.assertEqual(self.aws.asked, [{"logGroupName": "/aws/lambda/example-handout", "retentionInDays": 365}])  # the look's alone
 
 
 if __name__ == "__main__":
