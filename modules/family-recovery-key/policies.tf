@@ -209,15 +209,15 @@ locals {
   })
 
   # Reads what was approved, writes down the use, and only then takes the restore's role for the one task.
-  handout_actions = concat(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ecs:DescribeTaskDefinition",
-  "ecs:DescribeTasks", "sns:Publish", "ssm:GetParameter", "sts:AssumeRole", "sts:SetSourceIdentity"], local.log_actions)
+  handout_actions = concat(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ec2:DescribeNetworkInterfaces",
+  "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "sns:Publish", "ssm:GetParameter", "sts:AssumeRole", "sts:SetSourceIdentity"], local.log_actions)
   handout_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       { Sid = "ReadTheApprovals", Effect = "Allow", Action = ["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:Query"], Resource = local.table_arn.approvals },
       { Sid = "TheUses", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.table_arn.uses },
       { Sid = "LookAtTheTask", Effect = "Allow", Action = "ecs:DescribeTasks", Resource = local.cluster_tasks },
-      { Sid = "AndWhatItRuns", Effect = "Allow", Action = "ecs:DescribeTaskDefinition", Resource = "*" }, # AWS has no narrower form
+      { Sid = "AndWhatItRunsWhere", Effect = "Allow", Action = ["ec2:DescribeNetworkInterfaces", "ecs:DescribeTaskDefinition"], Resource = "*" }, # AWS has no narrower form
       { Sid = "WhetherTheRulesAreOn", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.rules_arn },
       { Sid = "TellTheOwner", Effect = "Allow", Action = "sns:Publish", Resource = local.topic_arn },
       {

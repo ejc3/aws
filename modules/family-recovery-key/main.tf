@@ -52,7 +52,7 @@ locals {
     }
     handout = {
       files = merge(
-        { for name in ["handout.py", "caller.py"] : name => file("${path.module}/${name}") },
+        { for name in ["handout.py", "caller.py", "approver.py"] : name => file("${path.module}/${name}") },
         { for purpose, session in local.sessions : "session-${purpose}.json" => session },
       )
       settings = merge(local.settings, {
