@@ -538,6 +538,31 @@ encryption in place. Then check from outside, signed out, that:
 2. `/google/callback` with a made-up `state`, and `/google/notifications` with a made-up token, are refused by the Worker, not by a login page;
 3. `/`, and any path under those three, never reach anything: a login page or the Worker's 404.
 
+### Family staging's test inbox
+
+A mailbox for the check that deletes real accounts on staging (`family-stage-test-inbox.tf`, `family-test-inbox/inbox.mjs`).
+One address, the local part `check` (and its `+` forms) on `family-test.dolphin-labs.dev`, goes through Cloudflare Email Routing to a Worker, which
+keeps only Family's sign-in mail with DMARC passed, for a day, and hands it only to dolphin-labs'
+`family-deletion-check.yml` on `main`. Family's staging account holds only the subdomain's verification as a recipient,
+because its mail is still in Amazon's sandbox. `family_stage_test_inbox_enabled = false` makes the Worker keep nothing and
+answer 404.
+
+**By hand, once, before the first apply:** Cloudflare dashboard, account, `dolphin-labs.dev`, Compute, Email Service, Email
+Routing, the apex domain's Settings, under Subdomains enter `family-test` and submit. Check that `dolphin-labs.dev`'s own MX
+records are unchanged. Don't declare it with `cloudflare_email_routing_dns`: destroying that resource turns Email Routing off
+for the whole zone, and the apex's own `cloudflare_email_routing_dns.dolphin` is that resource: the plan after
+this step must show no change to it: stop if it shows one. To take the subdomain out again, remove it on the same Settings page.
+
+**Also before the apply:** in Family's staging account, `aws sesv2 get-account --region us-west-1` says whether mail is still
+sandboxed (`ProductionAccessEnabled`). The plan is written for sandboxed; say which it was.
+
+**After the apply:** `https://family-test-inbox.dolphin-labs.dev/` answers 404 with nothing in it. Then ask staging for a
+sign-in code for `check+trial` at `family-test.dolphin-labs.dev` and see the Worker's KV namespace hold one key. If Family's task
+is refused the send (AccessDenied in its log), sandboxed SES wants the recipient's identity in its policy too: add that one
+identity to the policy that sends the codes (dolphin-labs' task policy today, `family-stage-identity-mail` once staging signs
+in through the key service), keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
+the Email Routing activity log says whether the message reached the Worker.
+
 ### Family staging identity
 
 `family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,
@@ -6360,3 +6385,39 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 `AGENTS.md` contains the deeper operational constraints, nested-virtualization details,
 persistent-Spot recovery procedure, and live-system safety notes that an automation agent
 must read before changing the repository.
+
+## Family restores: where one runs
+
+`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
+Staging's first; production's will be the same in the backup account under `family-prod`.
+
+In order, each a reviewed change of the locals in that file, applied by the jumpbox:
+
+1. `enabled = true`. Makes the cluster (nothing else runs in it, a terminal into a task is not recorded), its network, the two
+   task roles, the person's role, the locked bucket for the run records, the alarm and its mail, the image repositories, and
+   the role one workflow of dolphin-labs pushes with. **Then confirm the mail subscription** with authentication needed to
+   unsubscribe: `aws sns confirm-subscription --topic-arn <topic> --token <from the mail> --authenticate-on-unsubscribe true`.
+2. After the recovery key is applied: `practice_key = true`, which gives the build the practice key's ARN. Then run the workflow `family-restore-image` in dolphin-labs on `main` (its own page says what it needs), and put the digest it
+   reports in `image`. A task definition then exists, and the recovery key's `family_recovery_key_restores` can take this
+   module's output `restores`.
+3. `endpoints_on = true` before a run and `false` after: four private endpoints in one zone.
+
+A practice run, from the administration machine in the person's role (made-up copies only; the image can do nothing else):
+
+```
+# once: made-up copies under the practice key (dolphin-labs services/identity/test/restore-practice-copies.mjs), synced to its bucket
+aws ecs run-task --cluster family-stage-restores --task-definition family-stage-restore-keys:<revision> --launch-type FARGATE \
+  --enable-execute-command --network-configuration 'awsvpcConfiguration={subnets=[<subnet>],securityGroups=[<group>],assignPublicIp=ENABLED}'
+aws ecs execute-command --cluster family-stage-restores --task <task> --interactive \
+  --command '/nodejs/bin/node /app/restore/runner/main.ts attach'
+aws ecs stop-task --cluster family-stage-restores --task <task>
+```
+
+The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
+message. An exact revision is named: whoever names none gets the newest.
+
+Cost, list prices: nothing while off. Enabled: the bucket and repositories, cents; a run, a few cents of compute. With the
+endpoints on, about $0.04 an hour (about $29 if left on for a month).
+
+Until the owner has a sign-in of their own, the person's role in staging is taken from the administration machine.
+

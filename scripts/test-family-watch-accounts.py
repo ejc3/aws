@@ -1290,6 +1290,18 @@ class Mail(Base):
         with self.assertRaises(RuntimeError):
             self.look(Aws(broken=("publish",), closed=("arn:example:prod-reader",)))
 
+    def test_the_daily_look_needs_no_exception_for_the_test_inbox(self):
+        """family-stage-test-inbox.tf puts one thing in staging: a verified domain, which reports to nobody."""
+        aws = Aws()
+        aws.addresses = {"staging": {"family-test.example.com": {"ForwardingEnabled": True, "HeadersInBounceNotificationsEnabled": False,
+                                                                 "HeadersInComplaintNotificationsEnabled": False,
+                                                                 "HeadersInDeliveryNotificationsEnabled": False}}}
+        asked, tell = [], aws.get_identity_notification_attributes
+        aws.get_identity_notification_attributes = lambda Identities: asked.extend(Identities) or tell(Identities=Identities)
+        self.look(aws)
+        self.assertIn("family-test.example.com", asked)  # it was looked at, and there was nothing to say
+        self.assertEqual(aws.sent, [])
+
     def test_the_daily_look_reports_what_could_keep_mail_or_pass_it_on(self):
         reports = lambda name, *kinds, on=True: {"Name": name, "Enabled": on, "MatchingEventTypes": list(kinds)}
         aws = Aws(sets={"production": {"family-prod-sign-in": None}})

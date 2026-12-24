@@ -136,7 +136,10 @@ resource "aws_security_group" "claw_master_server" {
     from_port   = local.claw_master_server_port
     to_port     = local.claw_master_server_port
     protocol    = "tcp"
-    cidr_blocks = [for s in local.dev_fleet_subnets : s.cidr_block]
+    cidr_blocks = concat(
+      [for s in local.dev_fleet_subnets : s.cidr_block],
+      [for ni in aws_network_interface.firecracker_dev_ohio : "${ni.private_ip}/32"],
+    )
   }
 
   ingress {

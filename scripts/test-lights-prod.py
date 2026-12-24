@@ -166,6 +166,8 @@ elif "--secret-id browserbase/credentials " in a:
     if p is None:
         sys.exit(254)
     print(p)
+elif "--secret-id lights/apple-key" in a:
+    sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
 elif "cloudflare-workers-deploy-token" in a:
     print("cfat_fake-deploy-token-value-for-the-test-0000000000")
 else:
