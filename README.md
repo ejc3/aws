@@ -451,12 +451,20 @@ Family's staging API reaches the identity service, the directory, through Access
    isn't made from a jumpbox,** as for the checking account above; only its value is.
 3. On the primary jumpbox, in the applied checkout: `scripts/family-directory-access.sh`. It puts both halves into that container and shows neither. It answers with the
    container's name. Before step 1 or 2 it stores nothing and says so. It can be run again at any time.
+4. Only then dolphin-labs switches the directory on for the API, which reads the token when it starts. Its log then says whether it asks through Access or without.
 
 **The token lasts a year.** From 60 days before its end every plan here warns. Then raise its `duration` in `family-directory-access.tf` and apply: it lasts anew from that
 moment, and nothing has to be loaded again.
 
-**To replace it,** after a leak say: raise its `client_secret_version` and apply, then run step 3 again. After a leak set no `previous_client_secret_expires_at`, so
-that the old half ends with the apply; the API is without the directory until step 3 is done.
+**To give it a new secret,** after a leak say, in this order:
+
+1. On the token in `family-directory-access.tf`, set `client_secret_version` one higher (it begins at 1) and `previous_client_secret_expires_at`, both in one change: the provider
+   takes neither alone. After a leak the time is the present moment, so that the old secret ends with the apply. Without a leak it is a day ahead. Both lines stay in the
+   file afterwards. If the apply fails half way, apply again before going on.
+2. After a leak, "Revoke existing tokens" on this application in Cloudflare's dashboard. A session that began before lasts 15 minutes at most.
+3. Step 3 above.
+4. The API reads the token when it starts, so it is started again (dolphin-labs' release or apply). Until then it is without the directory, if the old secret has ended.
+   **A known limit:** before this is ever done to a production with people in it, the API has to read the token while it runs.
 
 ### Family's website at the directory (staging)
 

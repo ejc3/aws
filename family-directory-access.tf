@@ -10,12 +10,12 @@
 #
 # WHEN IT ENDS: a year after it is made, and Family's server on staging then can't reach the directory. From 60 days before, every plan
 # warns (the check below). To renew it, raise `duration` below and apply: Cloudflare counts the new time from that moment, both halves stay
-# the same, and nothing has to be loaded. Never replace it: a new token has to be loaded first. If it leaks: README, "Family's server at the directory".
+# the same, and nothing has to be loaded. A new secret for it, after a leak say: README, "Family's server at the directory".
 
 locals {
   # Access lets by a path and what is beneath it, and the more specific application wins over the host's. These are the addresses in
   # dolphin-labs apps/family/server/src/family (directory.ts, keys.ts), and services/identity/src/routes.ts has what each does.
-  family_directory_server_paths = ["v1/family", "v1/keys/public", "v1/keys/request"]
+  family_directory_server_paths = ["v1/family", "v1/keys/request"]
 }
 
 resource "cloudflare_zero_trust_access_service_token" "family_directory_server" {
@@ -39,7 +39,7 @@ resource "cloudflare_zero_trust_access_policy" "family_directory_server" {
   account_id       = var.cloudflare_account_id
   name             = "Family staging identity: Family's own server"
   decision         = "non_identity"
-  session_duration = "24h"
+  session_duration = "15m" # the server shows its token on every call, so nothing needs to outlast it
 
   include = [{
     service_token = {
