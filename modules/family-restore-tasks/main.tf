@@ -437,8 +437,15 @@ resource "aws_cloudwatch_event_rule" "told" {
   for_each = local.told
   name     = "${var.name}-restore-${each.key}"
   # calls that only read, AssumeRole among them, reach a rule only when it says so
-  state         = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
-  event_pattern = jsonencode({ "detail-type" = ["AWS API Call via CloudTrail"], detail = each.value })
+  state = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
+  # With the source and the account: AWS lets nobody but its services name a source of its own, and another account's events aren't meant.
+  # scripts/family-recovery-key-check.py compares each pattern.
+  event_pattern = jsonencode({
+    source        = [each.key == "taken" ? "aws.sts" : "aws.ecs"]
+    account       = [var.account_id]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail        = each.value
+  })
 }
 
 resource "aws_cloudwatch_event_target" "told" {

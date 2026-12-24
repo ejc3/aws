@@ -187,6 +187,12 @@ run "only_the_four_rules_publish_to_the_owner" {
     error_message = "Nobody else writes to the owner, whatever their own policy says: only the recovery key's two functions."
   }
   assert {
+    condition = { for name, r in aws_cloudwatch_event_rule.told : name => [jsondecode(r.event_pattern).source, jsondecode(r.event_pattern).account, r.state] } == {
+      for name, source in { attached = "aws.ecs", registered = "aws.ecs", started = "aws.ecs", taken = "aws.sts" } : name => [[source], ["111111111111"], "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"]
+    }
+    error_message = "Only what AWS itself recorded in this account is told."
+  }
+  assert {
     condition     = output.rule_inputs.alarm.publishers == ["family-stage-recovery-approver", "family-stage-recovery-handout"]
     error_message = "The organization rule is given the same two."
   }
