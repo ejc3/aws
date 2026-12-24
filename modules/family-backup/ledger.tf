@@ -46,45 +46,49 @@ resource "aws_dynamodb_table" "ledger" {
 locals {
   ledger_writer      = "arn:aws:iam::${var.production_account_id}:role/family-prod-task"
   ledger_replication = "arn:aws:iam::${var.backup_account_id}:role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication"
-  ledger_sides = var.ledger_name == null ? {} : {
-    for region, adds in { (var.primary_region) = [local.ledger_writer], (var.recovery_region) = [] } : region => {
-      arn                                      = "arn:aws:dynamodb:${region}:${var.backup_account_id}:table/${var.ledger_name}"
-      statements = concat([for writer in adds : {
-        Sid       = "ProductionsApiAddsAndReads"
-        Effect    = "Allow"
-        Principal = { AWS = "arn:aws:iam::${var.production_account_id}:root" }
-        Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
-        Resource  = "arn:aws:dynamodb:${region}:${var.backup_account_id}:table/${var.ledger_name}"
-        Condition = { ArnEquals = { "aws:PrincipalArn" = writer } }
-        }], [for sid, rule in {
-        NobodyChangesAnEntry = {
-          actions = ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:UpdateItem"]
-          but     = [local.ledger_replication]
-        }
-        OnlyTheApiAdds = { actions = ["dynamodb:PutItem"], but = concat(adds, [local.ledger_replication]) }
-        } : {
-        Sid       = sid
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = rule.actions
-        Resource  = "arn:aws:dynamodb:${region}:${var.backup_account_id}:table/${var.ledger_name}"
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = rule.but }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
-      }])
-    }
-  }
+  ledger_arns        = { for region in [var.primary_region, var.recovery_region] : region => "arn:aws:dynamodb:${region}:${var.backup_account_id}:table/${coalesce(var.ledger_name, "none")}" }
+  # For each side, and who besides the replication may add there.
+  ledger_refusals = { for region, adds in { (var.primary_region) = [local.ledger_writer], (var.recovery_region) = [] } : region => [
+    {
+      Sid       = "NobodyChangesAnEntry"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:UpdateItem"]
+      Resource  = local.ledger_arns[region]
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = [local.ledger_replication] }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
+    },
+    {
+      Sid       = "OnlyTheApiAdds"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["dynamodb:PutItem"]
+      Resource  = local.ledger_arns[region]
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat(adds, [local.ledger_replication]) }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
+    },
+  ] }
 }
 
 resource "aws_dynamodb_resource_policy" "ledger" {
   count        = length(aws_dynamodb_table.ledger)
-  resource_arn = local.ledger_sides[var.primary_region].arn
-  policy       = jsonencode({ Version = "2012-10-17", Statement = local.ledger_sides[var.primary_region].statements })
-  depends_on   = [aws_dynamodb_table.ledger]
+  resource_arn = local.ledger_arns[var.primary_region]
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([{
+      Sid       = "ProductionsApiAddsAndReads"
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::${var.production_account_id}:root" }
+      Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      Resource  = local.ledger_arns[var.primary_region]
+      Condition = { ArnEquals = { "aws:PrincipalArn" = local.ledger_writer } }
+    }], local.ledger_refusals[var.primary_region])
+  })
+  depends_on = [aws_dynamodb_table.ledger]
 }
 
 resource "aws_dynamodb_resource_policy" "ledger_copy" {
   provider     = aws.backup_recovery
   count        = length(aws_dynamodb_table.ledger)
-  resource_arn = local.ledger_sides[var.recovery_region].arn
-  policy       = jsonencode({ Version = "2012-10-17", Statement = local.ledger_sides[var.recovery_region].statements })
+  resource_arn = local.ledger_arns[var.recovery_region]
+  policy       = jsonencode({ Version = "2012-10-17", Statement = local.ledger_refusals[var.recovery_region] })
   depends_on   = [aws_dynamodb_table.ledger]
 }
