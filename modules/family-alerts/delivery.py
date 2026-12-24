@@ -60,6 +60,7 @@ CATEGORIES = {
        for region in ("us-west-1", "us-west-2")},
     "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
     "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
+    "family-prod-dump-strayed": "The nightly database dump is not as it was last set up, or nobody is checking that",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",

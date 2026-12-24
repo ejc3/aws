@@ -2355,6 +2355,55 @@ describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
 
+### Family production's nightly copy: its image
+
+dolphin-labs makes the schedule `family-prod-dump`, its task and both image repositories (`apps/family/infra/modules/app/dump.tf`).
+`modules/family-dump-image` keeps the schedule's program in step with the newest release that was tried. Switch:
+`family_prod_dump_image_enabled`, off. It needs the release controls and the dump storage first, and a plan says so.
+
+1. **Staging.** `family-dump-image.yml` builds the image, tries it, and publishes it to `family/dump`. A second job records
+   `dump/<commit>` in the table of staging's proofs, beside the API's own entries, which it can't write. The API's job can't write these.
+2. **Production.** After a release, `family-dump-release.yml` copies that image to `family-prod/dump` and asks the function
+   `family-prod-dump-image` for it. No release of the API waits for this.
+3. **The function** takes the newest revision of the task, puts in the new image, and runs it once with `check`, which looks whether the program
+   can copy this database. Only then does the schedule get it, and one copy is started at once, at most one a day this way. A
+   check that fails leaves the schedule as it was, and the workflow is red.
+
+It never goes back to an older release's image: a newer program can copy an older database, an older one refuses new tables. Which is newer,
+the API's own staging run says. A release that went back leaves its tables, so its image stays.
+Each job has a role of its own, for that workflow on `main` in its own environment. None of them can read the database or a copy.
+
+**Turning it on.** Each step is reviewed on its own; dolphin-labs' half is in `family-prod.tfvars.example`, in the same order:
+
+1. Look at the production account's limit for functions first ("Family production API releases"), as this reserves one slot. Set
+   `family_prod_dump_image_enabled = true` and apply: the roles, the three GitHub environments and the function. Then set the repository
+   variable `FAMILY_DUMP_IMAGE` to `on` in dolphin-labs. Staging builds and proves an image from the next release on. Staging's stack has to have
+   made the repository `family/dump` by then.
+2. Apply dolphin-labs' production stack without `dump`. That makes the repository `family-prod/dump`.
+3. Run `family-dump-release.yml` by hand with the newest release's commit and `only_copy` on. It copies the image and stops there. The digest is
+   the one recorded under `dump/<commit>`.
+4. Apply dolphin-labs' production stack with `dump` and that digest. **In the same step** set `family_backup_dumps_expected = true` here, so
+   that there is never a schedule without the alarm for a missing night.
+5. Start the task once by hand and watch it end well, before the first night.
+6. Set the repository variable `FAMILY_PROD_DUMP` to `on` in dolphin-labs. Without it the schedule keeps its first image, and the first new
+   table stops the copies.
+
+**Later:**
+
+- **After every apply of dolphin-labs' stack that changes the copy's task or its schedule,** run `family-dump-release.yml` by hand for the newest
+  release. The function takes over the changed setting, and puts the right image back if the schedule was made anew or the apply was planned
+  before a release. If that is forgotten, the next release does it, and until then `family-prod-dump-strayed` tells: the function looks twice a day whether
+  the schedule still has what it was given, and whether the stack has changed the task since. An old run that is started again can't put it right and says so.
+- **For a restore,** turn the schedule off. The function then answers `off` and connects to nothing. Turn it on afterwards, and run
+  the workflow again.
+- **To stop it,** set `FAMILY_PROD_DUMP` to something else. The schedule goes on with the image it has. Leave `family_prod_dump_image_enabled` on: the
+  function's notes refuse to be deleted, so an apply with it off would stop halfway.
+- **Don't rename `family-dump-release.yml`.** The function takes the workflow's run number for its order, and a renamed one starts at 1 again: it
+  would answer `kept`, "a newer run was here", each time.
+
+**Cost:** about $0.50 a month: the alarm and its number ($0.40), and for cents a few calls and a check of about a minute for each release, the notes and 30 days of log. The nightly copy
+itself is dolphin-labs' and the backup account's.
+
 ### Family production database key
 
 `family-production-database-key.tf` makes the key that production's database is stored under, with a replica in us-west-2 for the
