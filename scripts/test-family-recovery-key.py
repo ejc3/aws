@@ -277,7 +277,7 @@ class RecoveryKeyTests(unittest.TestCase):
 
 
 class SwitchedOn(unittest.TestCase):
-    """Decided on 2026-12-24: no environment has this key before a person's approval names one run of a restore, and a second function hands
+    """Decided on 2026-12-24: no environment has this key before a person's approval names one run of a restore, and the function hands
     the session to that run alone, once. While that isn't here with its refusals proved, a switch that is on fails this."""
 
     REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused")
@@ -291,7 +291,7 @@ class SwitchedOn(unittest.TestCase):
             if re.search(r'^  source\s+= "\./modules/family-recovery-key"$', body, re.M):
                 by = re.search(r"^  for_each = \{ for k, v in module\.\w+ : k => v if var\.(\w+) \}$", body, re.M)
                 off = by and re.search(r'^variable "%s" \{\n  type\s+= bool\n  default\s+= false\b' % by[1], text, re.M)
-                held = by and re.search(r'^variable "%s" \{\n(?:.*\n)*?    condition     = !var\.%s \|\| fileexists\("\$\{path\.root\}/modules/family-recovery-key/handout\.py"\)$' % (by[1], by[1]), text, re.M)
+                held = by and re.search(r'^variable "%s" \{\n(?:.*\n)*?    condition     = !var\.%s \|\| !strcontains\(file\("\$\{path\.root\}/modules/family-recovery-key/approver\.py"\), "def take\("\)$' % (by[1], by[1]), text, re.M)
                 found[name] = not (off and held)
         return found
 
@@ -299,20 +299,19 @@ class SwitchedOn(unittest.TestCase):
     def missing(cls, root):
         """What is still to be built or proved before a switch may be on."""
         module, lacks = root / "modules/family-recovery-key", []
-        if not (module / "handout.py").exists():
-            return ["the second function, handout.py"]
-        if "assume_role" in (module / "approver.py").read_text():
-            lacks.append("the approval function no longer gives a session itself")
-        tests = module / "tests/test_handout.py"
+        code = (module / "approver.py").read_text()
+        if "def take(" in code or '"take"' in code:
+            lacks.append("the approval function no longer gives a session to whoever holds an approval's id")
+        tests = module / "tests/test_approver.py"
         ran = subprocess.run([sys.executable, "-S", "-B", str(tests), "-v"], capture_output=True, text=True, timeout=120) if tests.exists() else None
         for name in cls.REFUSALS:
             if not (ran and ran.returncode == 0 and re.search(rf"^{name} .*\.\.\. ok$", ran.stderr, re.M)):
-                lacks.append(f"tests/test_handout.py: {name}")
-        if "modules/family-recovery-key/tests/test_handout.py" not in (root / ".github/workflows/drift.yml").read_text():
+                lacks.append(f"tests/test_approver.py: {name}")
+        if "modules/family-recovery-key/tests/test_approver.py" not in (root / ".github/workflows/drift.yml").read_text():
             lacks.append("CI runs those tests")
         return lacks
 
-    def test_no_switch_is_on_before_the_second_function_is_here_and_proved(self):
+    def test_no_switch_is_on_before_a_session_goes_to_one_approved_run_alone(self):
         switches = self.switches(ROOT)
         self.assertIn("family_recovery_key_stage", switches)
         on = [name for name, is_on in switches.items() if is_on]
@@ -324,27 +323,26 @@ class SwitchedOn(unittest.TestCase):
             tests = root / "modules/family-recovery-key/tests"
             tests.mkdir(parents=True)
             (root / ".github/workflows").mkdir(parents=True)
-            workflow, handout, approver = root / ".github/workflows/drift.yml", tests.parent / "handout.py", tests.parent / "approver.py"
+            workflow, approver = root / ".github/workflows/drift.yml", tests.parent / "approver.py"
             now = (ROOT / "family-recovery-key.tf").read_text()
             for text, on in ((now, "default     = true" in now.split("rules_on")[0]), (now.replace("default     = false", "default     = true", 1), True),
-                             (now.replace(" if var.family_recovery_key_stage_enabled", "", 1), True), (now.replace("fileexists(", "true || fileexists(", 1), True)):
+                             (now.replace(" if var.family_recovery_key_stage_enabled", "", 1), True), (now.replace("!strcontains(", "true || !strcontains(", 1), True)):
                 (root / "family-recovery-key.tf").write_text(text)
                 self.assertEqual(self.switches(root), {"family_recovery_key_stage": on})
             proofs = lambda names, how="pass": "import unittest\nclass T(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main()\n"
             workflow.write_text("")
-            approver.write_text("sts.assume_role()")
-            self.assertEqual(self.missing(root), ["the second function, handout.py"])
-            handout.write_text("")
-            self.assertEqual(len(self.missing(root)), 2 + len(self.REFUSALS))
-            workflow.write_text("python3 modules/family-recovery-key/tests/test_handout.py")
+            for code in ("def take(table): pass", 'if op == "take": pass'):
+                approver.write_text(code)
+                self.assertEqual(len(self.missing(root)), 2 + len(self.REFUSALS))
+            workflow.write_text("python3 modules/family-recovery-key/tests/test_approver.py")
             approver.write_text("")
             for left_out in self.REFUSALS:
-                (tests / "test_handout.py").write_text(proofs(n for n in self.REFUSALS if n != left_out))
-                self.assertEqual(self.missing(root), [f"tests/test_handout.py: {left_out}"])
+                (tests / "test_approver.py").write_text(proofs(n for n in self.REFUSALS if n != left_out))
+                self.assertEqual(self.missing(root), [f"tests/test_approver.py: {left_out}"])
             for how in ("self.fail()", "self.skipTest('later')"):
-                (tests / "test_handout.py").write_text(proofs(self.REFUSALS, how))
+                (tests / "test_approver.py").write_text(proofs(self.REFUSALS, how))
                 self.assertEqual(len(self.missing(root)), len(self.REFUSALS))
-            (tests / "test_handout.py").write_text(proofs(self.REFUSALS))
+            (tests / "test_approver.py").write_text(proofs(self.REFUSALS))
             self.assertEqual(self.missing(root), [])
 
 
