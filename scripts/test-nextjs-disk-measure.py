@@ -43,6 +43,7 @@ class Measure(unittest.TestCase):
             "home/alice/app/node_modules/pkg/secret-client-name.js",
             "home/alice/app/.git/objects/ab",
             "home/alice/app/.next/cache.bin",
+            "home/alice/app/buck-out/v2/art",
             "home/alice/.cache/x/y",
             "home/alice/.claude/projects/p/private-project.jsonl",
             "home/alice/rs/target/debug/lib.rlib",
@@ -69,7 +70,7 @@ class Measure(unittest.TestCase):
 
     def test_each_account_is_counted_by_kind_and_place(self):
         rows = self.report()["rows"]
-        for kind in ("node_modules", "git", "next-build", "cache", "ai-transcripts", "rust-target", "other",
+        for kind in ("node_modules", "git", "next-build", "buck-out", "cache", "ai-transcripts", "rust-target", "other",
                      "worktrees-idle-7d", "in:home"):
             self.assertIn(("alice", kind), rows, kind)
         for kind in ("in:container-root", "in:tmp", "in:ndev"):

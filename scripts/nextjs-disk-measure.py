@@ -8,7 +8,7 @@ deletes, moves and changes nothing else.
 An account's files are reported by size and kind only, never by name. Names of the host's own folders are printed two
 levels deep, and not at all below /tmp, /var/tmp, /home, /root, /srv, /mnt, /media and /opt.
 
-Kinds of an account: node_modules, rust-target, next-build, git, cache, ai-transcripts, other. worktrees-idle-7d is
+Kinds of an account: node_modules, rust-target, next-build, buck-out, git, cache, ai-transcripts, other. worktrees-idle-7d is
 counted again, over them: linked Git worktrees in which no source file changed for 7 days. Rows "in:<place>" say where
 an account's bytes are (home, container-root, tmp, ndev).
 """
@@ -28,7 +28,7 @@ GIB = 1024**3
 BIG = 5 * GIB
 IDLE = 7 * 86400
 OPAQUE = ("tmp", "home", "root", "srv", "mnt", "media", "opt")
-KIND_DIRS = {"node_modules": "node_modules", ".git": "git", ".next": "next-build", ".cache": "cache", ".gemini": "ai-transcripts"}
+KIND_DIRS = {"node_modules": "node_modules", ".git": "git", ".next": "next-build", "buck-out": "buck-out", ".cache": "cache", ".gemini": "ai-transcripts"}
 KIND_PATHS = ((".claude", "projects"), (".codex", "sessions"), (".local", "share", "opencode"))
 
 
@@ -131,7 +131,7 @@ def measure(root, now):
                 tree["bytes"] += size
                 # Freshness is judged from inside the worktree, wherever it lives: only what a build or a tool writes there
                 # does not count.
-                built = {"node_modules", "target", ".next", ".git"}
+                built = {"node_modules", "target", ".next", "buck-out", ".git"}
                 if not is_dir and not built.intersection(child[tree["depth"] :]):
                     tree["newest"] = max(tree["newest"], at.st_mtime)
             if is_dir:
