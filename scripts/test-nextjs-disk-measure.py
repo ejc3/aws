@@ -88,6 +88,13 @@ class Measure(unittest.TestCase):
         self.assertGreaterEqual(idle, 2 * 8192)
         self.assertLess(idle, 2 * 2 * 8192 + 5 * 4096)
 
+    def test_a_work_tree_under_a_cache_keeps_its_kinds(self):
+        put(self.root, "home/carol/.cache/trees/t/node_modules/p/i.js", 40000)
+        put(self.root, "home/carol/.cache/trees/t/plain", 8192)
+        rows = self.report()["rows"]
+        self.assertGreaterEqual(rows[("carol", "node_modules")], 40000)
+        self.assertLess(rows[("carol", "cache")], 40000)
+
     def test_only_opencode_under_local_share_is_a_transcript(self):
         put(self.root, "home/carol/.local/share/opencode/storage/s")
         put(self.root, "home/carol/.local/share/pnpm/store/big", 200000)

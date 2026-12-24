@@ -28,7 +28,8 @@ GIB = 1024**3
 BIG = 5 * GIB
 IDLE = 7 * 86400
 OPAQUE = ("tmp", "home", "root", "srv", "mnt", "media", "opt")
-KIND_DIRS = {"node_modules": "node_modules", ".git": "git", ".next": "next-build", "buck-out": "buck-out", ".cache": "cache", ".gemini": "ai-transcripts"}
+BUILT_DIRS = {"node_modules": "node_modules", ".git": "git", ".next": "next-build", "buck-out": "buck-out"}
+HELD_DIRS = {".cache": "cache", ".gemini": "ai-transcripts"}
 KIND_PATHS = ((".claude", "projects"), (".codex", "sessions"), (".local", "share", "opencode"))
 
 
@@ -52,16 +53,21 @@ def place(parts):
 
 
 def kind_of(parent_kind, parts, path):
-    """The kind of everything in the directory at `parts`: the first that matches on the way down stays."""
-    if parent_kind != "other":
+    """The kind of everything in the directory at `parts`. What a build or Git makes stays what it is wherever it is;
+    a cache or a transcript folder is only that until one of those is inside it, as in work trees kept under ~/.cache."""
+    if parent_kind not in ("other", "cache", "ai-transcripts"):
         return parent_kind
     name = parts[-1]
-    if name in KIND_DIRS:
-        return KIND_DIRS[name]
-    if any(tuple(parts[-len(tail) :]) == tail for tail in KIND_PATHS):
-        return "ai-transcripts"
+    if name in BUILT_DIRS:
+        return BUILT_DIRS[name]
     if name == "target" and any(os.path.exists(os.path.join(path, m)) for m in ("CACHEDIR.TAG", ".rustc_info.json")):
         return "rust-target"
+    if parent_kind != "other":
+        return parent_kind
+    if name in HELD_DIRS:
+        return HELD_DIRS[name]
+    if any(tuple(parts[-len(tail) :]) == tail for tail in KIND_PATHS):
+        return "ai-transcripts"
     return "other"
 
 
