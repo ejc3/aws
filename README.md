@@ -1784,7 +1784,7 @@ production data.
 | Start one, and attach to it, in the one cluster made for it. Nothing else runs in that cluster | the owner's own role for a restore |
 | Pass the tasks' roles, to a task alone | those two |
 | Keep one running as a service | nobody |
-| Change the tasks' roles, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription | nobody, while the rule is on |
+| Change the tasks' roles, the role that starts them, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription | nobody, while the rule is on |
 | Change the role this repository applies with | that role alone |
 
 So whoever decides what runs is never who starts it. Another Region needs no rule of its own: in the second one, production's and the backup account's rules let

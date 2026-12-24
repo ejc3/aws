@@ -32,7 +32,7 @@ CLUSTER = f"arn:aws:ecs:{HERE}:cluster/example-restores"
 TOPIC = f"arn:aws:sns:{HERE}:example-restores"
 INPUTS = {
     "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "apply_role": "ExampleApply", "person_role": "example-person", "cluster": "example-restores",
-    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "image_parameter": "example/image",
+    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution", "image_parameter": "example/image",
     "alarm": {"rules": ["example-used"], "topic": "example-restores"},
 }
 
@@ -105,7 +105,7 @@ class Rules(unittest.TestCase):
             for service in ("lambda.amazonaws.com", "ec2.amazonaws.com", "scheduler.amazonaws.com"):
                 self.only([], "iam:PassRole", role, iam__PassedToService=service)
             self.only([], "iam:PassRole", role)
-        for role in (*TASK_ROLES, PERSON):
+        for role in (*TASK_ROLES, PERSON, ROLE + "example-execution"):
             for change in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateRoleDescription", "iam:CreateRole", "iam:TagRole", "iam:UntagRole",
                            "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary"):
                 self.only([], change, role)
@@ -136,7 +136,7 @@ class Rules(unittest.TestCase):
 
     def test_a_name_in_another_form_is_refused_before_it_protects_nothing(self):
         checks = {name: re.findall(r'regex\("(.*?)", ', body) for name, body in re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', MODULE, re.M | re.S)}
-        for name, good, bad in (("image_parameter", "family/restore/image", "/family/restore/image"), ("apply_role", "ExampleApply", APPLY), ("person_role", "example-person", "path/example-person"),
+        for name, good, bad in (("image_parameter", "family/restore/image", "/family/restore/image"), ("apply_role", "ExampleApply", APPLY), ("person_role", "example-person", "path/example-person"), ("execution_role", "example-execution", ROLE + "x"),
                                 ("cluster", "example-restores", CLUSTER)):
             self.assertEqual([bool(re.search(checks[name][0], value)) for value in (good, bad)], [True, False], name)
         for pattern in checks["tasks"]:

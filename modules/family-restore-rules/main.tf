@@ -15,8 +15,8 @@ variable "name" {
   type        = string
   description = "The environment's prefix."
   validation {
-    condition     = can(regex("^family-(stage|prod)$", var.name))
-    error_message = "name must be family-stage or family-prod."
+    condition     = can(regex("^family-(stage|prod|practice)$", var.name))
+    error_message = "name must be family-stage, family-prod or family-practice."
   }
 }
 
@@ -74,6 +74,15 @@ variable "tasks" {
   validation {
     condition     = alltrue([for family, role in var.tasks : can(regex("^[A-Za-z0-9_-]{1,255}$", family)) && can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", role))])
     error_message = "Names alone, without a revision or a path."
+  }
+}
+
+variable "execution_role" {
+  type        = string
+  description = "The role with which AWS starts the tasks and fetches their images."
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.execution_role))
+    error_message = "The role's name alone, without a path."
   }
 }
 
@@ -211,7 +220,7 @@ locals {
         Sid      = "TheRolesStayAsTheyAre"
         Effect   = "Deny"
         Action   = local.role_changes
-        Resource = concat(local.task_roles, [local.person])
+        Resource = concat(local.task_roles, [local.person, "${local.role}${var.execution_role}"])
       },
       {
         Sid       = "NobodyElseChangesTheApplyingRole"
