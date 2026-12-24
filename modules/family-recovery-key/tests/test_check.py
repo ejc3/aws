@@ -184,12 +184,13 @@ class CheckTests(unittest.TestCase):
             self.assertIn("NOT CHECKED", said)
 
     def test_what_aws_adds_one_day_is_named_and_lifts_no_rule(self):
-        code, said = run(aws(get_function_configuration=held(SomethingNew="x")))
-        self.assertEqual(code, 1)
-        self.assertIn("doesn't know: SomethingNew", said)
-        code, said = run(aws(get_function_configuration=held(LoggingConfig={"LogFormat": "Text", "LogGroup": f"/aws/lambda/{FUNCTION}", "New": "x"})))
-        self.assertIn("doesn't know: LoggingConfig.New", said)
-        self.assertNotIn("Take the rules off", said)
+        for value in ("x", "", False, {}, None):  # one that is off may be a protection that is off
+            code, said = run(aws(get_function_configuration=held(SomethingNew=value)))
+            self.assertEqual(code, 1)
+            self.assertIn("doesn't know: SomethingNew", said)
+            code, said = run(aws(get_function_configuration=held(LoggingConfig={"LogFormat": "Text", "LogGroup": f"/aws/lambda/{FUNCTION}", "New": value})))
+            self.assertIn("doesn't know: LoggingConfig.New", said)
+        self.assertNotIn("FOUND", said)
 
     def test_what_it_could_not_look_at_is_no_all_clear(self):
         for name in ("list_functions", "get_policy", "list_versions_by_function", "list_aliases", "list_function_url_configs", "list_event_source_mappings",
@@ -239,6 +240,18 @@ class CheckTests(unittest.TestCase):
                 (kept(RedrivePolicy='{"deadLetterTargetArn": "x"}'), "somewhere else (RedrivePolicy)"), (kept(ReplayPolicy='{"x": "y"}'), "somewhere else (ReplayPolicy)"),
                 (kept(DeliveryPolicy='{"x": "y"}'), "somewhere else (DeliveryPolicy)"), (kept(RawMessageDelivery="true"), "somewhere else (RawMessageDelivery)"), (kept(NotKnownYet="x"), "somewhere else (NotKnownYet)"),
                 *(({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, **{one: "x"})}, f"keeps or copies messages ({one})") for one in ("ArchivePolicy", "DeliveryPolicy", "LambdaFailureFeedbackRoleArn", "MaximumMessageSize", "NotKnownYet")),
+                # "{}" and "false" are messages of their own for a target, and nothing else is empty by its look either
+                *(({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, one: value}]}}, f"what AWS recorded ({one})") for one in ("Input", "InputPath", "InputTransformer", "NotKnownYet")
+                  for value in ("{}", "false", "", "[]", "null", "0", {}, [], False, None)),
+                *(({"describe_rule": lambda Name, more={one: value}: is_rule(Name, **more)}, f"has more settings ({one})") for one, value in (
+                    ("ScheduleExpression", "{}"), ("RoleArn", "false"), ("NotKnownYet", "{}"), ("NotKnownYet", "false"), ("NotKnownYet", ""), ("EventBusName", "other"))),
+                *((kept(**{one: value}), f"somewhere else ({one})") for one, value in (
+                    ("RedrivePolicy", "{}"), ("RedrivePolicy", "false"), ("ReplayPolicy", "{}"), ("DeliveryPolicy", "{}"), ("FilterPolicy", "false"), ("RawMessageDelivery", "{}"), ("NotKnownYet", "false"),
+                    ("NotKnownYet", "{}"), ("NotKnownYet", ""))),
+                *(({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, **{one: value})}, f"keeps or copies messages ({one})") for one, value in (
+                    ("ArchivePolicy", "{}"), ("DeliveryPolicy", "{}"), ("DisplayName", "false"), ("KmsMasterKeyId", "false"), ("TracingConfig", "Active"), ("FifoTopic", "true"), ("NotKnownYet", "false"),
+                    ("NotKnownYet", "{}"), ("NotKnownYet", ""))),
+                ({"get_data_protection_policy": {"DataProtectionPolicy": "{}"}}, "keeps or copies messages (DataProtectionPolicy)"),
                 *(({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, one: value}]}}, "doesn't just pass on") for one, value in (
                     ("Input", "x"), ("InputPath", "$.x"), ("RoleArn", "x"), ("DeadLetterConfig", {"Arn": "x"}), ("RetryPolicy", {"MaximumRetryAttempts": 0}), ("NotKnownYet", "x"))),
                 ({"get_data_protection_policy": {"DataProtectionPolicy": '{"Name": "x"}'}}, "stops, keeps or copies messages (DataProtectionPolicy)"), ({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, KmsMasterKeyId="x")}, "sealed with a key"),
@@ -267,9 +280,9 @@ class CheckTests(unittest.TestCase):
         # everything that AWS says where nothing was added
         whole = {"Owner": "111122223333", "TopicArn": TOPIC, "EffectiveDeliveryPolicy": '{"http": {}}'}
         self.assertEqual(run(aws(), other=beside(
-            get_topic_attributes=topic_policy(LETS_IN, KEEPS_OUT, **whole, DisplayName="", SubscriptionsConfirmed="2", SubscriptionsPending="0", SubscriptionsDeleted="0", TracingConfig="PassThrough"),
+            get_topic_attributes=topic_policy(LETS_IN, KEEPS_OUT, **whole, DisplayName="", SubscriptionsConfirmed="2", SubscriptionsPending="0", SubscriptionsDeleted="0", TracingConfig="PassThrough", SignatureVersion="1", KmsMasterKeyId="", DeliveryPolicy="", FifoTopic="false", ContentBasedDeduplication="false"),
             describe_rule=lambda Name: is_rule(Name, Arn="x", CreatedBy="111122223333", EventBusName="default", ResponseMetadata={"x": 1}),
-            **kept(**whole, Protocol="email", Endpoint="x", SubscriptionArn="x", SubscriptionPrincipal="x", RawMessageDelivery="false")))[0], 0)
+            **kept(**whole, Protocol="email", Endpoint="x", SubscriptionArn="x", SubscriptionPrincipal="x", RawMessageDelivery="false", FilterPolicy="{}", FilterPolicyScope="MessageAttributes")))[0], 0)
         for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "get_data_protection_policy", "list_targets_by_rule"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
 

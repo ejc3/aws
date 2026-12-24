@@ -106,7 +106,7 @@ def definition_is(registered, program, settings, digest, role):
     if not str(c.get("image", "")).endswith("@" + digest):
         return "its image is not named by the accepted digest"
     for field, value in c.items():
-        if field == "image" or (field in EMPTY_IN_A_CONTAINER and not value):
+        if field == "image" or (field in EMPTY_IN_A_CONTAINER and value == []):
             continue
         if field not in expected or value != expected[field]:
             return f"its container's {field} is not the expected one"
@@ -115,11 +115,11 @@ def definition_is(registered, program, settings, digest, role):
 
 
 def overridden(task, containers):
-    """Whether anything was given to a task at its start. A restore needs nothing, so whatever isn't known to be empty counts, a field that AWS
-    adds later too. What AWS says of an untouched task is each container's name, and nothing else of it."""
+    """Whether anything was given to a task at its start. A restore needs nothing, so every field counts, whatever its value, but the two that AWS
+    gives for an untouched task: each container's name with nothing else of it, and an empty list of accelerators."""
     given = dict(task.get("overrides") or {})
-    listed = given.pop("containerOverrides", None) or []
-    return any(value not in (None, "", [], {}) for value in given.values()) or any(set(one) != {"name"} or one["name"] not in containers for one in listed)
+    listed = given.pop("containerOverrides", [])
+    return given not in ({}, {"inferenceAcceleratorOverrides": []}) or not isinstance(listed, list) or any(set(one) != {"name"} or one["name"] not in containers for one in listed)
 
 
 def accepted_lines(clients, settings, about):

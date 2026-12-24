@@ -39,17 +39,22 @@ PLAIN = {"Architectures", "CodeSha256", "CodeSize", "ConfigSha256", "Description
 NOT_OURS = {"AcceleratorConfig", "CapacityProviderConfig", "DeadLetterConfig", "DurableConfig", "FileSystemConfigs", "ImageConfigResponse", "KMSKeyArn",
             "MasterArn", "RuntimeConfig", "SigningJobArn", "SigningProfileVersionArn", "TenancyConfig"}
 
-# What AWS says of the restores' topic, a subscription to it, a rule that tells it something and that rule's target, where nothing was added.
-# Whatever else has a value isn't the reviewed one's, known or not.
-OF_THE_TOPIC = {"EffectiveDeliveryPolicy", "Owner", "Policy", "SignatureVersion", "SubscriptionsConfirmed", "SubscriptionsDeleted", "SubscriptionsPending", "TopicArn", "TracingConfig"}
-OF_A_SUBSCRIPTION = {"ConfirmationWasAuthenticated", "EffectiveDeliveryPolicy", "Endpoint", "FilterPolicyScope", "Owner", "PendingConfirmation", "Protocol", "SubscriptionArn",
-                     "SubscriptionPrincipal", "TopicArn"}
-OF_A_RULE = {"Arn", "CreatedBy", "Description", "EventBusName", "EventPattern", "Name", "ResponseMetadata", "State"}
-OF_A_TARGET = {"Arn", "Id"}
+# What AWS may say of the restores' topic, a subscription to it, a rule that tells it something and that rule's target, each with its own values: nothing is
+# empty by its look, since "{}" is no filter for a subscription and a message of its own for a target. ANY: it decides nothing, or is compared below.
+# Every other value, and every other field with whatever value, isn't the reviewed one's.
+ANY = None
+OF_THE_TOPIC = {
+    "ContentBasedDeduplication": ("false",), "DeliveryPolicy": ("",), "DisplayName": ("",), "EffectiveDeliveryPolicy": ANY, "FifoTopic": ("false",), "KmsMasterKeyId": ("",), "Owner": ANY,
+    "Policy": ANY, "SignatureVersion": ("1", "2"), "SubscriptionsConfirmed": ANY, "SubscriptionsDeleted": ANY, "SubscriptionsPending": ANY, "TopicArn": ANY, "TracingConfig": ("PassThrough",)}
+OF_A_SUBSCRIPTION = {
+    "ConfirmationWasAuthenticated": ANY, "EffectiveDeliveryPolicy": ANY, "Endpoint": ANY, "FilterPolicy": ("", "{}"), "FilterPolicyScope": ANY, "Owner": ANY, "PendingConfirmation": ANY,
+    "Protocol": ANY, "RawMessageDelivery": ("false",), "SubscriptionArn": ANY, "SubscriptionPrincipal": ANY, "TopicArn": ANY}
+OF_A_RULE = {"Arn": ANY, "CreatedBy": ANY, "Description": ANY, "EventBusName": ("default",), "EventPattern": ANY, "Name": ANY, "ResponseMetadata": ANY, "State": ANY}
+OF_A_TARGET = {"Arn": ANY, "Id": ANY}
 
 
-def added(held, known):
-    return sorted(key for key, value in held.items() if key not in known and value not in (None, "", "{}", "false", [], {}))
+def unlike(held, reviewed_):
+    return sorted(key for key, value in held.items() if key not in reviewed_ or reviewed_[key] is not ANY and value not in reviewed_[key])
 
 
 def pages(call, key, **asked):
@@ -135,9 +140,9 @@ def check_one(aws, name, kind, code):
         found.append(f"its settings are not the reviewed ones: {', '.join(odd)}")
     if held.get("Layers"):
         found.append("other code runs beside it (a layer)")
-    unknown = sorted(key for key, value in held.items() if value and key not in PLAIN | NOT_OURS)
-    unknown += sorted(f"LoggingConfig.{key}" for key, value in logging.items()
-                      if value and key not in ("ApplicationLogLevel", "LogFormat", "LogGroup", "SystemLogLevel"))
+    unknown = sorted(key for key in held if key not in PLAIN | NOT_OURS)
+    unknown += sorted(f"LoggingConfig.{key}" for key in logging
+                      if key not in ("ApplicationLogLevel", "LogFormat", "LogGroup", "SystemLogLevel"))
     if unknown and not found:  # nobody put these in: AWS says more than it did when this was written
         raise RuntimeError(f"AWS says something of {function} that this check doesn't know: {', '.join(unknown)}. Read what it means, and add it here in review")
     return found
@@ -238,12 +243,12 @@ def readers(aws, name, account, mail):
             found.append(f"the restores' topic: the {one['Protocol']} subscription isn't confirmed so that only a signed request ends it")
         # The functions say nothing beside the message, so a filter would drop every code and nobody would hear. A queue for what didn't
         # arrive would keep the codes.
-        kept = added(held, OF_A_SUBSCRIPTION)
+        kept = unlike(held, OF_A_SUBSCRIPTION)
         if kept:
             found.append(f"the restores' topic: the {one['Protocol']} subscription may drop messages or put them somewhere else ({', '.join(kept)})")
     rules = [f"arn:aws:events:{REGION}:{account}:rule/{name}-restore-{tells}" for tells in TELLS]
     held = aws["sns"].get_topic_attributes(TopicArn=topic)["Attributes"]
-    more = added(held, OF_THE_TOPIC) + ["DataProtectionPolicy"] * bool(aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"))
+    more = unlike(held, OF_THE_TOPIC) + ["DataProtectionPolicy"] * bool(aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"))
     if more:
         found.append(f"the restores' topic: it is sealed with a key, or something changes, stops, keeps or copies messages ({', '.join(more)})")
     said = [plain(statement) for statement in json.loads(held["Policy"])["Statement"]]
@@ -256,13 +261,14 @@ def readers(aws, name, account, mail):
         found.append("the restores' topic: its policy lets others than its four event rules in, or doesn't keep out everybody but the two functions")
     for tells, pattern in patterns(name, account).items():
         is_ = aws["events"].describe_rule(Name=f"{name}-restore-{tells}")
-        more = added(is_, OF_A_RULE)
+        more = unlike(is_, OF_A_RULE)
         if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or more or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
             found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one" + (f", or has more settings ({', '.join(more)})" if more else ""))
     for rule in rules:
         targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
-        if [one["Arn"] for one in targets] != [topic] or any(added(one, OF_A_TARGET) for one in targets):
-            found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded")
+        more = sorted({key for one in targets for key in unlike(one, OF_A_TARGET)})
+        if [one["Arn"] for one in targets] != [topic] or more:
+            found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded" + (f" ({', '.join(more)})" if more else ""))
     return found
 
 
