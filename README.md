@@ -6122,6 +6122,20 @@ In order, each a reviewed change of the locals in that file, applied by the jump
    module's output `restores`.
 3. `endpoints_on = true` before a run and `false` after: four private endpoints in one zone.
 
+A practice run, from the administration machine in the person's role (made-up copies only; the image can do nothing else):
+
+```
+# once: made-up copies under the practice key (dolphin-labs services/identity/test/restore-practice-copies.mjs), synced to its bucket
+aws ecs run-task --cluster family-stage-restores --task-definition family-stage-restore-keys:<revision> --launch-type FARGATE \
+  --enable-execute-command --network-configuration 'awsvpcConfiguration={subnets=[<subnet>],securityGroups=[<group>],assignPublicIp=ENABLED}'
+aws ecs execute-command --cluster family-stage-restores --task <task> --interactive \
+  --command '/nodejs/bin/node /app/restore/runner/main.ts attach'
+aws ecs stop-task --cluster family-stage-restores --task <task>
+```
+
+The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
+message. An exact revision is named: whoever names none gets the newest.
+
 Cost, list prices: nothing while off. Enabled: the bucket and repositories, cents; a run, a few cents of compute. With the
 endpoints on, about $0.04 an hour (about $29 if left on for a month).
 
