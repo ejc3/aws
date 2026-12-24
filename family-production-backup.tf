@@ -70,7 +70,11 @@ module "family_backup" {
   alarm_topic_arn        = one(module.family_backup_alerts[*].ingress_topic_arn)
   ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   dumps_expected         = local.family_backup_dumps_expected
-  depends_on             = [aws_organizations_policy_attachment.family_backup_ledger]
+  restorers = {
+    role_arn      = local.family_production_appliers.pinned_role_arn
+    instance_arns = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)
+  }
+  depends_on = [aws_organizations_policy_attachment.family_backup_ledger]
 }
 
 output "family_backup" {
