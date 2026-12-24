@@ -5,7 +5,7 @@
 # family-directory-access.tf has it for Family's server; that file also says how such a token is renewed.
 #
 #   made here            the token, and workers-stage/family/terraform (administration only), which holds its two halves
-#   by a script          scripts/workers-stage-secrets.sh family gives them to the Worker, beside the visitor key if there is one
+#   by a script          scripts/workers-stage-secrets.sh family gives them to the Worker
 #                        (README, "Family's website at the directory"). Until then nothing uses the token.
 
 locals {

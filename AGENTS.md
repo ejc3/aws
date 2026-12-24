@@ -2411,16 +2411,6 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against
   its real routes.
 
-### Family staging's visitor key (scripts/family-visitor-key.sh)
-
-README "Family staging's visitor key" has the order. Rules:
-
-- **Only the script writes it,** in its record (`workers-stage/family`), in the API's copy and in the Worker, so that all three have the same. Never by hand, and
-  never by Terraform: no value is in state.
-- **The API knows a key before the Worker signs with it.** Keep that order in the script.
-- **If somebody has seen it,** `change`, and see that it said "made a new key". It opens no account.
-- **One key for each service and environment.** Staging's identity service and production each get their own.
-
 ### Family's staging identity hostname (family-identity-stage.tf)
 
 `family-identity-stage.dolphin-labs.dev` is the staging identity service's only address. The Worker is dolphin-labs'
