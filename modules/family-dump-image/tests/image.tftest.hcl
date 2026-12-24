@@ -62,7 +62,8 @@ run "the_function_touches_the_one_schedule_and_the_one_task" {
       "ecs:RunTask"                                    = ["arn:aws:ecs:us-west-1:111122223333:task-definition/family-prod-dump:*"]
       "ecs:DescribeTasks"                              = ["arn:aws:ecs:us-west-1:111122223333:task/family-prod/*"]
       "iam:PassRole" = [
-        ["arn:aws:iam::111122223333:role/family-prod-dump", "arn:aws:iam::111122223333:role/family-prod-dump-execution"],
+        "arn:aws:iam::111122223333:role/family-prod-dump",
+        "arn:aws:iam::111122223333:role/family-prod-dump-execution",
         "arn:aws:iam::111122223333:role/family-prod-dump-schedule",
       ]
     }
@@ -84,8 +85,9 @@ run "the_function_touches_the_one_schedule_and_the_one_task" {
         "ForAllValues:StringEquals" = { "aws:TagKeys" = ["FamilyCommit", "ReleaseBroker"] }
         StringEquals                = { "ecs:CreateAction" = "RegisterTaskDefinition" }
       }
-      "iam:PassRole,arn:aws:iam::111122223333:role/family-prod-dump,arn:aws:iam::111122223333:role/family-prod-dump-execution" = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
-      "iam:PassRole,arn:aws:iam::111122223333:role/family-prod-dump-schedule"                                                  = { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } }
+      "iam:PassRole,arn:aws:iam::111122223333:role/family-prod-dump"           = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      "iam:PassRole,arn:aws:iam::111122223333:role/family-prod-dump-execution" = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      "iam:PassRole,arn:aws:iam::111122223333:role/family-prod-dump-schedule"  = { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } }
     })
     error_message = "Each right has its bounds: Family's cluster, no way in, the two tags, and each role to its own service."
   }
