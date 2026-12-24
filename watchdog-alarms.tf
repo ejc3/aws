@@ -155,14 +155,17 @@ resource "aws_iam_role_policy" "watchdog_alarm_relay" {
 # ============================================================ us-west-1: to the alert topic
 resource "aws_cloudwatch_event_rule" "watchdog_alarms" {
   name        = "watchdog-alarms"
-  description = "Publish the relayed parallel-box watchdog alarms to cost-alerts"
+  description = "Publish the relayed watchdog and Ohio dev-server alarms to cost-alerts"
   event_pattern = jsonencode(merge(local.watchdog_alarm_pattern, {
-    resources = [
-      aws_cloudwatch_metric_alarm.parallel_watchdog_errors.arn,
-      aws_cloudwatch_metric_alarm.parallel_watchdog_not_running.arn,
-      aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_errors.arn,
-      aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_not_running.arn,
-    ]
+    resources = concat(
+      [
+        aws_cloudwatch_metric_alarm.parallel_watchdog_errors.arn,
+        aws_cloudwatch_metric_alarm.parallel_watchdog_not_running.arn,
+        aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_errors.arn,
+        aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_not_running.arn,
+      ],
+      aws_cloudwatch_metric_alarm.dev_server_status_ohio[*].arn,
+    )
   }))
 }
 

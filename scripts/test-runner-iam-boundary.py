@@ -226,9 +226,10 @@ class RunnerIAMBoundaryTests(unittest.TestCase):
         self.assertRegex(rule, r'\bself\s*=\s*true\b')
         self.assertNotIn('aws_vpc.runner', rule, 'the whole VPC (and every app runner in it) must not reach port 22')
         self.assertNotIn('ipv6_cidr_blocks', rule)
-        cidrs = re.search(r'cidr_blocks\s*=\s*\[\n(.*?)\n\s*\]', rule, re.S).group(1)
+        cidrs = re.search(r'cidr_blocks\s*=\s*concat\((.*?)\n\s*\)', rule, re.S).group(1)
         self.assertEqual(re.findall(r'aws_eip\.(\w+)\[0\]\.public_ip', cidrs),
-                         ['jumpbox', 'firecracker_dev_ohio', 'x86_dev'])
+                         ['jumpbox', 'x86_dev'])
+        self.assertIn('[for ip in local.fcvm_arm_active_public_ips : "${ip}/32"]', cidrs)
         self.assertNotRegex(cidrs, r'"\d+\.\d+\.\d+\.\d+/\d+"')
 
 
