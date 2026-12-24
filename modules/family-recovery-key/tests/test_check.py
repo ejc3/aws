@@ -30,7 +30,10 @@ TOLD = {
     "ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
     "RESTORE_ROLE": f"{ROLES}family-stage-key-copies-restore", "LOG_GROUP": "/aws/lambda/family-stage-recovery-handout", "KEPT_DAYS": "365", "CLUSTER": f"arn:aws:ecs:{HERE}:cluster/family-stage-restores",
     "PRACTICE_ROLE": f"{ROLES}family-stage-recovery-practice",
-    "READY": "/family/family-stage-recovery/ready", "TOPIC": f"arn:aws:sns:{HERE}:family-stage-restore-uses", "PROGRAMS": "{}", "PLACE": "{}", "KEY": "example", "EXPECTED": "off"}
+    "READY": "/family/family-stage-recovery/ready", "SECRET": "family-stage-recovery/telegram", "TOPIC": f"arn:aws:sns:{HERE}:family-stage-restore-uses", "PROGRAMS": "{}", "PLACE": "{}", "KEY": "example", "EXPECTED": "off"}
+TOPIC = f"arn:aws:sns:{HERE}:family-stage-restore-uses"
+FROM_THE_TOPIC = {"Effect": "Allow", "Principal": {"Service": "sns.amazonaws.com"}, "Action": "lambda:InvokeFunction",
+                  "Condition": {"StringEquals": {"AWS:SourceAccount": "111122223333"}, "ArnLike": {"AWS:SourceArn": TOPIC}}}
 SCHEDULE = {"Effect": "Allow", "Principal": {"Service": "events.amazonaws.com"}, "Action": "lambda:InvokeFunction",
             "Condition": {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{HERE}:rule/family-stage-recovery-check"}}}
 
@@ -64,6 +67,8 @@ def aws(of=FUNCTION, **changed):
                 got = held(FunctionName)
             elif name == "get_policy" and FunctionName.endswith("-check"):
                 got = {"Policy": json.dumps({"Statement": [SCHEDULE]})}
+            elif name == "get_policy" and FunctionName.endswith("-phone"):
+                got = {"Policy": json.dumps({"Statement": [FROM_THE_TOPIC]})}
             else:
                 got = plain.get(name, Failed("ResourceNotFoundException"))
             if isinstance(got, Exception):
@@ -79,9 +84,22 @@ A_TASKS = {"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"
 RUNNER = {"Role": {"AssumeRolePolicyDocument": {"Statement": [A_TASKS]}, "MaxSessionDuration": 3600}}
 
 
+MAIL, PHONE = ({"SubscriptionArn": f"{TOPIC}:{n}", "Protocol": protocol, "Endpoint": endpoint} for n, protocol, endpoint in (
+    (1, "email", "example@example.invalid"), (2, "lambda", f"arn:aws:lambda:{HERE}:function:family-stage-recovery-phone")))
+RULES = [f"arn:aws:events:{HERE}:rule/family-stage-restore-{tells}" for tells in ("attached", "registered", "started", "taken")]
+LETS_IN = {"Effect": "Allow", "Principal": {"Service": "events.amazonaws.com"}, "Action": "sns:Publish", "Resource": TOPIC, "Condition": {"ArnEquals": {"aws:SourceArn": RULES}}}
+
+
+def topic_policy(*statements):
+    return {"Attributes": {"Policy": json.dumps({"Statement": list(statements)})}}
+
+
 def beside(**changed):
-    """AWS's answers about the roles and the key."""
+    """AWS's answers about the roles, the key and the restores' topic."""
     calls = {"list_role_policies": {"PolicyNames": ["all-it-may"]}, "list_attached_role_policies": {"AttachedPolicies": []}, "list_grants": {"Grants": []},
+             "list_subscriptions_by_topic": lambda TopicArn, NextToken=None: {"Subscriptions": [PHONE]} if NextToken else {"Subscriptions": [MAIL], "NextToken": "2"},
+             "get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "true"}},
+             "get_topic_attributes": topic_policy(LETS_IN), "list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC}]},
              "get_role": lambda RoleName: RUNNER if RoleName == "family-stage-restore-keys" else {"Role": {"AssumeRolePolicyDocument": {"by": RoleName.removeprefix("family-stage-")}, "MaxSessionDuration": 3600}},
              "get_role_policy": lambda RoleName, PolicyName: {"PolicyDocument": {"may": RoleName.removeprefix("family-stage-")}}, **changed}
     return mock.Mock(spec=list(calls), **{f"{name}.{'side_effect' if isinstance(got, Exception) or callable(got) else 'return_value'}": got for name, got in calls.items()})
@@ -90,12 +108,12 @@ def beside(**changed):
 def run(client, *arguments, other=None):
     other = other or beside()
     with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
-        return check.main(arguments or ["family-stage", GIVEN], {"lambda": client, "iam": other, "kms": other}), out.getvalue()
+        return check.main(arguments or ["family-stage", GIVEN], {"lambda": client, "iam": other, "kms": other, "sns": other, "events": other}), out.getvalue()
 
 
 class CheckTests(unittest.TestCase):
     def test_nothing_beside_it_is_the_only_all_clear(self):
-        self.assertEqual(run(aws()), (0, "The three functions are the reviewed ones, and nothing was put in beside them.\n"))
+        self.assertEqual(run(aws()), (0, "The four functions are the reviewed ones, and nothing was put in beside them.\n"))
 
     def test_each_thing_that_could_be_put_in_is_found(self):
         names = [f"family-stage-recovery-{kind}" for kind in check.FUNCTIONS]
@@ -170,6 +188,26 @@ class CheckTests(unittest.TestCase):
         for name in ("list_role_policies", "list_attached_role_policies", "list_grants", "get_role", "get_role_policy"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
 
+    def test_whoever_else_gets_the_codes_or_writes_there_is_found(self):
+        stranger = {"SubscriptionArn": f"{TOPIC}:3", "Protocol": "https", "Endpoint": "https://example.invalid"}
+        said = lambda *all_: {"list_subscriptions_by_topic": {"Subscriptions": list(all_)}}
+        other = lambda **more: topic_policy({**LETS_IN, **more})
+        for changed, words in (
+                (said(MAIL, PHONE, stranger), "3 subscriptions"), (said(MAIL), "1 subscriptions"), (said(PHONE), "1 subscriptions"), (said(MAIL, MAIL), "2 subscriptions"),
+                (said(MAIL, {**PHONE, "Endpoint": PHONE["Endpoint"] + "2"}), "2 subscriptions"), (said({**MAIL, "SubscriptionArn": "PendingConfirmation"}, PHONE), "the email subscription isn't confirmed"),
+                ({"get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "false"}}}, "isn't confirmed so that only a signed request ends it"),
+                ({"get_topic_attributes": topic_policy(LETS_IN, {**LETS_IN, "Principal": "*"})}, "others than its four event rules"), ({"get_topic_attributes": other(Principal={"AWS": "444455556666"})}, "others than"),
+                ({"get_topic_attributes": other(Condition={"ArnLike": {"aws:SourceArn": f"arn:aws:events:{HERE}:rule/family-stage-restore-*"}})}, "others than"), ({"get_topic_attributes": other(Condition={})}, "others than"),
+                ({"get_topic_attributes": other(Condition={"ArnEquals": {"aws:SourceArn": [*RULES, RULES[0] + "x"]}})}, "others than"), ({"get_topic_attributes": other(Action="sns:*")}, "others than"),
+                ({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, "InputTransformer": {"InputTemplate": "x"}}]}}, "family-stage-restore-taken: it doesn't just pass on"),
+                ({"list_targets_by_rule": {"Targets": []}}, "doesn't just pass on")):
+            code, text = run(aws(), other=beside(**changed))
+            self.assertEqual(code, 1, words)
+            self.assertIn(words, text)
+            self.assertNotIn("example@", text)
+        for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "list_targets_by_rule"):
+            self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
+
     def test_a_runner_s_role_that_somebody_else_may_take_is_found(self):
         plain = beside().get_role
         for trust in ([], [A_TASKS, {**A_TASKS, "Principal": {"AWS": "arn:aws:iam::111122223333:root"}}], [{**A_TASKS, "Principal": "*"}], [{**A_TASKS, "Action": "sts:*"}],
@@ -183,13 +221,17 @@ class CheckTests(unittest.TestCase):
         for policy in ([SCHEDULE, SCHEDULE], [], [{**SCHEDULE, "Principal": "*"}], [{**SCHEDULE, "Condition": {}}]):
             code, said = run(aws(of="family-stage-recovery-check", get_policy={"Policy": json.dumps({"Statement": policy})}))
             self.assertIn("check: somebody besides its schedule", said)
+        for policy in ([FROM_THE_TOPIC, FROM_THE_TOPIC], [SCHEDULE], [{**FROM_THE_TOPIC, "Condition": {}}]):
+            code, said = run(aws(of="family-stage-recovery-phone", get_policy={"Policy": json.dumps({"Statement": policy})}))
+            self.assertIn("phone: somebody besides its schedule or its topic", said)
 
     def test_the_settings_are_the_modules(self):
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
         given = {name: set(re.findall(r"^ +([A-Z_]+)\s+= ", part, re.M)) for name, part in (
             ("shared", re.search(r"\n  settings = \{(.*?)\n  \}", main, re.S)[1]), ("handout", re.search(r"settings = merge\(local\.settings, \{(.*?)\n      \}\)", main, re.S)[1]),
+            ("phone", re.search(r'"phone\.py".*?settings\s+= (\{.*?\})', main, re.S)[1].replace("{", "\n ").replace(", ", "\n ")),
             ("check", re.search(r'"check\.py".*?settings = \{(.*?)\n      \}', main, re.S)[1]))}
-        self.assertEqual({"approver": given["shared"], "handout": given["shared"] | given["handout"], "check": given["check"]}, check.SETTINGS)
+        self.assertEqual({"approver": given["shared"], "handout": given["shared"] | given["handout"], "check": given["check"], "phone": given["phone"]}, check.SETTINGS)
         self.assertIn('name     = "all-it-may"', main)
         self.assertEqual(len(re.findall(r"^    \w+\s+= local\.\w+_policy$", main, re.M)), len(check.ROLES))
         for line in ('handler          = "${each.key}.handler"', 'runtime          = "python3.13"', "log_days = 365"):

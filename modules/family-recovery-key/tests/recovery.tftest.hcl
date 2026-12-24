@@ -64,15 +64,15 @@ run "an_rsa_key_that_waits_thirty_days_for_its_end" {
   }
   assert {
     condition = (
-      toset(keys(aws_lambda_function.function)) == toset(["approver", "handout", "check"]) &&
+      toset(keys(aws_lambda_function.function)) == toset(["approver", "handout", "check", "phone"]) &&
       alltrue([for name, f in aws_lambda_function.function : f.handler == "${name}.handler" && f.publish != true]) &&
       !contains(keys(local.function.approver.settings), "RESTORE_ROLE") && keys(local.sessions) == ["practice", "trial"] && local.programs.runner.purposes == ["practice", "trial"]
     )
-    error_message = "Three functions, the one that approves without the restore's role, and a session for practice and one for a trial."
+    error_message = "Four functions, the one that approves without the restore's role, and a session for practice and one for a trial."
   }
   assert {
     condition = (
-      toset(keys(aws_cloudwatch_metric_alarm.refused)) == toset(["approver", "handout"]) && aws_cloudwatch_metric_alarm.check_silent.treat_missing_data == "breaching" &&
+      toset([for a in aws_cloudwatch_metric_alarm.refused : a.alarm_name]) == toset(["family-stage-recovery-approver-refused", "family-stage-recovery-handout-refused", "family-stage-recovery-phone-failed"]) && aws_cloudwatch_metric_alarm.check_silent.treat_missing_data == "breaching" &&
       alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.refused), values(aws_cloudwatch_metric_alarm.check), [aws_cloudwatch_metric_alarm.check_silent]) : a.actions_enabled != false && a.alarm_actions == toset([var.alarm_topic_arn])])
     )
     error_message = "A refused try, a finding of the hourly look and its silence each tell the owner."
@@ -88,6 +88,18 @@ run "practice_has_a_key_and_a_place_of_its_own" {
       local.settings.ENVIRONMENT == "stage" && local.function.handout.settings.PRACTICE_ROLE == local.role_arns.practice
     )
     error_message = "Practice opens made-up copies, with a role that only the hand-out takes."
+  }
+}
+
+run "the_codes_go_to_the_phone_by_a_function_and_a_secret_of_their_own" {
+  command = plan
+  assert {
+    condition = (
+      aws_sns_topic_subscription.phone.topic_arn == "arn:aws:sns:us-west-1:111122223333:family-stage-restore-uses" && aws_sns_topic_subscription.phone.protocol == "lambda" &&
+      aws_lambda_permission.phone.source_arn == aws_sns_topic_subscription.phone.topic_arn && aws_secretsmanager_secret.phone.name == "family-stage-recovery/telegram" &&
+      aws_secretsmanager_secret_policy.phone.policy == local.secret_policy && aws_iam_role_policy.all["phone"].policy == local.phone_policy
+    )
+    error_message = "Only the restores' topic calls it, and only it reads the bot."
   }
 }
 

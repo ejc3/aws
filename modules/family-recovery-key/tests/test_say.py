@@ -82,7 +82,7 @@ class Aws:
         return {"Payload": io.BytesIO(json.dumps(self.entries).encode()), **({"FunctionError": "Unhandled"} if self.broken else {})}
 
     def run(self, *arguments, text=None, now=NOW, functions=None, beside=None):
-        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "lambda": self.functions(functions), "iam": beside or lambdas.beside(), "kms": beside or lambdas.beside()}
+        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "lambda": self.functions(functions), "iam": beside or lambdas.beside(), "kms": beside or lambdas.beside(), "sns": beside or lambdas.beside(), "events": beside or lambdas.beside()}
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
             code = say.main(["family-stage", *arguments], text or json.dumps({"stage": KEY}), lambda key: clients, lambda: now)
         return code, out.getvalue()

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """After Family's recovery key is made, and each time its two rules go back on: is anything there that was put in while they were off?
 
-The rules keep the three functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
+The rules keep the four functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
 with the same role, other code in a function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
-queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
+queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. Nor who gets the messages with the codes. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
   python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 
@@ -16,13 +16,16 @@ import re
 import sys
 
 REGION = "us-west-1"
-FUNCTIONS = ("approver", "check", "handout")
-ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator", "recovery-practice")
+FUNCTIONS = ("approver", "check", "handout", "phone")
+# What AWS records of a restore's task goes to the topic by these rules, and by no other (modules/family-restore-tasks).
+TELLS = ("attached", "registered", "started", "taken")
+ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator", "recovery-phone", "recovery-practice")
 # What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
 SETTINGS = {
     "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
     "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "READY", "RULES", "USES"},
     "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEPT_DAYS", "KEY", "LOG_GROUP", "PLACE", "PRACTICE_ROLE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
+    "phone": {"ENVIRONMENT", "SECRET", "TOPIC"},
 }
 
 
@@ -60,7 +63,7 @@ def absent(call, **asked):
 def same(variables, name, kind, account):
     """Whether a function is told what the reviewed one is. Who may ask, for what and from where is compared by the plan, which reads it too."""
     expected = {"ENVIRONMENT": {"family-stage": "stage", "family-prod": "production"}[name], "ACCOUNT": account,
-                "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules", "READY": f"/family/{name}-recovery/ready",
+                "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules", "READY": f"/family/{name}-recovery/ready", "SECRET": f"{name}-recovery/telegram",
                 "RESTORE_ROLE": f"arn:aws:iam::{account}:role/{name}-key-copies-restore", "PRACTICE_ROLE": f"arn:aws:iam::{account}:role/{name}-recovery-practice", "LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365",
                 "CLUSTER": f"arn:aws:ecs:{REGION}:{account}:cluster/{name}-restores", "TOPIC": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}
     return set(variables) == SETTINGS[kind] and all(variables[key] == value for key, value in expected.items() if key in variables)
@@ -75,11 +78,14 @@ def check_one(aws, name, kind, code):
         found.append(f"its role is on {len(holders)} functions or versions, and may be on one: {', '.join(sorted(holders))}")
     held = aws.get_function_configuration(FunctionName=function)
     account = held["Role"].split(":")[4]
-    if kind == "check":  # its schedule, and nobody else
+    if kind in ("check", "phone"):  # its schedule or its topic, and nobody else
         policy = json.loads(aws.get_policy(FunctionName=function)["Policy"])["Statement"]
-        if len(policy) != 1 or policy[0].get("Principal") != {"Service": "events.amazonaws.com"} or policy[0].get("Effect") != "Allow" or \
-                policy[0].get("Condition") != {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{REGION}:{account}:rule/{function}"}}:
-            found.append("somebody besides its schedule is allowed to call it")
+        service, condition = {
+            "check": ("events", {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{REGION}:{account}:rule/{function}"}}),
+            "phone": ("sns", {"StringEquals": {"AWS:SourceAccount": account}, "ArnLike": {"AWS:SourceArn": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}})}[kind]
+        if len(policy) != 1 or policy[0].get("Principal") != {"Service": f"{service}.amazonaws.com"} or policy[0].get("Effect") != "Allow" or \
+                policy[0].get("Condition") != condition:
+            found.append("somebody besides its schedule or its topic is allowed to call it")
     elif not absent(aws.get_policy, FunctionName=function):
         found.append("somebody outside the account, or a service, is allowed to call it")
     versions = [one["Version"] for one in pages(aws.list_versions_by_function, "Versions", FunctionName=function)]
@@ -122,6 +128,36 @@ def check_one(aws, name, kind, code):
     return found
 
 
+def readers(aws, name, account):
+    """Who gets the messages with the codes, and who may write there. Whoever subscribed before the rules went on would go on getting them."""
+    topic, found, more = f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses", [], {}
+    subscribed = []
+    while True:
+        page = aws["sns"].list_subscriptions_by_topic(TopicArn=topic, **more)
+        subscribed += page["Subscriptions"]
+        if not page.get("NextToken"):
+            break
+        more = {"NextToken": page["NextToken"]}
+    if sorted(one["Protocol"] for one in subscribed) != ["email", "lambda"] or \
+            [one["Endpoint"] for one in subscribed if one["Protocol"] == "lambda"] != [f"arn:aws:lambda:{REGION}:{account}:function:{name}-recovery-phone"]:
+        found.append(f"the restores' topic: {len(subscribed)} subscriptions, and it has to be the owner's mail and the function for the phone")
+    for one in subscribed:
+        held = aws["sns"].get_subscription_attributes(SubscriptionArn=one["SubscriptionArn"])["Attributes"] if one["SubscriptionArn"].startswith(topic) else {}
+        if held.get("PendingConfirmation") != "false" or held.get("ConfirmationWasAuthenticated") != "true":
+            found.append(f"the restores' topic: the {one['Protocol']} subscription isn't confirmed so that only a signed request ends it")
+    rules = [f"arn:aws:events:{REGION}:{account}:rule/{name}-restore-{tells}" for tells in TELLS]
+    policy = json.loads(aws["sns"].get_topic_attributes(TopicArn=topic)["Attributes"]["Policy"])["Statement"]
+    only = policy[0] if len(policy) == 1 else {}
+    if only.get("Effect") != "Allow" or only.get("Principal") != {"Service": "events.amazonaws.com"} or str(only.get("Action")).lower() != "sns:publish" or \
+            list(only.get("Condition") or {}) != ["ArnEquals"] or sorted(only["Condition"]["ArnEquals"].get("aws:SourceArn") or []) != rules:
+        found.append("the restores' topic: others than its four event rules are let in")
+    for rule in rules:
+        targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
+        if [one["Arn"] for one in targets] != [topic] or any(one.get(own) for one in targets for own in ("Input", "InputPath", "InputTransformer")):
+            found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded")
+    return found
+
+
 def check(aws, name, key):
     """key: what Terraform's output says of it."""
     found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, key["code"][kind])]
@@ -144,6 +180,7 @@ def check(aws, name, key):
     if not trust or any(s.get("Effect") != "Allow" or s.get("Principal") != {"Service": "ecs-tasks.amazonaws.com"} or s.get("Action") != "sts:AssumeRole" or
                         (s.get("Condition") or {}).get("StringEquals", {}).get("aws:SourceAccount") != account for s in trust):
         found.append(f"{key['runner']}: may be taken by others than the container service")
+    found += readers(aws, name, account)
     # a grant lets somebody use the key past its policy
     if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
         found.append("the key: is lent to somebody by a grant")
@@ -168,7 +205,7 @@ def main(arguments, client=None):
         return 2
     if client is None:
         import boto3
-        client = {name: boto3.client(name, region_name=REGION) for name in ("lambda", "iam", "kms")}
+        client = {name: boto3.client(name, region_name=REGION) for name in ("lambda", "iam", "kms", "sns", "events")}
     try:
         found = check(client, arguments[0], given)
     except Exception as error:
@@ -176,7 +213,7 @@ def main(arguments, client=None):
         return 1
     for line in found:
         print(f"FOUND: {line}")
-    print("Take the rules off, remove it, put them on and check again." if found else "The three functions are the reviewed ones, and nothing was put in beside them.")
+    print("Take the rules off, remove it, put them on and check again." if found else "The four functions are the reviewed ones, and nothing was put in beside them.")
     return 1 if found else 0
 
 

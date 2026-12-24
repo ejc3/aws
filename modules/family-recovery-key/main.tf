@@ -31,6 +31,7 @@ locals {
     handout  = local.handout_policy
     check    = local.check_policy
     practice = local.practice_policy
+    phone    = local.phone_policy
     operator = local.operator_policy
     key_end  = local.key_end_policy
   }
@@ -69,6 +70,10 @@ locals {
         PLACE         = jsonencode({ account = var.account_id, region = var.region, subnets = var.restores.subnets, security_groups = var.restores.security_groups })
       })
     }
+    phone = {
+      files    = { "phone.py" = file("${path.module}/phone.py"), "delivery.py" = file("${path.module}/../family-alerts/delivery.py") }
+      settings = { ENVIRONMENT = local.settings.ENVIRONMENT, TOPIC = local.topic_arn, SECRET = local.secret_name }
+    }
     check = {
       files = { "check.py" = file("${path.module}/check.py") }
       settings = {
@@ -90,6 +95,7 @@ locals {
     approver = "writes down what a person approved, and has no way to a session"
     handout  = "hands a restore's session to the one approved run"
     check    = "looks each hour whether the rules on the recovery key hold"
+    phone    = "sends the owner's phone what a restore's topic is told"
   }
 }
 
@@ -291,6 +297,40 @@ resource "aws_dynamodb_resource_policy" "table" {
 }
 
 # ------------------------------------------------------------------------------------------ the three functions
+resource "aws_secretsmanager_secret" "phone" {
+  provider                = aws.copies
+  name                    = local.secret_name
+  description             = "${var.name}: the Telegram bot and the owner's chat for what is told of a restore (JSON bot_token, chat_id). Value put in by hand (ejc3/aws README, \"Family recovery key\")."
+  recovery_window_in_days = 7
+  tags                    = local.tags
+}
+
+resource "aws_secretsmanager_secret_policy" "phone" {
+  provider            = aws.copies
+  secret_arn          = aws_secretsmanager_secret.phone.arn
+  policy              = local.secret_policy
+  block_public_policy = true
+  depends_on          = [aws_iam_role.function]
+}
+
+resource "aws_lambda_permission" "phone" {
+  provider       = aws.copies
+  statement_id   = "AllowTheTopic"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.function["phone"].function_name
+  principal      = "sns.amazonaws.com"
+  source_arn     = local.topic_arn
+  source_account = var.account_id
+}
+
+resource "aws_sns_topic_subscription" "phone" {
+  provider   = aws.copies
+  topic_arn  = local.topic_arn
+  protocol   = "lambda"
+  endpoint   = aws_lambda_function.function["phone"].arn
+  depends_on = [aws_lambda_permission.phone]
+}
+
 resource "aws_cloudwatch_log_group" "function" {
   provider          = aws.copies
   for_each          = toset(local.functions)
@@ -343,8 +383,8 @@ resource "aws_organizations_policy" "guard" {
   lifecycle {
     prevent_destroy = true
     precondition {
-      condition     = length(local.inside_rule) <= 8192
-      error_message = "The recovery key's guard must stay under this module's 8,192-character cap (Organizations allows 10,240)."
+      condition     = length(local.inside_rule) <= 9728
+      error_message = "The recovery key's guard must stay under this module's 9,728-character cap (Organizations allows 10,240)."
     }
   }
 }
@@ -370,6 +410,8 @@ resource "aws_organizations_policy_attachment" "rule" {
     aws_cloudwatch_metric_alarm.check,
     aws_cloudwatch_metric_alarm.check_silent,
     aws_ssm_parameter.statement,
+    aws_secretsmanager_secret_policy.phone,
+    aws_sns_topic_subscription.phone,
     aws_cloudwatch_event_target.check,
     aws_lambda_permission.check,
   ]

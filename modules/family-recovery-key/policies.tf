@@ -12,11 +12,13 @@ locals {
     handout  = "${local.prefix}-handout"
     check    = "${local.prefix}-check"
     practice = "${local.prefix}-practice"
+    phone    = "${local.prefix}-phone"
     operator = "${local.prefix}-operator"
     key_end  = "${local.prefix}-key-end"
   }
   role_arns    = { for k, name in local.roles : k => "arn:aws:iam::${var.account_id}:role/${name}" }
-  functions    = ["approver", "handout", "check"]
+  functions    = ["approver", "handout", "check", "phone"]
+  readers      = ["approver", "handout", "check"] # of the two tables
   function_log = { for f in local.functions : f => "${local.arn.logs}:log-group:/aws/lambda/${local.roles[f]}" }
   function_arn = { for f in local.functions : f => "${local.arn.lambda}:function:${local.roles[f]}" }
   # One writer each, so that neither function can change what the other wrote.
@@ -27,6 +29,11 @@ locals {
   # That the key opened something under them, for the release checks of the identity service (family-recovery-key-ready.tf).
   ready_name = "/family/${local.prefix}/ready"
   ready_arn  = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.ready_name}"
+
+  # The bot's token and the owner's chat, for what the restores' topic is told. Apart from the one of Family's other alarms, which the
+  # role that applies may change at any time.
+  secret_name = "${local.prefix}/telegram"
+  secret_arn  = "arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:${local.secret_name}-*"
 
   # The one task that may ask for a session, and where it runs (modules/family-restore-tasks).
   runner_role_arn = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
@@ -293,6 +300,29 @@ locals {
     ]
   })
 
+  # Carries the topic's messages to the owner's phone.
+  phone_actions = concat(["secretsmanager:GetSecretValue"], local.log_actions)
+  phone_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "TheBot", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = local.secret_arn },
+      { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.phone}:*" },
+      { Sid = "NothingElse", Effect = "Deny", NotAction = local.phone_actions, Resource = "*" },
+    ]
+  })
+  # Filled by the role that applies, before the rules are on. Only the function reads it.
+  secret_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyTheFunctionReadsIt"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["secretsmanager:BatchGetSecretValue", "secretsmanager:GetSecretValue"]
+      Resource  = "*"
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.phone } }
+    }]
+  })
+
   # Two roles for a person, taken only with credentials that a machine of the management account was given for that role. No
   # machine is named: a rebuilt one would then need this trust changed, which the rules refuse, just when a restore is needed.
   person_trust = jsonencode({
@@ -397,6 +427,28 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.runner_role_arn } }
       },
       {
+        # The topic calls it, and AWS's own services aren't bound by a rule like this one. Whoever else could, would write to the owner's phone in
+        # the recovery key's name.
+        Sid      = "NobodyCallsWhatWritesToThePhone"
+        Effect   = "Deny"
+        Action   = "lambda:Invoke*"
+        Resource = "${local.function_arn.phone}*"
+      },
+      {
+        # Nobody, the role that applies included: with another value in it, the codes would go to somebody else.
+        Sid      = "ThePhoneStaysTheOwners"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:*Rotat*", "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret", "secretsmanager:Put*", "secretsmanager:Update*"]
+        Resource = local.secret_arn
+      },
+      {
+        Sid       = "OnlyItsFunctionReadsTheBot"
+        Effect    = "Deny"
+        Action    = ["secretsmanager:BatchGetSecretValue", "secretsmanager:GetSecretValue"]
+        Resource  = local.secret_arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.phone } }
+      },
+      {
         Sid       = "OnlyTheFunctionWritesAnApproval"
         Effect    = "Deny"
         Action    = local.table_writes
@@ -431,7 +483,7 @@ locals {
         Effect    = "Deny"
         Action    = local.table_reads
         Resource  = values(local.table_arn)
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for f in local.functions : local.role_arns[f]] } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for f in local.readers : local.role_arns[f]] } }
       },
       {
         # Written after every look from the management account, with the role this repository applies with.

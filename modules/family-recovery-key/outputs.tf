@@ -31,7 +31,7 @@ output "watched" {
     roles = { restore = local.roles.restore, operator = local.roles.operator, key_end = local.roles.key_end } # taking one is told
     # Who uses the two functions and the two tables in the ordinary course. Anybody else, and every refused try, is told.
     callers = { (local.roles.approver) = [local.roles.operator], (local.roles.handout) = [var.restores.runner.role] }
-    tables  = [for f in local.functions : local.roles[f]]
+    tables  = [for f in local.readers : local.roles[f]]
     # The hourly look and each hand-out ask for this one change, which the rules refuse on purpose.
     look = { roles = [local.roles.check, local.roles.handout], log = "/aws/lambda/${local.roles.handout}", days = local.log_days }
     # what the names of all roles, functions, alarms, schedules, logs, tables and buckets of the two modules begin with

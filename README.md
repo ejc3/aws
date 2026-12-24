@@ -279,6 +279,8 @@ copies exists only while the two rules below are on:** the function has AWS refu
 | `family-<env>-recovery-handout` | the restore's task | checks which task asks, the approval, the code a person typed, what the task runs and that the rules hold, tells the owner, writes down the use, then answers with the session | write an approval |
 | `family-<env>-recovery-check` | a schedule, each hour | asks for a harmless change that the rules refuse, and looks for entries that no function wrote | change anything |
 
+| `family-<env>-recovery-phone` | the restores' topic | sends the owner's phone what the topic is told | anything else |
+
 The first two send their message before they write anything. If it isn't taken, nothing is approved and nothing handed out. (A wrong code is the other
 way round: it spends the approval first.)
 
@@ -295,12 +297,13 @@ root user, its apply role, and the role this repository applies with.
 | `family-<env>-recovery-key-guard` (service control policy, on the account) | open a copy with the key | the restore's role, with an approval |
 | | change the key's policy, lend it by a grant, take a grant back, or switch the key off | nobody |
 | | ask for the key's end | the role `family-<env>-recovery-key-end`, from an administration machine, 30 days ahead |
-| | change, delete or pass on the seven roles: the restore's, the one for practice, the three functions', the operator's, the one for the key's end | nobody |
-| | change, delete or replace the three functions, or put anything in front of them | nobody |
+| | change, delete or pass on the eight roles: the restore's, the one for practice, the four functions', the operator's, the one for the key's end | nobody |
+| | change, delete or replace the four functions, or put anything in front of them | nobody |
 | | call the function that approves | the role `family-<env>-recovery-operator`, from an administration machine |
 | | call the function that hands out | the restore's task role |
+| | call the one that writes to the phone, or change its secret | nobody: AWS's topic calls it, and it alone reads the secret |
 | | write an approval, or a use of one, also with the function's own role from anywhere else | the one function that writes each |
-| | read either table, delete it or reconfigure it | the three functions read them |
+| | read either table, delete it or reconfigure it | three of the functions read them |
 | | say how things stand (the parameters `/family/family-<env>-recovery/rules` and `/ready`) | the role this repository applies with |
 | | delete, mask or shorten the functions' logs, or write into them | the functions write them |
 | | change what starts the hourly look, or the alarms on it and on a refused try | nobody |
@@ -324,7 +327,8 @@ python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -j
 ```
 
 It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
-which Terraform doesn't show: another policy, trust or longer session, a grant, or somebody else who may take the role of the restore's task. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+which Terraform doesn't show: another policy, trust or longer session, a grant, somebody else who may take the role of the restore's task, or somebody else who gets the messages with
+the codes or may write them. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **Then say how things stand,** on the primary jumpbox with its own role. The hand-out and the release checks go by it, and refuse without it:
 
@@ -349,7 +353,9 @@ The switches are locals, so no value can be given by hand past either.
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
-1. Set `enabled` in a reviewed change and apply, the rules still off, and say `rules off` (above).
+1. Set `enabled` in a reviewed change and apply, the rules still off, and say `rules off` (above). Then fill `family-stage-recovery/telegram` with the command in
+   "Family staging's alarms", step 2, and that name after `--secret-id`. Once the rules are on nobody can, so a new token takes three applies. The owner confirms
+   the topic's mail with `--authenticate-on-unsubscribe true`.
 2. **Practice:** put made-up copies into the practice bucket, sealed to the practice key (both are in the output). Let a restore's task open one with purpose
    `practice`, and try each refusal: no approval, a used one, an ended one, one for another task, a wrong code, a program that wasn't accepted, another definition. Each
    sends a message, and so does each call that AWS refuses before a function runs (within minutes, from the account's records). Only "there is no
@@ -362,6 +368,10 @@ which reads staging's records from the moment this is on and tells the owner of 
 6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234'`, with the pull request that
    has the run's results. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
    results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
+
+An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
+`family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
+never the look of a message:** the bot is the one of Family's other alarms, so whoever has its token can write as it. The chat has to be the owner's alone.
 
 The alarms go to the topic `family-alerts` and its functions, which the copies' own rule keeps as they are ("Family key copies"). So that one is on first.
 

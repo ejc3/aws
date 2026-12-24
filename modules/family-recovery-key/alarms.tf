@@ -4,8 +4,8 @@
 
 resource "aws_cloudwatch_metric_alarm" "refused" {
   provider            = aws.copies
-  for_each            = toset(["approver", "handout"])
-  alarm_name          = "${local.roles[each.key]}-refused"
+  for_each            = { approver = "refused", handout = "refused", phone = "failed" }
+  alarm_name          = "${local.roles[each.key]}-${each.value}"
   alarm_description   = "The function that ${local.function_says[each.key]} refused somebody, or failed."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"

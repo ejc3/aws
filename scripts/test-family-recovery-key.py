@@ -47,9 +47,10 @@ decide = broker.decide
 
 KEY = f"arn:aws:kms:us-west-1:{ACCOUNT}:key/01234567-89ab-4cde-8123-456789abcdef"
 RESTORE = f"arn:aws:iam::{ACCOUNT}:role/family-stage-key-copies-restore"
-APPROVER, HANDOUT, CHECK, PRACTICE, OPERATOR, KEY_END = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-recovery-{r}" for r in ("approver", "handout", "check", "practice", "operator", "key-end"))
+APPROVER, HANDOUT, CHECK, PHONE, PRACTICE, OPERATOR, KEY_END = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-recovery-{r}" for r in ("approver", "handout", "check", "phone", "practice", "operator", "key-end"))
 RUNNER = f"arn:aws:iam::{ACCOUNT}:role/family-stage-restore-keys"  # the restore's task
-APPROVES, HANDS_OUT, LOOKS = (f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-stage-recovery-{f}" for f in ("approver", "handout", "check"))
+APPROVES, HANDS_OUT, LOOKS, SENDS = (f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-stage-recovery-{f}" for f in ("approver", "handout", "check", "phone"))
+BOT = f"arn:aws:secretsmanager:us-west-1:{ACCOUNT}:secret:family-stage-recovery/telegram-AbCdEf"
 APPROVALS, USES = (f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/family-stage-recovery-{t}" for t in ("approvals", "uses"))
 RULES = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/rules"
 READY = RULES.replace("/rules", "/ready")
@@ -60,7 +61,7 @@ RESTORES = {"cluster": "family-stage-restores", "vpc": "vpc-0123456789abcdef0", 
             "topic": "family-stage-restore-uses", "runner": {"family": "family-stage-restore-keys", "role": "family-stage-restore-keys", "containers": ["restore"]}}
 MANAGEMENT = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
 MACHINE = "arn:aws:ec2:us-west-1:444455556666:instance/i-0123456789abcdef0"
-ROLES = [RESTORE, APPROVER, HANDOUT, CHECK, PRACTICE, OPERATOR, KEY_END]
+ROLES = [RESTORE, APPROVER, HANDOUT, CHECK, PHONE, PRACTICE, OPERATOR, KEY_END]
 HERE = [ADMIN, *ROLES, RUNNER, copies.COPIER, copies.PURGE, copies.WATCH, *IN_ACCOUNT]
 ANYWHERE = [*HERE, MANAGEMENT, *[o for o in OTHERS if o not in IN_ACCOUNT]]
 OAEP = {"kms:EncryptionAlgorithm": "RSAES_OAEP_SHA_256"}
@@ -76,7 +77,7 @@ def render():
         "operator_role_arn": MANAGEMENT, "restores": RESTORES,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
-    names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "practice_policy", "practice_key_policy", "person_trust", "operator_policy",
+    names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "phone_policy", "secret_policy", "practice_policy", "practice_key_policy", "person_trust", "operator_policy",
              "key_end_policy", "inside_rule", "outside_rule"]
     expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names)
                   + ", tables = { for name, policy in local.table_policy : name => jsondecode(policy) }, sessions = local.sessions, purposes = keys(local.sessions)"
@@ -223,6 +224,7 @@ class RecoveryKeyTests(unittest.TestCase):
                                   ("ecs:DescribeTasks", A_TASK), ("ecs:DescribeTaskDefinition", "*"), ("ec2:DescribeNetworkInterfaces", "*"), ("ssm:GetParameter", RULES), ("sns:Publish", TOPIC),
                                   ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*"),
                                   *((call, taken) for call in ("sts:AssumeRole", "sts:SetSourceIdentity") for taken in (RESTORE, PRACTICE))]),
+            PHONE: ("phone", [("secretsmanager:GetSecretValue", BOT)]),
             CHECK: ("check", [("dynamodb:Scan", APPROVALS), ("dynamodb:Scan", USES), ("ssm:GetParameter", RULES), ("ssm:GetParameter", READY), ("ssm:PutParameter", READY), ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*")]),
         }
         asked = {pair for _, pairs in may.values() for pair in pairs} | {("ssm:PutParameter", RULES), ("sts:AssumeRole", KEY_END), ("sns:Publish", TOPIC + "2"), ("ecs:DescribeTasks", A_TASK.replace("stage", "prod"))}
@@ -231,7 +233,7 @@ class RecoveryKeyTests(unittest.TestCase):
             for action, resource in sorted(asked):
                 got = decide(mine, who, action, resource=resource, extra=here)
                 self.assertEqual(got == "Allow", (action, resource) in pairs, (name, action, resource, got))
-            for other in ("approver", "handout", "check"):
+            for other in ("approver", "handout", "check", "phone"):
                 self.assertEqual(decide(mine, who, "logs:PutLogEvents", resource=log % (ACCOUNT, other)) == "Allow", other == name)
             for action in ("kms:Decrypt", "s3:GetObject", "dynamodb:DeleteItem", "dynamodb:UpdateItem", "lambda:InvokeFunction", "iam:PassRole", "ssm:DeleteParameter", "sns:Subscribe"):
                 self.assertEqual(decide(mine, who, action, resource="*"), "Deny", (name, action))
@@ -261,7 +263,7 @@ class RecoveryKeyTests(unittest.TestCase):
                 for form in (function, function + ":any"):
                     for action in ("InvokeFunction", "InvokeFunctionUrl", "InvokeAsync"):
                         self.assertEqual(decide(rule, who, f"lambda:{action}", resource=form), "NoGrant" if who == caller else "Deny", (who, action))
-            for function in (APPROVES, HANDS_OUT, LOOKS):
+            for function in (APPROVES, HANDS_OUT, LOOKS, SENDS):
                 for form in (function, function + ":any"):
                     for action in ("UpdateFunctionCode", "UpdateFunctionConfiguration", "AddPermission", "RemovePermission", "DeleteFunction", "CreateFunctionUrlConfig",
                                    "PutFunctionEventInvokeConfig", "UpdateFunctionEventInvokeConfig", "PublishVersion", "CreateAlias", "PutRuntimeManagementConfig", "PutFunctionConcurrency"):
@@ -307,15 +309,31 @@ class RecoveryKeyTests(unittest.TestCase):
                     self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=statement + "2"), "NoGrant")
 
     def test_the_functions_logs_stay_and_only_they_write_there(self):
-        for name in ("approver", "handout", "check"):
+        for name in ("approver", "handout", "check", "phone"):
             log = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-recovery-{name}"
             for who in HERE:
                 for action in ("DeleteLogGroup", "DeleteLogStream", "PutRetentionPolicy", "AssociateKmsKey", "PutDataProtectionPolicy", "PutTransformer"):
                     for form in (log, f"{log}:*"):
                         self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=form), "Deny", (who, action))
                     self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=f"{log.replace('recovery', 'other')}:*"), "NoGrant")
-                self.assertEqual(decide(self.r["inside_rule"], who, "logs:PutLogEvents", resource=f"{log}:log-stream:x"), "NoGrant" if who in (APPROVER, HANDOUT, CHECK) else "Deny", who)
+                self.assertEqual(decide(self.r["inside_rule"], who, "logs:PutLogEvents", resource=f"{log}:log-stream:x"), "NoGrant" if who in (APPROVER, HANDOUT, CHECK, PHONE) else "Deny", who)
                 self.assertEqual(decide(self.r["inside_rule"], who, "logs:FilterLogEvents", resource=f"{log}:*"), "NoGrant")
+
+    def test_the_way_to_the_owners_phone_is_the_topics_alone_and_nobody_turns_it(self):
+        rule = self.r["inside_rule"]
+        for who in HERE:
+            for form in (SENDS, SENDS + ":$LATEST"):
+                for action in ("InvokeFunction", "InvokeAsync", "InvokeFunctionUrl"):
+                    self.assertEqual(decide(rule, who, f"lambda:{action}", resource=form), "Deny", (who, action))
+            for action in ("PutSecretValue", "UpdateSecret", "UpdateSecretVersionStage", "DeleteSecret", "PutResourcePolicy", "DeleteResourcePolicy", "RotateSecret", "CancelRotateSecret"):
+                self.assertEqual(decide(rule, who, f"secretsmanager:{action}", resource=BOT), "Deny", (who, action))  # the role that applies included
+                self.assertEqual(decide(rule, who, f"secretsmanager:{action}", resource=BOT.replace("family-stage-recovery", "family-alerts")), "NoGrant")
+            for policy in (rule, self.r["secret_policy"]):
+                self.assertEqual(decide(policy, who, "secretsmanager:GetSecretValue", resource=BOT), "NoGrant" if who == PHONE else "Deny", who)
+            self.assertEqual(decide(rule, who, "secretsmanager:DescribeSecret", resource=BOT), "NoGrant")  # Terraform's
+        # who calls it is AWS's topic, which an organization rule doesn't bind: its permission names that one topic
+        main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
+        self.assertRegex(re.search(r'resource "aws_lambda_permission" "phone" \{(.*?)\n\}', main, re.S)[1], r"source_arn\s+= local\.topic_arn\n\s+source_account = var\.account_id")
 
     def test_the_hourly_look_stays_and_the_change_it_asks_for_is_the_rules_to_refuse(self):
         rule = self.r["inside_rule"]
@@ -338,7 +356,7 @@ class RecoveryKeyTests(unittest.TestCase):
                 self.assertEqual(decide(self.r["outside_rule"], who, action, resource=resource), "NoGrant", (who, action))
         for rule in ("inside_rule", "outside_rule"):
             self.assertEqual({s["Effect"] for s in self.r[rule]["Statement"]}, {"Deny"})
-        self.assertLessEqual(self.r["inside_size"], 8192)  # AWS allows 10,240
+        self.assertLessEqual(self.r["inside_size"], 9728)  # AWS allows 10,240
         self.assertLessEqual(self.r["outside_size"], 5120)
 
     def test_the_rule_on_the_key_reaches_that_key_of_the_one_account(self):
@@ -366,8 +384,8 @@ class RecoveryKeyTests(unittest.TestCase):
         delivery = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(delivery)
         text = (ROOT / "modules/family-recovery-key/alarms.tf").read_text()
-        self.assertEqual(sorted(re.findall(r'^  alarm_name\s+= "(.*)"$', text, re.M)), ["${local.roles.check}-${each.key}", "${local.roles.check}-silent", "${local.roles[each.key]}-refused"])
-        alarms = {"approver-refused", "handout-refused", "check-silent", *(f"check-{key}" for key in re.findall(r"^    (\w+)\s+= \{ metric = ", text, re.M))}
+        self.assertEqual(sorted(re.findall(r'^  alarm_name\s+= "(.*)"$', text, re.M)), ["${local.roles.check}-${each.key}", "${local.roles.check}-silent", "${local.roles[each.key]}-${each.value}"])
+        alarms = {"check-silent", *(f"{kind}-{end}" for kind, end in re.findall(r'(\w+) = "(\w+)"', re.search(r"for_each\s+= \{ approver.*\}", text)[0])), *(f"check-{key}" for key in re.findall(r"^    (\w+)\s+= \{ metric = ", text, re.M))}
         self.assertEqual(alarms, set(delivery.RECOVERY_KEY))
         # that nobody looks is told by Lambda's own numbers, which nobody else can write
         silent = text[text.index('"check_silent"'):]
@@ -383,10 +401,10 @@ class RecoveryKeyTests(unittest.TestCase):
             body = re.search(r'resource "aws_organizations_policy" "%s" \{(.*?)\n\}' % name, main, re.S)[1]
             self.assertRegex(body, r"\n  content\s+= local\.%s\n" % rule)
         policies = re.search(r"\n  role_policies = \{(.*?)\n  \}", main, re.S)[1]
-        self.assertEqual(dict(re.findall(r"(\w+)\s+= local\.(\w+)", policies)), {r: f"{r}_policy" for r in ("restore", "approver", "handout", "check", "practice", "operator", "key_end")})
+        self.assertEqual(dict(re.findall(r"(\w+)\s+= local\.(\w+)", policies)), {r: f"{r}_policy" for r in ("restore", "approver", "handout", "check", "phone", "practice", "operator", "key_end")})
         attached = re.search(r'resource "aws_organizations_policy_attachment" "rule" \{(.*?)\n\}', main, re.S)[1]
         for first in ("aws_dynamodb_resource_policy.table", "aws_iam_role_policy.all", "aws_kms_alias.recovery", "aws_lambda_function.function",
-                      "aws_cloudwatch_metric_alarm.refused", "aws_cloudwatch_metric_alarm.check", "aws_cloudwatch_event_target.check", "aws_lambda_permission.check", "aws_ssm_parameter.statement"):
+                      "aws_cloudwatch_metric_alarm.refused", "aws_cloudwatch_metric_alarm.check", "aws_cloudwatch_event_target.check", "aws_lambda_permission.check", "aws_ssm_parameter.statement", "aws_sns_topic_subscription.phone", "aws_secretsmanager_secret_policy.phone"):
             self.assertIn(first, attached)
         for kind, name in (("aws_kms_key", "recovery"), ("aws_dynamodb_table", "table"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy", "outsiders"), ("terraform_data", "one_key")):
             self.assertIn("prevent_destroy = true", re.search(r'resource "%s" "%s" \{(.*?)\n\}' % (kind, name), main, re.S)[1], (kind, name))
@@ -399,7 +417,7 @@ class RecoveryKeyTests(unittest.TestCase):
         whole = main + (ROOT / "modules/family-recovery-key/alarms.tf").read_text()
         for word in ("aws_lambda_function_event_invoke_config", "aws_kms_grant", "function_url", "dead_letter_config"):
             self.assertNotIn(word, whole)  # a result kept anywhere would hold a session
-        self.assertEqual(whole.count('resource "aws_lambda_permission"'), 1)  # the schedule's, for the hourly look alone
+        self.assertEqual(whole.count('resource "aws_lambda_permission"'), 2)  # the schedule's for the hourly look, and the topic's for the phone
         self.assertIn('function_name = aws_lambda_function.function["check"].function_name\n  principal     = "events.amazonaws.com"', whole)
 
 
@@ -413,7 +431,7 @@ class Hold(unittest.TestCase):
     REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused",
                 "test_practice_takes_the_role_that_opens_made_up_copies_only", "test_while_the_rules_do_not_hold_no_real_copy_is_opened", "test_a_program_accepted_again_after_the_rules_went_on_counts",
                 "test_a_definition_that_is_not_the_reviewed_one_is_refused", "test_the_request_has_to_be_among_what_was_signed", "test_the_real_caller_check_names_the_task",
-                "test_a_runner_s_role_that_somebody_else_may_take_is_found")
+                "test_a_runner_s_role_that_somebody_else_may_take_is_found", "test_whoever_else_gets_the_codes_or_writes_there_is_found", "test_a_code_that_comes_after_its_end_is_not_shown")
     TOLD = "test_the_restore_s_role_and_what_guards_the_copies"
     OFF = {"enabled": False, "practised": None, "rules_on": False, "lifted": None}
     PRACTISED = {"on": "2026-12-24", "in": "#1234"}
@@ -505,6 +523,7 @@ class Hold(unittest.TestCase):
         root = Path(tmp)
         (root / "scripts").mkdir()
         shutil.copytree(ROOT / "modules/family-recovery-key", root / "modules/family-recovery-key", ignore=shutil.ignore_patterns(".terraform*"))
+        shutil.copytree(ROOT / "modules/family-alerts", root / "modules/family-alerts", ignore=shutil.ignore_patterns(".terraform*"))  # whose delivery.py the phone's function has
         shutil.copytree(ROOT / ".github/workflows", root / ".github/workflows")
         shutil.copy(ROOT / "family-recovery-key.tf", root)
         for script in ("check", "say"):  # which the module's tests load

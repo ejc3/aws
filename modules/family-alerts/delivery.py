@@ -25,6 +25,7 @@ KEY_COPIES = {
 RECOVERY_KEY = {
     "approver-refused": "A request to approve the use of the recovery key was refused, or failed",
     "handout-refused": "A request to use the recovery key was refused, or failed",
+    "phone-failed": "A message about a restore did not reach the owner's phone. The mail has it",
     "check-off": "The rules around the recovery key are off",
     "check-found": "Something around the recovery key is not as it has to be, or can't be told",
     "check-silent": "Nobody has checked the rules around the recovery key for 3 hours",
