@@ -166,6 +166,14 @@ class SimulatorListeners(unittest.TestCase):
             self.assertEqual((result.returncode, calls), (3, []))
             self.assertIn("its check has not ended: https://example.com/", result.stdout)
 
+    def test_a_mac_registered_again_while_its_check_waits_gets_its_own_name_back(self):
+        # The waiting check asks for the Mac by that label: without it, it never finds the Mac, and no other is started.
+        for status in ("queued", "in_progress"):
+            waits = [check("macrun-unit-06", label, None, status=status) for label in ("ios-simulator", "ios-fast")]
+            result, calls = self.run_script(self.without("ios-simulator", "ios-fast", own=()), checks=waits)
+            self.assertEqual((result.returncode, calls), (3, [add(940, "macrun-unit-06")]), status)
+            self.assertIn("its check has not ended: https://example.com/", result.stdout)
+
     def test_a_wrong_label_goes_at_once_while_another_waits(self):
         runners = self.without("ios-simulator")
         runners[1] = runner(703, "mini-3", "ios-simulator", "ios-fast", "ios-pool")

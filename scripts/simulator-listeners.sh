@@ -102,17 +102,18 @@ ready() {
   IFS=$'\t' read -r _ state recent url < <(awk -F'\t' -v t="mac ready $name $label" '$1 == t { print; exit }' <<<"$checks") || true
   [[ $state == success && $recent == true ]] && return 0
   waiting=1
-  if [[ $state == running ]]; then
-    echo "   $name: no $label yet, its check has not ended: $url"
-    return 1
-  fi
-  [[ -z $state || $state == success ]] || echo "   $name: its last check for $label ended in $state: $url"
-  # The check asks for the Mac by a label with its own name.
+  # The check asks for the Mac by a label with its own name. First of all: a Mac registered again while its check waits has
+  # lost it, and that check would never find it.
   if [[ ",$labels," != *",$name,"* && $named != *" $name "* ]]; then
     act "$name: add its own name as a label" -X POST "orgs/$CI_ORG/actions/runners/$id/labels" -f "labels[]=$name" \
       || stop "$name could not be given its own name as a label"
     named+="$name "
   fi
+  if [[ $state == running ]]; then
+    echo "   $name: no $label yet, its check has not ended: $url"
+    return 1
+  fi
+  [[ -z $state || $state == success ]] || echo "   $name: its last check for $label ended in $state: $url"
   act "$name: no $label yet, check it first" -X POST "$CHECK/dispatches" -f ref=main -f "inputs[runner]=$name" -f "inputs[label]=$label" \
     || stop "the check of $name for $label could not be started"
   return 1
