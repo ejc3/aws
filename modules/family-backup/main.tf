@@ -70,7 +70,6 @@ output "recovery" {
     }
     ledger = var.ledger_name == null ? null : {
       primary_table_arn = aws_dynamodb_table.ledger[0].arn
-      key_secret_arn    = aws_secretsmanager_secret.ledger_key[0].arn
     }
   }
 }

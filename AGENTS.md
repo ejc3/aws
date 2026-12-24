@@ -2111,6 +2111,19 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
   in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
   `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
+- **Lights' receipts by email** (`lights-receipts.tf` staging, `lights-receipts-prod.tf` production): a person forwards a
+  receipt to their own address, Email Routing hands it to the site's Worker, the Worker keeps the raw mail in R2 and calls
+  a parser Lambda through an `AWS_IAM` function URL. Each site has its own of all of it: `receipts+<token>` to
+  `lights-stage`, `lights-receipts+<token>` to `lights-prod`, both on dolphin-labs.dev; functions `lights-receipts-stage`
+  and `lights-receipts-prod`; buckets `lights-receipts` and `lights-receipts-prod` (raw mail gone at 90 days at the latest);
+  each Worker's key invokes its own function only. Production has two switches: `local.lights_prod_receipts_enabled`
+  (on: the function, grant, deploy variable and alarms) and `local.lights_prod_receipts_routed` (on: the mail rule and
+  the four settings; refused without the first). Until routed, Cloudflare refuses `lights-receipts+...` as any unknown
+  address. dolphin-labs' `lights-receipts.yml` deploys the code (role `dolphin-labs-lights-receipts`, both functions;
+  `LIGHTS_RECEIPTS_FUNCTION_PROD` names production's). Order: apply; that workflow deploys the real code to production's
+  function (run it by hand once the variable appears); a one-line pull request turns routed on (refused
+  while the function reports the stand-in's hash); apply; `scripts/workers-prod-secrets.sh lights` after a deploy; mail
+  a real receipt as the proof (the header of `lights-receipts-prod.tf`).
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
@@ -2365,7 +2378,7 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   and two in `nextjs-dev-fcvm-parity.tf`; members' sessions deny `sts:AssumeRole` and every app pointer
   (`OwnerOnlyApplyPointers` in `nextjs-ct-user-data.tf`, one statement for all of them).
 - **Family staging without the apply role** (`family-stage-operator-roles.tf`): `family-stage-read` looks (service, rollouts,
-  digests, logs); `family-stage-release` registers task definitions of the family `family` and points that one service at
+  digests, logs, CloudWatch's numbers and alarms); `family-stage-release` registers task definitions of the family `family` and points that one service at
   them, which reaches staging's secrets, database and mail indirectly. Both trust nextjs-dev-role, granted by `nextjs-dev-fcvm-parity.tf` and
   denied to members. Use `family-terraform` for reviewed applies only.
 - **Staging host (optional):** a remote-managed tunnel whose token goes into the app's account as `<app>/nonprod/tunnel`, one
@@ -2644,6 +2657,20 @@ README "Family key locks" says what they are for, the order to apply them in and
 - **Tests,** in `drift.yml`: `scripts/test-family-key-locks.py` decides each request against the rendered policies,
   offline, and `modules/family-key-locks/tests` holds mocked plans.
 
+### The key of Family's production database (family-production-database-key.tf, modules/family-database-key)
+
+README "Family production database key" has the order and the checks.
+
+- **Never add a statement for the account's root, and never a refusal of use to "everybody but".** The first would let any administrator of
+  the account give himself the key. The second would stop RDS as well, as AWS warns, and with it the database.
+- **RDS needs `CreateGrant` and `DescribeKey`** from the role that makes or restores a database, and five more for a copy of a snapshot (AWS,
+  "Authorizing use of a customer managed key" and "Required permissions for copying encrypted snapshots"). Both roles have them through
+  RDS alone. A new role that restores is named in the module, in review.
+- **Never rename, delete or make again the role this repository applies with there.** The key would not know the new one, and only AWS Support
+  could then change its policy. The rule refuses the deletion, and a change of that role by anybody but itself.
+- **Tests,** in `drift.yml`: `scripts/test-family-database-key.py` decides each request against the rendered policies, offline, and the
+  module's mocked plans.
+
 ### The copies of Family's keys (family-key-copies.tf, modules/family-key-copies)
 
 README "Family key copies" says what they are, the order and the checks after an apply.
@@ -2652,7 +2679,8 @@ README "Family key copies" says what they are, the order and the checks after an
   `deletions/<due>/<state>/<target>/...`. `canary/` is the watcher's own. Nothing may be written anywhere else, because nothing would
   end it there.
 - **Whatever a restore needs has to be written again within 11 days,** the `serves` object too: the service writes a new one after
-  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped.
+  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped. One exception: a generation's
+  newest `serves`, which holds no key, stays as long as the generation has a whole set.
 - **A changed lock counts for new objects only.** An object keeps the lock it came with, and nobody can shorten that. So a
   longer lock by mistake breaks the 37-day promise for whatever was written under it: never raise it above 10 days without
   the design changing first.
@@ -2660,8 +2688,34 @@ README "Family key copies" says what they are, the order and the checks after an
   name theirs the same way. An account has one federation provider for an issuer, so staging uses the broker's.
 - **S3 can require a new name (`s3:if-none-match`), but not SHA-256 in particular:** there is no condition key for the
   checksum's kind. It only refuses a locked object without any checksum.
-- **Tests,** in `drift.yml`: `scripts/test-family-key-copies.py` decides each request against the rendered policies,
+- **`purge.py` and `watch.py` were written apart and share nothing.** Never let one import the other or a common file: a mistake in
+  a shared rule would be in both. A test runs one after the other over the same bucket and has them agree.
+- **The watcher looks for lifecycle at 28 days, not 24.** S3 rounds a rule's days up to the next midnight, for the object and again
+  for the version behind its marker, and comes some time later. So a 21-day rule that works ends a version when it is 23 to 24 days old
+  at the earliest.
+- **A manifest stands for a whole set.** Both functions go by its name alone, so the service writes none for a set in which a key
+  couldn't be opened yet.
+- **Tests,** in `drift.yml`: `modules/family-key-copies/tests/test_ending.py` runs both functions, `scripts/test-family-key-copies.py` decides each request against the rendered policies,
   offline, and `modules/family-key-copies/tests` holds mocked plans.
+
+### The key that opens those copies (family-recovery-key.tf, modules/family-recovery-key)
+
+README "Family recovery key" has the table of what nobody can do any more, the order, and how a reviewed change lifts the rules.
+
+- **Never call the approval function to see whether it works, and never take a session** unless a person asked for a restore
+  or a proof on staging. A session goes into the environment and nowhere else.
+- **It isn't switched on before the part that tells the owner of each use** (the reader in `family-watch-accounts.tf` learns this key and the
+  staging account). Today nobody would be told.
+- **The two rules bind the role this repository applies with.** A plan that changes the key's policy, one of the four roles, the
+  function or the approvals' table plans cleanly and fails when applied. It takes three applies: the rules off, the change, the rules on.
+- **The function has no destination, no queue and no permission for a service to call it.** Lambda would put a session into
+  a stored result.
+- **The weekly drill isn't here yet** (KEY-COPIES.md, step 5). Its task must not get a session in its start call: whoever may
+  describe the task could read it. It gets the approval's id and fetches the session once. For that the function has to know its
+  caller: a function URL with IAM sign-in, the task's id and its image compared with the task it started, and one more rule on
+  who may pass the task's role. A direct call has to stay refused then, since a caller could write the URL's fields by hand.
+- **Tests,** in `drift.yml`: `scripts/test-family-recovery-key.py` decides each request against the rendered policies, offline,
+  `modules/family-recovery-key/tests/test_approver.py` runs the function, and the mocked plans are beside it.
 
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
 

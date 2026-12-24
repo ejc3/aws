@@ -20,6 +20,7 @@
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with, the checks' accounts and App Review's address; the load refuses any
 # other name.
+# family (Worker family-stage) is Terraform's alone too (family-directory-site.tf): its Access token for the directory, and nothing else.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
@@ -35,7 +36,7 @@ MANAGED_CONTAINER="" # set: workers-stage/SITE/terraform exists too (Terraform w
 case "$SITE" in
   dolphin-films) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID ;;
   dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;
-  lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
+  family | lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
   *) SOURCE_ACCOUNT="" ;;
 esac
 
@@ -84,6 +85,8 @@ try:
 except (ValueError, TypeError, KeyError):
     sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
 ') || exit 1
+elif [[ "$SITE" == family ]]; then
+  OUT_OF_BAND="" # there is no container that anybody fills by hand
 else
   OUT_OF_BAND=$(read_or_say "workers-stage/$SITE") || exit 1
 fi
@@ -137,7 +140,7 @@ JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKI
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
-    if not os.environ[label] and label == "MANAGED":
+    if not os.environ[label] and (label == "MANAGED" or sys.argv[1] == "family"):
         continue
     try:
         d = json.loads(os.environ[label])
@@ -188,6 +191,9 @@ if sys.argv[1] == "lights-mcp":
     missing = required.difference(merged)
     if missing:
         sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
+if sys.argv[1] == "family":
+    if set(merged) != {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}:
+        sys.exit("workers-stage/family/terraform must hold both halves of the token for the directory, and nothing else (family-directory-site.tf)")
 if sys.argv[1] == "family-identity":
     # The federation signing key, the others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside

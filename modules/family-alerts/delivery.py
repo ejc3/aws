@@ -6,7 +6,23 @@ import os
 import re
 import urllib.request
 
+# What ends the copies of Family's encryption keys on time (modules/family-key-copies). Late means days, not minutes.
+KEY_COPIES = {
+    "quiet": "The key service has gone quiet. While it is silent, its other alarms can't tell",
+    "deletion-late": "A household's or person's deletion is more than an hour late",
+    "deletion-late-seen": "A household's or person's deletion is more than an hour late, by the records of the copies",
+    "wipe-owed": "The lock of a deleted key has not been wiped everywhere",
+    "lock-faults": "A lock on an encryption key is missing or doesn't fit. It has to be repaired within 11 days",
+    "key-waits": "Somebody has been waiting for a new encryption key for more than 10 minutes",
+    "not-copied": "Changes to the encryption keys have not been copied for more than 10 minutes",
+    "overdue": "A copy of the encryption keys is still there after the day it had to be gone. Deleted data may be readable past 37 days",
+    "no-daily-set": "No daily copy of the encryption keys for 26 hours. If the keys are lost, the last copy lasts 20 days",
+    "lifecycle": "The second way of ending old key copies is not working. The first still is, unless another alarm says so",
+    "purge-silent": "Old copies of the encryption keys are not being deleted",
+    "watch-silent": "Nobody can tell whether old copies of the encryption keys are being deleted",
+}
 CATEGORIES = {
+    **{f"family-{environment}-key-copies-{name}": words for environment in ("stage", "prod") for name, words in KEY_COPIES.items()},
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
     "family-staging-backup-stale": "The database's backup is old, or nothing is checking it",
@@ -15,10 +31,16 @@ CATEGORIES = {
     **{f"family-{env}-{name}": words for env in ("staging", "prod") for name, words in (
         ("task-stopped", "A server task stopped"),
         ("memory", "A server is over 60 percent of its memory"),
+        ("memory-sync", "The sync server is over 60 percent of its memory"),
+        ("sync-connections", "The sync server is near the point for the next size: about 30 households are connected at once"),
+        ("cpu", "The database has been over 80 percent busy for 15 minutes"),
+        ("storage", "The database has under 4 GB of disk left. When the disk is full, nothing can be saved"),
+        ("connections", "The database has nearly as many connections open as it allows"),
         ("deployment-failed", "A release failed"),
         ("slot-lag", "The database's replication slot is far behind"),
         ("wal-disk", "The database's log is filling its disk"),
         ("code-not-sent", "A sign-in code could not be sent"),
+        ("push-refused", "Apple is refusing notifications to people's phones"),
     )},
     **{f"family-backup-dump-overdue-{region}": f"Database dump past its deletion date ({region})"
        for region in ("us-west-1", "us-west-2")},

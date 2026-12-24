@@ -76,14 +76,18 @@ class AccessTests(unittest.TestCase):
     def test_no_other_access_application_in_the_stack_names_this_host(self):
         apps = re.findall(r'^resource "%s" "(\w+)" \{\n(.*?)^\}' % ACCESS, code(EVERYTHING), re.M | re.S)
         naming = [name for name, body in apps if "family_identity_stage_hostname" in body or "family-identity-stage" in body]
-        self.assertEqual(sorted(naming), ["family_identity_stage_federation", "family_identity_stage_host"])
+        self.assertEqual(sorted(naming), ["family_directory_server", "family_directory_site", "family_identity_stage_federation", "family_identity_stage_host"])
 
     def test_the_check_token_opens_this_hostname_alone(self):
         policy = block(TF, POLICY, "family_identity_stage_check")
         self.assertIn('decision         = "non_identity"', policy)
         self.assertEqual(re.findall(r"token_id = (\S+)", policy), [TOKEN + ".id"])
         self.assertEqual(code(EVERYTHING).count(TOKEN + ".id"), 1)
-        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_check.id"), 1)
+        # on the host, and on those for a few of its own paths (family-directory-access.tf, family-directory-site.tf)
+        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_check.id"), 3)
+        for file, name in (("family-identity-stage.tf", "family_identity_stage_host"), ("family-directory-access.tf", "family_directory_server"),
+                           ("family-directory-site.tf", "family_directory_site")):
+            self.assertIn(("family_identity_stage_check", "4"), policies(block((ROOT / file).read_text(), ACCESS, name)))
 
 
 class GitHubTests(unittest.TestCase):
