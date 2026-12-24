@@ -324,7 +324,7 @@ python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -j
 ```
 
 It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
-which Terraform doesn't show: another policy, trust or longer session, a grant. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+which Terraform doesn't show: another policy, trust or longer session, a grant, or somebody else who may take the role of the restore's task. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **Then say how things stand,** on the primary jumpbox with its own role. The hand-out and the release checks go by it, and refuse without it:
 
@@ -374,7 +374,8 @@ call '{"op": "accept", "program": "runner", "definition": "<the task definition'
 ```
 
 Each acceptance stays as a record, with its time and reason, and the same program can be accepted again. For a `trial` one counts after a day, so that a
-strange one can still be taken back. `practice` and a real restore don't wait.
+strange one can still be taken back. `practice` doesn't wait, and neither does a real restore, which can't lose a day: the message about its approval then
+says first that the program was accepted today.
 
 Then start the restore. When it asks for an approval, it shows the task, the restore's id and the new pair. Approve exactly that:
 

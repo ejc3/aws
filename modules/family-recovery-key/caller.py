@@ -35,7 +35,7 @@ def send(url, headers):
     """The answer's status and body. A redirect is not followed, so the signature goes nowhere else."""
     opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
     try:
-        with opener.open(urllib.request.Request(url, data=BODY, headers=headers, method="POST"), timeout=10) as answer:
+        with opener.open(urllib.request.Request(url, data=BODY, headers=headers, method="POST"), timeout=5) as answer:
             return answer.status, answer.read(65536)
     except urllib.error.HTTPError as error:
         return error.code, b""

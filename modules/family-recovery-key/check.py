@@ -7,7 +7,8 @@ in the tables for entries that no function could have written yet.
 It knows one rule of the two: the account's. The one on the key itself can't be tried from in here, since the account's refuses first; that
 one of them was taken off is told by family-watch.tf.
 
-It changes nothing, and has no message of its own. What it found goes into its log as numbers, without an id or a code, and alarms.tf tells
+If the rules don't hold, it takes away the statement that the release checks read, should an apply have left it. While they do, they refuse it
+that. It changes nothing else, and has no message of its own. What it found goes into its log as numbers, without an id or a code, and alarms.tf tells
 the owner: that the rules are off, and that something is wrong, each on its own and again every hour, so that the one never hides the other.
 
 Asked with {"tables_after": <seconds>} it looks at the tables alone, and says how many entries are strange or later than that moment
@@ -57,6 +58,18 @@ def rules_hold(logs, settings):
             return True
         raise RuntimeError(f"the change was refused for another reason ({code_of(error) or type(error).__name__})") from None
     return False
+
+
+def take_back(ssm, settings):
+    """The release checks must not read that the key opened something under rules that are gone."""
+    try:
+        stands = "opened" in ssm.get_parameter(Name=settings["READY"])["Parameter"]["Value"]
+    except Exception as error:
+        if code_of(error) == "ParameterNotFound":
+            return
+        raise
+    if stands:
+        ssm.put_parameter(Name=settings["READY"], Type="String", Overwrite=True, Value=json.dumps({"v": 1, "being": "looked at"}))
 
 
 def everything(dynamodb, table):
@@ -110,7 +123,13 @@ def look(clients, settings, now):
         if says == "off" and hold:
             found.append("the rules hold, and are said to be off: only practice is handed out")
     except Exception as error:
+        hold = None
         found.append(f"whether the rules hold can't be told: {error}")
+    try:
+        if hold is False:
+            take_back(clients["ssm"], settings)
+    except Exception as error:
+        found.append(f"the release checks may still read that all is well ({code_of(error) or type(error).__name__})")
     try:
         odd = strangers(clients["dynamodb"], settings, now + SLACK)
         if odd:

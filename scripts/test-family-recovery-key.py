@@ -52,6 +52,7 @@ RUNNER = f"arn:aws:iam::{ACCOUNT}:role/family-stage-restore-keys"  # the restore
 APPROVES, HANDS_OUT, LOOKS = (f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-stage-recovery-{f}" for f in ("approver", "handout", "check"))
 APPROVALS, USES = (f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/family-stage-recovery-{t}" for t in ("approvals", "uses"))
 RULES = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/rules"
+READY = RULES.replace("/rules", "/ready")
 TOPIC = f"arn:aws:sns:us-west-1:{ACCOUNT}:family-stage-restore-uses"
 MADE_UP_KEY, MADE_UP = KEY.replace("0123", "7777"), f"arn:aws:s3:::family-stage-recovery-practice-{ACCOUNT}"
 A_TASK = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task/family-stage-restores/" + "a" * 32
@@ -222,9 +223,9 @@ class RecoveryKeyTests(unittest.TestCase):
                                   ("ecs:DescribeTasks", A_TASK), ("ecs:DescribeTaskDefinition", "*"), ("ec2:DescribeNetworkInterfaces", "*"), ("ssm:GetParameter", RULES), ("sns:Publish", TOPIC),
                                   ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*"),
                                   *((call, taken) for call in ("sts:AssumeRole", "sts:SetSourceIdentity") for taken in (RESTORE, PRACTICE))]),
-            CHECK: ("check", [("dynamodb:Scan", APPROVALS), ("dynamodb:Scan", USES), ("ssm:GetParameter", RULES), ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*")]),
+            CHECK: ("check", [("dynamodb:Scan", APPROVALS), ("dynamodb:Scan", USES), ("ssm:GetParameter", RULES), ("ssm:GetParameter", READY), ("ssm:PutParameter", READY), ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*")]),
         }
-        asked = {pair for _, pairs in may.values() for pair in pairs} | {("sts:AssumeRole", KEY_END), ("sns:Publish", TOPIC + "2"), ("ecs:DescribeTasks", A_TASK.replace("stage", "prod"))}
+        asked = {pair for _, pairs in may.values() for pair in pairs} | {("ssm:PutParameter", RULES), ("sts:AssumeRole", KEY_END), ("sns:Publish", TOPIC + "2"), ("ecs:DescribeTasks", A_TASK.replace("stage", "prod"))}
         for who, (name, pairs) in may.items():
             mine = self.r[f"{name}_policy"]
             for action, resource in sorted(asked):
@@ -232,7 +233,7 @@ class RecoveryKeyTests(unittest.TestCase):
                 self.assertEqual(got == "Allow", (action, resource) in pairs, (name, action, resource, got))
             for other in ("approver", "handout", "check"):
                 self.assertEqual(decide(mine, who, "logs:PutLogEvents", resource=log % (ACCOUNT, other)) == "Allow", other == name)
-            for action in ("kms:Decrypt", "s3:GetObject", "dynamodb:DeleteItem", "dynamodb:UpdateItem", "lambda:InvokeFunction", "iam:PassRole", "ssm:PutParameter", "sns:Subscribe"):
+            for action in ("kms:Decrypt", "s3:GetObject", "dynamodb:DeleteItem", "dynamodb:UpdateItem", "lambda:InvokeFunction", "iam:PassRole", "ssm:DeleteParameter", "sns:Subscribe"):
                 self.assertEqual(decide(mine, who, action, resource="*"), "Deny", (name, action))
         self.assertEqual(decide(self.r["function_trust"], "lambda.amazonaws.com", "sts:AssumeRole"), "Allow")
         for who in ANYWHERE:
@@ -324,6 +325,9 @@ class RecoveryKeyTests(unittest.TestCase):
                                      ("events:DisableRule", started), ("events:DeleteRule", started), ("events:PutRule", started), ("events:RemoveTargets", started)):
                 self.assertEqual(decide(rule, who, action, resource=resource), "Deny", (who, action))
                 self.assertEqual(decide(rule, who, action, resource=resource.replace("recovery", "other")), "NoGrant")
+            self.assertEqual(decide(rule, who, "cloudwatch:PutMetricData", extra={"cloudwatch:namespace": "Family/RecoveryKey"}), "Deny", who)
+            self.assertEqual(decide(rule, who, "cloudwatch:PutMetricData", extra={"cloudwatch:namespace": "Family/Backup"}), "NoGrant")
+        self.assertEqual(decide(rule, CHECK, "ssm:PutParameter", resource=READY), "Deny")  # its right to take the statement away works only without the rules
         log = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-recovery-handout:*"
         self.assertEqual((decide(self.r["check_policy"], CHECK, "logs:PutRetentionPolicy", resource=log), decide(rule, CHECK, "logs:PutRetentionPolicy", resource=log)), ("Allow", "Deny"))
 
@@ -406,7 +410,8 @@ class Hold(unittest.TestCase):
     BY_THE_RULES = ("test_aws_refuses_practice_everything_real", "test_aws_refuses_a_restores_task_an_approval", "test_aws_refuses_what_hands_out_a_new_approval", "test_aws_refuses_what_approves_the_restores_role")
     REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused",
                 "test_practice_takes_the_role_that_opens_made_up_copies_only", "test_while_the_rules_do_not_hold_no_real_copy_is_opened", "test_a_program_accepted_again_after_the_rules_went_on_counts",
-                "test_a_definition_that_is_not_the_reviewed_one_is_refused", "test_the_request_has_to_be_among_what_was_signed", "test_the_real_caller_check_names_the_task")
+                "test_a_definition_that_is_not_the_reviewed_one_is_refused", "test_the_request_has_to_be_among_what_was_signed", "test_the_real_caller_check_names_the_task",
+                "test_a_runner_s_role_that_somebody_else_may_take_is_found")
     TOLD = "test_the_restore_s_role_and_what_guards_the_copies"
     OFF = {"enabled": False, "practised": None, "rules_on": False, "lifted": None}
     PRACTISED = {"on": "2026-12-24", "in": "#1234"}
@@ -483,6 +488,10 @@ class Hold(unittest.TestCase):
                 says.append(f"{env}: the rules are off and nothing says for which reviewed change")
             if key["rules_on"] and key["lifted"]:
                 says.append(f"{env}: the rules are on and off at once")
+        # Accepting and approving are still a machine's role to do, the one that applies as well. Staging may be built and practised with that;
+        # production waits until the owner's own sign-in is what calls the function (README).
+        by_a_machine = "ec2:SourceInstanceARN" in (root / "modules/family-recovery-key/policies.tf").read_text()
+        says += [f"{env}: not before the owner's own sign-in approves" for env, key in settings.items() if env != "stage" and by_a_machine and key.get("enabled")]
         if any(key.get("enabled") or key.get("rules_on") or key.get("practised") for key in settings.values()):
             says += cls.missing(root)
         return says
@@ -496,6 +505,8 @@ class Hold(unittest.TestCase):
         shutil.copytree(ROOT / "modules/family-recovery-key", root / "modules/family-recovery-key", ignore=shutil.ignore_patterns(".terraform*"))
         shutil.copytree(ROOT / ".github/workflows", root / ".github/workflows")
         shutil.copy(ROOT / "family-recovery-key.tf", root)
+        for script in ("check", "say"):  # which the module's tests load
+            shutil.copy(ROOT / f"scripts/family-recovery-key-{script}.py", root / "scripts")
         return root
 
     PROOFS = staticmethod(lambda names, how="pass", of="RecoveryKeyTests": f"import unittest\nclass {of}(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main(verbosity=2, buffer=True)\n")
@@ -542,6 +553,15 @@ class Hold(unittest.TestCase):
             for settings in (dict(enabled=True, rules_on=True, practised=self.PRACTISED), dict(enabled=True, practised=self.PRACTISED, lifted='"#1235"')):
                 self.set(root, **settings)
                 self.assertEqual(self.problems(root), [], settings)
+
+    def test_production_waits_for_the_owners_own_sign_in(self):
+        with tempfile.TemporaryDirectory(prefix="family-recovery-key-hold-") as tmp:
+            root = self.copy(tmp)
+            self.with_all_proofs(root)
+            file = root / "family-recovery-key.tf"
+            text = (ROOT / "family-recovery-key.tf").read_text().replace("stage", "prod")
+            file.write_text(re.sub(r"^(      enabled\s+= )false", r"\1true", text, flags=re.M))
+            self.assertEqual(self.problems(root), ["prod: not before the owner's own sign-in approves"])
 
     def test_each_proof_that_is_missing_holds_it(self):
         with tempfile.TemporaryDirectory(prefix="family-recovery-key-hold-") as tmp:

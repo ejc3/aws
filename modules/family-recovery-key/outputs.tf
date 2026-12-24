@@ -10,6 +10,7 @@ output "recovery_key" {
     handout        = local.function_arn.handout # what a restore's task may call (modules/family-restore-tasks)
     account        = var.account_id
     practice       = { arn = aws_kms_key.practice.arn, public_key_pem = data.aws_kms_public_key.practice.public_key_pem, bucket = local.practice_bucket }
+    runner         = var.restores.runner.role # the restore's task: who is asking is told by its role's sessions, so nobody else may take it
     # each role as reviewed: who may take it and what it may, for the check after the rules go on
     roles      = { for kind, policy in local.role_policies : local.roles[kind] => { trust = contains(local.functions, kind) ? local.function_trust : local.trusts[kind].by, policy = policy } }
     admin_role = var.admin_role_arn

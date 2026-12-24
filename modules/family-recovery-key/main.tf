@@ -78,6 +78,7 @@ locals {
         USES        = aws_dynamodb_table.table["uses"].name
         KEY         = local.key_arn
         RULES       = local.rules_name
+        READY       = local.ready_name
         LOG_GROUP   = aws_cloudwatch_log_group.function["handout"].name
         KEPT_DAYS   = tostring(local.log_days)
         EXPECTED    = var.practised ? "on" : "off" # before that there are no rules to miss
@@ -320,7 +321,7 @@ resource "aws_lambda_function" "function" {
   handler          = "${each.key}.handler"
   architectures    = ["arm64"]
   memory_size      = 256
-  timeout          = 30
+  timeout          = 60 # a hand-out asks ten things of AWS, and running out after the use is written spends the approval
   filename         = data.archive_file.function[each.key].output_path
   source_code_hash = data.archive_file.function[each.key].output_base64sha256
   tags             = local.tags

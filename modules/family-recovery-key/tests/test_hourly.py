@@ -32,12 +32,24 @@ class Aws:
         self.account.accept()
         self.said, self.refusal, self.asked, self.unread = self.rules("on"), Failed("AccessDeniedException", BY_A_RULE), [], None
 
+    ready = '{"v": 1, "opened": "2027-01-05T10:30:00Z"}'
+
     @staticmethod
     def rules(state, **changed):
         return {"v": 1, "environment": "stage", "account": "111122223333", "key": SETTINGS["key"], "rules": state,
                 "since": "2027-01-05T10:00:00Z" if state == "on" else None, "written_at": "2027-01-05T10:05:00Z", **changed}
 
+    def put_parameter(self, Name, Type, Overwrite, Value):
+        assert (Name, Type, Overwrite) == ("/example/ready", "String", True)
+        if self.refusal:
+            raise Failed("AccessDeniedException")
+        self.ready = Value
+
     def get_parameter(self, Name):
+        if Name == "/example/ready":
+            if isinstance(self.ready, Exception):
+                raise self.ready
+            return {"Parameter": {"Value": self.ready}}
         assert Name == "/example/rules"
         if isinstance(self.said, Exception):
             raise self.said
@@ -57,7 +69,7 @@ class Aws:
         return {"Items": rows[at:at + 1], **({"LastEvaluatedKey": at + 1} if at + 1 < len(rows) else {})}
 
     def look(self, expected="on", now=NOW):
-        settings = {"ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "KEY": SETTINGS["key"], "RULES": "/example/rules", "LOG_GROUP": "/aws/lambda/example-handout",
+        settings = {"ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "KEY": SETTINGS["key"], "RULES": "/example/rules", "READY": "/example/ready", "LOG_GROUP": "/aws/lambda/example-handout",
                     "KEPT_DAYS": "365", "APPROVALS": "approvals", "USES": "uses", "EXPECTED": expected}
         return check.look({"ssm": self, "logs": self, "dynamodb": self}, settings, now)
 
@@ -78,6 +90,20 @@ class HourlyTests(unittest.TestCase):
     def test_a_change_that_goes_through_is_found(self):
         self.aws.refusal = None
         self.found("don't hold", off=True)
+
+    def test_the_releases_statement_goes_with_the_rules_also_if_an_apply_left_it(self):
+        self.aws.look()
+        self.assertIn("opened", self.aws.ready)  # they hold: it isn't touched
+        self.aws.refusal = Failed("ThrottlingException")
+        self.aws.look()
+        self.assertIn("opened", self.aws.ready)  # nobody can tell
+        self.aws.refusal = None
+        self.aws.look()
+        self.assertEqual(json.loads(self.aws.ready), {"v": 1, "being": "looked at"})
+        self.aws.ready = Failed("ParameterNotFound")
+        self.assertEqual(len(self.aws.look()[1]), 1)  # the rules' own statement, and nothing about this
+        self.aws.ready = Failed("AccessDeniedException")
+        self.found("the release checks may still read", off=True)
 
     def test_a_refusal_for_another_reason_tells_nothing(self):
         for error in (Failed("AccessDeniedException", "no identity-based policy allows the logs:PutRetentionPolicy action"), Failed("ThrottlingException"), TimeoutError("x"),
@@ -138,7 +164,7 @@ class HourlyTests(unittest.TestCase):
     def run_handler(self, event):
         boto3 = types.ModuleType("boto3")
         boto3.client = lambda name: self.aws
-        settings = {"ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "KEY": SETTINGS["key"], "RULES": "/example/rules", "LOG_GROUP": "/aws/lambda/example-handout",
+        settings = {"ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "KEY": SETTINGS["key"], "RULES": "/example/rules", "READY": "/example/ready", "LOG_GROUP": "/aws/lambda/example-handout",
                     "KEPT_DAYS": "365", "APPROVALS": "approvals", "USES": "uses", "EXPECTED": "on"}
         with mock.patch.dict(sys.modules, boto3=boto3), mock.patch.dict(os.environ, settings), mock.patch("time.time", lambda: NOW), contextlib.redirect_stdout(io.StringIO()) as out:
             return check.handler(event, None), out.getvalue()

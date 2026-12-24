@@ -21,7 +21,7 @@ ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-
 # What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
 SETTINGS = {
     "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
-    "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "RULES", "USES"},
+    "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "READY", "RULES", "USES"},
     "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEPT_DAYS", "KEY", "LOG_GROUP", "PLACE", "PRACTICE_ROLE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
 }
 
@@ -60,7 +60,7 @@ def absent(call, **asked):
 def same(variables, name, kind, account):
     """Whether a function is told what the reviewed one is. Who may ask, for what and from where is compared by the plan, which reads it too."""
     expected = {"ENVIRONMENT": {"family-stage": "stage", "family-prod": "production"}[name], "ACCOUNT": account,
-                "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules",
+                "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules", "READY": f"/family/{name}-recovery/ready",
                 "RESTORE_ROLE": f"arn:aws:iam::{account}:role/{name}-key-copies-restore", "PRACTICE_ROLE": f"arn:aws:iam::{account}:role/{name}-recovery-practice", "LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365",
                 "CLUSTER": f"arn:aws:ecs:{REGION}:{account}:cluster/{name}-restores", "TOPIC": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}
     return set(variables) == SETTINGS[kind] and all(variables[key] == value for key, value in expected.items() if key in variables)
@@ -138,6 +138,12 @@ def check(aws, name, key):
         # A longer one is a sign that somebody took a session while the rules were off, which could still be going.
         if held["MaxSessionDuration"] != 3600 or held.get("PermissionsBoundary"):
             found.append(f"{role}: its sessions may be longer than an hour, or it has a boundary")
+    # The hand-out knows a task by its role's session, which is named after it. Whoever else could take that role could name one like a task.
+    trust = aws["iam"].get_role(RoleName=key["runner"])["Role"]["AssumeRolePolicyDocument"]["Statement"]
+    account = key["arn"].split(":")[4]
+    if not trust or any(s.get("Effect") != "Allow" or s.get("Principal") != {"Service": "ecs-tasks.amazonaws.com"} or s.get("Action") != "sts:AssumeRole" or
+                        (s.get("Condition") or {}).get("StringEquals", {}).get("aws:SourceAccount") != account for s in trust):
+        found.append(f"{key['runner']}: may be taken by others than the container service")
     # a grant lets somebody use the key past its policy
     if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
         found.append("the key: is lent to somebody by a grant")
@@ -149,7 +155,7 @@ def reviewed(text, name):
     try:
         given = json.loads(text)
         key, codes = given["arn"], given["code"]
-        good = sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
+        good = re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
     except (ValueError, KeyError, TypeError):
         return None
     return given if good else None

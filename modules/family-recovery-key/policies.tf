@@ -279,13 +279,15 @@ locals {
 
   # Each hour, whether the rules really hold: it asks for one harmless change that its own rights allow and the rules refuse, and looks
   # for entries in the two tables that no function wrote.
-  check_actions = concat(["dynamodb:Scan", "logs:PutRetentionPolicy", "ssm:GetParameter"], local.log_actions)
+  check_actions = concat(["dynamodb:Scan", "logs:PutRetentionPolicy", "ssm:GetParameter", "ssm:PutParameter"], local.log_actions)
   check_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       { Sid = "WhatStandsInTheTables", Effect = "Allow", Action = "dynamodb:Scan", Resource = values(local.table_arn) },
       { Sid = "TheChangeThatIsRefused", Effect = "Allow", Action = "logs:PutRetentionPolicy", Resource = [local.function_log.handout, "${local.function_log.handout}:*"] },
-      { Sid = "WhetherTheRulesAreOn", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.rules_arn },
+      { Sid = "WhatIsSaid", Effect = "Allow", Action = "ssm:GetParameter", Resource = [local.rules_arn, local.ready_arn] },
+      # To take it away once the rules are gone. While they are on, they refuse this.
+      { Sid = "TheReleasesStatement", Effect = "Allow", Action = "ssm:PutParameter", Resource = local.ready_arn },
       { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.check}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.check_actions, Resource = "*" },
     ]
@@ -453,6 +455,14 @@ locals {
         Action    = "logs:PutLogEvents"
         Resource  = "${local.arn.logs}:log-group:/aws/lambda/${local.prefix}-*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for f in local.functions : local.role_arns[f]] } }
+      },
+      {
+        # A number from somebody else would keep the alarm quiet that nobody looks. The look prints its own, which needs no such right.
+        Sid       = "NobodyElseReportsForIt"
+        Effect    = "Deny"
+        Action    = "cloudwatch:PutMetricData"
+        Resource  = "*"
+        Condition = { StringEquals = { "cloudwatch:namespace" = "Family/RecoveryKey" } }
       },
       {
         # The hourly look, what starts it, and the alarms on it and on a refused try.
