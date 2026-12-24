@@ -151,8 +151,33 @@ class HandOutTests(unittest.TestCase):
         self.account.statement = Account.rules("on", "2027-01-05T12:00:00Z")
         self.refused(self.account.ask(code), "none")
 
-    def test_while_the_rules_are_off_only_a_trial(self):
-        self.refused(self.account.ask("ABCDEFGW", purpose="restore"))
+    def test_while_the_rules_are_off_only_practice_which_takes_another_role(self):
+        self.account.statement = Account.rules("off", None)
+        self.refused(self.account.ask(self.account.approve()))
+        code = self.account.approve(purpose="practice")
+        (self.account.folder / "session-practice.json").write_text((self.account.folder / "session-trial.json").read_text())
+        self.assertEqual(self.account.ask(code, purpose="practice")["status"], "ok")
+        self.assertEqual(self.account.assumed[-1]["RoleArn"], SETTINGS["practice_role"])
+
+    def test_the_statement_says_on_and_the_change_goes_through_so_nothing_happens(self):
+        code = self.account.approve()
+        self.account.change = "goes through"
+        self.refused(self.account.ask(code))
+        self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_the_check_cannot_tell_so_nothing_happens(self):
+        code = self.account.approve()
+        self.account.change = "denied"
+        with self.assertRaisesRegex(RuntimeError, "another reason"):
+            self.account.ask(code)
+        self.assertEqual((self.account.assumed, self.account.dynamodb.items["uses"]), ([], {}))
+
+    def test_accepted_rules_on_accepted_again_then_handed_out(self):
+        self.account.statement = Account.rules("on", "2027-01-05T11:30:00Z")
+        code = self.account.approve(now=NOW)
+        self.refused(self.account.ask(code))
+        self.account.accept(now=NOW - 60, why="the rules are on now")
+        self.assertEqual(self.account.ask(code)["status"], "ok")
 
     def test_no_policy_or_too_long_a_policy_refuses(self):
         code = self.account.approve()
@@ -173,9 +198,10 @@ class HandOutTests(unittest.TestCase):
         self.assertIn("spent", self.account.messages[-1])
 
     def test_a_refusal_that_cannot_be_told_fails_the_call(self):
+        self.account.statement = Account.rules("off", None)
         self.account.silent = True
         with self.assertRaises(Exception):
-            self.account.ask("ABCDEFGW", purpose="restore")
+            self.account.ask("ABCDEFGW")
 
     def test_another_code_cannot_be_put_to_a_signed_question(self):
         code = self.account.approve()

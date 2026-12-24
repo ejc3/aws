@@ -52,11 +52,15 @@ class ApproverTests(unittest.TestCase):
         self.account.tasks[TASK]["containers"][0]["imageDigest"] = "sha256:" + "1" * 64
         self.refused(event, "not accepted")
 
-    def test_the_owner_accepts_a_program_again_and_the_newer_time_counts(self):
-        self.account.accept(now=NOW - 7200)
-        self.account.accept(now=NOW - 60)
-        made, = [i["made"]["N"] for i in self.account.dynamodb.items["approvals"].values()]
-        self.assertEqual(int(made), int(NOW - 60))
+    def test_each_acceptance_is_a_line_with_when_and_why_and_none_is_written_over(self):
+        self.account.accept(now=NOW - 7200, why="first")
+        self.account.accept(now=NOW - 60, why="after the rules changed")
+        self.assertIn("why: after the rules changed", self.account.messages[-1])
+        lines = sorted((entry, i["why"]["S"]) for (_, entry), i in self.account.dynamodb.items["approvals"].items())
+        self.assertEqual(lines, [(f"accepted#{int(NOW - 7200):010d}", "first"), (f"accepted#{int(NOW - 60):010d}", "after the rules changed")])
+        for why in ("", "two\nlines", "x" * 201, None):
+            with self.assertRaisesRegex(approver.Refused, "why"):
+                self.account.accept(why=why)
 
     def test_nothing_is_written_if_the_message_is_not_taken(self):
         self.account.silent = True

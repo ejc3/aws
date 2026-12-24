@@ -72,7 +72,7 @@ def strangers(dynamodb, settings, now):
     for item in everything(dynamodb, settings["APPROVALS"]):
         try:
             about, entry = item["about"]["S"], item["entry"]["S"]
-            ours = (about.startswith("image#") and entry in ("accepted", "withdrawn")) or (about.startswith("task#") and entry.startswith("approval#"))
+            ours = (about.startswith("image#") and (entry.startswith("accepted#") or entry == "withdrawn")) or (about.startswith("task#") and entry.startswith("approval#"))
             found += not ours or number(item, "made") > now + SLACK
         except (KeyError, TypeError, ValueError):
             found += 1

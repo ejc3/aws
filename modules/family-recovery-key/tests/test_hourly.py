@@ -104,7 +104,7 @@ class HourlyTests(unittest.TestCase):
         self.aws.account.ask(self.aws.account.approve())
         later, tables = {"N": str(int(NOW) + 3600)}, self.aws.account.dynamodb.items
         approval = next(item for item in tables["approvals"].values() if item["entry"]["S"].startswith("approval#"))
-        accepted = next(item for item in tables["approvals"].values() if item["entry"]["S"] == "accepted")
+        accepted = next(item for item in tables["approvals"].values() if item["entry"]["S"].startswith("accepted#"))
         use = next(item for item in tables["uses"].values() if "how" in item)
         line, asked = (next(item for item in tables["uses"].values() if item["id"]["S"].startswith(kind)) for kind in ("restore#", "request#"))
         for table, item in (("approvals", {**approval, "made": later}), ("approvals", {**accepted, "made": later}), ("approvals", {**approval, "entry": {"S": "accepted"}}), ("approvals", {"about": {"S": "x"}, "entry": {"S": "x"}}),

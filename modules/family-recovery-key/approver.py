@@ -2,8 +2,8 @@
 program, and approving one run of it. It gives no session and has no right to take one.
 
 The owner calls it, signed in as themselves:
-  {"op": "accept",   "program": "runner", "definition": "<task definition ARN with its revision>", "digest": "sha256:..."}
-  {"op": "withdraw", ...the same three}
+  {"op": "accept",   "program": "runner", "definition": "<task definition ARN with its revision>", "digest": "sha256:...", "why": "..."}
+  {"op": "withdraw", ...the first three}
   {"op": "approve",  "task": "<task ARN>", "purpose": "trial", "restore": "<id>", "environment": "stage", "pair": 2}
 
 Each sends its message first: if that isn't taken, nothing is written. An approval's message carries a code that the answer to
@@ -18,7 +18,9 @@ import re
 import secrets
 import uuid
 
-PURPOSES = ("trial", "restore")
+# "practice" opens made-up things only, by a role of its own (handout.py)
+PURPOSES = ("practice", "trial", "restore")
+WHY = re.compile(r"[^\r\n]{1,200}")
 # No I, L, O, 0 or 1; the last of eight is a check of the other seven, so that a slip of the finger doesn't spend an approval.
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -68,27 +70,37 @@ def put_once(table, name, item):
     table.put_item(TableName=name, Item=item, ConditionExpression="attribute_not_exists(about)")
 
 
+def accepted_lines(clients, settings, about):
+    """The times a program was accepted, newest last, and whether it was taken back."""
+    entries = sorted(i["entry"]["S"] for i in clients.dynamodb.query(
+        TableName=settings["approvals"], ConsistentRead=True, KeyConditionExpression="about = :a",
+        ExpressionAttributeValues={":a": {"S": about}})["Items"])
+    return [e for e in entries if e.startswith("accepted#")], "withdrawn" in entries
+
+
 def image(event, settings, clients, now, entry):
+    """Each acceptance is a line of its own, with when and why; none is written over. Taking one back is for good."""
     program = the_program(event, settings["programs"])
     definition, digest = need(event, "definition", DEFINITION), need(event, "digest", DIGEST)
     if definition.split("/")[1].split(":")[0] != settings["programs"][program]["family"]:
         raise Refused("that definition is another program's")
     about = image_about(program, definition, digest)
-    if entry == "accepted" and clients.dynamodb.get_item(
-            TableName=settings["approvals"], Key={"about": {"S": about}, "entry": {"S": "withdrawn"}}, ConsistentRead=True).get("Item"):
-        raise Refused("it was withdrawn, which is for good")
-    word = "accepted" if entry == "accepted" else "withdrawn: it is never accepted again"
-    clients.publish(f"Family recovery key ({settings['environment']}): a program was {word}.\n{program}\n{definition}\n{digest}")
-    line = {"about": {"S": about}, "entry": {"S": entry}, "made": {"N": str(int(now))}}
+    line = {"about": {"S": about}, "made": {"N": str(int(now))}}
+    said = f"{program}\n{definition}\n{digest}"
     if entry == "accepted":
-        # written over when accepted again: what was accepted before the rules went on doesn't count after, and the owner says it anew
-        clients.dynamodb.put_item(TableName=settings["approvals"], Item=line)
-        return {"done": entry}
+        why = need(event, "why", WHY)
+        if accepted_lines(clients, settings, about)[1]:
+            raise Refused("it was withdrawn, which is for good")
+        line["entry"], line["why"] = {"S": f"accepted#{int(now):010d}"}, {"S": why}
+        word, said = "accepted", f"{said}\nwhy: {why}"
+    else:
+        line["entry"], word = {"S": "withdrawn"}, "withdrawn: it is never accepted again"
+    clients.publish(f"Family recovery key ({settings['environment']}): a program was {word}.\n{said}")
     try:
         put_once(clients.dynamodb, settings["approvals"], line)
     except Exception as error:
         if clients.code_of(error) == "ConditionalCheckFailedException":
-            raise Refused(f"it is {entry} already") from None
+            raise Refused("that line is there already") from None
         raise
     return {"done": entry}
 
@@ -98,7 +110,7 @@ def approve(event, settings, clients, now):
     restore = need(event, "restore", RESTORE)
     purpose, environment, pair = event.get("purpose"), event.get("environment"), event.get("pair")
     if purpose not in PURPOSES:
-        raise Refused("the purpose is trial or restore")
+        raise Refused("the purpose is practice, trial or restore")
     if environment != settings["environment"]:
         raise Refused(f"this is {settings['environment']}")
     if type(pair) is not int or not 2 <= pair <= 999999:
@@ -119,10 +131,8 @@ def approve(event, settings, clients, now):
         raise Refused("the task's image can't be told")
     digest = digests.pop()
     about = image_about(program, definition, digest)
-    entries = {i["entry"]["S"] for i in clients.dynamodb.query(
-        TableName=settings["approvals"], ConsistentRead=True, KeyConditionExpression="about = :a",
-        ExpressionAttributeValues={":a": {"S": about}})["Items"]}
-    if entries != {"accepted"}:
+    times, withdrawn = accepted_lines(clients, settings, about)
+    if not times or withdrawn:
         raise Refused("this program is not accepted, or was withdrawn")
     approval, code = uuid.uuid4().hex, new_code()
     # one record for each task and purpose, which this function alone writes over: an earlier code is dead the moment a later one

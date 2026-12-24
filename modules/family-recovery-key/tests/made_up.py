@@ -20,9 +20,11 @@ DEFINITION = "arn:aws:ecs:us-west-1:111122223333:task-definition/example-restore
 DIGEST = "sha256:" + "0" * 64
 ROLE = "arn:aws:iam::111122223333:role/example-task"
 KEY = "arn:aws:kms:us-west-1:111122223333:key/00000000-0000-0000-0000-000000000000"
-PROGRAMS = {"runner": {"family": "example-restore-keys", "role": ROLE, "containers": ["restore"], "purposes": ["trial"]}}
+PROGRAMS = {"runner": {"family": "example-restore-keys", "role": ROLE, "containers": ["restore"], "purposes": ["practice", "trial"]}}
 SETTINGS = {"environment": "stage", "approvals": "approvals", "uses": "uses", "cluster": "example-cluster", "programs": PROGRAMS,
             "role": "arn:aws:iam::111122223333:role/example-restore", "key": KEY, "rules": "/example/rules",
+            "log_group": "/aws/lambda/example-recovery-handout", "kept_days": "365",
+            "practice_role": "arn:aws:iam::111122223333:role/example-practice",
             "place": {"account": "111122223333", "region": "us-west-1", "subnets": ["subnet-made-up"], "security_groups": ["sg-made-up"]}}
 
 
@@ -97,10 +99,12 @@ class Account:
     code_of = staticmethod(lambda error: getattr(error, "code", None))
 
     def __init__(self):
-        self.dynamodb, self.ecs, self.ssm, self.sts, self.ec2 = Tables(), self, self, self, self
+        self.dynamodb, self.ecs, self.ssm, self.sts, self.ec2, self.logs = Tables(), self, self, self, self, self
         self.groups = ["sg-made-up"]
+        # what becomes of the harmless change: "refused" by an organization rule, "goes through", or "denied" for another reason
+        self.change = "refused"
         self.messages, self.assumed, self.silent = [], [], False
-        self.statement = self.rules("off", None)
+        self.statement = self.rules("on", "2027-01-01T00:00:00Z")
         self.tasks = {arn: self.task_of(arn) for arn in (TASK, OTHER)}
         self.definition = {"taskRoleArn": ROLE}
         self.folder = Path(tempfile.mkdtemp())
@@ -123,6 +127,15 @@ class Account:
         if self.silent:
             raise Failed("InternalError")
         self.messages.append(message)
+
+    def put_retention_policy(self, logGroupName, retentionInDays):
+        assert (logGroupName, retentionInDays) == ("/aws/lambda/example-recovery-handout", 365)
+        if self.change == "goes through":
+            return
+        error = Failed("AccessDeniedException")
+        error.response = {"Error": {"Code": "AccessDeniedException"}}
+        error.args = ("an explicit deny in a service control policy" if self.change == "refused" else "not allowed",)
+        raise error
 
     def describe_tasks(self, cluster, tasks):
         assert cluster == "example-cluster"
@@ -149,12 +162,12 @@ class Account:
     def owner(self, event, now=NOW):
         return approver.answer(event, SETTINGS, self, now, lambda _line: None)
 
-    def accept(self, now=NOW - 3600):
-        self.owner({"op": "accept", "program": "runner", "definition": DEFINITION, "digest": DIGEST}, now)
+    def accept(self, now=NOW - 3600, why="example reason"):
+        self.owner({"op": "accept", "program": "runner", "definition": DEFINITION, "digest": DIGEST, "why": why}, now)
 
-    def approve(self, task=TASK, now=NOW, restore="r_example"):
+    def approve(self, task=TASK, now=NOW, restore="r_example", purpose="trial"):
         """Approves, and returns the code from the message that went."""
-        self.owner({"op": "approve", "task": task, "purpose": "trial", "restore": restore, "environment": "stage", "pair": 2}, now)
+        self.owner({"op": "approve", "task": task, "purpose": purpose, "restore": restore, "environment": "stage", "pair": 2}, now)
         return re.search(r"CODE: (\w{8})", self.messages[-1]).group(1)
 
     def ask(self, code, task=TASK, now=NOW, purpose="trial", settings=SETTINGS, who=None):

@@ -1,6 +1,9 @@
 """Hands a session of the recovery key's restore role to the one task a person approved, once (dolphin-labs
 docs/family/RESTORE-RUNNER.md, "The recovery key"). It can't make an approval: it has no right to write one.
 
+For "trial" and "restore" it goes on only while the organization's rules are on: the statement says so, and it has itself just
+been refused one harmless change. "practice" takes another role, which can open nothing real.
+
 A restore's task calls it: {"purpose": "trial", "code": "ABCDEFGH", "caller": {...}}
 It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, wrong, refused.
 """
@@ -15,6 +18,7 @@ import re
 
 import approver
 import caller
+import check
 
 SESSION = 3600
 LASTS = approver.LASTS
@@ -70,11 +74,6 @@ def rules(clients, settings, now):
     except Exception:
         pass
     raise Refused("the statement about the rules is missing or does not read")
-
-
-def entries(clients, table, about):
-    return clients.dynamodb.query(TableName=table, ConsistentRead=True, KeyConditionExpression="about = :a",
-                                  ExpressionAttributeValues={":a": {"S": about}})["Items"]
 
 
 def used(clients, settings, key):
@@ -151,9 +150,15 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         arn = caller_task(event["caller"], purpose, function_arn, now)
     except caller.Refused as no:
         raise Refused(f"who is calling: {no}") from None
-    since = rules(clients, settings, now)
-    if since is None and purpose != "trial":
-        raise Refused("while the rules are off only a trial is handed out")
+    # practice opens nothing real, so it doesn't ask about the rules; anything else only while they are on
+    since = None
+    if purpose == "practice":
+        if not settings.get("practice_role"):
+            raise Refused("there is no role to practise with")
+    else:
+        since = rules(clients, settings, now)
+        if since is None:
+            raise Refused("while the rules are off only practice is handed out")
 
     # the one record for this task and purpose: there is nothing older to fall back to
     approval = clients.dynamodb.get_item(TableName=settings["approvals"], ConsistentRead=True, Key={
@@ -178,10 +183,11 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     looked_at(clients, settings, task, approval, program)
 
     about = approver.image_about(name, approval["definition"]["S"], approval["digest"]["S"])
-    accepted = {i["entry"]["S"]: i for i in entries(clients, settings["approvals"], about)}
-    if set(accepted) != {"accepted"}:
+    times, withdrawn = approver.accepted_lines(clients, settings, about)
+    if not times or withdrawn:
         raise Refused("this program is not accepted, or was withdrawn")
-    if since is not None and int(accepted["accepted"]["made"]["N"]) <= since:
+    accepted = times[-1]
+    if since is not None and int(accepted.split("#")[1]) <= since:
         raise Refused("this program was accepted before the rules were on")
 
     if not hmac.compare_digest(approver.hashed(code, number), approval["code"]["S"]):
@@ -201,18 +207,23 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
 
     end = int(now) + SESSION
     policy = policy_for(purpose, end, folder)
+    # the last thing before the message and the write: the rules are on now, not only when the statement was written
+    if purpose != "practice" and check.rules_hold(clients.logs, {
+            "LOG_GROUP": settings["log_group"], "KEPT_DAYS": settings["kept_days"]}) is not True:
+        raise Refused("the organization's rules do not hold: the change they refuse went through")
     # told before anything is written: a use that nobody hears of doesn't happen
     clients.publish(f"Family recovery key ({settings['environment']}): the session is being handed out.\n"
                     f"restore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
-    write(clients, settings, approval, about, number, arn, restore, before, question, now, end)
+    write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end)
     name_ = f"approval-{number}"
-    session = clients.sts.assume_role(RoleArn=settings["role"], RoleSessionName=name_, SourceIdentity=name_,
+    role = settings["practice_role"] if purpose == "practice" else settings["role"]
+    session = clients.sts.assume_role(RoleArn=role, RoleSessionName=name_, SourceIdentity=name_,
                                       DurationSeconds=SESSION, Policy=policy)["Credentials"]
     return {"status": "ok", "approval": number, "session": {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
                                         "SessionToken": session["SessionToken"], "Expiration": iso(end)}}
 
 
-def write(clients, settings, approval, about, number, arn, restore, before, question, now, end):
+def write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end):
     """In one step: the approval is still the one read, the program still accepted, and no line of "uses" has changed."""
     count = int(before["count"]["N"]) if before else 0
     line = {"id": {"S": restore}, "task": {"S": arn}, "approval": {"S": number},
@@ -229,7 +240,7 @@ def write(clients, settings, approval, about, number, arn, restore, before, ques
                   ExpressionAttributeValues={":i": approval["id"]}),
             {"Put": {"TableName": settings["uses"], "ConditionExpression": "attribute_not_exists(id)", "Item": {
                 "id": {"S": question}, "at": {"N": str(int(now))}, "task": {"S": arn}}}},
-            there({"about": {"S": about}, "entry": {"S": "accepted"}}, "attribute_exists(about)"),
+            there({"about": {"S": about}, "entry": {"S": accepted}}, "attribute_exists(about)"),
             there({"about": {"S": about}, "entry": {"S": "withdrawn"}}, "attribute_not_exists(about)"),
             {"Put": {"TableName": settings["uses"], "ConditionExpression": "attribute_not_exists(id)", "Item": {
                 "id": {"S": f"approval#{number}"}, "at": {"N": str(int(now))}, "task": {"S": arn}, "how": {"S": "given"}}}},
@@ -261,7 +272,8 @@ def answer(event, function_arn, settings, clients, now, caller_task, folder, log
 
 def settings_of(env):
     return {**approver.settings_of(env), "uses": env["USES"], "role": env["RESTORE_ROLE"], "key": env["KEY"], "rules": env["RULES"],
-            "place": json.loads(env["PLACE"])}
+            "place": json.loads(env["PLACE"]), "log_group": env["LOG_GROUP"], "kept_days": env["KEPT_DAYS"],
+            "practice_role": env.get("PRACTICE_ROLE")}
 
 
 class Clients(approver.Clients):
@@ -269,7 +281,7 @@ class Clients(approver.Clients):
         import boto3
 
         super().__init__(env)
-        self.ssm, self.sts, self.ec2 = boto3.client("ssm"), boto3.client("sts"), boto3.client("ec2")
+        self.ssm, self.sts, self.ec2, self.logs = (boto3.client(n) for n in ("ssm", "sts", "ec2", "logs"))
 
 
 def handler(event, context):
