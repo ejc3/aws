@@ -49,7 +49,7 @@ def held(function=FUNCTION, **changed):
         "FunctionArn": f"arn:aws:lambda:us-west-1:111122223333:function:{function}", "FunctionName": function, "Handler": f"{function.rsplit('-', 1)[1]}.handler",
         "LastModified": "2026-12-30T12:00:00.000+0000", "LastUpdateStatus": "Successful", "LoggingConfig": {"LogFormat": "Text", "LogGroup": f"/aws/lambda/{function}"},
         "MemorySize": 256, "PackageType": "Zip", "ResponseMetadata": {"HTTPStatusCode": 200}, "RevisionId": "x", "Role": f"{ROLES}{function}", "Runtime": "python3.13",
-        "RuntimeVersionConfig": {"RuntimeVersionArn": "x"}, "SnapStart": {"ApplyOn": "None", "OptimizationStatus": "Off"}, "State": "Active", "Timeout": 30,
+        "RuntimeVersionConfig": {"RuntimeVersionArn": "x"}, "SnapStart": {"ApplyOn": "None", "OptimizationStatus": "Off"}, "State": "Active", "Timeout": 60,
         "TracingConfig": {"Mode": "PassThrough"}, "Version": "$LATEST", "VpcConfig": {"SubnetIds": [], "SecurityGroupIds": [], "VpcId": ""}, **changed}
 
 
@@ -183,6 +183,12 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("NOT CHECKED", said)
 
+    def test_a_function_that_could_not_finish_is_found(self):
+        for one, value in (("Timeout", 1), ("MemorySize", 128), ("Architectures", ["x86_64"])):
+            code, said = run(aws(get_function_configuration=held(**{one: value})))
+            self.assertEqual(code, 1)
+            self.assertIn(f"its settings are not the reviewed ones: {one}", said)
+
     def test_what_aws_adds_one_day_is_named_and_lifts_no_rule(self):
         for value in ("x", "", False, {}, None):  # one that is off may be a protection that is off
             code, said = run(aws(get_function_configuration=held(SomethingNew=value)))
@@ -214,7 +220,7 @@ class CheckTests(unittest.TestCase):
 
     def test_a_right_that_was_given_to_a_role_or_on_the_key_is_found(self):
         for changed, words in (({"list_role_policies": {"PolicyNames": ["all-it-may", "more"]}}, "family-stage-key-copies-restore: has another policy"), ({"list_role_policies": {"PolicyNames": []}}, "has another policy"),
-                               ({"list_role_policies": {"PolicyNames": ["all-it-may"], "IsTruncated": True}}, "has another policy"),
+                               ({"list_role_policies": {"PolicyNames": ["all-it-may"], "IsTruncated": True}}, "has another policy"), ({"list_grants": {"Grants": [], "Truncated": True}}, "lent to somebody"),
                                ({"list_attached_role_policies": {"AttachedPolicies": [{"PolicyName": "x"}]}}, "family-stage-recovery-key-end: has another policy"), ({"list_grants": {"Grants": [{}]}}, "the key: is lent to somebody"),
                                ({"get_role": {"Role": {"AssumeRolePolicyDocument": {"by": "x", "Statement": []}, "MaxSessionDuration": 3600}}}, "family-stage-recovery-approver: may be taken by others"),
                                ({"get_role_policy": {"PolicyDocument": {"may": "x"}}}, "family-stage-recovery-practice: may do something else"),
@@ -246,7 +252,7 @@ class CheckTests(unittest.TestCase):
                 *(({"describe_rule": lambda Name, more={one: value}: is_rule(Name, **more)}, f"has more settings ({one})") for one, value in (
                     ("ScheduleExpression", "{}"), ("RoleArn", "false"), ("NotKnownYet", "{}"), ("NotKnownYet", "false"), ("NotKnownYet", ""), ("EventBusName", "other"))),
                 *((kept(**{one: value}), f"somewhere else ({one})") for one, value in (
-                    ("RedrivePolicy", "{}"), ("RedrivePolicy", "false"), ("ReplayPolicy", "{}"), ("DeliveryPolicy", "{}"), ("FilterPolicy", "false"), ("RawMessageDelivery", "{}"), ("NotKnownYet", "false"),
+                    ("RedrivePolicy", "{}"), ("RedrivePolicy", "false"), ("ReplayPolicy", "{}"), ("DeliveryPolicy", "{}"), ("FilterPolicy", "false"), ("FilterPolicyScope", "MessageBody"), ("RawMessageDelivery", "{}"), ("NotKnownYet", "false"),
                     ("NotKnownYet", "{}"), ("NotKnownYet", ""))),
                 *(({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, **{one: value})}, f"keeps or copies messages ({one})") for one, value in (
                     ("ArchivePolicy", "{}"), ("DeliveryPolicy", "{}"), ("DisplayName", "false"), ("KmsMasterKeyId", "false"), ("TracingConfig", "Active"), ("FifoTopic", "true"), ("NotKnownYet", "false"),
@@ -264,6 +270,7 @@ class CheckTests(unittest.TestCase):
                 ({"get_topic_attributes": other(Condition={"ArnEquals": {"aws:SourceArn": [*RULES, RULES[0] + "x"]}})}, "others than"), ({"get_topic_attributes": other(Action="sns:*")}, "others than"),
                 ({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, "InputTransformer": {"InputTemplate": "x"}}]}}, "family-stage-restore-taken: it doesn't just pass on"),
                 ({"list_targets_by_rule": {"Targets": []}}, "doesn't just pass on"),
+                ({"list_targets_by_rule": lambda Rule, NextToken=None: {"Targets": [{"Id": "y", "Arn": "x"}]} if NextToken else {"Targets": [{"Id": "x", "Arn": TOPIC}], "NextToken": "2"}}, "doesn't just pass on"),
                 *(({"describe_rule": lambda Name, more=more: is_rule(Name, **more)}, "family-stage-restore-attached: it is off, or tells of something else") for more in (
                     {"State": "DISABLED"}, {"State": "ENABLED"}, {"EventPattern": None}, {"ScheduleExpression": "rate(1 day)"}, {"RoleArn": "x"}, {"ManagedBy": "x"}, {"NotKnownYet": "x"},
                     *({"EventPattern": json.dumps({k: v for k, v in check.patterns("family-stage", "111122223333")["attached"].items() if k != left})} for left in ("source", "account", "detail")),
@@ -354,7 +361,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual({"approver": given["shared"], "handout": given["shared"] | given["handout"], "check": given["check"], "phone": given["phone"]}, check.SETTINGS)
         self.assertIn('name     = "all-it-may"', main)
         self.assertEqual(len(re.findall(r"^    \w+\s+= local\.\w+_policy$", main, re.M)), len(check.ROLES))
-        for line in ('handler          = "${each.key}.handler"', 'runtime          = "python3.13"', "log_days = 365"):
+        for line in ('handler          = "${each.key}.handler"', 'runtime          = "python3.13"', "log_days = 365", 'architectures    = ["arm64"]', "memory_size      = 256", "timeout          = 60 "):
             self.assertIn(line, main)
 
 

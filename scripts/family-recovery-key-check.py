@@ -47,7 +47,7 @@ OF_THE_TOPIC = {
     "ContentBasedDeduplication": ("false",), "DeliveryPolicy": ("",), "DisplayName": ("",), "EffectiveDeliveryPolicy": ANY, "FifoTopic": ("false",), "KmsMasterKeyId": ("",), "Owner": ANY,
     "Policy": ANY, "SignatureVersion": ("1", "2"), "SubscriptionsConfirmed": ANY, "SubscriptionsDeleted": ANY, "SubscriptionsPending": ANY, "TopicArn": ANY, "TracingConfig": ("PassThrough",)}
 OF_A_SUBSCRIPTION = {
-    "ConfirmationWasAuthenticated": ANY, "EffectiveDeliveryPolicy": ANY, "Endpoint": ANY, "FilterPolicy": ("", "{}"), "FilterPolicyScope": ANY, "Owner": ANY, "PendingConfirmation": ANY,
+    "ConfirmationWasAuthenticated": ANY, "EffectiveDeliveryPolicy": ANY, "Endpoint": ANY, "FilterPolicy": ("", "{}"), "FilterPolicyScope": ("MessageAttributes",), "Owner": ANY, "PendingConfirmation": ANY,
     "Protocol": ANY, "RawMessageDelivery": ("false",), "SubscriptionArn": ANY, "SubscriptionPrincipal": ANY, "TopicArn": ANY}
 OF_A_RULE = {"Arn": ANY, "CreatedBy": ANY, "Description": ANY, "EventBusName": ("default",), "EventPattern": ANY, "Name": ANY, "ResponseMetadata": ANY, "State": ANY}
 OF_A_TARGET = {"Arn": ANY, "Id": ANY}
@@ -123,7 +123,8 @@ def check_one(aws, name, kind, code):
                            "minute. If one says Failed, find out why first")
     if held["CodeSha256"] != code:
         found.append("its code is not the reviewed one")
-    settings = {"Handler": f"{kind}.handler", "Runtime": "python3.13", "PackageType": "Zip"}
+    # with a second to run in, or little memory, it would end before a code is sent
+    settings = {"Handler": f"{kind}.handler", "Runtime": "python3.13", "PackageType": "Zip", "Architectures": ["arm64"], "MemorySize": 256, "Timeout": 60}
     odd = [key for key, value in settings.items() if held.get(key) != value]
     variables = (held.get("Environment") or {}).get("Variables") or {}
     if not same(variables, name, kind, account):
@@ -265,7 +266,7 @@ def readers(aws, name, account, mail):
         if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or more or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
             found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one" + (f", or has more settings ({', '.join(more)})" if more else ""))
     for rule in rules:
-        targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
+        targets = list(tokens(aws["events"].list_targets_by_rule, "Targets", "NextToken", Rule=rule.rsplit("/", 1)[1]))
         more = sorted({key for one in targets for key in unlike(one, OF_A_TARGET)})
         if [one["Arn"] for one in targets] != [topic] or more:
             found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded" + (f" ({', '.join(more)})" if more else ""))
@@ -296,7 +297,8 @@ def check(aws, name, key):
         found.append(f"{key['runner']}: may be taken by others than the container service")
     found += readers(aws, name, account, key["mail_sha256"]) + standing(aws, name)
     # a grant lets somebody use the key past its policy
-    if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
+    lent = aws["kms"].list_grants(KeyId=key["arn"])
+    if lent["Grants"] or lent.get("Truncated"):
         found.append("the key: is lent to somebody by a grant")
     return found
 
