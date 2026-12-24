@@ -70,7 +70,7 @@ variable "records_bucket" {
 
 variable "alert_email" {
   type        = string
-  description = "Where each use is told. The subscription is confirmed by hand, with authentication needed to unsubscribe."
+  description = "Where each use is told: the same place modules/family-recovery-key is given (local.browser_manager_owner), which its check compares. Confirmed by hand, with authentication needed to unsubscribe."
 }
 
 variable "retention_days" {
