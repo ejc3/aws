@@ -227,6 +227,11 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
             ({"SERVICE": "on"}, "nothing else"),
+            ({"APP_TOKEN_KEY": "example:" + "0" * 64}, "nothing else"),
+            ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 63}, "not a name and an Ed25519 seed"),
+            ({**whole, "APP_TOKEN_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "COPIES_SIGNING_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 64 + ":" + "0" * 64}, "not a name and an Ed25519 seed"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
@@ -235,6 +240,12 @@ class LoaderTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, out)
             self.assertIn(why, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
+        seed = "example:" + "ab" * 32
+        for more in ({"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed}):
+            r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, **more}))
+            self.assertEqual(r.returncode, 0, out)
+            self.assertEqual(json.loads(self.stdin.read_text()), {**whole, **more})
+            self.assertNotIn("abab", out)
         r, out = self.run_loader("family-identity", stage_json=json.dumps(whole))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), whole)
@@ -421,6 +432,28 @@ class LoaderTests(unittest.TestCase):
             r, out = self.run_loader("family-mcp", stage_json=json.dumps(both), managed_json=None)
             self.assertNotEqual(r.returncode, 0, var)
             self.assertIn(var + " is a var", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    LIGHTS_MCP = {**{k: v for k, v in FAMILY_MCP.items() if k.startswith("ACCESS_")},
+                  "LIGHTS_SITE": "https://site.example", "LIGHTS_SERVICE_SECRET": "test-lights-service-0123"}
+
+    def test_lights_mcp_loads_its_own_container_alone_and_refuses_a_missing_name(self):
+        r, out = self.run_loader("lights-mcp", stage_json=json.dumps(self.LIGHTS_MCP), managed_json=None)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), self.LIGHTS_MCP)
+        self.assertIn("secret bulk --name lights-mcp-stage", self.log.read_text())
+        # Not the site's: no shared credential, no second container, no other account.
+        self.assertFalse([c for c in self.aws_calls() if "assume-role" in c or "/terraform" in c or "browserbase" in c])
+        for secret in ("test-client-secret-0123", "test-lights-service-0123"):
+            self.assertNotIn(secret, out)
+            self.assertNotIn(secret, self.log.read_text())
+        self.log.unlink()
+        self.assertEqual(len(self.LIGHTS_MCP), 8)
+        for name in sorted(self.LIGHTS_MCP):
+            partial = {k: v for k, v in self.LIGHTS_MCP.items() if k != name}
+            r, out = self.run_loader("lights-mcp", stage_json=json.dumps(partial), managed_json=None)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("missing required names: " + name, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_other_sites_never_assume_a_role(self):

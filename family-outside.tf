@@ -20,7 +20,13 @@
 # the API can't tell. While Family is away they stay as they are, and the alarm above speaks. Only "ok" clears the first.
 # An API that doesn't say the word counts as one that can't tell: it must be live there (dolphin-labs #8359) before the apply.
 #
-# COST: about $4 a month (6 metrics, 6 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
+# THE DELETION SWEEP AND THE CERTIFICATE: /healthz says whether what is due for deletion is being deleted (sweep): an alarm
+# after 5 readings in a row that are not ok. "starting" counts for neither. The checks also count the days the public
+# certificate has left, and speak under 14 and again under 7: it renews itself well before that. A replication slot nobody
+# reads (replicationSlots) fills the database's disk: an alarm after 15 readings in a row that are not ok. The API's word on
+# visitor addresses (visitorAddress): an alarm after 10 readings in a row that are neither on nor off.
+#
+# COST: about $5 a month (10 metrics, 11 alarms and the one over four of them). No NAT, no public IPv4 address, no endpoint.
 
 locals {
   family_outside_site = "staging"
@@ -268,6 +274,71 @@ resource "aws_cloudwatch_metric_alarm" "family_outside_rules" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
   treat_missing_data  = "ignore" # Family is away: those minutes count for neither
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_sweep" {
+  alarm_name          = "family-${local.family_outside_site}-sweep-late"
+  alarm_description   = "Family's ${local.family_outside_site} has not swept what is due for deletion, 5 readings in a row, or the API doesn't say. The API's log says only 'family: the deletion sweep failed' for a failed run, without the cause, and nothing for one that stopped."
+  namespace           = "FamilyOutside"
+  metric_name         = "SweepLate"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # away or just started: those minutes count for neither
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_certificate" {
+  for_each            = toset(["14", "7"])
+  alarm_name          = "family-${local.family_outside_site}-certificate-under-${each.key}-days"
+  alarm_description   = "The public certificate of Family's ${local.family_outside_site} has under ${each.key} days left and has not renewed. Look at the certificate of ${local.family_outside_host} in Cloudflare."
+  namespace           = "FamilyOutside"
+  metric_name         = "CertificateDays"
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 5
+  comparison_operator = "LessThanThreshold"
+  threshold           = tonumber(each.key)
+  treat_missing_data  = "ignore" # no connection, no certificate to read: the alarm on silence speaks
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_slot" {
+  alarm_name          = "family-${local.family_outside_site}-slot-unread"
+  alarm_description   = "A replication slot of Family's ${local.family_outside_site} database has not been read for 15 minutes, or the API cannot tell. Is zero-cache running? An unread slot fills the disk."
+  namespace           = "FamilyOutside"
+  metric_name         = "SlotUnread"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 15
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # away, or an API that does not say it: neither late nor all clear
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  dimensions          = { Site = local.family_outside_site }
+}
+
+resource "aws_cloudwatch_metric_alarm" "family_outside_visitor" {
+  alarm_name          = "family-${local.family_outside_site}-visitor-address"
+  alarm_description   = "Family's ${local.family_outside_site} API has not said visitorAddress on or off for 10 minutes (misconfigured, refused, or still checking). For misconfigured, search the API's log for 'visitor keys'; for refused, compare the website Worker's FAMILY_VISITOR_KEY with the API's keys and check the clocks. A recovery after a release does not prove a fix of refused: the API forgets it at a restart, until the next signed call. An API that does not say the word counts for neither."
+  namespace           = "FamilyOutside"
+  metric_name         = "VisitorAddressBad"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 10
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "ignore" # away, or an API that does not say it
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
   dimensions          = { Site = local.family_outside_site }

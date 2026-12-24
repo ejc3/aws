@@ -16,6 +16,9 @@ locals {
     access_aud         = cloudflare_zero_trust_access_application.login[0].aud
     site_access_aud    = var.stage.site_access_aud
     tunnel_secret_name = aws_secretsmanager_secret.tunnel[0].name
+    # Null until the app's zero-cache has an address of its own (stage-sync.tf).
+    sync_hostname           = var.stage.sync_hostname
+    sync_tunnel_secret_name = one(aws_secretsmanager_secret.sync_tunnel[*].name)
   } : null
 }
 

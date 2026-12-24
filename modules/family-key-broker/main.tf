@@ -1,5 +1,6 @@
 # The identity broker's AWS side for one Family environment (dolphin-labs docs/family/ENCRYPTION.md 5.3,
-# PRODUCTION.md A7): a multi-Region KMS key that wraps the identity instance's root keys, its replica in the
+# PRODUCTION.md A7): a multi-Region KMS key that wraps the identity instance's root keys, another that people are found
+# by (an HMAC key: the instance stores fingerprints of addresses and never an address in clear), their replicas in the
 # recovery Region (production only), and the one role allowed to use them, assumable only with a token
 # from the instance's own federation issuer. The key is never deleted or disabled by any principal; the
 # alarm covers both Regions. No grant, no AWS service and no other role can use the key: the database's
@@ -55,7 +56,7 @@ resource "aws_iam_openid_connect_provider" "federation" {
 resource "aws_iam_role" "broker" {
   provider             = aws.primary
   name                 = local.role_name
-  description          = "${var.name}: the identity broker's only path to its KMS keys, Encrypt and Decrypt of root keys (ejc3/aws modules/family-key-broker)."
+  description          = "${var.name}: the identity broker's only path to its KMS keys (ejc3/aws modules/family-key-broker)."
   max_session_duration = 3600
   assume_role_policy   = local.trust_policy
   tags                 = local.tags
@@ -66,7 +67,7 @@ resource "aws_iam_role" "broker" {
   }
 }
 
-# The role's guard (policies.tf): nothing but Encrypt and Decrypt, on its own keys only.
+# The role's guard (policies.tf): nothing but Encrypt and Decrypt on the wrapping keys and GenerateMac on the finding ones.
 resource "aws_iam_role_policy" "broker_guard" {
   provider = aws.primary
   name     = "only-the-broker-keys"
@@ -130,8 +131,66 @@ resource "aws_kms_alias" "replica" {
   target_key_id = aws_kms_replica_key.replica[0].key_id
 }
 
+# The key that people are found by. Lost, nobody could be told from somebody new, so it is kept as the wrapping key is.
+# KMS rotates no HMAC key.
+resource "aws_kms_key" "find" {
+  provider                           = aws.primary
+  description                        = "${var.name}: the fingerprints that the identity service finds people by. Never deleted (ejc3/aws modules/family-key-broker)."
+  key_usage                          = "GENERATE_VERIFY_MAC"
+  customer_master_key_spec           = "HMAC_256"
+  multi_region                       = true
+  enable_key_rotation                = false
+  deletion_window_in_days            = 30
+  is_enabled                         = true
+  bypass_policy_lockout_safety_check = false
+  policy                             = local.find_key_policies.primary
+  tags                               = local.tags
+  depends_on                         = [aws_iam_role.broker]
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_kms_alias" "find" {
+  provider      = aws.primary
+  name          = "alias/${local.role_name}-find"
+  target_key_id = aws_kms_key.find.key_id
+}
+
+resource "aws_kms_replica_key" "find" {
+  count                              = var.replica_region == null ? 0 : 1
+  provider                           = aws.replica
+  primary_key_arn                    = aws_kms_key.find.arn
+  description                        = "${var.name}: replica of the finding key in the recovery Region. Never deleted (ejc3/aws modules/family-key-broker)."
+  deletion_window_in_days            = 30
+  enabled                            = true
+  bypass_policy_lockout_safety_check = false
+  policy                             = local.find_key_policies.replica
+  tags                               = local.tags
+  lifecycle {
+    prevent_destroy = true
+    precondition {
+      condition     = data.aws_caller_identity.replica[0].account_id == var.account_id && data.aws_region.replica[0].region == var.replica_region
+      error_message = "aws.replica must be ${coalesce(var.replica_region, "-")} in account_id."
+    }
+    precondition {
+      condition     = startswith(data.aws_caller_identity.replica[0].arn, local.admin_session_prefix)
+      error_message = "aws.replica must apply as key_admin_role_arn."
+    }
+  }
+}
+
+resource "aws_kms_alias" "find_replica" {
+  count         = var.replica_region == null ? 0 : 1
+  provider      = aws.replica
+  name          = "alias/${local.role_name}-find"
+  target_key_id = aws_kms_replica_key.find[0].key_id
+}
+
 locals {
   key_arns = concat([aws_kms_key.primary.arn], aws_kms_replica_key.replica[*].arn)
+
+  find_key_arns = concat([aws_kms_key.find.arn], aws_kms_replica_key.find[*].arn)
 }
 
 # ------------------------------------------------------------------------------------------ account guards

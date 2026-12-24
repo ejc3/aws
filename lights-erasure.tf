@@ -23,7 +23,7 @@
 # secrets, so whoever controls the whole Worker could forge one: the 3 days and the 25 give time to see it.
 #
 # The code is lights-erasure/index.mjs, built in dolphin-labs (apps/lights/erasure, `pnpm --filter @lights/erasure bundle`)
-# at commit 69af00712c, and changes only by a pull request here: no CI role may update it, since whoever can change it can
+# at commit 100b03f5e8, and changes only by a pull request here: no CI role may update it, since whoever can change it can
 # empty the archives. scripts/test-lights-erasure.py holds the file to its sha256.
 #
 # To stop it at once: aws_scheduler_schedule.lights_erasure state = "DISABLED". To look and remove nothing: dry_run = true.
@@ -53,7 +53,7 @@ locals {
     }
   }
   lights_erasure_name   = { for k, s in local.lights_erasure_sites : k => "lights-erasure-${k}" }
-  lights_erasure_sha256 = "9247b3910f236709a1544bac286e45376ec96c6ff47cce9a49e4b6e53aa5eca6"
+  lights_erasure_sha256 = "b31e14c0253a12ff3e4a5e2e4af699198660a8dfc70f81595dd2101de139c90c"
 
   # What lights-vision.tf merges into the staging Worker's container: the ledger's name, and the key its records are signed
   # with (PKCS#8 in base64: the PEM's own body).
@@ -372,7 +372,7 @@ resource "aws_lambda_function" "lights_erasure" {
   }
 
   environment {
-    variables = merge({
+    variables = {
       ERASURE_SITE             = each.value.site
       ERASURE_REGION           = local.lights_gear_photos_region
       ERASURE_LEDGER           = aws_s3_bucket.lights_erasure[each.key].bucket
@@ -381,7 +381,9 @@ resource "aws_lambda_function" "lights_erasure" {
       ERASURE_PUBLIC_KEY       = local.lights_erasure_public_key[each.key]
       ERASURE_HEALTH_URL       = each.value.health
       ERASURE_ACCESS_SECRET_ID = aws_secretsmanager_secret.lights_erasure_access[each.key].arn
-    }, each.value.dry_run ? { ERASURE_DRY_RUN = "1" } : {})
+      # Said outright: without a 1 or a 0 the job refuses to run.
+      ERASURE_DRY_RUN = each.value.dry_run ? "1" : "0"
+    }
   }
 
   tags = { Name = local.lights_erasure_name[each.key], Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
