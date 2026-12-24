@@ -272,9 +272,9 @@ whether that happens, and compares its own listing with S3's inventory. Their al
 Whoever can use this key and read the bucket can read every family, so nobody has standing use: a restore needs an
 approval, which works once and ends within hours, and its session ends with it.
 
-It is off: `family_recovery_key_stage_enabled` is false. Once on, it stays: without this key the copies can't be opened.
+It is off: `family_recovery_key_stage_enabled` is false, and so is the rules' own switch. Once on, it stays: without this key the copies can't be opened.
 
-**What an administrator can't do any more, once it is on.** "Administrator" is anybody in the account that holds the copies: its
+**What an administrator can't do any more, once the rules are on.** "Administrator" is anybody in the account that holds the copies: its
 root user, its apply role, and the role this repository applies with.
 
 | Rule | Nobody in the account can | Who still can |
@@ -313,19 +313,22 @@ which Terraform doesn't show. It changes nothing. Until it says that there is no
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
-**It can't be switched on yet.** Decided on 2026-12-24: a person approves one named run of a restore, and the approval function hands the session to
-that run alone, once. That change of the function comes in a pull request of its own. Until it is here with its refusals proved, a plan with the
+**It can't be switched on yet.** Decided on 2026-12-24: a person approves one named run of a restore, and a second function hands the session to
+that run alone, once. It comes in a pull request of its own. Until it is here with its refusals proved, a plan with the
 switch on is refused, and `scripts/test-family-recovery-key.py` fails. The part "To approve a restore" below changes with it.
 
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
-1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else. Then run the
-   check above.
+1. Apply with `family_recovery_key_stage_enabled` set, the rules still off. **Made-up households only,** until step 5 is done.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
-3. Prove each refusal: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
+3. Open one copy in AWS, with a person's approval for a named run, and try each refusal. Record the day and the pull request with the results in
+   `family_recovery_key_stage_opened`. Without that a plan with the rules on is refused.
+4. Set `family_recovery_key_stage_rules_on` in a reviewed change, and apply. Run the check above. Then open one copy again, under the rules.
+5. Prove each refusal under them: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
    follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
-   KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one.
+   KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. From then on
+   `terraform output family_recovery_key_ready` says true, and dolphin-labs may let a real household in.
 
 **To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
 goes from the call into the environment, never into a file, a command line or a log:
