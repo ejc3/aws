@@ -1,3 +1,6 @@
+# What a restore of Family's database has to do again, such as deleting a household that was deleted since (dolphin-labs docs/family/PRODUCTION.md,
+# "The erasure ledger"). Production's API adds an entry from its own account and reads one back. An entry is a number, a kind of change, random ids
+# and times: no name, address or birthday, and no hash of one, so there is no key to keep.
 resource "aws_dynamodb_table" "ledger" {
   count                       = var.ledger_name == null ? 0 : 1
   name                        = var.ledger_name
@@ -34,13 +37,54 @@ resource "aws_dynamodb_table" "ledger" {
   }
 }
 
-# Only the secret container is managed here. The owner supplies its value separately.
-resource "aws_secretsmanager_secret" "ledger_key" {
-  count                   = var.ledger_name == null ? 0 : 1
-  name                    = "family-backup/erasure-ledger-hmac"
-  recovery_window_in_days = 30
-
-  lifecycle {
-    prevent_destroy = true
+# Who may do what with an entry, whatever a role's own policy says, on both sides:
+# - Production's API adds one and reads one by its number. Its own policy says so as well (dolphin-labs, ledger.table_arn).
+# - Nobody updates or deletes one. DynamoDB ends each by itself after 90 days.
+# - A write can replace an entry, and no policy can tell the two apart. The writer refuses that by a condition on every write, with a test. The
+#   point-in-time recovery is for a task gone wrong.
+# AWS's own replication is never among those refused: a replica that is refused for 20 hours becomes a table of its own, for good.
+locals {
+  ledger_writer      = "arn:aws:iam::${var.production_account_id}:role/family-prod-task"
+  ledger_replication = "arn:aws:iam::${var.backup_account_id}:role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication"
+  ledger_sides = var.ledger_name == null ? {} : {
+    for region, adds in { (var.primary_region) = [local.ledger_writer], (var.recovery_region) = [] } : region => {
+      arn                                      = "arn:aws:dynamodb:${region}:${var.backup_account_id}:table/${var.ledger_name}"
+      statements = concat([for writer in adds : {
+        Sid       = "ProductionsApiAddsAndReads"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::${var.production_account_id}:root" }
+        Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        Resource  = "arn:aws:dynamodb:${region}:${var.backup_account_id}:table/${var.ledger_name}"
+        Condition = { ArnEquals = { "aws:PrincipalArn" = writer } }
+        }], [for sid, rule in {
+        NobodyChangesAnEntry = {
+          actions = ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:UpdateItem"]
+          but     = [local.ledger_replication]
+        }
+        OnlyTheApiAdds = { actions = ["dynamodb:PutItem"], but = concat(adds, [local.ledger_replication]) }
+        } : {
+        Sid       = sid
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = rule.actions
+        Resource  = "arn:aws:dynamodb:${region}:${var.backup_account_id}:table/${var.ledger_name}"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = rule.but }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
+      }])
+    }
   }
+}
+
+resource "aws_dynamodb_resource_policy" "ledger" {
+  count        = length(aws_dynamodb_table.ledger)
+  resource_arn = local.ledger_sides[var.primary_region].arn
+  policy       = jsonencode({ Version = "2012-10-17", Statement = local.ledger_sides[var.primary_region].statements })
+  depends_on   = [aws_dynamodb_table.ledger]
+}
+
+resource "aws_dynamodb_resource_policy" "ledger_copy" {
+  provider     = aws.backup_recovery
+  count        = length(aws_dynamodb_table.ledger)
+  resource_arn = local.ledger_sides[var.recovery_region].arn
+  policy       = jsonencode({ Version = "2012-10-17", Statement = local.ledger_sides[var.recovery_region].statements })
+  depends_on   = [aws_dynamodb_table.ledger]
 }
