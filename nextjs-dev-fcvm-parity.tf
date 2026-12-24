@@ -162,6 +162,13 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         Resource = module.family_account.terraform_role_arn
       },
       {
+        # Look at Family's staging and test its releases without the apply role (family-stage-operator-roles.tf).
+        Sid      = "FamilyStageOperator"
+        Effect   = "Allow"
+        Action   = "sts:AssumeRole"
+        Resource = [aws_iam_role.family_stage_read.arn, aws_iam_role.family_stage_release.arn]
+      },
+      {
         Sid      = "FamilyPointer"
         Effect   = "Allow"
         Action   = "ssm:GetParameter"

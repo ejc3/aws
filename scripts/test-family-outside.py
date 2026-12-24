@@ -121,6 +121,105 @@ class FamilyOutside(unittest.TestCase):
         Answers.given["/sync/v1/connect"] = (404, b"")
         self.assertEqual(self.answered(), [1, 0])
 
+    def rules_said(self, state, api=True):
+        body = {"ok": True, "family": "on", **({} if state is None else {"databaseRules": state})}
+        Answers.given["/healthz"] = (200, json.dumps(body).encode()) if api else (502, b"")
+        line, other = self.run_it(targets=({**API, "rules": True}, SYNC))
+        self.assertEqual(line["Answered"], int(api))  # the rules never count as an outage
+        for of in (line, other):  # what a line declares as a metric is what it carries
+            declared = [m["Name"] for told in of["_aws"]["CloudWatchMetrics"][1:] for m in told["Metrics"]]
+            self.assertEqual(sorted(declared), sorted(k for k in of if k.startswith(("Rules", "Sweep", "Slot", "Visitor", "Certificate"))))
+        self.assertEqual([k for k in other if k.startswith("Rules")], [])
+        return {k: v for k, v in line.items() if k.startswith("Rules")}
+
+    def test_what_the_api_says_of_its_databases_rules(self):
+        self.assertEqual(self.rules_said("ok"), {"RulesUnclear": 0, "RulesDiffer": 0})
+        self.assertEqual(self.rules_said("differs"), {"RulesUnclear": 0, "RulesDiffer": 1})
+        for unclear in (None, "unknown", "off", "a word nobody has heard of", ["ok"], 1):  # None: it doesn't say
+            self.assertEqual(self.rules_said(unclear), {"RulesUnclear": 1}, unclear)  # and no all-clear
+
+    def test_an_api_that_is_away_says_nothing_of_the_rules(self):
+        self.assertEqual(self.rules_said("differs", api=False), {})
+
+    def test_the_rules_have_two_alarms_of_their_own(self):
+        Answers.given["/healthz"] = (200, b'{"family":"on","databaseRules":"ok"}')
+        told = self.run_it(targets=({**API, "rules": True},))[0]["_aws"]["CloudWatchMetrics"][1]
+        told = {**told, "Metrics": [m for m in told["Metrics"] if m["Name"].startswith("Rules")]}
+        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_rules" \{.*?\n\}', TF, re.S).group(0)
+        kinds = re.search(r"family_outside_rules_alarms = \{\n(.*?)\n  \}", TF, re.S).group(1)
+        self.assertEqual(dict(re.findall(r'metric = "(\w+)", minutes = (\d+)', kinds)), {"RulesDiffer": "1", "RulesUnclear": "5"})
+        self.assertEqual({m["Name"] for m in told["Metrics"]}, {"RulesDiffer", "RulesUnclear"})
+        self.assertEqual(told["Dimensions"], [["Site"]])
+        self.assertRegex(alarm, r"dimensions\s+= \{ Site = local\.family_outside_site \}")
+        self.assertIn(f'"{told["Namespace"]}"', alarm)
+        self.assertRegex(alarm, r'statistic\s+= "Maximum"')
+        self.assertRegex(alarm, r'comparison_operator = "GreaterThanOrEqualToThreshold"\n\s+threshold\s+= 1\n')
+        self.assertRegex(alarm, r'treat_missing_data\s+= "ignore"')
+        for which in ("alarm_actions", "ok_actions"):
+            self.assertRegex(alarm, which + r"\s+= \[aws_sns_topic\.cost_alerts\.arn\]")
+        self.assertRegex(TF, r'api = \{[^\n]*rules = true \}')
+
+    def sweep_said(self, state):
+        body = {"family": "on", **({} if state is None else {"sweep": state})}
+        Answers.given["/healthz"] = (200, json.dumps(body).encode())
+        line = self.run_it(targets=({**API, "rules": True},))[0]
+        self.assertEqual(line["Answered"], 1)  # a late sweep is not an outage
+        return line.get("SweepLate")
+
+    def test_what_the_api_says_of_its_sweep(self):
+        self.assertEqual(self.sweep_said("ok"), 0)
+        self.assertIsNone(self.sweep_said("starting"))
+        for bad in ("late", None, "a word nobody has heard of"):
+            self.assertEqual(self.sweep_said(bad), 1, bad)
+
+    def test_a_replication_slot_nobody_reads(self):
+        for word, unread in (("ok", 0), ("unused", 1), ("unknown", 1), (None, None)):
+            body = {"family": "on", **({} if word is None else {"replicationSlots": word})}
+            Answers.given["/healthz"] = (200, json.dumps(body).encode())
+            self.assertEqual(self.run_it(targets=({**API, "rules": True},))[0].get("SlotUnread"), unread, word)
+        tf = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_slot" \{.*?\n\}', TF, re.S).group(0)
+        self.assertIn('metric_name         = "SlotUnread"', tf)
+
+    def test_the_word_on_visitor_addresses(self):
+        for word, bad in (("on", 0), ("off", 0), ("checking", 1), ("misconfigured", 1), ("refused", 1), ("new word", 1), (None, None)):
+            body = {"family": "on", **({} if word is None else {"visitorAddress": word})}
+            Answers.given["/healthz"] = (200, json.dumps(body).encode())
+            self.assertEqual(self.run_it(targets=({**API, "rules": True},))[0].get("VisitorAddressBad"), bad, word)
+        tf = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_visitor" \{.*?\n\}', TF, re.S).group(0)
+        self.assertIn('metric_name         = "VisitorAddressBad"', tf)
+        for setting in (r"evaluation_periods\s+= 10", r'statistic\s+= "Maximum"', r"threshold\s+= 1",
+                        r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"',
+                        r"alarm_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]", r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]",
+                        r"dimensions\s+= \{ Site = local\.family_outside_site \}"):
+            self.assertRegex(tf, setting + r"(\n| +#)")
+
+    def test_the_certificates_days_are_counted_even_when_the_answer_is_wrong(self):
+        self.assertEqual([l["CertificateDays"] for l in self.run_it()], [1, 1])  # made for 2 days, a moment ago
+        Answers.given["/healthz"] = (502, b"")
+        self.assertEqual(self.run_it()[0]["CertificateDays"], 1)
+        self.assertNotIn("CertificateDays", self.run_it(trusted=False)[0])
+
+    def test_the_sweep_and_the_certificate_alarms_watch_what_is_published(self):
+        published = {m["Name"] for told in self.sweep_line()["_aws"]["CloudWatchMetrics"][1:] for m in told["Metrics"]}
+        for name, metric in (("sweep", "SweepLate"), ("certificate", "CertificateDays")):
+            alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_' + name + r'" \{.*?\n\}', TF, re.S).group(0)
+            self.assertIn(f'metric_name         = "{metric}"', alarm)
+            self.assertIn(metric, published)
+            self.assertRegex(alarm, r'treat_missing_data\s+= "ignore"')
+            for which in ("alarm_actions", "ok_actions"):
+                self.assertRegex(alarm, which + r"\s+= \[aws_sns_topic\.cost_alerts\.arn\]")
+            self.assertRegex(alarm, r"dimensions\s+= \{ Site = local\.family_outside_site \}")
+            self.assertRegex(alarm, r"evaluation_periods\s+= 5\n")
+            wanted = {"sweep": ("Maximum", "GreaterThanOrEqualToThreshold", "1"),
+                      "certificate": ("Minimum", "LessThanThreshold", r"tonumber\(each\.key\)")}[name]
+            for setting, value in zip(("statistic", "comparison_operator", "threshold"), wanted):
+                self.assertRegex(alarm, setting + r'\s+= "?' + value + r'"?\n')
+        self.assertIn('for_each            = toset(["14", "7"])', TF)
+
+    def sweep_line(self):
+        Answers.given["/healthz"] = (200, b'{"family":"on","databaseRules":"ok","sweep":"ok"}')
+        return self.run_it(targets=({**API, "rules": True},))[0]
+
     def test_nobody_listens(self):
         with socket.socket() as taken:  # bound and not listening: refused
             taken.bind(("127.0.0.1", 0))

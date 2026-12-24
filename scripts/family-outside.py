@@ -4,6 +4,13 @@ Runs every minute, once from a network with IPv4 and once from one with IPv6 onl
 connects over exactly that kind of address, checks the certificate, and compares the answer. One line of log for each
 target carries the metric Answered (1 or 0, CloudWatch's embedded metric format) and, for a 0, what was wrong.
 
+The API also says whether its database's access rules are as they were set (databaseRules: ok, differs or unknown). An
+answer adds RulesUnclear and, when the API can tell, RulesDiffer, each 1 or 0. No answer adds neither: Answered tells of that.
+It says the same way whether its sweep of what is due for deletion runs (sweep: ok, starting or late): SweepLate, 1 or 0.
+And whether a replication slot is left unread (replicationSlots): SlotUnread, 1 or 0, once the API says the word.
+And the API's word on visitor addresses (visitorAddress): VisitorAddressBad, 1 unless it is on or off.
+Every connection that gets as far as a checked certificate adds CertificateDays, the whole days it has left.
+
 It reads two public addresses, signs in nowhere and holds no secret. A run that fails altogether writes no metric, and
 the alarms count a missing minute as a failed one.
 """
@@ -20,39 +27,76 @@ PATIENCE = 8  # seconds for each step; a phone's person has given up long before
 KINDS = {"IPv4": socket.AF_INET, "IPv6": socket.AF_INET6}
 
 
-def ask(target, network):
-    """What is wrong with this target over this network, or None."""
-    found = socket.getaddrinfo(target["host"], 443, KINDS[network], socket.SOCK_STREAM)
+def ask(target, network, found):
+    """What is wrong with this target over this network, or None; and what it said. The certificate's days go in found."""
+    places = socket.getaddrinfo(target["host"], 443, KINDS[network], socket.SOCK_STREAM)
     with socket.socket(KINDS[network], socket.SOCK_STREAM) as plain:
         plain.settimeout(PATIENCE)
-        plain.connect(found[0][4])
+        plain.connect(places[0][4])
         # Over "IPv6" to ::ffff:a.b.c.d is IPv4 in disguise, and says nothing about IPv6.
         peer = ipaddress.ip_address(plain.getpeername()[0])
         if network == "IPv6" and peer.ipv4_mapped:
-            return "the address is IPv4 written as IPv6"
+            return "the address is IPv4 written as IPv6", {}
         with ssl.create_default_context().wrap_socket(plain, server_hostname=target["host"]) as secure:
+            ends = ssl.cert_time_to_seconds(secure.getpeercert()["notAfter"])
+            found["CertificateDays"] = int((ends - time.time()) // 86400)
             connection = http.client.HTTPConnection(target["host"])
             connection.sock = secure
             connection.request("GET", target["path"], headers={"User-Agent": "uptime-check", "Connection": "close"})
             answer = connection.getresponse()
             body = answer.read(65536)
     if answer.status != target["status"]:
-        return f"status {answer.status}, not {target['status']}"
+        return f"status {answer.status}, not {target['status']}", {}
     try:
         said = json.loads(body)
     except ValueError:
         said = None
     if not isinstance(said, dict):
-        return "the answer is not JSON"
+        return "the answer is not JSON", {}
     wrong = [key for key, value in target["says"].items() if said.get(key) != value]
-    return f"the answer's {', '.join(wrong)} is not as expected" if wrong else None
+    return (f"the answer's {', '.join(wrong)} is not as expected" if wrong else None), said
+
+
+def rules(said):
+    """The metrics for what the API said of its database's access rules."""
+    state = said.get("databaseRules")
+    if state in ("ok", "differs"):
+        return {"RulesUnclear": 0, "RulesDiffer": int(state == "differs")}
+    # Any other word, or none, means that nobody could look; "off" from an API that is on too. That says nothing about
+    # whether they differ, so a restart gives no all-clear.
+    return {"RulesUnclear": 1}
+
+
+def sweep(said):
+    """The metric for what the API said of its deletion sweep."""
+    state = said.get("sweep")
+    # Just started, it has not swept yet: neither late nor all clear.
+    return {} if state == "starting" else {"SweepLate": int(state != "ok")}
+
+
+def slots(said):
+    """The metric for a replication slot nobody reads (replicationSlots: ok, unused or unknown)."""
+    if "replicationSlots" not in said:  # not every API that is live says it yet (dolphin-labs #8861)
+        return {}
+    return {"SlotUnread": int(said["replicationSlots"] != "ok")}
+
+
+def visitors(said):
+    """The metric for the API's word on the visitor addresses the website sends it (visitorAddress)."""
+    if "visitorAddress" not in said:  # an API from before the word
+        return {}
+    # "checking" lasts seconds after a start; the alarm's many readings tell one that stays.
+    return {"VisitorAddressBad": int(said["visitorAddress"] not in ("on", "off"))}
 
 
 def handler(event, context=None):
     network = os.environ["NETWORK"]
     for target in json.loads(os.environ["TARGETS"]):
+        found = {}
         try:
-            wrong = ask(target, network)
+            wrong, said = ask(target, network, found)
+            if not wrong and target.get("rules"):
+                found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             wrong = f"{type(error).__name__}: {error}"
         print(json.dumps({
@@ -62,11 +106,16 @@ def handler(event, context=None):
                     "Namespace": "FamilyOutside",
                     "Dimensions": [["Site", "Service", "Network"]],
                     "Metrics": [{"Name": "Answered"}],
-                }],
+                }] + ([{  # the same database whichever network asked
+                    "Namespace": "FamilyOutside",
+                    "Dimensions": [["Site"]],
+                    "Metrics": [{"Name": name} for name in found],
+                }] if found else []),
             },
             "Site": target["site"],
             "Service": target["service"],
             "Network": network,
             "Answered": 0 if wrong else 1,
+            **found,
             **({"Wrong": wrong} if wrong else {}),
         }))

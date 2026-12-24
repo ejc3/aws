@@ -1110,10 +1110,16 @@ class ProdCiTerraformTests(unittest.TestCase):
         images = self.block('resource "aws_iam_role_policy"', "fcvm_ami_prod_release_fleet")
         self.assertIn("module.fcvm_fleet_prod_east1[0].image_templates", images)
         self.assertNotIn("local.fcvm_ami_templates", images)
-        self.assertRegex(images, r'Action = "ssm:GetParameter", Resource = aws_ssm_parameter\.fcvm_ami_release\.arn')
+        # Staging's two pointers read only; the writes are to prod's two.
+        self.assertIn('Action = "ssm:GetParameter", Resource = [aws_ssm_parameter.fcvm_ami_release.arn, aws_ssm_parameter.fcvm_ami_renders_release.arn] }', images)
+        self.assertEqual(re.findall(r'"ssm:PutParameter"\], Resource = (\[.*\]) \}', images),
+                         ["[aws_ssm_parameter.fcvm_fleet_prod_ami_release[0].arn, aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release[0].arn]"])
+        self.assertIn("for t in concat(module.fcvm_fleet_prod_east1[0].image_templates, module.fcvm_fleet_prod_east1[0].renders_image_templates)", images)
+        self.assertNotIn("fcvm_ami_renders_templates", images)
         function = self.block('resource "aws_lambda_function"', "fcvm_ami_prod_release")
         self.assertIn('handler                        = "publish.prod_handler"', function)
         self.assertIn("data.archive_file.fcvm_ami_prod_release.output_path", function)
+        self.assertRegex(function, r"RENDERS_TEMPLATES_JSON\s+= jsonencode\(module\.fcvm_fleet_prod_east1\[0\]\.renders_image_templates\)")
         archive = self.block('data "archive_file"', "fcvm_ami_prod_release")
         self.assertNotIn("publisher-config.json", archive)
 

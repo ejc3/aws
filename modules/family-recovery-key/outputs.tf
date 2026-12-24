@@ -1,0 +1,27 @@
+# What the identity service pins: the key's ARN and its public half. Neither opens anything.
+output "recovery_key" {
+  value = {
+    arn            = aws_kms_key.recovery.arn
+    public_key_pem = data.aws_kms_public_key.recovery.public_key_pem
+    algorithm      = "RSAES_OAEP_SHA_256"
+    operator_role  = local.role_arns.operator
+    key_end_role   = local.role_arns.key_end
+    approver       = local.function_arn
+    approver_code  = data.archive_file.approver.output_base64sha256 # what scripts/family-recovery-key-check.py compares with
+  }
+}
+
+# family-watch.tf names these to the owner when one is changed. Every organization policy of this module is here.
+output "organization_policies" {
+  value = { for policy in [aws_organizations_policy.guard, aws_organizations_policy.outsiders] : policy.id => policy.name }
+}
+
+# What scripts/family-watch-accounts.py tells the owner everything about, by the names that AWS's records have.
+output "watched" {
+  value = {
+    key   = aws_kms_key.recovery.arn
+    roles = { restore = local.roles.restore, operator = local.roles.operator, key_end = local.roles.key_end } # taking one is told
+    # what the names of all roles, functions, alarms, schedules, logs, tables and buckets of the two modules begin with
+    prefixes = ["${var.name}-key-copies", local.prefix]
+  }
+}

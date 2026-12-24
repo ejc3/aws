@@ -12,11 +12,14 @@ locals {
     "dynamodb:CreateTable",
     "dynamodb:CreateTableReplica",
     "dynamodb:DeleteItem",
+    "dynamodb:DeleteResourcePolicy",
     "dynamodb:DescribeContinuousBackups",
     "dynamodb:DescribeTable",
     "dynamodb:GetItem",
+    "dynamodb:GetResourcePolicy",
     "dynamodb:ListTagsOfResource",
     "dynamodb:PutItem",
+    "dynamodb:PutResourcePolicy",
     "dynamodb:Query",
     "dynamodb:Scan",
     "dynamodb:UpdateContinuousBackups",
@@ -468,5 +471,5 @@ resource "aws_ssm_parameter" "pointer" {
   tier        = "Standard"
   value       = jsonencode(local.pointer)
 
-  depends_on = [aws_secretsmanager_secret_version.production_tunnel]
+  depends_on = [aws_secretsmanager_secret_version.production_tunnel, aws_secretsmanager_secret_version.production_sync_tunnel]
 }

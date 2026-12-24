@@ -23,7 +23,7 @@ import uuid
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
-from publish import production_image_ids
+from publish import production_image_ids, production_renders_images
 
 SLOTS = ("host-build", "tile-build", "host-verify", "tile-verify")
 TYPES = {"host": "g4dn.metal", "tile": "g4dn.xlarge"}
@@ -1224,13 +1224,18 @@ class Factory:
         if expired or terminal:
             self.client("ec2", True).terminate_instances(InstanceIds=[instance["InstanceId"]])
 
-    def prod_factory_images(self, owned):
-        """Protect production's active and rollback releases and both ends of their build-region copy links."""
+    def prod_pointer(self, name):
+        """A production release pointer, or None while there is none."""
         ssm = self.release_ssm()
         try:
-            prod = json.loads(ssm.get_parameter(Name=self.env["PROD_RELEASE_PARAMETER"],
-                                                WithDecryption=False)["Parameter"]["Value"])
+            return json.loads(ssm.get_parameter(Name=name, WithDecryption=False)["Parameter"]["Value"])
         except ssm.exceptions.ParameterNotFound:
+            return None
+
+    def prod_factory_images(self, owned):
+        """Protect production's active and rollback releases and both ends of their build-region copy links."""
+        prod = self.prod_pointer(self.env["PROD_RELEASE_PARAMETER"])
+        if prod is None:
             return set()
         build = self.env["COMPUTE_REGION"]
         by_region = production_image_ids(prod, self.env.get("RELEASE_REGION", build))
@@ -1260,10 +1265,12 @@ class Factory:
 
     def renders_references(self, ec2, owned):
         """The renders images in use: the renders pointer's and its previous release's (the build region's
-        originals and the release region's copies), and each renders template's default image. A missing
-        pointer refuses: no collection without the release it would have to keep."""
+        originals and the release region's copies), production's own two releases, which name both regions'
+        images as well, and each renders template's default image. A missing staging pointer refuses: no
+        collection without the release it would have to keep."""
         pointer = json.loads(self.release_ssm().get_parameter(Name=self.renders["release_parameter"], WithDecryption=False)["Parameter"]["Value"])
-        referenced = set()
+        prod = self.prod_pointer(self.env["PROD_RELEASE_PARAMETER"] + "-renders")
+        referenced = set() if prod is None else production_renders_images(prod)
         for bundle in [pointer, pointer.get("previous") or {}]:
             for arches in bundle.get("renders_amis", {}).values():
                 referenced.update(v for v in arches.values() if v)

@@ -14,7 +14,8 @@
 #   in us-east-1 (10.23.0.0/16), its own security groups and its own launch templates, which tag every instance and
 #   spot request Fleet=prod. Only us-east-1 has fleet AMIs and the G spot quota. The images come from prod's own
 #   release pointer, /fcvm-fleet/prod/ami-release; the staging publisher can write staging's templates only
-#   (fcvm-fleet-ami-pipeline.tf), and promotion into prod is the next PR's (plan A4).
+#   (fcvm-fleet-ami-pipeline.tf), and promotion into prod is the next PR's (plan A4). The two CPU host classes, for Pages
+#   and for Starts, are in fcvm-fleet-prod-renders.tf.
 # - Roles: fcvm-fleet-prod-host and fcvm-fleet-prod-tile read only prod's certificate (and the host prod's agent token,
 #   fcvm-dev-prod.tf); the coordinator's task role launches, starts, stops, retags, terminates and cancels only through
 #   prod's templates and only what is tagged Fleet=prod (aws_iam_policy.fcvm_fleet_stack_scope["prod"]), and passes
@@ -187,13 +188,13 @@ resource "aws_secretsmanager_secret_policy" "fcvm_fleet_prod_tls" {
       Principal = "*"
       Action    = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
       Resource  = aws_secretsmanager_secret.fcvm_fleet_prod_tls[0].arn
-      Condition = { ArnNotEquals = { "aws:PrincipalArn" = [
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([
         aws_iam_role.fcvm_fleet_prod_coordinator_task[0].arn,
         aws_iam_role.fcvm_fleet_prod_host[0].arn,
         aws_iam_role.fcvm_fleet_prod_tile[0].arn,
         local.fcvm_lambda_tile_role_arns.prod,
         local.fcvm_fleet_access_role_arn,
-      ] } }
+      ], aws_iam_role.fcvm_fleet_prod_renders[*].arn) } }
     }]
   })
 }
@@ -431,6 +432,15 @@ module "fcvm_fleet_prod_east1" {
   tile_profile_name         = aws_iam_instance_profile.fcvm_fleet_prod_tile[0].name
   flow_log_destination      = "${aws_s3_bucket.fcvm_fleet_flow_logs.arn}/vpc-flow"
   flow_log_bucket_policy_id = aws_s3_bucket_policy.fcvm_fleet_flow_logs.id
+  # The renders and Starts host classes, from prod's own renders pointer (fcvm-fleet-prod-renders.tf).
+  renders_amis                      = local.fcvm_fleet_prod_renders_amis
+  renders_release_parameter_version = one(ephemeral.aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release_guard[*].version)
+  renders_agent_args                = local.fcvm_fleet_prod_renders_agent_args
+  renders_ingress_open              = local.fcvm_fleet_prod_renders_ingress_open
+  renders_instance_type             = local.fcvm_fleet_renders_type
+  renders_profile_name              = one(aws_iam_instance_profile.fcvm_fleet_prod_renders[*].name)
+  starts_enabled                    = local.fcvm_fleet_prod_starts_enabled
+  starts_instance_type              = local.fcvm_fleet_starts_type
 }
 
 # ------------------------------------------------------------------------------------------------ the coordinator's image
@@ -751,7 +761,7 @@ resource "aws_iam_policy" "fcvm_fleet_prod_coordinator_launch" {
         Effect    = "Deny"
         Action    = "ec2:RunInstances"
         Resource  = "arn:aws:ec2:*:*:instance/*"
-        Condition = { StringNotEquals = { "ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types) } }
+        Condition = { StringNotEquals = { "ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_prod_renders_types, local.fcvm_fleet_prod_starts_types) } }
       },
       {
         Sid      = "TileTemplatesLaunchTileTypesOnly"
@@ -778,7 +788,7 @@ resource "aws_iam_policy" "fcvm_fleet_prod_coordinator_launch" {
         Effect    = "Deny"
         Action    = "ec2:RunInstances"
         Resource  = "arn:aws:ec2:*:*:instance/*"
-        Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"] } }
+        Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_prod_class_purposes) } }
       },
       {
         Sid      = "HostTemplatesAreTaggedHostsOnly"
@@ -971,6 +981,14 @@ resource "aws_ecs_task_definition" "fcvm_fleet_prod_coordinator" {
         { name = "RUST_LOG", value = "info" },
         ], [for lane in [nonsensitive(aws_ssm_parameter.fcvm_fleet_prod_coordinator_lane[0].value)] :
         { name = "FLEET_LAMBDA_IMAGE", value = lane } if lane != "none"
+        # The renders and Starts host classes (fcvm-fleet-prod-renders.tf): absent while a class has no template, so
+        # until then the task definition is as it was.
+        ], [for v in [
+          { name = "FLEET_RENDERS_TEMPLATES", value = join(",", local.fcvm_fleet_prod_renders_templates) },
+          { name = "FLEET_RENDERS_SUBNETS", value = join(",", local.fcvm_fleet_prod_renders_subnets) },
+          { name = "FLEET_STARTS_TEMPLATES", value = join(",", local.fcvm_fleet_prod_starts_templates) },
+          { name = "FLEET_STARTS_SUBNETS", value = join(",", local.fcvm_fleet_prod_starts_subnets) },
+        ] : v if v.value != ""
       ])
       # ejc3/fcvm src/cli/args.rs: --turnstile-secret and --turnstile-site-key from these two variables.
       secrets = [
@@ -1043,6 +1061,7 @@ resource "aws_ecs_service" "fcvm_fleet_prod_coordinator" {
     aws_iam_role_policy.fcvm_fleet_prod_coordinator_execution_secret,
     aws_iam_role_policy_attachment.fcvm_fleet_prod_coordinator_execution,
     aws_iam_role_policy_attachment.fcvm_fleet_prod_coordinator_launch,
+    aws_iam_role_policy_attachment.fcvm_fleet_prod_coordinator_renders,
     aws_iam_role_policy_attachment.fcvm_fleet_prod_validated_images,
     aws_iam_role_policy_attachment.fcvm_fleet_stack_scope,
   ]
@@ -1087,6 +1106,8 @@ output "fcvm_fleet_prod" {
     ami_release          = aws_ssm_parameter.fcvm_fleet_prod_ami_release[0].name
     coordinator_release  = aws_ssm_parameter.fcvm_fleet_prod_coordinator_release[0].name
     host_templates       = local.fcvm_fleet_prod_host_templates
+    renders_templates    = local.fcvm_fleet_prod_renders_templates
+    starts_templates     = local.fcvm_fleet_prod_starts_templates
     tile_template_arns   = local.fcvm_fleet_prod_tile_template_arns
     names_zone           = local.fcvm_fleet_prod_names_zone
     names_ns_addresses   = { for i, n in local.fcvm_fleet_prod_names_ns : n => aws_eip.fcvm_fleet_prod_dns[i].public_ip }
