@@ -271,13 +271,6 @@ resource "aws_ecs_task_definition" "restore" {
   }])
 }
 
-# What the approval function compares a calling task's image with. Only this apply writes it.
-resource "aws_ssm_parameter" "image" {
-  name  = "/${var.name}/restore/images"
-  type  = "String"
-  value = jsonencode(var.images)
-}
-
 # --- who starts it ---------------------------------------------------------------------------------------------
 
 resource "aws_iam_role" "person" {
@@ -397,7 +390,8 @@ resource "aws_cloudwatch_event_target" "told" {
   arn      = aws_sns_topic.uses.arn
 }
 
-# Confirmed by hand with `--authenticate-on-unsubscribe true`: the link in a mail would end it otherwise.
+# Confirmed by hand with `--authenticate-on-unsubscribe true`: the link in a mail would end it otherwise. It has to exist
+# and be confirmed before the organization rule goes on, which refuses every new subscription.
 resource "aws_sns_topic_subscription" "owner" {
   topic_arn = aws_sns_topic.uses.arn
   protocol  = "email"
@@ -407,11 +401,10 @@ resource "aws_sns_topic_subscription" "owner" {
 # The names that modules/family-restore-rules takes.
 output "rule_inputs" {
   value = {
-    person_role     = aws_iam_role.person.name
-    execution_role  = aws_iam_role.execution.name
-    cluster         = aws_ecs_cluster.restores.name
-    tasks           = { for k, f in local.tasks : f => aws_iam_role.task[k].name }
-    image_parameter = trimprefix(aws_ssm_parameter.image.name, "/")
-    alarm           = { rules = [for r in aws_cloudwatch_event_rule.told : r.name], topic = aws_sns_topic.uses.name }
+    person_role    = aws_iam_role.person.name
+    execution_role = aws_iam_role.execution.name
+    cluster        = aws_ecs_cluster.restores.name
+    tasks          = { for k, f in local.tasks : f => aws_iam_role.task[k].name }
+    alarm          = { rules = [for r in aws_cloudwatch_event_rule.told : r.name], topic = aws_sns_topic.uses.name }
   }
 }
