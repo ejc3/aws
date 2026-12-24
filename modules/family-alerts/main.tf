@@ -4,7 +4,6 @@ locals {
     ingress = "family-alerts"
     health  = "family-alerts-delivery-health"
   }
-  restores_topic_arn = var.restores_topic == null ? null : "arn:aws:sns:${var.region}:${var.account_id}:${var.restores_topic}"
   channels = {
     email    = ["ingress", "health"]
     telegram = ["ingress"]
@@ -200,7 +199,6 @@ resource "aws_lambda_function" "channel" {
         ACCOUNT_NAME     = var.account_name
       },
       each.key == "email" ? { EMAIL_TOPIC_ARN = aws_sns_topic.email.arn } : { TELEGRAM_SECRET_ARN = var.telegram_secret_arn },
-      each.key == "telegram" && local.restores_topic_arn != null ? { RESTORES_TOPIC = local.restores_topic_arn } : {},
     )
   }
 
@@ -234,24 +232,6 @@ resource "aws_sns_topic_subscription" "channel" {
     aws_lambda_permission.topic,
     aws_lambda_function_event_invoke_config.channel,
   ]
-}
-
-resource "aws_lambda_permission" "restores" {
-  count          = var.restores_topic == null ? 0 : 1
-  statement_id   = "AllowSNS-restores"
-  action         = "lambda:InvokeFunction"
-  function_name  = aws_lambda_function.channel["telegram"].function_name
-  principal      = "sns.amazonaws.com"
-  source_arn     = local.restores_topic_arn
-  source_account = var.account_id
-}
-
-resource "aws_sns_topic_subscription" "restores" {
-  count      = var.restores_topic == null ? 0 : 1
-  topic_arn  = local.restores_topic_arn
-  protocol   = "lambda"
-  endpoint   = aws_lambda_function.channel["telegram"].arn
-  depends_on = [aws_lambda_permission.restores, aws_lambda_function_event_invoke_config.channel]
 }
 
 locals {

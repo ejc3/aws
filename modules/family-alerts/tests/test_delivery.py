@@ -21,7 +21,6 @@ HEALTH = f"arn:aws:sns:{REGION}:{ACCOUNT}:family-alerts-delivery-health"
 EMAIL = f"arn:aws:sns:{REGION}:{ACCOUNT}:family-alerts-email"
 ALARM = "family-prod-ses-bounce-rate"
 PRIVATE = "synthetic-private-sentinel"
-RESTORES = f"arn:aws:sns:{REGION}:{ACCOUNT}:family-stage-restore-uses"
 NOW = datetime.datetime(2026, 1, 2, 3, 10, tzinfo=datetime.timezone.utc)
 
 
@@ -153,52 +152,6 @@ class AlarmTests(unittest.TestCase):
         client.publish.assert_called_once_with(TopicArn=EMAIL, Subject="Family operational alert",
                                                Message=alarm_text(alarm_event(), [INGRESS], PREFIX))
         self.assertNotIn(PRIVATE, str(log.call_args_list))
-
-    def told(self, message, *, topic=RESTORES, restores=RESTORES, log=None):
-        send = Mock()
-        event = {"Records": [{"EventSource": "aws:sns", "Sns": {"TopicArn": topic, "Message": message if isinstance(message, str) else json.dumps(message)}}]}
-        deliver(event, channel="telegram", topics=[INGRESS], alarm_prefix=PREFIX, account="staging", restores=restores, send=send, log=log or Mock())
-        return send.call_args.args[0] if send.called else None
-
-    def test_the_recovery_keys_messages_go_on_as_they_are_and_are_never_logged(self):
-        log = Mock()
-        message = "Family recovery key (stage): approve this only if every line matches the screen.\nrestore: r_example\nCODE: ABCDEFGH"
-        self.assertEqual(self.told(message, log=log), message)
-        self.assertEqual(self.told(message.replace("stage", "production")), message.replace("stage", "production"))
-        self.assertEqual(log.call_args_list[0].args, ('{"channel": "telegram", "delivery": "sent"}',))
-        self.assertNotIn("ABCDEFGH", str(log.call_args_list))
-
-    def test_only_from_the_one_topic_and_only_where_it_is_named(self):
-        message = "Family recovery key (stage): an example"
-        for how in ({"topic": INGRESS}, {"topic": RESTORES + "-other"}, {"restores": None}, {"restores": ""}, {"topic": HEALTH}):
-            self.assertIsNone(self.told(message, **how), how)
-
-    def test_what_has_another_form_is_told_without_what_it_says(self):
-        for message in (PRIVATE, "Family recovery key (other): " + PRIVATE, " Family recovery key (stage): " + PRIVATE, f"Family recovery key (stage): {PRIVATE}\x1b", "Family recovery key (stage): " + "x" * 2001,
-                        "[]", {"detail": None}, {"detail": {"eventName": "RunTask"}}, {"detail": {"eventName": PRIVATE, "eventTime": "2026-01-02T03:05:06Z"}}, {"detail": {"eventName": ["x"], "eventTime": "x"}}):
-            told = self.told(message)
-            self.assertIn("Something about a restore", told)
-            self.assertNotIn(PRIVATE, told)
-
-    def test_awss_records_of_a_restore_get_fixed_words(self):
-        call = {"eventName": "RunTask", "eventTime": "2026-01-02T03:05:06Z", "userIdentity": {"arn": PRIVATE}, "requestParameters": {"taskDefinition": PRIVATE}}
-        self.assertEqual(self.told({"detail": call}), "Family staging · Somebody started a restore · 2026-01-02T03:05:06+00:00")
-        self.assertIn("AWS refused it, or it failed", self.told({"detail": {**call, "errorCode": "AccessDenied"}}))
-        # each kind that modules/family-restore-tasks has a rule for
-        for name in ("RunTask", "StartTask", "ExecuteCommand", "RegisterTaskDefinition", "AssumeRole"):
-            self.assertIn("Somebody", self.told({"detail": {**call, "eventName": name}}))
-
-    def test_what_the_two_functions_really_send_has_the_form(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "family-recovery-key/tests"))
-        with patch("delivery.datetime.datetime", datetime.datetime):
-            from made_up import Account
-            account = Account()
-            account.accept()
-            account.ask(account.approve())
-            account.ask("ABCDEFGW")
-        self.assertGreater(len(account.messages), 3)
-        for message in account.messages:
-            self.assertEqual(self.told(message), message)
 
     def test_telegram_uses_one_endpoint_target_and_no_formatting(self):
         opener = Mock()

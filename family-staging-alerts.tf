@@ -89,7 +89,6 @@ module "family_staging_alerts" {
   region              = local.family_primary_region
   email_endpoint      = local.browser_manager_owner # as the account's budget
   telegram_secret_arn = aws_secretsmanager_secret.family_staging_alert_telegram[0].arn
-  restores_topic      = try(local.family_recovery_key_restores.stage.topic, null) # what the owner is told of a restore, once there is one
 }
 
 resource "aws_sesv2_configuration_set" "family_staging" {

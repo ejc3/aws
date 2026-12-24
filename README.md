@@ -363,10 +363,6 @@ which reads staging's records from the moment this is on and tells the owner of 
    has the run's results. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
    results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
 
-An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
-the function `family-alerts-telegram`. It passes these on as they are and logs nothing of them. The second way is there once `family_recovery_key_restores`
-names the topic. Both have to be there, and tried, before a real household.
-
 The alarms go to the topic `family-alerts` and its functions, which the copies' own rule keeps as they are ("Family key copies"). So that one is on first.
 
 **To approve a restore,** on an administration machine, as the operator's role. First, once for each new version of the restore's program,
