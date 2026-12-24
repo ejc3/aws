@@ -729,10 +729,11 @@ def host_vcpus(instance, cfg):
 #
 #   * Refill: daily_usd / 86400 per second, the level capped at capacity_days x daily_usd.
 #   * Drain: what the group's hosts cost over the same interval, at VCPU_HOUR_USD per vCPU-hour plus HOST_HOUR_USD per
-#     host-hour (its disk and public IPv4). A host still live is charged from the later of the last update and its
-#     launch; a host launched since the last update and gone already is charged from its launch to now; a host that was
-#     live at the last update and is gone now is charged the whole interval, through the burn rate stored then
-#     (rate_usd_h). Over, not under: a host that ended mid-interval is charged to its end.
+#     host-hour (its disk and public IPv4), or at its region's own two prices where REGION_COST has them. A host still
+#     live is charged from the later of the last update and its launch; a host launched since the last update and gone
+#     already is charged from its launch to now; a host that was live at the last update and is gone now is charged the
+#     whole interval, through the burn rate stored then (rate_usd_h). Over, not under: a host that ended mid-interval is
+#     charged to its end.
 #   * The level never goes below zero. The 7-day spend (`spend`, hourly sums of the drain over the last 168 hours) is
 #     kept with it, for its alarm.
 #   * Mode: burst (the group's burst ceilings, per repo) or throttled (each repo's throttled_max hosts, and the group's
@@ -749,6 +750,9 @@ def host_vcpus(instance, cfg):
 BUDGET_TABLE = os.environ.get('BUDGET_TABLE', '')
 VCPU_HOUR_USD = float(os.environ.get('VCPU_HOUR_USD') or 0)
 HOST_HOUR_USD = float(os.environ.get('HOST_HOUR_USD') or 0)
+# {region: [dollars per vCPU-hour, dollars per host-hour]}: the regions cheaper than the two prices above, which are the
+# dearest region's and hold for every other host (runner-app.tf runner_cost).
+REGION_COST = json.loads(os.environ.get('REGION_COST') or '{}')
 BUCKET_WRITE_ATTEMPTS = 3
 SPEND_WINDOW_HOURS = 7 * 24
 
@@ -789,11 +793,14 @@ def capacity_usd(g):
 
 
 def host_rate(instance, cfg):
-    """Dollars an hour one host costs at the stated constants."""
-    return host_vcpus(instance, cfg) * VCPU_HOUR_USD + HOST_HOUR_USD
+    """Dollars an hour one host costs at the stated constants of the region it runs in."""
+    region = ((instance.get('Placement') or {}).get('AvailabilityZone') or '')[:-1]   # us-east-2a: us-east-2
+    vcpu_hour, host_hour = REGION_COST.get(region, (VCPU_HOUR_USD, HOST_HOUR_USD))
+    return host_vcpus(instance, cfg) * vcpu_hour + host_hour
 
 
 def size_rate(cfg, size):
+    """The same for a host not launched yet: its region is not known, so the dearest region's price, as pending_rate()."""
     return size_vcpus(cfg, size) * VCPU_HOUR_USD + HOST_HOUR_USD
 
 
