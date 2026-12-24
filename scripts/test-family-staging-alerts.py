@@ -82,5 +82,17 @@ class Secret(unittest.TestCase):
                     self.assertEqual((said, put), ("", ""))
 
 
+
+class Simulations(unittest.TestCase):
+    def test_each_policy_simulation_says_which_region_it_is_about(self):
+        """AWS's simulator has none of its own, and the accounts' rules on Regions then refuse everything: the plan would fail on main."""
+        root = Path(__file__).resolve().parents[1]
+        found = [(path.name, body) for path in [*root.glob("*.tf"), *root.glob("modules/**/*.tf")] if ".terraform" not in path.parts
+                 for body in re.findall(r'^data "aws_iam_principal_policy_simulation" "\w+" \{\n(.*?)^\}', path.read_text(), re.M | re.S)]
+        self.assertGreaterEqual(len(found), 1)
+        for name, body in found:
+            self.assertRegex(body, r'context \{\n\s+key\s+= "aws:RequestedRegion"\n\s+type\s+= "string"\n\s+values\s+= \[(local\.family_primary_region|var\.\w*region)\]\n', name)
+
+
 if __name__ == "__main__":
     unittest.main(buffer=True)

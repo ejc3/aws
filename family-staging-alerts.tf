@@ -277,6 +277,13 @@ data "aws_iam_principal_policy_simulation" "family_staging_task_email" {
     values = ["${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"]
   }
 
+  # The simulator has no Region of its own, and without one the account's rule on Regions refuses everything.
+  context {
+    key    = "aws:RequestedRegion"
+    type   = "string"
+    values = [local.family_primary_region]
+  }
+
   lifecycle {
     postcondition {
       condition     = self.all_allowed
