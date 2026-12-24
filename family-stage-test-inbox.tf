@@ -50,6 +50,7 @@ resource "cloudflare_workers_script" "family_stage_test_inbox" {
   content_file       = local.family_stage_test_inbox.module
   content_sha256     = filesha256(local.family_stage_test_inbox.module)
   compatibility_date = "2026-10-01"
+  observability      = { enabled = true } # why a message was dropped, in a word; never the message
 
   bindings = concat(
     [{ name = "MAIL", type = "kv_namespace", namespace_id = cloudflare_workers_kv_namespace.family_stage_test_inbox.id }],
@@ -110,6 +111,9 @@ resource "cloudflare_zero_trust_access_application" "family_stage_test_inbox_pub
       precedence = 1
     },
   ]
+
+  # Only once the name is the Worker's own: until then the *.dolphin-labs.dev record answers it, and must stay gated.
+  depends_on = [cloudflare_workers_custom_domain.family_stage_test_inbox]
 }
 
 # The one address. Needs the step by hand above.

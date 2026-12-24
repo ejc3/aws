@@ -495,7 +495,8 @@ answer 404.
 **By hand, once, before the first apply:** Cloudflare dashboard, account, `dolphin-labs.dev`, Compute, Email Service, Email
 Routing, the apex domain's Settings, under Subdomains enter `family-test` and submit. Check that `dolphin-labs.dev`'s own MX
 records are unchanged. Don't declare it with `cloudflare_email_routing_dns`: destroying that resource turns Email Routing off
-for the whole zone.
+for the whole zone, and the apex's own `cloudflare_email_routing_dns.dolphin` is that resource: the plan after
+this step must show no change to it, and stop if it does. To take the subdomain out again, remove it on the same Settings page.
 
 **Also before the apply:** in Family's staging account, `aws sesv2 get-account --region us-west-1` says whether mail is still
 sandboxed (`ProductionAccessEnabled`). The plan is written for sandboxed; say which it was.
@@ -503,7 +504,8 @@ sandboxed (`ProductionAccessEnabled`). The plan is written for sandboxed; say wh
 **After the apply:** `https://family-test-inbox.dolphin-labs.dev/` answers 404 with nothing in it. Then ask staging for a
 sign-in code for `check+trial@family-test.dolphin-labs.dev` and see the Worker's KV namespace hold one key. If Family's task
 is refused the send (AccessDenied in its log), sandboxed SES wants the recipient's identity in its policy too: add that one
-identity to the policy that sends the codes, keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
+identity to the policy that sends the codes (dolphin-labs' task policy today, `family-stage-identity-mail` once staging signs
+in through the key service), keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
 the Email Routing activity log says whether the message reached the Worker.
 
 ### Family staging identity

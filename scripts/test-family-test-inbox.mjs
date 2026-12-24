@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import worker, { allowed, claimsHold, fromFamily, ISSUER, ours } from '../family-test-inbox/inbox.mjs'
+import worker, { allowed, claimsHold, forgetKeys, ISSUER, ours, whyNot } from '../family-test-inbox/inbox.mjs'
 
 const env = () => {
   const kept = new Map()
@@ -30,7 +30,9 @@ const env = () => {
   }
 }
 
-const PASS = 'mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=family-mail.example.com'
+// Cloudflare's own form, with the domain's policy named after the result.
+const PASS =
+  'mx.cloudflare.net; dkim=pass header.d=family-mail.example.com; dmarc=pass header.from=family-mail.example.com policy.dmarc=none; spf=pass smtp.mailfrom=bounce@family-mail.example.com'
 const mail = ({ verdict = PASS, from = 'Family <sign-in@family-mail.example.com>', above = '', below = '' } = {}) =>
   `${above}Authentication-Results: ${verdict}\r\nFrom: ${from}\r\n${below}Subject: Your code\r\n\r\ncode is 12345678.\r\n`
 
@@ -58,9 +60,12 @@ describe('what is kept', () => {
       mail({ verdict: 'mx.cloudflare.net; spf=pass smtp.helo=x dmarc=pass ; dmarc=fail' }),
       mail({ verdict: 'mx.cloudflare.net; dmarc=passed' }),
       mail({ above: 'Authentication-Results: mx.cloudflare.net; dmarc=none\r\n' }),
+      mail({ verdict: 'mx.cloudflare.net; dmarc=pass header.from=evil.example policy.dmarc=none' }),
+      mail({ below: 'From : a@evil.example\r\n' }),
       'no header end',
     ])
-      assert.equal(fromFamily(raw, env().SENDER), false, raw)
+      assert.notEqual(whyNot(raw, env().SENDER), null, raw)
+    assert.equal(whyNot(mail(), env().SENDER), null)
     const e = env()
     await arrive(e, mail(), 'other@family-test.example.com')
     await arrive(e, mail(), undefined, 100_001)
@@ -122,6 +127,25 @@ describe('who is given it', () => {
       assert.equal(claimsHold({ ...claims(), ...changed }, env(), Math.floor(Date.now() / 1000)), false)
       assert.equal(await allowed(await token(changed), env(), get), false)
     })
+
+  it('believes a key for an hour, and lets everybody wait for the one asking', async () => {
+    forgetKeys()
+    let asked = 0
+    const slow = async () => {
+      asked++
+      await new Promise((resolve) => setImmediate(resolve))
+      return Response.json(jwks)
+    }
+    const now = Date.now()
+    const good = await token()
+    assert.deepEqual(await Promise.all([allowed(good, env(), slow, now), allowed(good, env(), slow, now)]), [true, true])
+    assert.equal(asked, 1)
+    // GitHub takes the key back: an hour later it opens nothing.
+    const later = now + 3_600_001
+    const long = await token({ exp: Math.floor(later / 1000) + 300 })
+    assert.equal(await allowed(long, env(), async () => Response.json({ keys: [] }), later), false)
+    forgetKeys()
+  })
 
   it('refuses a signature that is not GitHub’s, another algorithm and no token', async () => {
     assert.equal(await allowed(await token({}, { key: stranger.privateKey }), env(), get), false)

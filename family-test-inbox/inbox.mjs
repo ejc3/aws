@@ -28,29 +28,29 @@ export function ours(address, env) {
 }
 
 /**
- * Whether a raw message is Family's: its one From line is the sender, and the first Authentication-Results field,
- * Cloudflare's own (it prepends it before the Worker runs), says DMARC passed. A later field of that name is whatever
- * the sender wrote.
+ * Why a raw message is not taken for Family's, in a word that says nothing of it; null when it is. It is Family's when its
+ * one From line is the sender, and the first Authentication-Results field, Cloudflare's own (it prepends it before the
+ * Worker runs), says DMARC passed for the sender's domain. A later field of that name is whatever the sender wrote.
  */
-export function fromFamily(raw, sender) {
+export function whyNot(raw, sender) {
   const gap = /\r?\n\r?\n/.exec(raw)
-  if (!gap) return false
+  if (!gap) return 'headers'
   const head = raw.slice(0, gap.index).replace(/\r?\n[ \t]+/g, ' ')
   const fields = (name) =>
-    [...head.matchAll(new RegExp(`^${name}:[ \\t]*(.*)$`, 'gim'))].map((m) => m[1].trim())
+    // A space before the colon is still that header.
+    [...head.matchAll(new RegExp(`^${name}[ \\t]*:[ \\t]*(.*)$`, 'gim'))].map((m) => m[1].trim())
   const from = fields('from')
-  if (from.length !== 1) return false
+  if (from.length !== 1) return 'from-count'
   const address = (/^[^<>,]*<([^<>,]*)>$/.exec(from[0])?.[1] ?? from[0]).toLowerCase()
-  if (address !== sender.toLowerCase()) return false
-  const verdict = fields('authentication-results')[0] ?? ''
-  const [server, ...results] = verdict.split(';').map((part) => part.trim())
-  const dmarc = results.filter((r) => /(^|\s)dmarc=/i.test(r))
-  return (
-    server === 'mx.cloudflare.net' &&
-    verdict.toLowerCase().split('dmarc=').length === 2 &&
-    dmarc.length === 1 &&
-    /^dmarc=pass(\s|$)/i.test(dmarc[0])
-  )
+  if (address !== sender.toLowerCase()) return 'from'
+  const [server, ...results] = (fields('authentication-results')[0] ?? '').split(';').map((r) => r.trim())
+  if (server !== 'mx.cloudflare.net') return 'no-verdict'
+  // Its own results only: `policy.dmarc=` further along a result is a property of it, not another one.
+  const dmarc = results.filter((r) => /^dmarc=/i.test(r))
+  if (dmarc.length !== 1 || !/^dmarc=pass(\s|$)/i.test(dmarc[0])) return 'dmarc'
+  const domain = address.slice(address.indexOf('@') + 1)
+  const judged = /(?:^|\s)header\.from=([^\s;]+)/i.exec(dmarc[0])?.[1]?.toLowerCase()
+  return judged === domain ? null : 'dmarc-domain'
 }
 
 const bytes = (text) =>
@@ -73,16 +73,35 @@ export function claimsHold(claims, env, nowS) {
   )
 }
 
-let keys = { at: 0, byId: new Map() }
-/** GitHub's signing key of that id. Asked again for an unknown one, at most once a minute. */
+const HOUR = 3_600_000
+let keys = { at: 0, byId: new Map(), asking: null }
+/**
+ * GitHub's signing key of that id. A key is believed for an hour, so one GitHub takes back stops working. Asked again
+ * when the hour is over or for an unknown id, at most once a minute, and everybody who needs it waits for the one asking.
+ */
 async function keyOf(kid, get, now) {
-  if (!keys.byId.has(kid) && now - keys.at > 60_000) {
-    keys = { at: now, byId: keys.byId }
-    const reply = await get(JWKS)
-    if (reply.ok) keys.byId = new Map((await reply.json()).keys.map((k) => [k.kid, k]))
+  const stale = now - keys.at > HOUR
+  if ((stale || !keys.byId.has(kid)) && !keys.asking && now - (keys.tried ?? 0) > 60_000) {
+    keys.tried = now
+    keys.asking = (async () => {
+      try {
+        const reply = await get(JWKS)
+        if (!reply.ok) return
+        keys.byId = new Map((await reply.json()).keys.map((k) => [k.kid, k]))
+        keys.at = now
+      } catch {
+        // Asked again in a minute.
+      } finally {
+        keys.asking = null
+      }
+    })()
   }
-  return keys.byId.get(kid)
+  if (keys.asking) await keys.asking
+  return now - keys.at > HOUR ? undefined : keys.byId.get(kid)
 }
+
+/** For the tests: as a Worker that has only just started. */
+export const forgetKeys = () => (keys = { at: 0, byId: new Map(), asking: null })
 
 export async function allowed(token, env, get = fetch, now = Date.now()) {
   try {
@@ -109,9 +128,14 @@ export async function allowed(token, env, get = fetch, now = Date.now()) {
 export default {
   async email(message, env) {
     const to = message.to.toLowerCase()
-    if (env.OPEN !== 'yes' || !ours(to, env) || message.rawSize > MOST_BYTES) return
+    // A dropped message is logged by the check it failed, never by an address or a word of it.
+    const drop = (why) => console.log(`family-test-inbox: dropped (${why})`)
+    if (env.OPEN !== 'yes') return drop('closed')
+    if (!ours(to, env)) return drop('address')
+    if (message.rawSize > MOST_BYTES) return drop('size')
     const raw = await new Response(message.raw).text()
-    if (!fromFamily(raw, env.SENDER)) return
+    const why = whyNot(raw, env.SENDER)
+    if (why) return drop(why)
     // Zero-padded milliseconds: keys sort by when they came.
     const key = `${to}/${String(Date.now()).padStart(15, '0')}-${crypto.randomUUID()}`
     await env.MAIL.put(key, raw, { expirationTtl: DAY })
