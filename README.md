@@ -429,6 +429,18 @@ moment, and nothing has to be loaded again.
 4. The API reads the token when it starts, so it is started again (dolphin-labs' release or apply). Until then it is without the directory, if the old secret has ended.
    **A known limit:** before this is ever done to a production with people in it, the API has to read the token while it runs.
 
+### Family's website at the directory (staging)
+
+Family's staging website signs people in at the identity service, through its Worker (dolphin-labs-hq/dolphin-labs#9134). It gets through Access with a token
+of its own (`family-directory-site.tf`).
+
+1. Apply. It makes the token, one Access application with its policy, and `workers-stage/family/terraform` (administration only).
+2. On the primary jumpbox, while no `family-deploy-web` runs in dolphin-labs: `scripts/workers-stage-secrets.sh family`. It gives the Worker both halves and
+   nothing else. `npx --yes wrangler@4.147.0 secret list --name family-stage` then names both. Nothing uses them before dolphin-labs switches that sign-in on.
+
+It lasts a year and is renewed as the server's is (above), with nothing to load. It gets a new secret in the same way too, with the token in `family-directory-site.tf`, and step 2 here
+in place of the script there. The Worker has it at once.
+
 ### Family staging MCP
 
 `family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
