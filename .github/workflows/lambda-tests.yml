@@ -295,6 +295,8 @@ jobs:
           python3 -S -B scripts/test-nextjs-worktree-retire-host.py
           python3 -S -B scripts/test-nextjs-worktree-retire.py
           python3 -S -B scripts/test-nextjs-worktree-retire-mutations.py
+      - name: Next.js disk measurement (offline)
+        run: python3 -S -B scripts/test-nextjs-disk-measure.py
       - name: Boot-time Codex thread seeding
         run: python3 -S -B scripts/test-codex-seed.py
       - name: ssh mac and ssh colton-mac client installer, their Cloudflare routes and the Mac connector setup (offline)
