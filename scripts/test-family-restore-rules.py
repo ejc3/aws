@@ -33,7 +33,7 @@ TOPIC = f"arn:aws:sns:{HERE}:example-restores"
 INPUTS = {
     "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "apply_role": "ExampleApply", "person_role": "example-person", "cluster": "example-restores",
     "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution",
-    "alarm": {"rules": ["example-used"], "topic": "example-restores", "publishers": ["example-approver", "example-handout"], "secret": "example/telegram"},
+    "alarm": {"rules": ["example-used"], "topic": "example-restores", "publishers": ["example-approver", "example-handout"]},
 }
 
 
@@ -114,18 +114,18 @@ class Rules(unittest.TestCase):
         for change in ("sns:Unsubscribe", "sns:SetSubscriptionAttributes", "sns:SetTopicAttributes", "sns:DeleteTopic", "sns:AddPermission", "sns:RemovePermission", "sns:PutDataProtectionPolicy"):
             self.only([], change, TOPIC)
             self.only([], change, TOPIC + ":0123")
-        self.only([], "sns:Subscribe", TOPIC)  # nobody else reads the codes
+        for change in ("sns:Subscribe", "sns:ConfirmSubscription"):  # nobody else reads the codes
+            self.only([], change, TOPIC)
 
     def test_only_the_two_functions_tell_the_owner_of_an_approval(self):
-        self.only([], "sns:Publish", TOPIC)
+        function = lambda name: f"arn:aws:lambda:{HERE}:function:{name}"
         for role in ("example-approver", "example-handout"):
-            self.assertFalse(self.refused(ROLE + role, "sns:Publish", TOPIC))
-        self.assertFalse(self.refused("events.amazonaws.com", "sns:Publish", TOPIC + "-other"))
-        secret = f"arn:aws:secretsmanager:{HERE}:secret:example/telegram-AbCdEf"
-        for change in ("PutSecretValue", "UpdateSecret", "DeleteSecret", "PutResourcePolicy", "DeleteResourcePolicy", "RotateSecret", "UpdateSecretVersionStage"):
-            self.only([APPLY], f"secretsmanager:{change}", secret)
-        self.only(EVERYONE, "secretsmanager:GetSecretValue", secret)  # its own policy says who reads it
-        self.only(EVERYONE, "secretsmanager:PutSecretValue", secret.replace("telegram", "other"))
+            self.assertFalse(self.refused(ROLE + role, "sns:Publish", TOPIC, **{"lambda:SourceFunctionArn": function(role)}))
+            for elsewhere in ({}, {"lambda:SourceFunctionArn": function("example-other")}):  # a session of its role is not the function
+                self.assertTrue(self.refused(ROLE + role, "sns:Publish", TOPIC, **elsewhere))
+        for elsewhere in ({}, {"lambda:SourceFunctionArn": function("example-approver")}):
+            self.only([], "sns:Publish", TOPIC, **elsewhere)
+        self.only(EVERYONE, "sns:Publish", TOPIC + "-other")
 
     def test_the_weekly_test_goes_on_and_the_person_may_start_it(self):
         weekly, cluster = f"arn:aws:ecs:{HERE}:task-definition/family-weekly-restore:4", f"arn:aws:ecs:{HERE}:cluster/family-weekly-restore"

@@ -87,11 +87,11 @@ variable "execution_role" {
 }
 
 variable "alarm" {
-  type        = object({ rules = list(string), topic = string, publishers = list(string), secret = string })
-  description = "The event rules that tell of each use and their topic, the roles of the two functions that say there what they approve and hand out (modules/family-recovery-key), and the secret with which it goes on to the owner's phone. All in this account and Region. The topic's subscriptions have to be there and confirmed before the rule goes on: nobody adds one afterwards."
+  type        = object({ rules = list(string), topic = string, publishers = list(string) })
+  description = "The event rules that tell of each use and their topic, and the two functions that say there what they approve and hand out, each with a role of its own name (modules/family-recovery-key, whose rule keeps the function that carries it to the owner's phone). All in this account and Region. The topic's subscriptions have to be there and confirmed before the rule goes on: nobody adds one afterwards."
   validation {
-    condition     = length(var.alarm.rules) > 0 && length(var.alarm.publishers) > 0 && alltrue([for name in concat(var.alarm.rules, var.alarm.publishers, [var.alarm.topic]) : can(regex("^[A-Za-z0-9_.-]+$", name))]) && can(regex("^[A-Za-z0-9/_.-]+$", var.alarm.secret))
-    error_message = "No restore without somebody to tell: at least one rule, the topic, who publishes there and the secret, by their names alone."
+    condition     = length(var.alarm.rules) > 0 && length(var.alarm.publishers) > 0 && alltrue([for name in concat(var.alarm.rules, var.alarm.publishers, [var.alarm.topic]) : can(regex("^[A-Za-z0-9_.-]+$", name))])
+    error_message = "No restore without somebody to tell: at least one rule, the topic and who publishes there, by their names alone."
   }
 }
 
@@ -223,7 +223,7 @@ locals {
         Effect = "Deny"
         Action = [
           "sns:AddPermission", "sns:DeleteTopic", "sns:PutDataProtectionPolicy", "sns:RemovePermission", "sns:SetSubscriptionAttributes", "sns:SetTopicAttributes",
-          "sns:Subscribe", "sns:Unsubscribe",
+          "sns:ConfirmSubscription", "sns:Subscribe", "sns:Unsubscribe",
         ]
         Resource = [local.topic, "${local.topic}:*"]
       },
@@ -237,12 +237,13 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for role in var.alarm.publishers : "${local.role}${role}"] } }
       },
       {
-        # With another value in it, the messages would go to somebody else's phone.
-        Sid       = "AndTheWayToThePhoneStays"
+        # And from the functions themselves: a session of their roles that was taken while the rule was off would write on for hours. Apart from
+        # the one above, since keys in one condition refuse only when all of them are wrong.
+        Sid       = "FromTheFunctionsAlone"
         Effect    = "Deny"
-        Action    = ["secretsmanager:CancelRotateSecret", "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret", "secretsmanager:Put*", "secretsmanager:RotateSecret", "secretsmanager:Update*"]
-        Resource  = "arn:aws:secretsmanager:${local.here}:secret:${var.alarm.secret}-*"
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.apply } }
+        Action    = "sns:Publish"
+        Resource  = local.topic
+        Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = [for role in var.alarm.publishers : "arn:aws:lambda:${local.here}:function:${role}"] } }
       },
     ]
   })

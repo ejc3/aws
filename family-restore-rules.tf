@@ -4,7 +4,7 @@
 # ORDER for a change of anything the rule protects (the task roles, the owner's role, the cluster, the alarm): three applies. First
 # rules_on = false and nothing else, then the change, then true again. A new image and a new task definition need none of that.
 locals {
-  # The names come from modules/family-restore-tasks (rule_inputs), and alarm.publishers and alarm.secret from here.
+  # The names come from modules/family-restore-tasks (rule_inputs), and alarm.publishers from here.
   # stage = { account_id, region, apply_role, person_role, cluster, tasks, execution_role, alarm, rules_on }
   family_restores = {}
   # "arn:aws:s3:::<bucket of the copies>/" and "arn:aws:s3:::<bucket of the records>/restore-reports/"

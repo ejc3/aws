@@ -2392,7 +2392,6 @@ production data.
 | Keep one running as a service | nobody |
 | Change the tasks' roles, the role that starts them, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription; add a subscription | nobody, while the rule is on |
 | Write to that topic, where an approval's code goes | the two functions of the recovery key, and AWS's own event rules |
-| Change the secret with which the messages reach the owner's phone | the role this repository applies with |
 | Change the role this repository applies with | that role alone |
 
 So whoever decides what runs is never who starts it. Another Region needs no rule of its own: in the second one, production's and the backup account's rules let
@@ -2401,10 +2400,11 @@ through only what is named, and nothing of the container service is.
 **To switch it on,** once the tasks, the roles and the alarm exist and with the owner's yes:
 
 1. The tasks' roles and the owner's role have their policies written into them, and none attached. The owner's role is a role of that account.
-2. Every subscription of the topic is there, since none can be added afterwards, and is confirmed by the jumpbox with `--authenticate-on-unsubscribe true`, as in "Family production: switching it on, in order", step 1.
+2. Every subscription of the topic is there, since none can be added or taken away afterwards: the owner's mail and `family-<env>-recovery-phone`, and no other. The check of
+   the recovery key says so ("Family recovery key"), and that nobody else may write there. The mail is confirmed by the jumpbox with `--authenticate-on-unsubscribe true`, as in "Family production: switching it on, in order", step 1.
 3. `aws organizations list-policies-for-target` on the account shows room for one more. AWS allows ten.
-4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with the roles `family-<env>-recovery-approver` and
-   `-handout` as `publishers` and `family-alerts/telegram` as `secret`, and `family_restore_records` with the buckets of the copies and of the records. The security
+4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with `family-<env>-recovery-approver` and
+   `-handout` as `publishers`, and `family_restore_records` with the buckets of the copies and of the records. The security
    trail then keeps each read and write there.
 5. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
    exact revision.
