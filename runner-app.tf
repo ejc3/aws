@@ -911,10 +911,12 @@ resource "aws_lambda_permission" "runner_app_sweep" {
 # publish (RunnerStallAlarms), and nothing there reaches back.
 #
 # What rings for the Dolphin pool (dolphin-labs#10001). From 2026-12-17 to 12-24 six alarms on it rang 142 times, for five
-# faults: a pool at its cap, or a spent budget, rang them all, and nobody could tell a launcher that had stopped. Now a
-# job waiting while there is room rings (waiting-with-room), and so does any wait of an hour whatever the reason
-# (queued-too-long). decision-lock, lq-starved, backstop-waiting and poller-unlaunched say why jobs wait. They stay, for
-# whoever looks, on a topic nobody is subscribed to: dolphin-labs' hourly check names each that is red (tick-check.sh H5),
+# faults: a pool at its cap, or a spent budget, rang them all, and nobody could tell a launcher that had stopped. Now what
+# rings is a job waiting while there is room (waiting-with-room), jobs the launcher tried and could not launch for, those of
+# the production and KVM lanes too, which the first leaves out (poller-unlaunched: 0 at every point since the list of open
+# jobs decides, 2026-12-22 22:40Z), machines that find no job (hosts-without-job), and any wait of an hour whatever the
+# reason (queued-too-long). decision-lock, lq-starved and backstop-waiting say why jobs wait. They stay, for whoever
+# looks, on a topic nobody is subscribed to: dolphin-labs' hourly check names each that is red (tick-check.sh H5),
 # and knows by the topic's name that it needs no answer. scripts/test-app-runner.py replays the week on the two that ring.
 resource "aws_sns_topic" "alarms_daily" {
   name = "dolphin-alarms-daily" # the same name as the one in Dolphin's own account (dolphin-aws alarms-daily.tf)
@@ -925,10 +927,11 @@ locals {
   runner_stall_alarm_arns = var.enable_github_runner ? concat(
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
       aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_tick_silent,
-    aws_cloudwatch_metric_alarm.app_runner_waiting_with_room, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
+      aws_cloudwatch_metric_alarm.app_runner_waiting_with_room, aws_cloudwatch_metric_alarm.app_runner_hosts_without_job,
+    aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
     [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
-    [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread] :
-    a["dolphin"].arn if contains(keys(a), "dolphin")],
+    [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
+    aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
   ) : []
 }
 
@@ -1358,6 +1361,28 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_waiting_with_room" {
   treat_missing_data  = "notBreaching"
 }
 
+# Machines the reconcile ended because they never registered, or sat idle, for ten minutes. A bad image or a registration
+# that fails makes every machine one: they fill the pool, so waiting-with-room takes it for full, and no job runs. In the
+# fifteen-minute periods from 2026-12-22 22:00Z to 12-24 20:00Z there were three at most, in 120 of 179 none. Eight is what
+# such a fault makes even of the pool that a spent budget left on 12-24 (8 machines instead of 31, dolphin-labs#9543).
+resource "aws_cloudwatch_metric_alarm" "app_runner_hosts_without_job" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-hosts-without-job-dolphin"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 8
+  alarm_description   = "8 or more of dolphin-labs' app runner machines in 15 minutes never registered, or found no job, and were ended. Read the github-app-runner log for 'terminating', which says which of the two; for the first, the machine's own boot log and the runner image."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "HostsWithoutJob"
+  dimensions          = { Repo = "dolphin-labs-hq/dolphin-labs" }
+  statistic           = "Sum"
+  period              = 900
+  treat_missing_data  = "notBreaching"
+}
+
 # A label whose queue no reconcile read for 15 minutes: no OldestQueuedSeconds at all. publish_counts leaves a label out
 # when one of its repos failed before its queue scan (#1257: from 00:28 to 01:26 on 2026-12-04 dolphin-labs' scan timed
 # out every round while its siblings' 0 stood for the label, so queued-too-long could not see the stall). Missing data is
@@ -1454,8 +1479,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
   datapoints_to_alarm = 3
   threshold           = 0
   alarm_description   = "Every one-minute tick for 15 minutes found queued [self-hosted, ${each.key}, ...] jobs it could not launch for, or the tick stopped running. Read the github-app-runner log ('tick'), LaunchRefusals and Throttled."
-  alarm_actions       = each.key == "dolphin" ? [aws_sns_topic.alarms_daily.arn] : [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = each.key == "dolphin" ? [aws_sns_topic.alarms_daily.arn] : [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "PollerQueuedUnlaunched"
   dimensions          = { Label = each.key }

@@ -1074,9 +1074,11 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   - **Alarm.** `github-app-runner-waiting-with-room-dolphin` fires when a job has waited over 5 minutes, counted from when it
     was queued or, if later, the pool was last full (`WaitingWithRoomSeconds`, per label, every minute); a job that waits for
     the production or KVM lane does not count. The log names the job.
-    For the Dolphin pool, only this alarm and `queued-too-long` ring about waiting jobs (dolphin-labs#10001). `decision-lock`,
-    `lq-starved`, `backstop-waiting` and `poller-unlaunched` say why jobs wait. They go to the topic `dolphin-alarms-daily`,
-    which nobody is subscribed to; dolphin-labs' hourly check (`tick-check.sh`, H5) names each that is red.
+    For the Dolphin pool, what rings about waiting jobs (dolphin-labs#10001) is this alarm, `poller-unlaunched` (jobs the
+    launcher could not launch for, the production and KVM lanes' too), `hosts-without-job` (8 machines ended in 15 minutes
+    without a job) and `queued-too-long` (an hour). `decision-lock`, `lq-starved` and `backstop-waiting` say why jobs wait.
+    They go to the topic `dolphin-alarms-daily`, which nobody is subscribed to; dolphin-labs' hourly check (`tick-check.sh`,
+    H5) names each that is red.
     `OpenJobs` (per label) is the list's length, and `HostsWithoutJob` (per repo) the machines the reconcile ended for being
     idle or not registered after 10 minutes: 41 of about 6,000 launches in the day before this.
 - **Tick (#1250), when the list is switched off.** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".

@@ -2109,11 +2109,11 @@ class Issue991Tests(unittest.TestCase):
     def test_the_stall_alarms_also_reach_the_dolphin_github_router(self):
         # #1261: they reached only cost-alerts email; dolphin-aws's router opens one issue per alarm from dolphin-alerts.
         for name in ("app_runner_reconcile_silent", "app_runner_spot_quota", "app_runner_spot_usage",
-                     "app_runner_waiting_with_room", "app_runner_tick_silent", "mac_runner_down"):
+                     "app_runner_waiting_with_room", "app_runner_hosts_without_job", "app_runner_tick_silent", "mac_runner_down"):
             block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
             self.assertIn("alarm_actions       = local.runner_stall_actions", block, name)
             self.assertIn("ok_actions          = local.runner_stall_actions", block, name)
-        for name in ("app_runner_queued_too_long", "app_runner_queue_unread"):
+        for name in ("app_runner_queued_too_long", "app_runner_queue_unread", "app_runner_poller_unlaunched"):
             block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
             self.assertIn('alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]', block, name)
         # An alarm outside the list cannot publish to dolphin-alerts: app_runner_lq_starved's first five notifications
@@ -2126,7 +2126,7 @@ class Issue991Tests(unittest.TestCase):
         # a subscription, by the name that dolphin-labs' checks know as "needs no answer".
         self.assertIn('resource "aws_sns_topic" "alarms_daily" {\n  name = "dolphin-alarms-daily"', APP_TF)
         self.assertFalse([p.name for p in ROOT.glob("*.tf") if re.search(r"topic_arn\s*=\s*aws_sns_topic\.alarms_daily", p.read_text())])
-        for name in ("app_runner_decision_lock", "app_runner_lq_starved", "app_runner_backstop_waiting", "app_runner_poller_unlaunched"):
+        for name in ("app_runner_decision_lock", "app_runner_lq_starved", "app_runner_backstop_waiting"):
             block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
             self.assertEqual(len(re.findall(r"_actions\s+= .*\[aws_sns_topic\.alarms_daily\.arn\]", block)), 2, name)
             self.assertNotIn("runner_stall_actions", block, name)
@@ -3939,6 +3939,18 @@ class WaitingAlarmsReplayTests(unittest.TestCase):
                 self.assertGreaterEqual(self.rings("app_runner_waiting_with_room", self.with_room(*stretch)), 1)
                 # An hour's wait alone would have been too late for every one of them.
                 self.assertEqual(self.rings("app_runner_queued_too_long", stretch[0]), 0)
+
+    def test_machines_that_find_no_job_ring_and_the_records_few_do_not(self):
+        # HostsWithoutJob of dolphin-labs, fifteen-minute sums from 12-22 22:00Z to 12-24 20:00Z: how often each was seen.
+        block = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "app_runner_hosts_without_job"')[1].split("\n}\n")[0]
+        threshold = int(re.search(r"threshold\s+= (\d+)", block).group(1))
+        for line in ("period              = 900", 'statistic           = "Sum"', "evaluation_periods  = 1",
+                     'comparison_operator = "GreaterThanOrEqualToThreshold"', 'metric_name         = "HostsWithoutJob"'):
+            self.assertIn(line, block)
+        self.assertGreater(threshold, 2 * max({0: 120, 1: 44, 2: 13, 3: 2}))
+        # The machines a spent budget left on 12-24 (dolphin-labs#9543), each ended within a period if it never registers.
+        self.assertLess(load_app()[0].BOOT_GRACE, timedelta(seconds=900))
+        self.assertLessEqual(threshold, 8)
 
     def test_a_full_pool_rings_neither(self):
         # dolphin-labs#8430, #8462, #8464 and #9541, #9543: 23 to 70 launches refused in every five minutes, and every one of the
