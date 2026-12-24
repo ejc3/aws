@@ -315,10 +315,10 @@ restore's role open a copy, but the function and the roles are as open to the ac
 **So each time the rules go on, the first time too,** run, as the role this repository applies with:
 
 ```bash
-python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage.code)"
+python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 ```
 
-It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off,
+It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
 which Terraform doesn't show. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **While the key waits for its end, apply nothing here.** To Terraform such a key looks gone. The plan then fails on `terraform_data.one_key`,

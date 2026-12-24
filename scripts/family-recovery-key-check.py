@@ -1,20 +1,29 @@
 #!/usr/bin/env python3
 """After Family's recovery key is made, and each time its two rules go back on: is anything there that was put in while they were off?
 
-The rules keep the approval function and its role as they are, and Terraform doesn't see what is added beside them: a second function
-with the same role, other code in the function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
-queue in front of it. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
+The rules keep the three functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
+with the same role, other code in a function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
+queue in front of it. Nor another policy on one of the roles, or a grant on the key. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
-  python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -r .stage.approver_code)"
+  python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 
-on an administration machine, with credentials for the role this repository applies with in the copies' account. The second argument is the
-digest of the reviewed code.
+on an administration machine, with credentials for the role this repository applies with in the copies' account. The second argument has the
+key's ARN and the digests of the reviewed code, by function.
 Ends with 0 only if it could look at everything and found nothing.
 """
+import json
 import re
 import sys
 
 REGION = "us-west-1"
+FUNCTIONS = ("approver", "check", "handout")
+ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator")
+# What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
+SETTINGS = {
+    "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
+    "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "RULES", "USES"},
+    "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEY", "PLACE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
+}
 
 
 # What AWS says of every function and what decides nothing here.
@@ -48,14 +57,30 @@ def absent(call, **asked):
     return False
 
 
-def check(aws, name, code):
-    function, found = f"{name}-recovery-approver", []
+def same(variables, name, kind, account):
+    """Whether a function is told what the reviewed one is. Who may ask, for what and from where is compared by the plan, which reads it too."""
+    expected = {"ENVIRONMENT": {"family-stage": "stage", "family-prod": "production"}[name], "ACCOUNT": account,
+                "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules",
+                "RESTORE_ROLE": f"arn:aws:iam::{account}:role/{name}-key-copies-restore", "LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365",
+                "CLUSTER": f"arn:aws:ecs:{REGION}:{account}:cluster/{name}-restores", "TOPIC": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}
+    return set(variables) == SETTINGS[kind] and all(variables[key] == value for key, value in expected.items() if key in variables)
+
+
+def check_one(aws, name, kind, code):
+    function, found = f"{name}-recovery-{kind}", []
     holders = [one["FunctionName"] for one in pages(aws.list_functions, "Functions", FunctionVersion="ALL") if one["Role"].endswith(f":role/{function}")]
     if function not in holders:
         raise RuntimeError(f"{function} isn't there with its own role")
     if len(holders) > 1:
         found.append(f"its role is on {len(holders)} functions or versions, and may be on one: {', '.join(sorted(holders))}")
-    if not absent(aws.get_policy, FunctionName=function):
+    held = aws.get_function_configuration(FunctionName=function)
+    account = held["Role"].split(":")[4]
+    if kind == "check":  # its schedule, and nobody else
+        policy = json.loads(aws.get_policy(FunctionName=function)["Policy"])["Statement"]
+        if len(policy) != 1 or policy[0].get("Principal") != {"Service": "events.amazonaws.com"} or policy[0].get("Effect") != "Allow" or \
+                policy[0].get("Condition") != {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{REGION}:{account}:rule/{function}"}}:
+            found.append("somebody besides its schedule is allowed to call it")
+    elif not absent(aws.get_policy, FunctionName=function):
         found.append("somebody outside the account, or a service, is allowed to call it")
     versions = [one["Version"] for one in pages(aws.list_versions_by_function, "Versions", FunctionName=function)]
     if versions != ["$LATEST"]:
@@ -66,17 +91,16 @@ def check(aws, name, code):
             found.append(f"it has {what}")
     if not absent(aws.get_function_event_invoke_config, FunctionName=function):
         found.append("its answers may be sent somewhere")
-    held = aws.get_function_configuration(FunctionName=function)
     # Inactive is a function that nobody has called for weeks, and this one is called only for a restore.
     if held.get("State") not in ("Active", "Inactive") or held.get("LastUpdateStatus") != "Successful":
         raise RuntimeError(f"{function} is {held.get('State')}, its last change {held.get('LastUpdateStatus')}. If AWS is still at it, run this again in a "
                            "minute. If one says Failed, find out why first")
     if held["CodeSha256"] != code:
         found.append("its code is not the reviewed one")
-    settings = {"Handler": "approver.handler", "Runtime": "python3.13", "PackageType": "Zip"}
+    settings = {"Handler": f"{kind}.handler", "Runtime": "python3.13", "PackageType": "Zip"}
     odd = [key for key, value in settings.items() if held.get(key) != value]
     variables = (held.get("Environment") or {}).get("Variables") or {}
-    if variables != {"TABLE": f"{name}-recovery-approvals", "RESTORE_ROLE": f"{held['Role'].rsplit('/', 1)[0]}/{name}-key-copies-restore"}:
+    if not same(variables, name, kind, account):
         odd.append("Environment")
     # The whole of it: a level could keep what the function writes out of its log.
     logging = held.get("LoggingConfig") or {}
@@ -98,21 +122,45 @@ def check(aws, name, code):
     return found
 
 
+def check(aws, name, key, codes):
+    found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, codes[kind])]
+    for role in (f"{name}-{end}" for end in ROLES):
+        own, attached = aws["iam"].list_role_policies(RoleName=role), aws["iam"].list_attached_role_policies(RoleName=role)
+        if own["PolicyNames"] != ["all-it-may"] or attached["AttachedPolicies"] or own.get("IsTruncated") or attached.get("IsTruncated"):
+            found.append(f"{role}: has another policy than its own")
+    # a grant lets somebody use the key past its policy
+    if aws["kms"].list_grants(KeyId=key)["Grants"]:
+        found.append("the key: is lent to somebody by a grant")
+    return found
+
+
+def reviewed(text):
+    """The key's ARN and the digests by function, or None if that isn't what it is."""
+    try:
+        given = json.loads(text)
+        key, codes = given["arn"], given["code"]
+        good = sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
+    except (ValueError, KeyError, TypeError):
+        return None
+    return (key, codes) if good else None
+
+
 def main(arguments, client=None):
-    if len(arguments) != 2 or not re.fullmatch(r"family-(stage|prod)", arguments[0]) or not re.fullmatch(r"[A-Za-z0-9+/]{43}=", arguments[1]):
-        print("usage: family-recovery-key-check.py family-stage|family-prod <digest of the reviewed code>", file=sys.stderr)
+    given = reviewed(arguments[1]) if len(arguments) == 2 and re.fullmatch(r"family-(stage|prod)", arguments[0]) else None
+    if given is None:
+        print("usage: family-recovery-key-check.py family-stage|family-prod '<terraform's output for it, as JSON>'", file=sys.stderr)
         return 2
     if client is None:
         import boto3
-        client = boto3.client("lambda", region_name=REGION)
+        client = {name: boto3.client(name, region_name=REGION) for name in ("lambda", "iam", "kms")}
     try:
-        found = check(client, *arguments)
+        found = check(client, arguments[0], *given)
     except Exception as error:
         print(f"NOT CHECKED: {error}. Don't rely on the rules until this has run.", file=sys.stderr)
         return 1
     for line in found:
         print(f"FOUND: {line}")
-    print("Take the rules off, remove it, put them on and check again." if found else "The approval function is the reviewed one, and nothing was put in beside it.")
+    print("Take the rules off, remove it, put them on and check again." if found else "The three functions are the reviewed ones, and nothing was put in beside them.")
     return 1 if found else 0
 
 

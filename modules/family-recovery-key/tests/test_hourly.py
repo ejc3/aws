@@ -25,7 +25,7 @@ class Aws:
     def __init__(self):
         self.account = Account()
         self.account.accept()
-        self.said, self.refusal, self.asked, self.unread, self.order = self.rules("on"), Failed("AccessDeniedException", BY_A_RULE), [], None, []
+        self.said, self.refusal, self.asked, self.unread = self.rules("on"), Failed("AccessDeniedException", BY_A_RULE), [], None
 
     @staticmethod
     def rules(state, **changed):
@@ -47,7 +47,6 @@ class Aws:
         assert ConsistentRead
         if self.unread:
             raise self.unread
-        self.order.append(TableName)
         rows = list(self.account.dynamodb.items[TableName].values())
         at = ExclusiveStartKey or 0  # one entry a page
         return {"Items": rows[at:at + 1], **({"LastEvaluatedKey": at + 1} if at + 1 < len(rows) else {})}
@@ -107,18 +106,19 @@ class HourlyTests(unittest.TestCase):
         approval = next(item for item in tables["approvals"].values() if item["entry"]["S"].startswith("approval#"))
         accepted = next(item for item in tables["approvals"].values() if item["entry"]["S"] == "accepted")
         use = next(item for item in tables["uses"].values() if "how" in item)
-        line = next(item for item in tables["uses"].values() if "how" not in item)
+        line, asked = (next(item for item in tables["uses"].values() if item["id"]["S"].startswith(kind)) for kind in ("restore#", "request#"))
         for table, item in (("approvals", {**approval, "made": later}), ("approvals", {**accepted, "made": later}), ("approvals", {**approval, "entry": {"S": "accepted"}}), ("approvals", {"about": {"S": "x"}, "entry": {"S": "x"}}),
-                            ("uses", {**use, "at": later}), ("uses", {**use, "id": {"S": "approval#" + "0" * 32}}), ("uses", {**line, "first": later}), ("uses", {**line, "approval": {"S": "0" * 32}}), ("uses", {"id": {"S": "x"}})):
+                            ("uses", {**use, "at": later}), ("uses", {**use, "how": {"S": "x"}}), ("uses", {**line, "first": later}), ("uses", {**line, "ends": {"N": str(int(NOW) + 7200)}}),
+                            ("uses", {**asked, "at": later}), ("uses", {"id": {"S": "x"}, "at": {"N": "1"}}), ("uses", {"id": {"S": "x"}})):
             tables[table]["stranger"] = item
             self.found("1 entries in the tables")
             del tables[table]["stranger"]
         self.assertEqual(self.aws.look(), [])
 
-    def test_a_hand_out_during_the_look_is_no_stranger(self):
-        self.aws.look()
-        self.assertEqual(self.aws.order[0], "uses")  # each use's approval was there before it
-        self.assertLess(max(i for i, name in enumerate(self.aws.order) if name == "uses"), self.aws.order.index("approvals"))
+    def test_a_use_outlives_the_approval_that_a_later_one_replaced(self):
+        self.aws.account.ask(self.aws.account.approve())
+        self.aws.account.approve(now=NOW + 60)
+        self.assertEqual(self.aws.look(now=NOW + 60), [])
 
     def test_tables_that_cannot_be_read_are_said_and_the_rest_is_still_looked_at(self):
         self.aws.unread, self.aws.refusal = Failed("AccessDeniedException"), None

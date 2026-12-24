@@ -68,25 +68,24 @@ def strangers(dynamodb, settings, now):
     def number(item, name):
         return int(item[name]["N"])
 
-    found, approvals = 0, set()
-    # The uses first: each one's approval was there before it, so a hand-out during the look is not taken for a stranger.
-    uses = list(everything(dynamodb, settings["USES"]))
+    found = 0
     for item in everything(dynamodb, settings["APPROVALS"]):
         try:
             about, entry = item["about"]["S"], item["entry"]["S"]
             ours = (about.startswith("image#") and entry in ("accepted", "withdrawn")) or (about.startswith("task#") and entry.startswith("approval#"))
-            if entry.startswith("approval#"):
-                approvals.add(entry)
             found += not ours or number(item, "made") > now + SLACK
         except (KeyError, TypeError, ValueError):
             found += 1
-    for item in uses:
+    # A use whose approval isn't there is nothing strange: a later approval for the same step takes the place of the earlier one.
+    for item in everything(dynamodb, settings["USES"]):
         try:
-            key = item["id"]["S"]
-            if key.startswith("approval#"):
-                found += key not in approvals or item["how"]["S"] not in ("given", "wrong code") or number(item, "at") > now + SLACK
+            kind = item["id"]["S"].split("#")[0]
+            if kind == "approval":
+                found += item["how"]["S"] not in ("given", "wrong code") or number(item, "at") > now + SLACK
+            elif kind == "restore":
+                found += number(item, "first") > now + SLACK or number(item, "ends") > now + SLACK + 3600
             else:
-                found += not key.startswith("restore#") or f"approval#{item['approval']['S']}" not in approvals or number(item, "first") > now + SLACK
+                found += kind != "request" or number(item, "at") > now + SLACK
         except (KeyError, TypeError, ValueError):
             found += 1
     return found
