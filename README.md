@@ -318,8 +318,8 @@ that run alone, once. It comes in a pull request of its own. Until it is here, a
 owner is told of each use, `scripts/test-family-recovery-key.py` fails. The switches are locals, so no value can be given by hand past both. The part
 "To approve a restore" below changes with that function.
 
-**Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
-of every use of this key. Without that part a use is written in the organization's log and nobody is told.
+**Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
+which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
 1. Set `enabled` in a reviewed change and apply, the rules still off. **Made-up households only,** until step 5 is done.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
@@ -498,6 +498,27 @@ It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 **The same for the key that signs the copies of Family's encryption keys,** once the copies are to be switched on: `copies` in place of
 `app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
 copy is the service's own. Asked again, it prints it again and makes nothing.
+
+**The accounts that a release's checks sign in as, and App Review's address,** once dolphin-labs has deployed the service that knows them
+(dolphin-labs `docs/IDENTITY-SERVICE.md`, "Codes on staging"). Both work on staging alone.
+
+```bash
+node scripts/family-identity-stage-key.mjs checks &&
+  node scripts/family-identity-stage-key.mjs review &&
+  node scripts/family-identity-stage-key.mjs load
+```
+
+- **`checks`** makes two accounts, a parent and somebody who isn't one: addresses where no mail can come, each with a code that doesn't change. Nobody types or
+  sees either.
+- **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
+  same mailbox, for a made-up household of two: the same with `+second` before the `@`, or `-second` where there is a `+` already. Whoever knows one of them can
+  sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
+- **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
+  values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
+- **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
+  clean up in its household is in dolphin-labs' document. After another address in `people/addresses`: `review anew`, then `load`. That puts
+  nobody out who has signed in with the old ones: end those accounts' sign-ins and screens too.
+- **Nothing outside the Worker has the checks' codes yet.** The check that signs in with them comes with dolphin-labs' first open routes, and gets them then.
 
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
@@ -2333,6 +2354,94 @@ and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/usergu
 describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
+
+### Family production's nightly copy: its image
+
+dolphin-labs makes the schedule `family-prod-dump`, its task and both image repositories (`apps/family/infra/modules/app/dump.tf`).
+`modules/family-dump-image` keeps the schedule's program in step with the newest release that was tried. Switch:
+`family_prod_dump_image_enabled`, off. It needs the release controls and the dump storage first, and a plan says so.
+
+1. **Staging.** `family-dump-image.yml` builds the image, tries it, and publishes it to `family/dump`. A second job records
+   `dump/<commit>` in the table of staging's proofs, beside the API's own entries, which it can't write. The API's job can't write these.
+2. **Production.** After a release, `family-dump-release.yml` copies that image to `family-prod/dump` and asks the function
+   `family-prod-dump-image` for it. No release of the API waits for this.
+3. **The function** takes the newest revision of the task, puts in the new image, and runs it once with `check`, which looks whether the program
+   can copy this database. Only then does the schedule get it, and one copy is started at once, at most one a day this way. A
+   check that fails leaves the schedule as it was, and the workflow is red.
+
+It never goes back to an older release's image: a newer program can copy an older database, an older one refuses new tables. Which is newer,
+the API's own staging run says. A release that went back leaves its tables, so its image stays.
+Each job has a role of its own, for that workflow on `main` in its own environment. None of them can read the database or a copy.
+
+**Turning it on.** Each step is reviewed on its own; dolphin-labs' half is in `family-prod.tfvars.example`, in the same order:
+
+1. Look at the production account's limit for functions first ("Family production API releases"), as this reserves one slot. Set
+   `family_prod_dump_image_enabled = true` and apply: the roles, the three GitHub environments and the function. Then set the repository
+   variable `FAMILY_DUMP_IMAGE` to `on` in dolphin-labs. Staging builds and proves an image from the next release on. Staging's stack has to have
+   made the repository `family/dump` by then.
+2. Apply dolphin-labs' production stack without `dump`. That makes the repository `family-prod/dump`.
+3. Run `family-dump-release.yml` by hand with the newest release's commit and `only_copy` on. It copies the image and stops there. The digest is
+   the one recorded under `dump/<commit>`.
+4. Apply dolphin-labs' production stack with `dump` and that digest. **In the same step** set `family_backup_dumps_expected = true` here, so
+   that there is never a schedule without the alarm for a missing night.
+5. Start the task once by hand and watch it end well, before the first night.
+6. Set the repository variable `FAMILY_PROD_DUMP` to `on` in dolphin-labs. Without it the schedule keeps its first image, and the first new
+   table stops the copies.
+
+**Later:**
+
+- **After every apply of dolphin-labs' stack that changes the copy's task or its schedule,** run `family-dump-release.yml` by hand for the newest
+  release. The function takes over the changed setting, and puts the right image back if the schedule was made anew or the apply was planned
+  before a release. If that is forgotten, the next release does it, and until then `family-prod-dump-strayed` tells: the function looks twice a day whether
+  the schedule still has what it was given, and whether the stack has changed the task since. An old run that is started again can't put it right and says so.
+- **For a restore,** turn the schedule off. The function then answers `off` and connects to nothing. Turn it on afterwards, and run
+  the workflow again.
+- **To stop it,** set `FAMILY_PROD_DUMP` to something else. The schedule goes on with the image it has. Leave `family_prod_dump_image_enabled` on: the
+  function's notes refuse to be deleted, so an apply with it off would stop halfway.
+- **Don't rename `family-dump-release.yml`.** The function takes the workflow's run number for its order, and a renamed one starts at 1 again: it
+  would answer `kept`, "a newer run was here", each time.
+
+**Cost:** about $0.50 a month: the alarm and its number ($0.40), and for cents a few calls and a check of about a minute for each release, the notes and 30 days of log. The nightly copy
+itself is dolphin-labs' and the backup account's.
+
+### Family production's weekly test restore
+
+`modules/family-weekly-restore`: every Sunday at 06:30 in Los Angeles a task in the backup account restores the newest finished nightly copy into a
+database on its own disk, checks it, and is gone with it. Switch: `family_weekly_restore_enabled`, off. The program is dolphin-labs'
+(`apps/family/server/src/weekly.ts`), in the nightly copy's own image: `family-dump-release.yml` puts the image that production's
+schedule was given at `family-backup/dump:current` here.
+
+- **What it may do:** read the copies in `us-west-1`, with their key. It writes to nothing but its log, and its network lets nothing in and only
+  https out. The first container fetches the copy, the second tests it. ECS gives a role to the whole task, so the second has the same one.
+- **What it says:** one line in `/ecs/family-weekly-restore`, with counts and the kind of fault, never anything from a row.
+- **The alarm** `family-backup-weekly-restore-overdue` fires after 8 days without a pass, so a day after a week that failed. A pass is a
+  task that ran as the schedule starts it, and whose program ended by itself with exit code 0.
+- **The alarm** `family-backup-weekly-restore-programs` fires if, twice running, the copy was made by another release's program than the one that tested it.
+  Once is a release in between; twice means that one of the two has stopped following the releases.
+- **What it doesn't show:** it replays no erasure ledger and doesn't touch the copy in `us-west-2` or RDS's own backups. The restore drill does
+  (dolphin-labs `docs/family/RESTORE.md`).
+
+**Turning it on**, after the six steps above:
+
+1. Set `family_weekly_restore_disk_gib` to twice the production database's cap (`max_allocated_storage`).
+2. Before the first household exists, set `family_weekly_restore_empty_until` to a day at most 90 days ahead, as an empty copy fails otherwise.
+3. Set `family_weekly_restore_enabled = true` and apply. The alarm fires until the first pass.
+4. Run `family-dump-release.yml` for the newest release, which brings the image here. It also looks at production's database again, and may start a copy.
+5. Start the task once by hand in the backup account, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule
+   does,** without another command, setting or revision, or it doesn't count:
+   ```bash
+   aws scheduler get-schedule --region us-west-1 --group-name family-weekly-restore --name family-weekly-restore --query Target.EcsParameters |
+     jq '{cluster: "family-weekly-restore", launchType: "FARGATE", taskDefinition: .TaskDefinitionArn, networkConfiguration: {awsvpcConfiguration:
+       (.NetworkConfiguration.awsvpcConfiguration | {subnets: .Subnets, securityGroups: .SecurityGroups, assignPublicIp: .AssignPublicIp})}}' > start.json
+   aws ecs run-task --region us-west-1 --cli-input-json file://start.json
+   ```
+   The alarm ends within 6 hours of the first pass. After a week that was missed it can take 18.
+
+**For a real restore** there is another role, `family-backup-restore-reader`: it reads the copies in both Regions and nothing else, and only the
+administration instances can take it, for an hour at a time. Both of them are in `us-west-1`. It comes with the store for the copies, and the weekly task can't use it.
+
+**Cost:** about $1.50 a month: an hour of the task each week with 80 GiB of disk ($0.25), three numbers and two alarms in CloudWatch ($1.10), the image (under
+$0.10), the log and the key's calls (cents). Reading the copies costs nothing within the Region.
 
 ### Family production database key
 
@@ -6097,6 +6206,7 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 | Imagine (`ejc3/imagine`: a collaborative editor's backend on ECS, zero tasks while unused, behind a host rule on the games load balancer at `imagine.play.cc-games.app`) | `imagine.tf` (bring-up order in its header), `imagine/scale.py` (the function that wakes, sleeps and rolls the service) |
 | dolphin-films (`dolphin-labs-hq/dolphin-films`: a Next.js site on Vercel with Google sign-in and a Turso store; its credentials per environment, and its CI runners) | `dolphin-films.tf` (secret containers and readers; bring-up order in its header), `runner-repos.tf` and `runner-app.tf` (served under the `dolphin` label) |
 | Lights staging photo reader and scheduled inventory check. After the Lights Worker deploys or a key rotates, load its managed Bedrock settings and the API key and project ID from this account's `browserbase/credentials`. | `scripts/workers-stage-secrets.sh lights` |
+| The keys that set the switches of the Dolphin site's sync, one for production and one for staging, for its Workers and for dolphin-labs' two switch workflows. After an apply that makes or rotates one, run its environment's loader. | `dolphin-sync-config.tf`, `scripts/workers-prod-secrets.sh dolphin-labs`, `scripts/workers-stage-secrets.sh dolphin-labs` |
 | Dolphin Sports production scorebooks on `gamesworthwatching.com`. After a production deploy or key rotation, load the two fetch keys from the Dolphin news Lambdas’ existing `scrapingdog/api-key` and `browserbase/credentials` secrets in the Dolphin account, and TheRundown’s key (its betting lines, dolphin-labs #2205) from `therundown/api-key` there. | `scripts/workers-prod-secrets.sh dolphin-labs` |
 | Dolphin Maps production (`maps.dolphin-labs.dev`, public, served by the Worker `dolphin-maps-prod`; its secrets are `workers-prod/dolphin-maps` in the Dolphin account) | `dolphin-labs-zone.tf`, `scripts/workers-prod-secrets.sh dolphin-maps` |
 | Host access audit (reports opens of registered paths on hosts and any use of registered principals; the registry is private; rollout in "Host access audit" above) | `access-audit.tf`, `scripts/access-audit.py` |

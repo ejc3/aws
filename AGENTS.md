@@ -2427,10 +2427,13 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   staging behind the sign-in, the limits per visitor and per address are proven, and its check after a deploy expects it.
   `family_identity_stage_agreed_paths` lists what the owner has agreed to, and a precondition refuses the rest: inviting others, a fresh
   sign-in for something serious and wall screens among them. A longer list, and production, need their word first. Taking a name off `family_identity_stage_people_paths` is the way back.
-- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` and `COPIES_SIGNING_KEY`, and nothing else.** The loader
+- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY`, `COPIES_SIGNING_KEY`, `CHECK_ACCOUNTS` and `REVIEW_ADDRESS`, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
   staging's Family. The third is what a restore knows the service's own copies by. All exist in the container and the Worker only.
-- **The two later ones are made and loaded only once the service that is deployed names them** in its `scripts/deploy-check.mjs` (tag
+- **`CHECK_ACCOUNTS` and `REVIEW_ADDRESS` are for staging alone:** codes that never change, and an address whose code is shown. Production never gets either. Only the
+  key script writes them. Neither is ever put in a file, a pull request, a log or a chat: whoever knows App Review's address can sign in with it. The checks' accounts are
+  not typed or shown either. The address comes from `people/addresses`, where a person puts it.
+- **The later ones are made and loaded only once the service that is deployed names them** in its `scripts/deploy-check.mjs` (tag
   `release/deploy-family-identity` in dolphin-labs), and while no deploy runs. The key script holds to that: an older check refuses every
   deploy of a Worker that holds a secret it doesn't know.
 - **The check's service token** opens this hostname and no other.
@@ -2603,7 +2606,7 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   CloudTrail; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
   `family-backup-terraform`; the taking of a role that IAM Identity Center gives a person; `sts:AssumeRoot`; anything the root user does, any
   sign-in to AWS's website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an
-  AWS service does by itself. Staging's account is not read, but for the daily look at its mail.
+  AWS service does by itself. Staging's account is read only for the key that opens the copies of its encryption keys (below), and for the daily look at its mail.
 - **Not seen:** a refused try from another account, the main one included, at taking on a role there. AWS doesn't write it into these accounts'
   records. It changed nothing.
 - **At most two messages an account in a run, every 5 minutes, and six an hour:**
@@ -2616,6 +2619,15 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
     organization, closing the account, `AssumeRoot`) goes at the next run, at the top of its message, and the six an hour don't hold it back.
     It is never "Expected", an apply's own included.
 - **If a message comes again every hour,** the table takes no marks: the log of `family-watch-accounts-send` says why.
+- **The key that opens the copies of Family's encryption keys** (`family-recovery-key.tf`), once it is on: each use, each change or refused try at
+  the key, the four roles, the three functions, the approvals' table, the copies' buckets, their logs and alarms. An alarm rule that mutes is refused but not told. A restore's hundreds of uses are one line with
+  a count. A use without an approval, and a change that opens, lends, stops or ends the key, is `GRAVE`: nobody should be able to. The names come
+  from the module's `watched` output (`KEY_COPIES`), and staging is judged by that list alone (`NARROW`): its other role changes
+  are not told, as decided. Staging has no heartbeat of its own. An apply on these things there is "Expected" when announced, like the others.
+  **Never seen,** because AWS writes these as data events and the trail doesn't take them for these things: a refused call of the approval
+  function, a refused write of an approval, and a refused read, write or deletion of a copy. The rules refuse them and nothing changed. What counts
+  is seen: taking on a role, and each use of the key. So on staging these refusals are proved by AWS's answer, without a message.
+  Not seen on a real record yet: what a `Decrypt` with this kind of key looks like in the trail. Look at one after the first proof on staging.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
 - **After a jumpbox is replaced,** its takings of an applying role are reported until this repository is applied again: the functions know the
   jumpboxes by instance id.
@@ -2709,8 +2721,8 @@ README "Family recovery key" has the table of what nobody can do any more, the o
 
 - **Never call the approval function to see whether it works, and never take a session** unless a person asked for a restore
   or a proof on staging. A session goes into the environment and nowhere else.
-- **It isn't switched on before the part that tells the owner of each use** (the reader in `family-watch-accounts.tf` learns this key and the
-  staging account). Today nobody would be told.
+- **Each use reaches the owner** within minutes, by "Family's protections are watched". The design's check from outside, that the restore's own
+  record, AWS's record and the message agree for each use, comes with the restore (step 5): there is no restore that keeps a record yet.
 - **The two rules bind the role this repository applies with.** A plan that changes the key's policy, one of the four roles, the
   function or the approvals' table plans cleanly and fails when applied. It takes three applies: the rules off, the change, the rules on.
 - **The function has no destination, no queue and no permission for a service to call it.** Lambda would put a session into
@@ -3002,8 +3014,9 @@ Cloudflare's addresses instead of players'. Cloudflare's protections reach produ
   that the loader merges (refusing a name in both): dolphin-maps its moderation key (`dolphin-maps-moderation.tf`) and
   dolphin-labs `FANTASY_ACCESS_AUD`, which the fantasy draft room checks Access tokens against: the AUD tag of the
   hostname-level application on `dolphin-labs-stage.cc-games.workers.dev` (`dolphin-labs-stage-check.tf`; it takes precedence
-  over the Worker-native gate), written from that application's `aud`, never a literal (`dolphin-labs-stage-fantasy.tf`). Neither
-  name goes in the out-of-band container, and dolphin-aws does not manage either `/terraform` container. Order: apply, then
+  over the Worker-native gate), written from that application's `aud`, never a literal (`dolphin-labs-stage-fantasy.tf`), and
+  `SYNC_CONFIG_SECRET`, the key of its sync's switches (`dolphin-sync-config.tf`). None of these
+  names goes in the out-of-band container, and dolphin-aws does not manage either `/terraform` container. Order: apply, then
   `scripts/workers-stage-secrets.sh dolphin-labs` after the site's deploy has finished (again if the application is re-created).
 - **AWS holds a record of every site's Vercel environment, too** (`vercel-env-secrets.tf`): `vercel-env/<site>/<target>`, one
   administration-only container per project per target (JSON name to value), so Vercel is not the only holder of a site's

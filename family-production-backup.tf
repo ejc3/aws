@@ -1,5 +1,6 @@
 locals {
   family_backup_storage_enabled      = false
+  family_backup_dumps_expected       = false # the alarm for a night without a copy: on in the same step as dolphin-labs' schedule
   family_backup_ledger_enabled       = false
   family_erasure_ledger_name         = "family-backup-erasure"
   family_regional_rds_backup_enabled = false
@@ -68,7 +69,12 @@ module "family_backup" {
   rds_storage_keys       = one(module.family_prod_database_key[*].keys)
   alarm_topic_arn        = one(module.family_backup_alerts[*].ingress_topic_arn)
   ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
-  depends_on             = [aws_organizations_policy_attachment.family_backup_ledger]
+  dumps_expected         = local.family_backup_dumps_expected
+  restorers = {
+    role_arn      = local.family_production_appliers.pinned_role_arn
+    instance_arns = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)
+  }
+  depends_on = [aws_organizations_policy_attachment.family_backup_ledger]
 }
 
 output "family_backup" {
