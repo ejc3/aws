@@ -361,6 +361,7 @@ resource "aws_iam_role_policy" "watch" {
     Statement = [
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.watch.arn}:*" },
       { Effect = "Allow", Action = "cloudwatch:GetMetricStatistics", Resource = "*" }, # has no narrower form
+      { Effect = "Allow", Action = "logs:FilterLogEvents", Resource = [aws_cloudwatch_log_group.this.arn, "${aws_cloudwatch_log_group.this.arn}:*"] },
     ]
   })
 }
@@ -384,7 +385,7 @@ resource "aws_lambda_function" "watch" {
   source_code_hash = data.archive_file.watch.output_base64sha256
   timeout          = 30
   environment {
-    variables = { TASK = local.name, TASK_DEFINITION = aws_ecs_task_definition.this.arn }
+    variables = { TASK = local.name, TASK_DEFINITION = aws_ecs_task_definition.this.arn, LOG_GROUP = aws_cloudwatch_log_group.this.name }
   }
   depends_on = [aws_iam_role_policy.watch, aws_cloudwatch_log_group.watch]
 }
@@ -434,5 +435,20 @@ resource "aws_cloudwatch_metric_alarm" "overdue" {
   comparison_operator = "GreaterThanThreshold"
   threshold           = 192
   treat_missing_data  = "breaching"
+  alarm_actions       = [var.alarm_topic_arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "differ" {
+  alarm_name          = "family-backup-weekly-restore-programs"
+  alarm_description   = "Two weekly test restores running, the nightly copy was made by another release's program than the one that tested it. One of them has stopped following the releases: README.md, \"Family production's nightly copy: its image\"."
+  namespace           = "Family/Backup"
+  metric_name         = "WeeklyProgramsDiffer"
+  dimensions          = { Task = local.name }
+  statistic           = "Maximum"
+  period              = 43200
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching" # the other alarm tells of silence
   alarm_actions       = [var.alarm_topic_arn]
 }

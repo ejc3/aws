@@ -1,3 +1,4 @@
+import contextlib
 import copy
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -39,10 +40,24 @@ class Metrics:
         return {"Datapoints": self.points}
 
 
-def call(event, metrics=None):
+class Log:
+    """The task's log, a page for each line: (hours ago, what the program said of the two)."""
+
+    def __init__(self, *runs):
+        self.lines = [{"timestamp": int((NOW - timedelta(hours=h)).timestamp() * 1000), "message": json.dumps({"family": "weekly-restore", "ok": True, **({"programs": p} if p else {})})}
+                      for h, p in runs]
+
+    def filter_log_events(self, logGroupName, filterPattern, startTime, nextToken="0"):
+        assert (logGroupName, filterPattern) == ("example-log", '{ $.family = "weekly-restore" }')
+        n = int(nextToken)
+        kept = [line for line in self.lines if line["timestamp"] >= startTime]
+        return {"events": kept[n:n + 1], **({"nextToken": str(n + 1)} if n + 1 < len(kept) else {})}
+
+
+def call(event, metrics=None, log=None):
     out = io.StringIO()
-    with patch.dict(os.environ, {"TASK": NAME, "TASK_DEFINITION": ENDED["detail"]["taskDefinitionArn"]}), redirect_stdout(out):
-        answer = watch.handler(event, None, cloudwatch=metrics, now=NOW)
+    with patch.dict(os.environ, {"TASK": NAME, "TASK_DEFINITION": ENDED["detail"]["taskDefinitionArn"], "LOG_GROUP": "example-log"}), redirect_stdout(out):
+        answer = watch.handler(event, None, cloudwatch=metrics, logs=log or Log(), now=NOW)
     return answer, [json.loads(line) for line in out.getvalue().splitlines()]
 
 
@@ -83,7 +98,7 @@ class Watch(unittest.TestCase):
     def test_it_says_how_long_ago_the_last_pass_was(self):
         metrics = Metrics((200, 1), (30, 1), (2, 0))
         answer, said = call({"source": "aws.events"}, metrics)
-        self.assertEqual((answer, said[0]["HoursSinceWeeklyRestore"]), ({"hours": 30}, 30))
+        self.assertEqual((answer["hours"], said[1]["HoursSinceWeeklyRestore"]), (30, 30))
         self.assertEqual(metrics.asked["Dimensions"], [{"Name": "Task", "Value": NAME}])
         self.assertEqual((metrics.asked["MetricName"], metrics.asked["Namespace"]), ("WeeklyRestorePassed", "Family/Backup"))
         # further back than the alarm waits, within what one request may ask for
@@ -91,16 +106,39 @@ class Watch(unittest.TestCase):
         self.assertLessEqual((metrics.asked["EndTime"] - metrics.asked["StartTime"]) / timedelta(seconds=metrics.asked["Period"]), 1440)
 
     def test_without_a_pass_it_gives_no_number(self):
-        self.assertEqual(call({"source": "aws.events"}, Metrics()), ({"hours": None}, []))
+        answer, said = call({"source": "aws.events"}, Metrics())
+        self.assertEqual((answer["hours"], [line for line in said if "HoursSinceWeeklyRestore" in line]), (None, []))
+
+    def test_programs_that_differ_twice_running_are_told_and_once_is_not(self):
+        week = 7 * 24
+        for name, runs, twice in (
+            ("none yet", [], 0), ("once", [(5, "differ")], 0), ("twice", [(week + 5, "differ"), (5, "differ")], 1), ("in any order", [(5, "differ"), (week + 5, "differ")], 1),
+            ("not running", [(2 * week + 5, "differ"), (week + 5, "same"), (5, "differ")], 0), ("put right", [(2 * week + 5, "differ"), (week + 5, "differ"), (5, None)], 0),
+            ("the same day, by hand", [(week + 5, "same"), (6, "differ"), (5, "differ")], 0), ("a later run that day is right", [(week + 5, "differ"), (6, "differ"), (5, "same")], 0)):
+            with self.subTest(name):
+                answer, said = call({"source": "aws.events"}, Metrics((5, 1)), Log(*runs))
+                self.assertEqual((answer["differ_twice"], said[0]["WeeklyProgramsDiffer"], said[0]["Task"]), (bool(twice), twice, NAME))
+
+    def test_a_log_that_can_t_be_read_is_noticed_by_the_other_alarm(self):
+        class Shut:
+            def filter_log_events(self, **_):
+                raise PermissionError("example")
+
+        with self.assertRaises(PermissionError), contextlib.redirect_stdout(io.StringIO()) as out:
+            with patch.dict(os.environ, {"TASK": NAME, "LOG_GROUP": "example-log"}):
+                watch.handler({"source": "aws.events"}, None, cloudwatch=Metrics((5, 1)), logs=Shut(), now=NOW)
+        self.assertEqual(out.getvalue(), "")
 
 
 class Told(unittest.TestCase):
     def test_the_alarm_reaches_the_owner_in_words(self):
-        name, = re.findall(r'alarm_name\s*= "([^"]+)"', (HERE / "main.tf").read_text())
+        names = re.findall(r'alarm_name\s*= "([^"]+)"', (HERE / "main.tf").read_text())
+        self.assertEqual(len(names), 2)
         found = importlib.util.spec_from_file_location("delivery", HERE.parent / "family-alerts/delivery.py")
         delivery = importlib.util.module_from_spec(found)
         found.loader.exec_module(delivery)
-        self.assertIn("weekly test restore", delivery.CATEGORIES[name])
+        for name in names:
+            self.assertIn("weekly test restore", delivery.CATEGORIES[name])
 
 
 FAKE_AWS = r'''#!/usr/bin/env bash

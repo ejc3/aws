@@ -1811,6 +1811,8 @@ schedule was given at `family-backup/dump:current` here.
 - **What it says:** one line in `/ecs/family-weekly-restore`, with counts and the kind of fault, never anything from a row.
 - **The alarm** `family-backup-weekly-restore-overdue` fires after 8 days without a pass, so a day after a week that failed. A pass is a
   task that ran as the schedule starts it, and whose program ended by itself with exit code 0.
+- **The alarm** `family-backup-weekly-restore-programs` fires if, twice running, the copy was made by another release's program than the one that tested it.
+  Once is a release in between; twice means that one of the two has stopped following the releases.
 - **What it doesn't show:** it replays no erasure ledger and doesn't touch the copy in `us-west-2` or RDS's own backups. The restore drill does
   (dolphin-labs `docs/family/RESTORE.md`).
 
@@ -1833,7 +1835,7 @@ schedule was given at `family-backup/dump:current` here.
 **For a real restore** there is another role, `family-backup-restore-reader`: it reads the copies in both Regions and nothing else, and only the
 administration instances can take it, for an hour at a time. Both of them are in `us-west-1`. It comes with the store for the copies, and the weekly task can't use it.
 
-**Cost:** about $1 a month: an hour of the task each week with 80 GiB of disk ($0.25), two numbers and an alarm in CloudWatch ($0.70), the image (under
+**Cost:** about $1.50 a month: an hour of the task each week with 80 GiB of disk ($0.25), three numbers and two alarms in CloudWatch ($1.10), the image (under
 $0.10), the log and the key's calls (cents). Reading the copies costs nothing within the Region.
 
 ## Access and trust boundaries
