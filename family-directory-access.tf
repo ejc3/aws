@@ -5,12 +5,12 @@
 # (dolphin-labs-hq/dolphin-labs#9359, docs/family/ENCRYPTION-BUILD.md). The directory itself decides on every call, as for any caller.
 #
 #   made here            the token, and family-stage/directory-access (administration only), which holds its two halves
-#   by a script          scripts/family-note-key.mjs puts them into constellation/nonprod/family-note in the Family account, together with
-#                        the key of Family's notes, in one write (README, "Family's note key"). Until then nothing uses the token.
+#   by a script          scripts/family-directory-access.sh puts them into constellation/nonprod/family-directory-access in the Family
+#                        account, which dolphin-labs makes (README, "Family's server at the directory"). Until then nothing uses the token.
 #
 # WHEN IT ENDS: a year after it is made, and Family's server on staging then can't reach the directory. From 60 days before, every plan
 # warns (the check below). To renew it, raise `duration` below and apply: Cloudflare counts the new time from that moment, both halves stay
-# the same, and nothing has to be loaded. Never replace it: a new token has to be loaded first. If it leaks: README, "Family's note key".
+# the same, and nothing has to be loaded. Never replace it: a new token has to be loaded first. If it leaks: README, "Family's server at the directory".
 
 locals {
   # Access lets by a path and what is beneath it, and the more specific application wins over the host's. These are the addresses in
@@ -73,7 +73,7 @@ resource "cloudflare_zero_trust_access_application" "family_directory_server" {
 
 resource "aws_secretsmanager_secret" "family_directory_access" {
   name                    = "family-stage/directory-access"
-  description             = "The Access token with which Family's staging server reaches the directory (JSON: FAMILY_DIRECTORY_ACCESS_ID, FAMILY_DIRECTORY_ACCESS_SECRET), written by family-directory-access.tf; loaded with scripts/family-note-key.mjs."
+  description             = "The Access token with which Family's staging server reaches the directory (JSON: FAMILY_DIRECTORY_ACCESS_ID, FAMILY_DIRECTORY_ACCESS_SECRET), written by family-directory-access.tf; loaded with scripts/family-directory-access.sh."
   recovery_window_in_days = 7
   tags                    = { Name = "family-stage/directory-access", Project = "family-stage" }
 }

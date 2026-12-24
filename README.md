@@ -404,31 +404,21 @@ Then staging's key broker can be switched on ("Family key broker (A7)", above): 
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
 
-### Family's note key (staging)
+### Family's server at the directory (staging)
 
-Family's staging API signs its notes to the identity service with a key of its own: what it has done itself about a household. The API
-alone holds the key, in `constellation/nonprod/family-note` in the Family account. The identity service holds only the public half, as a
-setting that is no secret. In the same container is the Access token by which the API reaches that service (`family-directory-access.tf`).
+Family's staging API reaches the identity service, the directory, through Access with a service token of its own (`family-directory-access.tf`).
 
-**Both go in with one command, in the first write.** Nobody on a jumpbox may read that container, and a value is always written whole, so nothing can be
-added to one that is there.
+1. Apply this repository. It makes the token, one Access application with its policy, and `family-stage/directory-access` (administration only).
+2. dolphin-labs' release and its apply of Family's stack make the container `constellation/nonprod/family-directory-access` and let the API read it. **The container
+   isn't made from a jumpbox,** as for the checking account above; only its value is.
+3. On the primary jumpbox, in the applied checkout: `scripts/family-directory-access.sh`. It puts both halves into that container and shows neither. It answers with the
+   container's name. Before step 1 or 2 it stores nothing and says so. It can be run again at any time.
 
-1. dolphin-labs' release and its apply of Family's stack make the container. **The container isn't made from a jumpbox,** as for the checking account above; only its value is.
-2. Apply this repository. It makes the token, one Access application with its policy, and `family-stage/directory-access` (administration only).
-3. On the primary jumpbox, in the applied checkout: `node scripts/family-note-key.mjs`. It makes the key once, stores it with the token and prints the
-   public half. **Take the half from this run:** asked again, the script changes nothing and can't read it. Without step 1 or 2 it says what is missing
-   and makes nothing.
-4. The public half goes into `FAMILY_NOTE_KEYS` of dolphin-labs' `services/identity/wrangler.jsonc`, by a pull request there.
+**The token lasts a year.** From 60 days before its end every plan here warns. Then raise its `duration` in `family-directory-access.tf` and apply: it lasts anew from that
+moment, and nothing has to be loaded again.
 
-Replacing the key isn't built. The order is in the script's head: the new public half in beside the old one, then the new key here, then the
-old public half out.
-
-**The token lasts a year.** From 60 days before its end every plan here warns. Then raise its `duration` in `family-directory-access.tf` and apply: it lasts anew from that moment, and nothing has to
-be loaded again.
-
-**If the token leaks:** raise `client_secret_version` on it and apply, with no `previous_client_secret_expires_at`, so that the old half ends at once. Family's staging
-server can't reach the directory from then until the new half is in `family-note`. For that, dolphin-labs' stack first has to let
-`OrganizationAccountAccessRole` read this one secret, a reviewed change there. Then run step 3's command again: it puts the new half in and leaves the key as it is.
+**To replace it,** after a leak say: raise its `client_secret_version` and apply, then run step 3 again. After a leak set no `previous_client_secret_expires_at`, so
+that the old half ends with the apply; the API is without the directory until step 3 is done.
 
 ### Family staging MCP
 
