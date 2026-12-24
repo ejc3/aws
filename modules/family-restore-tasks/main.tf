@@ -37,20 +37,25 @@ variable "region" {
 }
 
 variable "images" {
-  type        = object({ keys = string, database = string })
-  description = "Each task's image by its digest. A tag could be moved after it was read."
+  type        = object({ keys = optional(string), database = optional(string) })
+  default     = {}
+  description = "Each task's image by its digest, once it is built; a task without one has no definition. A tag could be moved after it was read."
   validation {
-    condition     = alltrue([for i in values(var.images) : can(regex("@sha256:[0-9a-f]{64}$", i))])
+    condition     = alltrue([for i in values(var.images) : i == null || can(regex("@sha256:[0-9a-f]{64}$", i))])
     error_message = "Each image as repository@sha256:digest."
   }
 }
 
 variable "person_principal" {
   type        = string
-  description = "The owner's own sign-in, which alone may take the role that starts a restore, with a second factor."
+  description = "The owner's own sign-in (an IAM user), which alone may take the role that starts a restore, with a second factor. In staging, until that sign-in exists, the administration machine's role."
   validation {
-    condition     = can(regex("^arn:aws:iam::[0-9]{12}:user/[A-Za-z0-9+=,.@_/-]+$", var.person_principal))
-    error_message = "A person's IAM user: no role, so that no program can take it."
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", var.person_principal))
+    error_message = "An IAM user's or a role's ARN."
+  }
+  validation {
+    condition     = var.name == "family-stage" || can(regex(":user/", var.person_principal))
+    error_message = "Outside staging a person's IAM user: no role, so that no program can take it."
   }
 }
 
@@ -245,8 +250,18 @@ resource "aws_iam_role_policy" "execution" {
   })
 }
 
+# Where the images are pushed. A tag can't be moved, and nothing here is deleted by age: a definition names a digest.
+resource "aws_ecr_repository" "restore" {
+  for_each             = local.tasks
+  name                 = each.value
+  image_tag_mutability = "IMMUTABLE"
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
 resource "aws_ecs_task_definition" "restore" {
-  for_each                 = local.tasks
+  for_each                 = { for k, v in local.tasks : k => v if var.images[k] != null }
   family                   = each.value
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -282,10 +297,11 @@ resource "aws_iam_role" "person" {
       Effect    = "Allow"
       Principal = { AWS = var.person_principal }
       Action    = "sts:AssumeRole"
-      Condition = {
-        Bool         = { "aws:MultiFactorAuthPresent" = "true" }
-        StringEquals = { "aws:RequestedRegion" = var.region }
-      }
+      # a person's sign-in shows a second factor; a machine's role has none to show (staging only, above)
+      Condition = merge(
+        { StringEquals = { "aws:RequestedRegion" = var.region } },
+        can(regex(":user/", var.person_principal)) ? { Bool = { "aws:MultiFactorAuthPresent" = "true" } } : {},
+      )
     }]
   })
 }
@@ -404,6 +420,10 @@ resource "aws_sns_topic_subscription" "owner" {
 }
 
 # The names that modules/family-restore-rules takes.
+output "repositories" {
+  value = { for k, r in aws_ecr_repository.restore : k => { url = r.repository_url, arn = r.arn } }
+}
+
 output "rule_inputs" {
   value = {
     person_role    = aws_iam_role.person.name

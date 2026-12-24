@@ -6105,3 +6105,25 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 `AGENTS.md` contains the deeper operational constraints, nested-virtualization details,
 persistent-Spot recovery procedure, and live-system safety notes that an automation agent
 must read before changing the repository.
+
+## Family restores: where one runs
+
+`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
+Staging's first; production's will be the same in the backup account under `family-prod`.
+
+In order, each a reviewed change of the locals in that file, applied by the jumpbox:
+
+1. `enabled = true`. Makes the cluster (nothing else runs in it, a terminal into a task is not recorded), its network, the two
+   task roles, the person's role, the locked bucket for the run records, the alarm and its mail, the image repositories, and
+   the role one workflow of dolphin-labs pushes with. **Then confirm the mail subscription** with authentication needed to
+   unsubscribe: `aws sns confirm-subscription --topic-arn <topic> --token <from the mail> --authenticate-on-unsubscribe true`.
+2. Run the workflow `family-restore-image` in dolphin-labs on `main` (its own page says what it needs), and put the digest it
+   reports in `image`. A task definition then exists, and the recovery key's `family_recovery_key_restores` can take this
+   module's output `restores`.
+3. `endpoints_on = true` before a run and `false` after: four private endpoints in one zone.
+
+Cost, list prices: nothing while off. Enabled: the bucket and repositories, cents; a run, a few cents of compute. With the
+endpoints on, about $0.04 an hour (about $29 if left on for a month).
+
+Until the owner has a sign-in of their own, the person's role in staging is taken from the administration machine.
+

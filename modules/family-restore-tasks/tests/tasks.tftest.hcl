@@ -87,12 +87,39 @@ run "an_image_by_tag_is_refused" {
   expect_failures = [var.images]
 }
 
-run "a_role_may_not_take_the_persons" {
+run "outside_staging_a_role_may_not_take_the_persons" {
   command = plan
   variables {
+    name             = "family-prod"
     person_principal = "arn:aws:iam::222222222222:role/example-role"
   }
   expect_failures = [var.person_principal]
+}
+
+run "in_staging_the_administration_role_may_until_the_owner_has_a_sign_in" {
+  command = apply
+  variables {
+    person_principal = "arn:aws:iam::222222222222:role/example-role"
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    error_message = "A machine's role shows no second factor, and takes the role in its Region only."
+  }
+}
+
+run "before_an_image_is_built_there_is_a_place_to_push_it_and_nothing_to_run" {
+  command = apply
+  variables {
+    images = {}
+  }
+  assert {
+    condition     = length(aws_ecs_task_definition.restore) == 0 && length(aws_ecr_repository.restore) == 2
+    error_message = "The repositories stand first."
+  }
+  assert {
+    condition     = alltrue([for r in aws_ecr_repository.restore : r.image_tag_mutability == "IMMUTABLE"])
+    error_message = "A tag can't be moved."
+  }
 }
 
 run "the_database_restore_reads_the_ledger_and_changes_nothing" {
