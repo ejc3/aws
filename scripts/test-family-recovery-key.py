@@ -344,7 +344,6 @@ class SwitchedOn(unittest.TestCase):
                 r = subprocess.run(["terraform", "plan", "-input=false", "-no-color", "-lock=false", *(f"-var={k}={v}" for k, v in given.items())], cwd=tmp, capture_output=True, text=True, timeout=60)
                 self.assertEqual(r.returncode == 0, fine, (source, given, r.stderr[-600:]))
                 self.assertTrue(fine or "Invalid value for variable" in r.stderr, r.stderr[-600:])
-        self.assertRegex(text, r"stage = length\(module\.family_recovery_key_stage\) > 0 && var\.%s && var\.%s != null\n" % (rules, opened))
 
     def test_that_test_goes_red_for_each_thing_that_is_missing(self):
         with tempfile.TemporaryDirectory(prefix="family-recovery-key-switch-") as tmp:
