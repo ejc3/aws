@@ -118,6 +118,13 @@ class Rules(unittest.TestCase):
             self.only([], change, TOPIC + ":0123")
         self.only(EVERYONE, "sns:Publish", TOPIC)
 
+    def test_the_weekly_test_goes_on_and_the_person_may_start_it(self):
+        weekly, cluster = f"arn:aws:ecs:{HERE}:task-definition/family-weekly-restore:4", f"arn:aws:ecs:{HERE}:cluster/family-weekly-restore"
+        for who, refused in ((PERSON, False), (ROLE + "family-weekly-restore-schedule", False), (APPLY, True)):
+            self.assertEqual(self.refused(who, "ecs:RunTask", weekly, ecs__cluster=cluster), refused, who)
+            for role in ("family-weekly-restore", "family-weekly-restore-execution"):
+                self.assertFalse(self.refused(who, "iam:PassRole", ROLE + role, iam__PassedToService="ecs-tasks.amazonaws.com"))
+
     def test_everything_else_in_the_account_goes_on(self):
         other = f"arn:aws:ecs:{HERE}:"
         for action, thing, extra in (

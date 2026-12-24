@@ -1800,7 +1800,14 @@ through only what is named, and nothing of the container service is.
 5. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
    exact revision.
 
-In the backup account the weekly test restore can then no longer be started by hand with the applying role. The owner's role starts it.
+In the backup account the weekly test restore can then no longer be started by hand with the applying role. The owner's role starts it, and its policy
+there says so before the rule goes on:
+
+- `ecs:RunTask` on `task-definition/family-weekly-restore:*`, in the cluster `family-weekly-restore`;
+- `iam:PassRole` for `family-weekly-restore` and `family-weekly-restore-execution`, to `ecs-tasks.amazonaws.com`;
+- `scheduler:GetSchedule` on `schedule/family-weekly-restore/family-weekly-restore`, from which the command takes its network.
+
+The schedule goes on as before: it has a role of its own, which this rule leaves alone.
 
 **To change what it protects,** three applies: `rules_on = false` alone, then the change, then `true` again. A new image or task definition needs none of that.
 
