@@ -22,7 +22,17 @@ output "watched" {
   value = {
     key   = aws_kms_key.recovery.arn
     roles = { restore = local.roles.restore, operator = local.roles.operator, key_end = local.roles.key_end } # taking one is told
+    # Who uses the two functions and the two tables in the ordinary course. Anybody else, and every refused try, is told.
+    callers = { (local.roles.approver) = [local.roles.operator], (local.roles.handout) = [var.restores.runner.role] }
+    tables  = [for f in local.functions : local.roles[f]]
+    # The hourly look asks for this one change, which the rules refuse on purpose.
+    look = { role = local.roles.check, log = "/aws/lambda/${local.roles.handout}", days = local.log_days }
     # what the names of all roles, functions, alarms, schedules, logs, tables and buckets of the two modules begin with
     prefixes = ["${var.name}-key-copies", local.prefix]
   }
+}
+
+# What security-monitoring.tf records each use of, a refused one included.
+output "recorded" {
+  value = { tables = values(local.table_arn), functions = [local.function_arn.approver, local.function_arn.handout] }
 }

@@ -349,6 +349,16 @@ class RecoveryKeyTests(unittest.TestCase):
             for attachment in re.findall(r'^resource "aws_organizations_policy_attachment" "\w+" \{\n(.*?)^\}', path.read_text(), re.M | re.S):
                 self.assertNotRegex(attachment, r"organization_policies|family_watch_rules|family_recovery_key", path.name)
 
+    def test_each_alarm_has_its_words(self):
+        spec = importlib.util.spec_from_file_location("family_alerts_delivery", ROOT / "modules/family-alerts/delivery.py")
+        delivery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(delivery)
+        names = re.findall(r'^  alarm_name\s+= "\$\{local\.roles(?:\.(\w+)|\[each\.key\])\}-(\w+)"$', (ROOT / "modules/family-recovery-key/alarms.tf").read_text(), re.M)
+        alarms = {f"{kind}-{end}" for one, end in names for kind in ([one] if one else ["approver", "handout"])}
+        self.assertEqual(alarms, set(delivery.RECOVERY_KEY))
+        for environment in ("stage", "prod"):
+            self.assertLessEqual({f"family-{environment}-recovery-{name}" for name in alarms}, set(delivery.CATEGORIES))
+
     def test_the_rules_come_last_and_the_key_is_never_destroyed(self):
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
         # what names the key is unknown to a mocked plan, so it is read here

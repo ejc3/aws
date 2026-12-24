@@ -122,12 +122,6 @@ run "a_provider_in_another_region_is_refused" {
   expect_failures = [aws_iam_role.function]
 }
 
-run "no_key_without_a_place_where_a_restore_runs" {
-  command = plan
-  variables { restores = null }
-  expect_failures = [var.restores]
-}
-
 run "another_environments_restores_are_refused" {
   command = plan
   variables {

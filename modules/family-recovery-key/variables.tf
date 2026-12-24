@@ -79,7 +79,7 @@ variable "restores" {
   })
   description = "Where a restore runs, by name (modules/family-restore-tasks): its cluster and network, the topic that tells the owner of each use, and the one task whose role may ask for a session."
   validation {
-    condition = var.restores == null ? false : (
+    condition = var.restores == null ? true : ( # null only while the key is off: the root refuses to switch it on then
       alltrue([for name in [var.restores.cluster, var.restores.topic, var.restores.runner.family, var.restores.runner.role] : can(regex("^${var.name}-restore[a-z-]*$", name))]) &&
       can(regex("^vpc-[0-9a-f]+$", var.restores.vpc)) && length(var.restores.subnets) > 0 && length(var.restores.security_groups) > 0 && length(var.restores.runner.containers) > 0
     )

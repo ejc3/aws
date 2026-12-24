@@ -33,7 +33,10 @@ JUMP = "AROAEXAMPLEJUMPBOX"
 os.environ.update(
     SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", 
     ACCOUNTS=json.dumps({PROD: "production", BACK: "backup", STAGE: "staging"}), NARROW=json.dumps(["staging"]),
-    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "prefixes": ["family-stage-key-copies", "family-stage-recovery"]}}),
+    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "prefixes": ["family-stage-key-copies", "family-stage-recovery"],
+        "callers": {"family-stage-recovery-approver": ["family-stage-recovery-operator"], "family-stage-recovery-handout": ["family-stage-restore-keys"]},
+        "tables": ["family-stage-recovery-approver", "family-stage-recovery-handout", "family-stage-recovery-check"],
+        "look": {"role": "family-stage-recovery-check", "log": "/aws/lambda/family-stage-recovery-handout", "days": 365}}}),
     APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"],
                          "staging": ["OrganizationAccountAccessRole"]}),
     JUMPBOX_ID=JUMP, JUMPBOXES=json.dumps(["i-primary", "i-second"]), TABLE="example-table", HEARTBEAT="example-heartbeat",
@@ -597,17 +600,46 @@ class KeyCopies(Base):
 
     def test_the_restore_s_role_and_what_guards_the_copies(self):
         asked = {"roleArn": f"arn:aws:iam::{STAGE}:role/{RESTORE}", "sourceIdentity": "approval-0123"}
-        (text,) = self.staging(record("AssumeRole", "sts", role("family-stage-recovery-approver", STAGE), asked=asked, readOnly=True))
+        (text,) = self.staging(record("AssumeRole", "sts", role("family-stage-recovery-handout", STAGE), asked=asked, readOnly=True))
         self.assertIn("took on the role that opens the copies", text)
         for one, says in ((record("DeleteLogGroup", "logs", asked={"logGroupName": "/aws/lambda/family-stage-recovery-approver"}), '"family-stage-recovery-approver" (DeleteLogGroup)'),
                           (record("UpdateAssumeRolePolicy", asked={"roleName": RESTORE}), "changed who may take on the role"),
                           (record("UpdateFunctionCode20150331v2", "lambda", asked={"functionName": "family-stage-recovery-approver"}), '"family-stage-recovery-approver" (UpdateFunctionCode)'),
                           (record("UpdateFunctionConfiguration20150331v2", "lambda", asked={"functionName": f"arn:aws:lambda:us-west-1:{STAGE}:function:family-stage-key-copies-purge"}), 'purge" (UpdateFunctionConfiguration)'),
                           (record("PutBucketPolicy", "s3", asked={"bucketName": f"family-stage-key-copies-{STAGE}"}), "(PutBucketPolicy)"),
-                          (record("DeleteTable", "dynamodb", asked={"tableName": "family-stage-recovery-approvals"}), 'approvals" (DeleteTable)')):
+                          (record("DeleteTable", "dynamodb", asked={"tableName": "family-stage-recovery-approvals"}), 'approvals" (DeleteTable)'),
+                          (record("PutParameter", "ssm", asked={"name": "/family/family-stage-recovery/rules", "type": "String"}), "(PutParameter)")):
             (text,) = self.staging(one)
             self.assertIn(says, text)
             self.assertIn("NOBODY ANNOUNCED THIS", text)
+
+    def test_who_else_asks_what_approves_and_every_refused_try(self):
+        function, table = (f"arn:aws:lambda:us-west-1:{STAGE}:function:family-stage-recovery-", f"arn:aws:dynamodb:us-west-1:{STAGE}:table/family-stage-recovery-")
+        call = lambda name, who, **more: record("Invoke", "lambda", role(who, STAGE), asked={"functionName": function + name}, eventCategory="Data", readOnly=False, **more)
+        use = lambda event, name, who, **more: record(event, "dynamodb", role(who, STAGE), asked={"tableName": f"family-stage-recovery-{name}"}, eventCategory="Data",
+                                                      readOnly=event in ("GetItem", "Query", "Scan"), resources=[{"type": "AWS::DynamoDB::Table", "ARN": table + name}], **more)
+        no = {"errorCode": "AccessDenied", "errorMessage": "with an explicit deny in a service control policy"}
+        ordinary = [call("approver", "family-stage-recovery-operator"), call("handout", "family-stage-restore-keys"), use("PutItem", "approvals", "family-stage-recovery-approver"),
+                    use("TransactWriteItems", "uses", "family-stage-recovery-handout"), use("Scan", "uses", "family-stage-recovery-check")]
+        self.assertEqual(self.staging(*ordinary), [])
+        for one in (call("approver", "family-stage-restore-keys"), call("handout", "family-stage-recovery-operator"), call("approver", "example-stranger"), use("GetItem", "approvals", "example-stranger"),
+                    use("Query", "uses", "OrganizationAccountAccessRole")):
+            (text,) = self.staging(one)
+            self.assertIn("used what approves the opening of the copies", text)
+        for one in (call("approver", "family-stage-restore-keys", **no), call("handout", "family-stage-restore-keys", **no), use("PutItem", "approvals", "family-stage-recovery-handout", **no), use("Scan", "approvals", "example-stranger", **no)):
+            (text,) = self.staging(one)
+            self.assertIn("tried to use what approves the opening of the copies", text)
+            self.assertIn("AWS refused it", text)
+
+    def test_the_hourly_look_is_no_news_and_the_same_by_anybody_else_is(self):
+        log = {"logGroupName": "/aws/lambda/family-stage-recovery-handout", "retentionInDays": 365}
+        no = {"errorCode": "AccessDenied", "errorMessage": f"logs:PutRetentionPolicy on resource: arn:aws:logs:us-west-1:{STAGE}:log-group:/aws/lambda/family-stage-recovery-handout with an explicit deny in a service control policy"}
+        its = role("family-stage-recovery-check", STAGE)
+        self.assertEqual(self.staging(record("PutRetentionPolicy", "logs", its, asked=log), record("PutRetentionPolicy", "logs", its, asked=None, **no)), [])
+        for one in (record("PutRetentionPolicy", "logs", its, asked={**log, "retentionInDays": 1}), record("PutRetentionPolicy", "logs", role("example-stranger", STAGE), asked=log),
+                    record("PutRetentionPolicy", "logs", role("family-stage-recovery-check", PROD), asked=log), record("DeleteLogGroup", "logs", its, asked={"logGroupName": log["logGroupName"]})):
+            (text,) = self.staging(one)
+            self.assertIn("what keeps the copies", text)
 
     def test_taking_on_the_two_roles_of_a_person_and_a_try_at_it(self):
         for name, says in (("operator", "that approves a restore"), ("key-end", "that can ask for the end of the key")):
