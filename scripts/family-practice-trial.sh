@@ -12,8 +12,8 @@ unset ID SECRET TOKEN TASK
 NAME=family-practice-trial
 # All that this shows goes through here, AWS's own errors too, since it is copied to a public place: no id, account, address or key's name.
 clean() {
-  sed -uE 's/ecs-execute-command-[a-z0-9]+/<session>/g; s/\b(AKIA|ASIA)[A-Z0-9]{12,}/<key>/g; s/\b(subnet|sg|vpc|eni|i|rtb|igw)-[0-9a-f]{8,}/<\1>/g
-    s/\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/<request>/g; s/\b[0-9a-f]{32}(-[0-9]+)?\b/<id>/g; s/\b[0-9]{12}\b/<account>/g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/<address>/g
+  sed -uE 's/ecs-execute-command-[a-z0-9]+/<session>/g; s/(Encoded authorization failure message:).*/\1 <left out>/; s/(AKIA|ASIA|AROA|AIDA)[A-Z0-9]{12,}/<key>/g; s/\b(subnet|sg|vpc|eni|i|rtb|igw)-[0-9a-f]{8,}/<\1>/g
+    s/\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/<request>/g; s/\b[0-9a-f]{32}(-[0-9]+)?\b/<id>/g; s/(^|[^0-9])[0-9]{12}([^0-9]|$)/\1<account>\2/g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/<address>/g
     s/\b([0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{0,4}\b/<address>/g; s/\b([0-9a-fA-F]{1,4}:)+:[0-9a-fA-F:]*/<address>/g'
 }
 exec > >(clean) 2>&1

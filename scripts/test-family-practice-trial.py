@@ -69,7 +69,7 @@ class Script(unittest.TestCase):
             log = (here / "log").read_text() if (here / "log").exists() else ""
         r.stdout, r.stderr = r.stdout + r.stderr, ""
         self.shown = r.stdout
-        for hidden in (*(more["ERROR"].split() if "ERROR" in more else ()), "0123abcd", "000000000000", "example-", "0abc1def", "10.0.0.1", "\x1b"):
+        for hidden in (*(more["ERROR"].split()[-1:] if "ERROR" in more else ()), "0123abcd", "000000000000", "example-", "0abc1def", "10.0.0.1", "\x1b"):
             self.assertNotIn(hidden, r.stdout + r.stderr)
         started = "ecs run-task" in log and not more.get("NONE") and more.get("ERROR_AT") != "ecs run-task"
         self.assertEqual(log.count("ecs stop-task"), int(started), log)  # however it ends
@@ -89,11 +89,13 @@ class Script(unittest.TestCase):
 
     def test_no_error_of_aws_s_shows_an_id(self):
         for error, shown in (("subnet-0a1b2c3d4e5f60718", "<subnet>"), ("sg-0a1b2c3d4e5f60718", "<sg>"), ("vpc-0a1b2c3d4e5f60718", "<vpc>"), ("eni-0a1b2c3d4e5f60718", "<eni>"), ("ASIAEXAMPLEEXAMPLE12", "<key>"),
-                             ("AKIAEXAMPLEEXAMPLE12", "<key>"), ("1b2c3d4e-0a1b-4c2d-8e3f-0a1b2c3d4e5f", "<request>"), ("198.51.100.7", "<address>"), ("2001:db8:1:2:3:4:5:6", "<address>"), ("2001:db8::7", "<address>")):
+                             ("AKIAEXAMPLEEXAMPLE12", "<key>"), ("AROAEXAMPLEEXAMPLE12", "<key>"), ("AIDAEXAMPLEEXAMPLE12", "<key>"), ("acct_111122223333_x", "acct_<account>_x"), ("1b2c3d4e-0a1b-4c2d-8e3f-0a1b2c3d4e5f", "<request>"), ("198.51.100.7", "<address>"), ("2001:db8:1:2:3:4:5:6", "<address>"), ("2001:db8::7", "<address>")):
             for at in ("sts assume-role", "ecs run-task", "ecs wait", "ecs describe-tasks"):
                 code, _, _ = self.run_it(ERROR_AT=at, ERROR=error)
                 self.assertNotEqual(code, 0)
                 self.assertIn(f"An error occurred (Example) for <account>: {shown}", self.shown, at)
+        self.run_it(ERROR_AT="ecs run-task", ERROR="Encoded authorization failure message: example-words_and-more")
+        self.assertIn("Encoded authorization failure message: <left out>\n", self.shown)
         self.assertNotEqual(self.run_it({"answered": False, "why": "sts said 403 to 198.51.100.7"})[0], 0)
         self.assertIn("sts said 403 to <address>", self.shown)
 
