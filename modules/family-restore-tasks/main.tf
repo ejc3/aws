@@ -97,6 +97,7 @@ locals {
   # the task definitions by family, with and without a revision
   definitions = flatten([for f in values(local.tasks) : [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${f}${end}"]])
   records     = "arn:aws:s3:::${var.records_bucket}"
+  environment = { "family-stage" = "staging", "family-prod" = "production", "family-practice" = "practice" }[var.name]
 }
 
 resource "aws_ecs_cluster" "restores" {
@@ -265,7 +266,8 @@ resource "aws_ecs_task_definition" "restore" {
     command         = ["serve"] # waits; a terminal attaches to it
     linuxParameters = { initProcessEnabled = true }
     ulimits         = [{ name = "core", softLimit = 0, hardLimit = 0 }] # no core file: keys are in memory
-    environment     = [{ name = "RECORDS_BUCKET", value = var.records_bucket }]
+    # the one setting the program reads; modules/family-recovery-key refuses a definition with any other
+    environment = [{ name = "RESTORE_ENVIRONMENT", value = local.environment }]
   }])
 }
 

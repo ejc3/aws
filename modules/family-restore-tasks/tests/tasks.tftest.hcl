@@ -30,6 +30,10 @@ run "no_task_writes_a_log" {
     error_message = "A restore task must have no log."
   }
   assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.restore : jsondecode(d.container_definitions)[0].environment == [{ name = "RESTORE_ENVIRONMENT", value = "staging" }]])
+    error_message = "The one setting the program reads, and no other."
+  }
+  assert {
     condition     = alltrue([for d in aws_ecs_task_definition.restore : strcontains(d.container_definitions, "\"name\":\"core\"")])
     error_message = "A restore task must not be able to write a core file."
   }
