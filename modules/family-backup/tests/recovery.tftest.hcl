@@ -220,6 +220,11 @@ run "erasure_ledger_has_an_independent_recovery_copy" {
   }
 
   assert {
+    condition     = length(aws_dynamodb_table.ledger[0].server_side_encryption) == 0
+    error_message = "With AWS's managed key nobody of another account could write: the table keeps the default one."
+  }
+
+  assert {
     condition = jsondecode(aws_dynamodb_resource_policy.ledger[0].policy).Statement[0] == jsondecode(jsonencode({
       Sid       = "ProductionsApiAddsAndReads"
       Effect    = "Allow"
@@ -233,15 +238,30 @@ run "erasure_ledger_has_an_independent_recovery_copy" {
 
   assert {
     condition = alltrue([for side in [
-      { policy = aws_dynamodb_resource_policy.ledger[0].policy, region = "us-west-1", adds = ["arn:aws:iam::111122223333:role/family-prod-task"] },
-      { policy = aws_dynamodb_resource_policy.ledger_copy[0].policy, region = "us-west-2", adds = [] },
-      ] : jsonencode([for s in jsondecode(side.policy).Statement : [s.Sid, s.Action, s.Resource, s.Condition.ArnNotEquals["aws:PrincipalArn"], s.Condition.Bool["aws:PrincipalIsAWSService"]] if s.Effect == "Deny"]) == jsonencode([
-        ["NobodyChangesAnEntry", ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:UpdateItem"],
-          "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure",
-        ["arn:aws:iam::444455556666:role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication"], "false"],
-        ["OnlyTheApiAdds", ["dynamodb:PutItem"], "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure",
-        concat(side.adds, ["arn:aws:iam::444455556666:role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication"]), "false"],
-    ])])
+      { policy = aws_dynamodb_resource_policy.ledger[0], region = "us-west-1", adds = ["arn:aws:iam::111122223333:role/family-prod-task"] },
+      { policy = aws_dynamodb_resource_policy.ledger_copy[0], region = "us-west-2", adds = [] },
+      ] : side.policy.resource_arn == "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure" &&
+      jsonencode([for s in jsondecode(side.policy.policy).Statement : s if s.Effect == "Deny"]) == jsonencode([for rule in [
+        { sid = "NobodyChangesAnEntry", but = [], actions = [
+          "dynamodb:BatchWriteItem", "dynamodb:BulkPutItems", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate",
+          "dynamodb:UpdateItem", "dynamodb:WriteDataForReplication",
+        ] },
+        { sid = "OnlyTheApiAdds", but = side.adds, actions = ["dynamodb:PutItem"] },
+        { sid = "OnlyAReviewedApplyChangesTheTable", but = ["arn:aws:iam::444455556666:role/ExampleBootstrap"], actions = [
+          "dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable", "dynamodb:DeleteTableReplica", "dynamodb:PutResourcePolicy", "dynamodb:UpdateContinuousBackups",
+          "dynamodb:UpdateTable", "dynamodb:UpdateTimeToLive",
+        ] },
+        ] : {
+        Sid       = rule.sid
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = rule.actions
+        Resource  = "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure"
+        Condition = {
+          ArnNotEquals = { "aws:PrincipalArn" = concat(rule.but, ["arn:aws:iam::444455556666:role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication"]) }
+          BoolIfExists = { "aws:PrincipalIsAWSService" = "false" }
+        }
+    }])])
     error_message = "On both sides nobody changes an entry and nobody else adds one, and AWS's replication is never refused."
   }
 }

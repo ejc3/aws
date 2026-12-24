@@ -38,8 +38,9 @@ resource "aws_dynamodb_table" "ledger" {
 }
 
 # Who may do what with an entry, whatever a role's own policy says, on both sides:
-# - Production's API adds one and reads one by its number. Its own policy says so as well (dolphin-labs, ledger.table_arn).
+# - Production's API adds one and reads one by its number, once its own policy says so as well (dolphin-labs, ledger.table_arn).
 # - Nobody updates or deletes one. DynamoDB ends each by itself after 90 days.
+# - Only the role this repository applies with changes the table, its expiry, its recovery or these policies. So it alone could take them away.
 # - A write can replace an entry, and no policy can tell the two apart. The writer refuses that by a condition on every write, with a test. The
 #   point-in-time recovery is for a task gone wrong.
 # AWS's own replication is never among those refused: a replica that is refused for 20 hours becomes a table of its own, for good.
@@ -53,9 +54,12 @@ locals {
       Sid       = "NobodyChangesAnEntry"
       Effect    = "Deny"
       Principal = "*"
-      Action    = ["dynamodb:BatchWriteItem", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:UpdateItem"]
+      Action = [
+        "dynamodb:BatchWriteItem", "dynamodb:BulkPutItems", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate",
+        "dynamodb:UpdateItem", "dynamodb:WriteDataForReplication",
+      ]
       Resource  = local.ledger_arns[region]
-      Condition = { ArnNotEquals = { "aws:PrincipalArn" = [local.ledger_replication] }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = [local.ledger_replication] }, BoolIfExists = { "aws:PrincipalIsAWSService" = "false" } }
     },
     {
       Sid       = "OnlyTheApiAdds"
@@ -63,7 +67,18 @@ locals {
       Principal = "*"
       Action    = ["dynamodb:PutItem"]
       Resource  = local.ledger_arns[region]
-      Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat(adds, [local.ledger_replication]) }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat(adds, [local.ledger_replication]) }, BoolIfExists = { "aws:PrincipalIsAWSService" = "false" } }
+    },
+    {
+      Sid       = "OnlyAReviewedApplyChangesTheTable"
+      Effect    = "Deny"
+      Principal = "*"
+      Action = [
+        "dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable", "dynamodb:DeleteTableReplica", "dynamodb:PutResourcePolicy", "dynamodb:UpdateContinuousBackups",
+        "dynamodb:UpdateTable", "dynamodb:UpdateTimeToLive",
+      ]
+      Resource  = local.ledger_arns[region]
+      Condition = { ArnNotEquals = { "aws:PrincipalArn" = [local.backup_bootstrap, local.ledger_replication] }, BoolIfExists = { "aws:PrincipalIsAWSService" = "false" } }
     },
   ] }
 }

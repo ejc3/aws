@@ -1692,12 +1692,14 @@ requirement. Confirm regional storage and transfer costs before enabling.
 
 The ledger is written by production's API itself (dolphin-labs `apps/family/server/src/family/ledger.ts`), from
 its own account. Each table's own policy lets in only that task role, to add an entry and to read one by its number, and only
-in `us-west-1`. Nobody updates or deletes an entry, and DynamoDB ends each after 90 days. IAM can't refuse a write that
-replaces an entry, so the writer does, by a condition on every write. An entry holds random ids, kinds and times:
-no name, address or birthday, and no hash of one. So there is no ledger key, for the owner either.
+in `us-west-1`. Nobody updates or deletes an entry, and DynamoDB ends each after 90 days. Only the role this
+repository applies with changes the table, its expiry, its recovery or those policies. IAM can't refuse a write that
+replaces an entry, so the writer does, by a condition on every write. An entry holds random ids, kinds, times and at most one
+setting of a household: no name, address or birthday, and no hash of one. So there is no ledger key, for the owner either.
 AWS's own replication is exempt from those refusals. Keep that: a replica that is refused for 20 hours becomes a
 table of its own for good. The jumpbox uses the backup account's A1 bootstrap role for ledger replay. Both
 replicas enable point-in-time recovery with a 35-day window.
+The API writes once dolphin-labs' production stack is given the table's ARN too.
 Keep the ledger disabled until its replay is built and tried (dolphin-labs `docs/family/PRODUCTION.md`, "The erasure ledger").
 W6 checks the canary and verifies that the ledger includes
 deletions through the recovery cutoff. DynamoDB replication is asynchronous.
