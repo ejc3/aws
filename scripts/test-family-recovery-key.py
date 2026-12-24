@@ -290,10 +290,13 @@ class RecoveryKeyTests(unittest.TestCase):
             self.assertEqual(decide(self.r["tables"][name], MANAGEMENT, "dynamodb:PutItem", resource=table), "Deny")
 
     def test_only_the_apply_says_since_when_the_rules_are_on(self):
+        ready = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/infra/family-stage/recovery-key-ready"  # as family-recovery-key-ready.tf reads it
+        self.assertIn(':parameter/infra/family-stage/recovery-key-ready"', (ROOT / "family-recovery-key-ready.tf").read_text())
         for who in HERE:
             for action in ("PutParameter", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"):
-                self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=RULES), "NoGrant" if who == ADMIN else "Deny", (who, action))
-                self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=RULES + "2"), "NoGrant")
+                for statement in (RULES, ready):
+                    self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=statement), "NoGrant" if who == ADMIN else "Deny", (who, action))
+                    self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=statement + "2"), "NoGrant")
 
     def test_the_functions_logs_stay_and_only_they_write_there(self):
         for name in ("approver", "handout", "check"):

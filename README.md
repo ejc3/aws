@@ -321,6 +321,16 @@ python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -j
 It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
 which Terraform doesn't show. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
+**Then say how things stand,** on the primary jumpbox with its own role. The hand-out and the release checks go by it, and refuse without it:
+
+```bash
+terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage rules on   # or off, after they were taken off
+```
+
+It says "on" only after its own look: both rules on the account as reviewed, the check above clear, and one harmless change refused by AWS. It
+counts from that moment, so each program is accepted anew afterwards. Say "off" as soon as the rules are off. Both take away what was said about
+an opened copy. If anything can't be seen, nothing is said, and nothing is handed out. An alarm tells of a missing or wrong statement within the hour.
+
 **While the key waits for its end, apply nothing here.** To Terraform such a key looks gone. The plan then fails on `terraform_data.one_key`,
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
@@ -336,11 +346,13 @@ The switches are locals, so no value can be given by hand past them.
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
-1. Set `enabled` in a reviewed change and apply, the rules still off. **Made-up households only,** until step 5 is done.
+1. Set `enabled` in a reviewed change and apply, the rules still off, and say `rules off` (above). **Made-up households only,** until step 5 is done.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
 3. Open one copy in AWS, with a person's approval for a named run, and try each refusal.
 4. In one reviewed change, record that in `opened` (the day, the pull request with the results, and the key's id) and set `rules_on`. Apply: the rules go on
-   only if it was this very key. Run the check above. Then open one copy again, under the rules.
+   only if it was this very key. Run the check above. Say `rules on`. Then open one copy again, under
+   the rules, and say that too, with the pull request that has the results: `… family-recovery-key-say.py family-stage opened '#1234'`. It looks for AWS's own
+   record of it. Until that is said, the identity service's release lets nobody but listed accounts sign in.
 5. Prove each refusal under them: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
    follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
    KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. Only then,

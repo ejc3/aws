@@ -7,8 +7,11 @@ output "recovery_key" {
     operator_role  = local.role_arns.operator
     key_end_role   = local.role_arns.key_end
     approver       = local.function_arn.approver
-    handout        = local.function_arn.handout                                                  # what a restore's task may call (modules/family-restore-tasks)
-    code           = { for f, zip in data.archive_file.function : f => zip.output_base64sha256 } # what scripts/family-recovery-key-check.py compares with
+    handout        = local.function_arn.handout # what a restore's task may call (modules/family-restore-tasks)
+    account        = var.account_id
+    admin_role     = var.admin_role_arn
+    rules          = { (aws_organizations_policy.guard.name) = local.inside_rule, (aws_organizations_policy.outsiders.name) = local.outside_rule }
+    code           = { for f, zip in data.archive_file.function : f => zip.output_base64sha256 } # what scripts/family-recovery-key-check.py and -say.py compare with
   }
 }
 

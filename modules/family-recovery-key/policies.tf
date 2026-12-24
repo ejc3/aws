@@ -23,6 +23,8 @@ locals {
   # Since when the two rules are on, or that they are off. Written from the management account after it has looked (README).
   rules_name = "/family/${local.prefix}/rules"
   rules_arn  = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.rules_name}"
+  # That a copy was opened under them, for the release checks of the identity service (family-recovery-key-ready.tf).
+  ready_arn = "arn:aws:ssm:${var.region}:${var.account_id}:parameter/infra/${var.name}/recovery-key-ready"
 
   # The one task that may ask for a session, and where it runs (modules/family-restore-tasks).
   runner_role_arn = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
@@ -372,10 +374,10 @@ locals {
       },
       {
         # Written after every look from the management account, with the role this repository applies with.
-        Sid       = "OnlyTheApplySaysThatTheRulesAreOn"
+        Sid       = "OnlyTheApplySaysHowThingsStand"
         Effect    = "Deny"
         Action    = ["ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:PutParameter", "ssm:UnlabelParameterVersion"]
-        Resource  = local.rules_arn
+        Resource  = [local.rules_arn, local.ready_arn]
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
