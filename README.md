@@ -327,8 +327,8 @@ which reads staging's records from the moment this is on and tells the owner of 
 4. Set `family_recovery_key_stage_rules_on` in a reviewed change, and apply. Run the check above. Then open one copy again, under the rules.
 5. Prove each refusal under them: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
    follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
-   KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. From then on
-   `terraform output family_recovery_key_ready` says true, and dolphin-labs may let a real household in.
+   KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. Only then,
+   and with step 4's copy opened under the rules, may a real household's copies be sealed to this key.
 
 **To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
 goes from the call into the environment, never into a file, a command line or a log:

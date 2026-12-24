@@ -9,7 +9,7 @@
 #
 # TWO SWITCHES, ONE AFTER THE OTHER (decided on 2026-12-24). First the key with its roles and its function, the rules off, for made-up households
 # only. Then one copy is opened in AWS with a person's approval, the refusals are tried, and that is recorded in family_recovery_key_stage_opened.
-# Only then the rules. No real household before they are on: output family_recovery_key_ready.
+# Only then the rules, and one copy is opened again under them. No real household before that.
 #
 # ORDER for a change of anything the rules protect (the key's policy, the four roles, the function, the approvals' table):
 # three applies. First family_recovery_key_stage_rules_on = false and nothing else, then the change, then true again. The owner
@@ -29,7 +29,7 @@ variable "family_recovery_key_stage_enabled" {
 variable "family_recovery_key_stage_opened" {
   type        = string
   default     = null
-  description = "The day on which one copy was opened in AWS with a person's approval and each refusal was tried, and the pull request that has the results: \"2027-01-05 #1234\"."
+  description = "The trial with the rules still off: the day on which one copy was opened in AWS with a person's approval and each refusal was tried, and the pull request that has the results: \"2027-01-05 #1234\"."
   validation {
     condition     = var.family_recovery_key_stage_opened == null ? true : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2} #[0-9]+$", var.family_recovery_key_stage_opened))
     error_message = "The day and the pull request, as in \"2027-01-05 #1234\", or null."
@@ -67,12 +67,5 @@ output "family_recovery_key" {
   description = "What the identity service pins to seal the copies of its keys, per environment (a public key, no credentials)."
   value = {
     stage = try(module.family_recovery_key_stage["stage"].recovery_key, null)
-  }
-}
-
-output "family_recovery_key_ready" {
-  description = "Whether the key may hold a real household's copies, per environment: a copy was opened, and the two rules are on. dolphin-labs lets no real household in before."
-  value = {
-    stage = length(module.family_recovery_key_stage) > 0 && var.family_recovery_key_stage_rules_on && var.family_recovery_key_stage_opened != null
   }
 }
