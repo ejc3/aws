@@ -248,6 +248,18 @@ resource "aws_sns_topic_policy" "cost_alerts" {
         }
       },
       {
+        # Family's test inbox (family-stage-test-inbox.tf): its alarms, in the dev-staging account.
+        Sid       = "AllowFamilyTestInboxAlarms"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "SNS:Publish"
+        Resource  = aws_sns_topic.cost_alerts.arn
+        Condition = {
+          StringEquals = { "aws:SourceAccount" = aws_organizations_account.dev_staging[0].id }
+          ArnLike      = { "aws:SourceArn" = "arn:aws:cloudwatch:us-west-1:${aws_organizations_account.dev_staging[0].id}:alarm:family-stage-test-inbox-*" }
+        }
+      },
+      {
         # The parallel-box watchdogs' alarms in us-west-2 and us-east-2, relayed here by one
         # EventBridge rule (watchdog-alarms.tf), and nothing else EventBridge sends.
         Sid       = "AllowWatchdogAlarmRelay"

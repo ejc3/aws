@@ -445,6 +445,32 @@ encryption in place. Then check from outside, signed out, that:
 2. `/google/callback` with a made-up `state`, and `/google/notifications` with a made-up token, are refused by the Worker, not by a login page;
 3. `/`, and any path under those three, never reach anything: a login page or the Worker's 404.
 
+### Family staging's test inbox
+
+A mailbox for the check that deletes real accounts on staging (`family-stage-test-inbox.tf`, `modules/family-test-inbox`).
+It is in the dev-staging account, outside Family's accounts, which keep no copy of mail. Family's staging account holds only
+the domain's verification as a recipient, because its mail is still in Amazon's sandbox. One GitHub job on dolphin-labs'
+`main` reads it; mail is deleted within a day or two. `family_stage_test_inbox_enabled` turns it off.
+
+**Before the first apply:**
+
+- In dev-staging, `aws ses describe-active-receipt-rule-set` and `aws ses list-receipt-filters` show nothing. This takes the
+  Region's one active rule set, and its address filters apply to all of the account's incoming mail.
+- In dev-staging and at the levels above it, no organisation policy refuses `ses:`, `lambda:`, `s3:`, `iam:` or
+  `cloudwatch:` calls (`aws organizations list-policies-for-target`).
+- In Family's staging account, `aws sesv2 get-account --region us-west-1` says whether mail is still sandboxed
+  (`ProductionAccessEnabled`). The plan is written for sandboxed; say which it was.
+
+**To check once it is applied, in this order:**
+
+1. Ask staging for a sign-in code for a made-up address at the domain, and list the bucket: one object. If Family's task is
+   refused the send (AccessDenied in its log), sandboxed SES wants the recipient's identity in its policy too: add that one
+   identity in dolphin-labs' task policy, keeping the `ses:FromAddress` condition, and nothing wider. If nothing arrives,
+   read the filter's log: "stopped" means DMARC or the sender, no line at all means the address filters.
+2. Set the function's reserved concurrency to 0, ask for another code, and list the bucket for an hour, before putting it
+   back (SES may retry that message and then store it rightly). The alarm for a failed rule should go off. If an object
+   appears, say so: the check verifies SES's own header and the sender itself.
+
 ### Family staging identity
 
 `family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,

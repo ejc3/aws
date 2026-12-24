@@ -558,7 +558,9 @@ jobs:
           python3 -S -B modules/family-scratch-expiry/tests/test_scratch.py
           python3 -S -B scripts/test-family-production-copies.py
       - name: "Family's test inbox keeps mail from Family's own sender only (modules/family-test-inbox; offline)"
-        run: python3 -S -B modules/family-test-inbox/tests/test_filter.py
+        run: |
+          python3 -S -B modules/family-test-inbox/tests/test_filter.py
+          python3 -S -B scripts/test-family-test-inbox-place.py
       - name: "Costume Party's staging host: Access on the sign-in path only, the server's paths exactly, the token to the Dolphin account (dolphin-costume.tf)"
         run: python3 -S -B scripts/test-dolphin-costume.py
 

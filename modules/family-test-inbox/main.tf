@@ -1,4 +1,4 @@
-# A mailbox for tests, in one of Family's accounts: throwaway accounts sign in the ordinary way, with a code sent by
+# A mailbox for tests, in an account that receives no other mail: throwaway accounts sign in the ordinary way, with a code sent by
 # email, and one check reads the code here (dolphin-labs-hq/dolphin-labs#8360). Family itself has no other way in for it.
 #
 #   - Mail to any address at `domain` arrives at SES, which takes it only from SES's own senders. A function then lets
