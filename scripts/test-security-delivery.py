@@ -1565,6 +1565,19 @@ class TrailSelectorTests(unittest.TestCase):
             f"Family recovery key: {kind}": {"eventCategory": {"equals": ["Data"]}, "resources.type": {"equals": [kind]}, "resources.ARN": {"equals": arns}}
             for kind, arns in (("AWS::DynamoDB::Table", self.TABLES), ("AWS::Lambda::Function", self.FUNCTIONS))})
 
+    def test_a_restores_copies_and_records_are_recorded_as_data_events(self):
+        for_each, fields = self.dynamic("Family restores: the copies and the records")
+        self.assertEqual(for_each.strip(), "length(local.family_restore_records) > 0 ? [local.family_restore_records] : []")
+        self.assertEqual(fields, {"eventCategory": ("equals", '["Data"]'), "resources.type": ("equals", '["AWS::S3::Object"]'),
+                                  "resources.ARN": ("starts_with", "advanced_event_selector.value")})
+
+    @unittest.skipUnless(os.environ.get("SECURITY_TEST_TERRAFORM"), "native HCL check: drift.yml runs it; SDK-free guard runs above")
+    def test_actual_restore_selector_is_absent_while_no_bucket_is_named(self):
+        name, buckets = "Family restores: the copies and the records", ["arn:aws:s3:::example-copies/", "arn:aws:s3:::example-records/restore-reports/"]
+        self.assertEqual(self.rendered(name, **{"local.family_restore_records": []}), [])
+        self.assertEqual(self.rendered(name, **{"local.family_restore_records": buckets}), [
+            {"name": name, "fields": {"eventCategory": {"equals": ["Data"]}, "resources.type": {"equals": ["AWS::S3::Object"]}, "resources.ARN": {"starts_with": buckets}}}])
+
 
 class DolphinSecurityTests(unittest.TestCase):
     """The Dolphin account is overseen from here and gets no path into this account (dolphin-security.tf)."""

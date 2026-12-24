@@ -2449,6 +2449,54 @@ describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
 
+### Family's restores: who may start one
+
+**A proposal, off, and not to be switched on yet:** neither the tasks nor their roles are made. The design is dolphin-labs' `docs/family/RESTORE-RUNNER.md`
+(dolphin-labs-hq/dolphin-labs#9448). It is for both restores, of the key directory and of Family's own database.
+
+`modules/family-restore-rules` is one organization rule on the account that runs them. It gives nobody a right:
+
+| What | Who may |
+| --- | --- |
+| Say what runs: register the task definitions | the role this repository applies with, which starts no task at all in that account. For the key directory's restore a person has to accept each one as well ("Family recovery key") |
+| Start one, and attach to it, in the one cluster made for it. Nothing else runs in that cluster | the owner's own role for a restore |
+| Pass the tasks' roles, to a task alone | those two |
+| Keep one running as a service | nobody. The role this repository applies with makes no service at all in that account, and nobody a daemon or a batch job: the account uses neither |
+| Change the tasks' roles, the role that starts them, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription; add a subscription | nobody, while the rule is on |
+| Write to that topic, where an approval's code goes | the two functions of the recovery key, and AWS's own event rules |
+| Change the role this repository applies with | that role alone |
+
+So whoever decides what runs is never who starts it. Another Region needs no rule of its own: in the second one, production's and the backup account's rules let
+through only what is named, and nothing of the container service is.
+
+**To switch it on,** once the tasks, the roles and the alarm exist and with the owner's yes:
+
+1. The tasks' roles and the owner's role have their policies written into them, and none attached. The owner's role is a role of that account.
+2. Every subscription of the topic is there, since none can be added or taken away afterwards: the owner's mail and `family-<env>-recovery-phone`, and no other. The check of
+   the recovery key says so ("Family recovery key"), and that nobody else may write there. The mail is confirmed by the jumpbox with `--authenticate-on-unsubscribe true`, as in "Family production: switching it on, in order", step 1.
+3. `aws organizations list-policies-for-target` on the account shows room for one more. AWS allows ten.
+4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with `family-<env>-recovery-approver` and
+   `-handout` as `publishers`, and `family_restore_records` with the buckets of the copies and of the records. The security
+   trail then keeps each read and write there.
+5. Run the check of the recovery key again, and each time the rule goes back on. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
+   that somebody made while the rule was off, and which would go on.
+6. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
+   exact revision.
+
+In the backup account the weekly test restore can then no longer be started by hand with the applying role. The owner's role starts it, and its policy
+there says so before the rule goes on:
+
+- `ecs:RunTask` on `task-definition/family-weekly-restore:*`, in the cluster `family-weekly-restore`;
+- `iam:PassRole` for `family-weekly-restore` and `family-weekly-restore-execution`, to `ecs-tasks.amazonaws.com`;
+- `scheduler:GetSchedule` on `schedule/family-weekly-restore/family-weekly-restore`, from which the command takes its network.
+
+The schedule goes on as before: it has a role of its own, which this rule leaves alone.
+
+**To change what it protects,** three applies: `rules_on = false` alone, then the change, then `true` again. A new image or task definition needs none of that.
+
+**Cost:** the rule is free. The trail's extra entries are $0.10 for 100,000, for reads and writes: one write a minute comes to about 45,000 a month, and each
+restore or drill reads every copy once. So $0.10 to $0.50 a month for each environment.
+
 ### Family production's nightly copy: its image
 
 dolphin-labs makes the schedule `family-prod-dump`, its task and both image repositories (`apps/family/infra/modules/app/dump.tf`).
