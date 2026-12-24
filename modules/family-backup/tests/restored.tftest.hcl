@@ -16,6 +16,10 @@ mock_provider "aws" { alias = "prod" }
 mock_provider "aws" { alias = "prod_recovery" }
 
 variables {
+  restorers = {
+    role_arn      = "arn:aws:iam::777788889999:role/example-admin"
+    instance_arns = ["arn:aws:ec2:us-west-1:777788889999:instance/i-0123456789abcdef0"]
+  }
   alarm_topic_arn       = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   production_account_id = "111122223333"
   backup_account_id     = "444455556666"
