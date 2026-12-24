@@ -328,7 +328,11 @@ python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -j
 
 It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
 which Terraform doesn't show: another policy, trust or longer session, a grant, somebody else who may take the role of the restore's task, or somebody else who gets the messages with
-the codes or may write them, or anything that would drop them on the way. And a service, a task, a daemon or a batch job that runs or could run with a restore's role. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+the codes or may write them, or anything that would drop them on the way. There, any setting beyond the reviewed ones is a finding, whether this check knows it or not.
+And a service, a task, a daemon or a batch job that runs or could run with a restore's role. In the restores' own cluster nothing may run at that moment, a good restore
+neither: whether it was started as reviewed can't be told from here for sure. Stop it (`aws ecs stop-task`, for which the rules stay on), run this again, and start the
+restore anew once it's clear. If it wasn't yours, its access to the restores' records ends only hours later: don't rely on an entry
+there from that time. So don't take the rules off while a restore runs that you want to keep. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **Then say how things stand,** on the primary jumpbox with its own role. The hand-out and the release checks go by it, and refuse without it:
 
@@ -366,7 +370,8 @@ which reads staging's records from the moment this is on and tells the owner of 
    proved", has the list. For the key's end, use a key made for the test, never this one.
 5. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs. Only now does it seal copies to it.
 6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234'`, with the pull request that
-   has the run's results. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
+   has the run's results.
+   Stop the restore's task first: the check above runs again here, and AWS's record stays. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
    results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
 
 An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through

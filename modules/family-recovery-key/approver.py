@@ -106,12 +106,20 @@ def definition_is(registered, program, settings, digest, role):
     if not str(c.get("image", "")).endswith("@" + digest):
         return "its image is not named by the accepted digest"
     for field, value in c.items():
-        if field == "image" or (field in EMPTY_IN_A_CONTAINER and not value):
+        if field == "image" or (field in EMPTY_IN_A_CONTAINER and value == []):
             continue
         if field not in expected or value != expected[field]:
             return f"its container's {field} is not the expected one"
     missing = [f for f in expected if f != "cpu" and f not in c]
     return f"its container has no {missing[0]}" if missing or COMMANDS.get(program) is None else None
+
+
+def overridden(task, containers):
+    """Whether anything was given to a task at its start. A restore needs nothing, so every field counts, whatever its value, but the two that AWS
+    gives for an untouched task: each container's name with nothing else of it, and an empty list of accelerators."""
+    given = dict(task.get("overrides") or {})
+    listed = given.pop("containerOverrides", [])
+    return given not in ({}, {"inferenceAcceleratorOverrides": []}) or not isinstance(listed, list) or any(set(one) != {"name"} or one["name"] not in containers for one in listed)
 
 
 def accepted_lines(clients, settings, about):
@@ -174,6 +182,8 @@ def approve(event, settings, clients, now):
     program = names[0]
     if purpose not in settings["programs"][program]["purposes"]:
         raise Refused("that program is not approved for this purpose")
+    if overridden(found[0], settings["programs"][program]["containers"]):
+        raise Refused("something of the task was overridden at its start: start it anew, with nothing given")
     digests = {c.get("imageDigest") for c in found[0].get("containers", [])}
     if len(digests) != 1 or not DIGEST.fullmatch(str(next(iter(digests)))):
         raise Refused("the task's image can't be told")
