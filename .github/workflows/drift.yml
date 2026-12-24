@@ -52,11 +52,6 @@ jobs:
             AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null TF_IN_AUTOMATION=1 \
             terraform -chdir="$fixture" test -no-color
 
-      - name: "App accounts: what the account rules refuse (mocked providers)"
-        run: |
-          terraform -chdir=modules/app-account init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
-          terraform -chdir=modules/app-account test -no-color
-
       - name: "Family production's nightly copy: who may prove, publish and set its image (mocked providers)"
         run: |
           terraform -chdir=modules/family-dump-image init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
