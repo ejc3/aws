@@ -150,7 +150,7 @@ class WaitingTests(unittest.TestCase):
         later = DAILY + hours(1)
         for now_there, memory, comes in (
                 ({"EndingWaiting": 3, "EndingDecideDays": 0}, {}, True), ({"EndingWaiting": 1, "EndingDecideDays": 6}, one, False), ({"EndingWaiting": 2, "EndingDecideDays": 6}, one, True),
-                ({"EndingWaiting": 1, "EndingDecideDays": 1}, one, True), ({"EndingWaiting": 1, "EndingDecideDays": 8}, one, False), ({"EndingWaiting": 1}, one, False)):
+                ({"EndingWaiting": 1, "EndingDecideDays": 1}, one, True), ({"EndingWaiting": 1, "EndingDecideDays": 8}, one, False), ({"EndingWaiting": 1}, one, True)):
             with self.subTest(there=now_there, told=memory):
                 memory = told(**memory)
                 self.assertEqual(bool(run({**WELL, **now_there}, now=later, memory=memory)[0]), comes)
@@ -159,6 +159,29 @@ class WaitingTests(unittest.TestCase):
         memory = told(**one)
         run(now=later, memory=memory)
         self.assertEqual(len(run({**WELL, "EndingWaiting": 1}, now=later + hours(1), memory=memory)[0]), 1)
+
+    def test_a_memory_that_cannot_be_kept_hides_no_other_environment(self):
+        sent, clean = run({**WELL, "EndingWaiting": 1}, sites=({**SITE, "name": "production"}, SITE), memory=Memory(writes=False))
+        self.assertEqual(([subject.split(":")[0] for subject, _ in sent], clean), (["Family production", "Family staging"], False))
+
+    def test_a_memory_of_another_shape_counts_as_none(self):
+        good = {"daily": DAILY.isoformat(), "about": ["cases", "no day"], "cases": 1, "day": None}
+        values, later = {**WELL, "EndingWaiting": 1}, DAILY + hours(1)
+        self.assertEqual(run(values, now=later, memory=Memory(json.dumps({"staging": good}))), ([], True))
+        for wrong in ([1], "x", 5, {"daily": 5}, {**good, "daily": (later + hours(9)).isoformat()}, {**good, "cases": "9"}, {**good, "about": "cases"}, {**good, "day": 5}, {k: v for k, v in good.items() if k != "about"}):
+            with self.subTest(wrong=wrong):
+                sent, clean = run(values, now=later, memory=Memory(json.dumps({"staging": wrong})))
+                self.assertEqual((len(sent), clean), (1, True))
+
+    def test_a_day_counts_as_told_only_if_it_was(self):
+        one, later = {"cases": 2, "day": "2027-02-04", "about": ["cases"]}, DAILY + hours(1)
+        memory = told(**one)
+        first = run({"EndingDecideDays": 1, "EndingRunSeconds": 60, "EndingBroken": 0}, now=later, memory=memory)[0]  # a nearer day, and no count
+        self.assertNotIn("31 January", first[0][1])
+        self.assertIn("by 31 January 2027", run({**WELL, "EndingWaiting": 2, "EndingDecideDays": 1}, now=later + hours(1), memory=memory)[0][0][1])
+        memory = told(**one)  # the day stops coming, and the case is still there
+        self.assertIn("By which day isn't known", run({**WELL, "EndingWaiting": 2}, now=later, memory=memory)[0][0][1])
+        self.assertEqual(run({**WELL, "EndingWaiting": 2}, now=later + hours(1), memory=memory)[0], [])
 
     def test_what_was_told_can_be_lost_and_never_keeps_it_quiet(self):
         values = {**WELL, "EndingWaiting": 2}

@@ -11,7 +11,7 @@
 # role there that can read numbers and nothing else.
 #
 # COST, list prices: $0.20 a month for its own alarm, for all environments together; the calls are cents. The numbers that it reads are sent by the directory and cost $0.30 each
-# a month and environment, seven of them at most, on top of what the README says of the key copies.
+# a month and environment, seven of them with the one that isn't read here, on top of what the README says of the key copies.
 
 locals {
   family_waiting_numbers = {
@@ -140,7 +140,7 @@ resource "aws_ssm_parameter" "family_waiting" {
   type        = "String"
   value       = "{}"
   lifecycle {
-    ignore_changes = [value]
+    ignore_changes = [value, description] # the function writes it anew, without one
   }
 }
 

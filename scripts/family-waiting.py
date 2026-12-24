@@ -4,7 +4,8 @@ CloudWatch's alarms speak once when they begin. A case that waits for a person n
 by the way of Family's other outside alarms (mail and Telegram):
   - once a day, as long as anything is on: how many cases wait, by which day somebody has to decide, and which alarms are still on;
   - within the hour, when there are more cases than at the last look, when the day has come nearer than was told, or when a number says something new or stops coming.
-What was told stands in one parameter. A run that fails is made up for by the next, and a parameter that can't be read means told again, never kept quiet.
+What was told stands in one parameter. A run that fails is made up for by the next, and a parameter that can't be read means told again,
+in every run until it can be, and never kept quiet. A number that stops twice in a day is told once.
 If all is well it sends nothing. An alarm of its own tells when this stops looking.
 
 It reads the state of the alarms in this account, and in the account of the key copies the numbers that the directory sends each minute, with a role
@@ -84,6 +85,8 @@ def of_the_numbers(found, now):
         cases = math.ceil(fresh[WAITING][1])
         if cases > 0:
             lines["cases"] = f"{cases} {'case waits' if cases == 1 else 'cases wait'} for a person. {by_when(day, now)}"
+            if day is None:
+                lines["no day"] = ""  # nothing to add to that line, but new if a day was there before
     if RAN in fresh and fresh[RAN][1] > STILL:
         lines["still"] = "The job that carries out deletions hasn't run to its end for more than a day."
     for name, (from_, says) in OTHERS.items():
@@ -132,6 +135,16 @@ def due(now, daily_at):
     return at if at <= now else at - DAY
 
 
+def remembered(state, name, now):
+    """What was told of one environment, or nothing if that isn't what this function writes."""
+    told = state.get(name)
+    try:
+        good = told["daily"] <= now.isoformat() and type(told["cases"]) is int and isinstance(told["about"], list) and (told["day"] is None or isinstance(told["day"], str))
+    except (KeyError, TypeError):
+        good = False
+    return told if good else {}
+
+
 def is_new(told, lines, cases, day):
     """Whether the numbers say something that wasn't told since the last daily message. An alarm's own message has told of the alarm."""
     nearer = "cases" in lines and day is not None and (told.get("day") is None or day.isoformat() < told["day"])
@@ -151,9 +164,9 @@ def run(event, sites, daily_at, now, here, there, send, memory):
         name = site["name"]
         lines, cases, day, alarms, read = look(site, here, there, now)
         unread += [] if read else [name]
-        told = state.get(name) or {}
+        told = remembered(state, name, now)
         daily = told.get("daily", "") < due(now, daily_at).isoformat()
-        said = [*lines.values(), *alarms]
+        said = [*filter(None, lines.values()), *alarms]
         print(json.dumps({"waiting": "looked", "site": name, "lines": len(said), "daily": daily}))
         tell = bool(said) and daily or is_new(told, lines, cases, day)
         if test or tell:
@@ -168,12 +181,16 @@ def run(event, sites, daily_at, now, here, there, send, memory):
             "daily": now.isoformat() if daily else told["daily"],
             "about": sorted({*before, *lines}),
             "cases": told.get("cases", 0) if cases is None else cases,  # as last seen, so that one more is told
-            "day": day.isoformat() if day else None if cases == 0 else told.get("day"),
+            "day": told.get("day") if "cases" not in lines and cases != 0 else day.isoformat() if day else None,  # only one that stood in a message
         }
         if state[name] != told:
-            memory[1](state)  # after it was sent: rather twice than not at all
+            try:
+                memory[1](state)  # after it was sent: rather twice than not at all
+            except Exception as error:  # and the next environment is looked at all the same
+                print(json.dumps({"waiting": "what was told can't be kept", "site": name, "error": type(error).__name__}))
+                unread.append(f"what was told of {name}")
     if unread:  # after everything was sent: a run like this isn't a clean one, and the alarm goes by that
-        raise RuntimeError(f"not everything could be read: {', '.join(unread)}")
+        raise RuntimeError(f"not everything could be read or kept: {', '.join(unread)}")
 
 
 def handler(event, context=None):

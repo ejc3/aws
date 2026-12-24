@@ -5372,13 +5372,14 @@ Staging's is behind Access, with a service token that lasts a year: `terraform a
 **A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). From 16:00 UTC on, the next good run of the function `family-waiting` sends one
 message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if there are more cases, the day has come nearer,
 or a number says something new or stopped coming. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
+If what was told can't be read or kept, the message comes with every run until it can be.
 
 Switching it on, each step a reviewed change of the locals in those two files, and each with the owner's yes:
 
 1. **`enabled`.** `-not-answering` may send one ALARM and one recovery, before the first results arrive.
 2. **`closing_expected`** once Family's key is set on the service.
 3. **`waits_live`** once the version that says `endingWaits` is live there: from then on an answer without it is a fault. This makes `family-waiting`. Run it by hand right after the apply, or
-   `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram:
+   `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram (the first run on schedule then shows that it can remember: `family-waiting-silent` stays OK):
    `aws lambda invoke --region us-west-1 --function-name family-waiting --cli-binary-format raw-in-base64-out --payload '{"test": true}' /dev/stdout`
 4. **`family_waiting_numbers`** once the key copies are on there and the directory's job is named, so its numbers come. Then run the test again: it has to end without an error.
 5. **`off_is_wrong`** before real people can delete anything there.
