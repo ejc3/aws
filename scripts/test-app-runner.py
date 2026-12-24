@@ -982,6 +982,17 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"),
                          [("3", "lp"), ("2", "sq"), ("4", "lq"), ("5", "sq"), ("1", "s"), ("6", "l")])
         self.assertEqual(app.size_vcpus(cfg, "sq"), 8, "counted against the caps as an `s` host")
+        # `sp`, `s` with `lp`'s rank (the merge queue's tick): oldest first with `lp`, ahead of an older `lq` or `sq`.
+        self.assertEqual(repos[DOLPHIN]["sizes"]["sp"], ["c7a.2xlarge", "c7i.2xlarge"])
+        self.assertEqual(app.job_size(cfg, ["self-hosted", "dolphin", "sp"]), "sp")
+        self.assertEqual(app.size_vcpus(cfg, "sp"), 8)
+        self.assertIn("sp", app.PRIORITY_SIZES)
+        sizes.clear()
+        sizes.update({1: "lq", 2: "sq", 3: "lp", 4: "sp", 5: "lp", 6: "s"})
+        self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"),
+                         [("3", "lp"), ("4", "sp"), ("5", "lp"), ("1", "lq"), ("2", "sq"), ("6", "s")])
+        jobs = [(DOLPHIN, str(run), size, run) for run, size in sizes.items()]
+        self.assertEqual([item[2] for item in sorted(jobs, key=app.tick_order)], ["lp", "sp", "lp", "lq", "sq", "s"])
 
     def test_a_single_job_whose_host_died_is_relaunched_without_waiting_out_its_claim(self):
         app, ec2, *_ = load_app()
@@ -3962,8 +3973,10 @@ class WiringTests(unittest.TestCase):
             repos, _ = app.config()
         for repo in REPOS:
             # Plus `sq`, which config() derives from `s` (test_the_small_landing_lane_is_s_hosts_launched_in_lqs_turn).
-            self.assertEqual(repos[repo]["sizes"], {**shared["sizes"], "sq": shared["sizes"]["s"]}, repo)
-            self.assertEqual(repos[repo]["vcpus"], {**shared["vcpus"], "sq": shared["vcpus"]["s"]}, repo)
+            self.assertEqual(repos[repo]["sizes"], {**shared["sizes"], "sq": shared["sizes"]["s"],
+                                                    "sp": shared["sizes"]["s"]}, repo)
+            self.assertEqual(repos[repo]["vcpus"], {**shared["vcpus"], "sq": shared["vcpus"]["s"],
+                                                    "sp": shared["vcpus"]["s"]}, repo)
 
     def test_repos_that_share_a_label_still_get_their_own_alarm(self):
         # CloudWatch alarm names are unique per region: two repos named after one label would be
