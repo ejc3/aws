@@ -249,10 +249,13 @@ locals {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "TheBucketsRulesChangeOnlyFromHere"
-        Effect    = "Deny"
-        Action    = ["s3:CreateBucket*", "s3:DeleteBucket*", "s3:Put*", "s3:TagResource", "s3:UntagResource", "s3:Update*"]
-        Resource  = local.bucket_arn
+        # The bucket's rules, the minute's log, and the log of each function here: CloudWatch takes the numbers of the alarms out of that one.
+        # A log is kept, and readable: no key of somebody else's, no masking, no rewriting.
+        Sid    = "RulesAndLogsChangeOnlyFromHere"
+        Effect = "Deny"
+        Action = ["logs:AssociateKmsKey", "logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:DeleteRetentionPolicy", "logs:PutDataProtectionPolicy",
+        "logs:PutRetentionPolicy", "logs:PutTransformer", "s3:CreateBucket*", "s3:DeleteBucket*", "s3:Put*", "s3:TagResource", "s3:UntagResource", "s3:Update*"]
+        Resource  = [local.bucket_arn, local.log_arn, "${local.log_arn}:*", "arn:aws:logs:${var.region}:${var.account_id}:log-group:/aws/lambda/${local.prefix}-*"]
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
@@ -304,15 +307,6 @@ locals {
         Action    = "logs:PutLogEvents"
         Resource  = "${local.log_arn}:*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.copier } }
-      },
-      {
-        # Kept, and readable: no key of somebody else's, no masking, no rewriting.
-        Sid    = "TheLogIsKept"
-        Effect = "Deny"
-        Action = ["logs:AssociateKmsKey", "logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:DeleteRetentionPolicy", "logs:PutDataProtectionPolicy",
-        "logs:PutRetentionPolicy", "logs:PutTransformer"]
-        Resource  = [local.log_arn, "${local.log_arn}:*"]
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {
         # This covers the direct call only. CloudWatch also takes numbers out of log lines, and an administrator of the account
