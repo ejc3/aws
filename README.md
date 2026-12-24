@@ -1626,12 +1626,12 @@ production backup and recovery" and "Family key broker (A7)".
 | 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $87.10 | written |
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $91.10 | #1539 |
 | 12 | The erasure ledger (A5) | 6 | $0.50 | $91.60 | the table is written; its writer comes with O4 |
-| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.60 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
-| 13a | The weekly test restore | 13 with a first dump | $1 | $132.60 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
-| 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $140.40 | #1545, its watcher is #1547 |
-| 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $160 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
+| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40.50 | $132.10 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
+| 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.60 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
+| 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $141.40 | #1545, its watcher is #1547 |
+| 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $161 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
 
-**With steps 1 to 14 on, about $140 a month,** which is what the owner agreed to. Step 15 comes later and has its own yes. More comes on top with time, size and use:
+**With steps 1 to 14 on, about $141 a month.** The owner agreed to about $140 on 2026-12-23; the weekly test restore and the dump's image, $2 together, came after that. Step 15 comes later and has its own yes. More comes on top with time, size and use:
 
 - each GB in a nightly dump, $1.70 a month, and each GB of the second Region's copy, about $0.10 to keep and $0.02 to send;
 - mails, $0.10 to $0.16 for a thousand;
@@ -1647,7 +1647,7 @@ have to be there before anybody's household is.
 Costs are computed, not measured. They are from AWS's price list for us-west-1 and us-west-2, read on 2026-12-23, and leave free
 allowances out. Step 9 is the database in two zones ($62), its storage ($5.50), its backups ($1), five secrets ($2) and
 its alarms (about $1, dolphin-labs-hq/dolphin-labs#8877). Step 13 is the running
-task and its address ($23), the calls that use the keys ($3) and the logs ($1), from PRODUCTION.md, section 8, and about $13 for the
+task and its address ($23), the calls that use the keys ($3) and the logs ($1), from PRODUCTION.md, section 8, $0.50 for the dump's image (#1580), and about $13 for the
 sync server as a service of its own (dolphin-labs-hq/dolphin-labs#8006). Step 14 is the watcher, $4.20 in its first Region and $3.60 in its second. Cloudflare's Workers plan,
 $5 a month for the whole account, isn't in it.
 
@@ -1897,7 +1897,7 @@ Nobody can reach production yet. This is where the checks happen that need a run
   - the dump job, started once by hand, has written one dump of made-up content, was refused reading, deleting and changing its lock, and the dump is in us-west-2;
   - the snapshot hold from step 5's list has been seen;
   - each alarm of the app and the database has gone off once on purpose, and cleared.
-- **Cost:** about $40 on top of step 9, $13 of it for the sync server as a service of its own.
+- **Cost:** about $40.50 on top of step 9, $13 of it for the sync server as a service of its own.
   The production account then comes to about $124. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months. The same pull request raises it to $200
   (proposed; the owner says yes with this step), which mails at $160. That leaves room for step 15, about $20 more a month,
   so about $144. If the size goes up again, so does the budget.
@@ -1913,7 +1913,7 @@ Every Sunday the newest dump is restored in the backup account, checked and thro
 - **Only the owner:** the yes.
 - **It works when** a run started by hand ends with exit code 0, and `family-backup-weekly-restore-overdue` is off within 6 hours after that. **Expect** that alarm
   from the apply until then.
-- **Cost:** $1 in the backup account, which stays within its budget of $15.
+- **Cost:** $1.50 in the backup account, which stays within its budget of $15.
 - **It doesn't replace the drill (W6):** it replays no erasure ledger, and doesn't touch the copy in the second Region.
 - **Back:** the switch off.
 
@@ -1964,18 +1964,18 @@ Production starts with the sync server at 0.5 vCPU and 2 GB, as the owner approv
 
 ### What only the owner can do
 
-**First, what it costs: about $140 a month with steps 1 to 14 on.** Staging's own cost goes on beside it and isn't in this.
+**First, what it costs: about $141 a month with steps 1 to 14 on.** Staging's own cost goes on beside it and isn't in this.
 
 | Part | A month | What it is |
 | --- | --- | --- |
 | Database | $68.60 | two zones, so that a second one takes over when the first fails; its storage and backups |
 | Tasks | $28.70 | the API with its sync server ($19.60), and what the sync server adds as a service of its own (about $9) |
-| Alarms and watching | $19.50 | alarms in three accounts, their measurements, and the watcher outside ($7.80 of it) |
+| Alarms and watching | $20 | alarms in three accounts, their measurements, and the watcher outside ($7.80 of it) |
 | Keys | $11 | eight keys, two of them for the database ($8), and an assumed million calls ($3). With few households the calls cost less. The keys' yearly new material adds up to $12 after two years |
 | Internet addresses | $7.30 | one for each of the two services |
 | Secrets | $3.30 | sign-in, sending, the tunnels, the ledger |
 | Logs | $1 | |
-| Weekly test restore | $1 | the newest nightly dump, restored and thrown away once a week, with its alarm (step 13a; added on 2026-12-24) |
+| Weekly test restore | $1.50 | the newest nightly dump, restored and thrown away once a week, with its alarm (step 13a; added on 2026-12-24) |
 
 **Decided by the owner on 2026-12-23:** nothing is made smaller, and steps 9 to 14 wait until about three weeks before the launch. Each step still gets its own yes
 before it is applied.
