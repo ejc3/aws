@@ -1,0 +1,60 @@
+variable "name" {
+  type        = string
+  description = "The environment's prefix, as modules/family-key-copies has it."
+  validation {
+    condition     = can(regex("^family-(stage|prod)$", var.name))
+    error_message = "name must be family-stage or family-prod."
+  }
+}
+
+variable "account_id" {
+  type        = string
+  description = "The account that holds the copies: Family's staging account for staging, the backup account for production."
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.account_id))
+    error_message = "account_id must be a 12-digit AWS account id."
+  }
+}
+
+variable "region" {
+  type        = string
+  description = "The copies' Region."
+  validation {
+    condition     = can(regex("^[a-z]{2}-[a-z]+-[1-9]$", var.region))
+    error_message = "region must be an AWS Region name."
+  }
+}
+
+variable "admin_role_arn" {
+  type        = string
+  description = "The role this repository applies with in that account. It can look after the key and never use it, and with the rules on it can't change the key's policy either."
+  validation {
+    condition     = can(regex("^arn:aws:iam::${var.account_id}:role/[A-Za-z0-9+=,.@_-]+$", var.admin_role_arn))
+    error_message = "admin_role_arn must be a role, without a path, in account_id."
+  }
+}
+
+variable "copies" {
+  type        = object({ bucket = string, log_group = string })
+  description = "The bucket and the minute's log that a restore reads (modules/family-key-copies)."
+}
+
+variable "operator_role_arn" {
+  type        = string
+  description = "The management account's administration role, which only its administration machines have. From there alone can a person approve a restore, or ask for the key's end."
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$", var.operator_role_arn)) && !startswith(var.operator_role_arn, "arn:aws:iam::${var.account_id}:")
+    error_message = "operator_role_arn must be one role, and of another account than the copies'."
+  }
+}
+
+variable "rules_on" {
+  type        = bool
+  description = "Whether the two organization rules are on the account. Not before a copy was opened, and off after that only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."
+}
+
+variable "opened_key" {
+  type        = string
+  default     = null
+  description = "The id of the key with which a copy was opened in AWS, before the rules go on. A record of another key, or from before there was one, puts no rule on."
+}

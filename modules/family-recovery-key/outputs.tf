@@ -1,0 +1,17 @@
+# What the identity service pins: the key's ARN and its public half. Neither opens anything.
+output "recovery_key" {
+  value = {
+    arn            = aws_kms_key.recovery.arn
+    public_key_pem = data.aws_kms_public_key.recovery.public_key_pem
+    algorithm      = "RSAES_OAEP_SHA_256"
+    operator_role  = local.role_arns.operator
+    key_end_role   = local.role_arns.key_end
+    approver       = local.function_arn
+    approver_code  = data.archive_file.approver.output_base64sha256 # what scripts/family-recovery-key-check.py compares with
+  }
+}
+
+# family-watch.tf names these to the owner when one is changed. Every organization policy of this module is here.
+output "organization_policies" {
+  value = { for policy in [aws_organizations_policy.guard, aws_organizations_policy.outsiders] : policy.id => policy.name }
+}

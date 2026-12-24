@@ -250,7 +250,7 @@ whole daily set up to 20 days when no new one arrives. The watcher, every hour, 
 whether that happens, and compares its own listing with S3's inventory. Their alarms go to the staging account's
 `family-alerts` topic (`family-staging-alerts.tf`), so `family_staging_alerts_enabled` has to be on first.
 
-**Don't switch it on, or have the service write, before the recovery key is here.**
+**Don't have the service write before the recovery key is on** ("Family recovery key", below): it seals each copy to that key.
 
 1. Apply with the variable set. The guard comes first, then the rest.
 2. Give the service the `family_key_copies` output, by a pull request in dolphin-labs.
@@ -262,6 +262,96 @@ whether that happens, and compares its own listing with S3's inventory. Their al
    OK**, set `family_key_copies_stage_armed`. Not before: an alarm that is already on when it is armed tells nobody, since CloudWatch acts
    only when one changes.
 5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
+6. On the 12th day, see that the first copies are gone. Until then nothing shows that S3 lets the purge delete a version: each one is
+   still locked. If it doesn't, the alarm "Old copies of the encryption keys are not being deleted" comes within a day.
+
+### Family recovery key
+
+`family-recovery-key.tf` holds the key that opens the copies in "Family key copies" (dolphin-labs-hq/dolphin-labs
+`docs/family/KEY-COPIES.md`, "The recovery key"). The identity service has its public half and seals each copy to it.
+Whoever can use this key and read the bucket can read every family, so nobody has standing use: a restore needs an
+approval, which works once and ends within hours, and its session ends with it.
+
+It is off: in `family-recovery-key.tf`, `enabled` and `rules_on` are false. Once on, it stays: without this key the copies can't be opened.
+
+**What an administrator can't do any more, once the rules are on.** "Administrator" is anybody in the account that holds the copies: its
+root user, its apply role, and the role this repository applies with.
+
+| Rule | Nobody in the account can | Who still can |
+| --- | --- | --- |
+| `family-<env>-recovery-key-guard` (service control policy, on the account) | open a copy with the key | the restore's role, with an approval |
+| | change the key's policy, lend it by a grant, take a grant back, or switch the key off | nobody |
+| | ask for the key's end | the role `family-<env>-recovery-key-end`, from an administration machine, 30 days ahead |
+| | change, delete or pass on the four roles: the restore's, the function's, the operator's, the one for the key's end | nobody |
+| | change, delete or replace the approval function, or put anything in front of it | nobody |
+| | call that function | the role `family-<env>-recovery-operator`, from an administration machine |
+| | write an approval, or delete or reconfigure their table | the function writes them |
+| | delete, mask or shorten the function's log, or write into it | the function writes it |
+| | take the restore's role with the function's role, from any other function | this one function |
+| `family-<env>-recovery-key-outsiders` (resource control policy, on the key) | the first three, for callers from every account, this repository's management account included | the same as above |
+
+What still can be done: the role this repository applies with, and no other, may call off the key's end, switch the key on again,
+and read its policy and public half. Everything in the account that isn't named here is as before.
+
+**To change something these rules protect,** or if one is ever in the way: reviewed pull requests and three applies from the
+jumpbox. The first sets `rules_on = false`, with its own number in `lifted`, and nothing else: it takes both rules off the account
+and leaves them written. The second makes the change. The third sets it to true again and `lifted` to null. In one apply the change would be
+refused, since Terraform doesn't wait for the rules to be gone. The owner is told when they go and when they are back
+(`family-watch.tf`), so announce it first (`scripts/family-announce.sh`). While they are off, the key's own policy still lets only the
+restore's role open a copy, but the function and the roles are as open to the account's administrators as any other.
+
+**So each time the rules go on, the first time too,** run, as the role this repository applies with:
+
+```bash
+python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -r .stage.approver_code)"
+```
+
+It compares the function with the reviewed one and looks for what somebody could have put beside it while the rules were off,
+which Terraform doesn't show. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+
+**While the key waits for its end, apply nothing here.** To Terraform such a key looks gone. The plan then fails on `terraform_data.one_key`,
+on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
+(`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
+
+**It can't be switched on yet.** Decided on 2026-12-24: a person approves one named run of a restore, and a second function hands the session to
+that run alone, once. It comes in a pull request of its own. Until it is here, a plan with `enabled` is refused. Until each refusal is proved and the
+owner is told of each use, `scripts/test-family-recovery-key.py` fails. The switches are locals, so no value can be given by hand past both. The part
+"To approve a restore" below changes with that function.
+
+**Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
+of every use of this key. Without that part a use is written in the organization's log and nobody is told.
+
+1. Set `enabled` in a reviewed change and apply, the rules still off. **Made-up households only,** until step 5 is done.
+2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
+3. Open one copy in AWS, with a person's approval for a named run, and try each refusal.
+4. In one reviewed change, record that in `opened` (the day, the pull request with the results, and the key's id) and set `rules_on`. Apply: the rules go on
+   only if it was this very key. Run the check above. Then open one copy again, under the rules.
+5. Prove each refusal under them: the same request allowed where it should be, refused where it shouldn't, and the message that followed. No message
+   follows a refused call of the function, a used or ended approval, or a refused read of a copy: there AWS's or the function's answer is the proof.
+   KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. Only then,
+   and with step 4's copy opened under the rules, may a real household's copies be sealed to this key.
+
+**To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
+goes from the call into the environment, never into a file, a command line or a log:
+
+```bash
+call() { aws lambda invoke --function-name family-stage-recovery-approver --cli-binary-format raw-in-base64-out --payload "$1" /dev/fd/3 3>&1 >/dev/null; }
+id=$(call '{"op": "approve", "minutes": 60}' | jq -r .id)
+session=$(call "{\"op\": \"take\", \"id\": \"$id\"}")
+export AWS_ACCESS_KEY_ID=$(printf %s "$session" | jq -r .AccessKeyId) AWS_SECRET_ACCESS_KEY=$(printf %s "$session" | jq -r .SecretAccessKey) AWS_SESSION_TOKEN=$(printf %s "$session" | jq -r .SessionToken)
+unset session
+```
+
+If the answer is lost, the approval is spent: make another.
+
+**To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
+administration machine, and with the 30 days written out, since a request without them is refused:
+
+```bash
+aws kms schedule-key-deletion --pending-window-in-days 30 --key-id "$(terraform output -json family_recovery_key | jq -r .stage.arn)"
+```
+
+From then on no copy can be opened. It can be called off for 30 days (above), and the copies themselves end within 20.
 
 ### Family identity mail
 
