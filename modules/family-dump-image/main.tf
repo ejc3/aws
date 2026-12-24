@@ -323,7 +323,7 @@ resource "aws_lambda_permission" "look" {
 
 resource "aws_cloudwatch_metric_alarm" "strayed" {
   alarm_name          = "family-prod-dump-strayed"
-  alarm_description   = "Production's nightly copy has another task than the one it was given after the newest release, or nothing has looked for a day. Run family-dump-release.yml for the newest release (README.md, \"Family production's nightly copy: its image\"). It also fires when it is first switched on, until the first look."
+  alarm_description   = "Production's nightly copy has another task than the one it was given after the newest release, or lacks a setting that was changed since, or nothing has looked for a day. Run family-dump-release.yml for the newest release (README.md, \"Family production's nightly copy: its image\"). It also fires when it is first switched on, until the first look."
   namespace           = "Family/Backup"
   metric_name         = "ScheduleStrayed"
   dimensions          = { Schedule = local.name }

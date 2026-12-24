@@ -5,7 +5,8 @@ release of the API, whatever became of it, a workflow asks here for the copy's p
   start    takes the task as dolphin-labs' stack last made it, registers it with the new image, and runs that once with `check`, which only looks
   finish   asked until the check has ended: only a good one gives the schedule the new task. Then one copy is started at once, at most one a day
            this way, since the last night's may have been refused by the older program
-  look     twice a day by itself: does the schedule still have the task it was given here? An alarm tells if not, or if nobody looked
+  look     twice a day by itself: does the schedule still have the task it was given here, and has the stack made no newer one since? An alarm tells
+           if not, or if nobody looked
 It never goes back: an older program would refuse what a newer release has left in the database. If something else has given the schedule another
 task (the stack made it anew, or was applied late), the next question of any release puts the right one back, looked at again first. While the schedule is off it touches nothing and
 connects to nothing: somebody may be restoring. Each step is noted before the next, so that asking again goes on where an answer got lost. This
@@ -86,6 +87,8 @@ class Image:
             return self.look(now)
         run = event["run_number"]
         if now and run < now["run_number"]:
+            if self.strayed(now):
+                raise ValueError("The nightly copy is not as it was last set up. Start a new run for the newest release: an old one can't put it right")
             return {"answer": "kept", "why": "a newer run was here"}
         if event["action"] == "finish":
             if not now or run != now["run_number"]:
@@ -100,10 +103,17 @@ class Image:
         return self.start(event, now)
 
     def strayed(self, now):
-        """Whether the schedule has another task than the last one it was given here."""
-        given, has = (now or {}).get("given"), self.schedule()["Target"]["EcsParameters"]["TaskDefinitionArn"]
+        """Whether the schedule has another task than the last one it was given here, or the stack has made a newer one since."""
+        given = (now or {}).get("given")
+        if not given:  # before the first there may be no schedule either
+            return False
+        has = self.schedule()["Target"]["EcsParameters"]["TaskDefinitionArn"]
         # it may just have been given the next one, which isn't noted yet
-        return bool(given) and has != given["target"] and not (now["phase"] == "passed" and has == now["target"])
+        if has != given["target"] and not (now["phase"] == "passed" and has == now["target"]):
+            return True
+        number = lambda arn: int(arn.rsplit(":", 1)[1])
+        # the newest made here is one of these two, whatever became of it
+        return number(self.newest()["taskDefinitionArn"]) > max(number(given["target"]), number(now["target"]))
 
     def look(self, now):
         strayed = self.strayed(now)
