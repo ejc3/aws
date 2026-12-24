@@ -113,6 +113,20 @@ class AccessTests(unittest.TestCase):
 
 
 class ContainerTests(unittest.TestCase):
+    def test_the_list_has_a_container_only_administration_reads_and_no_value_from_here(self):
+        sec = block(TF, 'resource "aws_secretsmanager_secret"', "family_mcp_stage_people")
+        self.assertIn("name                    = local.family_mcp_stage_people", sec)
+        self.assertRegex(TF, r'(?m)^  family_mcp_stage_people\s+= "workers-stage/family-mcp-people"$')
+        pol = block(TF, 'resource "aws_secretsmanager_secret_policy"', "family_mcp_stage_people")
+        self.assertIn('Effect    = "Deny"', pol)
+        self.assertIn('Principal = "*"', pol)
+        self.assertIn('Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]', pol)
+        self.assertIn('ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals }', pol)
+        self.assertIn("block_public_policy = true", pol)
+        self.assertNotRegex(TF, r'aws_secretsmanager_secret_version" "family_mcp_stage_people')
+        # The script that keeps it is the one that names it, and no role is given a right to read Family's copy.
+        self.assertIn('SETTINGS = "workers-stage/family-mcp-people"', (ROOT / "scripts/family-mcp-stage-list.py").read_text())
+
     def test_the_container_is_administration_only(self):
         sec = block(TF, 'resource "aws_secretsmanager_secret"', "family_mcp_stage")
         self.assertIn("name                    = local.family_mcp_stage_secrets", sec)

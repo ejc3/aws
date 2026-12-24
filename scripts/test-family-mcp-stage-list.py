@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "family-mcp-stage-list.py"
-SETTINGS = "constellation/nonprod/family-service"
+SETTINGS, FAMILYS = "workers-stage/family-mcp-people", "constellation/nonprod/family-service"
 SECRET, NEW = "s" * 48, "n" * 48
 CHECK, ANN, BO = ("check-abc@family-smoke.invalid", "ann@example.com", "Bo@example.com")
 
@@ -29,9 +29,12 @@ name = arg("--secret-id")
 here = name == "constellation/nonprod/family-service"
 if here != (os.environ.get("AWS_ACCESS_KEY_ID") == "in-family"):
     sys.exit("AccessDeniedException: the wrong account")
-if os.environ.get("REFUSE") == args[1]:
+if os.environ.get("REFUSE") == args[1] or here and os.environ.get("REFUSE") == "familys":
     sys.exit("An error occurred (AccessDeniedException)")
+if here and args[1] != "put-secret-value":
+    sys.exit("An error occurred (AccessDeniedException): only written, never read")
 path = root + "/" + name.replace("/", "_")
+kept = name == "workers-stage/family-mcp-people"
 if args[1] == "get-secret-value":
     if not os.path.exists(path):
         sys.exit("An error occurred (ResourceNotFoundException): Secrets Manager can't find the specified secret"
@@ -40,12 +43,15 @@ if args[1] == "get-secret-value":
     if said["value"] == "DENIED":
         sys.exit("An error occurred (AccessDeniedException)")
     print(json.dumps(said))
-    if here and os.environ.get("MEANWHILE"):  # somebody else's change, right after this one read
+    if kept and os.environ.get("MEANWHILE"):  # somebody else's change, right after this one read
         json.dump({"value": os.environ["MEANWHILE"], "version": "theirs"}, open(path, "w"))
 elif args[1] == "put-secret-value":
     new = {"value": open(arg("--secret-string")[len("file://"):]).read(), "version": "v" + str(os.getpid())}
     json.dump(new, open(path if not arg("--version-stages") else path + "." + new["version"], "w"))
     print(new["version"])
+    if here and os.environ.get("LATER") and not os.path.exists(root + "/later"):  # somebody else's change, while this one is sent
+        open(root + "/later", "w").close()
+        json.dump({"value": os.environ["LATER"], "version": "theirs"}, open(root + "/workers-stage_family-mcp-people", "w"))
 elif args[1] == "update-secret-version-stage":
     if json.load(open(path))["version"] != arg("--remove-from-version-id") or arg("--version-stage") != "AWSCURRENT":
         sys.exit("An error occurred (InvalidParameterException): the staging label is attached to another version")
@@ -74,8 +80,8 @@ class ListTests(unittest.TestCase):
     def have(self, listed, **more):
         self.put(SETTINGS, {"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": listed, **more})
 
-    def now(self):
-        path = self.file(SETTINGS)
+    def now(self, name=SETTINGS):
+        path = self.file(name)
         return json.loads(json.loads(path.read_text())["value"]) if path.exists() else None
 
     def run_it(self, command, typed="", ok=True, private=(), after=None, **more):
@@ -91,6 +97,8 @@ class ListTests(unittest.TestCase):
         if not ok:
             left = self.file(SETTINGS).read_text() if self.file(SETTINGS).exists() else None
             self.assertEqual(left, after or before, "a refusal writes nothing")
+        else:
+            self.assertEqual(self.now(FAMILYS), self.now(), "Family's API has what is kept here")
         return said
 
     def test_starting_lists_the_checking_account_alone_and_only_once(self):
@@ -151,6 +159,25 @@ class ListTests(unittest.TestCase):
             said = self.run_it(command, typed, ok=False, MEANWHILE=theirs, after=json.dumps({"value": theirs, "version": "theirs"}))
             self.assertIn("NOTHING WAS CHANGED", said, command)
 
+    def test_a_change_that_does_not_reach_familys_api_says_so_until_it_is_sent(self):
+        self.have(f"{CHECK},{ANN}")
+        self.run_it("send")
+        kept = {"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": CHECK}
+        env = {"PATH": f"{self.root}:{os.environ['PATH']}", "FAKE": str(self.root), "HOME": str(self.root), "REFUSE": "familys"}
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "remove"], input=ANN, capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("MAY STILL GO BY THE OLD LIST", done.stderr)
+        self.assertNotIn("Written", done.stdout)
+        self.assertEqual((self.now(), self.now(FAMILYS)["FAMILY_MCP_ALLOWED"]), (kept, f"{CHECK},{ANN}"))
+        self.run_it("send")
+        self.assertEqual(self.now(FAMILYS), kept)
+
+    def test_the_last_change_here_is_the_last_there_when_two_are_sent_at_once(self):
+        self.have(f"{CHECK},{ANN}")
+        theirs = {"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": CHECK}
+        self.run_it("add", BO, LATER=json.dumps(theirs))
+        self.assertEqual(self.now(FAMILYS), theirs)
+
     def test_a_missing_or_blank_list_is_a_mistake_and_not_an_empty_one(self):
         for blank in ({}, {"FAMILY_MCP_ALLOWED": " "}, {"FAMILY_MCP_ALLOWED": ","}, {"FAMILY_MCP_ALLOWED": None}):
             self.put(SETTINGS, {"FAMILY_SERVICE_SECRET": SECRET, **blank})
@@ -165,7 +192,7 @@ class ListTests(unittest.TestCase):
             self.assertIn("not an address", self.run_it(command, typed, ok=False), command)
 
     def test_every_command_but_start_needs_settings(self):
-        for command in ("add", "remove", "close", "check", "secret"):
+        for command in ("add", "remove", "close", "check", "secret", "send"):
             self.assertIn("start first", self.run_it(command, ANN, ok=False), command)
 
     def test_settings_that_cannot_be_read_are_never_started_anew(self):

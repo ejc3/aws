@@ -444,15 +444,13 @@ and from answering for a person. Until both are live there, `remote_mcp` stays o
 
 1. **`family_mcp_stage_enabled = true`**, apply. It creates the `family-mcp-stage-oauth` KV namespace, whose id dolphin-labs'
    main-only `cloudflare-deploy` environment gets as `FAMILY_MCP_STAGE_KV_ID`, and the Worker's secret,
-   `workers-stage/family-mcp` (administration only). Nothing can be reached.
-2. **Not from a jumpbox:** in a dolphin-labs checkout on the machine that applies Family's stack, set two things in
-   `apps/family/.private/family.tfvars`: `remote_mcp = true`, and the ARN of the Family account's
-   `OrganizationAccountAccessRole` in `admin_principal_arns`, unless it is there already. The jumpbox reads and changes the
-   list as that role, and without it could never take anyone off. The setting covers every secret of staging's Family, not
-   this one alone; the role administers that account already and could have given itself the same. Then run `apps/family/scripts/apply.sh family`. It makes the
-   container `constellation/nonprod/family-service` in the Family account, lets the API's task read it, and restarts the API.
-   Until step 3, `/healthz` says `"remoteMcp":"misconfigured"`, the server would let nobody in, and everything else works as
-   before.
+   `workers-stage/family-mcp`, and an empty container for the list, `workers-stage/family-mcp-people` (both administration
+   only). Nothing can be reached.
+2. **Not from a jumpbox:** in a dolphin-labs checkout on the machine that applies Family's stack, set `remote_mcp = true` in
+   `apps/family/.private/family.tfvars`, then run `apps/family/scripts/apply.sh family`. It makes the container
+   `constellation/nonprod/family-service` in the Family account, lets the API's task read it, and restarts the API. Nobody else
+   gets a right there: the jumpbox writes that container and cannot read it. Until step 3, `/healthz` says
+   `"remoteMcp":"misconfigured"`, the server would let nobody in, and everything else works as before.
 3. Give the API the Worker's secret and the list, with **only the checking account on it for now**:
 
    ```bash
@@ -477,6 +475,7 @@ and from answering for a person. Until both are live there, `remote_mcp` stays o
    ```
 
 **To take someone off:** `scripts/family-mcp-stage-list.py remove`. It fails, and says so, if the address was not on the list.
+If it says that Family's API may still go by the old list, run `scripts/family-mcp-stage-list.py send` until it works.
 Their access stops within 30 seconds, open streams included, and a connection used after that is ended for good. One that
 nobody uses meanwhile stays for up to 30 days and would work again if they were put back.
 

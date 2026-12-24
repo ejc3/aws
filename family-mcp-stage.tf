@@ -19,7 +19,8 @@
 #   - in dolphin-labs: the code and its deploy workflow (Wrangler, main only, through that environment), and the API's
 #     settings: constellation/nonprod/family-service in the Family account (apps/family/config/secrets.json), which holds
 #     the same service secret and THE LIST of who may use the server. The API reads it while the server is used, once
-#     remote_mcp is on in apps/family/infra/apps/family. The list is in no file, here or there.
+#     remote_mcp is on in apps/family/infra/apps/family. scripts/family-mcp-stage-list.py keeps the list here
+#     (workers-stage/family-mcp-people) and writes it there whole. It is in no file, here or there.
 #
 # TWO SWITCHES, both false, flipped in this order:
 #   1. family_mcp_stage_enabled: everything but routing. Nothing is reachable: no hostname, no workers.dev (the Worker sets
@@ -39,6 +40,7 @@ locals {
   family_mcp_stage_worker   = "family-mcp-stage" # dolphin-labs apps/family/mcp/wrangler.jsonc, top level
   family_mcp_stage_hostname = "family-mcp-stage.dolphin-labs.dev"
   family_mcp_stage_secrets  = "workers-stage/family-mcp"
+  family_mcp_stage_people   = "workers-stage/family-mcp-people"
 }
 
 # The Worker's OAuth state (@cloudflare/workers-oauth-provider: clients, grants, tokens). Wrangler binds it by id
@@ -98,6 +100,33 @@ resource "aws_secretsmanager_secret_version" "family_mcp_stage" {
 
   # Never in the container before it is closed to everyone but administration.
   depends_on = [aws_secretsmanager_secret_policy.family_mcp_stage]
+}
+
+# Who may use the server, beside the Worker's secret as Family's API needs it: scripts/family-mcp-stage-list.py keeps it and
+# writes it whole to the Family account, where nothing here may read a secret. Terraform makes the container alone, never a value.
+resource "aws_secretsmanager_secret" "family_mcp_stage_people" {
+  count                   = local.family_mcp_stage_enabled ? 1 : 0
+  name                    = local.family_mcp_stage_people
+  description             = "Who may use Family's remote MCP server on staging, and the secret its Worker proves itself with; kept by scripts/family-mcp-stage-list.py, never by Terraform."
+  recovery_window_in_days = 7
+  tags                    = { Name = local.family_mcp_stage_people, Project = "workers-stage" }
+}
+
+resource "aws_secretsmanager_secret_policy" "family_mcp_stage_people" {
+  count      = local.family_mcp_stage_enabled ? 1 : 0
+  secret_arn = aws_secretsmanager_secret.family_mcp_stage_people[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+      Resource  = aws_secretsmanager_secret.family_mcp_stage_people[0].arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+    }]
+  })
+  block_public_policy = true
 }
 
 # The deploy job's KV namespace id, beside the Workers token in dolphin-labs' main-only cloudflare-deploy environment

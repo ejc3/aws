@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Who may use Family's remote MCP server on staging (README.md, "Family staging MCP"), from a jumpbox.
 
-The list is in one secret of the Family account, constellation/nonprod/family-service, beside the secret the server's Worker
-proves itself with. Family's API reads it while the server is used, so a change here counts within 30 seconds.
+The list is kept in this account, in workers-stage/family-mcp-people (administration only), beside the secret the server's
+Worker proves itself with. Every change is written whole from there to constellation/nonprod/family-service in the Family
+account, which this may write and not read. Family's API reads that while the server is used, so a change counts within 30
+seconds.
 
     scripts/family-mcp-stage-list.py start    the first time: the Worker's secret, and only the checking account on the list
     scripts/family-mcp-stage-list.py add      one more person
@@ -10,10 +12,11 @@ proves itself with. Family's API reads it while the server is used, so a change 
     scripts/family-mcp-stage-list.py close    nobody at all
     scripts/family-mcp-stage-list.py check    the checking account again, after close: without it every deploy fails
     scripts/family-mcp-stage-list.py secret   the Worker's secret again, after it was replaced; the list stays
+    scripts/family-mcp-stage-list.py send     the list as it is, to Family's API again, after a change that did not get there
 
 An address is asked for without being shown (or read from a pipe). Nothing here prints an address or a secret, or puts one on
 a command line or in a file. Nothing is written unless all of it is right, and nobody else changed it meanwhile: with a
-mistake in it, the API lets nobody in.
+mistake in it, the API lets nobody in. A change that is kept here and did not reach Family's API says so and fails.
 """
 import getpass
 import json
@@ -23,7 +26,8 @@ import subprocess
 import sys
 
 REGION = "us-west-1"
-SETTINGS = "constellation/nonprod/family-service"
+SETTINGS = "workers-stage/family-mcp-people"
+FAMILYS = "constellation/nonprod/family-service"
 WORKER = "workers-stage/family-mcp"
 CHECK = "family-stage/check"
 NOBODY = "nobody"
@@ -58,10 +62,10 @@ def family():
             "AWS_SESSION_TOKEN": got["SessionToken"]}
 
 
-def read(name, env=None):
+def read(name):
     """What a secret holds, and which version of it that is."""
     got = json.loads(aws(["secretsmanager", "get-secret-value", "--region", REGION, "--secret-id", name, "--query",
-                          "{value: SecretString, version: VersionId}", "--output", "json"], env))
+                          "{value: SecretString, version: VersionId}", "--output", "json"]))
     try:
         value = json.loads(got["value"])
     except (TypeError, ValueError):
@@ -71,10 +75,10 @@ def read(name, env=None):
     return value, got["version"]
 
 
-def settings(env):
+def settings():
     """The settings there are, or none where the container has no value yet."""
     try:
-        return read(SETTINGS, env)
+        return read(SETTINGS)
     except Stop as e:
         if "ResourceNotFoundException" in str(e) and "staging label" in str(e):
             return {}, None
@@ -98,16 +102,32 @@ def write(env, now, over):
     whole = {**now, "FAMILY_MCP_ALLOWED": ",".join(listed) or NOBODY}
     on = ["--region", REGION, "--secret-id", SETTINGS]
     new = aws(["secretsmanager", "put-secret-value", *on, "--secret-string", "file:///dev/stdin", *(["--version-stages", WAITING]
-              if over else []), "--query", "VersionId", "--output", "text"], env, json.dumps(whole)).strip()
+              if over else []), "--query", "VersionId", "--output", "text"], None, json.dumps(whole)).strip()
     if over:
         # AWS refuses this unless `over` is still the current one.
         try:
             aws(["secretsmanager", "update-secret-version-stage", *on, "--version-stage", "AWSCURRENT", "--move-to-version-id",
-                 new, "--remove-from-version-id", over], env)
+                 new, "--remove-from-version-id", over])
         except Stop as e:
             raise Stop(f"NOTHING WAS CHANGED: somebody else may have changed it meanwhile. Run it again. ({e})")
+    send(env)
     n = len(listed)
     print(f"Written. {'Nobody is' if n == 0 else '1 address is' if n == 1 else f'{n} addresses are'} on the list; it counts within 30 seconds.")
+
+
+def send(env):
+    """The settings, whole, to Family's API: again when somebody changed them meanwhile, so the last word there is the last here."""
+    try:
+        while True:
+            now, version = settings()
+            if not version:
+                raise Stop("there are no settings yet: start first")
+            aws(["secretsmanager", "put-secret-value", "--region", REGION, "--secret-id", FAMILYS, "--secret-string",
+                 "file:///dev/stdin", "--query", "VersionId", "--output", "text"], env, json.dumps(now))
+            if settings()[1] == version:
+                return
+    except Stop as e:
+        raise Stop(f"FAMILY'S API MAY STILL GO BY THE OLD LIST: run send until it works. ({e})")
 
 
 def address(twice=False):
@@ -125,13 +145,13 @@ def checking():
 
 
 def start(env):
-    if settings(env)[1]:
+    if settings()[1]:
         raise Stop("there are settings already, and this would start the list anew: use add, remove or secret")
     write(env, {"FAMILY_SERVICE_SECRET": read(WORKER)[0].get("FAMILY_SERVICE_SECRET"), "FAMILY_MCP_ALLOWED": [checking()]}, None)
 
 
 def changed(env, change, listed=people):
-    now, version = settings(env)
+    now, version = settings()
     if not version:
         raise Stop("there are no settings yet: start first")
     write(env, change(now, listed(now.get("FAMILY_MCP_ALLOWED"))), version)
@@ -173,7 +193,7 @@ def secret(env):
     changed(env, lambda now, listed: {**now, "FAMILY_SERVICE_SECRET": new, "FAMILY_MCP_ALLOWED": listed})
 
 
-COMMANDS = {"start": start, "add": add, "remove": remove, "close": close, "check": check, "secret": secret}
+COMMANDS = {"start": start, "add": add, "remove": remove, "close": close, "check": check, "secret": secret, "send": send}
 
 
 def main(argv):
