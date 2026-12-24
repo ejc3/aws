@@ -6,7 +6,7 @@
 # Worker `<site>-stage`. Rebuilding a Worker, or rotating a value, is: edit the container, run the script.
 #
 #   workers-stage/imagine   workers-stage/remote-claw   workers-stage/nest-step   workers-stage/colton-games
-#   workers-stage/family-identity (one to three names, made by scripts/family-identity-stage-key.mjs: family-identity-stage.tf)
+#   workers-stage/family-identity (one to five names, made by scripts/family-identity-stage-key.mjs: family-identity-stage.tf)
 #
 # Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps) keep theirs in the Dolphin account under the same names
 # (dolphin-labs-hq/dolphin-aws, secrets.tf; the first two moved 2026-10-11, step 1 of its docs/secrets-migration.md;
@@ -38,7 +38,7 @@
 # Two exceptions to "Terraform never holds a value": dolphin-maps-stage also gets a key Terraform makes (its moderation user,
 # dolphin-maps-moderation.tf), written into a second container of its own, workers-stage/dolphin-maps/terraform in the
 # Dolphin account, and dolphin-labs-stage gets FANTASY_ACCESS_AUD, the Access audience of its hostname
-# (dolphin-labs-stage-fantasy.tf), in workers-stage/dolphin-labs/terraform there. The loader merges each pair and refuses a
+# (dolphin-labs-stage-fantasy.tf), and the key of its sync's switches (dolphin-sync-config.tf), in workers-stage/dolphin-labs/terraform there. The loader merges each pair and refuses a
 # name in both; the out-of-band containers stay out of state.
 #
 # The staging copies use NON-production values where the site has them (their own OAuth client, the non-production

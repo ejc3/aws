@@ -169,6 +169,32 @@ run "recovery_adds_a_narrow_regional_ceiling_and_pins_both_roles" {
   }
 }
 
+run "the_nightly_copys_parts_are_nobodys_business_but_the_apply_roles" {
+  command = plan
+  variables {
+    recovery = {
+      peer_vpc_arn = "arn:aws:ec2:us-west-1:111122223333:vpc/vpc-0123456789abcdef0"
+      region       = "us-west-2"
+      actions      = ["kms:DescribeKey"]
+    }
+  }
+  assert {
+    # What dolphin-labs' stack makes for it in the app's own Region (apps/family/infra/modules/app/dump.tf). The apply role is an administrator.
+    # A rule with NotAction is about other Regions, or about one table.
+    condition = alltrue(flatten([
+      for policy in [aws_organizations_policy.guardrails.content, aws_organizations_policy.recovery[0].content] : [
+        for s in jsondecode(policy).Statement : [
+          for call in ["scheduler:CreateSchedule", "scheduler:CreateScheduleGroup", "scheduler:UpdateSchedule", "iam:PassRole", "iam:CreateRole", "ecr:CreateRepository",
+            "ecs:RegisterTaskDefinition", "ecs:RunTask"] : !anytrue([
+              for denied in flatten([try(s.Action, [])]) : can(regex("^${replace(denied, "*", ".*")}$", call))
+          ])
+        ]
+      ]
+    ]))
+    error_message = "A rule on the account refuses something that the nightly copy's schedule is made of."
+  }
+}
+
 run "a_restricted_account_cannot_admit_a_second_development_principal" {
   command = plan
 

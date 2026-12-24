@@ -186,8 +186,9 @@ resource "aws_iam_role_policy" "stage_attest" {
       Action   = "dynamodb:PutItem"
       Resource = aws_dynamodb_table.stage_tested.arn
       Condition = {
-        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["commit", "digest", "stage_run_id"] }
-        StringEqualsIfExists        = { "dynamodb:ReturnValues" = "NONE" }
+        "ForAllValues:StringEquals"  = { "dynamodb:Attributes" = ["commit", "digest", "stage_run_id"] }
+        "ForAllValues:StringNotLike" = { "dynamodb:LeadingKeys" = ["dump/*"] } # the nightly copy's own proofs (modules/family-dump-image)
+        StringEqualsIfExists         = { "dynamodb:ReturnValues" = "NONE" }
       }
     }]
   })
