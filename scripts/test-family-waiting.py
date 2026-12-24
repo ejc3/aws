@@ -26,32 +26,37 @@ IDENTITY = (ROOT / "family-outside-identity.tf").read_text()
 UTC = datetime.timezone.utc
 DAILY = datetime.datetime(2027, 1, 30, 16, 5, tzinfo=UTC)
 OTHER_HOUR = DAILY.replace(hour=3)
-SITE = {"name": "staging", "numbers": True, "role": "example-role", "alarms": ["x-not-answering", "x-case-waits"]}
+SITE = {"name": "staging", "numbers": True, "role": "example-role", "log": "/example/log", "alarms": ["x-not-answering", "x-case-waits"]}
 WELL = {"EndingWaiting": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "MailsNoContact": 0}
 
 
-class Watch:
-    """CloudWatch as far as it is used. values: number -> value, or (value, minutes ago)."""
+class Log:
+    """The directory's log. values: number -> value, or (value, minutes ago). One line for each time, and before them one that has other things in it."""
 
-    def __init__(self, values=(), states=None, fails=False, code="Complete"):
-        self.values, self.states, self.fails, self.code = dict(values), states or {}, fails, code
+    def __init__(self, values=(), fails=False, lines=()):
+        self.values, self.fails, self.lines = dict(values), fails, list(lines)
 
-    def get_metric_data(self, MetricDataQueries, StartTime, EndTime, ScanBy, NextToken=None):
+    def get_log_events(self, logGroupName, logStreamName, startTime, startFromHead, nextToken=None):
         if self.fails:
             raise RuntimeError("AccessDenied example-secret")
-        assert EndTime - StartTime == datetime.timedelta(days=1)
-        if NextToken is None:  # the answers come on the second page
-            return {"MetricDataResults": [], "NextToken": "2"}
-        found = []
-        for one in MetricDataQueries:
-            metric = one["MetricStat"]["Metric"]
-            assert metric["Namespace"] == "Family/Copies" and "Dimensions" not in metric
-            assert one["MetricStat"]["Stat"] == ("Minimum" if metric["MetricName"] == "EndingDecideDays" else "Maximum")  # the soonest day
-            given = self.values.get(metric["MetricName"])
+        assert (logGroupName, logStreamName, startFromHead) == ("/example/log", "directory", False)
+        now = startTime + 24 * 3600 * 1000
+        times = {}
+        for name, given in self.values.items():
             value, ago = given if isinstance(given, tuple) else (given, 1)
-            at = [] if given is None else [EndTime - datetime.timedelta(minutes=ago)]
-            found.append({"Id": one["Id"], "StatusCode": self.code, "Timestamps": at + [t - datetime.timedelta(minutes=1) for t in at], "Values": [value, 99][:2 * len(at)]})
-        return {"MetricDataResults": found}
+            times.setdefault(ago, {})[name] = value
+        events = [(ago, json.dumps({"at": 1, "g": 1, "n": 2, "ending": numbers})) for ago, numbers in times.items()] + self.lines
+        events = [{"timestamp": 0, "ingestionTime": now - int(ago * 60000), "message": message} for ago, message in events]
+        # the newest page is empty, as AWS may answer, and the last one gives its own token back
+        pages = {None: ([], "a"), "a": (events[::2], "b"), "b": (events[1::2], "c"), "c": ([], "c")}
+        return {"events": pages[nextToken][0], "nextBackwardToken": pages[nextToken][1], "nextForwardToken": "x"}
+
+
+class Watch:
+    """The alarms."""
+
+    def __init__(self, states=None, fails=False):
+        self.states, self.fails = states or {}, fails
 
     def describe_alarms(self, AlarmNames, AlarmTypes, NextToken=None):
         if self.fails:
@@ -85,7 +90,7 @@ def told(now=DAILY, cases=0, day=None, about=()):
 def run(values=None, now=DAILY, states=None, event=None, there=None, here=None, sites=(SITE,), memory=None, sends=True):
     """What is sent, and whether the run was a clean one."""
     sent, out, memory = [], io.StringIO(), memory or Memory()
-    there = there or Watch(WELL if values is None else values)
+    there = there or Log(WELL if values is None else values)
 
     def send(*what):
         if not sends:
@@ -210,10 +215,39 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(run({k: v for k, v in WELL.items() if k != "MailsNoContact"})[0], [], "the mails are off")
 
     def test_a_fault_that_was_said_and_then_nothing_is_still_told(self):
-        for name, words in (("EndingBroken", "wasn't deleted in time"), ("EndingUnreachedGone", "nobody had decided"), ("MailsNoContact", "Mails are being held back")):
-            said = run({**WELL, name: (1, 13 * 60)})[0][0][1]
+        for name, words in (("EndingUnreachedGone", "nobody had decided"), ("MailsNoContact", "Mails are being held back"), ("EndingBroken", "wasn't deleted in time")):
+            rest = WELL if name != "EndingBroken" else {k: (v, 13 * 60) for k, v in WELL.items()}  # no line since then at all
+            said = run({**rest, name: (1, 13 * 60)})[0][0][1]
             self.assertIn(words, said)
             self.assertIn("That was last said on 30 January at 03:05 UTC, and nothing since.", said)
+
+    def test_a_line_that_stops_or_has_no_numbers_is_never_none(self):
+        old = {k: (v, 16) for k, v in WELL.items()}
+        for lines in ([], [(1, json.dumps({"at": 1, "unanswered": True}))], [(1, json.dumps({"at": 1, "g": 1, "n": 2}))], [(1, "x")], [(1, "[]")], [(1, json.dumps({"ending": None}))],
+                      [(1, json.dumps({"ending": [1]}))], [(1, json.dumps({"ending": {"EndingWaiting": "0", "EndingBroken": False, "EndingRunSeconds": None}}))],
+                      [(1, '{"ending": {"EndingWaiting": NaN, "EndingBroken": -1, "EndingRunSeconds": 1e400}}')], [(1, '{"ending": {"EndingWaiting": 1' + "0" * 400 + "}}")]):
+            for before in ({}, old):
+                with self.subTest(lines=lines, before=bool(before)):
+                    memory = told()
+                    sent, clean = run(there=Log(before, lines=lines), now=DAILY + hours(3), memory=memory)
+                    self.assertTrue(clean)
+                    for words in ("How many cases wait for a person isn't known", "still runs isn't known", "that was promised isn't known"):
+                        self.assertIn(words, sent[0][1])
+
+    def test_nothing_of_the_line_but_the_known_numbers_is_told_or_logged(self):
+        line = json.dumps({"at": 1, "g": "example-secret", "ending": {**WELL, "EndingWaiting": 2, "example-secret": 1, "household": "example-secret"}, "example-secret": 5})
+        sent, _ = run(there=Log(lines=[(1, line)]))
+        self.assertIn("2 cases wait", sent[0][1])
+        self.assertNotIn("example-secret", sent[0][1] + run.log)
+
+    def test_a_late_deletion_whose_time_runs_out(self):
+        for left, words in ((2, None), (1, "is running out."), (0, "is running out."), (-1, "is over.")):
+            sent = run({**WELL, "EndingPromiseDays": left}, now=DAILY + hours(1), memory=told())[0]
+            self.assertEqual(bool(sent), words is not None)
+            if words:
+                self.assertIn("A deletion may not have been carried out, and the time in which a person can still confirm it " + words, sent[0][1])
+        memory = told(about=["promise"])
+        self.assertEqual(len(run({**WELL, "EndingPromiseDays": -1}, now=DAILY + hours(1), memory=memory)[0]), 1, "over is news")
 
     def test_a_day_that_is_old_is_not_told(self):
         said = run({**WELL, "EndingWaiting": 1, "EndingDecideDays": (3, 50)})[0][0][1]
@@ -233,7 +267,7 @@ class WaitingTests(unittest.TestCase):
             self.assertIn("Can't be told: x-case-waits.", run(states={"x-case-waits": state})[0][0][1])
 
     def test_what_cannot_be_read_is_said_and_is_no_clean_run(self):
-        for how in ({"there": Watch(fails=True)}, {"there": Watch(WELL, code="InternalError")}, {"there": Watch(fails=True), "now": DAILY + hours(3), "memory": told()}):
+        for how in ({"there": Log(fails=True)}, {"there": Log(fails=True), "now": DAILY + hours(3), "memory": told()}):
             sent, clean = run(**how)
             self.assertFalse(clean)
             self.assertIn("The directory's numbers can't be read, so whether a case waits for a person isn't known.", sent[0][1])
@@ -242,14 +276,13 @@ class WaitingTests(unittest.TestCase):
         self.assertFalse(clean)
         self.assertIn("Which alarms are on can't be read.", sent[0][1])
         self.assertEqual(run(here=Watch(fails=True), now=DAILY + hours(1), memory=told()), ([], False))
-        self.assertIn("2 cases wait", run(there=Watch({**WELL, "EndingWaiting": 2}, code="PartialData"))[0][0][1])
         # one environment that can't be read doesn't hide the other
         sent, clean = run(here=Watch(fails=True), sites=(SITE, {**SITE, "name": "production"}))
         self.assertEqual([subject for subject, _ in sent], [f"Family {name}: something needs a person" for name in ("staging", "production")])
 
     def test_without_the_numbers_it_goes_by_the_alarms(self):
         site = {**SITE, "numbers": False, "role": None}
-        self.assertEqual(run(sites=(site,), there=Watch(fails=True)), ([], True))
+        self.assertEqual(run(sites=(site,), there=Log(fails=True)), ([], True))
         self.assertIn("Still on: x-case-waits.", run(sites=(site,), states={"x-case-waits": "ALARM"})[0][0][1])
 
     def test_a_test_message_is_marked_and_says_what_is_there(self):
@@ -289,9 +322,9 @@ class WaitingTests(unittest.TestCase):
                         return {"Parameter": {"Value": "{}"}}
                     def put_parameter(self, Name, Type, Overwrite, Value):
                         did.append(("kept", Name, json.loads(Value)["staging"]["cases"]))
-                if name != "cloudwatch":
+                if name not in ("cloudwatch", "logs"):
                     return One()
-                return Watch({**WELL, "EndingWaiting": 2}) if keys == {"aws_access_key_id": "a", "aws_secret_access_key": "b", "aws_session_token": "c"} else Watch()
+                return Log({**WELL, "EndingWaiting": 2}) if name == "logs" and keys == {"aws_access_key_id": "a", "aws_secret_access_key": "b", "aws_session_token": "c"} else Watch()
 
         with mock.patch.dict(sys.modules, boto3=Clients()), mock.patch.dict(os.environ, SITES=json.dumps([SITE]), DAILY_AT="16", TOPIC="topic", TOLD="/told"), contextlib.redirect_stdout(io.StringIO()):
             waiting.handler({})
@@ -300,7 +333,12 @@ class WaitingTests(unittest.TestCase):
     def test_the_hour_and_the_role(self):
         self.assertIn('schedule_expression = "cron(5 * * * ? *)"', TF)
         self.assertIn('DAILY_AT = "16"', TF)
-        self.assertEqual(re.findall(r'Action\s+= "(cloudwatch:\w+)"', TF), ["cloudwatch:GetMetricData", "cloudwatch:DescribeAlarms"])
+        self.assertEqual(re.findall(r'Action\s+= "(cloudwatch:\w+)"', TF), ["cloudwatch:DescribeAlarms"])
+        self.assertEqual(re.findall(r'"?(logs:\w+)"', TF), ["logs:GetLogEvents", "logs:CreateLogStream", "logs:PutLogEvents"])
+        module = "".join((ROOT / "modules/family-key-copies" / name).read_text() for name in ("policies.tf",))
+        for named in ('prefix     = "${var.name}-key-copies"', 'log_group    = "/family/${local.prefix}"', f'log_stream   = "{waiting.STREAM}"'):  # what the role and the function name
+            self.assertIn(named, module)
+        self.assertIn('"/family/family-${env}-key-copies"', TF)
 
     @unittest.skipUnless(os.environ.get("FAMILY_TEST_TERRAFORM"), "an apply with made-up providers")
     def test_switched_on_with_made_up_providers(self):
@@ -335,6 +373,7 @@ terraform {
 }
 variable "aws_region" { default = "us-west-1" }
 variable "cloudflare_account_id" { default = "example" }
+variable "family_key_copies_stage_enabled" { default = true }
 locals {
   family_identity_stage_hostname = "stage.example.invalid"
   family_outside_networks        = toset(["IPv4", "IPv6"])
@@ -388,11 +427,11 @@ mock_provider "cloudflare" {
 run "on" {
   command = apply
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.family_outside_identity) + length(aws_cloudwatch_metric_alarm.family_outside_identity_words) + length(aws_cloudwatch_metric_alarm.family_outside_identity_certificate) == 18
-    error_message = "nine alarms for each environment, as the cost says"
+    condition     = length(aws_cloudwatch_metric_alarm.family_outside_identity) + length(aws_cloudwatch_metric_alarm.family_outside_identity_words) + length(aws_cloudwatch_metric_alarm.family_outside_identity_certificate) == 10
+    error_message = "five alarms for each environment, as the cost says"
   }
   assert {
-    condition     = aws_cloudwatch_composite_alarm.family_outside_identity["stage"].alarm_rule == "ALARM(\\"family-identity-staging-ipv4-silent\\") OR ALARM(\\"family-identity-staging-ipv6-silent\\")"
+    condition     = [for one in aws_cloudwatch_metric_alarm.family_outside_identity["stage"].metric_query : one.expression if one.return_data == true] == ["FILL(ipv4, 0) + FILL(ipv6, 0)"] && toset([for one in aws_cloudwatch_metric_alarm.family_outside_identity["prod"].metric_query : one.metric[0].dimensions.Site if one.return_data != true]) == toset(["identity-production"])
     error_message = "one message over both networks, of that environment alone"
   }
   assert {
@@ -408,12 +447,12 @@ run "on" {
     error_message = "the settings name the token's place and don't hold it"
   }
   assert {
-    condition     = [for site in jsondecode(aws_lambda_function.family_waiting[0].environment[0].variables.SITES) : length(site.alarms)] == [6, 6]
+    condition     = [for site in jsondecode(aws_lambda_function.family_waiting[0].environment[0].variables.SITES) : length(site.alarms)] == [5, 5]
     error_message = "every alarm that calls for a person is looked at"
   }
   assert {
-    condition     = jsondecode(aws_iam_role.family_waiting_numbers_stage[0].assume_role_policy).Statement[0].Condition.ArnEquals["aws:PrincipalArn"] == "arn:aws:iam::444455556666:role/family-waiting" && jsondecode(aws_iam_role_policy.family_waiting_numbers_prod[0].policy).Statement[0].Action == "cloudwatch:GetMetricData"
-    error_message = "one function may take it, and it reads numbers alone"
+    condition     = jsondecode(aws_iam_role.family_waiting_numbers_stage[0].assume_role_policy).Statement[0].Condition.ArnEquals["aws:PrincipalArn"] == "arn:aws:iam::444455556666:role/family-waiting" && [for one in jsondecode(aws_iam_role_policy.family_waiting_numbers_prod[0].policy).Statement : [one.Action, one.Resource]] == [["logs:GetLogEvents", "arn:aws:logs:us-west-1:111122223333:log-group:/family/family-prod-key-copies:log-stream:directory"]]
+    error_message = "one function may take it, and it reads the one log"
   }
   assert {
     condition     = length(aws_iam_role.family_waiting_numbers_stage) == 1 && length(aws_iam_role.family_waiting_numbers_prod) == 1

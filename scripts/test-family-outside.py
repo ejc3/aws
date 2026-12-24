@@ -287,36 +287,30 @@ class FamilyOutside(unittest.TestCase):
 
     def test_the_identity_service(self):
         well = self.identity()
-        self.assertEqual((well["Answered"], well["PromiseLate"]), (1, 0))
+        self.assertEqual((well["Answered"], well["Unwell"]), (1, 0))
+        self.assertNotIn("Because", well)
         self.assertEqual(Answers.sent["CF-Access-Client-Secret"], "example-secret")
         unwell = self.identity(503, locks="failed")
         self.assertNotIn("=off", unwell["Wrong"])
         self.assertEqual(unwell["CertificateDays"], 1)
         self.assertEqual(unwell["Answered"], 0)
         self.assertIn("locks=failed", unwell["Wrong"])
-        self.assertNotIn("PromiseLate", unwell)
-        for words, late in (({"index": "late"}, 1), ({"index": "failed"}, 1), ({"dates": "failed"}, 1), ({"dates": "waiting"}, 0)):
+        self.assertNotIn("Unwell", unwell)
+
+    def test_three_rare_faults_share_a_number_and_the_log_says_which(self):
+        for words, because in (({"index": "late"}, "index=late"), ({"index": "failed"}, "index=failed"), ({"dates": "waiting"}, "dates=waiting"), ({"dates": "failed"}, "dates=failed"),
+                               ({"householdClosing": "late"}, "householdClosing=late"), ({"householdClosing": "failed"}, "householdClosing=failed"),
+                               ({"index": "late", "householdClosing": "late"}, "index=late, householdClosing=late")):
             line = self.identity(**words)
-            self.assertEqual((line["Answered"], line["PromiseLate"]), (1, late), words)
-
-    def test_a_household_not_closed(self):
-        for word, open_ in (("ok", 0), ("late", 1), ("failed", 1)):
-            self.assertEqual(self.identity(householdClosing=word)["HouseholdOpen"], open_, word)
-        self.assertEqual(self.identity(householdClosing="off")["HouseholdOpen"], 0)
-        self.assertNotIn("HouseholdOpen", self.identity(householdClosing="a word nobody knows"))
-        self.assertNotIn("HouseholdOpen", self.identity())
-        for words in ({"householdClosing": "off"}, {}):
-            self.assertEqual(self.identity(expected=True, **words)["HouseholdOpen"], 1, words)
-
-    def test_birth_dates_not_opened_yet(self):
-        for word, waiting in (("ok", 0), ("waiting", 1), ("failed", 1)):
-            self.assertEqual(self.identity(dates=word)["DatesWaiting"], waiting, word)
+            self.assertEqual((line["Answered"], line["Unwell"], line["Because"]), (1, 1, because))
+        for words in ({"householdClosing": "ok"}, {"householdClosing": "off"}, {"householdClosing": "a word nobody knows"}, {}):
+            self.assertEqual(self.identity(**words)["Unwell"], 0, words)
+            self.assertEqual(self.identity(expected=True, **words)["Unwell"], int(words.get("householdClosing") != "ok"), words)
 
     def test_the_alarms_on_what_the_directory_says(self):
         tf = (ROOT / "family-outside-identity.tf").read_text()
         self.assertEqual(re.findall(r'^    ([\w-]+)\s+= \{ metric = "(\w+)", minutes = (\d+), from = (\d)', tf, re.M), [
-            ("promise-late", "PromiseLate", "15", "1"), ("dates-waiting", "DatesWaiting", "2", "1"), ("household-not-closed", "HouseholdOpen", "3", "1"),
-            ("case-waits", "EndingWaits", "2", "1"), ("job-stopped", "EndingWaits", "2", "2")])
+            ("unwell", "Unwell", "3", "1"), ("case-waits", "EndingWaits", "2", "1"), ("job-stopped", "EndingWaits", "2", "2")])
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_identity_words" \{.*?\n\}', tf, re.S).group(0)
         for setting in (r"metric_name\s+= each\.value\.metric", r"evaluation_periods\s+= each\.value\.minutes", r"period\s+= 60", r"threshold\s+= each\.value\.from", r'statistic\s+= "Maximum"',
                         r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"', r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]",

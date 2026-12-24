@@ -8,8 +8,9 @@ What was told stands in one parameter. A run that fails is made up for by the ne
 in every run until it can be, and never kept quiet. A number that stops twice in a day is told once.
 If all is well it sends nothing. An alarm of its own tells when this stops looking.
 
-It reads the state of the alarms in this account, and in the account of the key copies the numbers that the directory sends each minute, with a role
-that can read numbers and nothing else. What can't be read is said, and never counts as none. No message names a household, a person or an id.
+It reads the state of the alarms in this account, and in the account of the key copies the one log into which the directory writes a line each minute, with a
+role that can read that log and nothing else. The line has the numbers under "ending". Of a line only the names below are used, and only as numbers: nothing else
+of it is sent or logged. What can't be read is said, and never counts as none. No message names a household, a person or an id.
 
   {"test": true}  sends one message whatever it finds, marked as a test.
 """
@@ -20,8 +21,7 @@ import math
 import os
 
 UTC = datetime.timezone.utc
-NAMESPACE = "Family/Copies"
-WAITING, DAYS, RAN = "EndingWaiting", "EndingDecideDays", "EndingRunSeconds"
+WAITING, DAYS, RAN, PROMISE = "EndingWaiting", "EndingDecideDays", "EndingRunSeconds", "EndingPromiseDays"
 BROKEN = "EndingBroken"
 # What else calls for a person: from which value on, and what is said then.
 OTHERS = {
@@ -29,40 +29,51 @@ OTHERS = {
     "EndingUnreachedGone": (1, "An account was deleted although no mail had reached its owner and nobody had decided."),
     "MailsNoContact": (1, "Mails are being held back because the address that a person reads is missing."),
 }
-# Sent as long as the job is on, so one that is missing is a fault. EndingDecideDays is missing if no case has a day, and the last two of OTHERS if there
+# There as long as the job is on, so one that is missing is a fault. EndingDecideDays is missing if no case has a day, EndingPromiseDays if no deletion is late, and the last two of OTHERS if there
 # is nothing to say or the mails are off: of those the last word of a day counts, however old.
 ALWAYS = {
-    WAITING: "How many cases wait for a person isn't known: the directory has sent no number for 15 minutes. That doesn't mean none.",
+    WAITING: "How many cases wait for a person isn't known: the directory has said no number for 15 minutes. That doesn't mean none.",
     RAN: "Whether the job that carries out deletions still runs isn't known.",
     BROKEN: "Whether everything was deleted that was promised isn't known.",
 }
+LASTING = ("EndingUnreachedGone", "MailsNoContact")
+STREAM = "directory"
 STILL = 24 * 3600  # seconds without a run of the job to its end
 RECENT = datetime.timedelta(minutes=15)
 DAY = datetime.timedelta(days=1)
 
 
-def numbers(cloudwatch, now):
-    """The newest value of each number in the last day, with its time."""
-    names = [WAITING, DAYS, RAN, *OTHERS]
-    asked = [{"Id": f"n{i}", "MetricStat": {"Metric": {"Namespace": NAMESPACE, "MetricName": name}, "Period": 300, "Stat": "Minimum" if name == DAYS else "Maximum"}}
-             for i, name in enumerate(names)]
-    found, more = {}, {}
+def numbers_of(message):
+    """The numbers in one line, by the names that are known here. A line without them, or one that doesn't read, has none."""
+    try:
+        given = json.loads(message)["ending"]
+        return {name: given[name] for name in (WAITING, DAYS, RAN, PROMISE, *OTHERS)
+                if type(given.get(name)) in (int, float) and abs(given[name]) < 1e9 and (given[name] >= 0 or name in (DAYS, PROMISE))}
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+
+
+def numbers(logs, group, now):
+    """The newest value of each number in the last day, with the time at which CloudWatch took the line in: the other time is the writer's own. Of
+    the numbers that say how it is now, only what the newest line with numbers has counts: a day that it doesn't have is gone."""
+    lines, more = [], {}
     while True:
-        page = cloudwatch.get_metric_data(MetricDataQueries=asked, StartTime=now - DAY, EndTime=now, ScanBy="TimestampDescending", **more)
-        for one in page["MetricDataResults"]:
-            if one["StatusCode"] not in ("Complete", "PartialData"):
-                raise RuntimeError("CloudWatch didn't give every number")
-            for at, value in zip(one["Timestamps"], one["Values"]):
-                name = names[int(one["Id"][1:])]
-                if name not in found or at > found[name][0]:
-                    found[name] = (at, value)
-        if not page.get("NextToken"):
-            return found
-        more = {"NextToken": page["NextToken"]}
+        page = logs.get_log_events(logGroupName=group, logStreamName=STREAM, startTime=int((now - DAY).timestamp() * 1000), startFromHead=False, **more)
+        lines += [(one["ingestionTime"], one["message"]) for one in page["events"]]
+        if page["nextBackwardToken"] == more.get("nextToken"):
+            break
+        more = {"nextToken": page["nextBackwardToken"]}
+    found = {}
+    for at, message in sorted(lines, reverse=True):
+        given, newest = numbers_of(message), not found
+        for name, value in given.items():
+            if name not in found and (newest or name in LASTING):
+                found[name] = (datetime.datetime.fromtimestamp(at / 1000, UTC), value)
+    return found
 
 
 def decide_by(found):
-    """The soonest day by which somebody has to decide, or None if no case has one. The directory counts whole UTC days from the day it sent the number."""
+    """The soonest day by which somebody has to decide, or None if no case has one. The directory counts whole UTC days from the day it wrote the line."""
     at, left = found.get(DAYS, (None, None))
     return None if at is None else at.astimezone(UTC).date() + datetime.timedelta(days=math.floor(left))
 
@@ -89,6 +100,9 @@ def of_the_numbers(found, now):
                 lines["no day"] = ""  # nothing to add to that line, but new if a day was there before
     if RAN in fresh and fresh[RAN][1] > STILL:
         lines["still"] = "The job that carries out deletions hasn't run to its end for more than a day."
+    if PROMISE in fresh and fresh[PROMISE][1] <= 1:
+        over = fresh[PROMISE][1] < 0
+        lines["promise over" if over else "promise"] = "A deletion may not have been carried out, and the time in which a person can still confirm it is " + ("over." if over else "running out.")
     for name, (from_, says) in OTHERS.items():
         if name in found and found[name][1] >= from_:
             at = found[name][0].astimezone(UTC)
@@ -115,7 +129,7 @@ def look(site, here, there, now):
     lines, cases, day, alarms, read = {}, None, None, [], True
     if site["numbers"]:
         try:
-            lines, cases, day = of_the_numbers(numbers(there(site), now), now)
+            lines, cases, day = of_the_numbers(numbers(there(site), site["log"], now), now)
         except Exception as error:  # the message says so, and the daily one again
             print(json.dumps({"waiting": "the numbers can't be read", "site": site["name"], "error": type(error).__name__}))
             read = False
@@ -200,7 +214,7 @@ def handler(event, context=None):
 
     def there(site):
         given = boto3.client("sts").assume_role(RoleArn=site["role"], RoleSessionName="family-waiting", DurationSeconds=900)["Credentials"]
-        return boto3.client("cloudwatch", aws_access_key_id=given["AccessKeyId"], aws_secret_access_key=given["SecretAccessKey"], aws_session_token=given["SessionToken"])
+        return boto3.client("logs", aws_access_key_id=given["AccessKeyId"], aws_secret_access_key=given["SecretAccessKey"], aws_session_token=given["SessionToken"])
 
     def send(subject, message):
         boto3.client("sns").publish(TopicArn=os.environ["TOPIC"], Subject=subject, Message=message)

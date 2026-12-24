@@ -6,24 +6,24 @@
 # the morning in California) its next good run sends one message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other
 # hour it sends one only if there are more cases, the day has come nearer, or a number says something new or stopped coming. What was told is in one parameter. What can't be read is said and never counts as none.
 #
-# WHERE THE COUNT AND THE DAY COME FROM: not from the directory's health page, which in production answers everybody. The directory sends them as numbers
-# into the account of its key copies, which are therefore on first (family-key-copies.tf). `numbers` says that they come. The function reads them with a
-# role there that can read numbers and nothing else.
+# WHERE THE COUNT AND THE DAY COME FROM: not from the directory's health page, which in production answers everybody. The directory writes them into the line that
+# it sends each minute to a log in the account of its key copies, which are therefore on first (family-key-copies.tf). `numbers` says that they are in it. The function
+# reads that one log with a role there that can do nothing else. A line that stops coming, or that has no numbers, is told and never counts as none.
 #
-# COST, list prices: $0.20 a month for its own alarm, for all environments together; the calls are cents. The numbers that it reads are sent by the directory and cost $0.30 each
-# a month and environment, seven of them with the one that isn't read here, on top of what the README says of the key copies.
+# COST, list prices: $0.20 a month for its own alarm, for all environments together, and cents for calls and logs. The numbers cost nothing, since they aren't CloudWatch's own.
 
 locals {
   family_waiting_numbers = {
-    stage = false # the ending job is named there, its version sends EndingWaiting, and the key copies are on
+    stage = false # the ending job is named there, its version writes EndingWaiting into the line, and the key copies are on
     prod  = false
   }
   family_waiting_sites = { for env, one in local.family_outside_identity_on : env => {
     name    = one.says
     numbers = local.family_waiting_numbers[env]
     role    = local.family_waiting_numbers[env] ? local.family_waiting_roles[env] : null
+    log     = local.family_waiting_logs[env]
     alarms = concat(
-      [aws_cloudwatch_composite_alarm.family_outside_identity[env].alarm_name],
+      [aws_cloudwatch_metric_alarm.family_outside_identity[env].alarm_name, aws_cloudwatch_metric_alarm.family_outside_identity_certificate[env].alarm_name],
       [for key, alarm in local.family_outside_identity_word_alarms : aws_cloudwatch_metric_alarm.family_outside_identity_words[key].alarm_name if alarm.env == env],
     )
   } if one.waits_live }
@@ -32,6 +32,8 @@ locals {
   family_waiting_reads_there = { for env in ["stage", "prod"] : env => local.family_waiting_numbers[env] && contains(keys(local.family_waiting_sites), env) ? 1 : 0 }
 
   family_waiting_role = "family-waiting-numbers"
+  # as modules/family-key-copies names them
+  family_waiting_logs = { for env in ["stage", "prod"] : env => "/family/family-${env}-key-copies" }
   # the staging account has staging's copies, the backup account production's (family-key-copies.tf)
   family_waiting_roles = {
     stage = "arn:aws:iam::${module.family_account.account_id}:role/${local.family_waiting_role}"
@@ -48,17 +50,23 @@ locals {
       Condition = { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/family-waiting" } }
     }]
   })
-  # Takes no resource: every number of that account in this Region, and nothing else.
-  family_waiting_reads = jsonencode({
+  # The one stream that the directory writes, in its own account.
+  family_waiting_reads = { for env, account in { stage = module.family_account.account_id, prod = module.family_backup_account.account_id } : env => jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Sid       = "ReadNumbers"
-      Effect    = "Allow"
-      Action    = "cloudwatch:GetMetricData"
-      Resource  = "*"
-      Condition = { StringEquals = { "aws:RequestedRegion" = var.aws_region } }
+      Sid      = "ReadTheMinutesLine"
+      Effect   = "Allow"
+      Action   = "logs:GetLogEvents"
+      Resource = "arn:aws:logs:${var.aws_region}:${account}:log-group:${local.family_waiting_logs[env]}:log-stream:directory"
     }]
-  })
+  }) }
+}
+
+check "family_waiting_has_its_line" {
+  assert {
+    condition     = !local.family_waiting_numbers.stage || var.family_key_copies_stage_enabled
+    error_message = "family_waiting_numbers is on for staging, and the copies of its keys are off: there is no log to read (family-key-copies.tf)."
+  }
 }
 
 check "family_waiting_has_its_site" {
@@ -234,12 +242,12 @@ resource "aws_cloudwatch_metric_alarm" "family_waiting_silent" {
   }
 }
 
-# ------------------------------------------------------------ the role that reads the numbers, in the copies' account
+# ------------------------------------------------------------ the role that reads the line, in the copies' account
 resource "aws_iam_role" "family_waiting_numbers_stage" {
   provider             = aws.family
   count                = local.family_waiting_reads_there.stage
   name                 = local.family_waiting_role
-  description          = "Reads CloudWatch's numbers and nothing else, for the main account's family-waiting (ejc3/aws family-outside-waiting.tf)"
+  description          = "Reads the log of the key directory's minute and nothing else, for the main account's family-waiting (ejc3/aws family-outside-waiting.tf)"
   assume_role_policy   = local.family_waiting_trust
   max_session_duration = 3600
 }
@@ -247,16 +255,16 @@ resource "aws_iam_role" "family_waiting_numbers_stage" {
 resource "aws_iam_role_policy" "family_waiting_numbers_stage" {
   provider = aws.family
   count    = local.family_waiting_reads_there.stage
-  name     = "read-numbers"
+  name     = "read-the-minutes-line"
   role     = aws_iam_role.family_waiting_numbers_stage[0].id
-  policy   = local.family_waiting_reads
+  policy   = local.family_waiting_reads.stage
 }
 
 resource "aws_iam_role" "family_waiting_numbers_prod" {
   provider             = aws.family_backup
   count                = local.family_waiting_reads_there.prod
   name                 = local.family_waiting_role
-  description          = "Reads CloudWatch's numbers and nothing else, for the main account's family-waiting (ejc3/aws family-outside-waiting.tf)"
+  description          = "Reads the log of the key directory's minute and nothing else, for the main account's family-waiting (ejc3/aws family-outside-waiting.tf)"
   assume_role_policy   = local.family_waiting_trust
   max_session_duration = 3600
 }
@@ -264,7 +272,7 @@ resource "aws_iam_role" "family_waiting_numbers_prod" {
 resource "aws_iam_role_policy" "family_waiting_numbers_prod" {
   provider = aws.family_backup
   count    = local.family_waiting_reads_there.prod
-  name     = "read-numbers"
+  name     = "read-the-minutes-line"
   role     = aws_iam_role.family_waiting_numbers_prod[0].id
-  policy   = local.family_waiting_reads
+  policy   = local.family_waiting_reads.prod
 }

@@ -13,9 +13,8 @@ Every connection that gets as far as a checked certificate adds CertificateDays,
 
 The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
 alone (a redirect is never followed) and are never logged. It is healthy at 200; at 503 the log says which words are not
-ok. Its answer also says whether it keeps a promise about deleted people: PromiseLate, 1 or 0 (index late or failed, or
-dates failed), though the service still answers. DatesWaiting, 1 while the birth dates are not opened (waiting or failed). And whether a household whose access was ended is still open at Family
-(householdClosing): HouseholdOpen, 1 or 0. And whether a case waits for a person, or the job that carries out deletions stands still (endingWaits,
+ok. Its answer also says what else is wrong there though it answers: Unwell, 1 or 0, and Because in the log says what (unwell()).
+And whether a case waits for a person, or the job that carries out deletions stands still (endingWaits,
 ending): EndingWaits, 0, 1 or 2.
 
 It signs in nowhere else. A run that fails altogether writes no metric, and the alarms count a missing minute as a failed one.
@@ -84,23 +83,17 @@ def sweep(said):
     return {} if state == "starting" else {"SweepLate": int(state != "ok")}
 
 
-def promises(said):
-    """The metric for what the identity service says of deleted people's fingerprints and dates."""
-    # Birth dates not opened yet: Family is refused meanwhile, and the service says "failed" only after some minutes.
-    return {"PromiseLate": int(said.get("index") in ("late", "failed") or said.get("dates") == "failed"),
-            "DatesWaiting": int(said.get("dates") in ("waiting", "failed"))}  # "waiting" turns into "failed": no all-clear
-
-
-def closing(said, expected):
-    """The metric for households whose access was ended and that Family has not closed (the identity service's word)."""
-    state = said.get("householdClosing")
-    if state in ("ok", "late", "failed"):
-        return {"HouseholdOpen": int(state != "ok")}
-    # "off" (Family's key is not set), no field, or a word nobody knows: bad once the key is meant to be set. Before
-    # that, "off" says nothing is waiting, and clears an alarm.
-    if expected:
-        return {"HouseholdOpen": 1}
-    return {"HouseholdOpen": 0} if state == "off" else {}
+def unwell(said, expected):
+    """What else is wrong by the directory's own word, though it answers; these are rare and share one number, and the log says which it is.
+    Deleted people's fingerprints outlasted their day (index), the birth dates aren't open, so what needs one is refused (dates), or a household
+    whose access was ended is still open at Family (householdClosing). `expected`: Family's key is set, so that has to be said, and be ok."""
+    wrong = [f"index={said['index']}"] if said.get("index") in ("late", "failed") else []
+    if said.get("dates") in ("waiting", "failed"):
+        wrong.append(f"dates={said['dates']}")
+    closing = said.get("householdClosing")
+    if closing in ("late", "failed") or expected and closing != "ok":
+        wrong.append(f"householdClosing={str(closing)[:20]}")
+    return wrong
 
 
 def waits(said, live, off_is_wrong):
@@ -156,7 +149,7 @@ def visitors(said):
 def handler(event, context=None):
     network = os.environ["NETWORK"]
     for target in json.loads(os.environ["TARGETS"]):
-        found = {}
+        found, because = {}, []
         try:
             if target.get("access"):
                 target["headers"] = access(target["access"])
@@ -165,10 +158,9 @@ def handler(event, context=None):
                 _headers.pop(target["access"], None)  # perhaps it was renewed: the next minute reads it again
             if not wrong and target.get("rules"):
                 found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
-            if target.get("promises"):
-                if not wrong:
-                    found.update(**promises(said), **closing(said, target.get("closing", False)),
-                                 **waits(said, target.get("waits_live", False), target.get("off_is_wrong", False)))
+            if target.get("promises") and not wrong:
+                because = unwell(said, target.get("closing", False))
+                found.update(Unwell=int(bool(because)), **waits(said, target.get("waits_live", False), target.get("off_is_wrong", False)))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             # An error about a header would quote it, and the token is one.
             wrong = f"{type(error).__name__}: {error}" if not target.get("access") else type(error).__name__
@@ -191,4 +183,5 @@ def handler(event, context=None):
             "Answered": 0 if wrong else 1,
             **found,
             **({"Wrong": wrong} if wrong else {}),
+            **({"Because": ", ".join(because)} if because else {}),
         }))
