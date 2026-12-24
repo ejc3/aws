@@ -161,7 +161,7 @@ def real(key):
     # the management account's own role sees the rules; everything else is looked at in the account that holds the copies
     session = boto3.client("sts").assume_role(RoleArn=key["admin_role"], RoleSessionName="family-recovery-key-say")["Credentials"]
     there = dict(region_name=REGION, aws_access_key_id=session["AccessKeyId"], aws_secret_access_key=session["SecretAccessKey"], aws_session_token=session["SessionToken"])
-    return {"organizations": boto3.client("organizations"), **{one: boto3.client(one, **there) for one in ("cloudtrail", "iam", "kms", "lambda", "logs", "ssm")}}
+    return {"organizations": boto3.client("organizations"), **{one: boto3.client(one, **there) for one in ("batch", "cloudtrail", "ecs", "events", "iam", "kms", "lambda", "logs", "sns", "ssm")}}
 
 
 def main(arguments, text, connect=real, now=lambda: datetime.now(timezone.utc)):
