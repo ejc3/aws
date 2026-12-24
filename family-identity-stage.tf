@@ -87,13 +87,15 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_host"
 
   # The same as cloudflare_zero_trust_access_application.workers_stage, and the check's token. Declared here, never left
   # out: an application with no policy attached lets every request through.
-  policies = [
+  policies = concat([
     { id = cloudflare_zero_trust_access_policy.cc_games_allowed.id, precedence = 1 },
     { id = cloudflare_zero_trust_access_policy.cc_games_service.id, precedence = 2 },
     { id = cloudflare_zero_trust_access_policy.workers_stage_agents.id, precedence = 3 },
     { id = cloudflare_zero_trust_access_policy.family_identity_stage_check.id, precedence = 4 },
-    { id = cloudflare_zero_trust_access_policy.family_outside_identity.id, precedence = 5 }, # the outside watcher's
-  ]
+    ],
+    # the outside watcher's, once it is on (family-outside-identity.tf)
+    [for env in ["stage"] : { id = cloudflare_zero_trust_access_policy.family_outside_identity[env].id, precedence = 5 } if local.family_outside_identity[env].enabled],
+  )
 
   lifecycle {
     # Without it the hostname would fall to the previews' wildcard application, whose policy is another list of people.

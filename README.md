@@ -5364,12 +5364,26 @@ API without the word counts for neither; its first reading may send one recovery
 
 It also speaks when a replication slot is left unread for 15 minutes (`family-staging-slot-unread`, once the API says the word).
 
-`family-outside-identity.tf` has the same two functions ask the staging identity service's `/health`, behind Access with a
-service token of their own: `family-identity-staging-not-answering` (no healthy answer for 5 minutes), `-promise-late`
-(a deleted person's fingerprints outlasted their day, or its dates failed), `-dates-waiting` (two checks in a row), `-household-not-closed` (access ended and
-Family has not closed the household; set `family_outside_household_closing_expected` when Family's key is set on the
-service) and its certificate under 14 and 7 days. The token lasts a year; `terraform apply
--replace=cloudflare_zero_trust_access_service_token.family_outside_identity` renews it.
+**The key directory** (`family-outside-identity.tf`, off, each environment for itself). The same two functions ask its `/health`. `family-identity-staging-not-answering`: no healthy
+answer for 5 minutes. `-promise-late`: a deleted person's fingerprints outlasted their day, or its dates failed. `-dates-waiting`: two readings in a row. `-household-not-closed`: access ended and
+Family hasn't closed the household. `-case-waits`: something waits for a person. `-job-stopped`: the job that carries out deletions stands still, or nobody can tell. And its certificate, under 14 and 7 days.
+Staging's is behind Access, with a service token that lasts a year: `terraform apply -replace='cloudflare_zero_trust_access_service_token.family_outside_identity["stage"]'` renews it.
+
+**A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). At 16:05 UTC the function `family-waiting` sends one message if anything is on: how many cases
+wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if a number that has to be there stopped coming. What can't be read is said, and never
+counts as none. `family-waiting-silent` tells within about an hour when it stopped looking.
+
+Switching it on, each step a reviewed change of the locals in those two files, and each with the owner's yes:
+
+1. **`enabled`.** The three alarms on silence may each send one ALARM and one recovery, before the first results arrive.
+2. **`closing_expected`** once Family's key is set on the service.
+3. **`waits_live`** once the version that says `endingWaits` is live there: from then on an answer without it is a fault. This makes `family-waiting`. Run it by hand right after the apply, or
+   `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram:
+   `aws lambda invoke --region us-west-1 --function-name family-waiting --cli-binary-format raw-in-base64-out --payload '{"test": true}' /dev/stdout`
+4. **`family_waiting_numbers`** once the key copies are on there and the directory's job is named, so its numbers come. Then run the test again: it has to end without an error.
+5. **`off_is_wrong`** before real people can delete anything there.
+
+**The directory's job that carries out deletions isn't switched on for a real household before steps 1 to 4 are applied there and that test message has reached the owner.**
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.

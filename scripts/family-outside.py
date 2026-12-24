@@ -15,7 +15,8 @@ The identity service's /health is behind Cloudflare Access: its target carries t
 alone (a redirect is never followed) and are never logged. It is healthy at 200; at 503 the log says which words are not
 ok. Its answer also says whether it keeps a promise about deleted people: PromiseLate, 1 or 0 (index late or failed, or
 dates failed), though the service still answers. DatesWaiting, 1 while the birth dates are not opened (waiting or failed). And whether a household whose access was ended is still open at Family
-(householdClosing): HouseholdOpen, 1 or 0.
+(householdClosing): HouseholdOpen, 1 or 0. And whether a case waits for a person, or the job that carries out deletions stands still (endingWaits,
+ending): EndingWaits, 0, 1 or 2.
 
 It signs in nowhere else. A run that fails altogether writes no metric, and the alarms count a missing minute as a failed one.
 """
@@ -30,7 +31,7 @@ import time
 
 PATIENCE = 8  # seconds for each step; a phone's person has given up long before
 KINDS = {"IPv4": socket.AF_INET, "IPv6": socket.AF_INET6}
-HEALTH_WORDS = ("directory", "wrapping", "locks", "finding", "index", "dates")  # the identity service's /health
+HEALTH_WORDS = ("directory", "wrapping", "locks", "finding", "index", "dates", "clock")  # the identity service's /health
 
 
 def ask(target, network, found):
@@ -102,6 +103,36 @@ def closing(said, expected):
     return {"HouseholdOpen": 0} if state == "off" else {}
 
 
+def waits(said, live, off_is_wrong):
+    """The metric for a case that waits for a person, and for the job that carries out deletions: 0 all well, 1 something waits, 2 the job stands
+    still or nobody can tell. `live`: the version that says endingWaits is there, so an answer without it is a fault. `off_is_wrong`: from when
+    real people can delete something, so the job has to be on."""
+    word, job = said.get("endingWaits"), said.get("ending")
+    if "endingWaits" not in said and not live:
+        return {}
+    known = {"off": 2 if off_is_wrong else 0, "ok": 0, "long": 1, "stopped": 2}
+    state = known.get(word, 2) if isinstance(word, str) else 2
+    # the job's own word: off, ok, waiting and overdue are fine, late and failed aren't, and neither is one that nobody knows
+    return {"EndingWaits": state if job in (None, "off", "ok", "waiting", "overdue") else 2}
+
+
+_headers = {}
+
+
+def access(name):
+    """The Access token's two headers. In the parameter store, not in this function's settings, and read again after ten minutes, so that a
+    renewed one is taken. Over the address that has IPv6 as well: one of the two functions has no other way out."""
+    at, held = _headers.get(name, (None, None))
+    if at is None or time.monotonic() - at > 600:
+        import boto3
+        from botocore.config import Config
+
+        store = boto3.client("ssm", config=Config(use_dualstack_endpoint=True, connect_timeout=PATIENCE, read_timeout=PATIENCE, retries={"total_max_attempts": 2}))
+        held = json.loads(store.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"])
+        _headers[name] = (time.monotonic(), held)
+    return held
+
+
 def slots(said):
     """The metric for a replication slot nobody reads (replicationSlots: ok, unused or unknown)."""
     if "replicationSlots" not in said:  # not every API that is live says it yet (dolphin-labs #8861)
@@ -122,15 +153,18 @@ def handler(event, context=None):
     for target in json.loads(os.environ["TARGETS"]):
         found = {}
         try:
+            if target.get("access"):
+                target["headers"] = access(target["access"])
             wrong, said = ask(target, network, found)
             if not wrong and target.get("rules"):
                 found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
             if target.get("promises"):
                 if not wrong:
-                    found.update(**promises(said), **closing(said, target.get("closing", False)))
+                    found.update(**promises(said), **closing(said, target.get("closing", False)),
+                                 **waits(said, target.get("waits_live", False), target.get("off_is_wrong", False)))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             # An error about a header would quote it, and the token is one.
-            wrong = f"{type(error).__name__}: {error}" if not target.get("headers") else type(error).__name__
+            wrong = f"{type(error).__name__}: {error}" if not target.get("access") else type(error).__name__
         print(json.dumps({
             "_aws": {
                 "Timestamp": int(time.time() * 1000),

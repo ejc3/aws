@@ -13,7 +13,9 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import sys
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -223,12 +225,50 @@ class FamilyOutside(unittest.TestCase):
         Answers.given["/healthz"] = (200, b'{"family":"on","databaseRules":"ok","sweep":"ok"}')
         return self.run_it(targets=({**API, "rules": True},))[0]
 
-    def identity(self, status=200, expected=False, **words):
+    def identity(self, status=200, expected=False, live=False, off_is_wrong=False, **words):
         said = {"directory": "ok", "wrapping": "ok", "locks": "ok", "finding": "off", "index": "off", "dates": "ok", **words}
         Answers.given["/health"] = (status, json.dumps(said).encode())
         target = {**API, "site": "identity-staging", "service": "identity", "path": "/health", "says": {}, "promises": True, "closing": expected,
-                  "headers": {"CF-Access-Client-Secret": "example-secret"}}
-        return self.run_it(targets=(target,))[0]
+                  "waits_live": live, "off_is_wrong": off_is_wrong, "access": "/example/access"}
+        with mock.patch.dict(outside._headers, {"/example/access": (outside.time.monotonic(), {"CF-Access-Client-Secret": "example-secret"})}):
+            return self.run_it(targets=(target,))[0]
+
+    def test_a_case_that_waits_for_a_person(self):
+        waits = lambda **how: self.identity(**how).get("EndingWaits")
+        for word, value in (("off", 0), ("ok", 0), ("long", 1), ("stopped", 2), ("a word nobody knows", 2), (None, 2), (["ok"], 2)):
+            for live in (False, True):
+                self.assertEqual(waits(live=live, endingWaits=word), value, word)
+        self.assertIsNone(waits())  # from before the word
+        self.assertEqual(waits(live=True), 2)  # it has to say it, and doesn't
+        self.assertEqual(waits(live=True, off_is_wrong=True, endingWaits="off"), 2)
+        self.assertEqual(waits(off_is_wrong=True, endingWaits="ok"), 0)
+        for job, value in (("off", 0), ("ok", 0), ("waiting", 0), ("overdue", 0), ("late", 2), ("failed", 2), ("a word nobody knows", 2)):
+            self.assertEqual(waits(endingWaits="ok", ending=job), value, job)
+        self.assertNotIn("EndingWaits", self.identity(503, endingWaits="ok"))  # no answer is no all-clear
+
+    def test_the_token_comes_from_the_store_and_is_read_again(self):
+        asked = []
+
+        class Store:
+            def get_parameter(self, Name, WithDecryption):
+                asked.append((Name, WithDecryption))
+                return {"Parameter": {"Value": json.dumps({"CF-Access-Client-Id": f"id-{len(asked)}"})}}
+
+        settings = {}
+        boto3 = types.SimpleNamespace(client=lambda name, config: settings.update(name=name, **config) or Store())
+        botocore = types.SimpleNamespace(Config=lambda **how: how)
+        with mock.patch.dict(sys.modules, {"boto3": boto3, "botocore": types.ModuleType("botocore"), "botocore.config": botocore}), mock.patch.dict(outside._headers, clear=True), \
+                mock.patch.object(outside.time, "monotonic", side_effect=[1000, 1500, 1601, 1601]):
+            self.assertEqual([outside.access("/x")["CF-Access-Client-Id"] for _ in range(3)], ["id-1", "id-1", "id-2"])
+        self.assertEqual(asked, [("/x", True)] * 2)
+        self.assertTrue(settings["use_dualstack_endpoint"])  # one of the two functions has IPv6 alone
+
+    def test_a_token_that_cannot_be_read_counts_as_no_answer(self):
+        with mock.patch.object(outside, "access", side_effect=RuntimeError("example-secret")):
+            with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.dict(os.environ, NETWORK="IPv4", TARGETS=json.dumps([{**API, "access": "/x"}])):
+                outside.handler({})
+        line = json.loads(out.getvalue())
+        self.assertEqual((line["Answered"], line["Wrong"]), (0, "RuntimeError"))
 
     def test_the_identity_service(self):
         well = self.identity()
@@ -256,11 +296,15 @@ class FamilyOutside(unittest.TestCase):
     def test_birth_dates_not_opened_yet(self):
         for word, waiting in (("ok", 0), ("waiting", 1), ("failed", 1)):
             self.assertEqual(self.identity(dates=word)["DatesWaiting"], waiting, word)
+
+    def test_the_alarms_on_what_the_directory_says(self):
         tf = (ROOT / "family-outside-identity.tf").read_text()
-        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_identity_dates" \{.*?\n\}', tf, re.S).group(0)
-        for setting in (r'metric_name\s+= "DatesWaiting"', r"evaluation_periods\s+= 2", r"period\s+= 60", r"threshold\s+= 1", r'statistic\s+= "Maximum"',
-                        r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"',
-                        r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]", r"dimensions\s+= \{ Site = local\.family_outside_identity_site \}",
+        self.assertEqual(re.findall(r'^    ([\w-]+)\s+= \{ metric = "(\w+)", minutes = (\d+), from = (\d)', tf, re.M), [
+            ("promise-late", "PromiseLate", "15", "1"), ("dates-waiting", "DatesWaiting", "2", "1"), ("household-not-closed", "HouseholdOpen", "3", "1"),
+            ("case-waits", "EndingWaits", "2", "1"), ("job-stopped", "EndingWaits", "2", "2")])
+        alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_identity_words" \{.*?\n\}', tf, re.S).group(0)
+        for setting in (r"metric_name\s+= each\.value\.metric", r"evaluation_periods\s+= each\.value\.minutes", r"period\s+= 60", r"threshold\s+= each\.value\.from", r'statistic\s+= "Maximum"',
+                        r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"', r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]",
                         r"alarm_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]"):
             self.assertRegex(alarm, setting)
 
@@ -273,8 +317,8 @@ class FamilyOutside(unittest.TestCase):
 
     def test_the_identity_alarms_watch_what_is_published(self):
         tf = (ROOT / "family-outside-identity.tf").read_text()
-        metrics = {m["Name"] for told in self.identity(householdClosing="ok")["_aws"]["CloudWatchMetrics"] for m in told["Metrics"]}
-        self.assertEqual(metrics, set(re.findall(r'metric_name         = "(\w+)"', tf)))
+        metrics = {m["Name"] for told in self.identity(householdClosing="ok", endingWaits="ok")["_aws"]["CloudWatchMetrics"] for m in told["Metrics"]}
+        self.assertEqual(metrics, set(re.findall(r'metric(?:_name)?\s+= "(\w+)"', tf)))
         self.assertNotIn("family_outside_asks_here", SECOND)  # the token stays in the first region
 
     def test_nobody_listens(self):
