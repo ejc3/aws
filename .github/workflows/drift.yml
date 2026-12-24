@@ -101,6 +101,9 @@ jobs:
       - name: Verify the Browser Run worker credential boundary
         run: python3 -S -B scripts/test-browser-run-worker.py
 
+      - name: "Family staging's visitor key: off, made by a script that gives both sides the same key and shows it to nobody (scripts/family-visitor-key.sh)"
+        run: python3 -S -B scripts/test-family-visitor-key.py
+
       - name: "Family key broker: who may use, administer, delete or disable the keys (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-broker.py
 

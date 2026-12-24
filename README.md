@@ -432,6 +432,45 @@ signed in with it is out within three hours. **What they paired stays:** in the 
 publish token that no check made. The address is of no use
 without the code, so leave it: the household is that address's.
 
+### Family staging's visitor key
+
+Family's staging website signs people in through its Worker, so the API sees one address for all its visitors and counts them as one. With a
+key that only the two of them hold, the Worker tells the API who the visitor is, and each is counted alone (dolphin-labs
+`docs/family/FAMILY.md`, "The website's visitors"; dolphin-labs-hq/dolphin-labs#8984 and #8991). It is off: there is no container, and sign-in works as before.
+
+**Nobody makes, types or sees the key.** `scripts/family-visitor-key.sh` makes it on a jumpbox and gives it to both sides through pipes:
+
+| Where | Name | Who writes it |
+| --- | --- | --- |
+| `workers-stage/family`, this account, administration only | `FAMILY_VISITOR_KEY` | the script: this is the record |
+| `constellation/nonprod/family-visitor`, the Family account | `FAMILY_VISITOR_KEYS` | the script; Family's stack makes the container |
+| the Worker `family-stage` | `FAMILY_VISITOR_KEY` | the script alone, once the API has it. `scripts/workers-stage-secrets.sh family` called by hand gives only the directory's token and leaves this one as it is |
+
+In this order:
+
+1. **In dolphin-labs:** #8984 and #8991 are on `main`, the website and the API are released with them, and Family's stack is applied once with
+   `visitor_address` still off. That makes the API's empty container. That stack is applied from the owner's nextjs container or the Arm metal
+   box, and no other machine may.
+2. **Here:** `local.family_visitor_key_enabled = true` in `workers-stage-secrets.tf`, in a reviewed change, and apply. The plan adds two things, the
+   container and its policy.
+3. **On a jumpbox:** `scripts/family-visitor-key.sh load`. It refuses while the website is being deployed, since a deploy could lose the key: then try again. The API doesn't use the key before step 4. Until then the
+   Worker tries the website's own path, is told that it isn't there, and signs people in the way it did. Its log says so once a minute at most.
+4. **In dolphin-labs:** `visitor_address = true` in `apps/family/.private/family.tfvars`, and Family's stack again. Its task is replaced, which takes staging away
+   for about two minutes, so announce it.
+5. **Check,** all three:
+   - `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .visitorAddress` says `"on"`;
+   - `npx --yes wrangler@4.147.0 secret list --name family-stage` names `FAMILY_VISITOR_KEY`;
+   - sign in on the website by an emailed code, with `wrangler tail family-stage` open. It shows the sign-in's calls, and none of them with "the API did not take a
+     signed sign-in call" or "FAMILY_VISITOR_KEY is not set". The first means that the two keys differ: run `load`.
+
+**To change the key,** `scripts/family-visitor-key.sh change`. It takes about two minutes, and sign-in goes on throughout: the API gets the new key
+beside the old one, then the Worker gets the new one, then the API loses the old one. **If `load` or `change` stops on
+the way, run it again:** it goes on from what is there. Only one runs at a time, on whichever jumpbox: the parameter `/family-staging/visitor-key-change` is there
+meanwhile, and says where and since when. If a machine was lost in the middle, it stays, and the next run says how to take it away. The last line has to be "both sides were given the same key". **To go back,** `visitor_address = false`:
+the website's visitors share one count again, and sign-in works.
+
+It costs $0.40 a month here and $0.40 in the Family account. Production gets a key of its own, in a change of its own, before its website signs people in.
+
 ### Family's calendar connections (production)
 
 `family-connect.tf` prepares `family-connect.dolphin-labs.dev`, the host of Family's connection Worker (dolphin-labs
