@@ -10,6 +10,7 @@ Each sends its message first: if that isn't taken, nothing is written. An approv
 the command doesn't.
 """
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -119,7 +120,7 @@ def approve(event, settings, clients, now):
     clients.publish(
         f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
         f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
-        f"CODE: {code}\nUse it within 15 minutes.")
+        f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
     put(clients.dynamodb, settings["approvals"], {
         "about": {"S": f"task#{task}"}, "entry": {"S": f"approval#{approval}"}, "made": {"N": str(int(now))},
         "purpose": {"S": purpose}, "program": {"S": program}, "definition": {"S": definition}, "digest": {"S": digest},
