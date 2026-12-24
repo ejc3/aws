@@ -1,0 +1,131 @@
+import copy
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("watch", HERE / "watch.py")
+watch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(watch)
+
+NAME = "family-weekly-restore"
+NOW = datetime(2027, 1, 10, 20, 0, tzinfo=timezone.utc)
+ENDED = {
+    "source": "aws.ecs", "detail-type": "ECS Task State Change", "time": "2027-01-10T15:02:03Z",
+    "detail": {
+        "lastStatus": "STOPPED", "stopCode": "EssentialContainerExited",
+        "taskDefinitionArn": f"arn:aws:ecs:us-west-1:444455556666:task-definition/{NAME}:3",
+        "containers": [{"name": "restore", "exitCode": 0}, {"name": "fetch", "exitCode": 0}],
+        "overrides": {"containerOverrides": [{"name": "restore"}, {"name": "fetch"}]},
+    },
+}
+
+
+class Metrics:
+    def __init__(self, *points):
+        self.points = [{"Timestamp": NOW - timedelta(hours=h), "Sum": s} for h, s in points]
+
+    def get_metric_statistics(self, **asked):
+        self.asked = asked
+        return {"Datapoints": self.points}
+
+
+def call(event, metrics=None):
+    out = io.StringIO()
+    with patch.dict(os.environ, {"TASK": NAME}), redirect_stdout(out):
+        answer = watch.handler(event, None, cloudwatch=metrics, now=NOW)
+    return answer, [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+class Watch(unittest.TestCase):
+    def test_a_program_that_ended_by_itself_with_0_is_a_pass(self):
+        answer, said = call(ENDED)
+        self.assertEqual(answer, {"passed": True})
+        self.assertEqual((said[0]["WeeklyRestorePassed"], said[0]["Task"]), (1, NAME))
+        self.assertEqual(said[0]["_aws"]["Timestamp"], 1799593323000)
+
+    def test_nothing_else_is(self):
+        def changed(**detail):
+            event = copy.deepcopy(ENDED)
+            event["detail"].update(detail)
+            return event
+
+        for name, event in {
+            "the program failed after the copy was fetched": changed(containers=[{"name": "fetch", "exitCode": 0}, {"name": "restore", "exitCode": 1}]),
+            "the copy was not fetched, so the program never ran": changed(containers=[{"name": "fetch", "exitCode": 1}, {"name": "restore"}]),
+            "no program at all": changed(containers=[{"name": "fetch", "exitCode": 0}]),
+            "somebody stopped it": changed(stopCode="UserInitiated"),
+            "it never started": changed(stopCode="TaskFailedToStart"),
+            "another command": changed(overrides={"containerOverrides": [{"name": "restore", "command": ["true"]}]}),
+            "another setting": changed(overrides={"containerOverrides": [{"name": "restore", "environment": [{"name": "A", "value": "b"}]}]}),
+            "another task": changed(taskDefinitionArn="arn:aws:ecs:us-west-1:444455556666:task-definition/example:3"),
+            "still running": changed(lastStatus="RUNNING"),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(call(event), ({"passed": False}, []))
+
+    def test_it_says_how_long_ago_the_last_pass_was(self):
+        metrics = Metrics((200, 1), (30, 1), (2, 0))
+        answer, said = call({"source": "aws.events"}, metrics)
+        self.assertEqual((answer, said[0]["HoursSinceWeeklyRestore"]), ({"hours": 30}, 30))
+        self.assertEqual(metrics.asked["Dimensions"], [{"Name": "Task", "Value": NAME}])
+        self.assertEqual((metrics.asked["MetricName"], metrics.asked["Namespace"]), ("WeeklyRestorePassed", "Family/Backup"))
+        # further back than the alarm waits, within what one request may ask for
+        self.assertGreater(metrics.asked["EndTime"] - metrics.asked["StartTime"], timedelta(hours=192))
+        self.assertLessEqual((metrics.asked["EndTime"] - metrics.asked["StartTime"]) / timedelta(seconds=metrics.asked["Period"]), 1440)
+
+    def test_without_a_pass_it_gives_no_number(self):
+        self.assertEqual(call({"source": "aws.events"}, Metrics()), ({"hours": None}, []))
+
+
+FAKE_AWS = r'''#!/usr/bin/env bash
+echo "$*" >> "$LOG"
+case "$1 $2" in
+  "s3api list-objects-v2") cat "$LISTED" ;;
+  "s3 cp") [[ "$4" != *"$REFUSE" ]] || exit 1; echo copy > "$5$(basename "$4")" ;;
+  *) exit 9 ;;
+esac
+'''
+
+
+class Fetch(unittest.TestCase):
+    def run_(self, listed, refuse="nothing"):
+        self.dir = Path(tempfile.mkdtemp(prefix="weekly-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", "--", str(self.dir)])
+        (self.dir / "bin").mkdir()
+        (self.dir / "bin/aws").write_text(FAKE_AWS)
+        (self.dir / "bin/aws").chmod(0o755)
+        (self.dir / "listed").write_text(listed)
+        return subprocess.run(["bash", "-c", (HERE / "fetch.sh").read_text()], capture_output=True, text=True, timeout=30, env={
+            "PATH": f"{self.dir}/bin:/usr/bin:/bin", "BUCKET": "example-copies", "WORK": f"{self.dir}/work", "OWNER": f"{os.getuid()}:{os.getgid()}",
+            "LOG": f"{self.dir}/log", "LISTED": f"{self.dir}/listed", "REFUSE": refuse})
+
+    def test_it_fetches_the_newest_finished_copy_and_its_manifest(self):
+        ran = self.run_('"dumps/20270110T113000Z-0a1b2c3d.json"\n')
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(sorted(p.name for p in (self.dir / "work/copy").iterdir()), ["20270110T113000Z-0a1b2c3d.dump", "20270110T113000Z-0a1b2c3d.json"])
+        self.assertEqual(list((self.dir / "work/db").iterdir()), [])
+        for folder in ("copy", "db"):
+            self.assertEqual((self.dir / "work" / folder).stat().st_mode & 0o777, 0o700)
+
+    def test_without_one_it_fails_and_fetches_nothing(self):
+        for listed in ("null\n", "", '"dumps/other.json"\n', '"dumps/20270110T113000Z-0a1b2c3d.json/../x.json"\n'):
+            ran = self.run_(listed)
+            self.assertNotEqual(ran.returncode, 0, listed)
+            self.assertNotIn("s3 cp", (self.dir / "log").read_text())
+
+    def test_half_a_copy_is_a_failure(self):
+        for part in (".dump", ".json"):
+            self.assertNotEqual(self.run_('"dumps/20270110T113000Z-0a1b2c3d.json"\n', refuse=part).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

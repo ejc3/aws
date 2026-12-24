@@ -62,6 +62,11 @@ jobs:
           terraform -chdir=modules/family-dump-image init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-dump-image test -no-color
 
+      - name: "Family production's weekly test restore: what its task may read, and when its alarm fires (mocked providers)"
+        run: |
+          terraform -chdir=modules/family-weekly-restore init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-weekly-restore test -no-color
+
       - name: Verify who may send, read and receive Family's alerts (mocked providers)
         run: |
           terraform -chdir=modules/family-alerts init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"

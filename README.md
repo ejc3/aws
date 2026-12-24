@@ -1781,6 +1781,36 @@ To stop it, set `FAMILY_PROD_DUMP` to something else: the schedule goes on with 
 **Cost:** under $0.10 a month: a few calls and a check of about a minute for each release, the notes and 30 days of log. The nightly copy
 itself is dolphin-labs' and the backup account's.
 
+### Family production's weekly test restore
+
+`modules/family-weekly-restore`: every Sunday at 06:30 in Los Angeles a task in the backup account restores the newest finished nightly copy into a
+database on its own disk, checks it, and is gone with it. Switch: `family_weekly_restore_enabled`, off. The program is dolphin-labs'
+(`apps/family/server/src/weekly.ts`), in the nightly copy's own image: `family-dump-release.yml` puts the image that production's
+schedule was given at `family-backup/dump:current` here.
+
+- **What it may do:** read the copies in `us-west-1`, with their key. It writes to nothing but its log, and its network lets nothing in and only
+  https out. The first container fetches the copy, the second tests it. ECS gives a role to the whole task, so the second has the same one.
+- **What it says:** one line in `/ecs/family-weekly-restore`, with counts and the kind of fault, never anything from a row.
+- **The alarm** `family-backup-weekly-restore-overdue` fires after 8 days without a pass, so a day after a week that failed. A pass is a
+  task that ran as the schedule starts it, and whose program ended by itself with exit code 0.
+- **What it doesn't show:** it replays no erasure ledger and doesn't touch the copy in `us-west-2` or RDS's own backups. The restore drill does
+  (dolphin-labs `docs/family/RESTORE.md`).
+
+**Turning it on**, after the six steps above:
+
+1. Set `family_weekly_restore_disk_gib` to twice the production database's cap (`max_allocated_storage`).
+2. Before the first household exists, set `family_weekly_restore_empty_until` to a day at most 90 days ahead, as an empty copy fails otherwise.
+3. Set `family_weekly_restore_enabled = true` and apply. The alarm fires until the first pass.
+4. Run `family-dump-release.yml` for the newest release, which brings the image here.
+5. Start the task once by hand, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule does,** without another command
+   or setting, or it doesn't count. The alarm ends within 6 hours.
+
+**For a real restore** there is another role, `family-backup-restore-reader`: it reads the copies in both Regions and nothing else, and only the
+administration instances can take it. It comes with the store for the copies, and the weekly task can't use it.
+
+**Cost:** about $1 a month: an hour of the task each week with 80 GiB of disk ($0.25), two numbers and an alarm in CloudWatch ($0.70), the image (under
+$0.10), the log and the key's calls (cents). Reading the copies costs nothing within the Region.
+
 ## Access and trust boundaries
 
 The Next.js containers have no cgroup memory or swap caps, individually or in their shared

@@ -1,0 +1,58 @@
+"""Says how long ago Family's weekly test restore last passed.
+
+ECS tells this function of each task that ends. A pass is one whose program ended by itself with exit code 0, as the schedule starts it: a task that
+somebody stopped, or started with another command, is none. The program has to be named, because the container that fetches the copy ends
+with 0 first. Every six hours it reports the hours since the last pass. CloudWatch can't look back eight days in one alarm, so this
+does. With no pass at all, or if this fails, there is no number, and the alarm takes that for a missing pass.
+"""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+
+NAMESPACE = "Family/Backup"
+PASSED = "WeeklyRestorePassed"
+HOURS = "HoursSinceWeeklyRestore"
+PROGRAM = "restore"
+BACK = timedelta(days=14)
+
+
+def passed(task, family):
+    changed = any(set(c) - {"name"} for c in task.get("overrides", {}).get("containerOverrides", []))
+    codes = [c.get("exitCode") for c in task.get("containers", []) if c.get("name") == PROGRAM]
+    return (task.get("lastStatus") == "STOPPED" and task.get("stopCode") == "EssentialContainerExited" and not changed
+            and task.get("taskDefinitionArn", "").split("/")[-1].rsplit(":", 1)[0] == family and codes == [0])
+
+
+def report(name, value, at, family):
+    """CloudWatch reads the metric from the printed line (embedded metric format)."""
+    print(json.dumps({
+        "_aws": {"Timestamp": int(at.timestamp() * 1000), "CloudWatchMetrics": [{
+            "Namespace": NAMESPACE, "Dimensions": [["Task"]], "Metrics": [{"Name": name}]}]},
+        "Task": family, name: value}))
+
+
+def hours_since(cloudwatch, now, family):
+    points = cloudwatch.get_metric_statistics(
+        Namespace=NAMESPACE, MetricName=PASSED, Dimensions=[{"Name": "Task", "Value": family}],
+        StartTime=now - BACK, EndTime=now, Period=3600, Statistics=["Sum"])["Datapoints"]
+    last = max((p["Timestamp"] for p in points if p["Sum"] > 0), default=None)
+    return None if last is None else round((now - last).total_seconds() / 3600, 1)
+
+
+def handler(event, context, cloudwatch=None, now=None):
+    family = os.environ["TASK"]
+    now = now or datetime.now(timezone.utc)
+    if event.get("source") == "aws.ecs":
+        good = passed(event["detail"], family)
+        if good:
+            report(PASSED, 1, datetime.fromisoformat(event["time"].replace("Z", "+00:00")), family)
+        return {"passed": good}
+    if cloudwatch is None:
+        import boto3
+
+        cloudwatch = boto3.client("cloudwatch")
+    hours = hours_since(cloudwatch, now, family)
+    if hours is not None:
+        report(HOURS, hours, now, family)
+    return {"hours": hours}

@@ -1,0 +1,172 @@
+# Mocked plans: no credentials, no network. test_weekly.py has what the script and the function do.
+mock_provider "aws" {
+  mock_data "aws_availability_zones" {
+    defaults = { names = ["us-west-1a", "us-west-1c"] }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::444455556666:role/example" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-west-1:444455556666:function:example" }
+  }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-west-1:444455556666:rule/example" }
+  }
+  mock_resource "aws_ecs_cluster" {
+    defaults = { arn = "arn:aws:ecs:us-west-1:444455556666:cluster/family-weekly-restore" }
+  }
+  mock_resource "aws_ecs_task_definition" {
+    defaults = { arn = "arn:aws:ecs:us-west-1:444455556666:task-definition/family-weekly-restore:1" }
+  }
+  mock_resource "aws_ecr_repository" {
+    defaults = {
+      arn            = "arn:aws:ecr:us-west-1:444455556666:repository/family-backup/dump"
+      repository_url = "444455556666.dkr.ecr.us-west-1.amazonaws.com/family-backup/dump"
+    }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:us-west-1:444455556666:log-group:example" }
+  }
+  mock_resource "aws_scheduler_schedule_group" {
+    defaults = { arn = "arn:aws:scheduler:us-west-1:444455556666:schedule-group/family-weekly-restore" }
+  }
+  mock_resource "aws_iam_openid_connect_provider" {
+    defaults = { arn = "arn:aws:iam::444455556666:oidc-provider/token.actions.githubusercontent.com" }
+  }
+}
+mock_provider "github" {}
+mock_provider "archive" {}
+
+override_resource {
+  target = aws_iam_role.execution
+  values = { arn = "arn:aws:iam::444455556666:role/family-weekly-restore-execution" }
+}
+override_resource {
+  target = aws_iam_role.task
+  values = { arn = "arn:aws:iam::444455556666:role/family-weekly-restore" }
+}
+
+variables {
+  region     = "us-west-1"
+  account_id = "444455556666"
+  copies = {
+    primary_bucket  = "example-copies"
+    primary_key_arn = "arn:aws:kms:us-west-1:444455556666:key/mrk-example"
+  }
+  alarm_topic_arn     = "arn:aws:sns:us-west-1:444455556666:example-alerts"
+  release_environment = "family-prod-dump"
+  disk_gib            = 80
+}
+
+run "the_task_reads_the_copies_and_changes_nothing" {
+  command = apply
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_iam_role_policy.task.policy).Statement : [s.Action, s.Resource]]) == jsonencode([
+      ["s3:ListBucket", "arn:aws:s3:::example-copies"],
+      ["s3:GetObject", "arn:aws:s3:::example-copies/dumps/*"],
+      ["kms:Decrypt", "arn:aws:kms:us-west-1:444455556666:key/mrk-example"],
+    ])
+    error_message = "List and read the copies, with their key: nothing else."
+  }
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.task.policy).Statement[2].Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] == "arn:aws:s3:::example-copies/dumps/*"
+    error_message = "The key opens the copies alone."
+  }
+}
+
+run "the_program_starts_only_once_the_copy_is_there" {
+  command = apply
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].dependsOn[0].condition == "SUCCESS" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].dependsOn[0].containerName == "fetch" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].name == "restore" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].essential &&
+      !jsondecode(aws_ecs_task_definition.this.container_definitions)[0].essential
+    )
+    error_message = "First the copy, then the program, whose end is the task's."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].user == "999:999" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].image == "444455556666.dkr.ecr.us-west-1.amazonaws.com/family-backup/dump:current" &&
+      can(regex("@sha256:[0-9a-f]{64}$", jsondecode(aws_ecs_task_definition.this.container_definitions)[0].image)) &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment == [] &&
+      one(aws_ecs_task_definition.this.ephemeral_storage).size_in_gib == 80
+    )
+    error_message = "The program's newest image as its own user, a pinned one to fetch with, and room for both."
+  }
+}
+
+run "nothing_comes_in" {
+  command = apply
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.https.from_port == 443 && aws_vpc_security_group_egress_rule.https.to_port == 443 &&
+      one(one(aws_scheduler_schedule.this.target).ecs_parameters).network_configuration[0].security_groups == toset([aws_security_group.task.id])
+    )
+    error_message = "Out by https only."
+  }
+}
+
+run "the_program_is_brought_by_one_workflow" {
+  command = apply
+  assert {
+    condition = one(jsondecode(aws_iam_role.push.assume_role_policy).Statement).Condition.StringEquals == {
+      "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
+      "token.actions.githubusercontent.com:sub"              = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-prod-dump"
+      "token.actions.githubusercontent.com:ref"              = "refs/heads/main"
+      "token.actions.githubusercontent.com:job_workflow_ref" = "dolphin-labs-hq/dolphin-labs/.github/workflows/family-dump-release.yml@refs/heads/main"
+    }
+    error_message = "The nightly copy's release workflow, on main, in its environment."
+  }
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.push.policy).Statement : s.Resource]) == jsonencode(["*", "arn:aws:ecr:us-west-1:444455556666:repository/family-backup/dump"])
+    error_message = "It publishes to the one repository."
+  }
+}
+
+run "the_schedule_starts_this_task_and_the_alarm_waits_eight_days" {
+  command = apply
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_iam_role_policy.schedule.policy).Statement : [s.Action, s.Resource]]) == jsonencode([
+      ["ecs:RunTask", "arn:aws:ecs:us-west-1:444455556666:task-definition/family-weekly-restore:*"],
+      ["iam:PassRole", ["arn:aws:iam::444455556666:role/family-weekly-restore-execution", "arn:aws:iam::444455556666:role/family-weekly-restore"]],
+    ])
+    error_message = "This task with its two roles."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.overdue.threshold == 8 * 24 && aws_cloudwatch_metric_alarm.overdue.treat_missing_data == "breaching" &&
+      aws_cloudwatch_metric_alarm.overdue.dimensions["Task"] == "family-weekly-restore" && aws_cloudwatch_metric_alarm.overdue.metric_name == "HoursSinceWeeklyRestore"
+    )
+    error_message = "Eight days without a pass, or silence."
+  }
+}
+
+run "an_empty_copy_passes_only_until_a_day" {
+  command = apply
+  variables { empty_until = "2027-02-15" }
+  assert {
+    condition     = jsonencode(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment) == jsonencode([{ name = "FAMILY_WEEKLY_EMPTY_UNTIL", value = "2027-02-15" }])
+    error_message = "The program is told the day."
+  }
+}
+
+run "a_day_has_to_be_one" {
+  command = plan
+  variables { empty_until = "2027-02-31" }
+  expect_failures = [var.empty_until]
+}
+
+run "not_before_the_store" {
+  command = plan
+  variables { copies = null }
+  expect_failures = [var.copies]
+}
+
+run "not_before_the_program_has_a_way_here" {
+  command = plan
+  variables { release_environment = null }
+  expect_failures = [var.release_environment]
+}
