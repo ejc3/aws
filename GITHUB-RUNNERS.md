@@ -1841,8 +1841,8 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   gp3 root of at most 30 GB, into the runner subnets with `github-app-runner-sg`; `CreateImage`, `TerminateInstances`
   and `GetConsoleOutput` only on those hosts; images and snapshots created only tagged `Purpose=github-app-runner-image`,
   and only those deregistered and deleted; tags only at creation; `iam:PassRole` only on the builder role.
-- **`github-app-runner-image-builder-role`** (the builder host): tag a builder `BuildStatus=complete`, read those artifacts, nothing else; an
-  explicit deny on IAM, STS, Secrets Manager, SSM parameters and S3 reads but one: the pinned build artifacts under
+- **`github-app-runner-image-builder-role`** (the builder host): tag a builder `BuildStatus=complete`, read the pinned build artifacts, nothing else; an
+  explicit deny on IAM, STS, Secrets Manager, SSM parameters and every S3 read outside
   `dolphin-ci-agent/` of `ejc3-github-app-runner-artifacts`.
 - **`github-app-runner-instance-role`** (Pattern C's hosts): read and delete only its own
   instance-bound bootstrap credential; everything else is implicit or explicit deny. The
