@@ -1,0 +1,103 @@
+# Mocked plans: nothing is called in AWS.
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111111111111:role/mock" }
+  }
+  mock_resource "aws_ecs_cluster" {
+    defaults = { arn = "arn:aws:ecs:us-west-1:111111111111:cluster/family-stage-restores" }
+  }
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:us-west-1:111111111111:family-stage-restore-uses" }
+  }
+}
+
+variables {
+  name                  = "family-stage"
+  account_id            = "111111111111"
+  region                = "us-west-1"
+  images                = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", database = "r.example/db@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+  person_principal      = "arn:aws:iam::222222222222:user/example-person"
+  approval_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-approval"
+  records_bucket        = "example-restore-records"
+  alert_email           = "owner@example.com"
+}
+
+run "no_task_writes_a_log" {
+  command = apply
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.restore : !strcontains(d.container_definitions, "logConfiguration")])
+    error_message = "A restore task must have no log."
+  }
+  assert {
+    condition     = aws_ecs_cluster.restores.configuration[0].execute_command_configuration[0].logging == "NONE"
+    error_message = "A session must not be recorded."
+  }
+}
+
+run "who_starts_cannot_say_what_runs" {
+  command = apply
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.person.policy, "RegisterTaskDefinition") && !strcontains(aws_iam_role_policy.person.policy, "PutParameter")
+    error_message = "The person's role must not register a task definition or set the image."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent")
+    error_message = "The person's role needs a second factor."
+  }
+}
+
+run "a_task_reaches_only_its_record_and_the_approval" {
+  command = apply
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.task["database"].policy, "lambda:InvokeFunction") && strcontains(aws_iam_role_policy.task["keys"].policy, "lambda:InvokeFunction")
+    error_message = "Only the key runner asks for the recovery key."
+  }
+  assert {
+    condition     = alltrue([for p in aws_iam_role_policy.task : !strcontains(p.policy, "s3:DeleteObject") && !strcontains(p.policy, "kms:")])
+    error_message = "No task may delete from the record or use a key of its own."
+  }
+}
+
+run "no_weekly_test_rights_unless_asked" {
+  command = apply
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.person.policy, "family-weekly-restore")
+    error_message = "Only the backup account's person role starts the weekly test."
+  }
+}
+
+run "an_image_by_tag_is_refused" {
+  command = plan
+  variables {
+    images = { keys = "r.example/keys:latest", database = "r.example/db:latest" }
+  }
+  expect_failures = [var.images]
+}
+
+run "a_role_may_not_take_the_persons" {
+  command = plan
+  variables {
+    person_principal = "arn:aws:iam::222222222222:role/example-role"
+  }
+  expect_failures = [var.person_principal]
+}
+
+run "the_database_restore_reads_the_ledger_and_changes_nothing" {
+  command = apply
+  variables {
+    erasure_table = "example-erasure"
+    weekly_test   = true
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.task["database"].policy, "dynamodb:GetItem") && !strcontains(aws_iam_role_policy.task["keys"].policy, "dynamodb:")
+    error_message = "Only the database's restore reads the erasure ledger."
+  }
+  assert {
+    condition     = alltrue([for verb in ["PutItem", "UpdateItem", "DeleteItem"] : !strcontains(aws_iam_role_policy.task["database"].policy, verb)])
+    error_message = "The erasure ledger is only read."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.person.policy, "family-weekly-restore")
+    error_message = "The backup account's person role starts the weekly test."
+  }
+}

@@ -1,0 +1,406 @@
+# The two tasks that restore a Family environment, the roles around them and the record of each use (dolphin-labs
+# docs/family/RESTORE-RUNNER.md, "The record of a run, and the alarm"). A person starts one; nothing else does.
+# Who may register, start and attach is held by an organization rule too (modules/family-restore-rules), which takes
+# this module's names as its inputs. Apply this first, then put the rule on.
+#
+# Not here: the database restore's way to the database and its secrets, the approval function's session for the task
+# role (modules/family-recovery-key), and the trail's data events, which are the management account's.
+
+terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.64"
+    }
+  }
+}
+
+variable "name" {
+  type = string
+  validation {
+    condition     = can(regex("^family-(stage|prod|practice)$", var.name))
+    error_message = "name must be family-stage, family-prod or family-practice."
+  }
+}
+
+variable "account_id" {
+  type = string
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.account_id))
+    error_message = "account_id must be a 12-digit AWS account id."
+  }
+}
+
+variable "region" {
+  type = string
+}
+
+variable "images" {
+  type        = object({ keys = string, database = string })
+  description = "Each task's image by its digest. A tag could be moved after it was read."
+  validation {
+    condition     = alltrue([for i in values(var.images) : can(regex("@sha256:[0-9a-f]{64}$", i))])
+    error_message = "Each image as repository@sha256:digest."
+  }
+}
+
+variable "person_principal" {
+  type        = string
+  description = "The owner's own sign-in, which alone may take the role that starts a restore, with a second factor."
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:user/[A-Za-z0-9+=,.@_/-]+$", var.person_principal))
+    error_message = "A person's IAM user: no role, so that no program can take it."
+  }
+}
+
+variable "approval_function_arn" {
+  type        = string
+  description = "The function that answers a task with a session for the recovery key."
+}
+
+variable "records_bucket" {
+  type        = string
+  description = "The name of the bucket that this module makes for the run records."
+}
+
+variable "alert_email" {
+  type        = string
+  description = "Where each use is told. The subscription is confirmed by hand, with authentication needed to unsubscribe."
+}
+
+variable "retention_days" {
+  type    = number
+  default = 365
+}
+
+variable "erasure_table" {
+  type        = string
+  default     = ""
+  description = "In the backup account: the erasure ledger's table, which the database's restore reads."
+}
+
+variable "weekly_test" {
+  type        = bool
+  default     = false
+  description = "In the backup account: the person's role may also start the weekly test restore by hand."
+}
+
+locals {
+  here  = "${var.region}:${var.account_id}"
+  tasks = { keys = "${var.name}-restore-keys", database = "${var.name}-restore-database" }
+  role  = "arn:aws:iam::${var.account_id}:role/"
+  # the task definitions by family, with and without a revision
+  definitions = flatten([for f in values(local.tasks) : [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${f}${end}"]])
+  records     = "arn:aws:s3:::${var.records_bucket}"
+}
+
+resource "aws_ecs_cluster" "restores" {
+  name = "${var.name}-restores"
+  configuration {
+    execute_command_configuration {
+      logging = "NONE" # a session is not recorded: keys and names are on its screen
+    }
+  }
+}
+
+resource "aws_ecs_cluster_capacity_providers" "restores" {
+  cluster_name       = aws_ecs_cluster.restores.name
+  capacity_providers = ["FARGATE"]
+  default_capacity_provider_strategy {
+    capacity_provider = "FARGATE"
+    weight            = 1
+  }
+}
+
+# --- the record ------------------------------------------------------------------------------------------------
+
+resource "aws_s3_bucket" "records" {
+  bucket              = var.records_bucket
+  object_lock_enabled = true # a bucket with a locked object in it can't be deleted
+}
+
+resource "aws_s3_bucket_public_access_block" "records" {
+  bucket                  = aws_s3_bucket.records.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_object_lock_configuration" "records" {
+  bucket = aws_s3_bucket.records.id
+  rule {
+    default_retention {
+      mode = "COMPLIANCE" # nobody shortens it, the account's root included
+      days = var.retention_days
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "records" {
+  bucket = aws_s3_bucket.records.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OnlyOverTls"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [local.records, "${local.records}/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        # a line is added once: a second write of a name is refused, so the first version is the line
+        Sid       = "NoLineIsWrittenOver"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${local.records}/restore-reports/*"
+        Condition = { Null = { "s3:if-none-match" = "true" } }
+      },
+    ]
+  })
+}
+
+# --- what runs -------------------------------------------------------------------------------------------------
+
+resource "aws_iam_role" "task" {
+  for_each = local.tasks
+  name     = each.value
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = var.account_id } }
+    }]
+  })
+}
+
+# Inline, every one: an attached policy can be changed where the organization rule does not look.
+resource "aws_iam_role_policy" "task" {
+  for_each = local.tasks
+  name     = "restore"
+  role     = aws_iam_role.task[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [
+        {
+          Sid      = "ATerminal"
+          Effect   = "Allow"
+          Action   = ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"]
+          Resource = "*"
+        },
+        {
+          Sid      = "AddAndReadTheRecord"
+          Effect   = "Allow"
+          Action   = ["s3:GetObject", "s3:PutObject"]
+          Resource = "${local.records}/restore-reports/*"
+        },
+        {
+          Sid       = "ListTheRecord"
+          Effect    = "Allow"
+          Action    = "s3:ListBucket"
+          Resource  = local.records
+          Condition = { StringLike = { "s3:prefix" = "restore-reports/*" } }
+        },
+      ],
+      [for statement in [{ Sid = "AskForTheSession", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.approval_function_arn }] : statement if each.key == "keys"],
+      # the replay reads which accounts and households were erased; nobody may change an entry
+      [for statement in [{ Sid = "ReadTheErasureLedger", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"], Resource = "arn:aws:dynamodb:${local.here}:table/${var.erasure_table}" }] : statement if each.key == "database" && var.erasure_table != ""],
+    )
+  })
+}
+
+resource "aws_iam_role" "execution" {
+  name = "${var.name}-restore-execution"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+}
+
+resource "aws_iam_role_policy" "execution" {
+  name = "pull"
+  role = aws_iam_role.execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
+      {
+        Effect   = "Allow"
+        Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+        Resource = "arn:aws:ecr:${local.here}:repository/*"
+      },
+    ]
+  })
+}
+
+resource "aws_ecs_task_definition" "restore" {
+  for_each                 = local.tasks
+  family                   = each.value
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 1024
+  memory                   = 4096
+  task_role_arn            = aws_iam_role.task[each.key].arn
+  execution_role_arn       = aws_iam_role.execution.arn
+  runtime_platform {
+    cpu_architecture        = "ARM64"
+    operating_system_family = "LINUX"
+  }
+  # No log configuration: what the program prints holds ids, and its errors may hold more.
+  container_definitions = jsonencode([{
+    name            = "restore"
+    image           = var.images[each.key]
+    essential       = true
+    command         = ["serve"] # waits; a terminal attaches to it
+    linuxParameters = { initProcessEnabled = true }
+    environment     = [{ name = "RECORDS_BUCKET", value = var.records_bucket }]
+  }])
+}
+
+# What the approval function compares a calling task's image with. Only this apply writes it.
+resource "aws_ssm_parameter" "image" {
+  name  = "/${var.name}/restore/images"
+  type  = "String"
+  value = jsonencode(var.images)
+}
+
+# --- who starts it ---------------------------------------------------------------------------------------------
+
+resource "aws_iam_role" "person" {
+  name                 = "${var.name}-restore-person"
+  max_session_duration = 14400
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { AWS = var.person_principal }
+      Action    = "sts:AssumeRole"
+      Condition = { Bool = { "aws:MultiFactorAuthPresent" = "true" } }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "person" {
+  name = "start-and-attach"
+  role = aws_iam_role.person.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [
+        {
+          Sid       = "StartInTheRestoresCluster"
+          Effect    = "Allow"
+          Action    = "ecs:RunTask"
+          Resource  = local.definitions
+          Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.restores.arn } }
+        },
+        {
+          Sid      = "AttachAndStop"
+          Effect   = "Allow"
+          Action   = ["ecs:DescribeTasks", "ecs:ExecuteCommand", "ecs:StopTask"]
+          Resource = [aws_ecs_cluster.restores.arn, "arn:aws:ecs:${local.here}:task/${var.name}-restores/*"]
+        },
+        {
+          Sid       = "PassTheTaskRoles"
+          Effect    = "Allow"
+          Action    = "iam:PassRole"
+          Resource  = concat([for f in values(local.tasks) : "${local.role}${f}"], [aws_iam_role.execution.arn])
+          Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+        },
+      ],
+      [for statement in [
+        {
+          Sid       = "StartTheWeeklyTest"
+          Effect    = "Allow"
+          Action    = "ecs:RunTask"
+          Resource  = "arn:aws:ecs:${local.here}:task-definition/family-weekly-restore:*"
+          Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:${local.here}:cluster/family-weekly-restore" } }
+        },
+        {
+          Sid       = "PassTheWeeklyTestsRoles"
+          Effect    = "Allow"
+          Action    = "iam:PassRole"
+          Resource  = ["${local.role}family-weekly-restore", "${local.role}family-weekly-restore-execution"]
+          Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+        },
+        {
+          Sid      = "ReadTheWeeklySchedule"
+          Effect   = "Allow"
+          Action   = "scheduler:GetSchedule"
+          Resource = "arn:aws:scheduler:${local.here}:schedule/family-weekly-restore/family-weekly-restore"
+        },
+      ] : statement if var.weekly_test],
+    )
+  })
+}
+
+# --- each use is told ------------------------------------------------------------------------------------------
+
+resource "aws_sns_topic" "uses" {
+  name = "${var.name}-restore-uses"
+}
+
+resource "aws_sns_topic_policy" "uses" {
+  arn = aws_sns_topic.uses.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sns:Publish"
+      Resource  = aws_sns_topic.uses.arn
+      Condition = { ArnLike = { "aws:SourceArn" = "arn:aws:events:${local.here}:rule/${var.name}-restore-*" } }
+    }]
+  })
+}
+
+locals {
+  told = {
+    started = {
+      eventName         = ["RunTask", "StartTask"]
+      requestParameters = { taskDefinition = [for f in values(local.tasks) : { wildcard = "*${f}*" }] }
+    }
+    attached   = { eventName = ["ExecuteCommand"], requestParameters = { cluster = [{ wildcard = "*${var.name}-restores" }] } }
+    registered = { eventName = ["RegisterTaskDefinition"], requestParameters = { family = values(local.tasks) } }
+    taken      = { eventName = ["AssumeRole"], requestParameters = { roleArn = ["${local.role}${var.name}-restore-person"] } }
+  }
+}
+
+resource "aws_cloudwatch_event_rule" "told" {
+  for_each = local.told
+  name     = "${var.name}-restore-${each.key}"
+  # calls that only read, AssumeRole among them, reach a rule only when it says so
+  state         = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
+  event_pattern = jsonencode({ "detail-type" = ["AWS API Call via CloudTrail"], detail = each.value })
+}
+
+resource "aws_cloudwatch_event_target" "told" {
+  for_each = local.told
+  rule     = aws_cloudwatch_event_rule.told[each.key].name
+  arn      = aws_sns_topic.uses.arn
+}
+
+# Confirmed by hand with `--authenticate-on-unsubscribe true`: the link in a mail would end it otherwise.
+resource "aws_sns_topic_subscription" "owner" {
+  topic_arn = aws_sns_topic.uses.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
+# The names that modules/family-restore-rules takes.
+output "rule_inputs" {
+  value = {
+    person_role     = aws_iam_role.person.name
+    cluster         = aws_ecs_cluster.restores.name
+    tasks           = { for k, f in local.tasks : f => aws_iam_role.task[k].name }
+    image_parameter = trimprefix(aws_ssm_parameter.image.name, "/")
+    alarm           = { rules = [for r in aws_cloudwatch_event_rule.told : r.name], topic = aws_sns_topic.uses.name }
+  }
+}
