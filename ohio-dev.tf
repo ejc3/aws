@@ -33,7 +33,7 @@ variable "firecracker_ohio_move_from_instance_id" {
 resource "aws_vpc_peering_connection" "ohio_pbox_main" {
   provider    = aws.ohio
   vpc_id      = aws_vpc.ohio_pbox.id
-  peer_vpc_id = aws_vpc.main.id
+  peer_vpc_id = local.vpc_id
   peer_region = var.aws_region
   auto_accept = false
 
@@ -50,7 +50,7 @@ resource "aws_vpc_peering_connection_accepter" "ohio_pbox_main" {
 resource "aws_route" "ohio_pbox_to_main" {
   provider                  = aws.ohio
   route_table_id            = aws_route_table.ohio_pbox.id
-  destination_cidr_block    = aws_vpc.main.cidr_block
+  destination_cidr_block    = data.aws_vpc.selected.cidr_block
   vpc_peering_connection_id = aws_vpc_peering_connection.ohio_pbox_main.id
 
   depends_on = [aws_vpc_peering_connection_accepter.ohio_pbox_main]
