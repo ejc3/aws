@@ -35,7 +35,7 @@ resource "cloudflare_zero_trust_access_policy" "family_directory_site" {
   account_id       = var.cloudflare_account_id
   name             = "Family staging identity: Family's website"
   decision         = "non_identity"
-  session_duration = "24h"
+  session_duration = "15m" # the Worker shows its token on every call, so nothing needs to outlast it
 
   include = [{
     service_token = {

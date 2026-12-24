@@ -96,7 +96,7 @@ class Website(unittest.TestCase):
 
     def test_the_token_its_policy_and_who_reads_it(self):
         self.same(TOKEN, ("family-stage-website-directory", "family-stage-server-directory"))
-        self.same(POLICY, ("Family's website", "Family's own server"))
+        self.same(POLICY, ("Family's website", "Family's own server"), ("the Worker shows", "the server shows"))
         self.same("aws_secretsmanager_secret_policy")
         version = block("aws_secretsmanager_secret_version", "family_directory_site", self.SITE)
         self.assertEqual(re.findall(r"(\w+)\s+= %s\.family_directory_site\.(client_id|client_secret)\n" % TOKEN, version),
@@ -110,7 +110,7 @@ class Website(unittest.TestCase):
         address = "${local.family_identity_stage_hostname}/${local.family_directory_site_path}"
         self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), [address] * 2)
         server = policies(block(ACCESS, "family_directory_server"))
-        self.assertEqual(policies(app), server[:4] + [("family_directory_site", "5")])
+        self.assertEqual(policies(app), server[:-1] + [("family_directory_site", server[-1][1])])
         for thing in (TOKEN + ".family_directory_site.id", POLICY + ".family_directory_site.id", TOKEN + ".family_directory_site.client_secret"):
             self.assertEqual(code(EVERYTHING).count(thing), 1)
 
