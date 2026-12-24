@@ -1725,6 +1725,11 @@ Available if a task needs them; neither needs a key on disk.
   nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
   member container is refused. Fetch it at use time as `TELEGRAM_BOT_TOKEN`, and pass it to `curl` on stdin (`curl -K -`),
   never in a URL on a command line. Terraform owns only the container and its policy.
+- **Lights' Apple key** (dolphin-labs `docs/lights/LIGHTS.md`, "Show health"). `lights/apple-key` in us-west-1, JSON
+  `APPLE_KEY_ID`, `APPLE_TEAM_ID` and `APPLE_PRIVATE_KEY` (a .p8's text, for Apple Push Notifications service and Sign in
+  with Apple). The owner's nextjs-ct container session `ct-ejc3` may put it, never read it; only administration reads it
+  (`lights-apple-key.tf`). `scripts/workers-stage-secrets.sh lights` and `scripts/workers-prod-secrets.sh lights` load it as
+  the Worker's four `APNS_` names, and load without it while it has no value.
 - **Lights package tracking** (constellation `docs/LIGHTS.md`, a bought box's delivery date). `lights/tracking-api-key` in
   us-west-1, a plain string: the 17TRACK Tracking API key, which also verifies 17TRACK's webhooks (their `sign` header is
   the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
