@@ -22,7 +22,7 @@ KEY = "arn:aws:kms:us-west-1:111122223333:key/00000000-0000-0000-0000-0000000000
 PROGRAMS = {"runner": {"family": "example-restore-keys", "role": ROLE, "containers": ["restore"], "purposes": ["trial"]}}
 SETTINGS = {"environment": "stage", "approvals": "approvals", "uses": "uses", "cluster": "example-cluster", "programs": PROGRAMS,
             "role": "arn:aws:iam::111122223333:role/example-restore", "key": KEY, "rules": "/example/rules",
-            "place": {"account": "111122223333", "region": "us-west-1", "subnets": ["subnet-made-up"], "security_groups": []}}
+            "place": {"account": "111122223333", "region": "us-west-1", "subnets": ["subnet-made-up"], "security_groups": ["sg-made-up"]}}
 
 
 class Failed(Exception):
@@ -85,7 +85,8 @@ class Account:
     code_of = staticmethod(lambda error: getattr(error, "code", None))
 
     def __init__(self):
-        self.dynamodb, self.ecs, self.ssm, self.sts = Tables(), self, self, self
+        self.dynamodb, self.ecs, self.ssm, self.sts, self.ec2 = Tables(), self, self, self, self
+        self.groups = ["sg-made-up"]
         self.messages, self.assumed, self.silent = [], [], False
         self.statement = self.rules("off", None)
         self.tasks = {arn: self.task_of(arn) for arn in (TASK, OTHER)}
@@ -103,7 +104,8 @@ class Account:
         return {"taskArn": arn, "taskDefinitionArn": DEFINITION, "lastStatus": "RUNNING", "launchType": "FARGATE",
                 "startedAt": datetime.fromtimestamp(NOW - 600, timezone.utc),
                 "containers": [{"name": "restore", "imageDigest": DIGEST}], "overrides": {"containerOverrides": [{"name": "restore"}]},
-                "attachments": [{"details": [{"name": "subnetId", "value": "subnet-made-up"}]}]}
+                "attachments": [{"details": [{"name": "subnetId", "value": "subnet-made-up"},
+                                             {"name": "networkInterfaceId", "value": "eni-made-up"}]}]}
 
     def publish(self, message):
         if self.silent:
@@ -113,6 +115,10 @@ class Account:
     def describe_tasks(self, cluster, tasks):
         assert cluster == "example-cluster"
         return {"tasks": [copy.deepcopy(self.tasks[t]) for t in tasks if t in self.tasks]}
+
+    def describe_network_interfaces(self, NetworkInterfaceIds):
+        assert NetworkInterfaceIds == ["eni-made-up"]
+        return {"NetworkInterfaces": [{"Groups": [{"GroupId": g} for g in self.groups]}]}
 
     def describe_task_definition(self, taskDefinition):
         return {"taskDefinition": self.definition}

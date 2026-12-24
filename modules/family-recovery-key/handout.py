@@ -43,18 +43,19 @@ def rules(clients, settings, now):
     """Since when the organization's rules are on, or None while they are off. Anything unclear refuses."""
     try:
         said = json.loads(clients.ssm.get_parameter(Name=settings["rules"])["Parameter"]["Value"])
-        assert said["v"] == 1 and said["environment"] == settings["environment"] and said["key"] == settings["key"]
-        assert said["account"] == settings["place"]["account"]
+        ours = (said["v"], said["environment"], said["key"], said["account"]) == (
+            1, settings["environment"], settings["key"], settings["place"]["account"])
         written = datetime.fromisoformat(said["written_at"].replace("Z", "+00:00")).timestamp()
-        assert written <= now + 60 and said["rules"] in ("on", "off")
-        if said["rules"] == "off":
-            assert said["since"] is None
-            return None
-        since = datetime.fromisoformat(said["since"].replace("Z", "+00:00")).timestamp()
-        assert since <= now
-        return since
+        if ours and written <= now + 60:
+            if said["rules"] == "off" and said["since"] is None:
+                return None
+            if said["rules"] == "on":
+                since = datetime.fromisoformat(said["since"].replace("Z", "+00:00")).timestamp()
+                if since <= now:
+                    return since
     except Exception:
-        raise Refused("the statement about the rules is missing or does not read") from None
+        pass
+    raise Refused("the statement about the rules is missing or does not read")
 
 
 def entries(clients, table, about):
@@ -102,6 +103,11 @@ def looked_at(clients, settings, task, approval, program):
     subnets = [d["value"] for a in task.get("attachments", []) for d in a.get("details", []) if d.get("name") == "subnetId"]
     if not subnets or any(s not in settings["place"]["subnets"] for s in subnets):
         raise Refused("the task is in another network")
+    cards = [d["value"] for a in task.get("attachments", []) for d in a.get("details", []) if d.get("name") == "networkInterfaceId"]
+    groups = [sorted(g["GroupId"] for g in i.get("Groups", []))
+              for i in clients.ec2.describe_network_interfaces(NetworkInterfaceIds=cards)["NetworkInterfaces"]] if cards else []
+    if not groups or any(g != sorted(settings["place"]["security_groups"]) for g in groups):
+        raise Refused("the task is behind other rules of the network")
     registered = clients.ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"]
     if registered.get("taskRoleArn") != program["role"]:
         raise Refused("the task has another role")
@@ -216,13 +222,14 @@ def answer(event, function_arn, settings, clients, now, caller_task, folder, log
         result = hand_out(event, function_arn, settings, clients, now, caller_task, folder)
     except Answer as said:
         log(json.dumps({"status": said.status}))
+        # a try with an approval that can't be used any more is told; waiting for one that isn't made yet is not
+        if said.status in ("spent", "ended"):
+            clients.publish(f"Family recovery key ({settings['environment']}): a request for the session found its approval {said.status}.")
         return {"status": said.status}
     except Refused as no:
         log(json.dumps({"refused": str(no)}))
-        try:
-            clients.publish(f"Family recovery key ({settings['environment']}): a request for the session was REFUSED: {no}")
-        except Exception:
-            log(json.dumps({"untold": True}))
+        # if this can't be told, the call fails, which is counted and alarmed
+        clients.publish(f"Family recovery key ({settings['environment']}): a request for the session was REFUSED: {no}")
         return {"status": "refused"}
     log(json.dumps({"status": "ok"}))
     return result
@@ -238,7 +245,7 @@ class Clients(approver.Clients):
         import boto3
 
         super().__init__(env)
-        self.ssm, self.sts = boto3.client("ssm"), boto3.client("sts")
+        self.ssm, self.sts, self.ec2 = boto3.client("ssm"), boto3.client("sts"), boto3.client("ec2")
 
 
 def handler(event, context):

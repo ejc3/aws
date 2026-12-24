@@ -141,11 +141,8 @@ def answer(event, settings, clients, now, log=print):
             raise Refused("op is accept, withdraw or approve")
     except Refused as no:
         log(json.dumps({"refused": str(no)}))
-        # a refused try is told as well; if that fails, it stays refused
-        try:
-            clients.publish(f"Family recovery key ({settings['environment']}): a request to approve or accept was refused: {no}")
-        except Exception:
-            log(json.dumps({"untold": True}))
+        # a refused try is told as well; if that fails, the call fails with that, which is counted and alarmed
+        clients.publish(f"Family recovery key ({settings['environment']}): a request to approve or accept was refused: {no}")
         raise
     log(json.dumps({"done": op}))
     return result

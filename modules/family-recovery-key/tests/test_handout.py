@@ -73,6 +73,10 @@ class HandOutTests(unittest.TestCase):
             was, task[field] = task[field], value
             self.refused(self.account.ask(code))
             task[field] = was
+        for groups in (["sg-other"], ["sg-made-up", "sg-more"], []):
+            self.account.groups = groups
+            self.refused(self.account.ask(code))
+        self.account.groups = ["sg-made-up"]
         self.account.definition = {"taskRoleArn": "arn:made-up"}
         self.refused(self.account.ask(code))
         self.account.definition = {"taskRoleArn": SETTINGS["programs"]["runner"]["role"]}
@@ -129,6 +133,22 @@ class HandOutTests(unittest.TestCase):
         for text in [None, json.dumps({"x": "y" * 2048})]:
             policy.unlink() if text is None else policy.write_text(text)
             self.refused(self.account.ask(code))
+
+    def test_a_spent_and_an_ended_approval_are_told_and_waiting_is_not(self):
+        sent = len(self.account.messages)
+        self.account.ask("ABCDEFGW")
+        self.assertEqual(len(self.account.messages), sent)
+        code = self.account.approve()
+        self.assertEqual(self.account.ask(code, now=NOW + 900), {"status": "ended"})
+        self.assertIn("ended", self.account.messages[-1])
+        self.account.ask(code)
+        self.assertEqual(self.account.ask(code), {"status": "spent"})
+        self.assertIn("spent", self.account.messages[-1])
+
+    def test_a_refusal_that_cannot_be_told_fails_the_call(self):
+        self.account.silent = True
+        with self.assertRaises(Exception):
+            self.account.ask("ABCDEFGW", purpose="restore")
 
     def test_the_real_check_of_who_calls_refuses_whatever_it_is_given(self):
         code = self.account.approve()
