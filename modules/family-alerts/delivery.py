@@ -1,4 +1,9 @@
-"""Produce a fixed operational alert from a CloudWatch SNS event of one of Family's accounts."""
+"""Produce a fixed operational alert from a CloudWatch SNS event of one of Family's accounts.
+
+One other topic goes to Telegram as well, if it is named: what the owner is told of a restore (modules/family-restore-tasks). The recovery
+key's two functions write there in their own words, an approval's code among them (modules/family-recovery-key). Those go on as they are, once
+they have the form that the two give them, and are never logged. What AWS records of a restore's task gets fixed words here.
+"""
 
 import datetime
 import json
@@ -73,6 +78,12 @@ CATEGORIES = {
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",
 }
+# How each message of the recovery key's functions begins (tests/test_approver.py there holds it), in plain lines.
+FROM_THE_KEY = re.compile(r"Family recovery key \((?:stage|production)\): [^\x00-\x09\x0b-\x1f\x7f-\x9f]{1,2000}")
+RESTORE_CALLS = {
+    "RunTask": "started a restore", "StartTask": "started a restore", "ExecuteCommand": "attached to a restore",
+    "RegisterTaskDefinition": "registered what a restore runs", "AssumeRole": "took the role that starts a restore",
+}
 STATES = {"ALARM": "ALARM", "OK": "OK", "INSUFFICIENT_DATA": "INSUFFICIENT DATA"}
 TOKEN = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{1,128}")
 CHAT = re.compile(r"-?[0-9]{1,24}")
@@ -125,8 +136,30 @@ def alarm_text(event, topics, alarm_prefix, account="production"):
     return f"Family {account} · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
 
 
-def deliver(event, *, channel, topics, alarm_prefix, send, account="production", log=print):
-    message = alarm_text(event, topics, alarm_prefix, account)
+def restore_text(event, topic, account):
+    """What is told of a restore: the recovery key's own message as it is, or fixed words for one of AWS's records."""
+    records = event.get("Records") if isinstance(event, dict) else None
+    if not topic or not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict) or records[0].get("EventSource") != "aws:sns":
+        return None
+    sns = records[0].get("Sns")
+    raw = sns.get("Message") if isinstance(sns, dict) and sns.get("TopicArn") == topic else None
+    if not isinstance(raw, str) or len(raw) > 256 * 1024:
+        return None
+    if FROM_THE_KEY.fullmatch(raw):
+        return raw
+    try:
+        call = json.loads(raw)["detail"]
+        words = RESTORE_CALLS[call["eventName"]]
+        when = datetime.datetime.fromisoformat(call["eventTime"].replace("Z", "+00:00")).astimezone(datetime.timezone.utc)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        # whatever came is told, and not what it says
+        return f"Family {account} · Something about a restore that this check can't read. The mail has it"
+    refused = " · AWS refused it, or it failed" if call.get("errorCode") else ""
+    return f"Family {account} · Somebody {words}{refused} · {when.isoformat(timespec='seconds')}"
+
+
+def deliver(event, *, channel, topics, alarm_prefix, send, account="production", restores=None, log=print):
+    message = alarm_text(event, topics, alarm_prefix, account) or restore_text(event, restores, account)
     if message is None:
         log(json.dumps({"channel": channel, "delivery": "discarded"}))
         return
@@ -187,5 +220,6 @@ def handler(event, context):
         topics=json.loads(os.environ["INPUT_TOPICS"]),
         alarm_prefix=os.environ["ALARM_ARN_PREFIX"],
         account=os.environ["ACCOUNT_NAME"],
+        restores=os.environ.get("RESTORES_TOPIC"),
         send=send,
     )

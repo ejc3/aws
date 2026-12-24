@@ -134,3 +134,31 @@ run "a_telegram_secret_from_another_account_is_refused" {
   }
   expect_failures = [aws_iam_role.channel["telegram"]]
 }
+
+run "a_restores_messages_go_to_telegram_alone_once_their_topic_is_named" {
+  command = plan
+  variables { restores_topic = "family-stage-restore-uses" }
+  assert {
+    condition = (
+      aws_sns_topic_subscription.restores[0].topic_arn == "arn:aws:sns:us-west-1:111122223333:family-stage-restore-uses" && aws_sns_topic_subscription.restores[0].protocol == "lambda" &&
+      aws_lambda_permission.restores[0].source_arn == aws_sns_topic_subscription.restores[0].topic_arn &&
+      aws_lambda_function.channel["telegram"].environment[0].variables.RESTORES_TOPIC == aws_sns_topic_subscription.restores[0].topic_arn &&
+      !contains(keys(aws_lambda_function.channel["email"].environment[0].variables), "RESTORES_TOPIC")
+    )
+    error_message = "The codes of approvals go to the owner's phone, and not through the sanitized email as well."
+  }
+}
+
+run "without_one_nothing_is_added" {
+  command = plan
+  assert {
+    condition     = length(aws_sns_topic_subscription.restores) == 0 && !contains(keys(aws_lambda_function.channel["telegram"].environment[0].variables), "RESTORES_TOPIC")
+    error_message = "No topic, no subscription."
+  }
+}
+
+run "another_topic_is_refused" {
+  command = plan
+  variables { restores_topic = "family-alerts" }
+  expect_failures = [var.restores_topic]
+}

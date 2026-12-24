@@ -21,6 +21,16 @@ variable "account_name" {
 variable "region" { type = string }
 variable "telegram_secret_arn" { type = string }
 
+variable "restores_topic" {
+  type        = string
+  default     = null
+  description = "The name of the topic with what is told of a restore (modules/family-restore-tasks), which goes to Telegram too. It has to be there first. The mail is that topic's own subscription."
+  validation {
+    condition     = var.restores_topic == null || can(regex("^family-(stage|prod|practice)-restore-uses$", var.restores_topic))
+    error_message = "restores_topic must be the name of an environment's own topic."
+  }
+}
+
 variable "email_endpoint" {
   type      = string
   sensitive = true
