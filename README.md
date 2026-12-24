@@ -405,6 +405,21 @@ Then staging's key broker can be switched on ("Family key broker (A7)", above): 
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
 
+### Family's note key (staging)
+
+Family's staging API signs its notes to the identity service with a key of its own: what it has done itself about a household. The API
+alone holds the key, in `constellation/nonprod/family-note` in the Family account. The identity service holds only the public half, as a
+setting that is no secret.
+
+1. dolphin-labs' release and its apply of Family's stack make the container. **The container isn't made from a jumpbox,** as for the checking account above; only its value is.
+2. On the primary jumpbox, in the applied checkout: `node scripts/family-note-key.mjs`. It makes the key once and prints the public half.
+   Asked again, it makes nothing, and prints it again only if this role may read the container, which dolphin-labs' private settings
+   say. So take the half from the first run. Before step 1 it says that the container isn't there.
+3. The public half goes into `FAMILY_NOTE_KEYS` of dolphin-labs' `services/identity/wrangler.jsonc`, by a pull request there.
+
+Replacing it isn't built. The order is in the script's head: the new public half in beside the old one, then the new key here, then the
+old public half out.
+
 ### Family's server at the directory (staging)
 
 Family's staging API reaches the identity service, the directory, through Access with a service token of its own (`family-directory-access.tf`).
