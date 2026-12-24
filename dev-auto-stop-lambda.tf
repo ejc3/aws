@@ -229,6 +229,7 @@ resource "aws_iam_role_policy" "dev_auto_stop" {
         Resource = [
           "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:instance/*",
           "arn:aws:ec2:us-west-2:${data.aws_caller_identity.current.account_id}:instance/*",
+          "arn:aws:ec2:us-east-2:${data.aws_caller_identity.current.account_id}:instance/*",
         ]
         Condition = {
           StringLike = {

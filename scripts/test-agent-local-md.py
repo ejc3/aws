@@ -51,7 +51,7 @@ class Wiring(unittest.TestCase):
 
     def test_each_object_is_readable_only_by_administration_and_its_box(self):
         readers = re.search(r"agent_local_md_readers = \{(.*?)\n  \}", TF, re.S).group(1)
-        self.assertIn('"fcvm-metal-arm/ubuntu" = { role = aws_iam_role.dev_server.arn, shared = true, instances = aws_instance.firecracker_dev[*].arn }', readers)
+        self.assertIn('"fcvm-metal-arm/ubuntu" = { role = aws_iam_role.dev_server.arn, shared = true, instances = local.fcvm_arm_active_instance_arns }', readers)
         self.assertIn('"nextjs-dev/ejc3"       = { role = aws_iam_role.nextjs_dev.arn, shared = false, instances = [] }', readers)
         pol = block("aws_s3_bucket_policy", "dev_scripts")
         self.assertEqual(pol.count('Effect    = "Deny"'), 2)
