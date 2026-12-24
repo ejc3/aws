@@ -89,7 +89,7 @@ class AccessTests(unittest.TestCase):
 
 
 class PeopleTests(unittest.TestCase):
-    """The service's own addresses without the Access sign-in, each by itself. The owner agreed to it for staging on 2026-12-23."""
+    """The service's own addresses without the Access sign-in, each by itself. The owner agreed to it for staging, to some on 2026-12-23 and more on 2026-12-24."""
 
     def test_none_is_open_yet(self):
         self.assertEqual(re.findall(r"family_identity_stage_people_paths = (.*)", code(EVERYTHING)), ["[]"])
@@ -107,11 +107,17 @@ class PeopleTests(unittest.TestCase):
     def test_only_what_the_owner_agreed_to_may_be_named(self):
         app = block(TF, ACCESS, "family_identity_stage_people")
         self.assertRegex(app, r"precondition \{\n\s+condition     = contains\(local\.family_identity_stage_agreed_paths, each\.value\)\n")
-        agreed = re.search(r'family_identity_stage_agreed_paths = \[for name in \[(.*?)\] : "v1/app/\$\{name\}"\]', code(TF), re.S).group(1)
-        names = re.findall(r'"([^"]*)"', agreed)
-        # signing in and one's own account: nothing for keys or a household
-        self.assertEqual(names, ["signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh",
-                                 "signout", "me", "tokens"])
+        agreed = re.search(r'family_identity_stage_agreed_paths = \[for name in concat\(\n(.*?)\n  \) : "v1/app/\$\{name\}"\]', TF, re.S).group(1)
+        lists = re.findall(r'^    # (\S+): .*\n    \[(.*)\],$', agreed, re.M)
+        self.assertEqual(len(agreed.splitlines()), 2 * len(lists), "every list has its date above it, and there is nothing else")
+        said = [(day, re.findall(r'"([^"]*)"', names)) for day, names in lists]
+        self.assertEqual(said, [
+            ("2026-12-23", ["signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens"]),
+            ("2026-12-24", ["change-list", "change-stop", "sign-in-list", "sign-in-name", "sign-in-end", "sign-in-others-end"]),
+            ("2026-12-24", ["household-new", "household-family", "household-read", "keys"]),
+        ])
+        names = [name for _, more in said for name in more]
+        self.assertEqual(len(names), len(set(names)))
         for name in names:
             self.assertRegex(name, r"\A[a-z]+(-[a-z]+)*\Z")
             self.assertEqual([other for other in names if other.startswith(name)], [name], "none is the beginning of another")

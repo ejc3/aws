@@ -2407,12 +2407,13 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   which hold public keys only. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
   before the service refuses every caller with no credential on each route itself, with a test per route.
 - **`local.family_identity_stage_people_paths` names the addresses that answer without the Access sign-in,** since a phone can't sign in
-  there. It is empty. The owner agreed on 2026-12-23: staging only, only the few that the app needs, one by one. Each is one of the
+  there. It is empty. The owner agreed on 2026-12-23 (nine addresses) and 2026-12-24 (ten more, among them a household for one person and its
+  keys): staging only, only the few that the app needs, one by one, each only after its refusals are tested. Each is one of the
   service's own addresses for the app (`v1/app/<name>`), for one thing and with nothing beneath it, and must check a person's own sign-in
   or a mailed code and limit how often anyone may try. **Before one is named:** dolphin-labs has it open, its refusals are tested on
   staging behind the sign-in, the limits per visitor and per address are proven, and its check after a deploy expects it.
-  `family_identity_stage_agreed_paths` lists what the owner has agreed to, and a precondition refuses the rest. A longer list, and
-  production, need their word first. Taking a name off `family_identity_stage_people_paths` is the way back.
+  `family_identity_stage_agreed_paths` lists what the owner has agreed to, and a precondition refuses the rest: inviting others, a fresh
+  sign-in for something serious and wall screens among them. A longer list, and production, need their word first. Taking a name off `family_identity_stage_people_paths` is the way back.
 - **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` and `COPIES_SIGNING_KEY`, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
   staging's Family. The third is what a restore knows the service's own copies by. All exist in the container and the Worker only.

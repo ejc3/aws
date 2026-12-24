@@ -36,15 +36,20 @@ locals {
   ]
   # The service's own addresses that answer without the Access sign-in, since a phone can't sign in there:
   # people sign in at the service itself. Each is named here by itself, in a reviewed change, once dolphin-labs has it open and tested
-  # behind the sign-in. None yet. The owner agreed on 2026-12-23 to this for staging only, for the few addresses that the app needs.
-  # Any other use (production, an address for keys or for a household) is a new question to the owner. An address that is not on the second list is refused.
+  # behind the sign-in and its refusals are seen there. None yet. The owner agreed to it for staging only, one address at a time, on 2026-12-23
+  # and 2026-12-24. Production and any other address are a new question to the owner. An address that is not on the second list is refused.
   # Access matches a path and what is under it, so each is one of the app's own, with nothing beneath it.
   family_identity_stage_people_paths = []
-  # What the owner's yes covers: signing in, and one's own account. Those who look after Family read this list before the first is named
-  # above. A longer one needs the owner's word first.
-  family_identity_stage_agreed_paths = [for name in [
-    "signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens",
-  ] : "v1/app/${name}"]
+  # What the owner's yes covers. Those who look after Family read this list before the first is named above. A longer one needs the owner's
+  # word first. What each does, who may call it and what it refuses: dolphin-labs-hq/dolphin-labs#7664, issuecomment-7999809552.
+  family_identity_stage_agreed_paths = [for name in concat(
+    # 2026-12-23: signing in, and one's own account
+    ["signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens"],
+    # 2026-12-24: the ways to sign in that wait, and where one is signed in
+    ["change-list", "change-stop", "sign-in-list", "sign-in-name", "sign-in-end", "sign-in-others-end"],
+    # 2026-12-24: an encrypted household for one person, and its keys
+    ["household-new", "household-family", "household-read", "keys"],
+  ) : "v1/app/${name}"]
 }
 
 # The deploy's check token, admitted to this hostname alone. It is not Family staging's (family-stage-check.tf), which only
@@ -182,7 +187,7 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_peopl
 
   lifecycle {
     # The addresses that dolphin-labs keeps for the app, each for one thing, with nothing beneath it (services/identity
-    # src/routes.ts, APP). Those named here are what the owner was asked: signing in, and one's own account.
+    # src/routes.ts, APP). Only what the owner was asked may be named: signing in, one's own account, and a household for one person.
     precondition {
       condition     = contains(local.family_identity_stage_agreed_paths, each.value)
       error_message = "Only an address that the owner has agreed to may be named here (family_identity_stage_agreed_paths)."
