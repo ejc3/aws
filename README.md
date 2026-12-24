@@ -313,7 +313,11 @@ which Terraform doesn't show. It changes nothing. Until it says that there is no
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
-**Before switching it on:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
+**It can't be switched on yet.** Decided on 2026-12-24: a person approves one named run of a restore, and a second function hands the session to
+that run alone, once. That function comes after a security read of its design. Until it is here with its refusals proved, a plan with the switch on
+is refused, and `scripts/test-family-recovery-key.py` fails. The part "To approve a restore" below changes with it.
+
+**Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
 of every use of this key. Without that part a use is written in the organization's log and nobody is told.
 
 1. Apply with the variable set. The rules come last. If the apply stops before them, run it again before anything else. Then run the

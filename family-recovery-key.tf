@@ -4,7 +4,8 @@
 #
 # Staging's is in Family's staging account, with its copies (family-key-copies.tf). Production's will be in the backup account.
 #
-# OFF until family_recovery_key_stage_enabled is true, and never off again: a key that is gone leaves copies nobody can open.
+# OFF until family_recovery_key_stage_enabled is true, and never off again: a key that is gone leaves copies nobody can open. It can't be true
+# before the second function is there and its refusals are proved (scripts/test-family-recovery-key.py, SwitchedOn).
 #
 # ORDER for a change of anything the rules protect (the key's policy, the four roles, the function, the approvals' table):
 # three applies. First family_recovery_key_stage_rules_on = false and nothing else, then the change, then true again. The owner
@@ -13,7 +14,12 @@
 variable "family_recovery_key_stage_enabled" {
   type        = bool
   default     = false
-  description = "Create the key that opens the copies of Family staging's keys, and what guards it. Needs family_key_copies_stage_enabled."
+  description = "Create the key that opens the copies of Family staging's keys, and what guards it. Needs family_key_copies_stage_enabled, and modules/family-recovery-key/handout.py."
+  # Also against a value given by hand, which no test in the repository sees. The test holds the rest: that its refusals are proved.
+  validation {
+    condition     = !var.family_recovery_key_stage_enabled || fileexists("${path.root}/modules/family-recovery-key/handout.py")
+    error_message = "Not before a session goes to the approved run of a restore alone, by a function of its own (README.md, \"Family recovery key\")."
+  }
 }
 
 variable "family_recovery_key_stage_rules_on" {
