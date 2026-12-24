@@ -30,11 +30,12 @@ OLD=$(aws secretsmanager get-secret-value "${AT[@]}" --query '[VersionId, Secret
 # holds a value.
 NEW=$(printf '%s\n' "$ADDRESS" "$ANEW" "$OLD" | node --input-type=module -e '
   import { readFileSync } from "node:fs";
-  const { reviewable } = await import(`file://${process.cwd()}/scripts/family-identity-stage-key.mjs`);
+  const { reviewable, second } = await import(`file://${process.cwd()}/scripts/family-identity-stage-key.mjs`);
   const stop = (why) => { console.error(`${why}; nothing was changed`); process.exit(1); };
   const [typed, anew, ...rest] = readFileSync(0, "utf8").split("\n");
   const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const address = reviewable(typed) ?? stop("that is no address that the service takes for App Review");
+  if (!reviewable(second(address))) stop("that address is too long: the service needs a second one, made from it");
   let version;
   let all;
   try {

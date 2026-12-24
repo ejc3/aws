@@ -101,6 +101,7 @@ class Address(unittest.TestCase):
     def test_what_is_typed_wrong_changes_nothing(self):
         for typed in ("no-address", "a@b", "two@example.com three@example.com", 'quote"d@example.com', "x@family-smoke.invalid", "a@example.com,", "$(id)@example.com x"):
             self.refused("that is no address", OTHERS, typed=typed)
+        self.refused("too long", OTHERS, typed=f"{'a' * 60}@example.com")
         self.refused("not the same address twice", OTHERS, typed="")
         self.refused("not the same address twice", OTHERS, again="typed.by-sombody@mail.example")
         self.assertNotIn("get-secret-value", (self.here / "calls").read_text())

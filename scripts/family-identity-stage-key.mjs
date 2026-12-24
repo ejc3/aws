@@ -90,7 +90,7 @@ export function reviewable(v) {
  * Another address of the same mailbox, so that no code ever goes to somebody else, also once it is mailed again. It has all of the
  * first one in it: another tag there, since somebody has learned it, makes another second one too.
  */
-const second = (address) => address.replace("@", address.split("@")[0].includes("+") ? "-second@" : "+second@");
+export const second = (address) => address.replace("@", address.split("@")[0].includes("+") ? "-second@" : "+second@");
 
 /**
  * App Review's address, which staging's review account already has (README "Family web staging"), and `second` beside it. Nobody types
