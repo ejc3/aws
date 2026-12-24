@@ -215,7 +215,7 @@ class RecoveryKeyTests(unittest.TestCase):
             self.assertEqual(decide(self.r["practice_key_policy"], who, "kms:Decrypt", extra=OAEP), "NoGrant", who)
 
     def test_each_function_does_its_own_part_and_nothing_else(self):
-        here = {"lambda:SourceFunctionArn": HANDS_OUT}
+        here = {"lambda:SourceFunctionArn": HANDS_OUT, "aws:RequestedRegion": "us-west-1"}
         log = "arn:aws:logs:us-west-1:%s:log-group:/aws/lambda/family-stage-recovery-%s:log-stream:x"
         may = {
             APPROVER: ("approver", [*((f"dynamodb:{a}", APPROVALS) for a in ("GetItem", "PutItem", "Query")), ("ecs:DescribeTasks", A_TASK), ("ecs:DescribeTaskDefinition", "*"), ("sns:Publish", TOPIC)]),
@@ -235,6 +235,13 @@ class RecoveryKeyTests(unittest.TestCase):
                 self.assertEqual(decide(mine, who, "logs:PutLogEvents", resource=log % (ACCOUNT, other)) == "Allow", other == name)
             for action in ("kms:Decrypt", "s3:GetObject", "dynamodb:DeleteItem", "dynamodb:UpdateItem", "lambda:InvokeFunction", "iam:PassRole", "ssm:DeleteParameter", "sns:Subscribe"):
                 self.assertEqual(decide(mine, who, action, resource="*"), "Deny", (name, action))
+            # what AWS can't limit to one resource is limited to the functions' own Region
+            for statement in self.r[f"{name}_policy"]["Statement"]:
+                if statement["Effect"] == "Allow" and "*" in broker.as_list(statement["Resource"]):
+                    self.assertEqual(statement["Condition"], {"StringEquals": {"aws:RequestedRegion": "us-west-1"}}, statement["Sid"])
+                    for action in broker.as_list(statement["Action"]):
+                        for elsewhere in ({"aws:RequestedRegion": "us-west-2"}, {}):
+                            self.assertEqual(decide(mine, who, action, extra=elsewhere), "NoGrant", (name, action))
         self.assertEqual(decide(self.r["function_trust"], "lambda.amazonaws.com", "sts:AssumeRole"), "Allow")
         for who in ANYWHERE:
             self.assertEqual(decide(self.r["function_trust"], who, "sts:AssumeRole"), "NoGrant", who)
