@@ -117,6 +117,9 @@ class HandOutTests(unittest.TestCase):
                              ("overrides", {"containerOverrides": [{"name": "restore", "command": ["x"]}]}),
                              ("overrides", {"taskRoleArn": "arn:made-up"}),
                              ("overrides", {"executionRoleArn": "arn:made-up"}),
+                             *(("overrides", {one: value}) for one, value in (("cpu", "4096"), ("memory", "8192"), ("ephemeralStorage", {"sizeInGiB": 100}), ("notKnownYet", 0))),
+                             *(("overrides", {"containerOverrides": [{"name": "restore", one: ["x"]}]}) for one in ("environment", "environmentFiles", "notKnownYet")),
+                             ("overrides", {"containerOverrides": [{"name": "beside"}]}),
                              ("attachments", [{"details": [{"name": "subnetId", "value": "subnet-made-up"}]}]),
                              ("attachments", [{"details": [{"name": "subnetId", "value": "subnet-other"}]}]),
                              ("startedAt", datetime.fromtimestamp(NOW - 5 * 3600, timezone.utc))]:

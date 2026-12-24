@@ -114,6 +114,14 @@ def definition_is(registered, program, settings, digest, role):
     return f"its container has no {missing[0]}" if missing or COMMANDS.get(program) is None else None
 
 
+def overridden(task, containers):
+    """Whether anything was given to a task at its start. A restore needs nothing, so whatever isn't known to be empty counts, a field that AWS
+    adds later too. What AWS says of an untouched task is each container's name, and nothing else of it."""
+    given = dict(task.get("overrides") or {})
+    listed = given.pop("containerOverrides", None) or []
+    return any(value not in (None, "", [], {}) for value in given.values()) or any(set(one) != {"name"} or one["name"] not in containers for one in listed)
+
+
 def accepted_lines(clients, settings, about):
     """The times a program was accepted, newest last, and whether it was taken back."""
     entries = sorted(i["entry"]["S"] for i in clients.dynamodb.query(

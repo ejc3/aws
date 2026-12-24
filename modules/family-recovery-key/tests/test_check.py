@@ -107,8 +107,26 @@ CLUSTERS = [f"arn:aws:ecs:{HERE}:cluster/{one}" for one in ("family-stage-restor
 RESTORE, APP = (f"arn:aws:ecs:{HERE}:task-definition/{one}:3" for one in ("family-stage-restore-keys", "family"))
 
 
-def definition(taskDefinition, role=None):
-    return {"taskDefinition": {"taskDefinitionArn": taskDefinition, "registeredAt": NOW, "taskRoleArn": role or f"{ROLES}{taskDefinition.split('/')[1].split(':')[0]}"}}
+DIGEST = "sha256:" + "0" * 64
+
+
+def container(family, **changed):
+    """As modules/family-restore-tasks registers it, and what AWS adds."""
+    return {"name": "restore", "image": f"111122223333.dkr.ecr.us-west-1.amazonaws.com/{family}@{DIGEST}", "essential": True, "command": ["serve"], "cpu": 0, "portMappings": [],
+            "mountPoints": [], "volumesFrom": [], "systemControls": [], "linuxParameters": {"initProcessEnabled": True}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
+            "environment": [{"name": "RESTORE_ENVIRONMENT", "value": "staging"}], **changed}
+
+
+def definition(taskDefinition, role=None, inside=None, **changed):
+    family = taskDefinition.split("/")[1].split(":")[0]
+    return {"taskDefinition": {"taskDefinitionArn": taskDefinition, "registeredAt": NOW, "taskRoleArn": role or f"{ROLES}{family}", "executionRoleArn": f"{ROLES}{'family-stage-restore' if 'restore' in family else 'family'}-execution",
+                               "networkMode": "awsvpc", "volumes": [], "containerDefinitions": [container(family, **(inside or {}))], **changed}}
+
+
+def running(task, **changed):
+    """A task as AWS tells of it when nothing was given at its start."""
+    return {"taskArn": task, "taskDefinitionArn": RESTORE if "restores" in task else APP, "launchType": "FARGATE", "startedAt": NOW, "containers": [{"name": "restore", "imageDigest": DIGEST}],
+            "overrides": {"containerOverrides": [{"name": "restore"}], "inferenceAcceleratorOverrides": []}, **changed}
 
 
 def standing(**changed):
@@ -120,7 +138,7 @@ def standing(**changed):
         "list_services": listed("serviceArns", family_stage_restores=[], family=[f"arn:aws:ecs:{HERE}:service/family/{n}" for n in range(12)]),
         "describe_services": lambda cluster, services: {"services": [{"serviceName": one.rsplit("/", 1)[1], "taskDefinition": APP, "deployments": [{"taskDefinition": APP}]} for one in services]} if len(services) <= 10 else None,
         "list_tasks": listed("taskArns", family_stage_restores=["task/family-stage-restores/1"], family=["task/family/2"]),
-        "describe_tasks": lambda cluster, tasks: {"tasks": [{"taskArn": one, "taskDefinitionArn": RESTORE if "restores" in one else APP} for one in tasks]},
+        "describe_tasks": lambda cluster, tasks: {"tasks": [running(one) for one in tasks]},
         "describe_task_definition": definition, "list_daemon_task_definitions": lambda status, nextToken=None: {"daemonTaskDefinitions": []},
         "describe_daemon_task_definition": {"daemonTaskDefinition": {}}, "describe_job_definitions": lambda status, nextToken=None: {"jobDefinitions": []}, **changed}
     return calls
@@ -235,9 +253,13 @@ class CheckTests(unittest.TestCase):
                 (said(MAIL, PHONE, stranger), "3 subscriptions"), (said(MAIL), "1 subscriptions"), (said(PHONE), "1 subscriptions"), (said(MAIL, MAIL), "2 subscriptions"), (said({**MAIL, "Endpoint": "other@example.invalid"}, PHONE), "to another address"),
                 (said(MAIL, {**PHONE, "Endpoint": PHONE["Endpoint"] + "2"}), "2 subscriptions"), (said({**MAIL, "SubscriptionArn": "PendingConfirmation"}, PHONE), "the email subscription isn't confirmed"),
                 ({"get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "false"}}}, "isn't confirmed so that only a signed request ends it"),
-                (kept(FilterPolicy='{"kind": ["x"]}'), "the email subscription drops messages or puts them somewhere else (FilterPolicy)"), (kept(FilterPolicy='{"kind": ["x"]}'), "the lambda subscription drops"),
+                (kept(FilterPolicy='{"kind": ["x"]}'), "the email subscription may drop messages or put them somewhere else (FilterPolicy)"), (kept(FilterPolicy='{"kind": ["x"]}'), "the lambda subscription may drop"),
                 (kept(RedrivePolicy='{"deadLetterTargetArn": "x"}'), "somewhere else (RedrivePolicy)"), (kept(ReplayPolicy='{"x": "y"}'), "somewhere else (ReplayPolicy)"),
-                ({"get_data_protection_policy": {"DataProtectionPolicy": '{"Name": "x"}'}}, "masks, stops or copies"), ({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, KmsMasterKeyId="x")}, "sealed with a key"),
+                (kept(DeliveryPolicy='{"x": "y"}'), "somewhere else (DeliveryPolicy)"), (kept(RawMessageDelivery="true"), "somewhere else (RawMessageDelivery)"), (kept(NotKnownYet="x"), "somewhere else (NotKnownYet)"),
+                *(({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, **{one: "x"})}, f"keeps or copies messages ({one})") for one in ("ArchivePolicy", "DeliveryPolicy", "LambdaFailureFeedbackRoleArn", "MaximumMessageSize", "NotKnownYet")),
+                *(({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, one: value}]}}, "doesn't just pass on") for one, value in (
+                    ("Input", "x"), ("InputPath", "$.x"), ("RoleArn", "x"), ("DeadLetterConfig", {"Arn": "x"}), ("RetryPolicy", {"MaximumRetryAttempts": 0}), ("NotKnownYet", "x"))),
+                ({"get_data_protection_policy": {"DataProtectionPolicy": '{"Name": "x"}'}}, "stops, keeps or copies messages (DataProtectionPolicy)"), ({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, KmsMasterKeyId="x")}, "sealed with a key"),
                 ({"get_topic_attributes": topic_policy(LETS_IN)}, "doesn't keep out everybody"), ({"get_topic_attributes": topic_policy(KEEPS_OUT)}, "others than its four event rules"),
                 ({"get_topic_attributes": out(Condition=LETS_IN["Condition"])}, "doesn't keep out everybody"), ({"get_topic_attributes": out(Principal={"AWS": "444455556666"})}, "doesn't keep out everybody"),
                 ({"get_topic_attributes": out(Condition={**KEEPS_OUT["Condition"], "StringEquals": {"aws:PrincipalAccount": "x"}})}, "doesn't keep out everybody"), ({"get_topic_attributes": out(Effect="Allow")}, "others than"),
@@ -248,17 +270,24 @@ class CheckTests(unittest.TestCase):
                 ({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, "InputTransformer": {"InputTemplate": "x"}}]}}, "family-stage-restore-taken: it doesn't just pass on"),
                 ({"list_targets_by_rule": {"Targets": []}}, "doesn't just pass on"),
                 *(({"describe_rule": lambda Name, more=more: is_rule(Name, **more)}, "family-stage-restore-attached: it is off, or tells of something else") for more in (
-                    {"State": "DISABLED"}, {"State": "ENABLED"}, {"EventPattern": None}, {"ScheduleExpression": "rate(1 day)"},
+                    {"State": "DISABLED"}, {"State": "ENABLED"}, {"EventPattern": None}, {"ScheduleExpression": "rate(1 day)"}, {"RoleArn": "x"}, {"ManagedBy": "x"}, {"NotKnownYet": "x"},
                     *({"EventPattern": json.dumps({k: v for k, v in check.patterns("family-stage", "111122223333")["attached"].items() if k != left})} for left in ("source", "account", "detail")),
                     {"EventPattern": json.dumps({**check.patterns("family-stage", "111122223333")["attached"], "source": ["aws.ecs", "example"]})}))):
-            code, text = run(aws(), other=beside(**changed))
-            self.assertEqual(code, 1, words)
-            self.assertIn(words, text)
-            self.assertNotIn("@", text)
+            with self.subTest(changed=words):
+                code, text = run(aws(), other=beside(**changed))
+                self.assertEqual(code, 1, words)
+                self.assertIn(words, text)
+                self.assertNotIn("@", text)
         # the same policy as AWS may give it back: one value with or without its list, in any order
         again = topic_policy({**KEEPS_OUT, "Sid": "x", "Principal": "*", "Action": ["SNS:Publish"]}, {**LETS_IN, "Condition": {"ArnEquals": {"aws:SourceArn": RULES[::-1]}}})
         self.assertEqual(run(aws(), other=beside(get_topic_attributes=again))[0], 0)
         self.assertEqual(run(aws(), other=beside(**kept(FilterPolicy="{}")))[0], 0)
+        # everything that AWS says where nothing was added
+        whole = {"Owner": "111122223333", "TopicArn": TOPIC, "EffectiveDeliveryPolicy": '{"http": {}}'}
+        self.assertEqual(run(aws(), other=beside(
+            get_topic_attributes=topic_policy(LETS_IN, KEEPS_OUT, **whole, DisplayName="", SubscriptionsConfirmed="2", SubscriptionsPending="0", SubscriptionsDeleted="0", TracingConfig="PassThrough"),
+            describe_rule=lambda Name: is_rule(Name, Arn="x", CreatedBy="111122223333", EventBusName="default", ResponseMetadata={"x": 1}),
+            **kept(**whole, Protocol="email", Endpoint="x", SubscriptionArn="x", SubscriptionPrincipal="x", RawMessageDelivery="false")))[0], 0)
         for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "get_data_protection_policy", "list_targets_by_rule"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
 
@@ -277,18 +306,47 @@ class CheckTests(unittest.TestCase):
             self.assertIn(words, said)
         def tasks(where, **more):
             """The one task of that cluster, with something else about it."""
-            return lambda cluster, tasks: {"tasks": [{"taskArn": one, "taskDefinitionArn": RESTORE if "restores" in one else APP, **(more if f"/{where}/" in one else {})} for one in tasks]}
+            return lambda cluster, tasks: {"tasks": [running(one, **(more if f"/{where}/" in one else {})) for one in tasks]}
 
         role = {"overrides": {"containerOverrides": [{"name": "x"}], "taskRoleArn": f"{ROLES}family-stage-restore-database"}}
-        for changed, words in ((tasks("family", **role), "a task outside the restores' cluster runs with a restore's role: family/2"), (tasks("family-stage-restores", **role), "was given another role at its start: family-stage-restores/1"),
-                               (tasks("family-stage-restores", overrides={"executionRoleArn": f"{ROLES}other"}), "was given another role"), (tasks("family-stage-restores", taskDefinitionArn=APP), "a task that is no restore runs in the restores' cluster")):
+        for changed, words in ((tasks("family", **role), "a task outside the restores' cluster runs with a restore's role: family/2"), (tasks("family-stage-restores", **role), "isn't as reviewed: family-stage-restores/1: something was given to it at its start"),
+                               (tasks("family-stage-restores", taskDefinitionArn=APP), "a task that is no restore runs in the restores' cluster")):
             code, said = run(aws(), other=beside(describe_tasks=changed))
             self.assertEqual(code, 1, words)
             self.assertIn(words, said)
+        # each field that a start can give today, and one of tomorrow, for the task and for its container
+        given = [{one: value} for one, value in (("taskRoleArn", f"{ROLES}other"), ("executionRoleArn", f"{ROLES}other"), ("cpu", "4096"), ("memory", "8192"), ("ephemeralStorage", {"sizeInGiB": 100}),
+                                                 ("inferenceAcceleratorOverrides", [{"deviceName": "x"}]), ("notKnownYet", 0))]
+        given += [{"containerOverrides": [{"name": "restore", one: value}]} for one, value in (
+            ("command", ["x"]), ("environment", [{"name": "X", "value": "x"}]), ("environmentFiles", [{"value": "x", "type": "s3"}]), ("cpu", 1), ("memory", 1), ("memoryReservation", 1),
+            ("resourceRequirements", [{"type": "GPU", "value": "1"}]), ("notKnownYet", False))]
+        given += [{"containerOverrides": [{"name": "beside"}]}, {"containerOverrides": [{"name": "restore"}, {"name": "restore", "command": ["x"]}]}]
+        for one in given:
+            with self.subTest(given=one):
+                code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", overrides=one)))
+                self.assertEqual((code, "something was given to it at its start" in said), (1, True))
+        for one in ({}, None, {"containerOverrides": []}):  # nothing at all is as good as the untouched task's
+            self.assertEqual(run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", overrides=one)))[0], 0, one)
+        for more, words in (({"launchType": "EC2"}, "on Fargate"), ({"launchType": None}, "on Fargate"), ({"containers": []}, "other containers"), ({"containers": [{"name": "restore"}]}, "not named by the accepted digest"),
+                            ({"containers": [{"name": "restore", "imageDigest": DIGEST}, {"name": "beside", "imageDigest": DIGEST}]}, "other containers"),
+                            ({"containers": [{"name": "restore", "imageDigest": "sha256:" + "1" * 64}]}, "not named by the accepted digest")):
+            with self.subTest(task=more):
+                code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", **more)))
+                self.assertEqual((code, words in said), (1, True), said)
+        # a definition of the right name that isn't the reviewed one, registered while nobody was kept from it
+        for more, words in (({"inside": {"command": ["x"]}}, "container's command"), ({"inside": {"environment": []}}, "container's environment"), ({"inside": {"image": f"example.invalid/x@{DIGEST}"}}, "from another place"),
+                            ({"inside": {"secrets": [{"name": "x"}]}}, "container's secrets"), ({"role": f"{ROLES}family-stage-restore-database"}, "another task role"), ({"executionRoleArn": f"{ROLES}other"}, "another execution role"),
+                            ({"volumes": [{"name": "x"}]}, "it has volumes"), ({"notKnownYet": "x"}, "a field that is not known")):
+            other_one = lambda taskDefinition, more=more: definition(taskDefinition, **(more if taskDefinition == RESTORE else {}))
+            with self.subTest(definition=more):
+                code, said = run(aws(), other=beside(describe_task_definition=other_one))
+                self.assertEqual((code, words in said), (1, True), said)
+        # the database's restore is registered in the same form
+        self.assertEqual(run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", taskDefinitionArn=RESTORE.replace("-keys", "-database"))))[0], 0)
         # a restore that is running is named by what AWS says of it, never by what its starter wrote, and is no finding
         code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", startedBy="example\nFOUND: x", startedAt=NOW)))
         self.assertEqual(code, 0)
-        self.assertIn("RUNNING: family-stage-restores/1, since 2027-01-05 00:00:00+00:00. Is it yours? The message about its start says who started it\n", said)
+        self.assertIn(f"RUNNING: family-stage-restores/1, since 2027-01-05 00:00:00+00:00, family-stage-restore-keys:3 with {DIGEST}. Is it yours, and is that the image you accepted? The message about its start says who started it\n", said)
         self.assertNotIn("FOUND", said)
         for name in standing():
             if name != "describe_daemon_task_definition":

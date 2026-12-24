@@ -109,9 +109,7 @@ def looked_at(clients, settings, task, approval, name, program):
         raise Refused("the task's containers are not the expected ones")
     if any(c.get("imageDigest") != approval["digest"]["S"] for c in containers):
         raise Refused("the task runs another image than the one approved")
-    overrides = task.get("overrides", {})
-    if overrides.get("taskRoleArn") or overrides.get("executionRoleArn") or any(
-            set(o) - {"name"} for o in overrides.get("containerOverrides", [])):
+    if approver.overridden(task, program["containers"]):
         raise Refused("something of the task was overridden at its start")
     subnets = [d["value"] for a in task.get("attachments", []) for d in a.get("details", []) if d.get("name") == "subnetId"]
     if not subnets or any(s not in settings["place"]["subnets"] for s in subnets):

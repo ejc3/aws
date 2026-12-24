@@ -12,9 +12,16 @@ key's ARN, the digests of the reviewed code by function, and each role as review
 Ends with 0 only if it could look at everything and found nothing.
 """
 import hashlib
+import importlib.util
 import json
+from pathlib import Path
 import re
 import sys
+
+# what a restore's task and its definition have to be is said in one place, by which the hand-out goes too
+spec = importlib.util.spec_from_file_location("family_recovery_key_approver", Path(__file__).resolve().parents[1] / "modules/family-recovery-key/approver.py")
+approver = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(approver)
 
 REGION = "us-west-1"
 FUNCTIONS = ("approver", "check", "handout", "phone")
@@ -38,6 +45,18 @@ PLAIN = {"Architectures", "CodeSha256", "CodeSize", "ConfigSha256", "Description
 # What the reviewed function doesn't have.
 NOT_OURS = {"AcceleratorConfig", "CapacityProviderConfig", "DeadLetterConfig", "DurableConfig", "FileSystemConfigs", "ImageConfigResponse", "KMSKeyArn",
             "MasterArn", "RuntimeConfig", "SigningJobArn", "SigningProfileVersionArn", "TenancyConfig"}
+
+# What AWS says of the restores' topic, a subscription to it, a rule that tells it something and that rule's target, where nothing was added.
+# Whatever else has a value isn't the reviewed one's, known or not.
+OF_THE_TOPIC = {"EffectiveDeliveryPolicy", "Owner", "Policy", "SignatureVersion", "SubscriptionsConfirmed", "SubscriptionsDeleted", "SubscriptionsPending", "TopicArn", "TracingConfig"}
+OF_A_SUBSCRIPTION = {"ConfirmationWasAuthenticated", "EffectiveDeliveryPolicy", "Endpoint", "FilterPolicyScope", "Owner", "PendingConfirmation", "Protocol", "SubscriptionArn",
+                     "SubscriptionPrincipal", "TopicArn"}
+OF_A_RULE = {"Arn", "CreatedBy", "Description", "EventBusName", "EventPattern", "Name", "ResponseMetadata", "State"}
+OF_A_TARGET = {"Arn", "Id"}
+
+
+def added(held, known):
+    return sorted(key for key, value in held.items() if key not in known and value not in (None, "", "{}", "false", [], {}))
 
 
 def pages(call, key, **asked):
@@ -151,17 +170,40 @@ def tokens(call, key, token="nextToken", **asked):
         more = {token: page[token]}
 
 
+def unlike(task, registered, name):
+    """What of a restore's running task isn't as reviewed, or None. That its image is the accepted one only a person can tell, by the digest."""
+    family, account = registered["taskDefinitionArn"].rsplit("/", 1)[1].split(":")[0], registered["taskDefinitionArn"].split(":")[4]
+    if approver.overridden(task, ["restore"]):
+        return "something was given to it at its start"
+    if task.get("launchType") != "FARGATE":
+        return "it doesn't run on Fargate"
+    containers = task.get("containers") or []
+    if [one.get("name") for one in containers] != ["restore"]:
+        return "it has other containers than the one"
+    digest = str(containers[0].get("imageDigest"))
+    # both restores are registered in the same form (modules/family-restore-tasks)
+    wrong = approver.definition_is(registered, "runner", {"environment": {"family-stage": "stage", "family-prod": "production"}[name]}, digest, f"arn:aws:iam::{account}:role/{family}")
+    if wrong:
+        return f"its definition is not the reviewed one: {wrong}"
+    if registered["containerDefinitions"][0]["image"] != f"{account}.dkr.ecr.{REGION}.amazonaws.com/{family}@{digest}":
+        return "its image is from another place"
+    return None
+
+
 def standing(aws, name, note=print):
     """What runs or could be started with a role of the restores and isn't a restore a person started: a service goes on by itself, a daemon
-    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones. A restore that is running is no finding, and is
-    named for the person at the screen: they know whether it's theirs."""
+    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones. A restore that is running just as
+    reviewed is no finding, and is named for the person at the screen: they know whether it's theirs."""
     ours, ecs, known, found = f"role/{name}-restore-", aws["ecs"], {}, []
     families = (f"{name}-restore-database", f"{name}-restore-keys")
 
-    def takes(definition):
+    def registered(definition):
         if definition not in known:
-            known[definition] = ours in json.dumps(ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"], default=str)
+            known[definition] = ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"]
         return known[definition]
+
+    def takes(definition):
+        return ours in json.dumps(registered(definition), default=str)
 
     def described(call, key, listed, size, **asked):
         for i in range(0, len(listed), size):
@@ -183,11 +225,12 @@ def standing(aws, name, note=print):
                     found.append(f"a task outside the restores' cluster runs with a restore's role: {which}")
             elif task["taskDefinitionArn"].rsplit("/", 1)[1].split(":")[0] not in families:
                 found.append(f"a task that is no restore runs in the restores' cluster: {which}")
-            elif given.get("taskRoleArn") or given.get("executionRoleArn"):
-                found.append(f"a restore's task was given another role at its start: {which}")
+            elif odd := unlike(task, registered(task["taskDefinitionArn"]), name):
+                found.append(f"a restore's task isn't as reviewed: {which}: {odd}")
             else:
                 # not startedBy: that is whatever its starter wrote
-                note(f"RUNNING: {which}, since {task.get('startedAt') or task.get('createdAt')}. Is it yours? The message about its start says who started it")
+                note(f"RUNNING: {which}, since {task.get('startedAt') or task.get('createdAt')}, {task['taskDefinitionArn'].rsplit('/', 1)[1]} with {task['containers'][0]['imageDigest']}. "
+                     "Is it yours, and is that the image you accepted? The message about its start says who started it")
     if not hasattr(ecs, "list_daemon_task_definitions"):
         raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
     for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):
@@ -232,13 +275,14 @@ def readers(aws, name, account, mail):
             found.append(f"the restores' topic: the {one['Protocol']} subscription isn't confirmed so that only a signed request ends it")
         # The functions say nothing beside the message, so a filter would drop every code and nobody would hear. A queue for what didn't
         # arrive would keep the codes.
-        kept = [key for key in ("FilterPolicy", "RedrivePolicy", "ReplayPolicy") if held.get(key) not in (None, "", "{}")]
+        kept = added(held, OF_A_SUBSCRIPTION)
         if kept:
-            found.append(f"the restores' topic: the {one['Protocol']} subscription drops messages or puts them somewhere else ({', '.join(kept)})")
+            found.append(f"the restores' topic: the {one['Protocol']} subscription may drop messages or put them somewhere else ({', '.join(kept)})")
     rules = [f"arn:aws:events:{REGION}:{account}:rule/{name}-restore-{tells}" for tells in TELLS]
     held = aws["sns"].get_topic_attributes(TopicArn=topic)["Attributes"]
-    if held.get("KmsMasterKeyId") or aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"):
-        found.append("the restores' topic: it is sealed with a key, or something masks, stops or copies messages by what they say")
+    more = added(held, OF_THE_TOPIC) + ["DataProtectionPolicy"] * bool(aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"))
+    if more:
+        found.append(f"the restores' topic: it is sealed with a key, or something changes, stops, keeps or copies messages ({', '.join(more)})")
     said = [plain(statement) for statement in json.loads(held["Policy"])["Statement"]]
     publishers = sorted(f"arn:aws:iam::{account}:role/{name}-recovery-{function}" for function in ("approver", "handout"))
     expected = [  # modules/family-restore-tasks, topic_policy
@@ -249,11 +293,11 @@ def readers(aws, name, account, mail):
         found.append("the restores' topic: its policy lets others than its four event rules in, or doesn't keep out everybody but the two functions")
     for tells, pattern in patterns(name, account).items():
         is_ = aws["events"].describe_rule(Name=f"{name}-restore-{tells}")
-        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or is_.get("ScheduleExpression") or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
+        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or added(is_, OF_A_RULE) or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
             found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one")
     for rule in rules:
         targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
-        if [one["Arn"] for one in targets] != [topic] or any(one.get(own) for one in targets for own in ("Input", "InputPath", "InputTransformer")):
+        if [one["Arn"] for one in targets] != [topic] or any(added(one, OF_A_TARGET) for one in targets):
             found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded")
     return found
 
