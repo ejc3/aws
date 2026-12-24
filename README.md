@@ -2825,8 +2825,8 @@ The MacBook also has one registered runner, `macbook-kidsports-1` in its `kidspo
 keepalive, test slots, coreaudiod check and microphone decision as the mini's VM from
 `scripts/mac-vm-setup.sh kidsports-ci --lan mac --simulator-slots` (over `ssh mac`, below). That is the only mode the script accepts
 for this VM: it reaches the VM through the MacBook's Tart with `TART_HOME=/Volumes/Scratch/.tart-kidsports`, and
-creates, restarts or registers nothing there. Add `mini` to a job's labels to require the mini. The Default runner group allows four private repositories, `dolphin-labs`,
-`dolphin-films`, `dolphin-maps` and `kid-sports-highlights`. A new repository needs access to the group before its labels can
+creates, restarts or registers nothing there. Add `mini` to a job's labels to require the mini. The Default runner group allows five private repositories, `dolphin-labs`,
+`dolphin-films`, `dolphin-maps`, `kid-sports-highlights` and `vail-ski-day`. A new repository needs access to the group before its labels can
 match. An organization runner administrator can grant access with
 `gh api -X PUT orgs/dolphin-labs-hq/actions/runner-groups/1/repositories/<repo-id>` and verify it with
 `gh api orgs/dolphin-labs-hq/actions/runner-groups/1/repositories --jq '.repositories[].full_name'`.
@@ -3924,10 +3924,10 @@ TestFlight uploads from nextjs-dev stay unavailable until it holds a key. Once, 
 
 Only administration, nextjs-dev's role, fcvm-metal-arm's instance (dev-server-role pinned by `ec2:SourceInstanceARN`,
 so fcvm-metal-x86 cannot), and the dedicated TestFlight upload roles can read it. Family and Costume use the
-workflow-specific roles described above. `dolphin-labs-testflight` and
-`kid-sports-highlights-testflight` each accept GitHub OIDC only from their own repository's
-`.github/workflows/testflight.yml` on `main`. The output `kid_sports_highlights_testflight` supplies that
-repository's three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has
+workflow-specific roles described above. `dolphin-labs-testflight`,
+`kid-sports-highlights-testflight` and `vail-ski-day-testflight` each accept GitHub OIDC only from their own repository's
+`.github/workflows/testflight.yml` on `main`. The outputs `kid_sports_highlights_testflight` and `vail_ski_day_testflight` supply those
+repositories' three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has
 sudo, so treat the key as readable by that whole box (accepted by the owner, 2026-10-17). Revoke it in App Store Connect
 and put a new one the same way to rotate.
 
