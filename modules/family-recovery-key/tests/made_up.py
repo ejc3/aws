@@ -82,6 +82,15 @@ class Tables:
             self.items[table][at] = copy.deepcopy(item)
 
 
+def headers(purpose, code, serial):
+    """A task's signed headers as far as their form goes; no signature is checked here."""
+    names = ";".join(("content-type", "host", "x-amz-date", *handout.OURS))
+    return {"content-type": "application/x-www-form-urlencoded", "x-amz-date": "20270105T120000Z",
+            "x-family-restore-function": "example-recovery-handout", "x-family-restore-purpose": purpose,
+            handout.REQUEST_HEADER: hashlib.sha256(f"{purpose}\n{code}".encode()).hexdigest(),
+            "authorization": f"AWS4-HMAC-SHA256 Credential=x, SignedHeaders={names}, Signature={serial}"}
+
+
 class Account:
     """What the functions call their clients."""
 
@@ -151,7 +160,6 @@ class Account:
     def ask(self, code, task=TASK, now=NOW, purpose="trial", settings=SETTINGS, who=None):
         """Asks for the session as `task`: the stand-in for the check that is not decided yet says who is calling."""
         self.asked = getattr(self, "asked", 0) + 1
-        signed = {handout.REQUEST_HEADER: hashlib.sha256(f"{purpose}\n{code}".encode()).hexdigest(),
-                  "authorization": f"made-up signature {self.asked}"}
+        signed = headers(purpose, code, self.asked)
         return handout.answer({"purpose": purpose, "code": code, "caller": signed}, "arn:made-up:function", settings, self, now,
                               who or (lambda *_: task), self.folder, lambda _line: None)

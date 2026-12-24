@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import json
 import unittest
 
-from made_up import Account, DEFINITION, DIGEST, NOW, OTHER, SETTINGS, TASK, handout
+from made_up import Account, DEFINITION, headers, DIGEST, NOW, OTHER, SETTINGS, TASK, handout
 import caller
 
 
@@ -179,11 +179,47 @@ class HandOutTests(unittest.TestCase):
 
     def test_another_code_cannot_be_put_to_a_signed_question(self):
         code = self.account.approve()
-        asked = {"purpose": "trial", "code": code, "caller": {handout.REQUEST_HEADER: "0" * 64}}
+        asked = {"purpose": "trial", "code": code, "caller": headers("trial", "ABCDEFGW", 1)}
         got = handout.answer(asked, "arn:made-up:function", SETTINGS, self.account, NOW, lambda *_: TASK, self.account.folder,
                              lambda _line: None)
         self.refused(got)
         self.assertEqual(self.account.dynamodb.items["uses"], {}, "and it spends nothing")
+
+    def test_only_the_signatures_headers_are_taken_and_ours_must_be_under_it(self):
+        code = self.account.approve()
+        good = headers("trial", code, 1)
+        unsigned = {**good, "authorization": good["authorization"].replace(";" + handout.REQUEST_HEADER, "")}
+        for bad in [unsigned, {**good, "host": "elsewhere.example"}, {**good, "x-amz-target": "x"}, {**good, "authorization": "none"},
+                    {k: v for k, v in good.items() if k != "x-family-restore-function"},
+                    {**good, "x-family-restore-purpose": "restore"}, "not headers"]:
+            got = handout.answer({"purpose": "trial", "code": code, "caller": bad}, "arn:made-up:function", SETTINGS, self.account,
+                                 NOW, lambda *_: TASK, self.account.folder, lambda _line: None)
+            self.refused(got)
+        self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_a_failure_after_the_use_is_written_spends_the_approval(self):
+        code = self.account.approve()
+        real = self.account.assume_role
+        self.account.assume_role = lambda **_: (_ for _ in ()).throw(RuntimeError("AWS is away"))
+        with self.assertRaises(RuntimeError):
+            self.account.ask(code)
+        self.account.assume_role = real
+        self.refused(self.account.ask(code), "spent")
+
+    def test_of_two_hand_outs_at_once_one_gets_the_session(self):
+        code = self.account.approve()
+        real, inner = self.account.publish, []
+
+        def meanwhile(message):
+            real(message)
+            if "being handed out" in message:
+                self.account.publish = real
+                inner.append(self.account.ask(code))
+
+        self.account.publish = meanwhile
+        outer = self.account.ask(code)
+        self.assertEqual((inner[0]["status"], outer["status"]), ("ok", "refused"))
+        self.assertEqual(len(self.account.assumed), 1)
 
     def test_the_real_check_of_who_calls_refuses_whatever_it_is_given(self):
         code = self.account.approve()

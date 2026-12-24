@@ -24,6 +24,17 @@ POLICY_MAX = 2048
 END = "@END@"
 # among the headers the task signs: the SHA-256 of what it asks for, so that nobody can put another code to its question
 REQUEST_HEADER = "x-family-restore-request"
+# the signature's headers and ours: nothing else is taken, and ours are under the signature
+OURS = ("x-family-restore-function", "x-family-restore-purpose", REQUEST_HEADER)
+TAKEN = frozenset(("authorization", "content-type", "x-amz-date", "x-amz-security-token", *OURS))
+
+
+def signed_request(headers):
+    """The task's headers, checked for their form before anything is made of them; who they name is caller.py's to say."""
+    if not isinstance(headers, dict) or not set(headers) <= TAKEN or not all(isinstance(v, str) for v in headers.values()):
+        return False
+    under = re.search(r"SignedHeaders=([a-z0-9;-]+),", headers.get("authorization", ""))
+    return bool(under) and all(name in headers and name in under.group(1).split(";") for name in OURS)
 
 
 class Refused(Exception):
@@ -133,7 +144,8 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     if purpose not in approver.PURPOSES or not isinstance(code, str) or not re.fullmatch(f"[{approver.ALPHABET}]{{8}}", code):
         raise Refused("the request does not read")
     asked = hashlib.sha256(f"{purpose}\n{code}".encode()).hexdigest()
-    if not isinstance(event["caller"], dict) or event["caller"].get(REQUEST_HEADER) != asked:
+    headers = event["caller"]
+    if not signed_request(headers) or headers[REQUEST_HEADER] != asked or headers["x-family-restore-purpose"] != purpose:
         raise Refused("what is asked for is not what was signed")
     try:
         arn = caller_task(event["caller"], purpose, function_arn, now)

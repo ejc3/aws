@@ -73,11 +73,19 @@ def image(event, settings, clients, now, entry):
     definition, digest = need(event, "definition", DEFINITION), need(event, "digest", DIGEST)
     if definition.split("/")[1].split(":")[0] != settings["programs"][program]["family"]:
         raise Refused("that definition is another program's")
+    about = image_about(program, definition, digest)
+    if entry == "accepted" and clients.dynamodb.get_item(
+            TableName=settings["approvals"], Key={"about": {"S": about}, "entry": {"S": "withdrawn"}}, ConsistentRead=True).get("Item"):
+        raise Refused("it was withdrawn, which is for good")
     word = "accepted" if entry == "accepted" else "withdrawn: it is never accepted again"
     clients.publish(f"Family recovery key ({settings['environment']}): a program was {word}.\n{program}\n{definition}\n{digest}")
+    line = {"about": {"S": about}, "entry": {"S": entry}, "made": {"N": str(int(now))}}
+    if entry == "accepted":
+        # written over when accepted again: what was accepted before the rules went on doesn't count after, and the owner says it anew
+        clients.dynamodb.put_item(TableName=settings["approvals"], Item=line)
+        return {"done": entry}
     try:
-        put_once(clients.dynamodb, settings["approvals"], {"about": {"S": image_about(program, definition, digest)}, "entry": {"S": entry},
-                                                      "made": {"N": str(int(now))}})
+        put_once(clients.dynamodb, settings["approvals"], line)
     except Exception as error:
         if clients.code_of(error) == "ConditionalCheckFailedException":
             raise Refused(f"it is {entry} already") from None

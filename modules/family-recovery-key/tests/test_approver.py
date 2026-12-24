@@ -39,7 +39,7 @@ class ApproverTests(unittest.TestCase):
         self.account.owner({"op": "withdraw", "program": "runner", "definition": DEFINITION, "digest": DIGEST})
         self.refused(event, "not accepted, or was withdrawn")
         # and it is never accepted again
-        with self.assertRaisesRegex(approver.Refused, "accepted already"):
+        with self.assertRaisesRegex(approver.Refused, "for good"):
             self.account.accept()
 
     def test_only_a_running_task_of_an_accepted_program_and_only_what_it_may_ask_for(self):
@@ -51,6 +51,12 @@ class ApproverTests(unittest.TestCase):
             self.refused({**event, **change}, why)
         self.account.tasks[TASK]["containers"][0]["imageDigest"] = "sha256:" + "1" * 64
         self.refused(event, "not accepted")
+
+    def test_the_owner_accepts_a_program_again_and_the_newer_time_counts(self):
+        self.account.accept(now=NOW - 7200)
+        self.account.accept(now=NOW - 60)
+        made, = [i["made"]["N"] for i in self.account.dynamodb.items["approvals"].values()]
+        self.assertEqual(int(made), int(NOW - 60))
 
     def test_nothing_is_written_if_the_message_is_not_taken(self):
         self.account.silent = True
