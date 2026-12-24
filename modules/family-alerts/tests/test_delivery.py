@@ -64,6 +64,7 @@ class AlarmTests(unittest.TestCase):
         # dolphin-labs apps/family/infra/modules/app/alarms.tf names them, and this repository can't read that one: a new alarm there is
         # added here too, and to the list in its own test.
         names = {"task-stopped", "deployment-failed", "cpu", "storage", "connections", "slot-lag", "wal-disk", "memory", "memory-sync",
+                 "sync-connections",
                  "code-not-sent", "push-refused"}
         said = {}
         for env in ("staging", "prod"):

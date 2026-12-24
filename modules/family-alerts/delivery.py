@@ -16,6 +16,7 @@ CATEGORIES = {
         ("task-stopped", "A server task stopped"),
         ("memory", "A server is over 60 percent of its memory"),
         ("memory-sync", "The sync server is over 60 percent of its memory"),
+        ("sync-connections", "The sync server is near the point for the next size: about 30 households are connected at once"),
         ("cpu", "The database has been over 80 percent busy for 15 minutes"),
         ("storage", "The database has under 4 GB of disk left. When the disk is full, nothing can be saved"),
         ("connections", "The database has nearly as many connections open as it allows"),
