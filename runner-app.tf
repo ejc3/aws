@@ -345,8 +345,10 @@ resource "aws_iam_role" "runner_app_lambda" {
 
 # The job host's own role. Jobs here run other people's code (every writer on the served repos,
 # and their dependencies), and anything on the host can use this role through IMDS. So it can do
-# exactly one thing: read and delete ITS OWN bootstrap credential, the parameter the controller
-# tagged with this instance's ARN. Not fcvm's github-runner-instance-role, which also carries SSM
+# exactly two things: read and delete ITS OWN bootstrap credential, the parameter the controller
+# tagged with this instance's ARN; and add a finished job's profile to one bucket of Dolphin's account
+# (dolphin-aws ci-profiles.tf, dolphin-labs#9830). It can't read, list, replace or delete a profile, so the worst
+# code run here can do with that is add false or junk ones, which go after 90 days. Not fcvm's github-runner-instance-role, which also carries SSM
 # agent connectivity, account-wide DescribeNetworkInterfaces, the session-audit bucket write and a
 # row in fcvm's registration table, and would pass on any grant later added for fcvm's runners.
 # The host needs nothing else: IPv6 is assigned at launch, and there is no SSM agent use.
@@ -406,6 +408,15 @@ resource "aws_iam_role_policy" "runner_app_instance" {
         Effect   = "Deny"
         Action   = ["ssm:GetParameters", "ssm:GetParameterHistory", "ssm:GetParametersByPath"]
         Resource = "*"
+      },
+      {
+        # Add, never replace: with If-None-Match S3 refuses a key that exists. The bucket's own policy denies every
+        # write without it, whoever makes it.
+        Sid       = "AddCiProfiles"
+        Effect    = "Allow"
+        Action    = "s3:PutObject"
+        Resource  = "arn:aws:s3:::dolphin-ci-profiles-${local.dolphin_account_id}/profiles/*"
+        Condition = { Null = { "s3:if-none-match" = "false" } }
       },
     ]
   })

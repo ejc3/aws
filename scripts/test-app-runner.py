@@ -4051,17 +4051,23 @@ class WiringTests(unittest.TestCase):
 
     def test_app_hosts_get_their_own_role_that_reads_only_their_own_credential(self):
         """App runners run outside code; fcvm's github-runner-role can write security records
-        and describe the fleet's ENIs. The app role's only Allow is the host's own credential."""
+        and describe the fleet's ENIs. The app role's Allows are the host's own credential, and adding a job's
+        profile to Dolphin's bucket (dolphin-labs#9830), which it can neither read nor replace."""
         policy = re.search(r'resource "aws_iam_role_policy" "runner_app_instance" \{.*?\n\}', APP_TF, re.S).group()
         allows = re.findall(r'Effect\s*=\s*"Allow"\s*\n\s*Action\s*=\s*(\[[^\]]*\]|"[^"]*")', policy)
-        self.assertEqual(allows, ['["ssm:GetParameter", "ssm:DeleteParameter"]'], allows)
+        self.assertEqual(allows, ['["ssm:GetParameter", "ssm:DeleteParameter"]', '"s3:PutObject"'], allows)
         allow = policy.split('Sid      = "ConsumeOwnBootstrapCredential"', 1)[1].split("},\n      {", 1)[0]
         self.assertIn("parameter/github-runner/bootstrap/*", allow)
         self.assertIn('"ssm:resourceTag/InstanceArn" = "$${ec2:SourceInstanceARN}"', allow)
         self.assertIn('"ec2:SourceInstanceARN" = "false"', allow)
         self.assertIn("DenyOtherBootstrapCredentials", policy)
         self.assertIn("DenyEveryOtherParameterPayload", policy)
-        self.assertNotRegex(policy, r"s3:|ec2:Describe|ssm:\*|\"\*\"\s*\n\s*Resource", "no S3, EC2 or wildcard actions")
+        self.assertNotRegex(policy, r"ec2:Describe|ssm:\*|s3:\*|\"\*\"\s*\n\s*Resource", "no EC2 or wildcard actions")
+        # One S3 action, under one prefix of one bucket, and only as a write that S3 refuses when the key exists.
+        self.assertEqual(re.findall(r'"(s3:[A-Za-z*]+)"', policy), ["s3:PutObject"])
+        profiles = policy.split('"AddCiProfiles"', 1)[1].split("\n      },", 1)[0]
+        self.assertIn('Resource  = "arn:aws:s3:::dolphin-ci-profiles-${local.dolphin_account_id}/profiles/*"', profiles)
+        self.assertIn('Condition = { Null = { "s3:if-none-match" = "false" } }', profiles)
         attachments = re.findall(r'resource "aws_iam_role_policy_attachment" "[^"]+" \{[^}]*runner_app_instance', APP_TF)
         self.assertEqual(attachments, [], "no managed policies on the app runner role")
         profile = re.search(r'resource "aws_iam_instance_profile" "runner_app" \{.*?\n\}', APP_TF, re.S).group()
