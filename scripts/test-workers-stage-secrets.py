@@ -421,6 +421,12 @@ class LoaderTests(unittest.TestCase):
             self.assertNotIn(secret, out)
             self.assertNotIn(secret, self.log.read_text())
 
+    def test_the_list_of_who_may_use_familys_mcp_is_never_loaded_into_a_worker(self):
+        r, out = self.run_loader("family-mcp-people", stage_json=json.dumps({"FAMILY_MCP_ALLOWED": "ann@example.com"}), managed_json=None)
+        self.assertEqual(r.returncode, 2, out)
+        self.assertNotIn("ann@example.com", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
     def test_family_mcp_refuses_a_missing_name_or_a_var_before_cloudflare(self):
         for name in sorted(self.FAMILY_MCP):
             partial = {k: v for k, v in self.FAMILY_MCP.items() if k != name} | {"OTHER": "value"}

@@ -451,7 +451,7 @@ and from answering for a person. Until both are live there, `remote_mcp` stays o
    `constellation/nonprod/family-service` in the Family account, lets the API's task read it, and restarts the API. Nobody else
    gets a right there: the jumpbox writes that container and cannot read it. Until step 3, `/healthz` says
    `"remoteMcp":"misconfigured"`, the server would let nobody in, and everything else works as before.
-3. Give the API the Worker's secret and the list, with **only the checking account on it for now**:
+3. Give the API the Worker's secret and the list, with **only the checking account on it for now** (one person, once):
 
    ```bash
    scripts/family-mcp-stage-list.py start
@@ -475,7 +475,8 @@ and from answering for a person. Until both are live there, `remote_mcp` stays o
    ```
 
 **To take someone off:** `scripts/family-mcp-stage-list.py remove`. It fails, and says so, if the address was not on the list.
-If it says that Family's API may still go by the old list, run `scripts/family-mcp-stage-list.py send` until it works.
+If it says that Family's API may still go by the old list, or is stopped halfway, run `scripts/family-mcp-stage-list.py send`
+until it works, then the same command again: it must say that the address is not on the list.
 Their access stops within 30 seconds, open streams included, and a connection used after that is ended for good. One that
 nobody uses meanwhile stays for up to 30 days and would work again if they were put back.
 

@@ -28,6 +28,7 @@ set -euo pipefail
 
 SITE=${1:?usage: workers-stage-secrets.sh SITE}
 [[ "$SITE" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "not a site name: $SITE" >&2; exit 2; }
+[[ "$SITE" != family-mcp-people ]] || { echo "family-mcp-people is who may use that server, never a Worker's: scripts/family-mcp-stage-list.py keeps it" >&2; exit 2; }
 WORKER="$SITE-stage"
 ACCOUNT_ID=12ea67fb7ced068de03f35c22688e436
 

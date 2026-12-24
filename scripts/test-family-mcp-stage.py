@@ -75,6 +75,7 @@ class GateTests(unittest.TestCase):
             self.assertIn("depends_on = [cloudflare_workers_custom_domain.family_mcp_stage]", body)
         app = block(TF, 'resource "cloudflare_zero_trust_access_application"', "family_mcp_stage_public")
         self.assertIn("domain     = local.family_mcp_stage_hostname", app)
+        self.assertEqual(re.findall(r"\buri = (\S+)", app), ["local.family_mcp_stage_hostname"])
         self.assertRegex(TF, r'(?m)^  family_mcp_stage_hostname = "family-mcp-stage\.dolphin-labs\.dev"$')
 
     def test_the_kv_namespace_is_kept_and_its_id_goes_to_the_main_only_deploy_environment(self):
@@ -123,7 +124,11 @@ class ContainerTests(unittest.TestCase):
         self.assertIn('Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]', pol)
         self.assertIn('ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals }', pol)
         self.assertIn("block_public_policy = true", pol)
-        self.assertNotRegex(TF, r'aws_secretsmanager_secret_version" "family_mcp_stage_people')
+        for line in ("secret_arn = ", "Resource  = "):
+            self.assertIn(line + "aws_secretsmanager_secret.family_mcp_stage_people[0].arn", pol)
+        # No version of it is Terraform's, under whatever name: that would put the list in its state.
+        for body in re.findall(r'(?ms)^resource "aws_secretsmanager_secret_version" .*?^}', code(TF)):
+            self.assertNotIn("family_mcp_stage_people", body)
         # The script that keeps it is the one that names it, and no role is given a right to read Family's copy.
         self.assertIn('SETTINGS = "workers-stage/family-mcp-people"', (ROOT / "scripts/family-mcp-stage-list.py").read_text())
 

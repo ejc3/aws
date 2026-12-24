@@ -22,6 +22,7 @@ import getpass
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -36,15 +37,23 @@ WAITING = "FAMILYLISTWAITING"
 # As Family's API reads them (dolphin-labs apps/family/server/src/family/remote-gate.ts).
 ADDRESS = re.compile(r"[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+", re.I | re.A)
 SECRET = re.compile(r"[A-Za-z0-9]{32,}")
+# AWS's own word that it did not make a change. Anything else (no answer, a fault of theirs) leaves that open.
+REFUSED = re.compile(r"\((AccessDenied|InvalidParameter|InvalidRequest|ResourceNotFound|LimitExceeded)(Exception)?\)")
 
 
 class Stop(Exception):
     pass
 
 
+class Same(Stop):
+    """The list is so already. It is sent all the same: a change made before may not have got to Family's API."""
+
+
 def aws(args, env=None, stdin=None):
     """An aws command's output. What it was given on stdin is never repeated, whatever goes wrong."""
-    done = subprocess.run(["aws", *args], input=stdin, capture_output=True, text=True, env={**os.environ, **(env or {})})
+    # In the Family account nothing but the session: a profile that is set here means this account.
+    ours = {k: v for k, v in os.environ.items() if not (env and k in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"))}
+    done = subprocess.run(["aws", *args], input=stdin, capture_output=True, text=True, env={**ours, **(env or {})})
     if done.returncode:
         raise Stop(f"aws {args[0]} {args[1]}: {done.stderr.strip() or 'failed'}")
     return done.stdout
@@ -101,31 +110,47 @@ def write(env, now, over):
         raise Stop("an entry of the list is not an address: nothing was written")
     whole = {**now, "FAMILY_MCP_ALLOWED": ",".join(listed) or NOBODY}
     on = ["--region", REGION, "--secret-id", SETTINGS]
+    text = json.dumps(whole)
     new = aws(["secretsmanager", "put-secret-value", *on, "--secret-string", "file:///dev/stdin", *(["--version-stages", WAITING]
-              if over else []), "--query", "VersionId", "--output", "text"], None, json.dumps(whole)).strip()
+              if over else []), "--query", "VersionId", "--output", "text"], None, text).strip()
     if over:
         # AWS refuses this unless `over` is still the current one.
         try:
             aws(["secretsmanager", "update-secret-version-stage", *on, "--version-stage", "AWSCURRENT", "--move-to-version-id",
                  new, "--remove-from-version-id", over])
         except Stop as e:
-            raise Stop(f"NOTHING WAS CHANGED: somebody else may have changed it meanwhile. Run it again. ({e})")
-    send(env)
+            if REFUSED.search(str(e)):
+                raise Stop(f"NOTHING WAS CHANGED: somebody else may have changed it meanwhile. Run it again. ({e})")
+            # No answer is no refusal: it may have been made.
+            if settings()[1] != new:
+                raise Stop(f"IT IS NOT KNOWN WHETHER THIS WAS CHANGED: run send, then the same command again. ({e})")
+    send(env, (text, new), over)
     n = len(listed)
     print(f"Written. {'Nobody is' if n == 0 else '1 address is' if n == 1 else f'{n} addresses are'} on the list; it counts within 30 seconds.")
 
 
-def send(env):
-    """The settings, whole, to Family's API: again when somebody changed them meanwhile, so the last word there is the last here."""
+def kept():
+    now, version = settings()
+    if not version:
+        raise Stop("there are no settings yet: start first")
+    return json.dumps(now), version
+
+
+def send(env, just=None, over=None):
+    """The settings, whole, to Family's API: `just` as they were written, in place of the version `over`, or else as they are
+    kept; and again when somebody changed them meanwhile, so the last word there is the last here. What was changed a moment
+    ago can still read as it was before, so a version known to be older is never taken for somebody's change."""
     try:
+        text, version = just or kept()
+        older = {over}
         while True:
-            now, version = settings()
-            if not version:
-                raise Stop("there are no settings yet: start first")
             aws(["secretsmanager", "put-secret-value", "--region", REGION, "--secret-id", FAMILYS, "--secret-string",
-                 "file:///dev/stdin", "--query", "VersionId", "--output", "text"], env, json.dumps(now))
-            if settings()[1] == version:
+                 "file:///dev/stdin", "--query", "VersionId", "--output", "text"], env, text)
+            theirs, latest = kept()
+            if latest == version or latest in older:
                 return
+            older.add(version)
+            text, version = theirs, latest
     except Stop as e:
         raise Stop(f"FAMILY'S API MAY STILL GO BY THE OLD LIST: run send until it works. ({e})")
 
@@ -146,7 +171,8 @@ def checking():
 
 def start(env):
     if settings()[1]:
-        raise Stop("there are settings already, and this would start the list anew: use add, remove or secret")
+        send(env)
+        raise Same("there are settings already, and this would start the list anew: use add, remove or secret")
     write(env, {"FAMILY_SERVICE_SECRET": read(WORKER)[0].get("FAMILY_SERVICE_SECRET"), "FAMILY_MCP_ALLOWED": [checking()]}, None)
 
 
@@ -154,7 +180,12 @@ def changed(env, change, listed=people):
     now, version = settings()
     if not version:
         raise Stop("there are no settings yet: start first")
-    write(env, change(now, listed(now.get("FAMILY_MCP_ALLOWED"))), version)
+    try:
+        after = change(now, listed(now.get("FAMILY_MCP_ALLOWED")))
+    except Same as e:
+        send(env)
+        raise Same(f"{e}. The list as it is was sent to Family's API again")
+    write(env, after, version)
 
 
 def add(env):
@@ -168,7 +199,7 @@ def check(env):
 def put(env, who):
     def change(now, listed):
         if who.lower() in [a.lower() for a in listed]:
-            raise Stop("that address is on the list already: nothing was written")
+            raise Same("that address is on the list already: nobody was added")
         return {**now, "FAMILY_MCP_ALLOWED": [*listed, who]}
     changed(env, change)
 
@@ -179,7 +210,7 @@ def remove(env):
     def change(now, listed):
         left = [a for a in listed if a.lower() != who.lower()]
         if len(left) == len(listed):
-            raise Stop("THAT ADDRESS IS NOT ON THE LIST: nobody was taken off")
+            raise Same("THAT ADDRESS IS NOT ON THE LIST: nobody was taken off")
         return {**now, "FAMILY_MCP_ALLOWED": left}
     changed(env, change)
 
@@ -200,10 +231,15 @@ def main(argv):
     if len(argv) != 1 or argv[0] not in COMMANDS:
         print(__doc__, file=sys.stderr)
         return 2
+    # A connection to the jumpbox that ends does not end a change halfway.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
         COMMANDS[argv[0]](family())
     except Stop as e:
         print(f"family-mcp-stage-list: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("family-mcp-stage-list: STOPPED HALFWAY, PERHAPS: run send, then the same command again", file=sys.stderr)
         return 1
     return 0
 

@@ -27,7 +27,7 @@ if args[:2] == ["sts", "assume-role"]:
 arg = lambda name: args[args.index(name) + 1] if name in args else None
 name = arg("--secret-id")
 here = name == "constellation/nonprod/family-service"
-if here != (os.environ.get("AWS_ACCESS_KEY_ID") == "in-family"):
+if here != (os.environ.get("AWS_ACCESS_KEY_ID") == "in-family") or here and "AWS_PROFILE" in os.environ:
     sys.exit("AccessDeniedException: the wrong account")
 if os.environ.get("REFUSE") == args[1] or here and os.environ.get("REFUSE") == "familys":
     sys.exit("An error occurred (AccessDeniedException)")
@@ -39,7 +39,7 @@ if args[1] == "get-secret-value":
     if not os.path.exists(path):
         sys.exit("An error occurred (ResourceNotFoundException): Secrets Manager can't find the specified secret"
                  + (" value for staging label: AWSCURRENT" if os.environ.get("CONTAINER", "yes") == "yes" else "."))
-    said = json.load(open(path))
+    said = json.load(open(root + "/stale" if kept and os.path.exists(root + "/stale") else path))
     if said["value"] == "DENIED":
         sys.exit("An error occurred (AccessDeniedException)")
     print(json.dumps(said))
@@ -53,9 +53,15 @@ elif args[1] == "put-secret-value":
         open(root + "/later", "w").close()
         json.dump({"value": os.environ["LATER"], "version": "theirs"}, open(root + "/workers-stage_family-mcp-people", "w"))
 elif args[1] == "update-secret-version-stage":
+    if os.environ.get("LOST") == "before":
+        sys.exit("Could not connect to the endpoint URL")
     if json.load(open(path))["version"] != arg("--remove-from-version-id") or arg("--version-stage") != "AWSCURRENT":
         sys.exit("An error occurred (InvalidParameterException): the staging label is attached to another version")
+    if os.environ.get("STALE"):  # for a while, reads answer as before
+        json.dump(json.load(open(path)), open(root + "/stale", "w"))
     os.replace(path + "." + arg("--move-to-version-id"), path)
+    if os.environ.get("LOST") == "after":
+        sys.exit("Read timeout on endpoint URL")
 '''
 
 
@@ -172,6 +178,36 @@ class ListTests(unittest.TestCase):
         self.run_it("send")
         self.assertEqual(self.now(FAMILYS), kept)
 
+    def test_a_read_that_still_answers_as_before_never_sends_the_old_list(self):
+        self.have(f"{CHECK},{ANN}")
+        self.run_it("remove", ANN, STALE="yes")
+        self.assertEqual(self.now(FAMILYS)["FAMILY_MCP_ALLOWED"], CHECK)
+
+    def test_the_same_command_again_sends_what_did_not_get_there(self):
+        self.have(f"{CHECK},{ANN}")
+        self.run_it("send")
+        for command, typed, there in (("remove", ANN, CHECK), ("add", BO, f"{CHECK},{BO}")):
+            env = {"PATH": f"{self.root}:{os.environ['PATH']}", "FAKE": str(self.root), "HOME": str(self.root), "REFUSE": "familys"}
+            self.assertEqual(subprocess.run([sys.executable, "-B", str(SCRIPT), command], input=typed, capture_output=True, text=True, env=env).returncode, 1)
+            self.assertNotEqual(self.now(FAMILYS)["FAMILY_MCP_ALLOWED"], there)
+            self.assertIn("sent to Family's API again", self.run_it(command, typed, ok=False))
+            self.assertEqual(self.now(FAMILYS)["FAMILY_MCP_ALLOWED"], there)
+        self.put(FAMILYS, "old")
+        self.run_it("start", ok=False)
+        self.assertEqual(self.now(FAMILYS), self.now())
+
+    def test_a_change_whose_answer_was_lost_is_never_said_to_be_none(self):
+        self.have(f"{CHECK},{ANN}")
+        self.run_it("remove", ANN, LOST="after")
+        self.assertEqual(self.now(FAMILYS)["FAMILY_MCP_ALLOWED"], CHECK)
+        said = self.run_it("add", BO, ok=False, LOST="before")
+        self.assertIn("NOT KNOWN", said)
+        self.assertNotIn("NOTHING WAS CHANGED", said)
+
+    def test_a_profile_set_here_is_not_used_in_the_family_account(self):
+        self.have(CHECK)
+        self.run_it("send", AWS_PROFILE="mine", AWS_DEFAULT_PROFILE="mine")
+
     def test_the_last_change_here_is_the_last_there_when_two_are_sent_at_once(self):
         self.have(f"{CHECK},{ANN}")
         theirs = {"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": CHECK}
@@ -224,7 +260,7 @@ class ListTests(unittest.TestCase):
         listing = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(listing)
         with mock.patch.object(listing.sys, "stdin", mock.Mock(isatty=lambda: True)):
-            for said, right in (([ANN, ANN], True), ([ANN, "ann@exmaple.com"], False)):
+            for said, right in (([ANN, ANN], True), ([ANN, "anne@example.com"], False)):
                 with mock.patch.object(listing.getpass, "getpass", side_effect=said):
                     if right:
                         self.assertEqual(listing.address(twice=True), ANN)

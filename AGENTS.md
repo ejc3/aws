@@ -2402,8 +2402,9 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   `cloudflare-deploy` environment, and each deploy is checked with staging's checking account (`family-stage-check-account.tf`).
   The Worker's one secret is `workers-stage/family-mcp` (administration only, Terraform's), loaded by
   `scripts/workers-stage-secrets.sh family-mcp`. The API's settings, the list among them, are
-  `constellation/nonprod/family-service` in the Family account, changed only with `scripts/family-mcp-stage-list.py` on a
-  jumpbox. Two switches, both false:
+  `constellation/nonprod/family-service` in the Family account. `scripts/family-mcp-stage-list.py`, on a jumpbox, keeps them in
+  `workers-stage/family-mcp-people` (administration only) and writes them there whole; no role here may read Family's copy.
+  Two switches, both false:
   `family_mcp_stage_enabled` (everything but routing) and then `family_mcp_stage_routed` (the hostname
   `family-mcp-stage.dolphin-labs.dev`, its exact-host bypass, then the address for the deploy workflow). Only the checking
   account is on the list until the check from outside has passed; who is added after is the owner's word. The order is in
