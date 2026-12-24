@@ -210,7 +210,16 @@ OWNER=$(cfg --arg u "$U" '.users[$u].owner')
 ET_PORT=$(cfg --arg u "$U" '.eternal_terminal.ports[$u] // (if .eternal_terminal.user == $u then .eternal_terminal.port else empty end) // empty')
 if [ -n "$ET_PORT" ]; then
   ET_URL=$(cfg '.eternal_terminal.url'); ET_SHA=$(cfg '.eternal_terminal.sha256'); ET_NEW=0
-  apt-get install -y -q libprotobuf32t64 libsodium23 >/dev/null 2>&1 || warn "Eternal Terminal runtime libraries failed"
+  ET_MISSING=$(for p in libprotobuf32t64 libsodium23; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || echo "$p"; done)
+  if [ -n "$ET_MISSING" ]; then
+    apt-get update -q >/dev/null 2>&1 || warn "apt-get update failed"
+    # shellcheck disable=SC2086 # a list of package names on purpose
+    if apt-get install -y -q --no-install-recommends $ET_MISSING >/dev/null 2>&1; then
+      ET_NEW=1
+    else
+      warn "Eternal Terminal runtime libraries failed"
+    fi
+  fi
   if ! [ -f /usr/local/lib/et-installed ] || [ "$(cat /usr/local/lib/et-installed)" != "$ET_SHA" ]; then
     ET_TMP=$(mktemp -d)
     if curl -fsSL --retry 3 "$ET_URL" -o "$ET_TMP/et.tgz" && echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c - >/dev/null 2>&1 \
