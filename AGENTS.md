@@ -2856,11 +2856,17 @@ another bypass actor: the queue's gates trust a batch because the App pushed it.
 
 - It is the one ruleset Terraform manages. `main-pr-required` on the same repository is not in Terraform, on purpose:
   dolphin-labs' `tools/ci-controller-rollback.sh` writes it in an emergency, and the next apply here would undo that.
-- **The queue's App may merge past `main-pr-required`** (its one bypass actor, for pull requests). That comes off with
-  `scripts/dolphin-labs-main-bypass.py off --apply`, once the owner has said yes, and back with `on --apply`: seconds,
-  nothing to deploy. Without `--apply` it only says what would change. It is run on the jumpbox. Put it back when
-  batches are green and GitHub still refuses them, or when the CI controller is down and an open batch has to land.
-- It goes through the administration agent's GitHub App (`github.dolphin_labs_ci`), which needs the repository's
+- **The queue's App may merge past `main-pr-required`** (its one bypass actor, for pull requests). The owner said yes to
+  ending that (2026-12-24), on trial and with a way back. Only the jumpbox does it, from its issue here, signed in as
+  an administrator of dolphin-labs:
+  `scripts/dolphin-labs-main-bypass.py off --apply --for 60m --issue N`. The script watches the queue's landings and
+  puts the bypass back by itself unless at least three batches landed with green checks and none was held up. A trial
+  whose process died is put back by `settle --issue N`, which the PR watch runs. By hand, at any time:
+  `on --apply`, when batches are green and GitHub still refuses them, or when the CI controller is down and an open
+  batch has to land. `refused` means that nothing was changed; `THE CHANGE WAS SENT` means look before anything else.
+  A rollback of the CI controller (`tools/ci-controller-rollback.sh` in dolphin-labs) writes a saved copy of the ruleset
+  and can bring the bypass back with it.
+- `merge-queue-batches` goes through the administration agent's GitHub App (`github.dolphin_labs_ci`), which needs the repository's
   Administration write for it, as it does for the environments it manages.
 - A batch branch the queue left behind can be deleted only with the App's token; the queue deletes a closed batch's
   itself.
