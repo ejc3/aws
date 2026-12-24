@@ -42,7 +42,7 @@ class PlaceTests(unittest.TestCase):
     def test_family_s_account_holds_a_recipient_s_verification_and_nothing_else(self):
         found = re.findall(r'^resource "(\w+)" "\w+" \{\n(?:(?!^\}).)*?provider\s*=\s*aws\.family\b', code(INBOX), re.M | re.S)
         self.assertEqual(found, ["aws_sesv2_email_identity", "aws_sesv2_email_identity_policy"])
-        self.assertNotRegex(code(INBOX), r'resource "aws_iam_|family_github|role/')
+        self.assertNotRegex(code(INBOX), r'resource "aws_iam_|family_github|family_account\.account_id\}:role/')
 
     def test_nothing_sends_from_the_domain(self):
         [policy] = blocks(code(INBOX), 'resource "aws_sesv2_email_identity_policy"')
@@ -73,6 +73,19 @@ class PlaceTests(unittest.TestCase):
                       if "aws_iam_openid_connect_provider.github_staging" in line)
         self.assertEqual([(name, line.split("=")[0].strip()) for name, line in uses],
                          [("dev-staging-bootstrap.tf", "Principal"), ("family-stage-test-inbox.tf", "oidc_provider_arn")])
+
+    def test_the_reader_can_only_read_its_bucket_and_is_watched(self):
+        module = code(MODULE)
+        self.assertRegex(module, r"permissions_boundary\s*=\s*aws_iam_policy\.reader_most\.arn")
+        self.assertIn("role/family-stage-test-inbox-reader", code(INBOX))
+        monitoring = FILES[ROOT / "security-monitoring.tf"]
+        staging = blocks(monitoring, r'module "security_staging_\w+"')
+        self.assertEqual(len(staging), 17)  # every region the account is watched in
+        for block in staging:
+            self.assertRegex(block, r"watched_role_arns\s*=\s*local\.security_watched_staging_roles")
+        region = FILES[ROOT / "modules/security-region/main.tf"]
+        [rule] = blocks(region, 'resource "aws_cloudwatch_event_rule" "watched_role"')
+        self.assertIn("ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS", rule)
 
     def test_family_s_daily_look_reads_family_s_accounts_only(self):
         [readers] = re.findall(r"^  family_watch_mail_readers = \{\n(.*?)^  \}", code(WATCH), re.M | re.S)

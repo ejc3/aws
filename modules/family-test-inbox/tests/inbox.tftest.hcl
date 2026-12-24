@@ -28,6 +28,7 @@ run "the_filter_is_asked_first_and_waited_for" {
       aws_s3_bucket_lifecycle_configuration.mail,
       aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
+      aws_iam_policy.reader_most,
     ]
   }
 
@@ -73,7 +74,18 @@ run "one_job_reads_and_nobody_else" {
       aws_s3_bucket_lifecycle_configuration.mail,
       aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
+      aws_iam_policy.reader_most,
     ]
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.reader_most.policy).Statement == jsondecode(jsonencode([
+      { Effect = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::family-stage-test-inbox-111122223333" },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:DeleteObject"], Resource = "arn:aws:s3:::family-stage-test-inbox-111122223333/*" },
+      { Effect = "Deny", NotAction = ["s3:ListBucket", "s3:GetObject", "s3:DeleteObject"], Resource = "*" },
+      { Effect = "Deny", Action = "s3:*", NotResource = ["arn:aws:s3:::family-stage-test-inbox-111122223333", "arn:aws:s3:::family-stage-test-inbox-111122223333/*"] },
+    ]))
+    error_message = "The reader's boundary allows three calls on the one bucket and denies everything else."
   }
 
   assert {
@@ -150,6 +162,7 @@ run "a_reader_on_a_branch_is_refused" {
       aws_s3_bucket_lifecycle_configuration.mail,
       aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
+      aws_iam_policy.reader_most,
     ]
   }
   variables {
@@ -171,6 +184,7 @@ run "a_sender_at_the_inbox_itself_is_refused" {
       aws_s3_bucket_lifecycle_configuration.mail,
       aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
+      aws_iam_policy.reader_most,
     ]
   }
   variables {

@@ -37,6 +37,12 @@ locals {
     environment = "family-stage-test-inbox"
     sender      = "${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"
   }
+  # The check's reader has one job in one bucket. Any management call it makes in any region, refused ones too, reaches the
+  # owner's security alerts (modules/security-region). Calls on objects aren't management events, so no rule sees those:
+  # its permissions boundary is what refuses them outside its bucket.
+  security_watched_staging_roles = local.family_stage_test_inbox.enabled ? [
+    "arn:aws:iam::${aws_organizations_account.dev_staging[0].id}:role/family-stage-test-inbox-reader",
+  ] : []
 }
 
 module "family_stage_test_inbox" {

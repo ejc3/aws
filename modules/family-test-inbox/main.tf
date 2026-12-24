@@ -301,7 +301,24 @@ resource "aws_s3_bucket_policy" "mail" {
 # The reader ------------------------------------------------------------------------------------------------------------
 
 # TRUST: one workflow file on main, in one GitHub environment, for an hour at a time.
+# The most the role can ever do, whatever is added to it later or granted to it elsewhere: these three calls on this
+# bucket. Denied outright, not merely left out, so that no resource's own policy can add to it.
+resource "aws_iam_policy" "reader_most" {
+  name = "${var.name}-reader-most"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = "s3:ListBucket", Resource = local.bucket_arn },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:DeleteObject"], Resource = "${local.bucket_arn}/*" },
+      { Effect = "Deny", NotAction = ["s3:ListBucket", "s3:GetObject", "s3:DeleteObject"], Resource = "*" },
+      { Effect = "Deny", Action = "s3:*", NotResource = [local.bucket_arn, "${local.bucket_arn}/*"] },
+    ]
+  })
+  tags = local.tags
+}
+
 resource "aws_iam_role" "reader" {
+  permissions_boundary = aws_iam_policy.reader_most.arn
   name                 = "${var.name}-reader"
   max_session_duration = 3600
   assume_role_policy = jsonencode({

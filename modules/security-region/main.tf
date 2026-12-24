@@ -22,6 +22,12 @@ variable "extra_daily_resource_types" {
 }
 # false: no EventBridge forwarding (no rules, targets or DLQ). The Dolphin account uses it: nothing there may write into
 # the admin account, so its findings reach the admin account as GuardDuty and Security Hub administrator instead.
+variable "watched_role_arns" {
+  type        = list(string)
+  default     = []
+  description = "Roles that have one narrow job: every management call one of them makes, allowed or refused, is forwarded."
+}
+
 variable "forward_findings" {
   type    = bool
   default = true
@@ -215,6 +221,29 @@ resource "aws_cloudwatch_event_rule" "findings" {
       error_message = "Security event patterns must fit the default 2,048-character regional quota."
     }
   }
+}
+
+resource "aws_cloudwatch_event_rule" "watched_role" {
+  count       = var.forward_findings && length(var.watched_role_arns) > 0 ? 1 : 0
+  name        = "security-forward-watched-role"
+  description = "A role with one narrow job made a management call"
+  # GetCallerIdentity is what signing in does, and no policy can refuse it.
+  event_pattern = jsonencode({
+    detail-type = ["AWS API Call via CloudTrail"]
+    detail = {
+      userIdentity = { sessionContext = { sessionIssuer = { arn = var.watched_role_arns } } }
+      eventName    = [{ anything-but = ["GetCallerIdentity"] }]
+    }
+  })
+  state = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS" # reads too
+}
+
+resource "aws_cloudwatch_event_target" "watched_role" {
+  count     = length(aws_cloudwatch_event_rule.watched_role)
+  rule      = aws_cloudwatch_event_rule.watched_role[0].name
+  target_id = "central-security-alerts"
+  arn       = var.central_event_bus_arn
+  role_arn  = var.forwarding_role_arn
 }
 
 resource "aws_cloudwatch_event_target" "central" {
