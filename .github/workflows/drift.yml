@@ -132,10 +132,24 @@ jobs:
       - name: "Family key copies: who may write, read, delete or keep a copy (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-copies.py
 
+      - name: "Family key copies: the purge ends each one on time, and the watcher sees it when it doesn't"
+        run: python3 -S -B modules/family-key-copies/tests/test_ending.py
+
       - name: "Family key copies: mocked plans (no credentials)"
         run: |
           terraform -chdir=modules/family-key-copies init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-copies test -no-color
+
+      - name: "Family recovery key: who may open the copies, approve it, or change any of that (rendered policies, offline)"
+        run: |
+          python3 -S -B scripts/test-family-recovery-key.py
+          python3 -S -B modules/family-recovery-key/tests/test_approver.py
+          python3 -S -B modules/family-recovery-key/tests/test_check.py
+
+      - name: "Family recovery key: mocked plans (no credentials)"
+        run: |
+          terraform -chdir=modules/family-recovery-key init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-recovery-key test -no-color
 
       - name: "Family identity mail: one call from one address, mocked plans (no credentials)"
         run: |
