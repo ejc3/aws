@@ -192,6 +192,8 @@ def approve(event, settings, clients, now):
     replaces = f" It replaces approval {number - 1}: that code no longer counts." if before else ""
     clients.publish(
         f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
+        + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
+           if age < WAIT // 3600 and purpose != "practice" else "") +
         f"This is approval {number} for this step.{replaces}\n"
         f"The program was last accepted {age} hours ago.\n"
         f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"

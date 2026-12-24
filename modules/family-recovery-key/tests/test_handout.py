@@ -121,6 +121,21 @@ class HandOutTests(unittest.TestCase):
         self.assertEqual(self.account.assumed, [])
         self.assertEqual(self.account.dynamodb.items["uses"], {})
 
+    def test_practice_does_not_age_or_hold_up_a_real_session(self):
+        (self.account.folder / "session-practice.json").write_text((self.account.folder / "session-trial.json").read_text())
+        # another task practises: the real one of this restore is not held up
+        practised = self.account.approve(task=OTHER, purpose="practice")
+        self.assertEqual(self.account.ask(practised, task=OTHER, purpose="practice")["status"], "ok")
+        self.assertEqual(self.account.ask(self.account.approve())["status"], "ok")
+        # and a task that practised long ago is still too old for a first real session
+        fresh = Account()
+        fresh.accept()
+        (fresh.folder / "session-practice.json").write_text((fresh.folder / "session-trial.json").read_text())
+        self.assertEqual(fresh.ask(fresh.approve(purpose="practice"), purpose="practice")["status"], "ok")
+        later = NOW + 5 * 3600
+        self.assertEqual(fresh.ask(fresh.approve(now=later), now=later)["status"], "refused")
+        self.assertIn("too old", fresh.messages[-1])
+
     def test_two_tasks_of_one_restore_do_not_both_hold_a_session(self):
         first = self.account.approve(task=TASK)
         second = self.account.approve(task=OTHER)

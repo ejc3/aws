@@ -210,7 +210,9 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         clients.publish(f"Family recovery key ({settings['environment']}): a WRONG CODE from {arn}. That approval is spent.")
         raise Answer("wrong", number)
 
-    restore = f"restore#{settings['environment']}#{approval['restore']['S']}"
+    # practice has a line of its own: it must neither age a task's first real session nor hold up another's
+    kind = "practice#" if purpose == "practice" else ""
+    restore = f"restore#{kind}{settings['environment']}#{approval['restore']['S']}"
     before = used(clients, settings, restore)
     if before and before["task"]["S"] != arn and int(before["ends"]["N"]) > now:
         raise Refused(f"another task of this restore holds a session: stop it first ({before['task']['S']})")

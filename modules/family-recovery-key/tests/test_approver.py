@@ -74,6 +74,18 @@ class ApproverTests(unittest.TestCase):
         self.account.approve()
         self.assertIn("accepted 2 hours ago", self.account.messages[-1])
 
+    def test_a_program_accepted_today_is_said_first_except_for_practice(self):
+        words = "accepted only 2 hours ago. If that wasn't you, don't type the code."
+        self.account.accept(now=NOW - 7200)
+        self.account.approve()
+        self.assertIn(words, self.account.messages[-1].split("\n")[1])
+        self.account.approve(purpose="practice")
+        self.assertNotIn(words, self.account.messages[-1])
+        old = type(self.account)()
+        old.accept(now=NOW - 25 * 3600)
+        old.approve()
+        self.assertNotIn("accepted only", old.messages[-1])
+
     def test_nothing_is_written_if_the_message_is_not_taken(self):
         self.account.silent = True
         with self.assertRaises(Failed):
