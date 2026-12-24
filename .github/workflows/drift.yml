@@ -150,6 +150,11 @@ jobs:
           terraform -chdir=modules/family-key-copies init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-copies test -no-color
 
+      - name: "Family restores: where one runs, who starts it and who is told, mocked plans (no credentials)"
+        run: |
+          terraform -chdir=modules/family-restore-tasks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-restore-tasks test -no-color
+
       - name: "Family recovery key: who may open the copies, approve it, or change any of that (rendered policies, offline)"
         run: |
           python3 -S -B scripts/test-family-recovery-key.py

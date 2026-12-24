@@ -95,7 +95,7 @@ resource "aws_iam_role_policy" "family_restore_image" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
+      { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.aws_region } } },
       {
         Effect = "Allow"
         Action = [

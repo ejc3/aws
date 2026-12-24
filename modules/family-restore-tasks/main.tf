@@ -208,10 +208,11 @@ resource "aws_iam_role_policy" "task" {
     Statement = concat(
       [
         {
-          Sid      = "ATerminal"
-          Effect   = "Allow"
-          Action   = ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"]
-          Resource = "*"
+          Sid       = "ATerminal"
+          Effect    = "Allow"
+          Action    = ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"]
+          Resource  = "*" # AWS has no narrower form
+          Condition = { StringEquals = { "aws:RequestedRegion" = var.region } }
         },
         {
           Sid      = "AddAndReadTheRecord"
@@ -248,7 +249,7 @@ resource "aws_iam_role_policy" "execution" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
+      { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.region } } },
       {
         Effect   = "Allow"
         Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
@@ -334,14 +335,14 @@ resource "aws_iam_role_policy" "person" {
           Action   = ["ecs:DescribeTasks", "ecs:ExecuteCommand", "ecs:StopTask"]
           Resource = [aws_ecs_cluster.restores.arn, "arn:aws:ecs:${local.here}:task/${var.name}-restores/*"]
         },
-        {
-          Sid       = "PassTheTaskRoles"
-          Effect    = "Allow"
-          Action    = "iam:PassRole"
-          Resource  = concat([for f in values(local.tasks) : "${local.role}${f}"], [aws_iam_role.execution.arn])
-          Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
-        },
       ],
+      [for name, role in merge({ for kind, f in local.tasks : title(kind) => "${local.role}${f}" }, { Execution = aws_iam_role.execution.arn }) : {
+        Sid       = "PassTheRole${name}"
+        Effect    = "Allow"
+        Action    = "iam:PassRole"
+        Resource  = role
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }],
       [for statement in [
         {
           Sid       = "StartTheWeeklyTest"
@@ -351,10 +352,17 @@ resource "aws_iam_role_policy" "person" {
           Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:${local.here}:cluster/family-weekly-restore" } }
         },
         {
-          Sid       = "PassTheWeeklyTestsRoles"
+          Sid       = "PassTheWeeklyTestsRole"
           Effect    = "Allow"
           Action    = "iam:PassRole"
-          Resource  = ["${local.role}family-weekly-restore", "${local.role}family-weekly-restore-execution"]
+          Resource  = "${local.role}family-weekly-restore"
+          Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+        },
+        {
+          Sid       = "AndTheOneThatStartsIt"
+          Effect    = "Allow"
+          Action    = "iam:PassRole"
+          Resource  = "${local.role}family-weekly-restore-execution"
           Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
         },
         {
@@ -381,15 +389,35 @@ resource "aws_sns_topic_policy" "uses" {
 }
 
 locals {
+  # The two functions of the recovery key that say there what they approve and hand out, an approval's code among it. Their right is in
+  # their own roles (modules/family-recovery-key).
+  publishers = ["${var.name}-recovery-approver", "${var.name}-recovery-handout"]
+  # scripts/family-recovery-key-check.py compares both statements with the topic as it is, word for word.
   topic_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "events.amazonaws.com" }
-      Action    = "sns:Publish"
-      Resource  = aws_sns_topic.uses.arn
-      Condition = { ArnEquals = { "aws:SourceArn" = [for r in aws_cloudwatch_event_rule.told : r.arn] } }
-    }]
+    Statement = [
+      {
+        Sid       = "OnlyTheFourRules"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.uses.arn
+        Condition = { ArnEquals = { "aws:SourceArn" = [for r in aws_cloudwatch_event_rule.told : r.arn] } }
+      },
+      {
+        # A right in somebody's own policy would be enough otherwise, for any administrator of the account. AWS's services aren't meant: the
+        # statement above lets in the one that is.
+        Sid       = "NobodyElseOfThisAccountOrAnother"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.uses.arn
+        Condition = {
+          BoolIfExists = { "aws:PrincipalIsAWSService" = "false" }
+          ArnNotEquals = { "aws:PrincipalArn" = [for name in local.publishers : "${local.role}${name}"] }
+        }
+      },
+    ]
   })
 }
 
@@ -439,8 +467,9 @@ output "rule_inputs" {
     cluster        = aws_ecs_cluster.restores.name
     tasks          = { for k, f in local.tasks : f => aws_iam_role.task[k].name }
     alarm = {
-      rules = [for r in aws_cloudwatch_event_rule.told : r.name]
-      topic = aws_sns_topic.uses.name
+      rules      = [for r in aws_cloudwatch_event_rule.told : r.name]
+      topic      = aws_sns_topic.uses.name
+      publishers = local.publishers
       # what is compared with the topic as it is, before the organization rule goes on
       policy        = local.topic_policy
       subscriptions = length([aws_sns_topic_subscription.owner])

@@ -172,8 +172,23 @@ run "the_approving_function_is_not_the_tasks" {
 run "only_the_four_rules_publish_to_the_owner" {
   command = apply
   assert {
-    condition     = !strcontains(aws_sns_topic_policy.uses.policy, "*") && strcontains(aws_sns_topic_policy.uses.policy, "ArnEquals")
+    condition = [for s in jsondecode(aws_sns_topic_policy.uses.policy).Statement : [s.Principal, s.Action, s.Resource, s.Condition] if s.Effect == "Allow"] == [
+      [{ Service = "events.amazonaws.com" }, "sns:Publish", aws_sns_topic.uses.arn, { ArnEquals = { "aws:SourceArn" = [for r in aws_cloudwatch_event_rule.told : r.arn] } }]
+    ] && length(aws_cloudwatch_event_rule.told) == 4
     error_message = "A rule of anybody's own must not reach the owner."
+  }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_sns_topic_policy.uses.policy).Statement : [s.Principal, s.Action, s.Resource, s.Condition] if s.Effect == "Deny"]) == jsonencode([
+      ["*", "sns:Publish", aws_sns_topic.uses.arn, {
+        ArnNotEquals = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/family-stage-recovery-approver", "arn:aws:iam::111111111111:role/family-stage-recovery-handout"] }
+        BoolIfExists = { "aws:PrincipalIsAWSService" = "false" }
+      }]
+    ])
+    error_message = "Nobody else writes to the owner, whatever their own policy says: only the recovery key's two functions."
+  }
+  assert {
+    condition     = output.rule_inputs.alarm.publishers == ["family-stage-recovery-approver", "family-stage-recovery-handout"]
+    error_message = "The organization rule is given the same two."
   }
   assert {
     condition     = output.rule_inputs.alarm.policy == aws_sns_topic_policy.uses.policy && output.rule_inputs.alarm.subscriptions == 1
@@ -190,5 +205,27 @@ run "a_record_is_not_taken_away_and_the_pull_is_of_the_two_images_alone" {
   assert {
     condition     = !strcontains(aws_iam_role_policy.execution.policy, "repository/*") && strcontains(aws_iam_role.execution.assume_role_policy, "aws:SourceAccount")
     error_message = "The pull is of the restore's own images, for this account's tasks."
+  }
+}
+
+run "each_right_is_as_narrow_as_aws_has_it" {
+  command = apply
+  variables {
+    weekly_test = true
+  }
+  assert {
+    condition = alltrue(flatten([for p in concat([aws_iam_role_policy.person, aws_iam_role_policy.execution], values(aws_iam_role_policy.task)) : [
+      for s in jsondecode(p.policy).Statement : try(s.Condition.StringEquals["aws:RequestedRegion"], "") == "us-west-1" if s.Resource == "*"
+    ]])) && length(flatten([for p in concat([aws_iam_role_policy.execution], values(aws_iam_role_policy.task)) : [for s in jsondecode(p.policy).Statement : s.Sid == null if s.Resource == "*" && can(s.Sid)]])) == 2
+    error_message = "What can't be limited to a resource is limited to the one Region."
+  }
+  assert {
+    condition = jsonencode(sort([for s in jsondecode(aws_iam_role_policy.person.policy).Statement : s.Resource if s.Action == "iam:PassRole"])) == jsonencode(sort([
+      aws_iam_role.execution.arn, "arn:aws:iam::111111111111:role/family-stage-restore-database", "arn:aws:iam::111111111111:role/family-stage-restore-keys",
+      "arn:aws:iam::111111111111:role/family-weekly-restore", "arn:aws:iam::111111111111:role/family-weekly-restore-execution",
+      ])) && alltrue([for s in jsondecode(aws_iam_role_policy.person.policy).Statement :
+      s.Condition.StringEquals["iam:PassedToService"] == "ecs-tasks.amazonaws.com" if s.Action == "iam:PassRole"
+    ])
+    error_message = "One role a statement, each to a task alone."
   }
 }
