@@ -141,8 +141,9 @@ Two roles in the Family account do the everyday work on staging, so that `family
 reviewed Terraform applies (`family-stage-operator-roles.tf`). Only the owner's nextjs-ct container, and the host it runs
 on, can take them.
 
-- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, and the logs of the task
-  and of the release function. It changes nothing.
+- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, the logs of the task
+  and of the release function, and CloudWatch's numbers and alarms in this account and Region (memory, CPU, the
+  database's load). It changes nothing.
 - **`family-stage-release`** also registers and deregisters task definitions of the family `family`, points that one service
   at one, and passes the task's own two roles. It reads no logs. **Whoever holds it decides what staging's task runs, so it
   reaches what that task can, indirectly: staging's secrets, its database and its mail.** IAM can't prevent that. Don't give
@@ -403,6 +404,30 @@ copy is the service's own. Asked again, it prints it again and makes nothing.
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
+
+### Family's server at the directory (staging)
+
+Family's staging API reaches the identity service, the directory, through Access with a service token of its own (`family-directory-access.tf`).
+
+1. Apply this repository. It makes the token, one Access application with its policy, and `family-stage/directory-access` (administration only).
+2. dolphin-labs' release and its apply of Family's stack make the container `constellation/nonprod/family-directory-access` and let the API read it. **The container
+   isn't made from a jumpbox,** as for the checking account above; only its value is.
+3. On the primary jumpbox, in the applied checkout: `scripts/family-directory-access.sh`. It puts both halves into that container and shows neither. It answers with the
+   container's name. Before step 1 or 2 it stores nothing and says so. It can be run again at any time.
+4. Only then dolphin-labs switches the directory on for the API, which reads the token when it starts. Its log then says whether it asks through Access or without.
+
+**The token lasts a year.** From 60 days before its end every plan here warns. Then raise its `duration` in `family-directory-access.tf` and apply: it lasts anew from that
+moment, and nothing has to be loaded again.
+
+**To give it a new secret,** after a leak say, in this order:
+
+1. On the token in `family-directory-access.tf`, set `client_secret_version` one higher (it begins at 1) and `previous_client_secret_expires_at`, both in one change: the provider
+   takes neither alone. After a leak the time is the present moment, so that the old secret ends with the apply. Without a leak it is a day ahead. Both lines stay in the
+   file afterwards. If the apply fails half way, apply again before going on.
+2. After a leak, "Revoke existing tokens" on this application in Cloudflare's dashboard. A session that began before lasts 15 minutes at most.
+3. Step 3 above.
+4. The API reads the token when it starts, so it is started again (dolphin-labs' release or apply). Until then it is without the directory, if the old secret has ended.
+   **A known limit:** before this is ever done to a production with people in it, the API has to read the token while it runs.
 
 ### Family staging MCP
 
@@ -1649,18 +1674,14 @@ dump is gone about 29 days after they asked, and an alarm leaves about a week. A
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
-with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. The same switch gives
+then `scripts/family-alerts-secret.sh backup`. Dump storage cannot be switched on without them. The same switch gives
 the account a monthly budget of $10, which mails the owner at 80% spent and when the month looks like going over it. With
 everything on but the dumps themselves, the account comes to about $8, so the mail at 80% then comes in ordinary months. The number is
 raised in review for that, and again when the copies of the encryption keys come to this account. Before anything real is
-stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
+stored, the owner passes the link of Amazon's confirmation mail on without clicking it, the jumpbox confirms it, and each alarm is made to fire on purpose and seen to arrive.
 
-The RDS storage key decision remains open on
-[Family A7](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585).
-A5 creates neither the RDS storage keys nor the broker keys. After the owner records
-the approved key choice and O3 creates the encrypted Multi-AZ PostgreSQL instance,
-supply the approved production primary and Oregon recovery storage key ARNs in
-`family_rds_recovery_storage_keys`. Set `family_regional_rds_backup_enabled`
+The database has a storage key of its own, "Family production database key" below. A5 creates neither that key nor
+the broker's. After O3 creates the encrypted Multi-AZ PostgreSQL instance under it, set `family_regional_rds_backup_enabled`
 in the reviewed enablement change.
 The plan compares the configured primary ARN with the existing DB's storage key,
 verifies seven-day automated backups, and directs the copy to the recovery ARN.
@@ -1759,22 +1780,56 @@ production data.
 
 | What | Who may |
 | --- | --- |
-| Say what runs: register the task definitions, name the image that is accepted | the role this repository applies with |
-| Start one, and attach to it, in the one cluster made for it | the owner's own role for a restore |
+| Say what runs: register the task definitions, name the image that is accepted | the role this repository applies with, which starts no task at all in that account |
+| Start one, and attach to it, in the one cluster made for it. Nothing else runs in that cluster | the owner's own role for a restore |
 | Pass the tasks' roles, to a task alone | those two |
 | Keep one running as a service | nobody |
-| Change the tasks' roles, the owner's role, the cluster, the alarm, its topic or a subscription | nobody, while the rule is on |
+| Change the tasks' roles, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription | nobody, while the rule is on |
+| Change the role this repository applies with | that role alone |
 
 So whoever decides what runs is never who starts it. Another Region needs no rule of its own: in the second one, production's and the backup account's rules let
 through only what is named, and nothing of the container service is.
 
-**To switch it on,** once the tasks, the roles and the alarm exist and with the owner's yes: fill in `family_restores` for the environment, and
-`family_restore_records` with the buckets of the copies and of the records. The security trail then keeps each read and write there.
+**To switch it on,** once the tasks, the roles and the alarm exist and with the owner's yes:
+
+1. The tasks' roles and the owner's role have their policies written into them, and none attached. The owner's role is a role of that account.
+2. Each subscription of the topic is confirmed by the jumpbox with `--authenticate-on-unsubscribe true`, as in "Family production: switching it on, in order", step 1.
+3. `aws organizations list-policies-for-target` on the account shows room for one more. AWS allows ten.
+4. Fill in `family_restores` for the environment, and `family_restore_records` with the buckets of the copies and of the records. The security
+   trail then keeps each read and write there.
+5. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
+   exact revision.
+
+In the backup account the weekly test restore can then no longer be started by hand with the applying role. The owner's role starts it.
 
 **To change what it protects,** three applies: `rules_on = false` alone, then the change, then `true` again. A new image or task definition needs none of that.
 
-**Cost:** the rule is free. The trail's extra entries are $0.10 for 100,000: one write a minute comes to about 45,000 a month, so under
-$0.10, and a restore adds a few thousand once.
+**Cost:** the rule is free. The trail's extra entries are $0.10 for 100,000, for reads and writes: one write a minute comes to about 45,000 a month, and each
+restore or drill reads every copy once. So $0.10 to $0.50 a month for each environment.
+
+### Family production database key
+
+`family-production-database-key.tf` makes the key that production's database is stored under, with a replica in us-west-2 for the
+database's copy there ([decided on 2026-12-02](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585#issuecomment-7348132612): a key of its own, apart from the key
+broker's). It is off: `family_prod_database_key_enabled` is false.
+
+**It comes before the database.** RDS can't change the key of a database that is there. Two roles may let RDS use it, and nobody can
+read anything with it directly: `family-prod-terraform`, which makes the database, and the role this repository applies with, which
+starts the copy in us-west-2 and restores from it. Nobody can delete it or switch it off. The key's own policy and a rule on
+the production account both say so. Whoever could, could end the database and every copy of it.
+
+1. Set the switch in a reviewed change. The plan adds six things: the key, its replica, an alias for each, the rule and its attachment.
+   One changes in place, the function `family-watch`, which learns the rule's name. $2 a month, and up to $4 more after two years, since
+   each year's new key material is counted.
+2. `terraform output family_prod_database_key` has the two ARNs. As the role this repository applies with, `aws kms describe-key --key-id <ARN>`
+   says `Enabled` in each one's Region. In us-west-1, `aws kms disable-key --key-id <ARN>` is refused. From the management account,
+   `aws organizations list-policies-for-target` lists `family-prod-database-key-guard` for the production account.
+3. The first ARN is `production.kms_key_arn` of the app's production stack. The database's copy takes the second by itself.
+4. After the stack is applied, `aws rds describe-db-instances` names the first ARN as the database's `KmsKeyId`, before it holds anything. If
+   it names another key, the database is made again while that is still easy.
+5. While it is still empty, one snapshot is taken by the release role (`family-prod-api-ci`), as each release that changes the database does. The key's policy
+   doesn't name that role, because RDS should work with the grant it has. This shows it.
+6. The first copy in us-west-2 and the first restore from it show that the replica works. Nothing offline can.
 
 ## Access and trust boundaries
 
@@ -4439,7 +4494,8 @@ hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's 
 **In this order:**
 
 1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
-2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They come from `family/telegram-bot` and `alerts/telegram` in this account. **The first has to be filled once, by the owner:** the
+   token from the chat with @BotFather, put in on the jumpbox. And the owner presses Start in the chat with the bot, or it may not write. In a chat with one person,
    Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
 
    ```bash

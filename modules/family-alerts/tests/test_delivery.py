@@ -60,6 +60,20 @@ class AlarmTests(unittest.TestCase):
         self.assertIn("Service alarm", alert)
         self.assertNotIn("owner-local-detail", alert)
 
+    def test_each_alarm_of_the_app_says_what_is_wrong_in_both_environments(self):
+        # dolphin-labs apps/family/infra/modules/app/alarms.tf names them, and this repository can't read that one: a new alarm there is
+        # added here too, and to the list in its own test.
+        names = {"task-stopped", "deployment-failed", "cpu", "storage", "connections", "slot-lag", "wal-disk", "memory", "memory-sync",
+                 "code-not-sent", "push-refused"}
+        said = {}
+        for env in ("staging", "prod"):
+            for name in names:
+                alert = alarm_text(alarm_event(name=f"family-{env}-{name}"), [INGRESS], PREFIX)
+                self.assertNotIn("Service alarm", alert, name)
+                said.setdefault(name, set()).add(alert)
+        self.assertEqual({len(alerts) for alerts in said.values()}, {1})  # the same words in both
+        self.assertEqual(len({alert for alerts in said.values() for alert in alerts}), len(names))  # and other ones for each alarm
+
     def test_rejects_foreign_topics_names_regions_states_and_invalid_times(self):
         wrong = [
             alarm_event(topic=HEALTH),

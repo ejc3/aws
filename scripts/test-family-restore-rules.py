@@ -27,7 +27,7 @@ ROLE = f"arn:aws:iam::{ACCOUNT}:role/"
 APPLY, PERSON, ADMIN, ROOT_USER = ROLE + "ExampleApply", ROLE + "example-person", ROLE + "example-admin", f"arn:aws:iam::{ACCOUNT}:root"
 TASK_ROLES = [ROLE + "example-keys-task", ROLE + "example-data-task"]
 EVERYONE = [APPLY, PERSON, ADMIN, ROOT_USER, *TASK_ROLES]
-DEFINITIONS = [f"arn:aws:ecs:{HERE}:task-definition/{f}:3" for f in ("example-keys", "example-data")]
+DEFINITIONS = [f"arn:aws:ecs:{HERE}:task-definition/{f}{end}" for f in ("example-keys", "example-data") for end in (":3", "")]
 CLUSTER = f"arn:aws:ecs:{HERE}:cluster/example-restores"
 TOPIC = f"arn:aws:sns:{HERE}:example-restores"
 INPUTS = {
@@ -71,19 +71,32 @@ class Rules(unittest.TestCase):
                 self.only([PERSON], start, definition, ecs__cluster=CLUSTER)
                 self.only([], start, definition, ecs__cluster=CLUSTER + "-other")
                 self.only([], start, definition)  # the account's default one
-        for change in ("ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion"):
+            self.only([APPLY], "ecs:DeleteTaskDefinitions", definition)
+        for change in ("ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion"):
             self.only([APPLY], change, f"arn:aws:ssm:{HERE}:parameter/example/image")
 
+    def test_whoever_says_what_runs_starts_nothing_under_another_name_either(self):
+        other = f"arn:aws:ecs:{HERE}:task-definition/example-other:1"
+        for start in ("ecs:RunTask", "ecs:StartTask"):
+            self.only([PERSON], start, other, ecs__cluster=CLUSTER)
+            self.only([who for who in EVERYONE if who != APPLY], start, other, ecs__cluster=CLUSTER + "-other")
+        self.only([who for who in EVERYONE if who != APPLY], "sts:AssumeRole", PERSON)
+        for change in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole", "iam:CreateRole"):
+            self.only([APPLY], change, APPLY)
+
     def test_nothing_starts_one_by_itself(self):
-        for service in ("ecs:CreateService", "ecs:UpdateService", "ecs:CreateTaskSet", "ecs:CreateExpressGatewayService"):
-            for definition in DEFINITIONS:
+        for service in ("ecs:CreateService", "ecs:UpdateService", "ecs:CreateTaskSet", "ecs:CreateExpressGatewayService", "ecs:UpdateExpressGatewayService"):
+            for definition in (*DEFINITIONS, "example-keys", "example-keys:3"):
                 self.only([], service, f"arn:aws:ecs:{HERE}:service/example/example", ecs__task_definition=definition)
             self.only(EVERYONE, service, f"arn:aws:ecs:{HERE}:service/example/example", ecs__task_definition=f"arn:aws:ecs:{HERE}:task-definition/example-other:1")
 
     def test_only_the_person_attaches_and_nobody_changes_what_is_recorded(self):
         for thing in (CLUSTER, f"arn:aws:ecs:{HERE}:task/example-restores/0123"):
             self.only([PERSON], "ecs:ExecuteCommand", thing)
-        for change in ("ecs:UpdateCluster", "ecs:UpdateClusterSettings", "ecs:DeleteCluster", "ecs:PutClusterCapacityProviders"):
+        for task in ("example-restores/0123", "example-other/0123", "0123"):
+            self.only([], "ssm:StartSession", f"arn:aws:ecs:{HERE}:task/{task}")
+        self.only(EVERYONE, "ssm:StartSession", f"arn:aws:ec2:{HERE}:instance/i-0123456789abcdef0")
+        for change in ("ecs:UpdateCluster", "ecs:UpdateClusterSettings", "ecs:DeleteCluster", "ecs:PutClusterCapacityProviders", "ecs:RegisterContainerInstance"):
             self.only([], change, CLUSTER)
 
     def test_the_roles_go_to_a_task_alone_and_stay_as_they_are(self):
@@ -91,8 +104,9 @@ class Rules(unittest.TestCase):
             self.only([APPLY, PERSON], "iam:PassRole", role, iam__PassedToService="ecs-tasks.amazonaws.com")
             for service in ("lambda.amazonaws.com", "ec2.amazonaws.com", "scheduler.amazonaws.com"):
                 self.only([], "iam:PassRole", role, iam__PassedToService=service)
+            self.only([], "iam:PassRole", role)
         for role in (*TASK_ROLES, PERSON):
-            for change in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:UpdateRole",
+            for change in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateRoleDescription", "iam:CreateRole", "iam:TagRole", "iam:UntagRole",
                            "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary"):
                 self.only([], change, role)
 
@@ -111,7 +125,16 @@ class Rules(unittest.TestCase):
             ("ecs:ExecuteCommand", other + "cluster/example-restores-other", {}), ("ecs:UpdateCluster", other + "cluster/x", {}), ("ecs:DescribeTasks", other + "task/example-restores/1", {}),
             ("iam:PassRole", ROLE + "example-other", {"iam__PassedToService": "lambda.amazonaws.com"}), ("events:PutRule", f"arn:aws:events:{HERE}:rule/example-other", {}),
             ("sns:SetTopicAttributes", TOPIC + "-other", {}), ("ssm:PutParameter", f"arn:aws:ssm:{HERE}:parameter/example/other", {})):
-            self.only(EVERYONE, action, thing, **extra)
+            self.only([who for who in EVERYONE if (action, who) != ("ecs:RunTask", APPLY)], action, thing, **extra)
+
+    def test_a_name_in_another_form_is_refused_before_it_protects_nothing(self):
+        checks = {name: re.findall(r'regex\("(.*?)", ', body) for name, body in re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', MODULE, re.M | re.S)}
+        for name, good, bad in (("image_parameter", "family/restore/image", "/family/restore/image"), ("apply_role", "ExampleApply", APPLY), ("person_role", "example-person", "path/example-person"),
+                                ("cluster", "example-restores", CLUSTER)):
+            self.assertEqual([bool(re.search(checks[name][0], value)) for value in (good, bad)], [True, False], name)
+        for pattern in checks["tasks"]:
+            self.assertFalse(re.search(pattern, "example:3") or re.search(pattern, ROLE + "x"))
+        self.assertFalse(re.search(checks["alarm"][0], TOPIC))
 
 
 class Root(unittest.TestCase):

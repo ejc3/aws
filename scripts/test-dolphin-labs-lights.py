@@ -86,10 +86,10 @@ class Roles(unittest.TestCase):
             self.assertIn(':job_workflow_ref" = "${local.lights_dolphin_workflow}/%s@refs/heads/main"' % workflow, b)
         self.assertIn(f'lights_dolphin_repo_sub = "{REPO}"', TF)
 
-    def test_the_receipts_role_updates_one_functions_code_and_nothing_else(self):
+    def test_the_receipts_role_updates_the_two_parsers_code_and_nothing_else(self):
         b = block(TF, "aws_iam_role_policy", "dolphin_labs_lights_receipts")
         self.assertIn('["lambda:UpdateFunctionCode", "lambda:GetFunction", "lambda:GetFunctionConfiguration"]', b)
-        self.assertIn("Resource = aws_lambda_function.lights_receipts.arn", b)
+        self.assertIn("Resource = concat([aws_lambda_function.lights_receipts.arn], aws_lambda_function.lights_receipts_prod[*].arn)", b)
         self.assertEqual(TF.count('resource "aws_iam_role_policy"'), 1)
 
     def test_the_testflight_role_reads_the_app_store_connect_key_alone(self):
