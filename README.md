@@ -691,6 +691,24 @@ For the first release, target `cloudflare_workers_custom_domain.family_stage_pub
 first and verify both documents with the staging Access service token. Apply the
 public path application after the authenticated responses match the two digests.
 
+### Family's practice trial
+
+Two trials of how AWS behaves, before the tasks that restore a Family environment are built on it. AWS's documentation promises neither:
+
+1. Is a task's session named after the task?
+2. Can a program be opened in a container that has no shell, and does a shell stay shut there?
+
+`family-practice-trial.tf` makes one small task for it in Family's staging account, in a cluster of its own. There is nothing of Family's in it: no data, no
+secret, no key, and no right to any. It is off.
+
+1. Set `family_practice_trial_enabled = true` in a reviewed change and apply. The plan adds ten things and changes nothing.
+2. On the primary jumpbox, in the applied checkout: `scripts/family-practice-trial.sh`. It takes a few minutes, needs AWS's `session-manager-plugin`, says YES or NO
+   to each, shows no name or id, and stops the task, whatever happened. A task that it couldn't stop ends by itself within half an hour.
+3. Write the three lines it said on #1535.
+4. Set the switch back to false and apply. That removes all of it.
+
+**Cost:** a few cents for a run, and nothing that stays.
+
 ### Family production connector
 
 The jumpbox can enable `family_production_tunnel_enabled` in a reviewed change
