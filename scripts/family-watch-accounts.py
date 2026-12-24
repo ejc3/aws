@@ -52,7 +52,7 @@ MAIL_REGION = os.environ.get("MAIL_REGION", "")
 HEARTBEAT = os.environ.get("HEARTBEAT", "")  # the name of the role without rights, in both accounts
 TABLE = os.environ.get("TABLE", "")
 # What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "roles": {"restore": "<role>", ...}, "prefixes": ["<what the names of all that belongs to it begin with>"],
-#   "callers": {"<function>": ["<role that calls it>"]}, "tables": ["<role that uses the tables>"], "look": {"role", "log", "days"}}}
+#   "callers": {"<function>": ["<role that calls it>"]}, "tables": ["<role that uses the tables>"], "look": {"roles", "log", "days"}}}
 KEY_COPIES = json.loads(os.environ.get("KEY_COPIES", "{}") or "{}")
 NARROW = json.loads(os.environ.get("NARROW", "[]") or "[]")  # accounts of which only that is told
 QUIET, HOUR, KEPT = 15 * 60, 3600, 14 * 86400
@@ -248,9 +248,9 @@ def key_copies(record, account):
     if record.get("eventCategory") == "Data":
         return None if by_its_own(record, account, ours) and not refused else "asked"
     look, asked = ours.get("look") or {}, record.get("requestParameters") or {}
-    if service == "logs" and name == "PutRetentionPolicy" and look and here(record, account) == look["role"] and \
+    if service == "logs" and name == "PutRetentionPolicy" and look and here(record, account) in look["roles"] and \
             (refused or (asked.get("logGroupName"), asked.get("retentionInDays")) == (look["log"], look["days"])):
-        return None  # the hourly look: the rules refuse it, or it changes nothing. If it goes through and shouldn't, its own alarm says so
+        return None  # the hourly look, or a hand-out's own: the rules refuse it, or it changes nothing. If it goes through and shouldn't, its own alarm says so
     reading = str(record.get("readOnly")).lower() == "true" or record.get("readOnly") is None and name.startswith(READS)
     return None if reading else "change"
 

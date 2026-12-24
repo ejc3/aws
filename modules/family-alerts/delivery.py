@@ -25,7 +25,8 @@ KEY_COPIES = {
 RECOVERY_KEY = {
     "approver-refused": "A request to approve the use of the recovery key was refused, or failed",
     "handout-refused": "A request to use the recovery key was refused, or failed",
-    "check-found": "The rules around the recovery key are off or don't hold, or can't be told",
+    "check-off": "The rules around the recovery key are off",
+    "check-found": "Something around the recovery key is not as it has to be, or can't be told",
     "check-silent": "Nobody has checked the rules around the recovery key for 3 hours",
 }
 CATEGORIES = {

@@ -43,31 +43,36 @@ resource "aws_lambda_permission" "check" {
   source_arn    = aws_cloudwatch_event_rule.check.arn
 }
 
+# Two of its own, so that a second thing is told while the first is on already. One number an hour, and none counts as fine: so each goes off
+# and on again, and the owner hears it every hour for as long as it is so.
 resource "aws_cloudwatch_metric_alarm" "check" {
-  provider            = aws.copies
-  alarm_name          = "${local.roles.check}-found"
-  alarm_description   = "The rules on Family's recovery key are off or don't hold, the statement about them is missing, or something stands in its tables that no function wrote."
-  namespace           = "AWS/Lambda"
-  metric_name         = "Errors"
-  dimensions          = { FunctionName = aws_lambda_function.function["check"].function_name }
-  statistic           = "Sum"
+  provider = aws.copies
+  for_each = {
+    off   = { metric = "RulesOff", says = "The rules on Family's recovery key are off. Told every hour until they are back on." }
+    found = { metric = "Wrong", says = "The rules on Family's recovery key don't hold or can't be told, the statement about them is missing or wrong, or something stands in its tables that no function wrote. Told every hour." }
+  }
+  alarm_name          = "${local.roles.check}-${each.key}"
+  alarm_description   = each.value.says
+  namespace           = "Family/RecoveryKey"
+  metric_name         = each.value.metric
+  dimensions          = { Environment = local.settings.ENVIRONMENT }
+  statistic           = "Maximum"
   period              = 300
   evaluation_periods  = 1
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
-  treat_missing_data  = "ignore" # one run an hour: it stays as it is until the next one
+  treat_missing_data  = "notBreaching"
   alarm_actions       = [var.alarm_topic_arn]
-  ok_actions          = [var.alarm_topic_arn]
   tags                = local.tags
 }
 
 resource "aws_cloudwatch_metric_alarm" "check_silent" {
   provider            = aws.copies
   alarm_name          = "${local.roles.check}-silent"
-  alarm_description   = "Nobody has looked for 3 hours whether the rules on Family's recovery key hold."
-  namespace           = "AWS/Lambda"
-  metric_name         = "Invocations"
-  dimensions          = { FunctionName = aws_lambda_function.function["check"].function_name }
+  alarm_description   = "Nobody has looked for 3 hours whether the rules on Family's recovery key hold, or each look failed."
+  namespace           = "Family/RecoveryKey"
+  metric_name         = "Looked"
+  dimensions          = { Environment = local.settings.ENVIRONMENT }
   statistic           = "Sum"
   period              = 10800
   evaluation_periods  = 1

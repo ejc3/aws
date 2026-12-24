@@ -36,7 +36,7 @@ os.environ.update(
     KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "prefixes": ["family-stage-key-copies", "family-stage-recovery"],
         "callers": {"family-stage-recovery-approver": ["family-stage-recovery-operator"], "family-stage-recovery-handout": ["family-stage-restore-keys"]},
         "tables": ["family-stage-recovery-approver", "family-stage-recovery-handout", "family-stage-recovery-check"],
-        "look": {"role": "family-stage-recovery-check", "log": "/aws/lambda/family-stage-recovery-handout", "days": 365}}}),
+        "look": {"roles": ["family-stage-recovery-check", "family-stage-recovery-handout"], "log": "/aws/lambda/family-stage-recovery-handout", "days": 365}}}),
     APPLIERS=json.dumps({"production": [BOOT, "family-prod-terraform"], "backup": [BOOT, "family-backup-terraform"],
                          "staging": ["OrganizationAccountAccessRole"]}),
     JUMPBOX_ID=JUMP, JUMPBOXES=json.dumps(["i-primary", "i-second"]), TABLE="example-table", HEARTBEAT="example-heartbeat",
@@ -632,7 +632,7 @@ class KeyCopies(Base):
                           (record("UpdateFunctionConfiguration20150331v2", "lambda", asked={"functionName": f"arn:aws:lambda:us-west-1:{STAGE}:function:family-stage-key-copies-purge"}), 'purge" (UpdateFunctionConfiguration)'),
                           (record("PutBucketPolicy", "s3", asked={"bucketName": f"family-stage-key-copies-{STAGE}"}), "(PutBucketPolicy)"),
                           (record("DeleteTable", "dynamodb", asked={"tableName": "family-stage-recovery-approvals"}), 'approvals" (DeleteTable)'),
-                          (record("PutParameter", "ssm", asked={"name": "/family/family-stage-recovery/rules", "type": "String"}), "(PutParameter)")):
+                          *((record("PutParameter", "ssm", asked={"name": f"/family/family-stage-recovery/{name}", "type": "String"}), "(PutParameter)") for name in ("rules", "ready"))):
             (text,) = self.staging(one)
             self.assertIn(says, text)
             self.assertIn("NOBODY ANNOUNCED THIS", text)
@@ -658,8 +658,9 @@ class KeyCopies(Base):
     def test_the_hourly_look_is_no_news_and_the_same_by_anybody_else_is(self):
         log = {"logGroupName": "/aws/lambda/family-stage-recovery-handout", "retentionInDays": 365}
         no = {"errorCode": "AccessDenied", "errorMessage": f"logs:PutRetentionPolicy on resource: arn:aws:logs:us-west-1:{STAGE}:log-group:/aws/lambda/family-stage-recovery-handout with an explicit deny in a service control policy"}
-        its = role("family-stage-recovery-check", STAGE)
-        self.assertEqual(self.staging(record("PutRetentionPolicy", "logs", its, asked=log), record("PutRetentionPolicy", "logs", its, asked=None, **no)), [])
+        for name in ("handout", "check"):
+            its = role(f"family-stage-recovery-{name}", STAGE)
+            self.assertEqual(self.staging(record("PutRetentionPolicy", "logs", its, asked=log), record("PutRetentionPolicy", "logs", its, asked=None, **no)), [])
         for one in (record("PutRetentionPolicy", "logs", its, asked={**log, "retentionInDays": 1}), record("PutRetentionPolicy", "logs", role("example-stranger", STAGE), asked=log),
                     record("PutRetentionPolicy", "logs", role("family-stage-recovery-check", PROD), asked=log), record("DeleteLogGroup", "logs", its, asked={"logGroupName": log["logGroupName"]})):
             (text,) = self.staging(one)

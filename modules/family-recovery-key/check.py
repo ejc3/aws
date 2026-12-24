@@ -4,8 +4,14 @@ It asks for one harmless change that its own rights allow and the rules refuse: 
 already kept. If AWS refuses because of an organization rule, the rules are on. It also reads the statement that the functions go by, and looks
 in the tables for entries that no function could have written yet.
 
-It changes nothing, and has no message of its own. Anything found, and anything it couldn't tell, makes the run fail, and
-alarms.tf tells the owner of a failed run. What it found stands in its log, without an id or a code.
+It knows one rule of the two: the account's. The one on the key itself can't be tried from in here, since the account's refuses first; that
+one of them was taken off is told by family-watch.tf.
+
+It changes nothing, and has no message of its own. What it found goes into its log as numbers, without an id or a code, and alarms.tf tells
+the owner: that the rules are off, and that something is wrong, each on its own and again every hour, so that the one never hides the other.
+
+Asked with {"tables_after": <seconds>} it looks at the tables alone, and says how many entries are strange or later than that moment
+(scripts/family-recovery-key-say.py, before it says that the rules are on).
 """
 
 from datetime import datetime, timezone
@@ -63,8 +69,8 @@ def everything(dynamodb, table):
         more = {"ExclusiveStartKey": page["LastEvaluatedKey"]}
 
 
-def strangers(dynamodb, settings, now):
-    """Entries that no function has written: from a time still to come, or in a form that neither writes."""
+def strangers(dynamodb, settings, latest):
+    """Entries that no function has written: from a time after `latest`, or in a form that neither writes."""
     def number(item, name):
         return int(item[name]["N"])
 
@@ -72,8 +78,9 @@ def strangers(dynamodb, settings, now):
     for item in everything(dynamodb, settings["APPROVALS"]):
         try:
             about, entry = item["about"]["S"], item["entry"]["S"]
-            ours = (about.startswith("image#") and (entry.startswith("accepted#") or entry == "withdrawn")) or (about.startswith("task#") and entry.startswith("approval#"))
-            found += not ours or number(item, "made") > now + SLACK
+            made = number(item, "made")
+            ours = (entry in (f"accepted#{made:010d}", "withdrawn") if about.startswith("image#") else about.startswith("task#") and entry.startswith("approval#"))
+            found += not ours or made > latest
         except (KeyError, TypeError, ValueError):
             found += 1
     # A use whose approval isn't there is nothing strange: a later approval for the same step takes the place of the earlier one.
@@ -81,35 +88,36 @@ def strangers(dynamodb, settings, now):
         try:
             kind = item["id"]["S"].split("#")[0]
             if kind == "approval":
-                found += item["how"]["S"] not in ("given", "wrong code") or number(item, "at") > now + SLACK
+                found += item["how"]["S"] not in ("given", "wrong code") or number(item, "at") > latest
             elif kind == "restore":
-                found += number(item, "first") > now + SLACK or number(item, "ends") > now + SLACK + 3600
+                found += number(item, "first") > latest or number(item, "ends") > latest + 3600
             else:
-                found += kind != "request" or number(item, "at") > now + SLACK
+                found += kind != "request" or number(item, "at") > latest
         except (KeyError, TypeError, ValueError):
             found += 1
     return found
 
 
 def look(clients, settings, now):
+    """(whether the rules are off and were on before, what else is wrong)."""
     says, found = statement(clients["ssm"], settings, now)
+    off = settings["EXPECTED"] == "on" and says == "off"
     try:
         hold = rules_hold(clients["logs"], settings)
+        off = off or settings["EXPECTED"] == "on" and not hold
         if says == "on" and not hold:
             found.append("the rules are said to be on, and don't hold")
         if says == "off" and hold:
-            found.append("the rules hold, and are said to be off: only a trial can be handed out")
-        if settings["EXPECTED"] == "on" and (says == "off" or not hold):
-            found.append("the rules are off")
+            found.append("the rules hold, and are said to be off: only practice is handed out")
     except Exception as error:
         found.append(f"whether the rules hold can't be told: {error}")
     try:
-        odd = strangers(clients["dynamodb"], settings, now)
+        odd = strangers(clients["dynamodb"], settings, now + SLACK)
         if odd:
             found.append(f"{odd} entries in the tables were written by no function")
     except Exception as error:
         found.append(f"the tables could not be read ({type(error).__name__})")
-    return found
+    return off, found
 
 
 def handler(event, context):
@@ -117,7 +125,13 @@ def handler(event, context):
 
     import boto3
 
-    found = look({name: boto3.client(name) for name in ("ssm", "logs", "dynamodb")}, os.environ, time.time())
-    print(json.dumps({"found": found}))
-    if found:
-        raise RuntimeError(f"{len(found)} found: see the line above")
+    clients, now = {name: boto3.client(name) for name in ("ssm", "logs", "dynamodb")}, time.time()
+    if isinstance(event, dict) and "tables_after" in event:
+        return {"entries": strangers(clients["dynamodb"], os.environ, float(event["tables_after"]))}
+    off, found = look(clients, os.environ, now)
+    # CloudWatch reads the numbers from the printed line (embedded metric format). A run that fails prints none, and the third alarm misses it.
+    print(json.dumps({
+        "_aws": {"Timestamp": int(now * 1000), "CloudWatchMetrics": [{"Namespace": "Family/RecoveryKey", "Dimensions": [["Environment"]],
+                                                                      "Metrics": [{"Name": name} for name in ("Looked", "RulesOff", "Wrong")]}]},
+        "Environment": os.environ["ENVIRONMENT"], "Looked": 1, "RulesOff": int(off), "Wrong": len(found), "found": found}))
+    return {"off": off, "found": len(found)}
