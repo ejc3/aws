@@ -19,6 +19,8 @@
 #                              Bedrock for the line items against a strict JSON schema, and returns them. It stores
 #                              nothing and logs only ids, sizes, timings and outcomes.
 #
+# This file is STAGING's. Production's own parser, address and settings are lights-receipts-prod.tf's.
+#
 # WHY NOT A SUBDOMAIN AND A CATCH-ALL. Cloudflare's Email Routing docs (developers.cloudflare.com/email-routing/setup/
 # subdomains/, checked 2026-11-30): "Catch-all rules are only available for the apex domain". A subdomain such as
 # receipts.dolphin-labs.dev takes literal rules only, and is added in the dashboard (no documented API). A catch-all on
@@ -42,9 +44,10 @@
 #
 # THE RAW-MAIL BUCKET holds in-flight mail only: the Worker deletes each message once handled; an unreadable one stays
 # until the person dismisses it in the app. That retention is stated in constellation docs/LIGHTS.md ("Receipts by
-# email"). So: no expiry rule (it would delete mail a person has not dismissed yet), no versioning, no archive. No managed
-# lifecycle at all, which keeps R2's default rule (abort incomplete multipart uploads after 7 days): a managed lifecycle
-# replaces it (dolphin-labs-live-logs.tf). Private, no r2.dev domain, prevent_destroy.
+# email"). As a backstop, a lifecycle rule deletes any object 90 days old, so raw personal mail is never kept forever: a
+# message nobody dismissed goes then too. A managed lifecycle replaces R2's default rule (dolphin-labs-live-logs.tf), so
+# it keeps that one as well (abort incomplete multipart uploads after 7 days). No versioning, no archive. Private, no
+# r2.dev domain, prevent_destroy.
 #
 # THE LAMBDA runs in var.aws_region, as the other functions here; its code calls Bedrock in local.bedrock_haiku_region
 # itself (BEDROCK_REGION, BEDROCK_MODEL). arm64, Node 22, 1024 MB (pdf.js), 60 s, at most 5 at once. Its role can call
