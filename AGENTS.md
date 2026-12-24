@@ -2654,6 +2654,20 @@ README "Family key locks" says what they are for, the order to apply them in and
 - **Tests,** in `drift.yml`: `scripts/test-family-key-locks.py` decides each request against the rendered policies,
   offline, and `modules/family-key-locks/tests` holds mocked plans.
 
+### The key of Family's production database (family-production-database-key.tf, modules/family-database-key)
+
+README "Family production database key" has the order and the checks.
+
+- **Never add a statement for the account's root, and never a refusal of use to "everybody but".** The first would let any administrator of
+  the account give himself the key. The second would stop RDS as well, as AWS warns, and with it the database.
+- **RDS needs `CreateGrant` and `DescribeKey`** from the role that makes or restores a database, and five more for a copy of a snapshot (AWS,
+  "Authorizing use of a customer managed key" and "Required permissions for copying encrypted snapshots"). Both roles have them through
+  RDS alone. A new role that restores is named in the module, in review.
+- **Never rename, delete or make again the role this repository applies with there.** The key would not know the new one, and only AWS Support
+  could then change its policy. The rule refuses the deletion, and a change of that role by anybody but itself.
+- **Tests,** in `drift.yml`: `scripts/test-family-database-key.py` decides each request against the rendered policies, offline, and the
+  module's mocked plans.
+
 ### The copies of Family's keys (family-key-copies.tf, modules/family-key-copies)
 
 README "Family key copies" says what they are, the order and the checks after an apply.
