@@ -153,11 +153,18 @@ jobs:
           terraform -chdir=modules/family-key-copies init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-copies test -no-color
 
+      - name: "The security trail's selectors that can be off, as Terraform makes them (offline)"
+        run: SECURITY_TEST_TERRAFORM="$(command -v terraform)" python3 -S -B scripts/test-security-delivery.py TrailSelectorTests
+
       - name: "Family recovery key: who may open the copies, approve it, or change any of that (rendered policies, offline)"
         run: |
           python3 -S -B scripts/test-family-recovery-key.py
           python3 -S -B modules/family-recovery-key/tests/test_approver.py
+          python3 -S -B modules/family-recovery-key/tests/test_caller.py
+          python3 -S -B modules/family-recovery-key/tests/test_handout.py
+          python3 -S -B modules/family-recovery-key/tests/test_hourly.py
           python3 -S -B modules/family-recovery-key/tests/test_check.py
+          python3 -S -B modules/family-recovery-key/tests/test_say.py
 
       - name: "Family recovery key: mocked plans (no credentials)"
         run: |

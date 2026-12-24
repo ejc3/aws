@@ -1,86 +1,251 @@
-"""Approve a restore of Family's keys, and hand its session out once (dolphin-labs docs/family/KEY-COPIES.md, "The recovery
-key"). The restore's role trusts this function's role and nothing else, and two organization rules keep it so.
+"""The owner's part of opening Family's recovery key (dolphin-labs docs/family/RESTORE-RUNNER.md, "The recovery key"): accepting a
+program, and approving one run of it. It gives no session and has no right to take one.
 
-A person calls it from the management account's administration machine, through the operator's role:
-  {"op": "approve", "minutes": 60}   writes an approval, and answers with its id and its end
-  {"op": "take", "id": "<id>"}       marks it used, takes the restore's role and answers with the session
+The owner calls it, signed in as themselves:
+  {"op": "accept",   "program": "runner", "definition": "<task definition ARN with its revision>", "digest": "sha256:...", "why": "..."}
+  {"op": "withdraw", ...the first three}
+  {"op": "approve",  "task": "<task ARN>", "purpose": "trial", "restore": "<id>", "environment": "stage", "pair": 2}
 
-What is taken is never printed, stored or sent anywhere else. The answer goes to the caller alone, so this function never has
-a destination or a queue for its results: Lambda would put the session in it.
+Each sends its message first: if that isn't taken, nothing is written. An approval's message carries a code that the answer to
+the command doesn't.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
+import secrets
 import uuid
 
-PURPOSE = "restore"  # the weekly drill gets a way of its own, with its task (step 5)
-SHORTEST, LONGEST = 15, 240  # minutes until an approval ends
-SESSION = 3600  # the longest AWS allows a role that another role takes
-ID = re.compile(r"[0-9a-f]{32}")
+# "practice" opens made-up things only, by a role of its own (handout.py)
+PURPOSES = ("practice", "trial", "restore")
+WHY = re.compile(r"[^\r\n]{1,200}")
+# No I, L, O, 0 or 1; the last of eight is a check of the other seven, so that a slip of the finger doesn't spend an approval.
+ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+DEFINITION = re.compile(r"arn:aws:ecs:[a-z0-9-]+:\d{12}:task-definition/[A-Za-z0-9_-]+:\d+")
+TASK = re.compile(r"arn:aws:ecs:[a-z0-9-]+:\d{12}:task/[A-Za-z0-9_-]+/[0-9a-f]{32}")
+RESTORE = re.compile(r"[A-Za-z0-9_-]{1,40}")
+LASTS = 15 * 60  # seconds in which an approval has to be used
+WAIT = 24 * 3600  # an acceptance counts for a trial only this long after it was made; practice and a restore don't wait
+CLOCKS = 60  # seconds that two of AWS's clocks may be apart
+
+# What a program's task definition has to be, field for field: the same image registered with another command or
+# environment is another program. These are what modules/family-restore-tasks registers; a change there is a change here.
+EXECUTION_ROLE = {"stage": "family-stage-restore-execution", "production": "family-prod-restore-execution"}
+ENVIRONMENT_NAME = {"stage": "staging", "production": "production"}
+COMMANDS = {"runner": ["serve"]}
+# what AWS says of a definition besides what it runs; any field not named here or below is refused
+OF_A_DEFINITION = frozenset((
+    "taskDefinitionArn", "family", "revision", "status", "requiresAttributes", "compatibilities", "requiresCompatibilities",
+    "registeredAt", "registeredBy", "networkMode", "cpu", "memory", "runtimePlatform", "enableFaultInjection",
+    "containerDefinitions", "taskRoleArn", "executionRoleArn", "volumes", "placementConstraints"))
+EMPTY_IN_A_CONTAINER = ("portMappings", "mountPoints", "volumesFrom", "systemControls")
 
 
 class Refused(Exception):
-    """Said to the caller as it is: no session was made."""
+    """Said to the caller as it is: nothing was written."""
 
 
-def approve(table, minutes, now):
-    if type(minutes) is not int or not SHORTEST <= minutes <= LONGEST:
-        raise Refused(f"an approval lasts from {SHORTEST} to {LONGEST} whole minutes")
-    approval, end = uuid.uuid4().hex, now + timedelta(minutes=minutes)
-    table.put_item(Item={"id": approval, "purpose": PURPOSE, "made": int(now.timestamp()), "ends": int(end.timestamp())},
-                   ConditionExpression="attribute_not_exists(id)")
-    return {"id": approval, "purpose": PURPOSE, "ends": end.isoformat(timespec="seconds")}
+def check_of(seven):
+    return ALPHABET[sum((i + 1) * ALPHABET.index(c) for i, c in enumerate(seven)) % len(ALPHABET)]
 
 
-def until(end):
-    """Added to the session: it may do what the role may, and nothing at all from the approval's end on."""
-    return json.dumps({"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": "*", "Resource": "*"},
-        {"Effect": "Deny", "Action": "*", "Resource": "*",
-         "Condition": {"DateGreaterThanEquals": {"aws:CurrentTime": datetime.fromtimestamp(end, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}}]})
+def new_code():
+    seven = "".join(secrets.choice(ALPHABET) for _ in range(7))
+    return seven + check_of(seven)
 
 
-def take(table, sts, role, approval, now):
-    if not isinstance(approval, str) or not ID.fullmatch(approval):
-        raise Refused("that is no approval's id")
+def hashed(code, approval):
+    """Slow on purpose, and salted with the approval's id: a read of the table doesn't give the code."""
+    return hashlib.scrypt(code.encode(), salt=approval.encode(), n=2**14, r=8, p=1, dklen=32).hex()
+
+
+def image_about(program, definition, digest):
+    return f"image#{program}#{definition}#{digest}"
+
+
+def need(event, name, pattern):
+    value = event.get(name)
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise Refused(f"{name} is missing or does not read")
+    return value
+
+
+def the_program(event, programs):
+    name = event.get("program")
+    if name not in programs:
+        raise Refused("there is no such program")
+    return name
+
+
+def put_once(table, name, item):
+    table.put_item(TableName=name, Item=item, ConditionExpression="attribute_not_exists(about)")
+
+
+def definition_is(registered, program, settings, digest, role):
+    """None, or what is not as the reviewed program's definition has to be."""
+    if set(registered) - OF_A_DEFINITION:
+        return "it has a field that is not known"
+    if registered.get("volumes") or registered.get("placementConstraints") or registered.get("enableFaultInjection"):
+        return "it has volumes, placement rules or fault injection"
+    account = registered["taskDefinitionArn"].split(":")[4]
+    if registered.get("executionRoleArn") != f"arn:aws:iam::{account}:role/{EXECUTION_ROLE[settings['environment']]}":
+        return "it has another execution role"
+    if role is not None and registered.get("taskRoleArn") != role:
+        return "it has another task role"
+    containers = registered.get("containerDefinitions") or []
+    if len(containers) != 1 or containers[0].get("name") != "restore":
+        return "it has other containers than the one"
+    c = containers[0]
+    expected = {
+        "name": "restore", "essential": True, "command": COMMANDS.get(program), "cpu": 0,
+        "linuxParameters": {"initProcessEnabled": True}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
+        "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[settings["environment"]]}]}
+    if not str(c.get("image", "")).endswith("@" + digest):
+        return "its image is not named by the accepted digest"
+    for field, value in c.items():
+        if field == "image" or (field in EMPTY_IN_A_CONTAINER and not value):
+            continue
+        if field not in expected or value != expected[field]:
+            return f"its container's {field} is not the expected one"
+    missing = [f for f in expected if f != "cpu" and f not in c]
+    return f"its container has no {missing[0]}" if missing or COMMANDS.get(program) is None else None
+
+
+def accepted_lines(clients, settings, about):
+    """The times a program was accepted, newest last, and whether it was taken back."""
+    entries = sorted(i["entry"]["S"] for i in clients.dynamodb.query(
+        TableName=settings["approvals"], ConsistentRead=True, KeyConditionExpression="about = :a",
+        ExpressionAttributeValues={":a": {"S": about}})["Items"])
+    return [e for e in entries if e.startswith("accepted#")], "withdrawn" in entries
+
+
+def image(event, settings, clients, now, entry):
+    """Each acceptance is a line of its own, with when and why; none is written over. Taking one back is for good."""
+    program = the_program(event, settings["programs"])
+    definition, digest = need(event, "definition", DEFINITION), need(event, "digest", DIGEST)
+    if definition.split("/")[1].split(":")[0] != settings["programs"][program]["family"]:
+        raise Refused("that definition is another program's")
+    about = image_about(program, definition, digest)
+    line = {"about": {"S": about}, "made": {"N": str(int(now))}}
+    said = f"{program}\n{definition}\n{digest}"
+    if entry == "accepted":
+        why = need(event, "why", WHY)
+        registered = clients.ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"]
+        wrong = definition_is(registered, program, settings, digest, settings["programs"][program]["role"])
+        if wrong:
+            raise Refused(f"that definition is not the reviewed program's: {wrong}")
+        if accepted_lines(clients, settings, about)[1]:
+            raise Refused("it was withdrawn, which is for good")
+        line["entry"], line["why"] = {"S": f"accepted#{int(now):010d}"}, {"S": why}
+        word, said = "accepted", f"{said}\nwhy: {why}\nIt counts for a trial from {datetime.fromtimestamp(now + WAIT, timezone.utc):%Y-%m-%d %H:%M} UTC."
+    else:
+        line["entry"], word = {"S": "withdrawn"}, "withdrawn: it is never accepted again"
+    clients.publish(f"Family recovery key ({settings['environment']}): a program was {word}.\n{said}")
     try:
-        # Marked used before the role is taken, in one step: of two calls at once, one gets it. If AWS then fails, it is spent.
-        record = table.update_item(
-            Key={"id": approval}, UpdateExpression="SET used = :now", ReturnValues="ALL_NEW",
-            ConditionExpression="attribute_exists(id) AND attribute_not_exists(used) AND purpose = :purpose AND ends > :now",
-            ExpressionAttributeValues={":now": int(now.timestamp()), ":purpose": PURPOSE})["Attributes"]
+        put_once(clients.dynamodb, settings["approvals"], line)
     except Exception as error:
-        if getattr(error, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-            raise Refused("there is no such approval, or it was used, or it has ended") from None
+        if clients.code_of(error) == "ConditionalCheckFailedException":
+            raise Refused("that line is there already") from None
         raise
-    name = f"approval-{approval}"
-    session = sts.assume_role(RoleArn=role, RoleSessionName=name, SourceIdentity=name, DurationSeconds=SESSION,
-                              Policy=until(int(record["ends"])))["Credentials"]
-    return {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
-            "SessionToken": session["SessionToken"], "Expiration": session["Expiration"].isoformat()}
+    return {"done": entry}
 
 
-def answer(event, table, sts, role, now, log=print):
+def approve(event, settings, clients, now):
+    task = need(event, "task", TASK)
+    restore = need(event, "restore", RESTORE)
+    purpose, environment, pair = event.get("purpose"), event.get("environment"), event.get("pair")
+    if purpose not in PURPOSES:
+        raise Refused("the purpose is practice, trial or restore")
+    if environment != settings["environment"]:
+        raise Refused(f"this is {settings['environment']}")
+    if type(pair) is not int or not 2 <= pair <= 999999:
+        raise Refused("pair is the new pair's number")
+    found = clients.ecs.describe_tasks(cluster=settings["cluster"], tasks=[task]).get("tasks", [])
+    if len(found) != 1 or found[0].get("taskArn") != task or found[0].get("lastStatus") != "RUNNING":
+        raise Refused("that task is not running in the restores' cluster")
+    definition = found[0]["taskDefinitionArn"]
+    family = definition.split("/")[1].split(":")[0]
+    names = [n for n, p in settings["programs"].items() if p["family"] == family]
+    if not names:
+        raise Refused("that task runs no restore program")
+    program = names[0]
+    if purpose not in settings["programs"][program]["purposes"]:
+        raise Refused("that program is not approved for this purpose")
+    digests = {c.get("imageDigest") for c in found[0].get("containers", [])}
+    if len(digests) != 1 or not DIGEST.fullmatch(str(next(iter(digests)))):
+        raise Refused("the task's image can't be told")
+    digest = digests.pop()
+    about = image_about(program, definition, digest)
+    times, withdrawn = accepted_lines(clients, settings, about)
+    if not times or withdrawn:
+        raise Refused("this program is not accepted, or was withdrawn")
+    age = max(0, int(now) - int(times[-1].split("#")[1])) // 3600
+    approval, code = uuid.uuid4().hex, new_code()
+    # one record for each task and purpose, which this function alone writes over: an earlier code is dead the moment a later one
+    # is written, and there is one place where that is so
+    key = {"about": {"S": f"task#{task}"}, "entry": {"S": f"approval#{purpose}"}}
+    before = clients.dynamodb.get_item(TableName=settings["approvals"], Key=key, ConsistentRead=True).get("Item")
+    number = int(before["number"]["N"]) + 1 if before else 1
+    replaces = f" It replaces approval {number - 1}: that code no longer counts." if before else ""
+    clients.publish(
+        f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
+        + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
+           if age < WAIT // 3600 and purpose != "practice" else "") +
+        f"This is approval {number} for this step.{replaces}\n"
+        f"The program was last accepted {age} hours ago.\n"
+        f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
+        f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
+    clients.dynamodb.put_item(TableName=settings["approvals"], Item={
+        **key, "id": {"S": approval}, "number": {"N": str(number)}, "made": {"N": str(int(now))}, "purpose": {"S": purpose},
+        "program": {"S": program}, "definition": {"S": definition}, "digest": {"S": digest}, "restore": {"S": restore},
+        "environment": {"S": environment}, "pair": {"N": str(pair)}, "code": {"S": hashed(code, approval)}})
+    return {"sent": True}
+
+
+def answer(event, settings, clients, now, log=print):
     op = event.get("op") if isinstance(event, dict) else None
     try:
-        if op == "approve":
-            result = approve(table, event.get("minutes", 60), now)
-            log(json.dumps({"approved": result["id"], "purpose": PURPOSE, "ends": result["ends"]}))
-        elif op == "take":
-            result = take(table, sts, role, event.get("id"), now)
-            log(json.dumps({"taken": event["id"], "purpose": PURPOSE}))
+        if op == "accept":
+            result = image(event, settings, clients, now, "accepted")
+        elif op == "withdraw":
+            result = image(event, settings, clients, now, "withdrawn")
+        elif op == "approve":
+            result = approve(event, settings, clients, now)
         else:
-            raise Refused("op is approve or take")
+            raise Refused("op is accept, withdraw or approve")
     except Refused as no:
         log(json.dumps({"refused": str(no)}))
+        # a refused try is told as well; if that fails, the call fails with that, which is counted and alarmed
+        clients.publish(f"Family recovery key ({settings['environment']}): a request to approve or accept was refused: {no}")
         raise
+    log(json.dumps({"done": op}))
     return result
 
 
-def handler(event, context):
-    import boto3
+def settings_of(env):
+    return {"environment": env["ENVIRONMENT"], "approvals": env["APPROVALS"], "cluster": env["CLUSTER"],
+            "programs": json.loads(env["PROGRAMS"])}
 
-    return answer(event, boto3.resource("dynamodb").Table(os.environ["TABLE"]), boto3.client("sts"), os.environ["RESTORE_ROLE"],
-                  datetime.now(timezone.utc))
+
+class Clients:
+    def __init__(self, env):
+        import boto3
+
+        self.dynamodb, self.ecs, self.sns = boto3.client("dynamodb"), boto3.client("ecs"), boto3.client("sns")
+        self.topic = env["TOPIC"]
+
+    def publish(self, message):
+        self.sns.publish(TopicArn=self.topic, Message=message)
+
+    @staticmethod
+    def code_of(error):
+        return getattr(error, "response", {}).get("Error", {}).get("Code")
+
+
+def handler(event, context):
+    import time
+
+    return answer(event, settings_of(os.environ), Clients(os.environ), time.time())

@@ -1,0 +1,303 @@
+"""The handing-out function (handout.py): one session, to the one task approved. The check of who is calling is not decided yet,
+so these tests give the function a stand-in for it, and one test holds that the real one refuses. Offline:
+python3 -S -B modules/family-recovery-key/tests/test_handout.py"""
+from datetime import datetime, timezone
+import json
+import unittest
+
+from made_up import Account, DEFINITION, headers, DIGEST, NOW, OTHER, SETTINGS, TASK, handout
+
+
+class HandOutTests(unittest.TestCase):
+    def setUp(self):
+        self.account = Account()
+        self.account.accept()
+
+    def refused(self, answered, status="refused"):
+        self.assertEqual(answered["status"], status)
+        self.assertEqual(self.account.assumed, [], "no session is made")
+
+    def test_one_approval_gives_one_session_that_ends_an_hour_later(self):
+        got = self.account.ask(self.account.approve())
+        self.assertEqual(got["status"], "ok")
+        self.assertEqual(got["session"]["Expiration"], "2027-01-05T13:00:00Z")
+        asked, = self.account.assumed
+        self.assertEqual((asked["RoleArn"], asked["DurationSeconds"]), (SETTINGS["role"], 3600))
+        self.assertRegex(asked["SourceIdentity"], r"^approval-[0-9a-f]{32}$")
+        self.assertEqual(asked["RoleSessionName"], asked["SourceIdentity"])
+        self.assertIn('"2027-01-05T13:00:00Z"', asked["Policy"])
+        self.assertIn("being handed out", self.account.messages[-1])
+
+    def test_without_an_approval_it_is_refused(self):
+        self.refused(self.account.ask("ABCDEFGW"), "none")
+
+    def test_with_an_ended_approval_it_is_refused(self):
+        code = self.account.approve()
+        self.refused(self.account.ask(code, now=NOW + 900), "ended")
+
+    def test_with_an_approval_for_another_run_it_is_refused(self):
+        code = self.account.approve(task=TASK)
+        self.refused(self.account.ask(code, task=OTHER), "none")
+
+    def test_a_second_use_is_refused(self):
+        code = self.account.approve()
+        self.assertEqual(self.account.ask(code)["status"], "ok")
+        self.account.assumed.clear()
+        self.refused(self.account.ask(code), "spent")
+
+    def test_a_wrong_code_spends_the_approval(self):
+        code = self.account.approve()
+        other = self.account.approve(task=OTHER)
+        self.refused(self.account.ask(other), "wrong")
+        self.assertIn("WRONG CODE", self.account.messages[-1])
+        self.refused(self.account.ask(code), "spent")
+
+    def test_a_later_approval_replaces_the_earlier_one(self):
+        first = self.account.approve(now=NOW - 60)
+        second = self.account.approve(now=NOW)
+        self.assertIn("approval 2 for this step", self.account.messages[-1])
+        self.assertIn("replaces approval 1", self.account.messages[-1])
+        # the earlier code is a wrong code now: it spends the later approval, and both are dead
+        self.refused(self.account.ask(first), "wrong")
+        self.refused(self.account.ask(second), "spent")
+
+    def test_an_approval_replaced_while_it_is_being_used_is_not_used(self):
+        code = self.account.approve()
+        real = self.account.publish
+
+        def replaced_meanwhile(message):
+            real(message)
+            if "being handed out" in message:
+                self.account.publish = real
+                self.account.approve()
+
+        self.account.publish = replaced_meanwhile
+        self.refused(self.account.ask(code))
+        self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_a_signed_request_is_good_once(self):
+        code = self.account.approve()
+        asked = []
+        first = self.account.ask(code, who=lambda request, *_: asked.append(request) or TASK)
+        self.assertEqual(first["status"], "ok")
+        self.account.assumed.clear()
+        self.account.approve(now=NOW + 1)
+        again = handout.answer({"purpose": "trial", "code": code, "caller": asked[0]}, "arn:made-up:function", SETTINGS,
+                               self.account, NOW + 1, lambda *_: TASK, self.account.folder, lambda _line: None)
+        self.refused(again)
+
+    def test_a_task_that_is_not_as_approved_gets_nothing(self):
+        code = self.account.approve()
+        task = self.account.tasks[TASK]
+        for field, value in [("taskDefinitionArn", DEFINITION[:-1] + "4"), ("launchType", "EC2"), ("lastStatus", "STOPPED"),
+                             ("containers", [{"name": "restore", "imageDigest": DIGEST}, {"name": "beside", "imageDigest": DIGEST}]),
+                             ("containers", [{"name": "restore", "imageDigest": "sha256:" + "1" * 64}]),
+                             ("overrides", {"containerOverrides": [{"name": "restore", "command": ["x"]}]}),
+                             ("overrides", {"taskRoleArn": "arn:made-up"}),
+                             ("overrides", {"executionRoleArn": "arn:made-up"}),
+                             ("attachments", [{"details": [{"name": "subnetId", "value": "subnet-made-up"}]}]),
+                             ("attachments", [{"details": [{"name": "subnetId", "value": "subnet-other"}]}]),
+                             ("startedAt", datetime.fromtimestamp(NOW - 5 * 3600, timezone.utc))]:
+            was, task[field] = task[field], value
+            self.refused(self.account.ask(code))
+            task[field] = was
+        for groups in (["sg-other"], ["sg-made-up", "sg-more"], []):
+            self.account.groups = groups
+            self.refused(self.account.ask(code))
+        self.account.groups = ["sg-made-up"]
+        # none of those tries spent it
+        self.assertEqual(self.account.ask(code)["status"], "ok")
+
+    def test_withdrawn_after_the_approval_it_is_refused(self):
+        code = self.account.approve()
+        self.account.owner({"op": "withdraw", "program": "runner", "definition": DEFINITION, "digest": DIGEST})
+        self.refused(self.account.ask(code))
+
+    def test_nothing_is_handed_out_or_written_if_the_message_is_not_taken(self):
+        code = self.account.approve()
+        self.account.silent = True
+        with self.assertRaises(Exception):
+            self.account.ask(code)
+        self.assertEqual(self.account.assumed, [])
+        self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_practice_does_not_age_or_hold_up_a_real_session(self):
+        (self.account.folder / "session-practice.json").write_text((self.account.folder / "session-trial.json").read_text())
+        # another task practises: the real one of this restore is not held up
+        practised = self.account.approve(task=OTHER, purpose="practice")
+        self.assertEqual(self.account.ask(practised, task=OTHER, purpose="practice")["status"], "ok")
+        self.assertEqual(self.account.ask(self.account.approve())["status"], "ok")
+        # and a task that practised long ago is still too old for a first real session
+        fresh = Account()
+        fresh.accept()
+        (fresh.folder / "session-practice.json").write_text((fresh.folder / "session-trial.json").read_text())
+        self.assertEqual(fresh.ask(fresh.approve(purpose="practice"), purpose="practice")["status"], "ok")
+        later = NOW + 5 * 3600
+        self.assertEqual(fresh.ask(fresh.approve(now=later), now=later)["status"], "refused")
+        self.assertIn("too old", fresh.messages[-1])
+
+    def test_two_tasks_of_one_restore_do_not_both_hold_a_session(self):
+        first = self.account.approve(task=TASK)
+        second = self.account.approve(task=OTHER)
+        self.assertEqual(self.account.ask(first, task=TASK)["status"], "ok")
+        self.account.assumed.clear()
+        self.refused(self.account.ask(second, task=OTHER))
+        self.assertIn(TASK, self.account.messages[-1])
+        # after the first one's session has ended, a task that is young enough may go on
+        later = NOW + 3601
+        self.account.tasks[OTHER]["startedAt"] = datetime.fromtimestamp(later - 60, timezone.utc)
+        third = self.account.approve(task=OTHER, now=later)
+        self.assertEqual(self.account.ask(third, task=OTHER, now=later)["status"], "ok")
+
+    def test_what_the_statement_about_the_rules_allows(self):
+        code = self.account.approve()
+        for statement in [None, "not json", {**Account.rules("off", None), "key": "arn:another"},
+                          {**Account.rules("off", None), "environment": "production"},
+                          {**Account.rules("off", None), "written_at": "2027-01-06T00:00:00Z"},
+                          {**Account.rules("on", "2027-01-06T00:00:00Z")}, {**Account.rules("off", "2027-01-01T00:00:00Z")}]:
+            self.account.statement = statement
+            self.refused(self.account.ask(code))
+        # rules on since after the program was accepted: what was accepted before doesn't count
+        self.account.statement = Account.rules("on", "2027-01-05T11:30:00Z")
+        self.refused(self.account.ask(code))
+        # and since after the approval was made: there is none that counts
+        self.account.statement = Account.rules("on", "2027-01-05T12:00:00Z")
+        self.refused(self.account.ask(code), "none")
+
+    def test_practice_takes_the_role_that_opens_made_up_copies_only(self):
+        self.account.statement = Account.rules("off", None)
+        self.refused(self.account.ask(self.account.approve()))
+        code = self.account.approve(purpose="practice")
+        (self.account.folder / "session-practice.json").write_text((self.account.folder / "session-trial.json").read_text())
+        self.assertEqual(self.account.ask(code, purpose="practice")["status"], "ok")
+        self.assertEqual(self.account.assumed[-1]["RoleArn"], SETTINGS["practice_role"])
+
+    def test_while_the_rules_do_not_hold_no_real_copy_is_opened(self):
+        code = self.account.approve()
+        self.account.change = "goes through"
+        self.refused(self.account.ask(code))
+        self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_the_check_cannot_tell_so_nothing_happens(self):
+        code = self.account.approve()
+        self.account.change = "denied"
+        with self.assertRaisesRegex(RuntimeError, "another reason"):
+            self.account.ask(code)
+        self.assertEqual((self.account.assumed, self.account.dynamodb.items["uses"]), ([], {}))
+
+    def test_a_program_accepted_again_after_the_rules_went_on_counts(self):
+        self.account.statement = Account.rules("on", "2027-01-04T00:00:00Z")
+        code = self.account.approve()
+        self.refused(self.account.ask(code))
+        self.account.accept(now=NOW - 25 * 3600, why="the rules are on now")
+        self.assertEqual(self.account.ask(code)["status"], "ok")
+
+    def test_no_policy_or_too_long_a_policy_refuses(self):
+        code = self.account.approve()
+        policy = self.account.folder / "session-trial.json"
+        for text in [None, json.dumps({"x": "y" * 2048})]:
+            policy.unlink() if text is None else policy.write_text(text)
+            self.refused(self.account.ask(code))
+
+    def test_a_spent_and_an_ended_approval_are_told_and_waiting_is_not(self):
+        sent = len(self.account.messages)
+        self.account.ask("ABCDEFGW")
+        self.assertEqual(len(self.account.messages), sent)
+        code = self.account.approve()
+        self.assertEqual(self.account.ask(code, now=NOW + 900)["status"], "ended")
+        self.assertIn("ended", self.account.messages[-1])
+        self.account.ask(code)
+        self.assertEqual(self.account.ask(code)["status"], "spent")
+        self.assertIn("spent", self.account.messages[-1])
+
+    def test_a_refusal_that_cannot_be_told_fails_the_call(self):
+        self.account.statement = Account.rules("off", None)
+        self.account.silent = True
+        with self.assertRaises(Exception):
+            self.account.ask("ABCDEFGW")
+
+    def test_another_code_cannot_be_put_to_a_signed_question(self):
+        code = self.account.approve()
+        asked = {"purpose": "trial", "code": code, "caller": headers("trial", "ABCDEFGW", 1)}
+        got = handout.answer(asked, "arn:made-up:function", SETTINGS, self.account, NOW, lambda *_: TASK, self.account.folder,
+                             lambda _line: None)
+        self.refused(got)
+        self.assertEqual(self.account.dynamodb.items["uses"], {}, "and it spends nothing")
+
+    def test_the_request_has_to_be_among_what_was_signed(self):
+        code = self.account.approve()
+        good = headers("trial", code, 1)
+        unsigned = {**good, "authorization": good["authorization"].replace(";" + handout.REQUEST_HEADER, "")}
+        for bad in [unsigned, {**good, "host": "elsewhere.example"}, {**good, "x-amz-target": "x"}, {**good, "authorization": "none"},
+                    {k: v for k, v in good.items() if k != "x-family-restore-function"},
+                    {**good, "x-family-restore-purpose": "restore"}, "not headers"]:
+            got = handout.answer({"purpose": "trial", "code": code, "caller": bad}, "arn:made-up:function", SETTINGS, self.account,
+                                 NOW, lambda *_: TASK, self.account.folder, lambda _line: None)
+            self.refused(got)
+        self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_a_failure_after_the_use_is_written_spends_the_approval(self):
+        code = self.account.approve()
+        real = self.account.assume_role
+        self.account.assume_role = lambda **_: (_ for _ in ()).throw(RuntimeError("AWS is away"))
+        with self.assertRaises(RuntimeError):
+            self.account.ask(code)
+        self.account.assume_role = real
+        self.refused(self.account.ask(code), "spent")
+
+    def test_of_two_hand_outs_at_once_one_gets_the_session(self):
+        code = self.account.approve()
+        real, inner = self.account.publish, []
+
+        def meanwhile(message):
+            real(message)
+            if "being handed out" in message:
+                self.account.publish = real
+                inner.append(self.account.ask(code))
+
+        self.account.publish = meanwhile
+        outer = self.account.ask(code)
+        self.assertEqual((inner[0]["status"], outer["status"]), ("ok", "refused"))
+        self.assertEqual(len(self.account.assumed), 1)
+
+    def test_a_definition_that_is_not_the_reviewed_one_is_refused(self):
+        code = self.account.approve()
+        container = self.account.definition["containerDefinitions"][0]
+        for where, field, value in [
+                (container, "command", ["other"]), (container, "entryPoint", ["/x"]), (container, "secrets", [{"name": "x"}]),
+                (container, "environment", [{"name": "RESTORE_ENVIRONMENT", "value": "staging"}, {"name": "NODE_OPTIONS", "value": "x"}]),
+                (container, "mountPoints", [{"sourceVolume": "x"}]), (container, "image", "r.example/keys:latest"),
+                (container, "logConfiguration", {"logDriver": "awslogs"}), (container, "newThing", 1),
+                (self.account.definition, "volumes", [{"name": "x"}]), (self.account.definition, "executionRoleArn", "arn:made-up"),
+                (self.account.definition, "taskRoleArn", "arn:made-up"), (self.account.definition, "newThing", 1),
+                (self.account.definition, "containerDefinitions", [container, {**container, "name": "beside"}])]:
+            was = where.get(field)
+            where[field] = value
+            self.refused(self.account.ask(code))
+            if was is None:
+                del where[field]
+            else:
+                where[field] = was
+        self.assertEqual(self.account.ask(code)["status"], "ok")
+
+    def test_a_trial_waits_a_day_after_an_acceptance_and_one_from_the_future_counts_never(self):
+        fresh = Account()
+        fresh.accept(now=NOW - 3600)
+        self.assertEqual(fresh.ask(fresh.approve())["status"], "refused")
+        later = Account()
+        later.accept(now=NOW + 3600)
+        self.assertEqual(later.ask(later.approve())["status"], "refused")
+        self.assertIn("still to come", later.messages[-1])
+
+    def test_a_wrong_code_spends_the_approval_also_if_that_cannot_be_told(self):
+        code = self.account.approve()
+        other = self.account.approve(task=OTHER)
+        self.account.silent = True
+        with self.assertRaises(Exception):
+            self.account.ask(other)
+        self.account.silent = False
+        self.refused(self.account.ask(code), "spent")
+
+
+if __name__ == "__main__":
+    unittest.main()
