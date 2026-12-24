@@ -472,8 +472,8 @@ Family's staging website signs people in at the identity service, through its Wo
 of its own (`family-directory-site.tf`).
 
 1. Apply. It makes the token, one Access application with its policy, and `workers-stage/family/terraform` (administration only).
-2. On the primary jumpbox, while no `family-deploy-web` runs in dolphin-labs: `scripts/workers-stage-secrets.sh family`. It gives the Worker both halves, and the
-   visitor key below if there is one. `npx --yes wrangler@4.147.0 secret list --name family-stage` then names both. Nothing uses them before dolphin-labs switches that sign-in on.
+2. On the primary jumpbox, while no `family-deploy-web` runs in dolphin-labs: `scripts/workers-stage-secrets.sh family`. It gives the Worker both halves, and leaves the
+   visitor key below as it is. `npx --yes wrangler@4.147.0 secret list --name family-stage` then names both. Nothing uses them before dolphin-labs switches that sign-in on.
 
 It lasts a year and is renewed as the server's is (above), with nothing to load. It gets a new secret in the same way too, with the token in `family-directory-site.tf`, and step 2 here
 in place of the script there. The Worker has it at once.

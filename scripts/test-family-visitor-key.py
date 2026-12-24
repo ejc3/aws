@@ -300,16 +300,18 @@ class Loader(unittest.TestCase):
             self.assertNotIn(secret, r.stdout + r.stderr)
         return given
 
-    def test_the_worker_takes_the_token_and_the_one_key_and_nothing_else(self):
-        key = "ab" * 32
-        self.assertEqual(self.load({"FAMILY_VISITOR_KEY": key}), {**self.TOKEN, "FAMILY_VISITOR_KEY": key})
-        for held in ({"FAMILY_VISITOR_KEY": f"{key},{key}"}, {"FAMILY_VISITOR_KEYS": key}, {"FAMILY_VISITOR_KEY": key, "FAMILY_API_ORIGIN": "x"},
+    def test_the_script_s_call_gives_the_token_and_the_one_key_and_nothing_else(self):
+        key, too = "ab" * 32, {"FAMILY_VISITOR_KEY_TOO": "1"}
+        self.assertEqual(self.load({"FAMILY_VISITOR_KEY": key}, **too), {**self.TOKEN, "FAMILY_VISITOR_KEY": key})
+        for held in (None, {"FAMILY_VISITOR_KEY": f"{key},{key}"}, {"FAMILY_VISITOR_KEYS": key}, {"FAMILY_VISITOR_KEY": key, "FAMILY_API_ORIGIN": "x"},
                      {"FAMILY_DIRECTORY_ACCESS_ID": "x", "FAMILY_VISITOR_KEY": key}):
-            self.assertIsNone(self.load(held), held)
+            self.assertIsNone(self.load(held, **too), held)
 
-    def test_the_token_goes_in_while_there_is_no_visitor_key_and_never_by_halves(self):
-        self.assertEqual(self.load(None), self.TOKEN)
-        self.assertIsNone(self.load(None, DENIED="workers-stage/family"))  # there may be one: only AWS's plain "none" means none
+    def test_called_by_itself_it_gives_the_token_alone_whatever_key_is_recorded(self):
+        # a key that is recorded may be one that the API doesn't know yet: a change may have stopped there
+        for held in (None, {"FAMILY_VISITOR_KEY": "ab" * 32}):
+            self.assertEqual(self.load(held), self.TOKEN)
+        self.assertNotIn("--secret-id workers-stage/family ", (self.here / "log").read_text() + " ")
         for token in ({"FAMILY_DIRECTORY_ACCESS_ID": "example.access"}, {**self.TOKEN, "OTHER": "x"}, {**self.TOKEN, "FAMILY_DIRECTORY_ACCESS_SECRET": ""}):
             self.assertIsNone(self.load(None, SITE_TOKEN=json.dumps(token)))
 

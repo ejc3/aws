@@ -19,8 +19,8 @@
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with; the load refuses any other name.
-# family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf), and beside it
-# the one key that scripts/family-visitor-key.sh makes, and which that script loads. While there is none the load goes on without it.
+# family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
+# scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
@@ -85,12 +85,9 @@ try:
 except (ValueError, TypeError, KeyError):
     sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
 ') || exit 1
-elif [[ "$SITE" == family ]]; then
-  if ! OUT_OF_BAND=$(read_container workers-stage/family 2>"$ERR"); then
-    OUT_OF_BAND=""
-    grep -q ResourceNotFoundException "$ERR" || { echo "could not read workers-stage/family in this account:" >&2; sed 's/^/  /' "$ERR" >&2; exit 1; }
-    echo "workers-stage/family has no value yet: loading without the visitor key (scripts/family-visitor-key.sh)" >&2
-  fi
+elif [[ "$SITE" == family && "${FAMILY_VISITOR_KEY_TOO:-}" != 1 ]]; then
+  OUT_OF_BAND=""
+  echo "the visitor key, if there is one, stays as it is: scripts/family-visitor-key.sh gives it, after the API has it" >&2
 else
   OUT_OF_BAND=$(read_or_say "workers-stage/$SITE") || exit 1
 fi

@@ -98,7 +98,7 @@ settle() {
   local again="the API still knows every key in use: run load when that has ended" began
   quiet "$again"
   began=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  scripts/workers-stage-secrets.sh family
+  FAMILY_VISITOR_KEY_TOO=1 scripts/workers-stage-secrets.sh family
   quiet "$again" "$began"
   if [[ "$KNOWN" != "$KEY" ]]; then
     sleep "$WAIT" # until every copy of the Worker has it
