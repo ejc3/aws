@@ -1789,7 +1789,8 @@ Each job has a role of its own, for that workflow on `main` in its own environme
   release. The function takes over the changed setting, and puts back the image if the apply was planned before a release.
 - **For a restore,** turn the schedule off. The function then answers `off` and connects to nothing. Turn it on afterwards, and run
   the workflow again.
-- **To stop it,** set `FAMILY_PROD_DUMP` to something else. The schedule goes on with the image it has.
+- **To stop it,** set `FAMILY_PROD_DUMP` to something else. The schedule goes on with the image it has. Leave `family_prod_dump_image_enabled` on: the
+  function's notes refuse to be deleted, so an apply with it off would stop halfway.
 - **Don't rename `family-dump-release.yml`.** The function takes the workflow's run number for its order, and a renamed one starts at 1 again: it
   would answer `kept`, "a newer run was here", each time.
 
