@@ -121,6 +121,9 @@ jobs:
           terraform -chdir=modules/family-key-locks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-locks test -no-color
 
+      - name: "Family's restores: who may register, start and attach to one (rendered policies, offline)"
+        run: python3 -S -B scripts/test-family-restore-rules.py
+
       - name: "Family key copies: who may write, read, delete or keep a copy (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-copies.py
 

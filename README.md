@@ -1750,6 +1750,32 @@ describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
 
+### Family's restores: who may start one
+
+**A proposal, off, and not to be switched on yet:** neither the tasks nor their roles are made. The design is dolphin-labs' `docs/family/RESTORE-RUNNER.md`
+(dolphin-labs-hq/dolphin-labs#9448). It is for both restores, of the key directory and of Family's own database.
+
+`modules/family-restore-rules` is one organization rule on the account that runs them. It gives nobody a right:
+
+| What | Who may |
+| --- | --- |
+| Say what runs: register the task definitions, name the image that is accepted | the role this repository applies with |
+| Start one, and attach to it, in the one cluster made for it | the owner's own role for a restore |
+| Pass the tasks' roles, to a task alone | those two |
+| Keep one running as a service | nobody |
+| Change the tasks' roles, the owner's role, the cluster, the alarm, its topic or a subscription | nobody, while the rule is on |
+
+So whoever decides what runs is never who starts it. Another Region needs no rule of its own: in the second one, production's and the backup account's rules let
+through only what is named, and nothing of the container service is.
+
+**To switch it on,** once the tasks, the roles and the alarm exist and with the owner's yes: fill in `family_restores` for the environment, and
+`family_restore_records` with the buckets of the copies and of the records. The security trail then keeps each read and write there.
+
+**To change what it protects,** three applies: `rules_on = false` alone, then the change, then `true` again. A new image or task definition needs none of that.
+
+**Cost:** the rule is free. The trail's extra entries are $0.10 for 100,000: one write a minute comes to about 45,000 a month, so under
+$0.10, and a restore adds a few thousand once.
+
 ## Access and trust boundaries
 
 The Next.js containers have no cgroup memory or swap caps, individually or in their shared

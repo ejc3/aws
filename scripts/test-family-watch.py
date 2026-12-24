@@ -390,7 +390,8 @@ class Watch(unittest.TestCase):
             self.assertRegex(text, r"^the rule (that|about) ", name)
             self.assertEqual(known, name)
         # and the function gets every one of them by its id
-        for path in (ROOT / "modules/app-account", ROOT / "modules/family-key-broker", ROOT / "modules/family-key-copies", ROOT / "modules/family-key-locks"):
+        for path in (ROOT / "modules/app-account", ROOT / "modules/family-key-broker", ROOT / "modules/family-key-copies", ROOT / "modules/family-key-locks",
+                     ROOT / "modules/family-restore-rules"):
             made = {n for f in path.glob("*.tf") for n in re.findall(r'^resource "aws_organizations_policy" "(\w+)"', f.read_text(), re.M)}
             given = re.search(r'^output "organization_policies" \{\n(.*?)^\}', (path / "outputs.tf").read_text(), re.M | re.S)[1]
             self.assertEqual(set(re.findall(r"aws_organizations_policy\.(\w+)", given)), made, path.name)
@@ -398,7 +399,7 @@ class Watch(unittest.TestCase):
         made = {n for f in ROOT.glob("family*.tf") for n in re.findall(r'^resource "aws_organizations_policy" "(\w+)"', f.read_text(), re.M)}
         self.assertEqual(set(re.findall(r"aws_organizations_policy\.(\w+)", rules)), made)
         calls = {n for f in ROOT.glob("family*.tf") for n, src in re.findall(r'^module "(\w+)" \{.*?source\s+= "(.*?)"', f.read_text(), re.M | re.S)
-                 if src in ("./modules/family-key-broker", "./modules/family-key-copies", "./modules/family-key-locks")}
+                 if src in ("./modules/family-key-broker", "./modules/family-key-copies", "./modules/family-key-locks", "./modules/family-restore-rules")}
         self.assertEqual(set(re.findall(r"in module\.(\w+)", rules)), calls)
         ends = [max((e for e in watch.RULES if n.endswith(e)), key=len) for n in names]
         self.assertEqual(sorted(set(watch.RULES) - set(ends)), [], "words for a rule there isn't")
