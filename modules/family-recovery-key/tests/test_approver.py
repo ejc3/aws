@@ -29,7 +29,7 @@ class ApproverTests(unittest.TestCase):
         code = message.split("CODE: ")[1][:8]
         entry, = self.approvals()
         self.assertNotIn(code, str(entry))
-        self.assertEqual(entry["code"]["S"], approver.hashed(code, entry["entry"]["S"].split("#")[1]))
+        self.assertEqual(entry["code"]["S"], approver.hashed(code, entry["id"]["S"]))
         self.assertEqual(code[-1], approver.check_of(code[:7]))
 
     def test_a_program_that_is_not_accepted_or_was_withdrawn_is_not_approved(self):

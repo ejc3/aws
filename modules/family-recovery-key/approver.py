@@ -64,7 +64,7 @@ def the_program(event, programs):
     return name
 
 
-def put(table, name, item):
+def put_once(table, name, item):
     table.put_item(TableName=name, Item=item, ConditionExpression="attribute_not_exists(about)")
 
 
@@ -76,7 +76,7 @@ def image(event, settings, clients, now, entry):
     word = "accepted" if entry == "accepted" else "withdrawn: it is never accepted again"
     clients.publish(f"Family recovery key ({settings['environment']}): a program was {word}.\n{program}\n{definition}\n{digest}")
     try:
-        put(clients.dynamodb, settings["approvals"], {"about": {"S": image_about(program, definition, digest)}, "entry": {"S": entry},
+        put_once(clients.dynamodb, settings["approvals"], {"about": {"S": image_about(program, definition, digest)}, "entry": {"S": entry},
                                                       "made": {"N": str(int(now))}})
     except Exception as error:
         if clients.code_of(error) == "ConditionalCheckFailedException":
@@ -117,19 +117,21 @@ def approve(event, settings, clients, now):
     if entries != {"accepted"}:
         raise Refused("this program is not accepted, or was withdrawn")
     approval, code = uuid.uuid4().hex, new_code()
-    # which of this task's approvals for this purpose it is: only the newest counts
-    number = 1 + sum(i.get("purpose", {}).get("S") == purpose for i in clients.dynamodb.query(
-        TableName=settings["approvals"], ConsistentRead=True, KeyConditionExpression="about = :a",
-        ExpressionAttributeValues={":a": {"S": f"task#{task}"}})["Items"])
+    # one record for each task and purpose, which this function alone writes over: an earlier code is dead the moment a later one
+    # is written, and there is one place where that is so
+    key = {"about": {"S": f"task#{task}"}, "entry": {"S": f"approval#{purpose}"}}
+    before = clients.dynamodb.get_item(TableName=settings["approvals"], Key=key, ConsistentRead=True).get("Item")
+    number = int(before["number"]["N"]) + 1 if before else 1
+    replaces = f" It replaces approval {number - 1}: that code no longer counts." if before else ""
     clients.publish(
         f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
-        f"This is approval {number} for this step: codes of earlier ones no longer count.\n"
+        f"This is approval {number} for this step.{replaces}\n"
         f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
         f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
-    put(clients.dynamodb, settings["approvals"], {
-        "about": {"S": f"task#{task}"}, "entry": {"S": f"approval#{approval}"}, "made": {"N": str(int(now))},
-        "purpose": {"S": purpose}, "program": {"S": program}, "definition": {"S": definition}, "digest": {"S": digest},
-        "restore": {"S": restore}, "environment": {"S": environment}, "pair": {"N": str(pair)}, "code": {"S": hashed(code, approval)}})
+    clients.dynamodb.put_item(TableName=settings["approvals"], Item={
+        **key, "id": {"S": approval}, "number": {"N": str(number)}, "made": {"N": str(int(now))}, "purpose": {"S": purpose},
+        "program": {"S": program}, "definition": {"S": definition}, "digest": {"S": digest}, "restore": {"S": restore},
+        "environment": {"S": environment}, "pair": {"N": str(pair)}, "code": {"S": hashed(code, approval)}})
     return {"sent": True}
 
 

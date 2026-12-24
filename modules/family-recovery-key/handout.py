@@ -31,11 +31,11 @@ class Refused(Exception):
 
 
 class Answer(Exception):
-    """A status that is not a refusal."""
+    """A status that is not a refusal, with the approval it is about."""
 
-    def __init__(self, status):
+    def __init__(self, status, approval=None):
         super().__init__(status)
-        self.status = status
+        self.status, self.approval = status, approval
 
 
 def iso(at):
@@ -143,18 +143,21 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     if since is None and purpose != "trial":
         raise Refused("while the rules are off only a trial is handed out")
 
-    approvals = [i for i in entries(clients, settings["approvals"], f"task#{arn}")
-                 if i["entry"]["S"].startswith("approval#") and i["purpose"]["S"] == purpose
-                 and int(i["made"]["N"]) <= now and (since is None or int(i["made"]["N"]) > since)]
-    if not approvals:
+    # the one record for this task and purpose: there is nothing older to fall back to
+    approval = clients.dynamodb.get_item(TableName=settings["approvals"], ConsistentRead=True, Key={
+        "about": {"S": f"task#{arn}"}, "entry": {"S": f"approval#{purpose}"}}).get("Item")
+    if not approval or approval["purpose"]["S"] != purpose or int(approval["made"]["N"]) > now or (
+            since is not None and int(approval["made"]["N"]) <= since):
         raise Answer("none")
-    # the newest counts; an older one that was never used is dead
-    approval = max(approvals, key=lambda i: (int(i["made"]["N"]), i["entry"]["S"]))
-    number = approval["entry"]["S"].split("#")[1]
+    number = approval["id"]["S"]
     if used(clients, settings, f"approval#{number}"):
-        raise Answer("spent")
+        raise Answer("spent", number)
     if now - int(approval["made"]["N"]) >= LASTS:
-        raise Answer("ended")
+        raise Answer("ended", number)
+    # a signed question is good once: sent again within its minute it is another's
+    question = "request#" + hashlib.sha256(json.dumps(event["caller"], sort_keys=True).encode()).hexdigest()
+    if used(clients, settings, question):
+        raise Refused("that signed request was used before")
 
     task = described(clients, settings, arn)
     name, program = program_of(settings, task["taskDefinitionArn"], purpose)
@@ -173,7 +176,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         clients.publish(f"Family recovery key ({settings['environment']}): a WRONG CODE from {arn}. That approval is spent.")
         clients.dynamodb.put_item(TableName=settings["uses"], ConditionExpression="attribute_not_exists(id)", Item={
             "id": {"S": f"approval#{number}"}, "at": {"N": str(int(now))}, "task": {"S": arn}, "how": {"S": "wrong code"}})
-        raise Answer("wrong")
+        raise Answer("wrong", number)
 
     restore = f"restore#{settings['environment']}#{approval['restore']['S']}"
     before = used(clients, settings, restore)
@@ -189,28 +192,31 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     # told before anything is written: a use that nobody hears of doesn't happen
     clients.publish(f"Family recovery key ({settings['environment']}): the session is being handed out.\n"
                     f"restore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
-    write(clients, settings, approval, about, number, arn, restore, before, now, end)
+    write(clients, settings, approval, about, number, arn, restore, before, question, now, end)
     name_ = f"approval-{number}"
     session = clients.sts.assume_role(RoleArn=settings["role"], RoleSessionName=name_, SourceIdentity=name_,
                                       DurationSeconds=SESSION, Policy=policy)["Credentials"]
-    return {"status": "ok", "session": {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
+    return {"status": "ok", "approval": number, "session": {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
                                         "SessionToken": session["SessionToken"], "Expiration": iso(end)}}
 
 
-def write(clients, settings, approval, about, number, arn, restore, before, now, end):
-    """In one step: the approval is there, the program still accepted, and neither line has changed."""
+def write(clients, settings, approval, about, number, arn, restore, before, question, now, end):
+    """In one step: the approval is still the one read, the program still accepted, and no line of "uses" has changed."""
     count = int(before["count"]["N"]) if before else 0
     line = {"id": {"S": restore}, "task": {"S": arn}, "approval": {"S": number},
             "first": before["first"] if before else {"N": str(int(now))}, "ends": {"N": str(end)}, "count": {"N": str(count + 1)}}
     as_read = {"ConditionExpression": "#c = :c", "ExpressionAttributeNames": {"#c": "count"},
                "ExpressionAttributeValues": {":c": {"N": str(count)}}} if before else {"ConditionExpression": "attribute_not_exists(id)"}
 
-    def there(key, expression):
-        return {"ConditionCheck": {"TableName": settings["approvals"], "Key": key, "ConditionExpression": expression}}
+    def there(key, expression, **more):
+        return {"ConditionCheck": {"TableName": settings["approvals"], "Key": key, "ConditionExpression": expression, **more}}
 
     try:
         clients.dynamodb.transact_write_items(TransactItems=[
-            there({"about": approval["about"], "entry": approval["entry"]}, "attribute_exists(about)"),
+            there({"about": approval["about"], "entry": approval["entry"]}, "#i = :i", ExpressionAttributeNames={"#i": "id"},
+                  ExpressionAttributeValues={":i": approval["id"]}),
+            {"Put": {"TableName": settings["uses"], "ConditionExpression": "attribute_not_exists(id)", "Item": {
+                "id": {"S": question}, "at": {"N": str(int(now))}, "task": {"S": arn}}}},
             there({"about": {"S": about}, "entry": {"S": "accepted"}}, "attribute_exists(about)"),
             there({"about": {"S": about}, "entry": {"S": "withdrawn"}}, "attribute_not_exists(about)"),
             {"Put": {"TableName": settings["uses"], "ConditionExpression": "attribute_not_exists(id)", "Item": {
@@ -227,11 +233,11 @@ def answer(event, function_arn, settings, clients, now, caller_task, folder, log
     try:
         result = hand_out(event, function_arn, settings, clients, now, caller_task, folder)
     except Answer as said:
-        log(json.dumps({"status": said.status}))
+        log(json.dumps({"status": said.status, "approval": said.approval}))
         # a try with an approval that can't be used any more is told; waiting for one that isn't made yet is not
         if said.status in ("spent", "ended"):
             clients.publish(f"Family recovery key ({settings['environment']}): a request for the session found its approval {said.status}.")
-        return {"status": said.status}
+        return {"status": said.status, **({"approval": said.approval} if said.approval else {})}
     except Refused as no:
         log(json.dumps({"refused": str(no)}))
         # if this can't be told, the call fails, which is counted and alarmed

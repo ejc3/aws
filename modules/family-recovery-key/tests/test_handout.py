@@ -15,7 +15,7 @@ class HandOutTests(unittest.TestCase):
         self.account.accept()
 
     def refused(self, answered, status="refused"):
-        self.assertEqual(answered, {"status": status})
+        self.assertEqual(answered["status"], status)
         self.assertEqual(self.account.assumed, [], "no session is made")
 
     def test_one_approval_gives_one_session_that_ends_an_hour_later(self):
@@ -53,14 +53,39 @@ class HandOutTests(unittest.TestCase):
         self.assertIn("WRONG CODE", self.account.messages[-1])
         self.refused(self.account.ask(code), "spent")
 
-    def test_the_newest_approval_counts_and_an_older_one_is_dead(self):
+    def test_a_later_approval_replaces_the_earlier_one(self):
         first = self.account.approve(now=NOW - 60)
-        self.assertIn("approval 1 for this step", self.account.messages[-1])
         second = self.account.approve(now=NOW)
         self.assertIn("approval 2 for this step", self.account.messages[-1])
-        self.assertEqual(self.account.ask(second)["status"], "ok")
+        self.assertIn("replaces approval 1", self.account.messages[-1])
+        # the earlier code is a wrong code now: it spends the later approval, and both are dead
+        self.refused(self.account.ask(first), "wrong")
+        self.refused(self.account.ask(second), "spent")
+
+    def test_an_approval_replaced_while_it_is_being_used_is_not_used(self):
+        code = self.account.approve()
+        real = self.account.publish
+
+        def replaced_meanwhile(message):
+            real(message)
+            if "being handed out" in message:
+                self.account.publish = real
+                self.account.approve()
+
+        self.account.publish = replaced_meanwhile
+        self.refused(self.account.ask(code))
+        self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_a_signed_request_is_good_once(self):
+        code = self.account.approve()
+        asked = []
+        first = self.account.ask(code, who=lambda request, *_: asked.append(request) or TASK)
+        self.assertEqual(first["status"], "ok")
         self.account.assumed.clear()
-        self.refused(self.account.ask(first), "spent")
+        self.account.approve(now=NOW + 1)
+        again = handout.answer({"purpose": "trial", "code": code, "caller": asked[0]}, "arn:made-up:function", SETTINGS,
+                               self.account, NOW + 1, lambda *_: TASK, self.account.folder, lambda _line: None)
+        self.refused(again)
 
     def test_a_task_that_is_not_as_approved_gets_nothing(self):
         code = self.account.approve()
@@ -141,10 +166,10 @@ class HandOutTests(unittest.TestCase):
         self.account.ask("ABCDEFGW")
         self.assertEqual(len(self.account.messages), sent)
         code = self.account.approve()
-        self.assertEqual(self.account.ask(code, now=NOW + 900), {"status": "ended"})
+        self.assertEqual(self.account.ask(code, now=NOW + 900)["status"], "ended")
         self.assertIn("ended", self.account.messages[-1])
         self.account.ask(code)
-        self.assertEqual(self.account.ask(code), {"status": "spent"})
+        self.assertEqual(self.account.ask(code)["status"], "spent")
         self.assertIn("spent", self.account.messages[-1])
 
     def test_a_refusal_that_cannot_be_told_fails_the_call(self):
