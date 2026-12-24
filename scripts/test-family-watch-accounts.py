@@ -577,6 +577,30 @@ class KeyCopies(Base):
             (text,) = self.staging(one)
             self.assertIn(says, text)
 
+    def test_a_use_without_an_approval_never_hides_behind_a_try_of_the_same_minute(self):
+        for named_so, refused_ in (("False", False), ("True", True), ("approval-0123", False)):
+            who = restoring(named_so)
+            who["sessionContext"]["sessionIssuer"]["userName"] = "example-stranger"  # no restore, whatever it calls itself
+            error = {"errorCode": "AccessDenied" if refused_ else "InvalidCiphertextException", "readOnly": True}
+            tried, used = on_key("Decrypt", who, eid="d-1", **error), on_key("Decrypt", who, eid="d-2", at="20:05:30", readOnly=True)
+            for records in ((tried, used), (used, tried)):
+                aws = Aws()
+                arrive(aws, *records, account=STAGE)
+                self.assertEqual(sorted(row["rank"] for row in rows(aws)), [-1, 2], named_so)
+                send(aws)
+                self.assertIn("SERIOUS", aws.sent[0]["Subject"])
+                self.assertIn("OPENED copies of Family's encryption keys", " ".join(texts(aws)))
+        # nor behind one with an approval, by the same role
+        aws = Aws()
+        arrive(aws, on_key("Decrypt", restoring(), eid="d-1", readOnly=True), on_key("Decrypt", restoring("example"), eid="d-2", readOnly=True), account=STAGE)
+        self.assertEqual(sorted(row["rank"] for row in rows(aws)), [-1, 0])
+
+    def test_a_use_that_aws_does_not_call_reading_is_still_one(self):
+        for more in ({"readOnly": False}, {"readOnly": None}):
+            aws = Aws()
+            arrive(aws, on_key("Decrypt", restoring(None), **more), account=STAGE)
+            self.assertEqual([row["rank"] for row in rows(aws)], [-1], more)
+
     def test_what_happens_to_the_key(self):
         for name, says, serious in (
                 ("PutKeyPolicy", "CHANGED who may use the key that opens", True), ("DisableKey", "SWITCHED OFF the key that opens", True),

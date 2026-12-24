@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""family-directory-access.tf: Family's staging server has an Access token of its own for the directory, let in to the addresses the
-server calls and to nothing else, held for administration alone, and renewed before it ends."""
+"""family-directory-access.tf, family-directory-site.tf: Family's staging server has an Access token of its own for the directory, let in to the addresses the
+server calls and to nothing else, held for administration alone, and renewed before it ends. So has its website, for the app's addresses."""
 import json
 import os
 import re
@@ -80,6 +80,41 @@ class Values(unittest.TestCase):
         self.assertIn('timecmp(plantimestamp(), timeadd(%s.family_directory_server.expires_at, "-1440h")) < 0' % TOKEN, TF)
 
 
+class Website(unittest.TestCase):
+    """The same for the website, checked by what differs: with these names put back, the two files make the same things."""
+
+    SITE = (ROOT / "family-directory-site.tf").read_text()
+
+    def same(self, kind, *swap):
+        name = lambda n: n if kind.startswith("cloudflare") else n.replace("directory_server", "directory_access")
+        a, b = block(kind, name("family_directory_server")), block(kind, "family_directory_site", self.SITE)
+        b = b.replace("family_directory_site", name("family_directory_server"))
+        for was, now in swap:
+            self.assertIn(was, b)
+            b = b.replace(was, now)
+        self.assertEqual(re.sub(r"\s+", " ", b), re.sub(r"\s+", " ", a))
+
+    def test_the_token_its_policy_and_who_reads_it(self):
+        self.same(TOKEN, ("family-stage-website-directory", "family-stage-server-directory"))
+        self.same(POLICY, ("Family's website", "Family's own server"), ("the Worker shows", "the server shows"))
+        self.same("aws_secretsmanager_secret_policy")
+        version = block("aws_secretsmanager_secret_version", "family_directory_site", self.SITE)
+        self.assertEqual(re.findall(r"(\w+)\s+= %s\.family_directory_site\.(client_id|client_secret)\n" % TOKEN, version),
+                         [("FAMILY_DIRECTORY_ACCESS_ID", "client_id"), ("FAMILY_DIRECTORY_ACCESS_SECRET", "client_secret")])
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.family_directory_site]", version)
+        self.assertIn('timecmp(plantimestamp(), timeadd(%s.family_directory_site.expires_at, "-1440h")) < 0' % TOKEN, self.SITE)
+
+    def test_it_opens_the_apps_addresses_and_nowhere_else(self):
+        self.assertIn('family_directory_site_path = "v1/app"', code(self.SITE))
+        app = block(ACCESS, "family_directory_site", self.SITE)
+        address = "${local.family_identity_stage_hostname}/${local.family_directory_site_path}"
+        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), [address] * 2)
+        server = policies(block(ACCESS, "family_directory_server"))
+        self.assertEqual(policies(app), server[:-1] + [("family_directory_site", server[-1][1])])
+        for thing in (TOKEN + ".family_directory_site.id", POLICY + ".family_directory_site.id", TOKEN + ".family_directory_site.client_secret"):
+            self.assertEqual(code(EVERYTHING).count(thing), 1)
+
+
 AWS = r"""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -147,6 +182,44 @@ class Script(unittest.TestCase):
 
     def test_names_the_caller_exported_hand_nothing_on(self):
         self.assertEqual(self.run_it(**{name: "x" for name in ("ACCOUNT", "ID", "SECRET", "TOKEN", "line")})[0], 0)
+
+
+class Loader(unittest.TestCase):
+    """scripts/workers-stage-secrets.sh family, run for real against stand-ins: what the website's Worker gets."""
+
+    SITE_AWS = """#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+where = sys.argv[sys.argv.index("--secret-id") + 1]
+open(Path(os.environ["HERE"]) / "asked", "a").write(where + "\\n")
+if where == "workers-stage/family/terraform" and os.environ["HELD"]: print(os.environ["HELD"])
+elif where == "cloudflare-workers-deploy-token": print("example-deploy-token")
+else: sys.exit("An error occurred (ResourceNotFoundException)")
+"""
+
+    def load(self, held):
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp)
+            (here / "aws").write_text(self.SITE_AWS)
+            (here / "npx").write_text('#!/bin/sh\necho "$*" > "$HERE/args"\ncat > "$HERE/worker"\necho "Successfully created"\n')
+            for name in ("aws", "npx"):
+                (here / name).chmod(0o700)
+            env = {"HERE": tmp, "HOME": tmp, "PATH": f"{tmp}:{os.environ['PATH']}", "HELD": held if isinstance(held, str) else json.dumps(held)}
+            r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=env, timeout=60)
+            self.assertFalse(any(half[:10] in r.stdout + r.stderr for half in HALVES.values()), "a half was shown")
+            given = json.loads((here / "worker").read_text()) if (here / "worker").exists() else None
+            self.assertEqual(r.returncode == 0, given is not None, r.stderr)
+            if given is not None:
+                self.assertIn("--name family-stage", (here / "args").read_text())
+            return given, set((here / "asked").read_text().split())
+
+    def test_the_worker_gets_the_token_and_nothing_else(self):
+        self.assertEqual(self.load(HALVES), (HALVES, {"workers-stage/family/terraform", "cloudflare-workers-deploy-token"}))
+
+    def test_half_a_token_or_anything_beside_it_loads_nothing(self):
+        one, two = HALVES.items()
+        for held in ("", "{}", "not json", dict([one]), dict([two]), {**HALVES, "OTHER": "x"}, {**HALVES, two[0]: ""}):
+            self.assertIsNone(self.load(held)[0], sorted(held))
 
 
 if __name__ == "__main__":

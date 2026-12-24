@@ -235,7 +235,9 @@ def key_copies(record, account):
     if service == "kms":
         if ours["key"].rsplit("/", 1)[-1] not in names or name.startswith(KEY_LOOKS):
             return None
-        return "key" if name in KEY_WORDS and name != "Decrypt" or not str(record.get("readOnly")).lower() == "true" else "use"
+        if name == "Decrypt":  # whatever else the record says or leaves out
+            return "use"
+        return "key" if name in KEY_WORDS or not str(record.get("readOnly")).lower() == "true" else "use"
     if not guarded(record, account):
         return None
     if service == "sts":
@@ -434,11 +436,14 @@ def describe(record, account, found):
         root, rest = False, rest + " as the root user"  # anybody can try that
     row = {"at": watch.when(record["eventTime"]).isoformat(), "who": actor(record, account), "what": f"{past} {rest}", "call": call,
            "rank": -1 if grave else 1 if root else 2 if found["error"] else 0, "targets": []}
+    # What may stand as one row with a count: never two of another rank, and nothing that a caller can name, such as its source identity,
+    # makes a use look like a try.
+    alike = lambda kind, *more: digest(json.dumps([kind, row["rank"], caller(identity), call, *more]))
     if found["error"]:
         row.update(what=f"tried to {base} {rest}, and " + ("AWS refused it" if found["refused"] else "it didn't work"),
-                   same=digest(f"{caller(identity)} {call} {found['refused']}"), targets=target(record))
+                   same=alike("try", found["refused"]), targets=target(record))
     elif found.get("about") == "use":  # a restore opens hundreds of objects: one line with a count, a minute and a caller
-        row["same"] = digest(f"{caller(identity)} {call} {(identity.get('sessionContext') or {}).get('sourceIdentity')}")
+        row["same"] = alike("use", approved(identity, account), (identity.get("sessionContext") or {}).get("sourceIdentity"))
     if found["apply"]:
         row["session"] = digest(identity.get("accessKeyId"))
     return row

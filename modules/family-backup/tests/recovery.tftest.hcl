@@ -38,11 +38,6 @@ override_resource {
   values = { arn = "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" }
 }
 
-override_resource {
-  target = aws_secretsmanager_secret.ledger_key[0]
-  values = { arn = "arn:aws:secretsmanager:us-west-1:444455556666:secret:family-backup/erasure-ledger-hmac-EXAMPL" }
-}
-
 variables {
   alarm_topic_arn       = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   production_account_id = "111122223333"
@@ -220,12 +215,54 @@ run "erasure_ledger_has_an_independent_recovery_copy" {
   }
 
   assert {
-    condition = (
-      output.recovery.ledger.primary_table_arn == "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" &&
-      output.recovery.ledger.key_secret_arn == "arn:aws:secretsmanager:us-west-1:444455556666:secret:family-backup/erasure-ledger-hmac-EXAMPL" &&
-      aws_secretsmanager_secret.ledger_key[0].recovery_window_in_days == 30
-    )
-    error_message = "Only backup-account metadata and the secret container are provisioned for O4."
+    condition     = output.recovery.ledger == { primary_table_arn = "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" }
+    error_message = "The table, and no key: an entry has random ids alone."
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.ledger[0].server_side_encryption) == 0
+    error_message = "With AWS's managed key nobody of another account could write: the table keeps the default one."
+  }
+
+  assert {
+    condition = jsondecode(aws_dynamodb_resource_policy.ledger[0].policy).Statement[0] == jsondecode(jsonencode({
+      Sid       = "ProductionsApiAddsAndReads"
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::111122223333:root" }
+      Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      Resource  = "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure"
+      Condition = { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111122223333:role/family-prod-task" } }
+    })) && length([for s in concat(jsondecode(aws_dynamodb_resource_policy.ledger[0].policy).Statement, jsondecode(aws_dynamodb_resource_policy.ledger_copy[0].policy).Statement) : s if s.Effect == "Allow"]) == 1
+    error_message = "Production's API alone is let in, to add and to read one, on the first side."
+  }
+
+  assert {
+    condition = alltrue([for side in [
+      { policy = aws_dynamodb_resource_policy.ledger[0], region = "us-west-1", adds = ["arn:aws:iam::111122223333:role/family-prod-task"] },
+      { policy = aws_dynamodb_resource_policy.ledger_copy[0], region = "us-west-2", adds = [] },
+      ] : side.policy.resource_arn == "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure" &&
+      jsonencode([for s in jsondecode(side.policy.policy).Statement : s if s.Effect == "Deny"]) == jsonencode([for rule in [
+        { sid = "NobodyChangesAnEntry", but = [], actions = [
+          "dynamodb:BatchWriteItem", "dynamodb:BulkPutItems", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate",
+          "dynamodb:UpdateItem", "dynamodb:WriteDataForReplication",
+        ] },
+        { sid = "OnlyTheApiAdds", but = side.adds, actions = ["dynamodb:PutItem"] },
+        { sid = "OnlyAReviewedApplyChangesTheTable", but = ["arn:aws:iam::444455556666:role/ExampleBootstrap"], actions = [
+          "dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable", "dynamodb:DeleteTableReplica", "dynamodb:PutResourcePolicy", "dynamodb:UpdateContinuousBackups",
+          "dynamodb:UpdateTable", "dynamodb:UpdateTimeToLive",
+        ] },
+        ] : {
+        Sid       = rule.sid
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = rule.actions
+        Resource  = "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure"
+        Condition = {
+          ArnNotEquals = { "aws:PrincipalArn" = concat(rule.but, ["arn:aws:iam::444455556666:role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication"]) }
+          BoolIfExists = { "aws:PrincipalIsAWSService" = "false" }
+        }
+    }])])
+    error_message = "On both sides nobody changes an entry and nobody else adds one, and AWS's replication is never refused."
   }
 }
 
