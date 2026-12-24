@@ -280,6 +280,8 @@ class SwitchedOn(unittest.TestCase):
     """Decided on 2026-12-24: no environment has this key before a person's approval names one run of a restore, and the function hands
     the session to that run alone, once. While that isn't here with its refusals proved, a switch that is on fails this."""
 
+    # That a restore's task can't approve its own run is AWS's to refuse, by who calls. So it is proved on the rules themselves, here.
+    BY_THE_RULES = "test_aws_refuses_a_restores_task_an_approval"
     REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused")
 
     @staticmethod
@@ -307,6 +309,10 @@ class SwitchedOn(unittest.TestCase):
         for name in cls.REFUSALS:
             if not (ran and ran.returncode == 0 and re.search(rf"^{name} .*\.\.\. ok$", ran.stderr, re.M)):
                 lacks.append(f"tests/test_approver.py: {name}")
+        rules = root / "scripts/test-family-recovery-key.py"
+        ran = subprocess.run([sys.executable, "-S", "-B", str(rules), f"RecoveryKeyTests.{cls.BY_THE_RULES}"], capture_output=True, text=True, timeout=120) if rules.exists() else None
+        if not (ran and ran.returncode == 0 and re.search(rf"^{cls.BY_THE_RULES} .*\.\.\. ok$", ran.stderr, re.M)):
+            lacks.append(f"scripts/test-family-recovery-key.py: {cls.BY_THE_RULES}")
         if "modules/family-recovery-key/tests/test_approver.py" not in (root / ".github/workflows/drift.yml").read_text():
             lacks.append("CI runs those tests")
         return lacks
@@ -322,6 +328,8 @@ class SwitchedOn(unittest.TestCase):
             root = Path(tmp)
             tests = root / "modules/family-recovery-key/tests"
             tests.mkdir(parents=True)
+            (root / "scripts").mkdir()
+            rules = root / "scripts/test-family-recovery-key.py"
             (root / ".github/workflows").mkdir(parents=True)
             workflow, approver = root / ".github/workflows/drift.yml", tests.parent / "approver.py"
             now = (ROOT / "family-recovery-key.tf").read_text()
@@ -329,13 +337,18 @@ class SwitchedOn(unittest.TestCase):
                              (now.replace(" if var.family_recovery_key_stage_enabled", "", 1), True), (now.replace("!strcontains(", "true || !strcontains(", 1), True)):
                 (root / "family-recovery-key.tf").write_text(text)
                 self.assertEqual(self.switches(root), {"family_recovery_key_stage": on})
-            proofs = lambda names, how="pass": "import unittest\nclass T(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main()\n"
+            proofs = lambda names, how="pass": "import unittest\nclass RecoveryKeyTests(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main(verbosity=2)\n"
             workflow.write_text("")
             for code in ("def take(table): pass", 'if op == "take": pass'):
                 approver.write_text(code)
-                self.assertEqual(len(self.missing(root)), 2 + len(self.REFUSALS))
+                self.assertEqual(len(self.missing(root)), 3 + len(self.REFUSALS))
             workflow.write_text("python3 modules/family-recovery-key/tests/test_approver.py")
             approver.write_text("")
+            (tests / "test_approver.py").write_text(proofs(self.REFUSALS))
+            for without in ("", proofs(["test_another"]), proofs([self.BY_THE_RULES], "self.fail()"), proofs([self.BY_THE_RULES], "self.skipTest('later')")):
+                rules.write_text(without)
+                self.assertEqual(self.missing(root), [f"scripts/test-family-recovery-key.py: {self.BY_THE_RULES}"])
+            rules.write_text(proofs([self.BY_THE_RULES]))
             for left_out in self.REFUSALS:
                 (tests / "test_approver.py").write_text(proofs(n for n in self.REFUSALS if n != left_out))
                 self.assertEqual(self.missing(root), [f"tests/test_approver.py: {left_out}"])
