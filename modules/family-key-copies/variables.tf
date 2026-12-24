@@ -54,3 +54,18 @@ variable "federation" {
     error_message = "subject must be the copier's own, <worker>:copier, without wildcards."
   }
 }
+
+variable "alarm_topic_arn" {
+  type        = string
+  description = "Where the alarms go: the family-alerts topic of this account and Region (modules/family-alerts). There are no copies without one."
+  validation {
+    condition     = can(regex("^arn:aws:sns:${var.region}:${var.account_id}:[A-Za-z0-9_-]+$", var.alarm_topic_arn))
+    error_message = "The copies need an alarm topic in their own account and Region: nobody would be told of one that outlives its day."
+  }
+}
+
+variable "armed" {
+  type        = bool
+  default     = false
+  description = "Whether the alarms tell anybody. Off for the first apply: the service writes nothing yet, and S3's first inventory takes up to two days."
+}

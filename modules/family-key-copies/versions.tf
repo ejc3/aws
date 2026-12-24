@@ -8,5 +8,8 @@ terraform {
       # aws.copies: the account that holds the copies.
       configuration_aliases = [aws.copies]
     }
+    archive = {
+      source = "hashicorp/archive"
+    }
   }
 }

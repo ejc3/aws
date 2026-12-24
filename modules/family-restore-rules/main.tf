@@ -35,7 +35,7 @@ variable "region" {
 
 variable "apply_role" {
   type        = string
-  description = "The role this repository applies with there. It registers what may run and says which image, and starts no task at all in this account."
+  description = "The role this repository applies with there. It registers what may run, and starts no task at all in this account."
   validation {
     condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.apply_role))
     error_message = "The role's name alone, without a path."
@@ -86,21 +86,12 @@ variable "execution_role" {
   }
 }
 
-variable "image_parameter" {
-  type        = string
-  description = "The parameter, without its leading slash, that says which image the approval function accepts."
-  validation {
-    condition     = can(regex("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", var.image_parameter))
-    error_message = "The parameter's name without its leading slash: with one, the rule would protect nothing."
-  }
-}
-
 variable "alarm" {
-  type        = object({ rules = list(string), topic = string })
-  description = "The event rules that tell of each use, and their topic, all in this account and Region."
+  type        = object({ rules = list(string), topic = string, publishers = list(string), secret = string })
+  description = "The event rules that tell of each use and their topic, the roles of the two functions that say there what they approve and hand out (modules/family-recovery-key), and the secret with which it goes on to the owner's phone. All in this account and Region. The topic's subscriptions have to be there and confirmed before the rule goes on: nobody adds one afterwards."
   validation {
-    condition     = length(var.alarm.rules) > 0 && alltrue([for name in concat(var.alarm.rules, [var.alarm.topic]) : can(regex("^[A-Za-z0-9_.-]+$", name))])
-    error_message = "No restore without somebody to tell: at least one rule and the topic, by their names alone."
+    condition     = length(var.alarm.rules) > 0 && length(var.alarm.publishers) > 0 && alltrue([for name in concat(var.alarm.rules, var.alarm.publishers, [var.alarm.topic]) : can(regex("^[A-Za-z0-9_.-]+$", name))]) && can(regex("^[A-Za-z0-9/_.-]+$", var.alarm.secret))
+    error_message = "No restore without somebody to tell: at least one rule, the topic, who publishes there and the secret, by their names alone."
   }
 }
 
@@ -125,7 +116,6 @@ locals {
   ]
   task_roles = [for family in keys(var.tasks) : "${local.role}${var.tasks[family]}"]
   cluster    = "arn:aws:ecs:${local.here}:cluster/${var.cluster}"
-  parameter  = "arn:aws:ssm:${local.here}:parameter/${var.image_parameter}"
   rules      = [for rule in var.alarm.rules : "arn:aws:events:${local.here}:rule/${rule}"]
   topic      = "arn:aws:sns:${local.here}:${var.alarm.topic}"
   rule = jsonencode({
@@ -136,13 +126,6 @@ locals {
         Effect    = "Deny"
         Action    = ["ecs:DeleteTaskDefinitions", "ecs:RegisterTaskDefinition"]
         Resource  = local.definitions
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.apply } }
-      },
-      {
-        Sid       = "OnlyTheApplySaysWhichImage"
-        Effect    = "Deny"
-        Action    = ["ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:PutParameter", "ssm:UnlabelParameterVersion"]
-        Resource  = local.parameter
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.apply } }
       },
       {
@@ -240,9 +223,26 @@ locals {
         Effect = "Deny"
         Action = [
           "sns:AddPermission", "sns:DeleteTopic", "sns:PutDataProtectionPolicy", "sns:RemovePermission", "sns:SetSubscriptionAttributes", "sns:SetTopicAttributes",
-          "sns:Unsubscribe",
+          "sns:Subscribe", "sns:Unsubscribe",
         ]
         Resource = [local.topic, "${local.topic}:*"]
+      },
+      {
+        # The code of an approval goes there. Whoever else could write there could send the owner an approval that nobody made. AWS's own
+        # services aren't bound by a rule like this one, so the event rules go on telling.
+        Sid       = "OnlyThoseTwoFunctionsWriteThere"
+        Effect    = "Deny"
+        Action    = "sns:Publish"
+        Resource  = local.topic
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for role in var.alarm.publishers : "${local.role}${role}"] } }
+      },
+      {
+        # With another value in it, the messages would go to somebody else's phone.
+        Sid       = "AndTheWayToThePhoneStays"
+        Effect    = "Deny"
+        Action    = ["secretsmanager:CancelRotateSecret", "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret", "secretsmanager:Put*", "secretsmanager:RotateSecret", "secretsmanager:Update*"]
+        Resource  = "arn:aws:secretsmanager:${local.here}:secret:${var.alarm.secret}-*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.apply } }
       },
     ]
   })

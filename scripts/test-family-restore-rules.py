@@ -32,8 +32,8 @@ CLUSTER = f"arn:aws:ecs:{HERE}:cluster/example-restores"
 TOPIC = f"arn:aws:sns:{HERE}:example-restores"
 INPUTS = {
     "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "apply_role": "ExampleApply", "person_role": "example-person", "cluster": "example-restores",
-    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution", "image_parameter": "example/image",
-    "alarm": {"rules": ["example-used"], "topic": "example-restores"},
+    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution",
+    "alarm": {"rules": ["example-used"], "topic": "example-restores", "publishers": ["example-approver", "example-handout"], "secret": "example/telegram"},
 }
 
 
@@ -72,8 +72,6 @@ class Rules(unittest.TestCase):
                 self.only([], start, definition, ecs__cluster=CLUSTER + "-other")
                 self.only([], start, definition)  # the account's default one
             self.only([APPLY], "ecs:DeleteTaskDefinitions", definition)
-        for change in ("ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion"):
-            self.only([APPLY], change, f"arn:aws:ssm:{HERE}:parameter/example/image")
 
     def test_whoever_says_what_runs_starts_nothing_under_another_name_either(self):
         other = f"arn:aws:ecs:{HERE}:task-definition/example-other:1"
@@ -116,7 +114,18 @@ class Rules(unittest.TestCase):
         for change in ("sns:Unsubscribe", "sns:SetSubscriptionAttributes", "sns:SetTopicAttributes", "sns:DeleteTopic", "sns:AddPermission", "sns:RemovePermission", "sns:PutDataProtectionPolicy"):
             self.only([], change, TOPIC)
             self.only([], change, TOPIC + ":0123")
-        self.only(EVERYONE, "sns:Publish", TOPIC)
+        self.only([], "sns:Subscribe", TOPIC)  # nobody else reads the codes
+
+    def test_only_the_two_functions_tell_the_owner_of_an_approval(self):
+        self.only([], "sns:Publish", TOPIC)
+        for role in ("example-approver", "example-handout"):
+            self.assertFalse(self.refused(ROLE + role, "sns:Publish", TOPIC))
+        self.assertFalse(self.refused("events.amazonaws.com", "sns:Publish", TOPIC + "-other"))
+        secret = f"arn:aws:secretsmanager:{HERE}:secret:example/telegram-AbCdEf"
+        for change in ("PutSecretValue", "UpdateSecret", "DeleteSecret", "PutResourcePolicy", "DeleteResourcePolicy", "RotateSecret", "UpdateSecretVersionStage"):
+            self.only([APPLY], f"secretsmanager:{change}", secret)
+        self.only(EVERYONE, "secretsmanager:GetSecretValue", secret)  # its own policy says who reads it
+        self.only(EVERYONE, "secretsmanager:PutSecretValue", secret.replace("telegram", "other"))
 
     def test_the_weekly_test_goes_on_and_the_person_may_start_it(self):
         weekly, cluster = f"arn:aws:ecs:{HERE}:task-definition/family-weekly-restore:4", f"arn:aws:ecs:{HERE}:cluster/family-weekly-restore"
@@ -136,7 +145,7 @@ class Rules(unittest.TestCase):
 
     def test_a_name_in_another_form_is_refused_before_it_protects_nothing(self):
         checks = {name: re.findall(r'regex\("(.*?)", ', body) for name, body in re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', MODULE, re.M | re.S)}
-        for name, good, bad in (("image_parameter", "family/restore/image", "/family/restore/image"), ("apply_role", "ExampleApply", APPLY), ("person_role", "example-person", "path/example-person"), ("execution_role", "example-execution", ROLE + "x"),
+        for name, good, bad in (("apply_role", "ExampleApply", APPLY), ("person_role", "example-person", "path/example-person"), ("execution_role", "example-execution", ROLE + "x"),
                                 ("cluster", "example-restores", CLUSTER)):
             self.assertEqual([bool(re.search(checks[name][0], value)) for value in (good, bad)], [True, False], name)
         for pattern in checks["tasks"]:
