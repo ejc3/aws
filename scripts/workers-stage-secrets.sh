@@ -194,12 +194,14 @@ if sys.argv[1] == "family-identity":
     # KMS (KEY_WRAP_KEY).
     seed = (r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
     check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
-    address = r"(?=[^@]{1,64}@)[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+)*@(?!family-smoke\.)([a-z0-9-]{1,63}\.)+(?!invalid(?: |$)|[0-9]+(?: |$))[a-z0-9-]{1,63}"
+    # the second one is of the same mailbox: the code of either is shown to whoever asks
+    box, domain = r"(?=[^@]{1,64}@)[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+)*", r"(?!family-smoke\.)([a-z0-9-]{1,63}\.)+(?!invalid(?: |$)|[0-9]+(?: |$))[a-z0-9-]{1,63}"
+    review = "(?P<box>" + box + ")@(?P<at>" + domain + ")( (?=[^@]{1,64}@)(?P=box)[+-]second@(?P=at))?"
     added = {
         "APP_TOKEN_KEY": ("app-token", *seed),
         "COPIES_SIGNING_KEY": ("copies", *seed),
         "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
-        "REVIEW_ADDRESS": ("review", address + "( " + address + ")?", "one or two addresses that mail can reach"),
+        "REVIEW_ADDRESS": ("review", review, "one address that mail can reach, or that and its second one"),
     }
     if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
         sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % ", ".join(added))

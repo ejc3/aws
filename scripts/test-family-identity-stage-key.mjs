@@ -245,7 +245,7 @@ test("App Review's address is the one that people/addresses has, with a second o
   for (const [again, held] of [[false, FEDERATION], [true, { ...FEDERATION, REVIEW_ADDRESS: "old@example.com" }]]) {
     const aws = over(held, people("review+example@example.com"));
     const said = await add("review", aws.run, NOW, again);
-    assert.deepEqual(aws.stored(), { ...FEDERATION, REVIEW_ADDRESS: "review+example@example.com review+second@example.com" });
+    assert.deepEqual(aws.stored(), { ...FEDERATION, REVIEW_ADDRESS: "review+example@example.com review+example-second@example.com" });
     for (const secret of ["review+", "private-example", "old@"]) assert.equal((said + aws.shown()).includes(secret), false);
   }
   for (const [answer, why] of [
@@ -265,9 +265,8 @@ test("App Review's address is the one that people/addresses has, with a second o
   }
   assert.throws(() => reviewAddress(() => people(undefined)));
   assert.equal(reviewAddress(() => people("Review@Example.com")), "review@example.com review+second@example.com");
-  // one that would be the same, or too long
-  for (const none of ["review+second@example.com", `${"a".repeat(60)}@example.com`])
-    assert.throws(() => reviewAddress(() => people(none)), (e) => /no second address/.test(e.message) && !e.message.includes("@"));
+  // one that would be too long
+  assert.throws(() => reviewAddress(() => people(`${"a".repeat(60)}@example.com`)), (e) => /no second address/.test(e.message) && !e.message.includes("@"));
 });
 
 /** What neither side takes. */
@@ -357,11 +356,14 @@ test("a load says that it may be lost if a deploy ran before it or moved meanwhi
 /** By the loader's own pattern. */
 test("the loader takes every address that is made here, and none that isn't", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("./workers-stage-secrets.sh", import.meta.url)), "utf8");
-  const one = /^    address = r"(.+)"$/m.exec(source)[1];
-  const pattern = new RegExp(`^(?:${one}( ${one})?)$`);
+  // Python's words for a named group, in JavaScript's
+  const [, box, domain] = /^    box, domain = r"(.+)", r"(.+)"$/m.exec(source);
+  const whole = /^    review = (.+)$/m.exec(source)[1].replace('" + box + "', () => box).replace('" + domain + "', () => domain).slice(1, -1);
+  const pattern = new RegExp(`^(?:${whole.replaceAll("(?P<", "(?<").replace(/\(\?P=(\w+)\)/g, "\\k<$1>")})$`);
   for (const a of ["a@example.com", "review+example@mail.example.com", "a.b_c'd@x-y.example", "a@xn--bcher-kva.example", `${"a".repeat(64)}@b.example`]) {
     assert.equal(reviewable(a), a);
     assert.match(a, pattern);
+    if (a.indexOf("@") < 58) assert.match(reviewAddress(() => ok(JSON.stringify({ family_stage_smoke: { review_email: a } }))), pattern);
   }
   for (const bad of [...REFUSED, "A@example.com"]) assert.doesNotMatch(bad, pattern);
 });

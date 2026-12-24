@@ -86,8 +86,11 @@ export function reviewable(v) {
   return `${local}@${domain}`;
 }
 
-/** Another address of the same mailbox, so that no code ever goes to somebody else, also once it is mailed again. */
-const second = (address) => address.replace(/(\+[^@]*)?@/, "+second@");
+/**
+ * Another address of the same mailbox, so that no code ever goes to somebody else, also once it is mailed again. It has all of the
+ * first one in it: another tag there, since somebody has learned it, makes another second one too.
+ */
+const second = (address) => address.replace("@", address.split("@")[0].includes("+") ? "-second@" : "+second@");
 
 /**
  * App Review's address, which staging's review account already has (README "Family web staging"), and `second` beside it. Nobody types
@@ -105,7 +108,7 @@ export function reviewAddress(run = aws) {
   if (!address)
     throw new Error("people/addresses has no family_stage_smoke.review_email that can be used; nothing was made");
   const other = reviewable(second(address));
-  if (!other || other === address) throw new Error("no second address can be made beside family_stage_smoke.review_email; nothing was made");
+  if (!other) throw new Error("no second address can be made beside family_stage_smoke.review_email; nothing was made");
   return `${address} ${other}`;
 }
 
