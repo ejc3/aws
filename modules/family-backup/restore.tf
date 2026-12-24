@@ -1,5 +1,5 @@
-# Who reads a copy for a real restore. Apart from the weekly test's role in every way: another trust, no schedule, no task, and both Regions, since
-# one of them may be what is lost. A person takes it on the administration instances (README.md, "Family production's weekly test restore").
+# Who reads a copy for a real restore. Apart from the weekly test's role in every way: another trust, no schedule, no task, and the copies of both
+# Regions. A person takes it on the administration instances (README.md, "Family production's weekly test restore").
 variable "restorers" {
   type = object({
     role_arn      = string
@@ -11,7 +11,7 @@ variable "restorers" {
 resource "aws_iam_role" "restore_reader" {
   name                 = "family-backup-restore-reader"
   description          = "Reads Family's nightly copies for a restore, and changes nothing"
-  max_session_duration = 14400
+  max_session_duration = 3600 # all that one role gives another
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{

@@ -41,7 +41,7 @@ class Metrics:
 
 def call(event, metrics=None):
     out = io.StringIO()
-    with patch.dict(os.environ, {"TASK": NAME}), redirect_stdout(out):
+    with patch.dict(os.environ, {"TASK": NAME, "TASK_DEFINITION": ENDED["detail"]["taskDefinitionArn"]}), redirect_stdout(out):
         answer = watch.handler(event, None, cloudwatch=metrics, now=NOW)
     return answer, [json.loads(line) for line in out.getvalue().splitlines()]
 
@@ -52,6 +52,11 @@ class Watch(unittest.TestCase):
         self.assertEqual(answer, {"passed": True})
         self.assertEqual((said[0]["WeeklyRestorePassed"], said[0]["Task"]), (1, NAME))
         self.assertEqual(said[0]["_aws"]["Timestamp"], 1799593323000)
+
+    def test_a_setting_that_is_said_and_empty_changes_nothing(self):
+        event = copy.deepcopy(ENDED)
+        event["detail"]["overrides"] = {"containerOverrides": [{"name": "restore", "command": [], "environment": []}], "inferenceAcceleratorOverrides": []}
+        self.assertEqual(call(event)[0], {"passed": True})
 
     def test_nothing_else_is(self):
         def changed(**detail):
@@ -67,6 +72,8 @@ class Watch(unittest.TestCase):
             "it never started": changed(stopCode="TaskFailedToStart"),
             "another command": changed(overrides={"containerOverrides": [{"name": "restore", "command": ["true"]}]}),
             "another setting": changed(overrides={"containerOverrides": [{"name": "restore", "environment": [{"name": "A", "value": "b"}]}]}),
+            "another revision of the task": changed(taskDefinitionArn=f"arn:aws:ecs:us-west-1:444455556666:task-definition/{NAME}:2"),
+            "another role": changed(overrides={"containerOverrides": [{"name": "restore"}], "taskRoleArn": "example"}),
             "another task": changed(taskDefinitionArn="arn:aws:ecs:us-west-1:444455556666:task-definition/example:3"),
             "still running": changed(lastStatus="RUNNING"),
         }.items():

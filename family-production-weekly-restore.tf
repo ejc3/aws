@@ -2,7 +2,7 @@
 # weekly test restore"). OFF. It needs the store for the copies, the way of the program's image, and a copy younger than 30 hours.
 locals {
   family_weekly_restore_enabled     = false
-  family_weekly_restore_disk_gib    = 80   # twice the production database's cap (max_allocated_storage in dolphin-labs' family-prod)
+  family_weekly_restore_disk_gib    = 80   # twice the production database's cap (max_allocated_storage in dolphin-labs' family-prod): the copy is compressed, and leaves room for the images
   family_weekly_restore_empty_until = null # "YYYY-MM-DD" only while there is no household yet
 }
 

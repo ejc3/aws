@@ -384,7 +384,7 @@ resource "aws_lambda_function" "watch" {
   source_code_hash = data.archive_file.watch.output_base64sha256
   timeout          = 30
   environment {
-    variables = { TASK = local.name }
+    variables = { TASK = local.name, TASK_DEFINITION = aws_ecs_task_definition.this.arn }
   }
   depends_on = [aws_iam_role_policy.watch, aws_cloudwatch_log_group.watch]
 }

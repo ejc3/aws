@@ -69,8 +69,12 @@ run "the_task_reads_the_copies_and_changes_nothing" {
     error_message = "List and read the copies, with their key: nothing else."
   }
   assert {
-    condition     = jsondecode(aws_iam_role_policy.task.policy).Statement[2].Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] == "arn:aws:s3:::example-copies/dumps/*"
-    error_message = "The key opens the copies alone."
+    condition = jsonencode([for s in jsondecode(aws_iam_role_policy.task.policy).Statement : try(s.Condition, null)]) == jsonencode([
+      { StringEquals = { "s3:prefix" = "dumps/" } },
+      null,
+      { StringEquals = { "kms:ViaService" = "s3.us-west-1.amazonaws.com" }, StringLike = { "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::example-copies/dumps/*" } },
+    ])
+    error_message = "The key opens the copies alone, through S3."
   }
 }
 
@@ -107,6 +111,14 @@ run "nothing_comes_in" {
     )
     error_message = "Out by https only."
   }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_vpc_endpoint.s3.policy).Statement : [s.Action, s.Resource]]) == jsonencode([
+      ["s3:ListBucket", "arn:aws:s3:::example-copies"],
+      ["s3:GetObject", "arn:aws:s3:::example-copies/dumps/*"],
+      ["s3:GetObject", "arn:aws:s3:::prod-us-west-1-starport-layer-bucket/*"],
+    ])
+    error_message = "The way to S3 in this Region leads to the copies, for reading, and to the images."
+  }
 }
 
 run "the_program_is_brought_by_one_workflow" {
@@ -134,6 +146,26 @@ run "the_schedule_starts_this_task_and_the_alarm_waits_eight_days" {
       ["iam:PassRole", ["arn:aws:iam::444455556666:role/family-weekly-restore-execution", "arn:aws:iam::444455556666:role/family-weekly-restore"]],
     ])
     error_message = "This task with its two roles."
+  }
+  assert {
+    condition = (
+      jsonencode([for s in jsondecode(aws_iam_role_policy.schedule.policy).Statement : s.Condition]) == jsonencode([
+        { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-1:444455556666:cluster/family-weekly-restore" } },
+        { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } },
+      ]) &&
+      one(jsondecode(aws_iam_role.schedule.assume_role_policy).Statement).Condition.StringEquals["aws:SourceArn"] == "arn:aws:scheduler:us-west-1:444455556666:schedule-group/family-weekly-restore" &&
+      aws_scheduler_schedule.this.schedule_expression == "cron(30 6 ? * SUN *)" && aws_scheduler_schedule.this.schedule_expression_timezone == "America/Los_Angeles"
+    )
+    error_message = "In its own cluster, by its own schedule, after Sunday's copy."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_cloudwatch_event_rule.watch["ended"].event_pattern) == jsondecode(jsonencode({
+        source = ["aws.ecs"], "detail-type" = ["ECS Task State Change"]
+        detail = { clusterArn = ["arn:aws:ecs:us-west-1:444455556666:cluster/family-weekly-restore"], lastStatus = ["STOPPED"] }
+      })) && aws_lambda_function.watch.environment[0].variables["TASK_DEFINITION"] == aws_ecs_task_definition.this.arn
+    )
+    error_message = "The function hears of each task that ends here, and knows the one that counts."
   }
   assert {
     condition = (

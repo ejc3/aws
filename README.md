@@ -1817,12 +1817,19 @@ schedule was given at `family-backup/dump:current` here.
 1. Set `family_weekly_restore_disk_gib` to twice the production database's cap (`max_allocated_storage`).
 2. Before the first household exists, set `family_weekly_restore_empty_until` to a day at most 90 days ahead, as an empty copy fails otherwise.
 3. Set `family_weekly_restore_enabled = true` and apply. The alarm fires until the first pass.
-4. Run `family-dump-release.yml` for the newest release, which brings the image here.
-5. Start the task once by hand, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule does,** without another command
-   or setting, or it doesn't count. The alarm ends within 6 hours.
+4. Run `family-dump-release.yml` for the newest release, which brings the image here. It also looks at production's database again, and may start a copy.
+5. Start the task once by hand in the backup account, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule
+   does,** without another command, setting or revision, or it doesn't count:
+   ```bash
+   aws scheduler get-schedule --region us-west-1 --group-name family-weekly-restore --name family-weekly-restore --query Target.EcsParameters |
+     jq '{cluster: "family-weekly-restore", launchType: "FARGATE", taskDefinition: .TaskDefinitionArn, networkConfiguration: {awsvpcConfiguration:
+       (.NetworkConfiguration.awsvpcConfiguration | {subnets: .Subnets, securityGroups: .SecurityGroups, assignPublicIp: .AssignPublicIp})}}' > start.json
+   aws ecs run-task --region us-west-1 --cli-input-json file://start.json
+   ```
+   The alarm ends within 6 hours of the first pass. After a week that was missed it can take 18.
 
 **For a real restore** there is another role, `family-backup-restore-reader`: it reads the copies in both Regions and nothing else, and only the
-administration instances can take it. It comes with the store for the copies, and the weekly task can't use it.
+administration instances can take it, for an hour at a time. Both of them are in `us-west-1`. It comes with the store for the copies, and the weekly task can't use it.
 
 **Cost:** about $1 a month: an hour of the task each week with 80 GiB of disk ($0.25), two numbers and an alarm in CloudWatch ($0.70), the image (under
 $0.10), the log and the key's calls (cents). Reading the copies costs nothing within the Region.
