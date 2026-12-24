@@ -350,16 +350,21 @@ resource "aws_sns_topic" "uses" {
   name = "${var.name}-restore-uses"
 }
 
+# Only these rules publish: anybody in the account may make a rule, and what a rule sends reaches the owner as written.
 resource "aws_sns_topic_policy" "uses" {
-  arn = aws_sns_topic.uses.arn
-  policy = jsonencode({
+  arn    = aws_sns_topic.uses.arn
+  policy = local.topic_policy
+}
+
+locals {
+  topic_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
       Principal = { Service = "events.amazonaws.com" }
       Action    = "sns:Publish"
       Resource  = aws_sns_topic.uses.arn
-      Condition = { ArnLike = { "aws:SourceArn" = "arn:aws:events:${local.here}:rule/${var.name}-restore-*" } }
+      Condition = { ArnEquals = { "aws:SourceArn" = [for r in aws_cloudwatch_event_rule.told : r.arn] } }
     }]
   })
 }
@@ -405,6 +410,12 @@ output "rule_inputs" {
     execution_role = aws_iam_role.execution.name
     cluster        = aws_ecs_cluster.restores.name
     tasks          = { for k, f in local.tasks : f => aws_iam_role.task[k].name }
-    alarm          = { rules = [for r in aws_cloudwatch_event_rule.told : r.name], topic = aws_sns_topic.uses.name }
+    alarm = {
+      rules = [for r in aws_cloudwatch_event_rule.told : r.name]
+      topic = aws_sns_topic.uses.name
+      # what is compared with the topic as it is, before the organization rule goes on
+      policy        = local.topic_policy
+      subscriptions = length([aws_sns_topic_subscription.owner])
+    }
   }
 }

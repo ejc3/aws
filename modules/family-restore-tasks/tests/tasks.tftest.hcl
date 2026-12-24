@@ -141,3 +141,15 @@ run "the_approving_function_is_not_the_tasks" {
   }
   expect_failures = [var.handout_function_arn]
 }
+
+run "only_the_four_rules_publish_to_the_owner" {
+  command = apply
+  assert {
+    condition     = !strcontains(aws_sns_topic_policy.uses.policy, "*") && strcontains(aws_sns_topic_policy.uses.policy, "ArnEquals")
+    error_message = "A rule of anybody's own must not reach the owner."
+  }
+  assert {
+    condition     = output.rule_inputs.alarm.policy == aws_sns_topic_policy.uses.policy && output.rule_inputs.alarm.subscriptions == 1
+    error_message = "What is compared is what is applied."
+  }
+}
