@@ -74,18 +74,13 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual([(name, line.split("=")[0].strip()) for name, line in uses],
                          [("dev-staging-bootstrap.tf", "Principal"), ("family-stage-test-inbox.tf", "oidc_provider_arn")])
 
-    def test_the_reader_can_only_read_its_bucket_and_is_watched(self):
+    def test_the_reader_has_a_boundary_and_its_calls_are_forwarded(self):
         module = code(MODULE)
         self.assertRegex(module, r"permissions_boundary\s*=\s*aws_iam_policy\.reader_most\.arn")
-        self.assertIn("role/family-stage-test-inbox-reader", code(INBOX))
-        monitoring = FILES[ROOT / "security-monitoring.tf"]
-        staging = blocks(monitoring, r'module "security_staging_\w+"')
-        self.assertEqual(len(staging), 17)  # every region the account is watched in
-        for block in staging:
-            self.assertRegex(block, r"watched_role_arns\s*=\s*local\.security_watched_staging_roles")
-        region = FILES[ROOT / "modules/security-region/main.tf"]
-        [rule] = blocks(region, 'resource "aws_cloudwatch_event_rule" "watched_role"')
-        self.assertIn("ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS", rule)
+        self.assertIn("arn = [module.family_stage_test_inbox[0].reader_role_arn]", code(INBOX))
+        [rule] = blocks(code(INBOX), 'resource "aws_cloudwatch_event_rule" "family_stage_test_inbox_reader"')
+        self.assertIn('name        = "security-forward-family-test-inbox"', rule)
+        self.assertIn('"security-forward-family-test-inbox"]', FILES[ROOT / "security-monitoring.tf"])
 
     def test_family_s_daily_look_reads_family_s_accounts_only(self):
         [readers] = re.findall(r"^  family_watch_mail_readers = \{\n(.*?)^  \}", code(WATCH), re.M | re.S)

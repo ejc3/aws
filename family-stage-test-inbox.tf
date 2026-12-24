@@ -16,9 +16,9 @@
 # may send FROM the domain: its own policy below refuses it, and Family's task role sends from its one address only
 # (dolphin-labs apps/family/infra, ses:FromAddress). scripts/test-family-test-inbox-place.py holds all of this.
 #
-# BEFORE THE FIRST APPLY: the account has one active receiving rule set in a Region, and this takes its place; its
-# address filters are the account's own too. Nothing in this repository has any there; look anyway
-# (`aws ses describe-active-receipt-rule-set`, `aws ses list-receipt-filters`, in dev-staging) and stop if there is one.
+# BEFORE THE FIRST APPLY: the account has one active receiving rule set in a Region, and this takes its place. Nothing in
+# this repository has one there; look anyway (`aws ses describe-active-receipt-rule-set`, in dev-staging) and stop if there
+# is one.
 #
 # ON: the owner agreed on 2026-12-24 to its one new right, the check's job reading and deleting the mail in this inbox.
 # The role trusts one workflow file, .github/workflows/family-deletion-check.yml on dolphin-labs' `main`. That file is not
@@ -37,12 +37,6 @@ locals {
     environment = "family-stage-test-inbox"
     sender      = "${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"
   }
-  # The check's reader has one job in one bucket. Any management call it makes in any region, refused ones too, reaches the
-  # owner's security alerts (modules/security-region). Calls on objects aren't management events, so no rule sees those:
-  # its permissions boundary is what refuses them outside its bucket.
-  security_watched_staging_roles = local.family_stage_test_inbox.enabled ? [
-    "arn:aws:iam::${aws_organizations_account.dev_staging[0].id}:role/family-stage-test-inbox-reader",
-  ] : []
 }
 
 module "family_stage_test_inbox" {
@@ -51,18 +45,12 @@ module "family_stage_test_inbox" {
   providers = {
     aws = aws.staging # the dev-staging account: see the top of this file
   }
-  account_id = aws_organizations_account.dev_staging[0].id
-  region     = var.aws_region
-  name       = "family-stage-test-inbox"
-  zone_id    = var.dolphin_zone_id
-  domain     = local.family_stage_test_inbox.domain
-  sender     = local.family_stage_test_inbox.sender
-  # amazonses.com's SPF record on 2026-12-24.
-  ses_ranges = [
-    "199.255.192.0/22", "199.127.232.0/22", "54.240.0.0/18", "69.169.224.0/20", "23.249.208.0/20", "23.251.224.0/19",
-    "76.223.176.0/20", "54.240.64.0/18", "76.223.128.0/19", "216.221.160.0/19", "206.55.144.0/20", "24.110.64.0/18",
-    "98.77.0.0/16",
-  ]
+  account_id   = aws_organizations_account.dev_staging[0].id
+  region       = var.aws_region
+  name         = "family-stage-test-inbox"
+  zone_id      = var.dolphin_zone_id
+  domain       = local.family_stage_test_inbox.domain
+  sender       = local.family_stage_test_inbox.sender
   alarm_topics = [aws_sns_topic.cost_alerts.arn] # the owner's alerts; its policy admits these alarms (cost-alerts.tf)
   reader = {
     oidc_provider_arn = aws_iam_openid_connect_provider.github_staging.arn # the account has one for GitHub
@@ -108,6 +96,33 @@ resource "cloudflare_dns_record" "family_stage_test_inbox_recipient_dkim" {
   proxied = false
   ttl     = 1
   comment = "Verifies the test inbox's domain as a recipient in Family staging; family-stage-test-inbox.tf"
+}
+
+# The reader has one job in one bucket, and its boundary refuses everything else. A management call it makes in the
+# bucket's region, refused ones too, reaches the owner's security alerts by the way the account's other events go
+# (security-monitoring.tf), so that somebody hears of it being tried. GetCallerIdentity is what signing in does.
+resource "aws_cloudwatch_event_rule" "family_stage_test_inbox_reader" {
+  count       = local.family_stage_test_inbox.enabled ? 1 : 0
+  provider    = aws.staging
+  name        = "security-forward-family-test-inbox"
+  description = "The test inbox's reader made a management call"
+  event_pattern = jsonencode({
+    detail-type = ["AWS API Call via CloudTrail"]
+    detail = {
+      userIdentity = { sessionContext = { sessionIssuer = { arn = [module.family_stage_test_inbox[0].reader_role_arn] } } }
+      eventName    = [{ anything-but = ["GetCallerIdentity"] }]
+    }
+  })
+  state = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS" # reads too
+}
+
+resource "aws_cloudwatch_event_target" "family_stage_test_inbox_reader" {
+  count     = local.family_stage_test_inbox.enabled ? 1 : 0
+  provider  = aws.staging
+  rule      = aws_cloudwatch_event_rule.family_stage_test_inbox_reader[0].name
+  target_id = "central-security-alerts"
+  arn       = aws_cloudwatch_event_bus.security_alerts.arn
+  role_arn  = aws_iam_role.security_forward_staging.arn
 }
 
 # An environment of its own, for main alone, so that no other job can ask for the role.

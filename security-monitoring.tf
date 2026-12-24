@@ -451,7 +451,7 @@ resource "aws_iam_role" "security_forward_staging" {
       Action    = "sts:AssumeRole"
       Condition = {
         StringEquals = { "aws:SourceAccount" = aws_organizations_account.dev_staging[0].id }
-        ArnLike = { "aws:SourceArn" = [for rule in ["security-forward-findings", "security-forward-audit", "security-forward-watched-role"] :
+        ArnLike = { "aws:SourceArn" = [for rule in ["security-forward-findings", "security-forward-audit", "security-forward-family-test-inbox"] :
           "arn:aws:events:*:${aws_organizations_account.dev_staging[0].id}:rule/${rule}"
         ] }
       }
@@ -1483,7 +1483,6 @@ module "security_staging_ap_south_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_ca_central_1" {
@@ -1496,7 +1495,6 @@ module "security_staging_ca_central_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_eu_central_1" {
@@ -1509,7 +1507,6 @@ module "security_staging_eu_central_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_us_west_1" {
@@ -1522,7 +1519,6 @@ module "security_staging_us_west_1" {
   posture_enabled       = local.security_posture_enabled
   record_global_iam     = true
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_us_west_2" {
@@ -1535,7 +1531,6 @@ module "security_staging_us_west_2" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_eu_north_1" {
@@ -1548,7 +1543,6 @@ module "security_staging_eu_north_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_eu_west_3" {
@@ -1561,7 +1555,6 @@ module "security_staging_eu_west_3" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_eu_west_2" {
@@ -1574,7 +1567,6 @@ module "security_staging_eu_west_2" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_eu_west_1" {
@@ -1587,7 +1579,6 @@ module "security_staging_eu_west_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_ap_northeast_3" {
@@ -1600,7 +1591,6 @@ module "security_staging_ap_northeast_3" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_ap_northeast_2" {
@@ -1613,7 +1603,6 @@ module "security_staging_ap_northeast_2" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_ap_northeast_1" {
@@ -1626,7 +1615,6 @@ module "security_staging_ap_northeast_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_sa_east_1" {
@@ -1639,7 +1627,6 @@ module "security_staging_sa_east_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_ap_southeast_1" {
@@ -1652,7 +1639,6 @@ module "security_staging_ap_southeast_1" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_ap_southeast_2" {
@@ -1665,7 +1651,6 @@ module "security_staging_ap_southeast_2" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }
 
 module "security_staging_us_east_1" {
@@ -1679,7 +1664,6 @@ module "security_staging_us_east_1" {
   posture_enabled   = local.security_posture_enabled
   record_global_iam = false
   depends_on        = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns = local.security_watched_staging_roles
 }
 
 module "security_staging_us_east_2" {
@@ -1692,5 +1676,4 @@ module "security_staging_us_east_2" {
   posture_enabled       = false
   record_global_iam     = false
   depends_on            = [aws_s3_bucket_policy.security_config, aws_cloudwatch_event_bus_policy.security_alerts, aws_iam_role_policy.security_forward, aws_iam_role_policy.security_forward_staging]
-  watched_role_arns     = local.security_watched_staging_roles
 }

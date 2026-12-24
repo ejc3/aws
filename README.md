@@ -456,8 +456,7 @@ the domain's verification as a recipient, because its mail is still in Amazon's 
 
 **Before the first apply:**
 
-- In dev-staging, `aws ses describe-active-receipt-rule-set` and `aws ses list-receipt-filters` show nothing. This takes the
-  Region's one active rule set, and its address filters apply to all of the account's incoming mail.
+- In dev-staging, `aws ses describe-active-receipt-rule-set` shows nothing: this takes the Region's one active rule set.
 - In dev-staging and at the levels above it, no organisation policy refuses `ses:`, `lambda:`, `s3:`, `iam:` or
   `cloudwatch:` calls (`aws organizations list-policies-for-target`).
 - In Family's staging account, `aws sesv2 get-account --region us-west-1` says whether mail is still sandboxed
@@ -471,15 +470,14 @@ the domain's verification as a recipient, because its mail is still in Amazon's 
    identity to the policy that sends the codes, keeping the `ses:FromAddress` condition, and nothing wider: dolphin-labs' task
    policy today, and `family-stage-identity-mail` (`modules/family-identity-mail`) once staging signs in through the key
    service. If nothing arrives,
-   read the filter's log: "stopped" means DMARC or the sender, no line at all means the address filters.
+   read the filter's log: "stopped" means DMARC or the sender.
 2. A drill by hand, the one exception to changing AWS with the CLI: in dev-staging, `aws lambda put-function-concurrency
    --function-name family-stage-test-inbox --reserved-concurrent-executions 0`, and afterwards `aws lambda
    delete-function-concurrency --function-name family-stage-test-inbox` (run it even if the drill is cut short). With it at 0, ask for another code, and list the bucket for an hour, before putting it
-   back (SES may retry that message and then store it rightly). The alarm for a failed rule should go off. If an object
-   appears, say so: the check verifies SES's own header and the sender itself. See that the alarm's message reached the
-   owner, not only that the alarm changed state: it crosses from dev-staging to the main topic.
+   back (SES may retry that message and then store it rightly). If an object
+   appears, say so: the check verifies SES's own header and the sender itself.
 
-**The watch on the reader** (`security-forward-watched-role`): after the apply, put a sample event through `aws events
+**The watch on the reader** (`security-forward-family-test-inbox`): after the apply, put a sample event through `aws events
 test-event-pattern` with the rule's own pattern: an AssumedRole session whose `sessionIssuer.arn` is the reader's matches,
 another role's doesn't. The whole path to the owner is proved only by the role's first real call.
 

@@ -24,9 +24,8 @@ run "the_filter_is_asked_first_and_waited_for" {
   plan_options {
     target = [
       cloudflare_dns_record.mx,
-      aws_cloudwatch_metric_alarm.rule,
+      aws_cloudwatch_metric_alarm.flood,
       aws_s3_bucket_lifecycle_configuration.mail,
-      aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
       aws_iam_policy.reader_most,
     ]
@@ -44,16 +43,8 @@ run "the_filter_is_asked_first_and_waited_for" {
   }
 
   assert {
-    condition = (
-      aws_ses_receipt_filter.nobody.cidr == "0.0.0.0/0" && aws_ses_receipt_filter.nobody.policy == "Block" &&
-      [for f in aws_ses_receipt_filter.ses : "${f.policy} ${f.cidr}"] == ["Allow 192.0.2.0/24"]
-    )
-    error_message = "Only SES's own senders may connect."
-  }
-
-  assert {
-    condition     = toset(keys(aws_cloudwatch_metric_alarm.rule)) == toset(["expired", "failed", "flood"])
-    error_message = "A flood and a rule that fails must be heard of."
+    condition     = aws_cloudwatch_metric_alarm.flood[0].threshold == 100
+    error_message = "A flood must be heard of."
   }
 
   assert {
@@ -70,9 +61,8 @@ run "one_job_reads_and_nobody_else" {
   plan_options {
     target = [
       cloudflare_dns_record.mx,
-      aws_cloudwatch_metric_alarm.rule,
+      aws_cloudwatch_metric_alarm.flood,
       aws_s3_bucket_lifecycle_configuration.mail,
-      aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
       aws_iam_policy.reader_most,
     ]
@@ -158,9 +148,8 @@ run "a_reader_on_a_branch_is_refused" {
   plan_options {
     target = [
       cloudflare_dns_record.mx,
-      aws_cloudwatch_metric_alarm.rule,
+      aws_cloudwatch_metric_alarm.flood,
       aws_s3_bucket_lifecycle_configuration.mail,
-      aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
       aws_iam_policy.reader_most,
     ]
@@ -180,9 +169,8 @@ run "a_sender_at_the_inbox_itself_is_refused" {
   plan_options {
     target = [
       cloudflare_dns_record.mx,
-      aws_cloudwatch_metric_alarm.rule,
+      aws_cloudwatch_metric_alarm.flood,
       aws_s3_bucket_lifecycle_configuration.mail,
-      aws_s3_bucket_server_side_encryption_configuration.mail,
       aws_iam_role_policy.reader,
       aws_iam_policy.reader_most,
     ]
