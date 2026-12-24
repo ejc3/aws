@@ -11,8 +11,7 @@
 #     Family account, where the staging API reads it, and into the script that makes its household;
 #   - FAMILY_STAGE_CHECK_ADDRESS and FAMILY_STAGE_CHECK_CODE in dolphin-labs' `cloudflare-deploy` environment, which admits
 #     `main` only. They are two secrets because GitHub masks a whole secret and not a part of one in a log. Both checks that sign in
-#     run there (the web deploy's and the smoke test), and a job has one environment. Other deploys use that environment too,
-#     and it holds the review address already (family-stage-check.tf).
+#     run there (the web deploy's and the smoke test), and a job has one environment. Other deploys use that environment too.
 #
 # Nothing about the remote MCP server is here, and nothing gets an address.
 

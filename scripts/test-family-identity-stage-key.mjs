@@ -148,7 +148,8 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
   for (const which of Object.keys(ADDED)) {
     const there = newSeedKey();
     for (const [answer, outcome] of [
-      [current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/],
+      // App Review's address is compared first: below
+      ...(which === "review" ? [] : [[current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/]]),
       [current(JSON.stringify({ OTHER: secret })), /does not hold the federation key/],
       [current(`not json ${secret}`), /does not hold the federation key/],
       [current("null"), /does not hold the federation key/],
@@ -248,6 +249,22 @@ test("App Review's address is the one that people/addresses has, with a second o
     assert.deepEqual(aws.stored(), { ...FEDERATION, REVIEW_ADDRESS: "review+example@example.com review+example-second@example.com" });
     for (const secret of ["review+", "private-example", "old@"]) assert.equal((said + aws.shown()).includes(secret), false);
   }
+  // where the container has another one, asked again without `anew` it doesn't pass for done: whoever learned the old one could still sign in
+  const now = "review+example@example.com review+example-second@example.com";
+  const moved = over({ ...FEDERATION, REVIEW_ADDRESS: "old@example.com old+second@example.com" }, people("review+example@example.com"));
+  const why = await add("review", moved.run, NOW).then(assert.fail, (e) => e.message);
+  assert.match(why, /has another REVIEW_ADDRESS than people\/addresses gives: run `review anew`, then `load`; nothing was made/);
+  for (const secret of ["review+", "old"]) assert.equal(why.includes(secret), false);
+  assert.equal(moved.calls.some(([args]) => args[0] === "put-secret-value"), false);
+  for (const again of [false, true]) {
+    const same = over({ ...FEDERATION, REVIEW_ADDRESS: now }, people("review+example@example.com"));
+    assert.match(await add("review", same.run, NOW, again), /already has App Review's address and the second one; nothing was made$/);
+    assert.equal(same.calls.some(([args]) => args[0] === "put-secret-value"), false);
+  }
+  // and `anew` makes the first one too: nobody has one that would be lost
+  const first = over(FEDERATION, people("review+example@example.com"));
+  await add("review", first.run, NOW, true);
+  assert.equal(first.stored().REVIEW_ADDRESS, now);
   for (const [answer, why] of [
     [failed("AccessDeniedException"), /could not read people\/addresses: AccessDenied/],
     [ok("not json private-example"), /has no family_stage_smoke.review_email/],

@@ -82,27 +82,13 @@ class GitHubTests(unittest.TestCase):
         everything = "\n".join(p.read_text() for p in ROOT.glob("*.tf"))
         self.assertEqual(everything.count("= github_repository_environment.family_stage_web_check.environment"), 3)
 
-    def test_only_the_deploy_environment_receives_the_private_fixture(self):
+    def test_the_review_account_stays_in_people_addresses(self):
         source_policy = block(PEOPLE, "aws_secretsmanager_secret_policy", "people")
         self.assertIn('Action    = "secretsmanager:GetSecretValue"', source_policy)
         self.assertIn('Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }', source_policy)
-        self.assertRegex(TF, r"try\(local\.people\.family_stage_smoke, null\)")
-        for kind, resource, field, name in (
-            ("secret", "family_stage_smoke_email", "secret_name", "FAMILY_STAGE_REVIEW_EMAIL"),
-            ("variable", "family_stage_smoke_household", "variable_name", "FAMILY_STAGE_SMOKE_HOUSEHOLD"),
-        ):
-            setting = block(TF, f"github_actions_environment_{kind}", resource)
-            self.assertRegex(setting, r"provider\s*= github\.dolphin_labs_ci")
-            self.assertRegex(setting, r"repository\s*= local\.dolphin_labs_ci_repository")
-            self.assertRegex(setting, r"environment\s*= github_repository_environment\.dolphin_labs_cloudflare_deploy\.environment")
-            self.assertRegex(setting, rf'{field}\s*= "{name}"')
-            self.assertRegex(setting, r"count\s*= local\.family_stage_smoke == null \? 0 : 1")
-            self.assertEqual(EVERYTHING.count(f'"{name}"'), 1)
-        email = block(TF, "github_actions_environment_secret", "family_stage_smoke_email")
-        self.assertIn('value       = try(local.family_stage_smoke.review_email, "")', email)
-        household = block(TF, "github_actions_environment_variable", "family_stage_smoke_household")
-        self.assertIn('value         = try(local.family_stage_smoke.household_id, "")', household)
-        self.assertIn("local.family_stage_smoke.household_id == tostring(local.family_stage_smoke.household_id)", household)
+        # scripts/family-identity-stage-key.mjs reads it there; the checks have an account of their own (family-stage-check-account.tf)
+        for name in ("family_stage_smoke", "FAMILY_STAGE_REVIEW_EMAIL", "FAMILY_STAGE_SMOKE_HOUSEHOLD"):
+            self.assertNotIn(name, EVERYTHING)
 
     def test_no_copy_for_a_dev_box(self):
         self.assertNotIn("aws_secretsmanager_secret", TF)
