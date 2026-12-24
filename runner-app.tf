@@ -909,17 +909,26 @@ resource "aws_lambda_permission" "runner_app_sweep" {
 # spot quota and the Dolphin backstop) route as they are. github-app-runner-errors stays on email (567 transitions from
 # 11-15 to 12-04). Trust runs this account into the Dolphin account only: dolphin-security.tf lets exactly these alarms
 # publish (RunnerStallAlarms), and nothing there reaches back.
+#
+# What rings for the Dolphin pool (dolphin-labs#10001). From 2026-12-17 to 12-24 six alarms on it rang 142 times, for five
+# faults: a pool at its cap, or a spent budget, rang them all, and nobody could tell a launcher that had stopped. Now a
+# job waiting while there is room rings (waiting-with-room), and so does any wait of an hour whatever the reason
+# (queued-too-long). decision-lock, lq-starved, backstop-waiting and poller-unlaunched say why jobs wait. They stay, for
+# whoever looks, on a topic nobody is subscribed to: dolphin-labs' hourly check names each that is red (tick-check.sh H5),
+# and knows by the topic's name that it needs no answer. scripts/test-app-runner.py replays the week on the two that ring.
+resource "aws_sns_topic" "alarms_daily" {
+  name = "dolphin-alarms-daily" # the same name as the one in Dolphin's own account (dolphin-aws alarms-daily.tf)
+}
+
 locals {
   runner_stall_actions = [aws_sns_topic.cost_alerts.arn, data.aws_sns_topic.dolphin_alerts.arn]
   runner_stall_alarm_arns = var.enable_github_runner ? concat(
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
-      aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
-      aws_cloudwatch_metric_alarm.app_runner_tick_silent, aws_cloudwatch_metric_alarm.app_runner_lq_starved,
-      aws_cloudwatch_metric_alarm.app_runner_waiting_with_room,
-    aws_cloudwatch_metric_alarm.app_runner_decision_lock, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
+      aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_tick_silent,
+    aws_cloudwatch_metric_alarm.app_runner_waiting_with_room, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
     [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
-    [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
-    aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
+    [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread] :
+    a["dolphin"].arn if contains(keys(a), "dolphin")],
   ) : []
 }
 
@@ -1120,8 +1129,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" {
   evaluation_periods  = 1
   threshold           = 10
   alarm_description   = "10 or more app runner launch decisions in five minutes gave up waiting for the decision lock (LaunchRefusals Reason=decision-lock), so their jobs wait for the tick. See #1465."
-  alarm_actions       = local.runner_stall_actions
-  ok_actions          = local.runner_stall_actions
+  alarm_actions       = [aws_sns_topic.alarms_daily.arn]
+  ok_actions          = [aws_sns_topic.alarms_daily.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "LaunchRefusals"
   dimensions          = { Reason = "decision-lock" }
@@ -1250,7 +1259,7 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_kvm_runners" {
   treat_missing_data  = "notBreaching"
 }
 
-# Per runner label: a queued job of ours has waited more than 30 minutes with no host (issue #991: a dolphin `l` job
+# Per runner label: a queued job of ours has waited more than 30 minutes, an hour for the Dolphin pool, with no host (issue #991: a dolphin `l` job
 # waited from 16:04 to 19:59 and nothing said so). The controller publishes OldestQueuedSeconds per label on every
 # reconcile, from its own queue scan, so this needs nothing in GitHub Actions to run. The repos sharing a label (the
 # dolphin repos) share one series. A scan can take a few rounds to come back to a job deep in a long queue
@@ -1294,8 +1303,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 6
   datapoints_to_alarm = 1
-  threshold           = 30 * 60
-  alarm_description   = "A queued [self-hosted, ${each.key}, ...] job has waited more than 30 minutes with no app runner host. Read the github-app-runner log for that job: a cap, the budget bucket, capacity refusals or a scan stopping short."
+  threshold           = each.key == "dolphin" ? 60 * 60 : 30 * 60
+  alarm_description   = "A queued [self-hosted, ${each.key}, ...] job has waited more than ${each.key == "dolphin" ? 60 : 30} minutes with no app runner host. Read the github-app-runner log for that job: a cap, the budget bucket, capacity refusals or a scan stopping short."
   alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
   ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
   namespace           = "GitHubAppRunner"
@@ -1307,7 +1316,7 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
 }
 
 # An `lq` (landing/merge-queue priority) job waited more than 5 minutes while the dolphin pool was under its cap
-# (#1435, #1438). Unlike queued-too-long (30 m, fires under sustained caps too), this pages only when capacity is
+# (#1435, #1438). Unlike queued-too-long (an hour, fires under sustained caps too), this is red only when capacity is
 # available and an `lq` job is still uncovered.
 resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
   count               = var.enable_github_runner ? 1 : 0
@@ -1317,8 +1326,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
   datapoints_to_alarm = 1
   threshold           = 5 * 60
   alarm_description   = "A queued [self-hosted, dolphin, lq] job has waited more than 5 minutes while the dolphin pool is under its cap (#1435)."
-  alarm_actions       = local.runner_stall_actions
-  ok_actions          = local.runner_stall_actions
+  alarm_actions       = [aws_sns_topic.alarms_daily.arn]
+  ok_actions          = [aws_sns_topic.alarms_daily.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestUncappedLqQueuedSeconds"
   dimensions          = { Label = "dolphin" }
@@ -1382,8 +1391,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_backstop_waiting" {
   datapoints_to_alarm = 2
   threshold           = 1
   alarm_description   = "The Dolphin pool's backstop (pool-hosts or pool-vcpus) refused launches while a dolphin job waited more than 15 minutes (issue #1257)"
-  alarm_actions       = local.runner_stall_actions
-  ok_actions          = local.runner_stall_actions
+  alarm_actions       = [aws_sns_topic.alarms_daily.arn]
+  ok_actions          = [aws_sns_topic.alarms_daily.arn]
   treat_missing_data  = "notBreaching"
 
   metric_query {
@@ -1433,7 +1442,7 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_backstop_waiting" {
 # The tick publishes PollerQueuedUnlaunched for every label on every run, 0 when nothing waits: the queued jobs it found
 # and could not launch for (refused pools, a launch that raised, out of time), not those waiting at a cap or the budget's
 # group wait, which is the cap working. Every tick of 15 minutes finding one is a pool that is not keeping up, half the
-# time queued-too-long waits for. Missing data is not breaching: a tick that did not read a label's queues to the end
+# time queued-too-long waited for then. Missing data is not breaching: a tick that did not read a label's queues to the end
 # publishes no 0 for it (an unread queue is unknown, not empty), and a busy dolphin-labs queue (18 queued runs on
 # 2026-12-04) is more than its share of the tick's find reads, so missing as breaching paged on every busy hour. Jobs
 # that really wait are queued-too-long's (the reconcile's own OldestQueuedSeconds); a tick that stopped is tick-silent's.
@@ -1445,8 +1454,8 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_poller_unlaunched" {
   datapoints_to_alarm = 3
   threshold           = 0
   alarm_description   = "Every one-minute tick for 15 minutes found queued [self-hosted, ${each.key}, ...] jobs it could not launch for, or the tick stopped running. Read the github-app-runner log ('tick'), LaunchRefusals and Throttled."
-  alarm_actions       = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
-  ok_actions          = each.key == "dolphin" ? local.runner_stall_actions : [aws_sns_topic.cost_alerts.arn]
+  alarm_actions       = each.key == "dolphin" ? [aws_sns_topic.alarms_daily.arn] : [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = each.key == "dolphin" ? [aws_sns_topic.alarms_daily.arn] : [aws_sns_topic.cost_alerts.arn]
   namespace           = "GitHubAppRunner"
   metric_name         = "PollerQueuedUnlaunched"
   dimensions          = { Label = each.key }

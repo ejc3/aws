@@ -980,7 +980,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   `imagine`, `constellation`; the dolphin repos share one) it publishes `OldestQueuedSeconds`: the age of the oldest
   queued job the round's scans found with no live host covering it, 0 when none (a job GitHub still lists as queued while
   its own host runs it, issue #531, is covered). `github-app-runner-queued-too-long-<label>` fires when that is over 30
-  minutes in any 5-minute period of the last 30, and clears after 30 minutes without one; it is the controller's own
+  minutes (an hour for `dolphin`, whose pool is often full by design) in any 5-minute period of the last 30, and clears after 30 minutes without one; it is the controller's own
   view, so it needs nothing in GitHub Actions to run. It can clear and fire again for one job when a full turn of the
   scan takes longer than 30 minutes, since the job is seen only on the rounds that read its run.
   `too-many-app-runners` fires above the combined cap: the sum of the most hosts each served repo may hold in any mode
@@ -1074,6 +1074,9 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   - **Alarm.** `github-app-runner-waiting-with-room-dolphin` fires when a job has waited over 5 minutes, counted from when it
     was queued or, if later, the pool was last full (`WaitingWithRoomSeconds`, per label, every minute); a job that waits for
     the production or KVM lane does not count. The log names the job.
+    For the Dolphin pool, only this alarm and `queued-too-long` ring about waiting jobs (dolphin-labs#10001). `decision-lock`,
+    `lq-starved`, `backstop-waiting` and `poller-unlaunched` say why jobs wait. They go to the topic `dolphin-alarms-daily`,
+    which nobody is subscribed to; dolphin-labs' hourly check (`tick-check.sh`, H5) names each that is red.
     `OpenJobs` (per label) is the list's length, and `HostsWithoutJob` (per repo) the machines the reconcile ended for being
     idle or not registered after 10 minutes: 41 of about 6,000 launches in the day before this.
 - **Tick (#1250), when the list is switched off.** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
