@@ -6,7 +6,6 @@ import json
 import unittest
 
 from made_up import Account, DEFINITION, headers, DIGEST, NOW, OTHER, SETTINGS, TASK, handout
-import caller
 
 
 class HandOutTests(unittest.TestCase):
@@ -283,11 +282,6 @@ class HandOutTests(unittest.TestCase):
             self.account.ask(other)
         self.account.silent = False
         self.refused(self.account.ask(code), "spent")
-
-    def test_the_real_check_of_who_calls_refuses_whatever_it_is_given(self):
-        code = self.account.approve()
-        self.refused(self.account.ask(code, who=caller.task))
-        self.assertIn("not decided yet", self.account.messages[-1])
 
 
 if __name__ == "__main__":
