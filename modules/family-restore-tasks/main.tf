@@ -260,6 +260,7 @@ resource "aws_ecs_task_definition" "restore" {
     essential       = true
     command         = ["serve"] # waits; a terminal attaches to it
     linuxParameters = { initProcessEnabled = true }
+    ulimits         = [{ name = "core", softLimit = 0, hardLimit = 0 }] # no core file: keys are in memory
     environment     = [{ name = "RECORDS_BUCKET", value = var.records_bucket }]
   }])
 }

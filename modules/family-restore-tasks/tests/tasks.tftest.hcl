@@ -29,6 +29,10 @@ run "no_task_writes_a_log" {
     error_message = "A restore task must have no log."
   }
   assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.restore : strcontains(d.container_definitions, "\"name\":\"core\"")])
+    error_message = "A restore task must not be able to write a core file."
+  }
+  assert {
     condition     = aws_ecs_cluster.restores.configuration[0].execute_command_configuration[0].logging == "NONE"
     error_message = "A session must not be recorded."
   }
