@@ -56,16 +56,16 @@ def numbers_of(message):
 def numbers(logs, group, now):
     """The newest value of each number in the last day, with the time at which CloudWatch took the line in: the other time is the writer's own. Of
     the numbers that say how it is now, only what the newest line with numbers has counts: a day that it doesn't have is gone."""
-    lines, more = [], {}
+    lines, more = [], {}  # the oldest first, as AWS gives them
     while True:
         page = logs.get_log_events(logGroupName=group, logStreamName=STREAM, startTime=int((now - DAY).timestamp() * 1000), startFromHead=False, **more)
-        lines += [(one["ingestionTime"], one["message"]) for one in page["events"]]
+        lines = page["events"] + lines
         if page["nextBackwardToken"] == more.get("nextToken"):
             break
         more = {"nextToken": page["nextBackwardToken"]}
     found = {}
-    for at, message in sorted(lines, reverse=True):
-        given, newest = numbers_of(message), not found
+    for one in reversed(sorted(lines, key=lambda one: (one["ingestionTime"], one["timestamp"]))):
+        at, given, newest = one["ingestionTime"], numbers_of(one["message"]), not found
         for name, value in given.items():
             if name not in found and (newest or name in LASTING):
                 found[name] = (datetime.datetime.fromtimestamp(at / 1000, UTC), value)
@@ -153,7 +153,7 @@ def remembered(state, name, now):
     """What was told of one environment, or nothing if that isn't what this function writes."""
     told = state.get(name)
     try:
-        good = told["daily"] <= now.isoformat() and type(told["cases"]) is int and isinstance(told["about"], list) and (told["day"] is None or isinstance(told["day"], str))
+        good = told["daily"] <= now.isoformat() and type(told["cases"]) is int and isinstance(told["about"], list) and all(isinstance(one, str) for one in told["about"]) and (told["day"] is None or isinstance(told["day"], str))
     except (KeyError, TypeError):
         good = False
     return told if good else {}
@@ -195,7 +195,8 @@ def run(event, sites, daily_at, now, here, there, send, memory):
             "daily": now.isoformat() if daily else told["daily"],
             "about": sorted({*before, *lines}),
             "cases": told.get("cases", 0) if cases is None else cases,  # as last seen, so that one more is told
-            "day": told.get("day") if "cases" not in lines and cases != 0 else day.isoformat() if day else None,  # only one that stood in a message
+            # only one that stood in a message, and kept while a case waits, so that one that comes and goes isn't news each time
+            "day": day.isoformat() if day and "cases" in lines else None if cases == 0 else told.get("day"),
         }
         if state[name] != told:
             try:

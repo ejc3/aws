@@ -298,19 +298,20 @@ class FamilyOutside(unittest.TestCase):
         self.assertNotIn("Unwell", unwell)
 
     def test_three_rare_faults_share_a_number_and_the_log_says_which(self):
-        for words, because in (({"index": "late"}, "index=late"), ({"index": "failed"}, "index=failed"), ({"dates": "waiting"}, "dates=waiting"), ({"dates": "failed"}, "dates=failed"),
-                               ({"householdClosing": "late"}, "householdClosing=late"), ({"householdClosing": "failed"}, "householdClosing=failed"),
-                               ({"index": "late", "householdClosing": "late"}, "index=late, householdClosing=late")):
+        for words, state, because in (({"index": "late"}, 1, "index=late"), ({"index": "failed"}, 1, "index=failed"), ({"dates": "waiting"}, 1, "dates=waiting"), ({"dates": "failed"}, 1, "dates=failed"),
+                                      ({"householdClosing": "late"}, 2, "householdClosing=late"), ({"householdClosing": "failed"}, 2, "householdClosing=failed"),
+                                      ({"householdClosing": "a word nobody knows"}, 2, "householdClosing=a word nobody knows"),
+                                      ({"index": "late", "householdClosing": "late"}, 2, "index=late, householdClosing=late")):
             line = self.identity(**words)
-            self.assertEqual((line["Answered"], line["Unwell"], line["Because"]), (1, 1, because))
-        for words in ({"householdClosing": "ok"}, {"householdClosing": "off"}, {"householdClosing": "a word nobody knows"}, {}):
+            self.assertEqual((line["Answered"], line["Unwell"], line["Because"]), (1, state, because))
+        for words in ({"householdClosing": "ok"}, {"householdClosing": "off"}, {}):
             self.assertEqual(self.identity(**words)["Unwell"], 0, words)
-            self.assertEqual(self.identity(expected=True, **words)["Unwell"], int(words.get("householdClosing") != "ok"), words)
+            self.assertEqual(self.identity(expected=True, **words)["Unwell"], 0 if words.get("householdClosing") == "ok" else 2, words)
 
     def test_the_alarms_on_what_the_directory_says(self):
         tf = (ROOT / "family-outside-identity.tf").read_text()
         self.assertEqual(re.findall(r'^    ([\w-]+)\s+= \{ metric = "(\w+)", minutes = (\d+), from = (\d)', tf, re.M), [
-            ("unwell", "Unwell", "3", "1"), ("case-waits", "EndingWaits", "2", "1"), ("job-stopped", "EndingWaits", "2", "2")])
+            ("unwell", "Unwell", "3", "1"), ("household-open", "Unwell", "3", "2"), ("case-waits", "EndingWaits", "2", "1"), ("job-stopped", "EndingWaits", "2", "2")])
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_identity_words" \{.*?\n\}', tf, re.S).group(0)
         for setting in (r"metric_name\s+= each\.value\.metric", r"evaluation_periods\s+= each\.value\.minutes", r"period\s+= 60", r"threshold\s+= each\.value\.from", r'statistic\s+= "Maximum"',
                         r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"', r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]",

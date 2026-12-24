@@ -14,6 +14,7 @@ import re
 import sys
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -173,7 +174,7 @@ class WaitingTests(unittest.TestCase):
         good = {"daily": DAILY.isoformat(), "about": ["cases", "no day"], "cases": 1, "day": None}
         values, later = {**WELL, "EndingWaiting": 1}, DAILY + hours(1)
         self.assertEqual(run(values, now=later, memory=Memory(json.dumps({"staging": good}))), ([], True))
-        for wrong in ([1], "x", 5, {"daily": 5}, {**good, "daily": (later + hours(9)).isoformat()}, {**good, "cases": "9"}, {**good, "about": "cases"}, {**good, "day": 5}, {k: v for k, v in good.items() if k != "about"}):
+        for wrong in ([1], "x", 5, {"daily": 5}, {**good, "daily": (later + hours(9)).isoformat()}, {**good, "cases": "9"}, {**good, "about": "cases"}, {**good, "about": [[1]]}, {**good, "day": 5}, {k: v for k, v in good.items() if k != "about"}):
             with self.subTest(wrong=wrong):
                 sent, clean = run(values, now=later, memory=Memory(json.dumps({"staging": wrong})))
                 self.assertEqual((len(sent), clean), (1, True))
@@ -243,6 +244,25 @@ class WaitingTests(unittest.TestCase):
             if words:
                 self.assertIn(words, sent[0][1])
                 self.assertNotIn("deletion", sent[0][1])
+
+    def test_the_line_as_the_directory_writes_it(self):
+        whole = '{"at":1798646700000,"g":3,"n":41,"confirmed":41,"waiting":0,"since":null,"setOwed":false,"ending":%s}'
+        self.assertEqual(run(there=Log(lines=[(1, whole % '{"EndingRunSeconds":60,"EndingBroken":0,"EndingWaiting":0,"MailsNoContact":0}')])), ([], True))
+        # empty: the job is off, which is a fault from when its numbers are expected here
+        self.assertIn("isn't known", run(there=Log(lines=[(1, whole % "{}")]))[0][0][1])
+
+    def test_lines_that_came_in_together_count_in_their_own_order(self):
+        line = lambda at, cases: {"timestamp": at, "ingestionTime": 5000, "message": json.dumps({"x": 9 - at, "ending": {**WELL, "EndingWaiting": cases}})}
+        for events in ([line(1, 0), line(2, 2)], [line(2, 2), line(1, 0)], [line(1, 0), line(1, 2)]):  # the last two at the same moment: AWS's order
+            logs = types.SimpleNamespace(get_log_events=lambda nextToken=None, **_: {"events": [] if nextToken else events, "nextBackwardToken": "a"})
+            self.assertEqual(waiting.numbers(logs, "x", DAILY)["EndingWaiting"][1], 2)
+
+    def test_a_day_that_comes_and_goes_is_told_once(self):
+        memory, came = Memory(), []
+        for hour in range(8):
+            sent = run({**WELL, "EndingWaiting": 1, **({} if hour % 2 else {"EndingDecideDays": 3})}, now=DAILY + hours(hour) if hour < 7 else DAILY + hours(7), memory=memory)[0]
+            came += [hour] if sent else []
+        self.assertEqual(came, [0, 1])  # with the day, and once that it is gone
 
     def test_a_word_in_place_of_a_number_is_no_number(self):
         for wrong in ("2", True, [2], {"n": 2}):
@@ -444,11 +464,11 @@ mock_provider "cloudflare" {
 run "on" {
   command = apply
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.family_outside_identity) + length(aws_cloudwatch_metric_alarm.family_outside_identity_words) + length(aws_cloudwatch_metric_alarm.family_outside_identity_certificate) == 10
-    error_message = "five alarms for each environment, as the cost says"
+    condition     = length(aws_cloudwatch_metric_alarm.family_outside_identity) + length(aws_cloudwatch_metric_alarm.family_outside_identity_words) + length(aws_cloudwatch_metric_alarm.family_outside_identity_certificate) == 12
+    error_message = "six alarms for each environment, as the cost says"
   }
   assert {
-    condition     = [for one in aws_cloudwatch_metric_alarm.family_outside_identity["stage"].metric_query : one.expression if one.return_data == true] == ["FILL(ipv4, 0) + FILL(ipv6, 0)"] && toset([for one in aws_cloudwatch_metric_alarm.family_outside_identity["prod"].metric_query : one.metric[0].dimensions.Site if one.return_data != true]) == toset(["identity-production"])
+    condition     = [for one in aws_cloudwatch_metric_alarm.family_outside_identity["stage"].metric_query : one.expression if one.return_data == true] == ["ipv4 + ipv6"] && toset([for one in aws_cloudwatch_metric_alarm.family_outside_identity["prod"].metric_query : one.metric[0].dimensions.Site if one.return_data != true]) == toset(["identity-production"])
     error_message = "one message over both networks, of that environment alone"
   }
   assert {
@@ -464,7 +484,7 @@ run "on" {
     error_message = "the settings name the token's place and don't hold it"
   }
   assert {
-    condition     = [for site in jsondecode(aws_lambda_function.family_waiting[0].environment[0].variables.SITES) : length(site.alarms)] == [5, 5]
+    condition     = [for site in jsondecode(aws_lambda_function.family_waiting[0].environment[0].variables.SITES) : length(site.alarms)] == [6, 6]
     error_message = "every alarm that calls for a person is looked at"
   }
   assert {

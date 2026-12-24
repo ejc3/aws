@@ -13,7 +13,7 @@ Every connection that gets as far as a checked certificate adds CertificateDays,
 
 The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
 alone (a redirect is never followed) and are never logged. It is healthy at 200; at 503 the log says which words are not
-ok. Its answer also says what else is wrong there though it answers: Unwell, 1 or 0, and Because in the log says what (unwell()).
+ok. Its answer also says what else is wrong there though it answers: Unwell, 0, 1 or 2, and Because in the log says what (unwell()).
 And whether a case waits for a person, or the job that carries out deletions stands still (endingWaits,
 ending): EndingWaits, 0, 1 or 2.
 
@@ -86,14 +86,16 @@ def sweep(said):
 def unwell(said, expected):
     """What else is wrong by the directory's own word, though it answers; these are rare and share one number, and the log says which it is.
     Deleted people's fingerprints outlasted their day (index), the birth dates aren't open, so what needs one is refused (dates), or a household
-    whose access was ended is still open at Family (householdClosing). `expected`: Family's key is set, so that has to be said, and be ok."""
+    whose access was ended is still open at Family (householdClosing). `expected`: Family's key is set, so that has to be said, and be ok.
+    The number: 0 none, 1 one of the first two, 2 the household, with or without the others, so that none of them can hide it."""
     wrong = [f"index={said['index']}"] if said.get("index") in ("late", "failed") else []
     if said.get("dates") in ("waiting", "failed"):
         wrong.append(f"dates={said['dates']}")
     closing = said.get("householdClosing")
-    if closing in ("late", "failed") or expected and closing != "ok":
+    open_ = closing != "ok" if expected else closing not in (None, "ok", "off")  # a word nobody knows is a fault
+    if open_:
         wrong.append(f"householdClosing={str(closing)[:20]}")
-    return wrong
+    return 2 if open_ else int(bool(wrong)), wrong
 
 
 def waits(said, live, off_is_wrong):
@@ -159,8 +161,8 @@ def handler(event, context=None):
             if not wrong and target.get("rules"):
                 found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
             if target.get("promises") and not wrong:
-                because = unwell(said, target.get("closing", False))
-                found.update(Unwell=int(bool(because)), **waits(said, target.get("waits_live", False), target.get("off_is_wrong", False)))
+                state, because = unwell(said, target.get("closing", False))
+                found.update(Unwell=state, **waits(said, target.get("waits_live", False), target.get("off_is_wrong", False)))
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             # An error about a header would quote it, and the token is one.
             wrong = f"{type(error).__name__}: {error}" if not target.get("access") else type(error).__name__
