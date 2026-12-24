@@ -2111,6 +2111,19 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
   in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
   `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
+- **Lights' receipts by email** (`lights-receipts.tf` staging, `lights-receipts-prod.tf` production): a person forwards a
+  receipt to their own address, Email Routing hands it to the site's Worker, the Worker keeps the raw mail in R2 and calls
+  a parser Lambda through an `AWS_IAM` function URL. Each site has its own of all of it: `receipts+<token>` to
+  `lights-stage`, `lights-receipts+<token>` to `lights-prod`, both on dolphin-labs.dev; functions `lights-receipts-stage`
+  and `lights-receipts-prod`; buckets `lights-receipts` and `lights-receipts-prod` (raw mail gone at 90 days at the latest);
+  each Worker's key invokes its own function only. Production has two switches: `local.lights_prod_receipts_enabled`
+  (on: the function, grant, deploy variable and alarms) and `local.lights_prod_receipts_routed` (off: the mail rule and
+  the four settings; refused without the first). Until routed, Cloudflare refuses `lights-receipts+...` as any unknown
+  address. dolphin-labs' `lights-receipts.yml` deploys the code (role `dolphin-labs-lights-receipts`, both functions;
+  `LIGHTS_RECEIPTS_FUNCTION_PROD` names production's). Order: apply; that workflow deploys the real code to production's
+  function (run it by hand once the variable appears); a one-line pull request turns routed on (refused
+  while the function reports the stand-in's hash); apply; `scripts/workers-prod-secrets.sh lights` after a deploy; mail
+  a real receipt as the proof (the header of `lights-receipts-prod.tf`).
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
@@ -2365,7 +2378,7 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   and two in `nextjs-dev-fcvm-parity.tf`; members' sessions deny `sts:AssumeRole` and every app pointer
   (`OwnerOnlyApplyPointers` in `nextjs-ct-user-data.tf`, one statement for all of them).
 - **Family staging without the apply role** (`family-stage-operator-roles.tf`): `family-stage-read` looks (service, rollouts,
-  digests, logs); `family-stage-release` registers task definitions of the family `family` and points that one service at
+  digests, logs, CloudWatch's numbers and alarms); `family-stage-release` registers task definitions of the family `family` and points that one service at
   them, which reaches staging's secrets, database and mail indirectly. Both trust nextjs-dev-role, granted by `nextjs-dev-fcvm-parity.tf` and
   denied to members. Use `family-terraform` for reviewed applies only.
 - **Staging host (optional):** a remote-managed tunnel whose token goes into the app's account as `<app>/nonprod/tunnel`, one
@@ -2648,6 +2661,20 @@ README "Family key locks" says what they are for, the order to apply them in and
   tables it names. An account with a recovery Region uses `recovery` instead.
 - **Tests,** in `drift.yml`: `scripts/test-family-key-locks.py` decides each request against the rendered policies,
   offline, and `modules/family-key-locks/tests` holds mocked plans.
+
+### The key of Family's production database (family-production-database-key.tf, modules/family-database-key)
+
+README "Family production database key" has the order and the checks.
+
+- **Never add a statement for the account's root, and never a refusal of use to "everybody but".** The first would let any administrator of
+  the account give himself the key. The second would stop RDS as well, as AWS warns, and with it the database.
+- **RDS needs `CreateGrant` and `DescribeKey`** from the role that makes or restores a database, and five more for a copy of a snapshot (AWS,
+  "Authorizing use of a customer managed key" and "Required permissions for copying encrypted snapshots"). Both roles have them through
+  RDS alone. A new role that restores is named in the module, in review.
+- **Never rename, delete or make again the role this repository applies with there.** The key would not know the new one, and only AWS Support
+  could then change its policy. The rule refuses the deletion, and a change of that role by anybody but itself.
+- **Tests,** in `drift.yml`: `scripts/test-family-database-key.py` decides each request against the rendered policies, offline, and the
+  module's mocked plans.
 
 ### The copies of Family's keys (family-key-copies.tf, modules/family-key-copies)
 
