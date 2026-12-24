@@ -36,7 +36,12 @@ class AccessTests(unittest.TestCase):
                          ["aws-federation/.well-known/jwks.json", "aws-federation/.well-known/openid-configuration"])
         app = block(TF, ACCESS, "family_identity_stage_federation")
         self.assertIn('domain     = "${local.family_identity_stage_hostname}/${local.family_identity_stage_public_paths[0]}"', app)
-        self.assertIn('for path in local.family_identity_stage_public_paths : { type = "public", uri = "${local.family_identity_stage_hostname}/${path}" }', app)
+        # the whole of it, so that nothing can stand beside the two
+        self.assertIn("""  destinations = [
+    for path in local.family_identity_stage_public_paths : { type = "public", uri = "${local.family_identity_stage_hostname}/${path}" }
+  ]
+""", app)
+        self.assertEqual(re.findall(r"^  (\w+)", app, re.M), ["account_id", "name", "type", "domain", "destinations", "policies", "depends_on"])
         self.assertNotIn("*", app)
         self.assertEqual(policies(app), [("family_identity_stage_federation", "1")])
         bypass = block(TF, POLICY, "family_identity_stage_federation")
@@ -101,6 +106,7 @@ class PeopleTests(unittest.TestCase):
         self.assertIn('decision   = "bypass"', policy)
         self.assertIn("for_each   = toset(local.family_identity_stage_people_paths)", app)
         self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/${each.value}"] * 2)
+        self.assertEqual(re.findall(r"^  (\w+)", app, re.M), ["for_each", "account_id", "name", "type", "domain", "destinations", "policies", "depends_on", "lifecycle"])
         self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_people[0].id"), 1)
         self.assertEqual(code(EVERYTHING).count("family_identity_stage_people_paths"), 3)
 

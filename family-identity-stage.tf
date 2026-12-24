@@ -187,7 +187,8 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_peopl
 
   lifecycle {
     # The addresses that dolphin-labs keeps for the app, each for one thing, with nothing beneath it (services/identity
-    # src/routes.ts, APP). Only what the owner was asked may be named: signing in, one's own account, and a household for one person.
+    # src/routes.ts, APP; the six of the second list come there with pull requests of their own). It holds there that none is the beginning of
+    # another. Only what the owner was asked may be named: signing in, one's own account, and a household for one person with its keys.
     precondition {
       condition     = contains(local.family_identity_stage_agreed_paths, each.value)
       error_message = "Only an address that the owner has agreed to may be named here (family_identity_stage_agreed_paths)."
