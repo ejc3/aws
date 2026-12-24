@@ -1626,9 +1626,10 @@ production backup and recovery" and "Family key broker (A7)".
 | 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $87.10 | written |
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $91.10 | #1539 |
 | 12 | The erasure ledger (A5) | 6 | $0.50 | $91.60 | the table is written; its writer comes with O4 |
-| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.60 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880 |
-| 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $139.40 | #1545, its watcher is #1547 |
-| 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $159 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
+| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40 | $131.60 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
+| 13a | The weekly test restore | 13 with a first dump | $1 | $132.60 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
+| 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $140.40 | #1545, its watcher is #1547 |
+| 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $160 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
 
 **With steps 1 to 14 on, about $140 a month,** which is what the owner agreed to. Step 15 comes later and has its own yes. More comes on top with time, size and use:
 
@@ -1742,7 +1743,7 @@ soon as step 3 is checked.
 
 - **Switch:** `family_prod_api_release_enabled`. It needs step 1's topic.
 - **First, and early:** `aws lambda get-account-settings` in the production account, and there `UnreservedConcurrentExecutions`. The function
-  reserves one slot, and a new account's quota can be too low for that. Raising it can take days.
+  reserves one slot, and the one for the dump's image in step 13 another. A new account's quota can be too low for that. Raising it can take days.
 - **The plan:** 34 to add: 10 in GitHub (two environments limited to `main`, and their settings), two in the staging account (a
   role that only pulls the proven image), the rest in production. Nothing that exists changes.
 - **What comes with it:** `family-prod-snapshot-expiry`, which deletes old hand-made database snapshots twice a day. **Expect** one
@@ -1767,8 +1768,8 @@ soon as step 3 is checked.
 - **It works when** the applying role sees both buckets with their lock, the key and the copying as declared, and the first messages have ended.
   Whether the job's role can write, and is refused the rest, shows only from its task: that is in step 13. Don't widen the role's trust
   to try it sooner.
-- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#8880. The alarm for a night without a dump
-  (#1538) comes on with the job's schedule.
+- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#8880, on in step 13. The alarm for a night without a dump
+  (#1538) comes on with the job's schedule: `family_backup_dumps_expected`, in that same step.
 - **Expect** up to three messages that nothing has looked yet. They end with the first runs, within 6 hours.
 - **Only the owner:** the yes.
 - **Back:** none for what is in it: **nobody can shorten a dump's 21 days, the owner included,** so begin with made-up content. The buckets
@@ -1887,17 +1888,34 @@ Nobody can reach production yet. This is where the checks happen that need a run
 
 - **How:** PRODUCTION.md, section 5, "The owner's steps, in order", its third step. It asks for the pinned images in production's own
   repository, staging's receipt for that very commit, and `{"phase":"drained"}` from step 5's function. Then `task_count = 1`, with step 9's script.
+- **Then the nightly dump,** once the service runs: the six steps in "Family production's nightly copy: its image" (#1580), which begin with
+  `family_prod_dump_image_enabled`. Two things are easy to miss. The schedule and `family_backup_dumps_expected` go on together, or a missing
+  night has no alarm. And the last one, `FAMILY_PROD_DUMP` in dolphin-labs, or the first new table stops the dumps.
 - **Only the owner:** the yes.
 - **It works when:**
   - the tasks are healthy and Cloudflare lists both tunnels as connected;
-  - the dump job has written one dump of made-up content, was refused reading, deleting and changing its lock, and the dump is in us-west-2;
+  - the dump job, started once by hand, has written one dump of made-up content, was refused reading, deleting and changing its lock, and the dump is in us-west-2;
   - the snapshot hold from step 5's list has been seen;
   - each alarm of the app and the database has gone off once on purpose, and cleared.
 - **Cost:** about $40 on top of step 9, $13 of it for the sync server as a service of its own.
   The production account then comes to about $124. Its budget of $150 mails at 80%, which is $120, so it would mail in ordinary months. The same pull request raises it to $200
   (proposed; the owner says yes with this step), which mails at $160. That leaves room for step 15, about $20 more a month,
   so about $144. If the size goes up again, so does the budget.
-- **Back:** `task_count = 0`. The data stays.
+- **Back:** `task_count = 0`. The data stays. The dumps' schedule goes off with it, and the alarm for a missing night then fires: set
+  `family_backup_dumps_expected` back in the same step.
+
+### 13a. The weekly test restore
+
+Every Sunday the newest dump is restored in the backup account, checked and thrown away. It has to have passed before anybody's household is there.
+
+- **Switch:** `family_weekly_restore_enabled` (#1581). The five steps are in "Family production's weekly test restore".
+- **Needs:** step 13's six steps for the dump's image, a dump younger than 30 hours, and the program (dolphin-labs-hq/dolphin-labs#9402).
+- **Only the owner:** the yes.
+- **It works when** a run started by hand ends with exit code 0, and `family-backup-weekly-restore-overdue` is off within 6 hours after that. **Expect** that alarm
+  from the apply until then.
+- **Cost:** $1 in the backup account, which stays within its budget of $15.
+- **It doesn't replace the drill (W6):** it replays no erasure ledger, and doesn't touch the copy in the second Region.
+- **Back:** the switch off.
 
 ### 14. The public address
 
