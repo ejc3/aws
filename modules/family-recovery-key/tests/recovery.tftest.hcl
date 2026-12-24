@@ -22,6 +22,8 @@ variables {
   admin_role_arn    = "arn:aws:iam::111122223333:role/ExampleBootstrapRole"
   copies            = { bucket = "family-stage-key-copies-111122223333", log_group = "/family/family-stage-key-copies" }
   operator_role_arn = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
+  rules_on          = true
+  opened_key        = "example-key"
 }
 
 run "an_rsa_key_that_waits_thirty_days_for_its_end" {

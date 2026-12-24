@@ -204,4 +204,10 @@ resource "aws_organizations_policy_attachment" "rule" {
     aws_kms_alias.recovery,
     aws_lambda_function.approver,
   ]
+  lifecycle {
+    precondition {
+      condition     = var.opened_key == aws_kms_key.recovery.key_id
+      error_message = "Not before a copy was opened with this very key: opened_key is not its id."
+    }
+  }
 }

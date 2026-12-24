@@ -8,11 +8,13 @@ refusal: the README's checks after an apply are that.
 
 Run from the repo root:  python3 -S -B scripts/test-family-recovery-key.py
 """
+from datetime import date
 from fnmatch import fnmatchcase
 import importlib.util
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -267,123 +269,217 @@ class RecoveryKeyTests(unittest.TestCase):
         for word in ("aws_lambda_function_event_invoke_config", "aws_lambda_permission", "aws_kms_grant", "function_url"):
             self.assertNotIn(word, main)  # a result kept anywhere would hold a session
 
-    def test_staging_is_off_by_default(self):
-        wiring = (ROOT / "family-recovery-key.tf").read_text()
-        self.assertRegex(wiring, r'variable "family_recovery_key_stage_enabled" \{\s+type\s+= bool\s+default\s+= false')
-        self.assertRegex(wiring, r'variable "family_recovery_key_stage_rules_on" \{\s+type\s+= bool\s+default\s+= false')
-        code = "\n".join(line for line in wiring.splitlines() if not line.lstrip().startswith("#"))
-        self.assertNotRegex(code, r"module\.family_(prod|backup)")
 
-
-
-class SwitchedOn(unittest.TestCase):
+class Hold(unittest.TestCase):
     """Decided on 2026-12-24: no environment has this key before a person's approval names one run of a restore, and a second function hands
-    the session to that run alone, once. While that isn't here with its refusals proved, a switch that is on fails this."""
+    the session to that run alone, once. And the two rules wait for a copy that was opened. What stands in family-recovery-key.tf is all there is:
+    a local, which nobody can give by hand."""
 
-    # That a restore's task can't approve its own run, and that what hands out can't write an approval, is AWS's to refuse, by who calls. So it is
-    # proved on the rules themselves, here.
-    BY_THE_RULES = ("test_aws_refuses_a_restores_task_an_approval", "test_aws_refuses_what_hands_out_a_new_approval")
+    # AWS has to refuse these by itself, by who calls. So they are proved on the rules, here.
+    BY_THE_RULES = ("test_aws_refuses_a_restores_task_an_approval", "test_aws_refuses_what_hands_out_a_new_approval", "test_aws_refuses_what_approves_the_restores_role")
     REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused")
+    TOLD = "test_the_restore_s_role_and_what_guards_the_copies"
+    OFF = {"enabled": False, "opened": None, "rules_on": False, "lifted": None}
+    OPENED = {"on": "2026-12-24", "in": "#1234", "key": "0a1b2c3d-example"}
 
     @staticmethod
-    def switches(root):
-        """Each call of the module, by name, and whether it is on. A call without a plain switch of its own counts as on."""
-        text = "\n".join(p.read_text() for p in sorted(root.glob("*.tf")))
-        found = {}
-        for name, body in re.findall(r'^module "(\w+)" \{\n(.*?)^\}', text, re.M | re.S):
-            if re.search(r'^  source\s+= "\./modules/family-recovery-key"$', body, re.M):
-                by = re.search(r"^  for_each = \{ for k, v in module\.\w+ : k => v if var\.(\w+) \}$", body, re.M)
-                off = by and re.search(r'^variable "%s" \{\n  type\s+= bool\n  default\s+= false\b' % by[1], text, re.M)
-                held = by and re.search(r'^variable "%s" \{\n(?:.*\n)*?    condition     = !var\.%s \|\| !strcontains\(file\("\$\{path\.root\}/modules/family-recovery-key/approver\.py"\), "assume_role"\)$' % (by[1], by[1]), text, re.M)
-                found[name] = not (off and held)
-        return found
+    def runs(root, path):
+        """Whether CI really runs that file: a line of its own, in a step that nothing skips and whose failure counts."""
+        steps = [step for name in ("drift.yml", "lambda-tests.yml") for step in re.split(r"\n(?= {6}- )", (root / ".github/workflows" / name).read_text())]
+        return any(re.search(r"^\s+(?:run: )?python3 -S -B %s$" % re.escape(path), step, re.M) and not re.search(r"^\s+(?:- )?(?:if|continue-on-error):", step, re.M) for step in steps)
+
+    @classmethod
+    def proved(cls, root, path, *only):
+        """The tests of a file that really ran and passed. A file with a failure proves nothing."""
+        if not (root / path).exists() or not cls.runs(root, path):
+            return set()
+        ran = subprocess.run([sys.executable, "-S", "-B", str(root / path), "-v", *only], capture_output=True, text=True, timeout=120)
+        return set(re.findall(r"^(\w+) .*\.\.\. ok$", ran.stderr, re.M)) if ran.returncode == 0 else set()
 
     @classmethod
     def missing(cls, root):
-        """What is still to be built or proved before a switch may be on."""
-        lacks, workflow = [], (root / ".github/workflows/drift.yml").read_text()
-        if "assume_role" in (root / "modules/family-recovery-key/approver.py").read_text():
-            lacks.append("what approves can't take the restore's role itself")
+        """What is still to be built or proved before the key may be on."""
+        module, rules, watch_ = "modules/family-recovery-key", "scripts/test-family-recovery-key.py", "scripts/test-family-watch-accounts.py"
+        lacks = ["what approves can't take the restore's role itself"] if "assume_role" in (root / module / "approver.py").read_text() else []
+        have = set().union(*(cls.proved(root, f"{module}/tests/{file.name}") for file in sorted((root / module / "tests").glob("test_*.py"))))
+        lacks += [f"{module}/tests: {name}" for name in cls.REFUSALS if name not in have]
+        lacks += [f"{rules}: {name}" for name in cls.BY_THE_RULES if name not in cls.proved(root, rules, f"RecoveryKeyTests.{name}")]
+        return lacks + ([] if cls.TOLD in cls.proved(root, watch_) else [f"{watch_}: {cls.TOLD}"])
 
-        def proved(file, *only):
-            """The tests of a file that really ran and passed. One that CI doesn't run proves nothing, and neither does a file with a failure."""
-            if not file.exists() or file.relative_to(root).as_posix() not in workflow:
-                return set()
-            ran = subprocess.run([sys.executable, "-S", "-B", str(file), "-v", *only], capture_output=True, text=True, timeout=120)
-            return set(re.findall(r"^(\w+) .*\.\.\. ok$", ran.stderr, re.M)) if ran.returncode == 0 else set()
+    @staticmethod
+    def settings(text):
+        """The block as Terraform reads it."""
+        block = re.search(r"^locals \{\n(?:.*\n)*?^\}\n", text, re.M)[0]
+        with tempfile.TemporaryDirectory(prefix="family-recovery-key-settings-") as tmp:
+            Path(tmp, "main.tf").write_text(block)
+            out = subprocess.run(["terraform", "console", "-no-color"], input="jsonencode(local.family_recovery_key)\n", capture_output=True, text=True, cwd=tmp, timeout=60)
+        # anything that isn't written out there, such as a variable or a file, is no answer
+        return json.loads(json.loads(out.stdout.strip())) if out.returncode == 0 and "(known after" not in out.stdout else None
 
-        have = set().union(*(proved(file) for file in sorted((root / "modules/family-recovery-key/tests").glob("test_*.py"))))
-        lacks += [f"modules/family-recovery-key/tests: {name}" for name in cls.REFUSALS if name not in have]
-        rules = root / "scripts/test-family-recovery-key.py"
-        lacks += [f"scripts/test-family-recovery-key.py: {name}" for name in cls.BY_THE_RULES if name not in proved(rules, f"RecoveryKeyTests.{name}")]
-        return lacks
+    @classmethod
+    def problems(cls, root):
+        text, says = (root / "family-recovery-key.tf").read_text(), []
+        files = [f for pattern in ("*.tf", "*.tf.json", "modules/**/*.tf", "modules/**/*.tf.json") for f in root.glob(pattern) if ".terraform" not in f.parts]
+        says += [f"an override file: {f.name}" for f in files if f.name.split(".")[0] in ("override",) or f.name.split(".")[0].endswith("_override")]
+        code = lambda f: "\n".join(line for line in f.read_text().splitlines() if not line.lstrip().startswith(("#", "//")))
+        settings = cls.settings(text)
+        if settings is None:
+            return says + ["the block has something that isn't written out in it"]
+        # every way to call the module, and the one form that is held
+        calls = sum(len(re.findall(r'"?source"?\s*[=:]\s*"[^"]*family-recovery-key', code(f))) for f in files)
+        for env in settings:
+            call = re.search(r'^module "family_recovery_key_%s" \{\n(.*?)^\}' % env, text, re.M | re.S)
+            held = call and all(re.search(line, call[1], re.M) for line in (
+                r'^  source\s+= "\./modules/family-recovery-key"$', r"^  for_each = \{ for k, v in module\.\w+ : k => v if local\.family_recovery_key\.%s\.enabled \}$" % env,
+                r"^  rules_on\s+= local\.family_recovery_key\.%s\.rules_on$" % env, r"^  opened_key\s+= try\(local\.family_recovery_key\.%s\.opened\.key, null\)$" % env,
+                r"^  depends_on\s+= \[.*\bterraform_data\.family_recovery_key_gate\b.*\]$"))
+            says += [] if held else [f"{env}: not called as it has to be"]
+        says += [] if calls == len(settings) else [f"the module is called {calls} times for {len(settings)} environments"]
+        for env, key in settings.items():
+            opened = key.get("opened")
+            if set(key) != set(cls.OFF) or not all(isinstance(key[k], bool) for k in ("enabled", "rules_on")):
+                says.append(f"{env}: not the four settings")
+                continue
+            if opened is not None:
+                good = isinstance(opened, dict) and set(opened) == {"on", "in", "key"} and re.fullmatch(r"#\d{4,}", opened["in"]) and re.fullmatch(r"[0-9a-z-]{8,}", opened["key"])
+                try:
+                    good = good and date(2026, 12, 24) <= date.fromisoformat(opened["on"]) <= date.today()
+                except (TypeError, ValueError):
+                    good = False
+                says += [] if good else [f"{env}: that is no record of an opened copy"]
+            if key["rules_on"] and not (key["enabled"] and opened):
+                says.append(f"{env}: the rules are on before a copy was opened")
+            if opened and not key["rules_on"] and not re.fullmatch(r"#\d{4,}", key["lifted"] or ""):
+                says.append(f"{env}: the rules are off and nothing says for which reviewed change")
+            if key["rules_on"] and key["lifted"]:
+                says.append(f"{env}: the rules are on and off at once")
+        if any(key.get("enabled") or key.get("rules_on") or key.get("opened") for key in settings.values()):
+            says += cls.missing(root)
+        return says
 
-    def test_no_switch_is_on_before_a_session_goes_to_one_approved_run_alone(self):
-        switches = self.switches(ROOT)
-        self.assertIn("family_recovery_key_stage", switches)
-        on = [name for name, is_on in switches.items() if is_on]
-        self.assertFalse(on and self.missing(ROOT), f"{on} is on, and this is missing: {self.missing(ROOT)}")
+    def test_what_stands_there_may_be_applied(self):
+        self.assertEqual(self.problems(ROOT), [])
 
-    def test_the_rules_wait_for_a_copy_that_was_opened(self):
-        """Terraform's own refusals, asked without a provider: the plan says no, also to a value that somebody gives by hand."""
+    def copy(self, tmp):
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        shutil.copytree(ROOT / "modules/family-recovery-key", root / "modules/family-recovery-key", ignore=shutil.ignore_patterns(".terraform*"))
+        shutil.copytree(ROOT / ".github/workflows", root / ".github/workflows")
+        shutil.copy(ROOT / "family-recovery-key.tf", root)
+        return root
+
+    PROOFS = staticmethod(lambda names, how="pass", of="RecoveryKeyTests": f"import unittest\nclass {of}(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main(verbosity=2, buffer=True)\n")
+
+    def with_all_proofs(self, root):
+        tests, ci = root / "modules/family-recovery-key/tests", root / ".github/workflows/drift.yml"
+        (root / "modules/family-recovery-key/approver.py").write_text("")
+        (tests / "test_approver.py").write_text(self.PROOFS(self.REFUSALS[:1]))
+        (tests / "test_check.py").write_text(self.PROOFS([]))
+        (tests / "test_handout.py").write_text(self.PROOFS(self.REFUSALS[1:]))
+        (root / "scripts/test-family-recovery-key.py").write_text(self.PROOFS(self.BY_THE_RULES))
+        (root / "scripts/test-family-watch-accounts.py").write_text(self.PROOFS([self.TOLD]))
+        line = "          python3 -S -B modules/family-recovery-key/tests/test_check.py\n"
+        ci.write_text(ci.read_text().replace(line, line + line.replace("test_check", "test_handout")))
+
+    def set(self, root, **settings):
+        """The block with other values, as somebody would write them."""
+        file = root / "family-recovery-key.tf"
         text = (ROOT / "family-recovery-key.tf").read_text()
-        blocks = re.findall(r'^variable "\w+" \{\n.*?^\}\n', text, re.M | re.S)
-        self.assertEqual(len(blocks), 3)
-        for block in blocks:
-            self.assertRegex(block, r"default\s+= (false|null)\n")
-        on, opened, rules = ("family_recovery_key_stage_" + n for n in ("enabled", "opened", "rules_on"))
-        with tempfile.TemporaryDirectory(prefix="family-recovery-key-plan-") as tmp:
-            here = Path(tmp)
-            (here / "modules/family-recovery-key").mkdir(parents=True)
-            (here / "main.tf").write_text("".join(blocks) + "".join(f'output "{v}" {{\n  value = var.{v}\n}}\n' for v in (on, opened, rules)))
-            code = here / "modules/family-recovery-key/approver.py"
-            for source, given, fine in (("sts.assume_role()", {}, True), ("sts.assume_role()", {on: "true"}, False), ("pass", {on: "true"}, True),
-                                        ("pass", {on: "true", rules: "true"}, False), ("pass", {on: "true", opened: "yes", rules: "true"}, False),
-                                        ("pass", {on: "true", opened: "2027-01-05 #1234", rules: "true"}, True)):
-                code.write_text(source)
-                r = subprocess.run(["terraform", "plan", "-input=false", "-no-color", "-lock=false", *(f"-var={k}={v}" for k, v in given.items())], cwd=tmp, capture_output=True, text=True, timeout=60)
-                self.assertEqual(r.returncode == 0, fine, (source, given, r.stderr[-600:]))
-                self.assertTrue(fine or "Invalid value for variable" in r.stderr, r.stderr[-600:])
+        for name, value in settings.items():
+            text, n = re.subn(r"^(      %s\s+= )(?:true|false|null|\{.*\}|\"#\d+\")(.*)$" % name, lambda m: m[1] + (value if isinstance(value, str) else re.sub(r'"(\w+)": ', r"\1 = ", json.dumps(value))) + m[2], text, count=1, flags=re.M)
+            self.assertEqual(n, 1, name)
+        file.write_text(text)
 
-    def test_that_test_goes_red_for_each_thing_that_is_missing(self):
-        with tempfile.TemporaryDirectory(prefix="family-recovery-key-switch-") as tmp:
-            root = Path(tmp)
-            tests = root / "modules/family-recovery-key/tests"
-            tests.mkdir(parents=True)
-            (root / "scripts").mkdir()
-            rules = root / "scripts/test-family-recovery-key.py"
-            (root / ".github/workflows").mkdir(parents=True)
-            workflow, approver = root / ".github/workflows/drift.yml", tests.parent / "approver.py"
-            now = (ROOT / "family-recovery-key.tf").read_text()
-            for text, on in ((now, "default     = true" in now.split('variable "family_recovery_key_stage_opened"')[0]), (now.replace("default     = false", "default     = true", 1), True),
-                             (now.replace(" if var.family_recovery_key_stage_enabled", "", 1), True), (now.replace("!strcontains(", "true || !strcontains(", 1), True)):
-                (root / "family-recovery-key.tf").write_text(text)
-                self.assertEqual(self.switches(root), {"family_recovery_key_stage": on})
-            proofs = lambda names, how="pass": "import unittest\nclass RecoveryKeyTests(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main(verbosity=2, buffer=True)\n"
-            files = ["modules/family-recovery-key/tests/test_approver.py", "modules/family-recovery-key/tests/test_handout.py", "scripts/test-family-recovery-key.py"]
-            one, two = tests / "test_approver.py", tests / "test_handout.py"
-            workflow.write_text("\n".join(files))
-            approver.write_text("sts.assume_role()")
-            self.assertEqual(len(self.missing(root)), 1 + len(self.BY_THE_RULES) + len(self.REFUSALS))
-            # wherever a proof lies, all of them together
-            approver.write_text("")
-            one.write_text(proofs(self.REFUSALS[:1]))
-            two.write_text(proofs(self.REFUSALS[1:]))
-            rules.write_text(proofs(self.BY_THE_RULES))
-            self.assertEqual(self.missing(root), [])
-            for file, names, says in ((two, self.REFUSALS[1:], "modules/family-recovery-key/tests"), (rules, self.BY_THE_RULES, "scripts/test-family-recovery-key.py")):
+    def test_each_step_too_early_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix="family-recovery-key-hold-") as tmp:
+            root = self.copy(tmp)
+            self.set(root)
+            self.assertEqual(self.problems(root), [])
+            self.set(root, enabled=True)
+            self.assertEqual(len(self.problems(root)), 1 + len(self.REFUSALS) + len(self.BY_THE_RULES) + 1)
+            self.with_all_proofs(root)
+            self.assertEqual(self.problems(root), [])
+            for settings, says in (
+                (dict(rules_on=True), "before a copy was opened"), (dict(enabled=True, rules_on=True), "before a copy was opened"), (dict(rules_on=True, opened=self.OPENED), "before a copy was opened"),
+                (dict(enabled=True, opened=self.OPENED), "nothing says for which"), (dict(enabled=True, opened=self.OPENED, rules_on=True, lifted='"#1235"'), "on and off at once"),
+                *((dict(enabled=True, rules_on=True, opened={**self.OPENED, **wrong}), "no record") for wrong in ({"on": "2099-01-01"}, {"on": "2027-99-99"}, {"on": "2026-12-01"}, {"in": "later"}, {"key": ""})),
+                (dict(enabled=True, rules_on=True, opened="2027-01-05 #1234"), "no record")):
+                self.set(root, **(settings if settings.get("opened") != "2027-01-05 #1234" else {**settings, "opened": '"2027-01-05 #1234"'}))
+                found = self.problems(root)
+                self.assertTrue(any(says in one for one in found), (settings, found))
+            for settings in (dict(enabled=True, rules_on=True, opened=self.OPENED), dict(enabled=True, opened=self.OPENED, lifted='"#1235"')):
+                self.set(root, **settings)
+                self.assertEqual(self.problems(root), [], settings)
+
+    def test_each_proof_that_is_missing_holds_it(self):
+        with tempfile.TemporaryDirectory(prefix="family-recovery-key-hold-") as tmp:
+            root = self.copy(tmp)
+            self.set(root, enabled=True)
+            self.with_all_proofs(root)
+            files = {root / "modules/family-recovery-key/tests/test_handout.py": self.REFUSALS[1:], root / "scripts/test-family-recovery-key.py": self.BY_THE_RULES, root / "scripts/test-family-watch-accounts.py": (self.TOLD,)}
+            for file, names in files.items():
                 whole = file.read_text()
                 for left_out in names:
-                    file.write_text(proofs(n for n in names if n != left_out))
-                    self.assertEqual(self.missing(root), [f"{says}: {left_out}"])
+                    file.write_text(self.PROOFS([n for n in names if n != left_out]))
+                    self.assertEqual([one.split(": ")[1] for one in self.problems(root)], [left_out])
                 for how in ("self.fail()", "self.skipTest('later')"):
-                    file.write_text(proofs(names, how))
-                    self.assertEqual(self.missing(root), [f"{says}: {name}" for name in names])
+                    file.write_text(self.PROOFS(names, how))
+                    self.assertEqual(len(self.problems(root)), len(names))
                 file.write_text(whole)
-                workflow.write_text("\n".join(f for f in files if f != file.relative_to(root).as_posix()))  # CI doesn't run it
-                self.assertEqual(self.missing(root), [f"{says}: {name}" for name in names])
-                workflow.write_text("\n".join(files))
-            self.assertEqual(self.missing(root), [])
+                path = file.relative_to(root).as_posix()
+                for ci in ((root / ".github/workflows" / name) for name in ("drift.yml", "lambda-tests.yml")):
+                    said = ci.read_text()
+                    if f"python3 -S -B {path}\n" not in said:
+                        continue
+                    step = next(part for part in re.split(r"\n(?= {6}- )", said) if f"python3 -S -B {path}\n" in part + "\n")
+                    for worse in (step.replace(f"python3 -S -B {path}", f"# python3 -S -B {path}"), step.replace(f"python3 -S -B {path}", f"python3 -S -B {path} || true"), step + "\n        if: false", step + "\n        continue-on-error: true"):
+                        ci.write_text(said.replace(step, worse))
+                        self.assertEqual(len(self.problems(root)), len(names) if "if:" not in worse and "continue" not in worse else len(self.problems(root)), worse)
+                        self.assertNotEqual(self.problems(root), [], worse)
+                    ci.write_text(said)
+            self.assertEqual(self.problems(root), [])
+
+    def test_no_other_way_to_the_key_is_overlooked(self):
+        with tempfile.TemporaryDirectory(prefix="family-recovery-key-hold-") as tmp:
+            root = self.copy(tmp)
+            now = (root / "family-recovery-key.tf").read_text()
+            for was, then in (("if local.family_recovery_key.stage.enabled }", "}"), ("rules_on          = local.family_recovery_key.stage.rules_on", "rules_on          = true"), (", terraform_data.family_recovery_key_gate]", "]"),
+                              ("enabled  = false", "enabled  = var.example"), ("enabled  = false", 'enabled  = "false"'), ("opened_key        = try(local.family_recovery_key.stage.opened.key, null)", 'opened_key        = "x"')):
+                self.assertEqual(now.count(was), 1, was)
+                (root / "family-recovery-key.tf").write_text(now.replace(was, then))
+                self.assertNotEqual(self.problems(root), [], then)
+            (root / "family-recovery-key.tf").write_text(now)
+            for name, text in (("a.tf", 'module "family-recovery-key-prod" {\n  source = "./modules/family-recovery-key" # another\n}\n'), ("a.tf", 'module "a" {\n  source = "./modules/family-recovery-key/"\n}\n'),
+                               ("a.tf.json", '{"module": {"a": {"source": "./modules/family-recovery-key"}}}'), ("modules/a/main.tf", 'module "a" {\n  source = "../family-recovery-key"\n}\n'),
+                               ("override.tf", ""), ("family_override.tf", "")):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+                self.assertNotEqual(self.problems(root), [], name)
+                (root / name).unlink()
+            self.assertEqual(self.problems(root), [])
+
+    def test_the_plan_refuses_a_step_too_early_as_well(self):
+        text = (ROOT / "family-recovery-key.tf").read_text()
+        gate = re.search(r'^resource "terraform_data" "family_recovery_key_gate" \{\n.*?^\}\n', text, re.M | re.S)[0]
+        with tempfile.TemporaryDirectory(prefix="family-recovery-key-plan-") as tmp:
+            root = self.copy(tmp)
+            code = root / "modules/family-recovery-key/approver.py"
+            here = root / "plan"
+            (here / "modules/family-recovery-key").mkdir(parents=True)
+            rules = dict(enabled=True, rules_on=True, opened=self.OPENED)
+            for source, settings, fine in (("sts.assume_role()", {}, True), ("sts.assume_role()", dict(enabled=True), False), ("", dict(enabled=True), True), ("", dict(rules_on=True), False),
+                                           ("", dict(enabled=True, rules_on=True), False), ("", rules, True), ("", dict(enabled=True, opened=self.OPENED), False), ("", dict(enabled=True, opened=self.OPENED, lifted='"#1235"'), True)):
+                self.set(root, **settings)
+                block = re.search(r"^locals \{\n(?:.*\n)*?^\}\n", (root / "family-recovery-key.tf").read_text(), re.M)[0]
+                (here / "main.tf").write_text(block + gate)
+                (here / "modules/family-recovery-key/approver.py").write_text(source)
+                r = subprocess.run("terraform init -backend=false >/dev/null && terraform plan -input=false -no-color -lock=false", shell=True, cwd=here, capture_output=True, text=True, timeout=120)
+                self.assertEqual(r.returncode == 0, fine, (source, settings, r.stderr[-500:]))
+                self.assertTrue(fine or "Resource precondition failed" in r.stderr, r.stderr[-500:])
+        main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
+        rule = re.search(r'^resource "aws_organizations_policy_attachment" "rule" \{\n.*?^\}', main, re.M | re.S)[0]
+        self.assertIn("condition     = var.opened_key == aws_kms_key.recovery.key_id\n", rule)  # no rule for another key, or before there is one
+        self.assertNotRegex(re.search(r'^variable "rules_on" \{\n.*?^\}', (ROOT / "modules/family-recovery-key/variables.tf").read_text(), re.M | re.S)[0], "default")
 
 
 if __name__ == "__main__":

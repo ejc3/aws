@@ -50,6 +50,11 @@ variable "operator_role_arn" {
 
 variable "rules_on" {
   type        = bool
-  default     = true
-  description = "Whether the two organization rules are on the account. Off only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."
+  description = "Whether the two organization rules are on the account. Not before a copy was opened, and off after that only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."
+}
+
+variable "opened_key" {
+  type        = string
+  default     = null
+  description = "The id of the key with which a copy was opened in AWS, before the rules go on. A record of another key, or from before there was one, puts no rule on."
 }
