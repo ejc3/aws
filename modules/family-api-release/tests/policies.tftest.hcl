@@ -293,8 +293,9 @@ run "each_role_is_granted_exactly_these_actions" {
           policy = aws_iam_role_policy.stage_attest.policy
           conditions = {
             "dynamodb:PutItem" = {
-              "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["commit", "digest", "stage_run_id"] }
-              StringEqualsIfExists        = { "dynamodb:ReturnValues" = "NONE" }
+              "ForAllValues:StringEquals"  = { "dynamodb:Attributes" = ["commit", "digest", "stage_run_id"] }
+              "ForAllValues:StringNotLike" = { "dynamodb:LeadingKeys" = ["dump/*"] }
+              StringEqualsIfExists         = { "dynamodb:ReturnValues" = "NONE" }
             }
           }
         },

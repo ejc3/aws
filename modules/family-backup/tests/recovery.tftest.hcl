@@ -39,6 +39,10 @@ override_resource {
 }
 
 variables {
+  restorers = {
+    role_arn      = "arn:aws:iam::777788889999:role/example-admin"
+    instance_arns = ["arn:aws:ec2:us-west-1:777788889999:instance/i-0123456789abcdef0"]
+  }
   alarm_topic_arn       = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   production_account_id = "111122223333"
   backup_account_id     = "444455556666"
@@ -189,6 +193,25 @@ run "logical_dumps_only" {
       if statement.Sid == "ProtectDumpKey"]).Action, "kms:PutKeyPolicy")
     ])
     error_message = "The backup account bootstrap role alone can rewrite either key policy."
+  }
+}
+
+run "a_restore_reads_and_changes_nothing" {
+  command = apply
+  assert {
+    condition = one(jsondecode(aws_iam_role.restore_reader.assume_role_policy).Statement) == jsondecode(jsonencode({
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::777788889999:role/example-admin" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = ["arn:aws:ec2:us-west-1:777788889999:instance/i-0123456789abcdef0"] } }
+    }))
+    error_message = "The administration role, on the named instances alone."
+  }
+  assert {
+    condition = sort(distinct(flatten([for s in jsondecode(aws_iam_role_policy.restore_reader.policy).Statement : s.Action]))) == tolist([
+      "kms:Decrypt", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions",
+    ])
+    error_message = "It reads."
   }
 }
 

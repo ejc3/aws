@@ -236,6 +236,8 @@ locals {
     Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }]
   })
   log_actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+  # For a read that AWS lets nobody limit to one resource: the Region that the functions run in, and no other.
+  here_alone = { StringEquals = { "aws:RequestedRegion" = var.region } }
 
   # Writes down what a person approved, after the message about it is on its way. It has no way to a session.
   approver_actions = concat(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "sns:Publish"], local.log_actions)
@@ -244,7 +246,7 @@ locals {
     Statement = [
       { Sid = "TheApprovals", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"], Resource = local.table_arn.approvals },
       { Sid = "LookAtTheTask", Effect = "Allow", Action = "ecs:DescribeTasks", Resource = local.cluster_tasks },
-      { Sid = "AndWhatItRuns", Effect = "Allow", Action = "ecs:DescribeTaskDefinition", Resource = "*" }, # AWS has no narrower form
+      { Sid = "AndWhatItRuns", Effect = "Allow", Action = "ecs:DescribeTaskDefinition", Resource = "*", Condition = local.here_alone }, # AWS has no narrower form
       { Sid = "TellTheOwner", Effect = "Allow", Action = "sns:Publish", Resource = local.topic_arn },
       { Sid = "ItsOwnLog", Effect = "Allow", Action = local.log_actions, Resource = "${local.function_log.approver}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.approver_actions, Resource = "*" },
@@ -260,7 +262,7 @@ locals {
       { Sid = "ReadTheApprovals", Effect = "Allow", Action = ["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:Query"], Resource = local.table_arn.approvals },
       { Sid = "TheUses", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.table_arn.uses },
       { Sid = "LookAtTheTask", Effect = "Allow", Action = "ecs:DescribeTasks", Resource = local.cluster_tasks },
-      { Sid = "AndWhatItRunsWhere", Effect = "Allow", Action = ["ec2:DescribeNetworkInterfaces", "ecs:DescribeTaskDefinition"], Resource = "*" }, # AWS has no narrower form
+      { Sid = "AndWhatItRunsWhere", Effect = "Allow", Action = ["ec2:DescribeNetworkInterfaces", "ecs:DescribeTaskDefinition"], Resource = "*", Condition = local.here_alone }, # AWS has no narrower form
       { Sid = "WhetherTheRulesAreOn", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.rules_arn },
       { Sid = "TellTheOwner", Effect = "Allow", Action = "sns:Publish", Resource = local.topic_arn },
       {
