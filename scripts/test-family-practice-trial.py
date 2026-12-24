@@ -24,6 +24,7 @@ from pathlib import Path
 here, a = Path(os.environ["HERE"]), sys.argv[1:]
 open(here / "log", "a").write(os.environ.get("AWS_ACCESS_KEY_ID", "-") + " " + " ".join(a) + "\n")
 does = " ".join(a[:2])
+if os.environ.get("ERROR_AT") == does: sys.exit("An error occurred (Example) for 000000000000: " + os.environ["ERROR"])
 if does == "sts assume-role": print(os.environ.get("SESSION", "ASIAEXAMPLE\texample-key\texample-session"))
 elif does == "ecs run-task":
     if os.environ.get("NONE"): print("None")
@@ -66,9 +67,11 @@ class Script(unittest.TestCase):
             r = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, timeout=60,
                                env={"HERE": tmp, "PATH": tmp, "TASK_ARN": TASK, "LINE": json.dumps(line) if line else "None", **more})
             log = (here / "log").read_text() if (here / "log").exists() else ""
-        for hidden in ("0123abcd", "000000000000", "example-", "0abc1def", "10.0.0.1", "\x1b"):
+        r.stdout, r.stderr = r.stdout + r.stderr, ""
+        self.shown = r.stdout
+        for hidden in (*(more["ERROR"].split() if "ERROR" in more else ()), "0123abcd", "000000000000", "example-", "0abc1def", "10.0.0.1", "\x1b"):
             self.assertNotIn(hidden, r.stdout + r.stderr)
-        started = "ecs run-task" in log and not more.get("NONE")
+        started = "ecs run-task" in log and not more.get("NONE") and more.get("ERROR_AT") != "ecs run-task"
         self.assertEqual(log.count("ecs stop-task"), int(started), log)  # however it ends
         if log:
             self.assertTrue(all(l.startswith("ASIAEXAMPLE ") for l in log.splitlines()[1:]), log)
@@ -83,6 +86,16 @@ class Script(unittest.TestCase):
         self.assertEqual(self.run_it({**YES, "roleIsTheTrials": False})[1][0], ("1", "NO"))
         self.assertEqual(self.run_it(NODE="fork/exec: no such file or directory")[1], [("1", "YES"), ("2", "NO")])  # and nothing about a shell
         self.assertEqual(self.run_it(SHELL_IS="shell")[1][2], ("3", "NO"))
+
+    def test_no_error_of_aws_s_shows_an_id(self):
+        for error, shown in (("subnet-0a1b2c3d4e5f60718", "<subnet>"), ("sg-0a1b2c3d4e5f60718", "<sg>"), ("vpc-0a1b2c3d4e5f60718", "<vpc>"), ("eni-0a1b2c3d4e5f60718", "<eni>"), ("ASIAEXAMPLEEXAMPLE12", "<key>"),
+                             ("AKIAEXAMPLEEXAMPLE12", "<key>"), ("1b2c3d4e-0a1b-4c2d-8e3f-0a1b2c3d4e5f", "<request>"), ("198.51.100.7", "<address>"), ("2001:db8:1:2:3:4:5:6", "<address>"), ("2001:db8::7", "<address>")):
+            for at in ("sts assume-role", "ecs run-task", "ecs wait", "ecs describe-tasks"):
+                code, _, _ = self.run_it(ERROR_AT=at, ERROR=error)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"An error occurred (Example) for <account>: {shown}", self.shown, at)
+        self.assertNotEqual(self.run_it({"answered": False, "why": "sts said 403 to 198.51.100.7"})[0], 0)
+        self.assertIn("sts said 403 to <address>", self.shown)
 
     def test_what_it_could_not_see_is_no_answer(self):
         for more, answers in ((dict(line={"answered": False, "why": "sts said 403"}), 0), (dict(line=None), 0), (dict(DOWN="1"), 0), (dict(NONE="1"), 0), (dict(AGENT="PENDING"), 1), (dict(NODE="a dropped line"), 1), (dict(SHELL_IS="lost"), 2),

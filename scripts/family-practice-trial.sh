@@ -4,13 +4,32 @@
 #   scripts/family-practice-trial.sh
 #
 # It starts one task, reads its one line, opens a program in it without a shell, sees that a shell can't be opened, and stops the task, whatever
-# happened. It says yes or no to each, with AWS's own words below and every id left out. It may be run again. It needs AWS's session-manager-plugin.
+# happened. It says yes or no to each, with AWS's own words below. Every id is left out, in errors as well. It may be run again. It needs AWS's session-manager-plugin.
 set -euo pipefail
 { set +x; } 2>/dev/null
 [[ $# == 0 ]] || { echo "usage: family-practice-trial.sh" >&2; exit 2; }
 unset ID SECRET TOKEN TASK
 NAME=family-practice-trial
+# All that this shows goes through here, AWS's own errors too, since it is copied to a public place: no id, account, address or key's name.
+clean() {
+  sed -uE 's/ecs-execute-command-[a-z0-9]+/<session>/g; s/\b(AKIA|ASIA)[A-Z0-9]{12,}/<key>/g; s/\b(subnet|sg|vpc|eni|i|rtb|igw)-[0-9a-f]{8,}/<\1>/g
+    s/\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/<request>/g; s/\b[0-9a-f]{32}(-[0-9]+)?\b/<id>/g; s/\b[0-9]{12}\b/<account>/g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/<address>/g
+    s/\b([0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{0,4}\b/<address>/g; s/\b([0-9a-fA-F]{1,4}:)+:[0-9a-fA-F:]*/<address>/g'
+}
+exec > >(clean) 2>&1
+CLEAN=$!
 stop() { echo "$1" >&2; exit 1; }
+TASK=""
+leave() {
+  local how=$?
+  [[ -z "$TASK" ]] || there ecs stop-task --cluster $NAME --task "$TASK" --reason "the trial has ended" >/dev/null 2>&1 ||
+    echo "the task could not be stopped; it ends by itself within a quarter of an hour" >&2
+  exec >&- 2>&- # the filter ends, and has shown everything before this does
+  wait "$CLEAN" 2>/dev/null || true
+  exit "$how"
+}
+trap leave EXIT
+trap 'exit 130' INT TERM HUP
 command -v session-manager-plugin >/dev/null || stop "AWS's session-manager-plugin isn't installed here: nothing was started"
 
 HOW=$(terraform output -json family_practice_trial)
@@ -23,15 +42,6 @@ there() (
   unset AWS_PROFILE AWS_DEFAULT_PROFILE # either makes the CLI ignore the session
   exec aws "$@" --region us-west-1
 )
-TASK=""
-leave() {
-  local how=$?
-  [[ -z "$TASK" ]] || there ecs stop-task --cluster $NAME --task "$TASK" --reason "the trial has ended" >/dev/null 2>&1 ||
-    echo "the task could not be stopped; it ends by itself within a quarter of an hour" >&2
-  exit "$how"
-}
-trap leave EXIT
-trap 'exit 130' INT TERM HUP
 
 TASK=$(there ecs run-task --cluster $NAME --launch-type FARGATE --enable-execute-command --query 'tasks[0].taskArn' --output text \
   --task-definition "$(jq -r .task_definition <<<"$HOW")" \
@@ -78,9 +88,8 @@ inside() (
   unset AWS_PROFILE AWS_DEFAULT_PROFILE
   python3 -I -c "$TERMINAL" aws ecs execute-command --cluster $NAME --task "$TASK" --container trial --interactive --command "$1" --region us-west-1
 )
-# What came over the terminal, without control characters, ids, accounts and addresses.
-words() { printf %s "$SAID" | tr -d '\r' | sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' | tr -d '\000-\010\013-\037' |
-  sed -E 's/ecs-execute-command-[a-z0-9]+/<session>/g; s/[0-9a-f]{32}(-[0-9]+)?/<id>/g; s/[0-9]{12}/<account>/g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/<address>/g; /^[[:space:]]*$/d; s/^/   AWS said: /'; echo; }
+# What came over the terminal, without its control characters.
+words() { printf '%s\n' "$SAID" | tr -d '\r' | sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' | tr -d '\000-\010\013-\037' | sed -E '/^[[:space:]]*$/d; s/^/   AWS said: /'; }
 # Only what was seen is an answer. A connection that failed is none.
 GONE='[Nn]o such file or directory|executable file not found'
 SAID=$(inside "/nodejs/bin/node --version")

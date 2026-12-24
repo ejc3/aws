@@ -703,11 +703,11 @@ secret, no key, and no right to any. The task itself ends after a quarter of an 
 
 1. Apply. The plan adds nine things and changes nothing.
 2. On the primary jumpbox, in the applied checkout: `scripts/family-practice-trial.sh`. It takes a few minutes, needs AWS's `session-manager-plugin`, says YES or NO
-   to each with AWS's own words below, leaves every id out, and stops the task, whatever happened.
+   to each with AWS's own words below, leaves every id out, in errors too, and stops the task, whatever happened.
 3. Copy all that it said to #1535, word for word.
-4. Merge the pull request that adds the file `family-practice-trial.over`, and apply. That destroys the nine things and nothing else. It is ready beforehand.
+4. When that is on #1535, since the task's own log goes as well: merge the pull request that adds the file `family-practice-trial.over`, and apply. That destroys the nine things and nothing else. It is ready beforehand.
 
-**Who can open that terminal:** whoever may administer Family's staging account, as with everything there. AWS's log keeps who did and when, not what was typed.
+**Who can open that terminal:** whoever may start tasks or open terminals in Family's staging account anyway. It gives them nothing. AWS's log keeps who did and when, not what was typed.
 
 **Cost:** a few cents for a run, and nothing that stays.
 
