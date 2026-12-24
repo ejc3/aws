@@ -2,15 +2,16 @@
 #
 # WHY: a CloudWatch alarm speaks once when it begins. Such a case has a day by which somebody has to decide, so once isn't enough.
 #
-# WHAT: scripts/family-waiting.py every hour, for each environment that family-outside-identity.tf asks and that has waits_live. At 16:05 UTC (8 or 9 in
-# the morning in California) it sends one message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other hour it
-# sends one only if a number that has to be there stopped coming. What can't be read is said and never counts as none.
+# WHAT: scripts/family-waiting.py every hour, for each environment that family-outside-identity.tf asks and that has waits_live. From 16:00 UTC on (8 or 9 in
+# the morning in California) its next good run sends one message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other
+# hour it sends one only if there are more cases, the day has come nearer, or a number says something new or stopped coming. What was told is in one parameter. What can't be read is said and never counts as none.
 #
 # WHERE THE COUNT AND THE DAY COME FROM: not from the directory's health page, which in production answers everybody. The directory sends them as numbers
 # into the account of its key copies, which are therefore on first (family-key-copies.tf). `numbers` says that they come. The function reads them with a
 # role there that can read numbers and nothing else.
 #
-# COST, list prices: $0.20 a month for its own alarm, for all environments together; the calls are cents. The numbers themselves are the key copies' (README).
+# COST, list prices: $0.20 a month for its own alarm, for all environments together; the calls are cents. The numbers that it reads are sent by the directory and cost $0.30 each
+# a month and environment, seven of them at most, on top of what the README says of the key copies.
 
 locals {
   family_waiting_numbers = {
@@ -27,6 +28,8 @@ locals {
     )
   } if one.waits_live }
   family_waiting = length(local.family_waiting_sites) > 0 ? 1 : 0
+  # Not without the function that reads them.
+  family_waiting_reads_there = { for env in ["stage", "prod"] : env => local.family_waiting_numbers[env] && contains(keys(local.family_waiting_sites), env) ? 1 : 0 }
 
   family_waiting_role = "family-waiting-numbers"
   # the staging account has staging's copies, the backup account production's (family-key-copies.tf)
@@ -39,8 +42,10 @@ locals {
     Statement = [{
       Sid       = "TheDailyLookAlone"
       Effect    = "Allow"
-      Principal = { AWS = one(aws_iam_role.family_waiting[*].arn) }
+      Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
       Action    = "sts:AssumeRole"
+      # By its name: naming the role itself would keep its inner id, and shut out one that was made anew.
+      Condition = { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/family-waiting" } }
     }]
   })
   # Takes no resource: every number of that account in this Region, and nothing else.
@@ -112,6 +117,12 @@ resource "aws_iam_role_policy" "family_waiting" {
         Action   = "sns:Publish"
         Resource = aws_sns_topic.cost_alerts.arn
       },
+      {
+        Sid      = "RememberWhatWasTold"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter"]
+        Resource = aws_ssm_parameter.family_waiting[0].arn
+      },
       ], [for env, site in local.family_waiting_sites : {
         Sid      = "ReadTheNumbersOf${title(env)}"
         Effect   = "Allow"
@@ -119,6 +130,18 @@ resource "aws_iam_role_policy" "family_waiting" {
         Resource = local.family_waiting_roles[env]
     } if site.numbers])
   })
+}
+
+# What was told last: times, counts and days, and no household or person. Empty means that nothing was, and then everything is told.
+resource "aws_ssm_parameter" "family_waiting" {
+  count       = local.family_waiting
+  name        = "/family-outside/waiting-told"
+  description = "What the function family-waiting told last. Written by it alone (family-outside-waiting.tf)."
+  type        = "String"
+  value       = "{}"
+  lifecycle {
+    ignore_changes = [value]
+  }
 }
 
 resource "aws_cloudwatch_log_group" "family_waiting" {
@@ -142,6 +165,7 @@ resource "aws_lambda_function" "family_waiting" {
     variables = {
       SITES    = jsonencode(values(local.family_waiting_sites))
       TOPIC    = aws_sns_topic.cost_alerts.arn
+      TOLD     = aws_ssm_parameter.family_waiting[0].name
       DAILY_AT = "16"
     }
   }
@@ -171,21 +195,21 @@ resource "aws_lambda_permission" "family_waiting" {
   source_arn    = aws_cloudwatch_event_rule.family_waiting[0].arn
 }
 
-# Not run again after a failure: it may have sent its message already, and the alarm below speaks.
+# Run again after a failure, and the next hour makes up for it too: what was sent is remembered.
 resource "aws_lambda_function_event_invoke_config" "family_waiting" {
   count                  = local.family_waiting
   function_name          = aws_lambda_function.family_waiting[0].function_name
-  maximum_retry_attempts = 0
+  maximum_retry_attempts = 2
 }
 
-# One hour is enough: it may be the hour of the daily message.
+# Two hours without a clean run. One would be the schedule's own interval, and a run a minute late a false alarm.
 resource "aws_cloudwatch_metric_alarm" "family_waiting_silent" {
   count               = local.family_waiting
   alarm_name          = "family-waiting-silent"
-  alarm_description   = "Nobody has looked for an hour whether something in Family waits for a person, or not everything could be read, so the daily message may be missing. The log of the function family-waiting says why. Run it by hand with {\"test\": true}."
+  alarm_description   = "Nobody has looked for two hours whether something in Family waits for a person, or not everything could be read, so the daily message may be missing or incomplete. The log of the function family-waiting says why. Run it by hand with {\"test\": true}."
   comparison_operator = "LessThanThreshold"
   threshold           = 1
-  evaluation_periods  = 1
+  evaluation_periods  = 2
   treat_missing_data  = "breaching"
   alarm_actions       = [aws_sns_topic.cost_alerts.arn]
   ok_actions          = [aws_sns_topic.cost_alerts.arn]
@@ -213,7 +237,7 @@ resource "aws_cloudwatch_metric_alarm" "family_waiting_silent" {
 # ------------------------------------------------------------ the role that reads the numbers, in the copies' account
 resource "aws_iam_role" "family_waiting_numbers_stage" {
   provider             = aws.family
-  count                = local.family_waiting_numbers.stage ? 1 : 0
+  count                = local.family_waiting_reads_there.stage
   name                 = local.family_waiting_role
   description          = "Reads CloudWatch's numbers and nothing else, for the main account's family-waiting (ejc3/aws family-outside-waiting.tf)"
   assume_role_policy   = local.family_waiting_trust
@@ -222,7 +246,7 @@ resource "aws_iam_role" "family_waiting_numbers_stage" {
 
 resource "aws_iam_role_policy" "family_waiting_numbers_stage" {
   provider = aws.family
-  count    = local.family_waiting_numbers.stage ? 1 : 0
+  count    = local.family_waiting_reads_there.stage
   name     = "read-numbers"
   role     = aws_iam_role.family_waiting_numbers_stage[0].id
   policy   = local.family_waiting_reads
@@ -230,7 +254,7 @@ resource "aws_iam_role_policy" "family_waiting_numbers_stage" {
 
 resource "aws_iam_role" "family_waiting_numbers_prod" {
   provider             = aws.family_backup
-  count                = local.family_waiting_numbers.prod ? 1 : 0
+  count                = local.family_waiting_reads_there.prod
   name                 = local.family_waiting_role
   description          = "Reads CloudWatch's numbers and nothing else, for the main account's family-waiting (ejc3/aws family-outside-waiting.tf)"
   assume_role_policy   = local.family_waiting_trust
@@ -239,7 +263,7 @@ resource "aws_iam_role" "family_waiting_numbers_prod" {
 
 resource "aws_iam_role_policy" "family_waiting_numbers_prod" {
   provider = aws.family_backup
-  count    = local.family_waiting_numbers.prod ? 1 : 0
+  count    = local.family_waiting_reads_there.prod
   name     = "read-numbers"
   role     = aws_iam_role.family_waiting_numbers_prod[0].id
   policy   = local.family_waiting_reads

@@ -13,11 +13,12 @@
 # OFF, each environment for itself. In order: enabled; closing_expected once Family's key is on the service; waits_live once the version that says
 # endingWaits is live there; off_is_wrong before real people can delete anything there.
 #
-# STAGING'S health address is behind Cloudflare Access. The watcher has a service token of its own, which opens that hostname and nothing else (the
-# policy is on the application in family-identity-stage.tf). It is in the parameter store, not in the functions' settings. PRODUCTION'S answers everybody and needs none.
+# STAGING'S health address is behind Cloudflare Access. The watcher has a service token of its own, which opens that hostname, all of it, and no other (the
+# policy is on the application in family-identity-stage.tf). It is in the parameter store, not in the functions' settings; whoever may
+# read every parameter of this account can read it, and Terraform's state has it too. PRODUCTION'S answers everybody and needs none.
 #
 # COST, list prices, a month for each environment once on: $3.50. Seven numbers $2.10 (Answered counts twice), nine alarms $0.90, and the one over two of them $0.50.
-# Of it, the case that waits is $0.70. family-outside-waiting.tf adds $0.20 for all of them together.
+# Of it, the case that waits is $0.50. family-outside-waiting.tf adds $0.20 for all of them together.
 
 locals {
   family_outside_identity = {
@@ -87,10 +88,17 @@ resource "cloudflare_zero_trust_access_policy" "family_outside_identity" {
   }]
 }
 
+check "family_outside_identity_token_lasts" {
+  assert {
+    condition     = alltrue([for token in cloudflare_zero_trust_access_service_token.family_outside_identity : timecmp(plantimestamp(), timeadd(token.expires_at, "-1440h")) < 0])
+    error_message = "The token with which the outside watcher reaches Family's key directory ends within 60 days: raise its duration (family-outside-identity.tf)."
+  }
+}
+
 resource "aws_ssm_parameter" "family_outside_identity" {
   for_each    = local.family_outside_identity_access
   name        = "/family-outside/identity-${each.key}-access"
-  description = "The outside watcher's Access token for Family's ${each.value.says} key directory (family-outside-identity.tf). Read by its two functions alone."
+  description = "The outside watcher's Access token for Family's ${each.value.says} key directory (family-outside-identity.tf). For its two functions."
   type        = "SecureString"
   value = jsonencode({
     "CF-Access-Client-Id"     = cloudflare_zero_trust_access_service_token.family_outside_identity[each.key].client_id

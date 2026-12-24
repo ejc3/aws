@@ -1,7 +1,7 @@
 """scripts/family-waiting.py and family-outside-waiting.tf: a case that waits for a person is told every day, and what can't be read never counts as none.
 
-Offline: python3 -S -B scripts/test-family-waiting.py. With FAMILY_TEST_TERRAFORM and FAMILY_TEST_PLUGINS (terraform, and a folder with the providers) it also plans
-the switched-on configuration with made-up providers.
+Offline: python3 -S -B scripts/test-family-waiting.py. With FAMILY_TEST_TERRAFORM and FAMILY_TEST_PLUGINS (terraform, and a folder with the providers) it also applies
+the switched-on configuration with made-up providers, which reach nothing.
 """
 import contextlib
 import datetime
@@ -11,9 +11,11 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("waiting", ROOT / "scripts/family-waiting.py")
@@ -37,13 +39,14 @@ class Watch:
     def get_metric_data(self, MetricDataQueries, StartTime, EndTime, ScanBy, NextToken=None):
         if self.fails:
             raise RuntimeError("AccessDenied example-secret")
-        assert EndTime - StartTime == datetime.timedelta(hours=2)
+        assert EndTime - StartTime == datetime.timedelta(days=1)
         if NextToken is None:  # the answers come on the second page
             return {"MetricDataResults": [], "NextToken": "2"}
         found = []
         for one in MetricDataQueries:
             metric = one["MetricStat"]["Metric"]
             assert metric["Namespace"] == "Family/Copies" and "Dimensions" not in metric
+            assert one["MetricStat"]["Stat"] == ("Minimum" if metric["MetricName"] == "EndingDecideDays" else "Maximum")  # the soonest day
             given = self.values.get(metric["MetricName"])
             value, ago = given if isinstance(given, tuple) else (given, 1)
             at = [] if given is None else [EndTime - datetime.timedelta(minutes=ago)]
@@ -59,13 +62,39 @@ class Watch:
         return {"MetricAlarms": [{"AlarmName": n, "StateValue": self.states.get(n, "OK")} for n in AlarmNames if "answering" not in n and self.states.get(n) != "gone"]}
 
 
-def run(values=None, now=DAILY, states=None, event=None, there=None, here=None, sites=(SITE,)):
+class Memory:
+    def __init__(self, held="{}", reads=True, writes=True):
+        self.held, self.reads, self.writes = held, reads, writes
+
+    def read(self):
+        if not self.reads:
+            raise RuntimeError("AccessDenied")
+        return json.loads(self.held)
+
+    def write(self, state):
+        if not self.writes:
+            raise RuntimeError("AccessDenied")
+        self.held = json.dumps(state)
+
+
+def told(now=DAILY, cases=0, day=None, about=()):
+    """The daily message of that day was looked after, and found this."""
+    return Memory(json.dumps({name: {"daily": now.isoformat(), "about": list(about), "cases": cases, "day": day} for name in ("staging", "production")}))
+
+
+def run(values=None, now=DAILY, states=None, event=None, there=None, here=None, sites=(SITE,), memory=None, sends=True):
     """What is sent, and whether the run was a clean one."""
-    sent, out = [], io.StringIO()
+    sent, out, memory = [], io.StringIO(), memory or Memory()
     there = there or Watch(WELL if values is None else values)
+
+    def send(*what):
+        if not sends:
+            raise RuntimeError("Throttled")
+        sent.append(what)
+
     with contextlib.redirect_stdout(out):
         try:
-            waiting.run(event, list(sites), 16, now, here or Watch(states=states), lambda site: there, lambda *what: sent.append(what))
+            waiting.run(event, list(sites), 16, now, here or Watch(states=states), lambda site: there, send, (memory.read, memory.write))
             clean = True
         except RuntimeError:
             clean = False
@@ -73,40 +102,95 @@ def run(values=None, now=DAILY, states=None, event=None, there=None, here=None, 
     return sent, clean
 
 
+hours = lambda n: datetime.timedelta(hours=n)
+
+
 class WaitingTests(unittest.TestCase):
     def test_all_well_sends_nothing(self):
         for now in (DAILY, OTHER_HOUR):
-            self.assertEqual(run(now=now), ([], True))
+            for memory in (None, told()):
+                self.assertEqual(run(now=now, memory=memory), ([], True))
 
-    def test_a_case_is_told_every_day_with_how_many_and_the_day(self):
+    def test_a_case_is_told_with_how_many_and_the_day(self):
         for left, words in ((4, "Somebody has to decide by 3 February 2027 (UTC), for the most urgent one."), (0, "Somebody has to decide today, on 30 January 2027 (UTC)"),
                             (-2, "The day by which somebody had to decide was 28 January 2027: please look now."), (None, "By which day isn't known, so please look today.")):
             with self.subTest(left=left):
-                values = {**WELL, "EndingWaiting": 2, **({} if left is None else {"EndingDecideDays": left})}
-                for day in (DAILY, DAILY.replace(hour=16, minute=6)):  # each day again, with nothing remembered
-                    ((subject, message),), clean = run(values, now=day)
-                    self.assertTrue(clean)
-                    self.assertEqual(subject, "Family staging: something needs a person")
-                    self.assertIn("2 cases wait for a person. " + words, message)
-                    self.assertIn("This comes every day until it's settled.", message)
-                self.assertEqual(run(values, now=OTHER_HOUR)[0], [])
+                ((subject, message),), clean = run({**WELL, "EndingWaiting": 2, **({} if left is None else {"EndingDecideDays": left})})
+                self.assertTrue(clean)
+                self.assertEqual(subject, "Family staging: something needs a person")
+                self.assertIn("2 cases wait for a person. " + words, message)
+                self.assertIn("This comes every day until it's settled.", message)
         self.assertIn("1 case waits for a person.", run({**WELL, "EndingWaiting": 1})[0][0][1])
+        self.assertIn("1 case waits for a person.", run({**WELL, "EndingWaiting": 0.5})[0][0][1])  # never rounded to none
+
+    def test_once_a_day_and_every_day_until_it_is_settled(self):
+        memory, values = Memory(), {**WELL, "EndingWaiting": 1, "EndingDecideDays": 9}
+        at, came = DAILY, []
+        for hour in range(72):
+            day = {**values, "EndingDecideDays": 9 - (at.date() - DAILY.date()).days}
+            came += [at] if run(day, now=at, memory=memory)[0] else []
+            at += hours(1)
+        self.assertEqual(came, [DAILY, DAILY + hours(24), DAILY + hours(48)])
+        self.assertEqual(run(now=at, memory=memory)[0], [])
+
+    def test_a_run_that_fails_is_made_up_for(self):
+        for wrong in ({"sends": False}, {}):
+            memory, values = told(DAILY - hours(24), cases=2, about=["cases"]), {**WELL, "EndingWaiting": 2}
+            if wrong:
+                self.assertEqual(run(values, memory=memory, **wrong), ([], False))
+            sent, clean = run(values, now=DAILY + hours(1), memory=memory)  # or it never ran at 16:05
+            self.assertTrue(clean)
+            self.assertIn("2 cases wait", sent[0][1])
+            self.assertEqual(run(values, now=DAILY + hours(2), memory=memory)[0], [])
+        sent, _ = run(values, now=DAILY + hours(9), memory=told(DAILY - hours(24), cases=2, about=["cases"]))  # after midnight as well
+        self.assertEqual(len(sent), 1)
+
+    def test_more_cases_or_a_nearer_day_are_told_within_the_hour(self):
+        one = {"cases": 1, "day": "2027-02-05", "about": ["cases"]}
+        later = DAILY + hours(1)
+        for now_there, memory, comes in (
+                ({"EndingWaiting": 3, "EndingDecideDays": 0}, {}, True), ({"EndingWaiting": 1, "EndingDecideDays": 6}, one, False), ({"EndingWaiting": 2, "EndingDecideDays": 6}, one, True),
+                ({"EndingWaiting": 1, "EndingDecideDays": 1}, one, True), ({"EndingWaiting": 1, "EndingDecideDays": 8}, one, False), ({"EndingWaiting": 1}, one, False)):
+            with self.subTest(there=now_there, told=memory):
+                memory = told(**memory)
+                self.assertEqual(bool(run({**WELL, **now_there}, now=later, memory=memory)[0]), comes)
+                self.assertEqual(run({**WELL, **now_there}, now=later + hours(1), memory=memory)[0], [])
+        # one is settled and another comes on the same day
+        memory = told(**one)
+        run(now=later, memory=memory)
+        self.assertEqual(len(run({**WELL, "EndingWaiting": 1}, now=later + hours(1), memory=memory)[0]), 1)
+
+    def test_what_was_told_can_be_lost_and_never_keeps_it_quiet(self):
+        values = {**WELL, "EndingWaiting": 2}
+        for memory in (Memory(reads=False), Memory(held="[]"), Memory(held='{"staging": null}')):
+            sent, clean = run(values, now=OTHER_HOUR, memory=memory)
+            self.assertEqual((len(sent), clean), (1, memory.reads))
+        sent, clean = run(values, memory=Memory(writes=False))  # sent first
+        self.assertEqual((len(sent), clean), (1, False))
+        self.assertNotIn("cases", json.loads(Memory().held))
 
     def test_the_day_is_counted_from_when_the_number_was_sent(self):
         late = datetime.datetime(2027, 1, 31, 0, 5, tzinfo=UTC)
         found = {"EndingDecideDays": (late - datetime.timedelta(minutes=10), 1)}  # sent on the 30th, one day left
-        self.assertIn("by 31 January 2027", waiting.by_when(found))
+        self.assertEqual(waiting.decide_by(found), datetime.date(2027, 1, 31))
+        self.assertIn("today, on 31 January", waiting.by_when(waiting.decide_by(found), late))
 
     def test_a_missing_number_is_never_none(self):
-        for gone, words in (("EndingWaiting", "How many cases wait for a person isn't known"), ("EndingRunSeconds", "still runs isn't known")):
-            with self.subTest(gone=gone):
-                values = {k: v for k, v in WELL.items() if k != gone}
-                self.assertIn(words, run(values)[0][0][1])
-                self.assertEqual(run(values, now=OTHER_HOUR)[0], [], "told already, and every day")
-                # within the hour in which it stopped, at any time of day, and once
-                self.assertIn(words, run({**values, gone: (0, 40)}, now=OTHER_HOUR)[0][0][1])
-                self.assertEqual(run({**values, gone: (0, 100)}, now=OTHER_HOUR)[0], [])
+        for gone, words in (("EndingWaiting", "How many cases wait for a person isn't known"), ("EndingRunSeconds", "still runs isn't known"), ("EndingBroken", "that was promised isn't known")):
+            for given in ({}, {gone: (0, 16)}, {gone: (0, 600)}):  # it never came, stopped just now, or long ago
+                with self.subTest(gone=gone, given=given):
+                    values, memory = {**{k: v for k, v in WELL.items() if k != gone}, **given}, told()
+                    self.assertIn(words, run(values, now=DAILY + hours(3), memory=memory)[0][0][1])  # at any time of day
+                    self.assertEqual(run(values, now=DAILY + hours(4), memory=memory)[0], [])
+                    self.assertIn(words, run(values, now=DAILY + hours(24), memory=memory)[0][0][1])
         self.assertIn("isn't known", run({})[0][0][1])
+        self.assertEqual(run({k: v for k, v in WELL.items() if k != "MailsNoContact"})[0], [], "the mails are off")
+
+    def test_a_fault_that_was_said_and_then_nothing_is_still_told(self):
+        for name, words in (("EndingBroken", "wasn't deleted in time"), ("EndingUnreachedGone", "nobody had decided"), ("MailsNoContact", "Mails are being held back")):
+            said = run({**WELL, name: (1, 13 * 60)})[0][0][1]
+            self.assertIn(words, said)
+            self.assertIn("That was last said on 30 January at 03:05 UTC, and nothing since.", said)
 
     def test_a_day_that_is_old_is_not_told(self):
         said = run({**WELL, "EndingWaiting": 1, "EndingDecideDays": (3, 50)})[0][0][1]
@@ -116,15 +200,17 @@ class WaitingTests(unittest.TestCase):
         for name, value, words in (("EndingBroken", 1, "wasn't deleted in time"), ("MailsNoContact", 1, "Mails are being held back"), ("EndingUnreachedGone", 2, "nobody had decided"),
                                    ("EndingRunSeconds", 24 * 3600 + 1, "hasn't run to its end")):
             self.assertIn(words, run({**WELL, name: value})[0][0][1], name)
+            self.assertIn(words, run({**WELL, name: value}, now=DAILY + hours(2), memory=told())[0][0][1], name)
         self.assertEqual(run({**WELL, "EndingRunSeconds": 24 * 3600})[0], [])
 
     def test_alarms_that_are_on_or_gone(self):
         self.assertIn("Still on: x-not-answering, x-case-waits.", run(states={"x-not-answering": "ALARM", "x-case-waits": "ALARM"})[0][0][1])
+        self.assertEqual(run(states={"x-case-waits": "ALARM"}, now=DAILY + hours(1), memory=told())[0], [], "its own message has just come")
         for state in ("INSUFFICIENT_DATA", "gone"):
             self.assertIn("Can't be told: x-case-waits.", run(states={"x-case-waits": state})[0][0][1])
 
     def test_what_cannot_be_read_is_said_and_is_no_clean_run(self):
-        for how in ({"there": Watch(fails=True)}, {"there": Watch(WELL, code="InternalError")}):
+        for how in ({"there": Watch(fails=True)}, {"there": Watch(WELL, code="InternalError")}, {"there": Watch(fails=True), "now": DAILY + hours(3), "memory": told()}):
             sent, clean = run(**how)
             self.assertFalse(clean)
             self.assertIn("The directory's numbers can't be read, so whether a case waits for a person isn't known.", sent[0][1])
@@ -132,7 +218,8 @@ class WaitingTests(unittest.TestCase):
         sent, clean = run(here=Watch(fails=True))
         self.assertFalse(clean)
         self.assertIn("Which alarms are on can't be read.", sent[0][1])
-        self.assertEqual(run(here=Watch(fails=True), now=OTHER_HOUR), ([], False))
+        self.assertEqual(run(here=Watch(fails=True), now=DAILY + hours(1), memory=told()), ([], False))
+        self.assertIn("2 cases wait", run(there=Watch({**WELL, "EndingWaiting": 2}, code="PartialData"))[0][0][1])
         # one environment that can't be read doesn't hide the other
         sent, clean = run(here=Watch(fails=True), sites=(SITE, {**SITE, "name": "production"}))
         self.assertEqual([subject for subject, _ in sent], [f"Family {name}: something needs a person" for name in ("staging", "production")])
@@ -147,7 +234,13 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(subject, "TEST: Family staging: nothing needs a person")
         self.assertIn("This is a test of the daily message.", message)
         self.assertIn("Nothing waits for a person.", message)
-        self.assertIn("2 cases wait", run({**WELL, "EndingWaiting": 2}, event={"test": True}, now=OTHER_HOUR)[0][0][1])
+        memory = told(DAILY - hours(24))
+        self.assertIn("2 cases wait", run({**WELL, "EndingWaiting": 2}, event={"test": True}, memory=memory)[0][0][1])
+        self.assertEqual(memory.held, told(DAILY - hours(24)).held)  # the real one still comes
+        site = {**SITE, "numbers": False, "role": None}
+        message = run(event={"test": True}, sites=(site,))[0][0][1]
+        self.assertIn("No alarm is on. How many cases wait isn't read here yet.", message)
+        self.assertNotIn("Nothing waits", message)
         for event in ({"test": "true"}, None, []):
             self.assertEqual(run(event=event)[0], [])
 
@@ -158,12 +251,35 @@ class WaitingTests(unittest.TestCase):
             for block in re.findall(r'^resource "[^"]+" "[^"]+" \{\n.*?^\}', text, re.M | re.S):
                 self.assertRegex(block, r"\n  (count|for_each)\s+= (local\.family_|\{ for pair in setproduct\(keys\(local\.family_outside_identity_on\))", name)
 
+    def test_the_function_itself(self):
+        did = []
+
+        class Clients:
+            def client(self, name, **keys):
+                class One:
+                    def assume_role(self, RoleArn, RoleSessionName, DurationSeconds):
+                        did.append(("role", RoleArn))
+                        return {"Credentials": {"AccessKeyId": "a", "SecretAccessKey": "b", "SessionToken": "c"}}
+                    def publish(self, TopicArn, Subject, Message):
+                        did.append(("sent", TopicArn, Subject))
+                    def get_parameter(self, Name):
+                        return {"Parameter": {"Value": "{}"}}
+                    def put_parameter(self, Name, Type, Overwrite, Value):
+                        did.append(("kept", Name, json.loads(Value)["staging"]["cases"]))
+                if name != "cloudwatch":
+                    return One()
+                return Watch({**WELL, "EndingWaiting": 2}) if keys == {"aws_access_key_id": "a", "aws_secret_access_key": "b", "aws_session_token": "c"} else Watch()
+
+        with mock.patch.dict(sys.modules, boto3=Clients()), mock.patch.dict(os.environ, SITES=json.dumps([SITE]), DAILY_AT="16", TOPIC="topic", TOLD="/told"), contextlib.redirect_stdout(io.StringIO()):
+            waiting.handler({})
+        self.assertEqual(did, [("role", "example-role"), ("sent", "topic", "Family staging: something needs a person"), ("kept", "/told", 2)])
+
     def test_the_hour_and_the_role(self):
         self.assertIn('schedule_expression = "cron(5 * * * ? *)"', TF)
         self.assertIn('DAILY_AT = "16"', TF)
         self.assertEqual(re.findall(r'Action\s+= "(cloudwatch:\w+)"', TF), ["cloudwatch:GetMetricData", "cloudwatch:DescribeAlarms"])
 
-    @unittest.skipUnless(os.environ.get("FAMILY_TEST_TERRAFORM"), "a plan with made-up providers")
+    @unittest.skipUnless(os.environ.get("FAMILY_TEST_TERRAFORM"), "an apply with made-up providers")
     def test_switched_on_with_made_up_providers(self):
         with tempfile.TemporaryDirectory(prefix="family-waiting-") as folder:
             root = Path(folder)
@@ -201,6 +317,7 @@ locals {
   family_outside_networks        = toset(["IPv4", "IPv6"])
   family_outside_asks            = jsonencode([])
 }
+data "aws_caller_identity" "current" {}
 resource "aws_sns_topic" "cost_alerts" { name = "cost-alerts" }
 resource "aws_iam_role" "family_outside" {
   name               = "family-outside"
@@ -214,12 +331,39 @@ output "asks" {
 }
 '''
 CHECKS = '''
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:us-west-1:444455556666:example" }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::444455556666:role/example" }
+  }
+  mock_resource "aws_ssm_parameter" {
+    defaults = { arn = "arn:aws:ssm:us-west-1:444455556666:parameter/example" }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:us-west-1:444455556666:log-group:example" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-west-1:444455556666:function:example" }
+  }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-west-1:444455556666:rule/example" }
+  }
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "444455556666" }
+  }
+}
 mock_provider "aws" { alias = "family" }
 mock_provider "aws" { alias = "family_backup" }
-mock_provider "cloudflare" {}
+mock_provider "cloudflare" {
+  mock_resource "cloudflare_zero_trust_access_service_token" {
+    defaults = { expires_at = "2099-01-01T00:00:00Z", client_id = "example-id", client_secret = "example-secret" }
+  }
+}
 run "on" {
-  command = plan
+  command = apply
   assert {
     condition     = length(aws_cloudwatch_metric_alarm.family_outside_identity) + length(aws_cloudwatch_metric_alarm.family_outside_identity_words) + length(aws_cloudwatch_metric_alarm.family_outside_identity_certificate) == 18
     error_message = "nine alarms for each environment, as the cost says"
@@ -245,8 +389,16 @@ run "on" {
     error_message = "every alarm that calls for a person is looked at"
   }
   assert {
+    condition     = jsondecode(aws_iam_role.family_waiting_numbers_stage[0].assume_role_policy).Statement[0].Condition.ArnEquals["aws:PrincipalArn"] == "arn:aws:iam::444455556666:role/family-waiting" && jsondecode(aws_iam_role_policy.family_waiting_numbers_prod[0].policy).Statement[0].Action == "cloudwatch:GetMetricData"
+    error_message = "one function may take it, and it reads numbers alone"
+  }
+  assert {
     condition     = length(aws_iam_role.family_waiting_numbers_stage) == 1 && length(aws_iam_role.family_waiting_numbers_prod) == 1
     error_message = "one role in each account"
+  }
+  assert {
+    condition     = [for one in jsondecode(aws_iam_role_policy.family_waiting[0].policy).Statement : one.Resource if one.Action == "sts:AssumeRole"] == ["arn:aws:iam::111122223333:role/family-waiting-numbers", "arn:aws:iam::111122223333:role/family-waiting-numbers"]
+    error_message = "it may take those two roles and no other"
   }
 }
 '''

@@ -123,13 +123,18 @@ def access(name):
     """The Access token's two headers. In the parameter store, not in this function's settings, and read again after ten minutes, so that a
     renewed one is taken. Over the address that has IPv6 as well: one of the two functions has no other way out."""
     at, held = _headers.get(name, (None, None))
-    if at is None or time.monotonic() - at > 600:
+    if at is not None and time.monotonic() - at <= 600:
+        return held
+    try:
         import boto3
         from botocore.config import Config
 
         store = boto3.client("ssm", config=Config(use_dualstack_endpoint=True, connect_timeout=PATIENCE, read_timeout=PATIENCE, retries={"total_max_attempts": 2}))
         held = json.loads(store.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"])
         _headers[name] = (time.monotonic(), held)
+    except Exception:
+        if held is None:
+            raise  # and one that is held may still be good
     return held
 
 
@@ -156,6 +161,8 @@ def handler(event, context=None):
             if target.get("access"):
                 target["headers"] = access(target["access"])
             wrong, said = ask(target, network, found)
+            if wrong and target.get("access") and wrong.startswith(("status 302", "status 401", "status 403")):
+                _headers.pop(target["access"], None)  # perhaps it was renewed: the next minute reads it again
             if not wrong and target.get("rules"):
                 found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
             if target.get("promises"):

@@ -263,6 +263,21 @@ class FamilyOutside(unittest.TestCase):
         self.assertEqual(asked, [("/x", True)] * 2)
         self.assertTrue(settings["use_dualstack_endpoint"])  # one of the two functions has IPv6 alone
 
+    def test_a_held_token_outlives_a_failed_read_and_a_refused_one_does_not_stay(self):
+        class Away:
+            def client(self, *_, **__):
+                raise RuntimeError("away")
+        with mock.patch.dict(sys.modules, {"boto3": Away(), "botocore": types.ModuleType("botocore"), "botocore.config": types.SimpleNamespace(Config=lambda **how: how)}):
+            with mock.patch.dict(outside._headers, {"/x": (outside.time.monotonic() - 700, {"a": "held"})}):
+                self.assertEqual(outside.access("/x"), {"a": "held"})
+            with self.assertRaises(RuntimeError):
+                outside.access("/never-read")
+        for status, stays in ((200, True), (503, True), (302, False), (401, False), (403, False)):
+            Answers.given["/health"] = (status, b"{}")
+            with mock.patch.dict(outside._headers, {"/x": (outside.time.monotonic(), {"a": "b"})}):
+                self.run_it(targets=({**API, "path": "/health", "says": {}, "promises": True, "access": "/x"},))
+                self.assertEqual("/x" in outside._headers, stays, status)
+
     def test_a_token_that_cannot_be_read_counts_as_no_answer(self):
         with mock.patch.object(outside, "access", side_effect=RuntimeError("example-secret")):
             with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.dict(os.environ, NETWORK="IPv4", TARGETS=json.dumps([{**API, "access": "/x"}])):

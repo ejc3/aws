@@ -19,7 +19,7 @@
 # OFF until family_outside_second_region is set. Turning it on subscribes the owner's address (one confirmation email,
 # to be announced first).
 #
-# COST: about $4 a month, as the first one, and $0.40 for its secret.
+# COST: about $3.60 a month, its secret included.
 
 variable "family_outside_second_region" {
   type        = string

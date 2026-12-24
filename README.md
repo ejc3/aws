@@ -5369,13 +5369,13 @@ answer for 5 minutes. `-promise-late`: a deleted person's fingerprints outlasted
 Family hasn't closed the household. `-case-waits`: something waits for a person. `-job-stopped`: the job that carries out deletions stands still, or nobody can tell. And its certificate, under 14 and 7 days.
 Staging's is behind Access, with a service token that lasts a year: `terraform apply -replace='cloudflare_zero_trust_access_service_token.family_outside_identity["stage"]'` renews it.
 
-**A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). At 16:05 UTC the function `family-waiting` sends one message if anything is on: how many cases
-wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if a number that has to be there stopped coming. What can't be read is said, and never
-counts as none. `family-waiting-silent` tells within about an hour when it stopped looking.
+**A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). From 16:00 UTC on, the next good run of the function `family-waiting` sends one
+message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if there are more cases, the day has come nearer,
+or a number says something new or stopped coming. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
 
 Switching it on, each step a reviewed change of the locals in those two files, and each with the owner's yes:
 
-1. **`enabled`.** The three alarms on silence may each send one ALARM and one recovery, before the first results arrive.
+1. **`enabled`.** `-not-answering` may send one ALARM and one recovery, before the first results arrive.
 2. **`closing_expected`** once Family's key is set on the service.
 3. **`waits_live`** once the version that says `endingWaits` is live there: from then on an answer without it is a fault. This makes `family-waiting`. Run it by hand right after the apply, or
    `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram:
