@@ -2,7 +2,6 @@
 """The key by which Family's staging website tells the API who its visitor is: its container is behind a switch that is off, and
 scripts/family-visitor-key.sh, run here for real against stand-ins that keep what they are given, gives both sides the same key, the
 API first, and shows it to nobody."""
-import fcntl
 import json
 import os
 import re
@@ -29,6 +28,20 @@ open(here / "seen", "a").write(repr(dict(os.environ)))
 if args[:2] == ["sts", "assume-role"]:
     if os.environ.get("NO_SESSION"): sys.exit("An error occurred (AccessDenied)")
     print("ASIAFAMILY\tfake-secret\tfake-token"); sys.exit(0)
+if args[0] == "ssm":
+    assert args[args.index("--name") + 1] == "/family-staging/visitor-key-change" and args[args.index("--region") + 1] == "us-west-1"
+    lock = here / "lock"
+    if args[1] == "get-parameter": print(lock.read_text())
+    elif args[1] == "delete-parameter":
+        if os.environ.get("LOCK_STAYS"): sys.exit("An error occurred (AccessDeniedException)")
+        lock.unlink()
+    else:
+        assert args[1] == "put-parameter" and "--no-overwrite" in args
+        if os.environ.get("NO_LOCK"): sys.exit("An error occurred (AccessDeniedException)")
+        if lock.exists(): sys.exit("An error occurred (ParameterAlreadyExists)")
+        lock.write_text(args[args.index("--value") + 1])
+    sys.exit(0)
+assert (here / "lock").exists() or os.environ.get("ALONE"), "a key is read or written without the lock"
 name = args[args.index("--secret-id") + 1]
 if name == "cloudflare-workers-deploy-token": print("cfat_fake"); sys.exit(0)
 f = here / name.replace("/", "_")
@@ -68,14 +81,20 @@ def check():
         if json.loads(worker.read_text())["FAMILY_VISITOR_KEY"] not in known: (here / "apart").touch()
 """
 # What GitHub says of deploys of the website. DEPLOYS has one word for each time the script looks: how many are in the state STATE, or "?" for
-# no answer. After those there are none. ENDED is how many ended beside the load.
+# no answer. After those there are none. RUNS is every run there ever was, newest first: how many days ago it was made, and whether it ended just now.
 GH = r"""#!/usr/bin/env python3
-import os, sys
+import datetime, json, os, re, subprocess, sys
 from pathlib import Path
 here, url = Path(os.environ["HERE"]), sys.argv[2]
 open(here / "log", "a").write("gh " + " ".join(sys.argv[1:]) + "\n")
 open(here / "seen", "a").write(repr(dict(os.environ)))
-if "status=" not in url: print(os.environ.get("ENDED", 0)); sys.exit(0)
+if "status=" not in url:
+    page, now = int(re.search(r"[?&]page=(\d+)", url)[1]), datetime.datetime.now(datetime.timezone.utc)
+    if os.environ.get("SILENT") == str(page): sys.exit("HTTP 502")
+    at = lambda days: (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    runs = json.loads(os.environ.get("RUNS", "[]"))[100 * (page - 1):100 * page]
+    listed = {"workflow_runs": [{"created_at": at(days), "updated_at": at(-1 if just else days)} for days, just in runs]}
+    sys.exit(subprocess.run([os.environ["REAL_JQ"], "-r", sys.argv[sys.argv.index("--jq") + 1]], input=json.dumps(listed), text=True).returncode)
 if "status=in_progress" in url: (here / "asked").write_text(str(int((here / "asked").read_text()) + 1 if (here / "asked").exists() else 0))
 n, told = int((here / "asked").read_text()), os.environ.get("DEPLOYS", "").split(",")
 now = told[n] if n < len(told) and "status=" + os.environ.get("STATE", "in_progress") + "&" in url else ""
@@ -103,7 +122,7 @@ class Script(unittest.TestCase):
     def environment(self, **more):
         # Nothing of the environment this test runs in: the stand-ins write theirs down, and a test's words may end in a public log.
         return {"HERE": str(self.here), "PATH": "%s:%s" % (self.here, os.environ["PATH"]), "AWS_PROFILE": "example-profile",
-                "HOME": str(self.here / "home"), "TMPDIR": str(self.here / "tmp"), **more}
+                "HOME": str(self.here / "home"), "TMPDIR": str(self.here / "tmp"), "REAL_JQ": shutil.which("jq"), **more}
 
     def run_it(self, *args, **more):
         for name in ("log", "n", "seen", "asked"):
@@ -119,6 +138,7 @@ class Script(unittest.TestCase):
         self.assertFalse([1 for k in keys if k in self.said + self.log + seen], "a key was seen")  # and this doesn't say which, or where
         self.assertEqual([f for d in ("home", "tmp") for f in (self.here / d).iterdir()], [])
         self.assertFalse((self.here / "apart").exists(), "the Worker signed with a key that the API doesn't know")
+        self.assertEqual((self.here / "lock").exists(), "LOCK_STAYS" in more or "HELD" in more, "the lock goes with the run, however it ends")
         self.assertEqual(r.returncode == 0, "both sides were given the same key" in self.said, self.said)
         return r.returncode
 
@@ -198,7 +218,9 @@ class Script(unittest.TestCase):
                 self.assertEqual((self.record, self.api, self.worker()), before)
                 self.assertNotIn("npx", self.log)
         # one begins during the first wait: the Worker isn't touched. One runs beside the load: the API keeps the old key
-        for told, loaded in (({"DEPLOYS": "0,1"}, False), ({"DEPLOYS": "0,0,1"}, True), ({"ENDED": "1"}, True)):
+        for told, loaded in (({"DEPLOYS": "0,1"}, False), ({"DEPLOYS": "0,0,1"}, True), ({"RUNS": '[[0, true]]'}, True),
+                             ({"RUNS": json.dumps([[(n + 1) / 20, False] for n in range(250)] + [[14, True]] + [[20, False]] * 400)}, True),  # an old one, started again
+                             ({"RUNS": json.dumps([[(n + 1) / 20, False] for n in range(250)]), "SILENT": "3"}, True)):
             old = self.worker()
             self.assertNotEqual(self.run_it("change", **told), 0)
             self.assertEqual(self.api[-1], f"{self.record[-1]},{old}")
@@ -208,6 +230,12 @@ class Script(unittest.TestCase):
             self.assertEqual(self.run_it("load"), 0, self.said)
             self.assertEqual((self.api[-1], self.worker()), (self.record[-1],) * 2)
         self.assertRegex(self.log, r'updated_at >= "20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"')
+
+    def test_ended_deploys_are_read_as_far_back_as_one_can_be_started_again(self):
+        self.run_it("load")
+        for runs, pages in (([], 1), ([[1, False]] * 100, 2), ([[(n + 1) / 5, False] for n in range(900)], 2), ([[(n + 1) / 10, False] for n in range(900)], 4)):
+            self.assertEqual(self.run_it("load", RUNS=json.dumps(runs)), 0, self.said)
+            self.assertEqual([int(n) for n in re.findall(r"[?&]page=(\d+)", self.log)], list(range(1, pages + 1)))
 
     def test_names_the_caller_exported_hand_nothing_on(self):
         script = SCRIPT.read_text()
@@ -254,14 +282,18 @@ class Script(unittest.TestCase):
                 self.assertNotIn("npx", self.log)
 
     def test_two_at_once(self):
-        # on one machine the second doesn't begin
-        held = os.open(self.here / "home", os.O_RDONLY)
-        self.addCleanup(os.close, held)
-        fcntl.flock(held, fcntl.LOCK_EX)
-        self.assertNotEqual(self.run_it("load"), 0)
-        self.assertEqual(self.log, "")
-        fcntl.flock(held, fcntl.LOCK_UN)
-        # from two, AWS takes one first key alone
+        # the second doesn't begin, on whichever machine, and it says where the first one is
+        (self.here / "lock").write_text("example-host 2026-12-24T03:00:00Z")
+        for mode in ("load", "change"):
+            self.assertNotEqual(self.run_it(mode, HELD="1"), 0)
+            self.assertIn("example-host 2026-12-24T03:00:00Z", self.said)
+            self.assertIn("delete-parameter", self.said)
+            self.assertNotIn("secretsmanager", self.log)
+        (self.here / "lock").unlink()
+        self.assertNotEqual(self.run_it("load", NO_LOCK="1"), 0)
+        self.assertNotIn("secretsmanager", self.log)
+        self.assertEqual((self.record, self.api, self.worker()), ([], [], None))
+        # if somebody took the lock away meanwhile, AWS still takes one first key alone
         (self.here / "family-staging-visitor-key-first-value").touch()
         self.assertNotEqual(self.run_it("load"), 0)
         self.assertEqual((self.record, self.api, self.worker()), ([], [], None))
@@ -272,6 +304,12 @@ class Script(unittest.TestCase):
         r = subprocess.run(["bash", str(SCRIPT), "load"], capture_output=True, text=True, env=self.environment(), timeout=60)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("changed from somewhere else", r.stderr)
+
+    def test_a_lock_that_stays_is_said_and_the_next_run_waits_for_a_person(self):
+        self.assertEqual(self.run_it("load", LOCK_STAYS="1"), 0, self.said)
+        self.assertIn("the lock is still there: aws ssm delete-parameter", self.said)
+        self.assertNotEqual(self.run_it("change", HELD="1"), 0)
+        self.assertEqual(len(self.record), 1)
 
     def test_a_change_needs_a_key_to_change_and_there_are_two_words(self):
         for args in (("change",), (), ("make",), ("load", "change")):
@@ -288,7 +326,7 @@ class Loader(unittest.TestCase):
                            ({"FAMILY_VISITOR_KEYS": key}, False), ({"FAMILY_VISITOR_KEY": key, "FAMILY_API_ORIGIN": "x"}, False)):
             (self.here / "workers-stage_family").write_text(json.dumps([json.dumps(held)]))
             (self.here / "worker").unlink(missing_ok=True)
-            r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=self.environment(), timeout=60)
+            r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=self.environment(ALONE="1"), timeout=60)
             self.assertEqual((r.returncode == 0, (self.here / "worker").exists()), (good, good), r.stderr)
             self.assertNotIn(key, r.stdout + r.stderr)
 

@@ -368,7 +368,8 @@ In this order:
 
 **To change the key,** `scripts/family-visitor-key.sh change`. It takes about two minutes, and sign-in goes on throughout: the API gets the new key
 beside the old one, then the Worker gets the new one, then the API loses the old one. **If `load` or `change` stops on
-the way, run it again:** it goes on from what is there. The last line has to be "both sides were given the same key". **To go back,** `visitor_address = false`:
+the way, run it again:** it goes on from what is there. Only one runs at a time, on whichever jumpbox: the parameter `/family-staging/visitor-key-change` is there
+meanwhile, and says where and since when. If a machine was lost in the middle, it stays, and the next run says how to take it away. The last line has to be "both sides were given the same key". **To go back,** `visitor_address = false`:
 the website's visitors share one count again, and sign-in works.
 
 It costs $0.40 a month here and $0.40 in the Family account. Production gets a key of its own, in a change of its own, before its website signs people in.

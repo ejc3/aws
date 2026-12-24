@@ -20,30 +20,46 @@ cd "$(dirname "$0")/.."
 
 RECORD=workers-stage/family
 API=constellation/nonprod/family-visitor
+LOCK=/family-staging/visitor-key-change       # there while a run is at it, on any machine
 WAIT=${FAMILY_VISITOR_WAIT:-60}              # the API reads its copy again within 30 seconds
 MODE=${1:-}
 [[ $# == 1 && ( "$MODE" == load || "$MODE" == change ) ]] || { echo "usage: family-visitor-key.sh load|change" >&2; exit 2; }
 
-# One run at a time for each user of a machine, whichever checkout it is run from. Another machine is noticed at the end.
-exec 9<"$HOME"
-flock -n 9 || { echo "another run is at it on this machine" >&2; exit 1; }
 SAID=$(mktemp)
-trap 'rm -f "$SAID"' EXIT
+MINE="" # whether the lock below is this run's
+leave() {
+  local how=$?
+  rm -f "$SAID"
+  if [[ -n "$MINE" ]] && ! aws ssm delete-parameter --region us-west-1 --name "$LOCK" >/dev/null 2>&1; then
+    echo "the lock is still there: aws ssm delete-parameter --region us-west-1 --name $LOCK" >&2
+  fi
+  exit "$how"
+}
+trap leave EXIT
+trap 'exit 130' INT TERM HUP
 stop() { echo "$1" >&2; exit 1; }
 # A name that the caller had exported would hand its new value to every program below, a function's own `local` too, and the loader's JSON.
 unset ID SECRET TOKEN KEY KNOWN JSON json value
 
 # A secret that the Worker is given while a deploy of the website uploads can be lost as that deploy goes live. So none may be going on, nor
-# have ended since the time given. Asked for by state, since a run that somebody starts again keeps its old place in the list.
+# have ended since the time given. Asked for by state, since a run that somebody starts again keeps its old place in the list. For the same
+# reason the ended ones are read back as far as GitHub lets anybody start one again, 30 days, and two more to be sure.
+OLDEST=$(date -u -d "32 days ago" +%Y-%m-%dT%H:%M:%SZ)
 quiet() {
-  local state n runs="repos/dolphin-labs-hq/dolphin-labs/actions/workflows/family-deploy-web.yml/runs"
+  local state n many last page runs="repos/dolphin-labs-hq/dolphin-labs/actions/workflows/family-deploy-web.yml/runs"
   for state in in_progress queued waiting pending requested; do
     n=$(gh api "$runs?status=$state&per_page=1" --jq .total_count) && [[ "$n" == 0 ]] ||
       stop "the website is being deployed, or GitHub didn't say whether it is: $1"
   done
   [[ $# == 2 ]] || return 0
-  n=$(gh api "$runs?per_page=100" --jq "[.workflow_runs[] | select(.updated_at >= \"$2\")] | length") && [[ "$n" == 0 ]] ||
-    stop "the website was deployed meanwhile, or GitHub didn't say whether it was: $1"
+  for ((page = 1; page <= 50; page++)); do
+    read -r n many last < <(gh api "$runs?per_page=100&page=$page" \
+      --jq "[([.workflow_runs[] | select(.updated_at >= \"$2\")] | length), (.workflow_runs | length), (.workflow_runs[-1].created_at // \"none\")] | map(tostring) | join(\" \")") || true
+    [[ "${n:-}" == 0 && "${many:-}" =~ ^[0-9]+$ && -n "${last:-}" ]] ||
+      stop "the website was deployed meanwhile, or GitHub didn't say whether it was: $1"
+    [[ "$many" == 100 && ! "$last" < "$OLDEST" ]] || return 0
+  done
+  stop "there are too many deploys of the website to read: $1"
 }
 quiet "nothing was changed, try again when that has ended"
 
@@ -53,6 +69,17 @@ ACCOUNT=$(terraform output -json family_terraform | jq -r .account_id)
 read -r ID SECRET TOKEN < <(aws sts assume-role --role-arn "arn:aws:iam::${ACCOUNT}:role/OrganizationAccountAccessRole" \
   --role-session-name family-visitor-key --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text) || true
 [[ -n "${ID:-}" && -n "${SECRET:-}" && -n "${TOKEN:-}" && "$TOKEN" != None ]] || stop "no session in the Family account"
+
+# One run at a time, on whichever machine: AWS makes this parameter once and refuses the second. It is taken before anything is read, and goes
+# with the run. One that a lost machine left behind is taken away by hand, when nobody is at it.
+if ! aws ssm put-parameter --region us-west-1 --name "$LOCK" --type String --value "$(hostname) $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --no-overwrite >/dev/null 2>"$SAID"; then
+  grep -q ParameterAlreadyExists "$SAID" || { sed 's/^/  /' "$SAID" >&2; stop "the lock could not be taken: nothing was changed"; }
+  echo "a run is at it already, or one never got to its end. Where, and since when:" >&2
+  aws ssm get-parameter --region us-west-1 --name "$LOCK" --query Parameter.Value --output text >&2 || true
+  stop "if nobody is at it: aws ssm delete-parameter --region us-west-1 --name $LOCK, then run load"
+fi
+MINE=1
 
 here() { aws secretsmanager "$@" --region us-west-1 --output text; }
 family() (
@@ -130,7 +157,7 @@ elif [[ "$MODE" == change ]]; then
 fi
 settle
 
-# Somebody at another machine may have been at it too.
+# Somebody may have written there by hand.
 [[ "$(held here "$RECORD" FAMILY_VISITOR_KEY)" == "$KEY" && "$(held family "$API" FAMILY_VISITOR_KEYS)" == "$KEY" ]] ||
-  stop "the key was changed from somewhere else meanwhile: run load, one at a time"
+  stop "the key was changed from somewhere else meanwhile: run load"
 echo "both sides were given the same key"
