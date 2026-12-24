@@ -53,7 +53,7 @@ resource "aws_route_table_association" "restores" {
 # nothing comes in; out on 443 only
 resource "aws_security_group" "restores" {
   name        = "${var.name}-restores"
-  description = "A restore's task: HTTPS out, nothing in"
+  description = "A restore task: HTTPS out, nothing in"
   vpc_id      = aws_vpc.restores.id
 }
 
