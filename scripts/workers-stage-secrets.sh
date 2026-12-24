@@ -19,6 +19,7 @@
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with; the load refuses any other name.
+# family (Worker family-stage) holds the one key that scripts/family-visitor-key.sh makes, and which that script loads.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
@@ -187,6 +188,11 @@ if sys.argv[1] == "lights-mcp":
     missing = required.difference(merged)
     if missing:
         sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
+if sys.argv[1] == "family":
+    # One key, the one the Worker signs with (scripts/family-visitor-key.sh). Two with a comma are the list for the API, and the Worker
+    # would sign nothing with that.
+    if set(merged) != {"FAMILY_VISITOR_KEY"} or not re.fullmatch(r"[0-9a-f]{64}", merged["FAMILY_VISITOR_KEY"]):
+        sys.exit("workers-stage/family must hold FAMILY_VISITOR_KEY, one key, and nothing else (scripts/family-visitor-key.sh makes it)")
 if sys.argv[1] == "family-identity":
     # The federation signing key, the two others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
