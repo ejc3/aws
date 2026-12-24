@@ -20,6 +20,24 @@ resource "aws_cloudwatch_metric_alarm" "refused" {
   tags                = local.tags
 }
 
+# A message that is held back is no error, and after some hours it is dropped. The code in it is good for a quarter of an hour.
+resource "aws_cloudwatch_metric_alarm" "held_back" {
+  provider            = aws.copies
+  alarm_name          = "${local.roles.phone}-held-back"
+  alarm_description   = "The function that ${local.function_says.phone} wasn't let run, so a message is waiting."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Throttles"
+  dimensions          = { FunctionName = aws_lambda_function.function["phone"].function_name }
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.alarm_topic_arn]
+  tags                = local.tags
+}
+
 resource "aws_cloudwatch_event_rule" "check" {
   provider            = aws.copies
   name                = local.roles.check

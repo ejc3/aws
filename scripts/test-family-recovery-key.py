@@ -391,8 +391,8 @@ class RecoveryKeyTests(unittest.TestCase):
         delivery = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(delivery)
         text = (ROOT / "modules/family-recovery-key/alarms.tf").read_text()
-        self.assertEqual(sorted(re.findall(r'^  alarm_name\s+= "(.*)"$', text, re.M)), ["${local.roles.check}-${each.key}", "${local.roles.check}-silent", "${local.roles[each.key]}-${each.value}"])
-        alarms = {"check-silent", *(f"{kind}-{end}" for kind, end in re.findall(r'(\w+) = "(\w+)"', re.search(r"for_each\s+= \{ approver.*\}", text)[0])), *(f"check-{key}" for key in re.findall(r"^    (\w+)\s+= \{ metric = ", text, re.M))}
+        self.assertEqual(sorted(re.findall(r'^  alarm_name\s+= "(.*)"$', text, re.M)), ["${local.roles.check}-${each.key}", "${local.roles.check}-silent", "${local.roles.phone}-held-back", "${local.roles[each.key]}-${each.value}"])
+        alarms = {"check-silent", "phone-held-back", *(f"{kind}-{end}" for kind, end in re.findall(r'(\w+) = "(\w+)"', re.search(r"for_each\s+= \{ approver.*\}", text)[0])), *(f"check-{key}" for key in re.findall(r"^    (\w+)\s+= \{ metric = ", text, re.M))}
         self.assertEqual(alarms, set(delivery.RECOVERY_KEY))
         # that nobody looks is told by Lambda's own numbers, which nobody else can write
         silent = text[text.index('"check_silent"'):]
@@ -411,7 +411,7 @@ class RecoveryKeyTests(unittest.TestCase):
         self.assertEqual(dict(re.findall(r"(\w+)\s+= local\.(\w+)", policies)), {r: f"{r}_policy" for r in ("restore", "approver", "handout", "check", "phone", "practice", "operator", "key_end")})
         attached = re.search(r'resource "aws_organizations_policy_attachment" "rule" \{(.*?)\n\}', main, re.S)[1]
         for first in ("aws_dynamodb_resource_policy.table", "aws_iam_role_policy.all", "aws_kms_alias.recovery", "aws_lambda_function.function",
-                      "aws_cloudwatch_metric_alarm.refused", "aws_cloudwatch_metric_alarm.check", "aws_cloudwatch_event_target.check", "aws_lambda_permission.check", "aws_ssm_parameter.statement", "aws_sns_topic_subscription.phone", "aws_secretsmanager_secret_policy.phone"):
+                      "aws_cloudwatch_metric_alarm.refused", "aws_cloudwatch_metric_alarm.held_back", "aws_cloudwatch_metric_alarm.check", "aws_cloudwatch_event_target.check", "aws_lambda_permission.check", "aws_ssm_parameter.statement", "aws_sns_topic_subscription.phone", "aws_secretsmanager_secret_policy.phone"):
             self.assertIn(first, attached)
         for kind, name in (("aws_kms_key", "recovery"), ("aws_dynamodb_table", "table"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy", "outsiders"), ("terraform_data", "one_key")):
             self.assertIn("prevent_destroy = true", re.search(r'resource "%s" "%s" \{(.*?)\n\}' % (kind, name), main, re.S)[1], (kind, name))

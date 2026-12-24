@@ -407,6 +407,7 @@ resource "aws_organizations_policy_attachment" "rule" {
     aws_kms_alias.recovery,
     aws_lambda_function.function,
     aws_cloudwatch_metric_alarm.refused,
+    aws_cloudwatch_metric_alarm.held_back,
     aws_cloudwatch_metric_alarm.check,
     aws_cloudwatch_metric_alarm.check_silent,
     aws_ssm_parameter.statement,

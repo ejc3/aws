@@ -3,7 +3,7 @@
 
 The rules keep the four functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
 with the same role, other code in a function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
-queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. Nor who gets the messages with the codes. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
+queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. Nor who gets the messages with the codes, nor what somebody started with a restore's role that would go on. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
   python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 
@@ -96,6 +96,8 @@ def check_one(aws, name, kind, code):
                             (aws.list_event_source_mappings, "EventSourceMappings", "a queue or stream in front of it")):
         if list(pages(call, key, FunctionName=function)):
             found.append(f"it has {what}")
+    if aws.get_function_concurrency(FunctionName=function).get("ReservedConcurrentExecutions") is not None:
+        found.append("a number of its own limits how often it runs: with none left, its calls wait and are dropped")
     if not absent(aws.get_function_event_invoke_config, FunctionName=function):
         found.append("its answers may be sent somewhere")
     # Inactive is a function that nobody has called for weeks, and this one is called only for a restore.
@@ -139,16 +141,75 @@ def plain(statement):
             **{key: value for key, value in statement.items() if key.startswith("Not")}}
 
 
+def tokens(call, key, token="nextToken", **asked):
+    more = {}
+    while True:
+        page = call(**asked, **more)
+        yield from page.get(key) or []
+        if not page.get(token):
+            return
+        more = {token: page[token]}
+
+
+def standing(aws, name):
+    """What runs or could be started with a role of the restores and isn't a restore a person started: a service goes on by itself, a daemon
+    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones."""
+    ours, ecs, known, found = f"role/{name}-restore-", aws["ecs"], {}, []
+
+    def takes(definition):
+        if definition not in known:
+            known[definition] = ours in json.dumps(ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"], default=str)
+        return known[definition]
+
+    def described(call, key, listed, size, **asked):
+        for i in range(0, len(listed), size):
+            page = call(**asked, **{key: listed[i:i + size]})
+            if [one for one in page.get("failures") or [] if one.get("reason") != "MISSING"]:
+                raise RuntimeError(f"AWS didn't describe all {key}")
+            yield from page[key]
+
+    for cluster in tokens(ecs.list_clusters, "clusterArns"):
+        short = cluster.rsplit("/", 1)[1]
+        for service in described(ecs.describe_services, "services", list(tokens(ecs.list_services, "serviceArns", cluster=cluster)), 10, cluster=cluster):
+            used = {service.get("taskDefinition"), *(one.get("taskDefinition") for kind in ("deployments", "taskSets") for one in service.get(kind) or [])}
+            if any(takes(definition) for definition in sorted(used - {None})):
+                found.append(f"a service runs with a restore's role: {short}/{service['serviceName']}")
+        for task in described(ecs.describe_tasks, "tasks", list(tokens(ecs.list_tasks, "taskArns", cluster=cluster)), 100, cluster=cluster):
+            if short != f"{name}-restores" and takes(task["taskDefinitionArn"]):
+                found.append(f"a task outside the restores' cluster runs with a restore's role: {short}/{task['taskArn'].rsplit('/', 1)[1]}")
+    if not hasattr(ecs, "list_daemon_task_definitions"):
+        raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
+    for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):
+        if ours in json.dumps(ecs.describe_daemon_task_definition(daemonTaskDefinition=one["arn"])["daemonTaskDefinition"], default=str):
+            found.append(f"a daemon may run with a restore's role: {one['arn'].rsplit('/', 1)[1]}")
+    for one in tokens(aws["batch"].describe_job_definitions, "jobDefinitions", status="ACTIVE"):
+        if ours in json.dumps(one, default=str):
+            found.append(f"a batch job may run with a restore's role: {one['jobDefinitionArn'].rsplit('/', 1)[1]}")
+    return found
+
+
+def patterns(name, account):
+    """What the four event rules tell of, as modules/family-restore-tasks has it."""
+    families = [f"{name}-restore-database", f"{name}-restore-keys"]
+    details = {
+        "attached": {"eventName": ["ExecuteCommand"], "requestParameters": {"cluster": [{"wildcard": f"*{name}-restores"}]}},
+        "registered": {"eventName": ["RegisterTaskDefinition"], "requestParameters": {"family": families}},
+        "started": {"eventName": ["RunTask", "StartTask"], "requestParameters": {"taskDefinition": [{"wildcard": f"*{family}*"} for family in families]}},
+        "taken": {"eventName": ["AssumeRole"], "requestParameters": {"roleArn": [f"arn:aws:iam::{account}:role/{name}-restore-person"]}}}
+    return {tells: {"source": ["aws.sts" if tells == "taken" else "aws.ecs"], "account": [account], "detail-type": ["AWS API Call via CloudTrail"], "detail": detail} for tells, detail in details.items()}
+
+
+def ordered(value):
+    """The same pattern in one order: EventBridge doesn't care for it."""
+    if isinstance(value, dict):
+        return {key: ordered(one) for key, one in sorted(value.items())}
+    return sorted((ordered(one) for one in value), key=str) if isinstance(value, list) else value
+
+
 def readers(aws, name, account, mail):
     """Who gets the messages with the codes, and who may write there. Whoever subscribed before the rules went on would go on getting them."""
-    topic, found, more = f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses", [], {}
-    subscribed = []
-    while True:
-        page = aws["sns"].list_subscriptions_by_topic(TopicArn=topic, **more)
-        subscribed += page["Subscriptions"]
-        if not page.get("NextToken"):
-            break
-        more = {"NextToken": page["NextToken"]}
+    topic, found = f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses", []
+    subscribed = list(tokens(aws["sns"].list_subscriptions_by_topic, "Subscriptions", "NextToken", TopicArn=topic))
     if sorted(one["Protocol"] for one in subscribed) != ["email", "lambda"] or \
             [one["Endpoint"] for one in subscribed if one["Protocol"] == "lambda"] != [f"arn:aws:lambda:{REGION}:{account}:function:{name}-recovery-phone"]:
         found.append(f"the restores' topic: {len(subscribed)} subscriptions, and it has to be the owner's mail and the function for the phone")
@@ -175,6 +236,10 @@ def readers(aws, name, account, mail):
          "Condition": {"ArnNotEquals": {"aws:PrincipalArn": publishers}, "BoolIfExists": {"aws:PrincipalIsAWSService": ["false"]}}}]
     if sorted(said, key=str) != sorted(expected, key=str):
         found.append("the restores' topic: its policy lets others than its four event rules in, or doesn't keep out everybody but the two functions")
+    for tells, pattern in patterns(name, account).items():
+        is_ = aws["events"].describe_rule(Name=f"{name}-restore-{tells}")
+        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or is_.get("ScheduleExpression") or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
+            found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one")
     for rule in rules:
         targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
         if [one["Arn"] for one in targets] != [topic] or any(one.get(own) for one in targets for own in ("Input", "InputPath", "InputTransformer")):
@@ -204,7 +269,7 @@ def check(aws, name, key):
     if not trust or any(s.get("Effect") != "Allow" or s.get("Principal") != {"Service": "ecs-tasks.amazonaws.com"} or s.get("Action") != "sts:AssumeRole" or
                         (s.get("Condition") or {}).get("StringEquals", {}).get("aws:SourceAccount") != account for s in trust):
         found.append(f"{key['runner']}: may be taken by others than the container service")
-    found += readers(aws, name, account, key["mail_sha256"])
+    found += readers(aws, name, account, key["mail_sha256"]) + standing(aws, name)
     # a grant lets somebody use the key past its policy
     if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
         found.append("the key: is lent to somebody by a grant")
@@ -229,7 +294,7 @@ def main(arguments, client=None):
         return 2
     if client is None:
         import boto3
-        client = {name: boto3.client(name, region_name=REGION) for name in ("lambda", "iam", "kms", "sns", "events")}
+        client = {name: boto3.client(name, region_name=REGION) for name in ("lambda", "iam", "kms", "sns", "events", "ecs", "batch")}
     try:
         found = check(client, arguments[0], given)
     except Exception as error:

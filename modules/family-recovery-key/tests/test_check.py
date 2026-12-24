@@ -1,5 +1,6 @@
 """scripts/family-recovery-key-check.py against a made-up Lambda. Offline: python3 -S -B modules/family-recovery-key/tests/test_check.py"""
 import contextlib
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -25,6 +26,7 @@ class Failed(Exception):
 
 CODE = "A" * 43 + "="
 KEY = "arn:aws:kms:us-west-1:111122223333:key/01234567-89ab-4cde-8123-456789abcdef"
+NOW = datetime(2027, 1, 5, tzinfo=timezone.utc)
 GIVEN = json.dumps({"arn": KEY, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
 HERE = "us-west-1:111122223333"
 TOLD = {
@@ -56,7 +58,7 @@ def aws(of=FUNCTION, **changed):
     names = [f"family-stage-recovery-{kind}" for kind in check.FUNCTIONS]
     listed = {None: {"Functions": [{"FunctionName": "other", "Role": f"{ROLES}other"}], "NextMarker": "2"}, "2": {"Functions": [{"FunctionName": n, "Role": f"{ROLES}{n}"} for n in names]}}
     plain = {"list_versions_by_function": {"Versions": [{"Version": "$LATEST"}]}, "list_aliases": {"Aliases": []}, "list_function_url_configs": {"FunctionUrlConfigs": []},
-             "list_event_source_mappings": {"EventSourceMappings": []}}
+             "list_event_source_mappings": {"EventSourceMappings": []}, "get_function_concurrency": {}}
 
     def answers(name):
         def call(FunctionName=None, FunctionVersion=None, Marker=None):
@@ -95,6 +97,35 @@ KEEPS_OUT = {"Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "sns:Publish
     "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}, "ArnNotEquals": {"aws:PrincipalArn": [f"{ROLES}family-stage-recovery-{name}" for name in ("approver", "handout")]}}}
 
 
+def is_rule(Name, **more):
+    tells = Name.removeprefix("family-stage-restore-")
+    return {"Name": Name, "State": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS", "EventPattern": json.dumps(check.patterns("family-stage", "111122223333")[tells]), **more}
+
+
+# ECS and Batch: the restores' own cluster with a restore in it, another cluster with a service and a task of its own.
+CLUSTERS = [f"arn:aws:ecs:{HERE}:cluster/{one}" for one in ("family-stage-restores", "family")]
+RESTORE, APP = (f"arn:aws:ecs:{HERE}:task-definition/{one}:3" for one in ("family-stage-restore-keys", "family"))
+
+
+def definition(taskDefinition, role=None):
+    return {"taskDefinition": {"taskDefinitionArn": taskDefinition, "registeredAt": NOW, "taskRoleArn": role or f"{ROLES}{taskDefinition.split('/')[1].split(':')[0]}"}}
+
+
+def standing(**changed):
+    """AWS's answers about what runs. A list comes in two pages."""
+    def listed(key, **by):
+        return lambda nextToken=None, **asked: {key: by[asked["cluster"].rsplit("/", 1)[1].replace("-", "_")]} if nextToken else {key: [], "nextToken": "2"}
+    calls = {
+        "list_clusters": lambda nextToken=None: {"clusterArns": CLUSTERS[1:]} if nextToken else {"clusterArns": CLUSTERS[:1], "nextToken": "2"},
+        "list_services": listed("serviceArns", family_stage_restores=[], family=[f"arn:aws:ecs:{HERE}:service/family/{n}" for n in range(12)]),
+        "describe_services": lambda cluster, services: {"services": [{"serviceName": one.rsplit("/", 1)[1], "taskDefinition": APP, "deployments": [{"taskDefinition": APP}]} for one in services]} if len(services) <= 10 else None,
+        "list_tasks": listed("taskArns", family_stage_restores=["task/family-stage-restores/1"], family=["task/family/2"]),
+        "describe_tasks": lambda cluster, tasks: {"tasks": [{"taskArn": one, "taskDefinitionArn": RESTORE if "restores" in one else APP} for one in tasks]},
+        "describe_task_definition": definition, "list_daemon_task_definitions": lambda status, nextToken=None: {"daemonTaskDefinitions": []},
+        "describe_daemon_task_definition": {"daemonTaskDefinition": {}}, "describe_job_definitions": lambda status, nextToken=None: {"jobDefinitions": []}, **changed}
+    return calls
+
+
 def topic_policy(*statements, **more):
     return {"Attributes": {"Policy": json.dumps({"Statement": list(statements)}), **more}}
 
@@ -104,7 +135,7 @@ def beside(**changed):
     calls = {"list_role_policies": {"PolicyNames": ["all-it-may"]}, "list_attached_role_policies": {"AttachedPolicies": []}, "list_grants": {"Grants": []},
              "list_subscriptions_by_topic": lambda TopicArn, NextToken=None: {"Subscriptions": [PHONE]} if NextToken else {"Subscriptions": [MAIL], "NextToken": "2"},
              "get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "true"}},
-             "get_data_protection_policy": {"DataProtectionPolicy": ""},
+             "get_data_protection_policy": {"DataProtectionPolicy": ""}, "describe_rule": is_rule, **standing(),
              "get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT), "list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC}]},
              "get_role": lambda RoleName: RUNNER if RoleName == "family-stage-restore-keys" else {"Role": {"AssumeRolePolicyDocument": {"by": RoleName.removeprefix("family-stage-")}, "MaxSessionDuration": 3600}},
              "get_role_policy": lambda RoleName, PolicyName: {"PolicyDocument": {"may": RoleName.removeprefix("family-stage-")}}, **changed}
@@ -114,7 +145,7 @@ def beside(**changed):
 def run(client, *arguments, other=None):
     other = other or beside()
     with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
-        return check.main(arguments or ["family-stage", GIVEN], {"lambda": client, "iam": other, "kms": other, "sns": other, "events": other}), out.getvalue()
+        return check.main(arguments or ["family-stage", GIVEN], {"lambda": client, "iam": other, "kms": other, "sns": other, "events": other, "ecs": other, "batch": other}), out.getvalue()
 
 
 class CheckTests(unittest.TestCase):
@@ -129,7 +160,7 @@ class CheckTests(unittest.TestCase):
                 ({"list_versions_by_function": {"Versions": [{"Version": "$LATEST"}, {"Version": "1"}]}}, "versions: $LATEST, 1"),
                 ({"list_aliases": {"Aliases": [{}]}}, "an alias"), ({"list_function_url_configs": {"FunctionUrlConfigs": [{}]}}, "a web address"),
                 ({"list_event_source_mappings": {"EventSourceMappings": [{}]}}, "in front of it"),
-                ({"get_function_event_invoke_config": {}}, "sent somewhere"), ({"get_function_configuration": held(Layers=[{}])}, "a layer"),
+                ({"get_function_event_invoke_config": {}}, "sent somewhere"), ({"get_function_concurrency": {"ReservedConcurrentExecutions": 0}}, "limits how often it runs"), ({"get_function_configuration": held(Layers=[{}])}, "a layer"),
                 ({"get_function_configuration": held(CodeSha256="B" * 43 + "=")}, "code is not the reviewed one"),
                 ({"get_function_configuration": held(Handler="other.handler")}, "reviewed ones: Handler"),
                 ({"get_function_configuration": held(LoggingConfig={"LogFormat": "Text", "LogGroup": "/example"})}, "reviewed ones: LoggingConfig"),
@@ -215,7 +246,11 @@ class CheckTests(unittest.TestCase):
                 ({"get_topic_attributes": other(Condition={"ArnLike": {"aws:SourceArn": f"arn:aws:events:{HERE}:rule/family-stage-restore-*"}})}, "others than"), ({"get_topic_attributes": other(Condition={})}, "others than"),
                 ({"get_topic_attributes": other(Condition={"ArnEquals": {"aws:SourceArn": [*RULES, RULES[0] + "x"]}})}, "others than"), ({"get_topic_attributes": other(Action="sns:*")}, "others than"),
                 ({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, "InputTransformer": {"InputTemplate": "x"}}]}}, "family-stage-restore-taken: it doesn't just pass on"),
-                ({"list_targets_by_rule": {"Targets": []}}, "doesn't just pass on")):
+                ({"list_targets_by_rule": {"Targets": []}}, "doesn't just pass on"),
+                *(({"describe_rule": lambda Name, more=more: is_rule(Name, **more)}, "family-stage-restore-attached: it is off, or tells of something else") for more in (
+                    {"State": "DISABLED"}, {"State": "ENABLED"}, {"EventPattern": None}, {"ScheduleExpression": "rate(1 day)"},
+                    *({"EventPattern": json.dumps({k: v for k, v in check.patterns("family-stage", "111122223333")["attached"].items() if k != left})} for left in ("source", "account", "detail")),
+                    {"EventPattern": json.dumps({**check.patterns("family-stage", "111122223333")["attached"], "source": ["aws.ecs", "example"]})}))):
             code, text = run(aws(), other=beside(**changed))
             self.assertEqual(code, 1, words)
             self.assertIn(words, text)
@@ -226,6 +261,28 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(run(aws(), other=beside(**kept(FilterPolicy="{}")))[0], 0)
         for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "get_data_protection_policy", "list_targets_by_rule"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
+
+    def test_whatever_somebody_started_with_a_restores_role_is_found(self):
+        other = f"arn:aws:ecs:{HERE}:task-definition/example:1"  # a name that says nothing, and a restore's role
+        roles = lambda taskDefinition: definition(taskDefinition, f"{ROLES}family-stage-restore-database" if taskDefinition == other else None)
+        service = lambda **more: lambda cluster, services: {"services": [{"serviceName": "x", "taskDefinition": APP, **more}]}
+        for changed, words in (
+                ({"describe_services": service(taskDefinition=other)}, "a service runs with a restore's role: family/x"), ({"describe_services": service(deployments=[{"taskDefinition": other}])}, "a service runs"),
+                ({"describe_services": service(taskSets=[{"taskDefinition": other}])}, "a service runs"), ({"describe_tasks": lambda cluster, tasks: {"tasks": [{"taskArn": "task/family/2", "taskDefinitionArn": other}]}}, "outside the restores' cluster"),
+                ({"list_daemon_task_definitions": lambda status, nextToken=None: {"daemonTaskDefinitions": [{"arn": "x/example:1"}]},
+                  "describe_daemon_task_definition": {"daemonTaskDefinition": {"taskRoleArn": f"{ROLES}family-stage-restore-keys"}}}, "a daemon may run with a restore's role: example:1"),
+                ({"describe_job_definitions": lambda status, nextToken=None: {"jobDefinitions": [{"jobDefinitionArn": "x/example:1", "ecsProperties": {"taskProperties": [{"taskRoleArn": f"{ROLES}family-stage-restore-keys"}]}}]}}, "a batch job may run")):
+            code, said = run(aws(), other=beside(describe_task_definition=roles, **changed))
+            self.assertEqual(code, 1, words)
+            self.assertIn(words, said)
+        for name in standing():
+            if name != "describe_daemon_task_definition":
+                self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1], name)
+        some = lambda cluster, services: {"services": [], "failures": [{"arn": "x", "reason": "x"}]}
+        self.assertIn("NOT CHECKED: AWS didn't describe all services", run(aws(), other=beside(describe_services=some))[1])
+        old = beside()
+        del old.list_daemon_task_definitions  # an SDK from before there were any
+        self.assertIn("NOT CHECKED: the boto3 of this machine is too old", run(aws(), other=old)[1])
 
     def test_a_runner_s_role_that_somebody_else_may_take_is_found(self):
         plain = beside().get_role
