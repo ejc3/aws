@@ -1,10 +1,11 @@
 # A mailbox for tests, in one of Family's accounts: throwaway accounts sign in the ordinary way, with a code sent by
 # email, and one check reads the code here (dolphin-labs-hq/dolphin-labs#8360). Family itself has no other way in for it.
 #
-#   - Mail to any address at `domain` arrives at SES. A function lets through only what Family's own sender sent, proved by
-#     DMARC (filter.py); the rest is dropped before it is stored.
-#   - What is let through is kept, encrypted, for a day at most.
-#   - One role reads and deletes it: the check's own job, on main. The bucket refuses everybody else, administration too.
+#   - Mail to any address at `domain` arrives at SES, which takes it only from SES's own senders. A function then lets
+#     through only what Family's sender sent, proved by DMARC (filter.py); the rest is dropped before it is stored.
+#   - What is let through is kept, encrypted, for a day or two (S3 expires by whole days), or until the check reads it.
+#   - One role reads and deletes it: the check's own job, on main. The bucket refuses everybody else, administration too,
+#     as long as nobody changes the bucket's policy, that role's trust, the rule or the function.
 
 variable "account_id" { type = string }
 
@@ -32,6 +33,21 @@ variable "sender" {
     condition     = can(regex("^[a-z0-9._-]+@[a-z0-9.-]+$", var.sender)) && !endswith(var.sender, "@${var.domain}")
     error_message = "The sender is one lower-case address, and not one of the inbox's own."
   }
+}
+
+variable "ses_ranges" {
+  type        = list(string)
+  description = "The addresses SES sends from: the ip4 ranges of amazonses.com's SPF record. Mail from anywhere else is refused."
+  validation {
+    condition     = length(var.ses_ranges) > 0 && alltrue([for r in var.ses_ranges : can(cidrnetmask(r))])
+    error_message = "IPv4 ranges, at least one."
+  }
+}
+
+variable "alarm_topics" {
+  type        = list(string)
+  default     = []
+  description = "Where to say that much mail arrives, or that the rule could not be run. A list, so that a plan knows whether there is one. Empty: no alarms."
 }
 
 variable "reader" {
@@ -92,8 +108,29 @@ resource "cloudflare_dns_record" "mx" {
   ttl      = 1
   comment  = "Mail for Family's test inbox arrives at SES; modules/family-test-inbox"
 
-  # Nothing arrives before there is a rule for it.
-  depends_on = [aws_ses_active_receipt_rule_set.this]
+  # Nothing arrives before there is a rule for it, and before strangers' servers are refused.
+  depends_on = [aws_ses_active_receipt_rule_set.this, aws_ses_receipt_filter.nobody, aws_ses_receipt_filter.ses]
+}
+
+# Who may connect -------------------------------------------------------------------------------------------------------
+
+# Refused before SES takes the message, so it costs nothing and reaches no function. These lists are the account's own in
+# this Region, whatever rule set is active. An allowed range wins over the block. When SES takes new ranges, no code
+# arrives and the check goes red: add them here.
+resource "aws_ses_receipt_filter" "nobody" {
+  name   = "${var.name}-nobody-else"
+  cidr   = "0.0.0.0/0"
+  policy = "Block"
+
+  # The allowed ones first, or Family's own code could be refused meanwhile.
+  depends_on = [aws_ses_receipt_filter.ses]
+}
+
+resource "aws_ses_receipt_filter" "ses" {
+  for_each = toset(var.ses_ranges)
+  name     = "${var.name}-ses-${replace(replace(each.value, ".", "-"), "/", "-")}"
+  cidr     = each.value
+  policy   = "Allow"
 }
 
 # The filter ------------------------------------------------------------------------------------------------------------
@@ -295,6 +332,35 @@ resource "aws_iam_role_policy" "reader" {
       { Effect = "Allow", Action = ["s3:GetObject", "s3:DeleteObject"], Resource = "${local.bucket_arn}/*" },
     ]
   })
+}
+
+# The alarms ------------------------------------------------------------------------------------------------------------
+
+# A check run brings a handful of messages. Much more is somebody's flood; a rule that fails is a filter that could not be
+# asked.
+locals {
+  alarms = length(var.alarm_topics) == 0 ? {} : {
+    flood   = { metric = "Received", over = 100, says = "More than 100 messages in an hour arrived at the test inbox" }
+    failed  = { metric = "PublishFailure", over = 0, says = "The test inbox's rule failed: its filter may not be running" }
+    expired = { metric = "PublishExpired", over = 0, says = "The test inbox's rule gave up on a message" }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "rule" {
+  for_each            = local.alarms
+  alarm_name          = "${var.name}-${each.key}"
+  alarm_description   = "${each.value.says} (SES email receiving, this account and Region; modules/family-test-inbox)."
+  namespace           = "AWS/SES"
+  metric_name         = each.value.metric
+  dimensions          = { RuleName = aws_ses_receipt_rule.family_only.name }
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = each.value.over
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_topics
+  tags                = local.tags
 }
 
 output "bucket" {

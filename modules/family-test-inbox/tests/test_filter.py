@@ -16,7 +16,7 @@ spec.loader.exec_module(inbox)
 SENDER = "sign-in@family-mail.example.com"
 FROM = f"Family <{SENDER}>"
 GOOD = {
-    "mail": {"headers": [{"name": "From", "value": FROM}], "commonHeaders": {"from": [FROM], "subject": "12345678"}},
+    "mail": {"headersTruncated": False, "headers": [{"name": "From", "value": FROM}], "commonHeaders": {"from": [FROM], "subject": "12345678"}},
     "receipt": {"dmarcVerdict": {"status": "PASS"}, "virusVerdict": {"status": "PASS"}},
 }
 
@@ -60,6 +60,8 @@ class FilterTests(unittest.TestCase):
             **{f"DMARC {s}": verdict("dmarcVerdict", s) for s in ("FAIL", "GRAY", "PROCESSING_FAILED", "pass", "")},
             "a virus": verdict("virusVerdict", "FAIL"),
             "no DMARC answer": lambda ses: ses["receipt"].pop("dmarcVerdict"),
+            **{f"headers cut off: {v!r}": (lambda v: lambda ses: ses["mail"].update(headersTruncated=v))(v) for v in (True, "true", None)},
+            "nothing says whether headers were cut off": lambda ses: ses["mail"].pop("headersTruncated"),
             "no headers": lambda ses: ses["mail"].pop("headers"),
         }.items():
             with self.subTest(what):

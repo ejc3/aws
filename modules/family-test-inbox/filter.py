@@ -1,8 +1,8 @@
 """Keep only Family's own mail out of all that is sent to the test inbox (main.tf).
 
 SES asks this before it stores a message, and waits for the answer. A message goes on only when it is from Family's
-sender and DMARC proves it: that the domain in its From line signed it or sent it. Anything else, anything unreadable
-and any mistake here stops it. Nothing of a message is logged, only what was decided.
+sender and passes DMARC for that sender's domain (relaxed alignment counts a signature of any name under the same
+organisation's domain). Anything else, anything unreadable, headers SES has cut short and any mistake here stops it. Nothing of a message is logged, only what was decided.
 """
 import os
 from email.utils import getaddresses
@@ -17,6 +17,8 @@ def ours(record, sender):
     return (
         receipt["dmarcVerdict"]["status"] == "PASS"
         and receipt["virusVerdict"]["status"] == "PASS"
+        # Cut off, a second From line could be out of sight. Missing counts as cut off.
+        and mail.get("headersTruncated") in (False, "false")
         and len(named) == 1
         and addresses == [sender.lower()]
     )

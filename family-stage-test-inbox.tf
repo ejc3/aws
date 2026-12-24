@@ -18,6 +18,7 @@ locals {
   family_stage_test_inbox = {
     domain      = "family-test.${local.dolphin_labs_domain}"
     environment = "family-stage-test-inbox"
+    sender      = "${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"
   }
 }
 
@@ -32,7 +33,14 @@ module "family_stage_test_inbox" {
   name       = "family-stage-test-inbox"
   zone_id    = var.dolphin_zone_id
   domain     = local.family_stage_test_inbox.domain
-  sender     = "${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"
+  sender     = local.family_stage_test_inbox.sender
+  # amazonses.com's SPF record on 2026-12-24.
+  ses_ranges = [
+    "199.255.192.0/22", "199.127.232.0/22", "54.240.0.0/18", "69.169.224.0/20", "23.249.208.0/20", "23.251.224.0/19",
+    "76.223.176.0/20", "54.240.64.0/18", "76.223.128.0/19", "216.221.160.0/19", "206.55.144.0/20", "24.110.64.0/18",
+    "98.77.0.0/16",
+  ]
+  alarm_topics = module.family_staging_alerts[*].ingress_topic_arn # the owner's way to hear of staging's alarms
   reader = {
     oidc_provider_arn = aws_iam_openid_connect_provider.family_github.arn
     subject           = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:${local.family_stage_test_inbox.environment}"
@@ -66,6 +74,7 @@ resource "github_actions_environment_variable" "family_stage_test_inbox" {
     FAMILY_TEST_INBOX_ROLE_ARN = module.family_stage_test_inbox[0].reader_role_arn
     FAMILY_TEST_INBOX_BUCKET   = module.family_stage_test_inbox[0].bucket
     FAMILY_TEST_INBOX_DOMAIN   = local.family_stage_test_inbox.domain
+    FAMILY_TEST_INBOX_SENDER   = local.family_stage_test_inbox.sender
   } : {}
   provider      = github.dolphin_labs_ci
   repository    = local.dolphin_labs_ci_repository
