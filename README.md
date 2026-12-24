@@ -2410,7 +2410,7 @@ production data.
 | Say what runs: register the task definitions | the role this repository applies with, which starts no task at all in that account. For the key directory's restore a person has to accept each one as well ("Family recovery key") |
 | Start one, and attach to it, in the one cluster made for it. Nothing else runs in that cluster | the owner's own role for a restore |
 | Pass the tasks' roles, to a task alone | those two |
-| Keep one running as a service | nobody. The role this repository applies with makes no service and no batch job at all in that account, under whatever name |
+| Keep one running as a service | nobody. The role this repository applies with makes no service at all in that account, and nobody a daemon or a batch job: the account uses neither |
 | Change the tasks' roles, the role that starts them, the owner's role, the cluster, the alarm, its topic or, by a signed-in request, a subscription; add a subscription | nobody, while the rule is on |
 | Write to that topic, where an approval's code goes | the two functions of the recovery key, and AWS's own event rules |
 | Change the role this repository applies with | that role alone |
@@ -2427,7 +2427,9 @@ through only what is named, and nothing of the container service is.
 4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with `family-<env>-recovery-approver` and
    `-handout` as `publishers`, and `family_restore_records` with the buckets of the copies and of the records. The security
    trail then keeps each read and write there.
-5. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
+5. Run the check of the recovery key again, and each time the rule goes back on. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
+   that somebody made while the rule was off, and which would go on.
+6. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
    exact revision.
 
 In the backup account the weekly test restore can then no longer be started by hand with the applying role. The owner's role starts it, and its policy

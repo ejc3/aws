@@ -114,10 +114,11 @@ locals {
     "iam:AttachRolePolicy", "iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy", "iam:DetachRolePolicy",
     "iam:PutRolePermissionsBoundary", "iam:PutRolePolicy", "iam:TagRole", "iam:UntagRole", "iam:UpdateAssumeRolePolicy", "iam:UpdateRole*",
   ]
-  task_roles = [for family in keys(var.tasks) : "${local.role}${var.tasks[family]}"]
-  cluster    = "arn:aws:ecs:${local.here}:cluster/${var.cluster}"
-  rules      = [for rule in var.alarm.rules : "arn:aws:events:${local.here}:rule/${rule}"]
-  topic      = "arn:aws:sns:${local.here}:${var.alarm.topic}"
+  service_actions = ["ecs:CreateExpressGatewayService", "ecs:CreateService", "ecs:CreateTaskSet", "ecs:UpdateExpressGatewayService", "ecs:UpdateService"]
+  task_roles      = [for family in keys(var.tasks) : "${local.role}${var.tasks[family]}"]
+  cluster         = "arn:aws:ecs:${local.here}:cluster/${var.cluster}"
+  rules           = [for rule in var.alarm.rules : "arn:aws:events:${local.here}:rule/${rule}"]
+  topic           = "arn:aws:sns:${local.here}:${var.alarm.topic}"
   rule = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -140,18 +141,29 @@ locals {
         Sid       = "WhoeverSaysWhatRunsStartsNothing"
         Effect    = "Deny"
         Action    = ["ecs:RunTask", "ecs:StartTask", "sts:AssumeRole"]
-        Resource  = ["arn:aws:ecs:${local.here}:task-definition/*", local.person]
+        Resource  = ["arn:aws:ecs:*:*:task-definition/*", local.person] # a role has no Region
         Condition = { ArnEquals = { "aws:PrincipalArn" = local.apply } }
       },
       {
-        # Nor by a way that starts it later: it may pass the restores' roles, so a service or a batch job of another name could run with one,
-        # and the event rules wouldn't tell of that.
-        Sid    = "NorDoesItHaveOneStarted"
-        Effect = "Deny"
-        Action = ["batch:RegisterJobDefinition", "batch:SubmitJob",
-        "ecs:CreateExpressGatewayService", "ecs:CreateService", "ecs:CreateTaskSet", "ecs:UpdateExpressGatewayService", "ecs:UpdateService"]
+        # Nor by a service of another name: it may pass the restores' roles.
+        Sid       = "NorDoesItHaveOneStarted"
+        Effect    = "Deny"
+        Action    = local.service_actions
         Resource  = "*"
         Condition = { ArnEquals = { "aws:PrincipalArn" = local.apply } }
+      },
+      {
+        # Daemons and batch jobs take such a role as well. This account uses neither.
+        Sid      = "NoDaemonAndNoBatchJobAtAll"
+        Effect   = "Deny"
+        Action   = ["batch:RegisterJobDefinition", "batch:SubmitJob", "ecs:CreateDaemon", "ecs:RegisterDaemonTaskDefinition", "ecs:UpdateDaemon"]
+        Resource = "*"
+      },
+      {
+        Sid      = "NoServiceInTheRestoresCluster"
+        Effect   = "Deny"
+        Action   = local.service_actions
+        Resource = [for kind in ["service", "task-set"] : "arn:aws:ecs:${local.here}:${kind}/${var.cluster}/*"]
       },
       {
         Sid       = "NothingElseRunsInTheRestoresCluster"
@@ -170,7 +182,7 @@ locals {
       {
         Sid       = "AndNoServiceKeepsOneRunning"
         Effect    = "Deny"
-        Action    = ["ecs:CreateExpressGatewayService", "ecs:CreateService", "ecs:CreateTaskSet", "ecs:UpdateExpressGatewayService", "ecs:UpdateService"]
+        Action    = local.service_actions
         Resource  = "*"
         Condition = { StringLike = { "ecs:task-definition" = local.named } }
       },

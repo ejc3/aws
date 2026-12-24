@@ -78,6 +78,7 @@ class Rules(unittest.TestCase):
         for start in ("ecs:RunTask", "ecs:StartTask"):
             self.only([PERSON], start, other, ecs__cluster=CLUSTER)
             self.only([who for who in EVERYONE if who != APPLY], start, other, ecs__cluster=CLUSTER + "-other")
+            self.only([who for who in EVERYONE if who != APPLY], start, other.replace("us-west-1", "us-west-2"), ecs__cluster=CLUSTER.replace("us-west-1", "us-west-2"))
         self.only([who for who in EVERYONE if who != APPLY], "sts:AssumeRole", PERSON)
         for change in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole", "iam:CreateRole"):
             self.only([APPLY], change, APPLY)
@@ -89,8 +90,11 @@ class Rules(unittest.TestCase):
             # Under a name that isn't a restore's: whoever may register one with a restore's role, the applying role, has nothing started for it
             for more in ({"ecs__task_definition": f"arn:aws:ecs:{HERE}:task-definition/example-other:1"}, {}):
                 self.only([who for who in EVERYONE if who != APPLY], service, f"arn:aws:ecs:{HERE}:service/example/example", **more)
-        for job in ("batch:RegisterJobDefinition", "batch:SubmitJob"):
-            self.only([who for who in EVERYONE if who != APPLY], job, f"arn:aws:batch:{HERE}:job-definition/example-other")
+            for thing in ("service/example-restores/example", "task-set/example-restores/example/1"):  # nothing else runs in that cluster
+                self.only([], service, f"arn:aws:ecs:{HERE}:{thing}", ecs__task_definition=f"arn:aws:ecs:{HERE}:task-definition/example-other:1")
+        for action, thing in (("batch:RegisterJobDefinition", "batch:%s:job-definition/example"), ("batch:SubmitJob", "batch:%s:job-definition/example"), ("ecs:RegisterDaemonTaskDefinition", "ecs:%s:daemon-task-definition/example:1"),
+                              ("ecs:CreateDaemon", "ecs:%s:daemon/example/example"), ("ecs:UpdateDaemon", "ecs:%s:daemon/example/example")):
+            self.only([], action, "arn:aws:" + thing % HERE)
 
     def test_only_the_person_attaches_and_nobody_changes_what_is_recorded(self):
         for thing in (CLUSTER, f"arn:aws:ecs:{HERE}:task/example-restores/0123"):
