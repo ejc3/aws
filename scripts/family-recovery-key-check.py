@@ -186,7 +186,8 @@ def standing(aws, name, note=print):
             elif given.get("taskRoleArn") or given.get("executionRoleArn"):
                 found.append(f"a restore's task was given another role at its start: {which}")
             else:
-                note(f"RUNNING: {which}, since {task.get('startedAt') or task.get('createdAt')}, started by {str(task.get('startedBy'))[:80]!r}. Is it yours?")
+                # not startedBy: that is whatever its starter wrote
+                note(f"RUNNING: {which}, since {task.get('startedAt') or task.get('createdAt')}. Is it yours? The message about its start says who started it")
     if not hasattr(ecs, "list_daemon_task_definitions"):
         raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
     for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):

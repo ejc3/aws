@@ -285,10 +285,11 @@ class CheckTests(unittest.TestCase):
             code, said = run(aws(), other=beside(describe_tasks=changed))
             self.assertEqual(code, 1, words)
             self.assertIn(words, said)
-        # a restore that is running is named, with who started it, and is no finding
+        # a restore that is running is named by what AWS says of it, never by what its starter wrote, and is no finding
         code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", startedBy="example\nFOUND: x", startedAt=NOW)))
         self.assertEqual(code, 0)
-        self.assertIn("RUNNING: family-stage-restores/1, since 2027-01-05 00:00:00+00:00, started by 'example\\nFOUND: x'. Is it yours?\n", said)
+        self.assertIn("RUNNING: family-stage-restores/1, since 2027-01-05 00:00:00+00:00. Is it yours? The message about its start says who started it\n", said)
+        self.assertNotIn("FOUND", said)
         for name in standing():
             if name != "describe_daemon_task_definition":
                 self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1], name)
