@@ -358,6 +358,25 @@ resource "aws_cloudtrail" "security" {
       equals = local.family_key_lock_tables
     }
   }
+  # Every read and write of the copies of Family's keys and of a restore's record (family-restore-rules.tf), once there are any.
+  dynamic "advanced_event_selector" {
+    for_each = length(local.family_restore_records) > 0 ? [local.family_restore_records] : []
+    content {
+      name = "Family restores: the copies and the records"
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Data"]
+      }
+      field_selector {
+        field  = "resources.type"
+        equals = ["AWS::S3::Object"]
+      }
+      field_selector {
+        field       = "resources.ARN"
+        starts_with = advanced_event_selector.value
+      }
+    }
+  }
   depends_on = [aws_organizations_organization.security, aws_s3_bucket_policy.security_audit, aws_s3_bucket_object_lock_configuration.security_audit]
   lifecycle { prevent_destroy = true }
 }
