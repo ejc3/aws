@@ -331,7 +331,7 @@ dolphin-labs #7813. Steps 2 to 4 need that release, since the container's settin
 
 **To change its code** (someone learned it, say), run `terraform apply -replace='random_password.family_stage_check_code'`, then
 step 3. The old code stops within 30 seconds, and whoever is
-signed in with it is out within three hours. **What they paired stays:** in the checks' household, remove any screen, home bridge or
+signed in with it is out within three hours, an assistant connected through the remote MCP server included. **What they paired stays:** in the checks' household, remove any screen, home bridge or
 publish token that no check made. The address is of no use
 without the code, so leave it: the household is that address's.
 
@@ -432,44 +432,63 @@ moment, and nothing has to be loaded again.
 ### Family staging MCP
 
 `family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
-two switches. Both are false, so merging and applying creates nothing. Flip them in this order:
+two switches. Both are false, so merging and applying creates nothing. The Worker will have a public address, so its lock
+is its own: people sign in with Family's email code, and Family's API answers for nobody who is not on a private list
+(dolphin-labs `docs/family/MCP.md`, "The gate on the remote server"). Staging holds synthetic households only.
 
-1. **`family_mcp_stage_enabled = true`**, apply. It creates the Access for SaaS (OIDC) application, which admits the
-   family allowlist (`cc_games_allowed`) only, the `family-mcp-stage-oauth` KV namespace with its id as
-   `FAMILY_MCP_STAGE_KV_ID` in dolphin-labs' main-only `cloudflare-deploy` environment, the service secret, and
-   `workers-stage/family-mcp` (administration only, every value Terraform's). Nothing is routable.
-2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false.
-   Then run `scripts/workers-stage-secrets.sh family-mcp`. It refuses the load unless all eight names are present.
-3. Give the API the same service secret. In dolphin-labs, add `FAMILY_SERVICE_SECRET` to the staging task's `secrets`
-   (`apps/family/infra/apps/family`). From a jumpbox, put the value into the Family account's
-   `constellation/nonprod/family-service` on stdin:
+Do these in order, from a jumpbox except where it says otherwise. Staging's checking account must be on already ("Family
+staging's checking account", above): `/healthz` says `"checkAccount":"on"`, and its household is made.
+
+**Not before staging's Family runs dolphin-labs #7695 and #7708.** They stop an assistant from making or ending a credential,
+and from answering for a person. Until both are live there, `remote_mcp` stays off for everybody, the checking account included.
+
+1. **`family_mcp_stage_enabled = true`**, apply. It creates the `family-mcp-stage-oauth` KV namespace, whose id dolphin-labs'
+   main-only `cloudflare-deploy` environment gets as `FAMILY_MCP_STAGE_KV_ID`, and the Worker's secret,
+   `workers-stage/family-mcp` (administration only). Nothing can be reached.
+2. **Not from a jumpbox:** in a dolphin-labs checkout on the machine that applies Family's stack, set two things in
+   `apps/family/.private/family.tfvars`: `remote_mcp = true`, and the ARN of the Family account's
+   `OrganizationAccountAccessRole` in `admin_principal_arns`, unless it is there already. The jumpbox reads and changes the
+   list as that role, and without it could never take anyone off. The setting covers every secret of staging's Family, not
+   this one alone; the role administers that account already and could have given itself the same. Then run `apps/family/scripts/apply.sh family`. It makes the
+   container `constellation/nonprod/family-service` in the Family account, lets the API's task read it, and restarts the API.
+   Until step 3, `/healthz` says `"remoteMcp":"misconfigured"`, the server would let nobody in, and everything else works as
+   before.
+3. Give the API the Worker's secret and the list, with **only the checking account on it for now**:
 
    ```bash
-   FAMILY=$(terraform output -json family_terraform | jq -r .account_id)
-   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::${FAMILY}:role/OrganizationAccountAccessRole" \
-     --role-session-name family-service --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
-   aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/family-mcp \
-     --query SecretString --output text | jq -c '{FAMILY_SERVICE_SECRET}' |
-     AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST aws secretsmanager put-secret-value \
-       --region us-west-1 --secret-id constellation/nonprod/family-service --secret-string file:///dev/stdin
-   unset AK SK ST
+   scripts/family-mcp-stage-list.py start
    ```
 
-   Then apply the Family app stack, which starts a task that reads it.
-4. The stage operator checks the OAuth gate before routing. The application's only policy is `cc_games_allowed`.
-   A browser signed in outside the allowlist is refused at the application's authorization URL.
-   `npx wrangler secret list --name family-mcp-stage` shows the eight names.
-5. **`family_mcp_stage_routed = true`**, apply. The hostname `family-mcp-stage.dolphin-labs.dev` goes to the Worker,
-   and then an exact-host Access bypass, so MCP clients reach `/mcp` without the `*.dolphin-labs.dev` GitHub login. The
-   plan refuses this switch without the first one.
+   Within 30 seconds, `curl -s https://family-sync-stage.dolphin-labs.dev/healthz | jq .remoteMcp` says `"on"`. `misconfigured`
+   means these settings are wrong or cannot be read; the API's log says which, never what they hold.
+4. In dolphin-labs, run the deploy workflow: `gh workflow run family-deploy-mcp.yml --ref main`. It uploads the Worker,
+   with `workers_dev` and `preview_urls` false, and says it has no address yet.
+5. Load its secret: `scripts/workers-stage-secrets.sh family-mcp`.
+6. **`family_mcp_stage_routed = true`**, apply. The hostname `family-mcp-stage.dolphin-labs.dev` goes to the Worker, and then
+   an exact-host Access bypass, so MCP clients reach it without the `*.dolphin-labs.dev` GitHub login. The workflow learns
+   the address (`FAMILY_MCP_STAGE_URL`). The plan refuses this switch without the first one.
+7. Run the deploy workflow again. It ends by checking the server from outside: as a stranger, as someone not on the list,
+   and signed in as the checking account. It must be green. If it is not, set `family_mcp_stage_routed = false` and apply.
+8. Add the first person, whom the owner names, and nobody else without the owner's word. The address is the main one of
+   their Family account: the one they first signed in with, not one added later. The script asks for it without showing it:
 
-Acceptance uses a synthetic household. Check that a signed-out call to `/mcp` gets 401. Start one change from an
-authorized staging MCP client and open the returned `/requests/` link as its parent. The change must start only after
-that approval. Remove the scratch fixture afterwards.
+   ```bash
+   scripts/family-mcp-stage-list.py add
+   ```
 
-To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes first, then the hostname. The first
-switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
-`terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
+**To take someone off:** `scripts/family-mcp-stage-list.py remove`. It fails, and says so, if the address was not on the list.
+Their access stops within 30 seconds, open streams included, and a connection used after that is ended for good. One that
+nobody uses meanwhile stays for up to 30 days and would work again if they were put back.
+
+**To turn everyone out:** `scripts/family-mcp-stage-list.py close`. The checking account goes too, and every deploy fails until
+`scripts/family-mcp-stage-list.py check` has put it back: a failed deploy leaves the server answering nobody. **To withdraw the server,** set `family_mcp_stage_routed =
+false` and apply: the bypass goes first, then the hostname. The first switch stays on once the Worker is bound to the KV
+namespace (`prevent_destroy`).
+
+**To replace the Worker's secret,** run `terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then step 5,
+then `scripts/family-mcp-stage-list.py secret`, which keeps the list. In between, the server refuses everyone for now and ends
+nobody's connection. Then run the deploy workflow, which must be green: until it has passed once, a failed deploy would put
+back a version that still has the old secret.
 
 ### Lights staging MCP
 

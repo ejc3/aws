@@ -144,8 +144,10 @@ jobs:
           python3 -S -B scripts/test-family-identity-stage.py
           node --test scripts/test-family-identity-stage-key.mjs
           python3 -S -B scripts/test-family-directory-access.py
-      - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
-        run: python3 -S -B scripts/test-family-mcp-stage.py
+      - name: "Family staging MCP: both switches off by default, no Access login, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
+        run: |
+          python3 -S -B scripts/test-family-mcp-stage.py
+          python3 -S -B scripts/test-family-mcp-stage-list.py
       - name: "Lights staging MCP: nothing routed yet, the family allowlist only, an administration-only container, no address or value in a file (lights-mcp-stage.tf)"
         run: python3 -S -B scripts/test-lights-mcp-stage.py
       - name: the Lights phone's sign-in skips Access only on /api/v1/*, and its key stays in the Lights container

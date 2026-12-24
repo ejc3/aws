@@ -19,8 +19,10 @@
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with; the load refuses any other name.
-# family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
-# Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
+# family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without the
+# secret the Worker asks Family's API with.
+# lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is Terraform's alone too: without every name its sign-in and tools
+# need the load refuses it.
 set -euo pipefail
 { set +x; } 2>/dev/null
 
@@ -171,15 +173,15 @@ if sys.argv[1] == "lights":
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "family-mcp":
-    # Every name is written by Terraform (family-mcp-stage.tf). FAMILY_SITE_URL is a var in the wrangler.jsonc of the
-    # Worker: a secret of the same name would collide with it.
-    required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
-                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "ORBIT_API", "FAMILY_SERVICE_SECRET"}
+    # Its one name is written by Terraform (family-mcp-stage.tf). FAMILY_SITE_URL (its wrangler.jsonc) and ORBIT_API (its
+    # deploy) are vars of the Worker: a secret of the same name would collide with one.
+    required = {"FAMILY_SERVICE_SECRET"}
     missing = required.difference(merged)
     if missing:
         sys.exit("workers-stage/family-mcp is missing required names: " + ", ".join(sorted(missing)))
-    if "FAMILY_SITE_URL" in merged:
-        sys.exit("FAMILY_SITE_URL is a var in the wrangler.jsonc of family-mcp-stage, not a secret")
+    for name in ("FAMILY_SITE_URL", "ORBIT_API"):
+        if name in merged:
+            sys.exit(name + " is a var of family-mcp-stage, set by its deploy, not a secret")
 if sys.argv[1] == "lights-mcp":
     # Every name is written by Terraform (lights-mcp-stage.tf). Without LIGHTS_SITE the Worker answers 503.
     required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",

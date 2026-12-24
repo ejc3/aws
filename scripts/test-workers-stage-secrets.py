@@ -407,10 +407,7 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("workers-stage/lights/terraform", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
-    FAMILY_MCP = {"ACCESS_CLIENT_ID": "test-client-id", "ACCESS_CLIENT_SECRET": "test-client-secret-0123",
-                  "ACCESS_AUTHORIZATION_URL": "https://team.example/authorization", "ACCESS_TOKEN_URL": "https://team.example/token",
-                  "ACCESS_JWKS_URL": "https://team.example/jwks", "ACCESS_ISSUER": "https://team.example",
-                  "ORBIT_API": "https://api.example", "FAMILY_SERVICE_SECRET": "test-family-service-0123"}
+    FAMILY_MCP = {"FAMILY_SERVICE_SECRET": "test-family-service-0123"}
 
     def test_family_mcp_loads_terraforms_container_into_its_worker_in_this_account(self):
         r, out = self.run_loader("family-mcp", stage_json=json.dumps(self.FAMILY_MCP), managed_json=None)
@@ -420,23 +417,26 @@ class LoaderTests(unittest.TestCase):
         calls = self.aws_calls()
         self.assertFalse([c for c in calls if "assume-role" in c or "/terraform" in c])
         self.assertTrue([c for c in calls if "--secret-id workers-stage/family-mcp " in c])
-        for secret in ("test-client-secret-0123", "test-family-service-0123"):
+        for secret in self.FAMILY_MCP.values():
             self.assertNotIn(secret, out)
             self.assertNotIn(secret, self.log.read_text())
 
-    def test_family_mcp_refuses_a_missing_name_or_the_site_var_before_cloudflare(self):
+    def test_family_mcp_refuses_a_missing_name_or_a_var_before_cloudflare(self):
         for name in sorted(self.FAMILY_MCP):
-            partial = {k: v for k, v in self.FAMILY_MCP.items() if k != name}
+            partial = {k: v for k, v in self.FAMILY_MCP.items() if k != name} | {"OTHER": "value"}
             r, out = self.run_loader("family-mcp", stage_json=json.dumps(partial), managed_json=None)
             self.assertNotEqual(r.returncode, 0, name)
             self.assertIn("missing required names: " + name, out)
-        r, out = self.run_loader("family-mcp", stage_json=json.dumps(dict(self.FAMILY_MCP, FAMILY_SITE_URL="https://site.example")),
-                                 managed_json=None)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("FAMILY_SITE_URL is a var", out)
+        for var in ("FAMILY_SITE_URL", "ORBIT_API"):
+            both = dict(self.FAMILY_MCP, **{var: "https://site.example"})
+            r, out = self.run_loader("family-mcp", stage_json=json.dumps(both), managed_json=None)
+            self.assertNotEqual(r.returncode, 0, var)
+            self.assertIn(var + " is a var", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
-    LIGHTS_MCP = {**{k: v for k, v in FAMILY_MCP.items() if k.startswith("ACCESS_")},
+    LIGHTS_MCP = {"ACCESS_CLIENT_ID": "test-client-id", "ACCESS_CLIENT_SECRET": "test-client-secret-0123",
+                  "ACCESS_AUTHORIZATION_URL": "https://team.example/authorization", "ACCESS_TOKEN_URL": "https://team.example/token",
+                  "ACCESS_JWKS_URL": "https://team.example/jwks", "ACCESS_ISSUER": "https://team.example",
                   "LIGHTS_SITE": "https://site.example", "LIGHTS_SERVICE_SECRET": "test-lights-service-0123"}
 
     def test_lights_mcp_loads_its_own_container_alone_and_refuses_a_missing_name(self):

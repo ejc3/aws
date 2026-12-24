@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""scripts/family-mcp-stage-list.py against stand-ins for aws and terraform: each command writes what it says, a mistake writes
+nothing, and no address or secret is ever printed or on a command line."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parent / "family-mcp-stage-list.py"
+SETTINGS = "constellation/nonprod/family-service"
+SECRET, NEW = "s" * 48, "n" * 48
+CHECK, ANN, BO = ("check-abc@family-smoke.invalid", "ann@example.com", "Bo@example.com")
+
+FAKE_AWS = r'''#!/usr/bin/env python3
+import json, os, sys
+root, args = os.environ["FAKE"], sys.argv[1:]
+with open(root + "/calls", "a") as f:
+    f.write(json.dumps(args) + "\n")
+if args[:2] == ["sts", "assume-role"]:
+    print(json.dumps({"Credentials": {"AccessKeyId": "in-family", "SecretAccessKey": "x", "SessionToken": "y"}}))
+    sys.exit()
+arg = lambda name: args[args.index(name) + 1] if name in args else None
+name = arg("--secret-id")
+here = name == "constellation/nonprod/family-service"
+if here != (os.environ.get("AWS_ACCESS_KEY_ID") == "in-family"):
+    sys.exit("AccessDeniedException: the wrong account")
+if os.environ.get("REFUSE") == args[1]:
+    sys.exit("An error occurred (AccessDeniedException)")
+path = root + "/" + name.replace("/", "_")
+if args[1] == "get-secret-value":
+    if not os.path.exists(path):
+        sys.exit("An error occurred (ResourceNotFoundException): Secrets Manager can't find the specified secret"
+                 + (" value for staging label: AWSCURRENT" if os.environ.get("CONTAINER", "yes") == "yes" else "."))
+    said = json.load(open(path))
+    if said["value"] == "DENIED":
+        sys.exit("An error occurred (AccessDeniedException)")
+    print(json.dumps(said))
+    if here and os.environ.get("MEANWHILE"):  # somebody else's change, right after this one read
+        json.dump({"value": os.environ["MEANWHILE"], "version": "theirs"}, open(path, "w"))
+elif args[1] == "put-secret-value":
+    new = {"value": open(arg("--secret-string")[len("file://"):]).read(), "version": "v" + str(os.getpid())}
+    json.dump(new, open(path if not arg("--version-stages") else path + "." + new["version"], "w"))
+    print(new["version"])
+elif args[1] == "update-secret-version-stage":
+    if json.load(open(path))["version"] != arg("--remove-from-version-id") or arg("--version-stage") != "AWSCURRENT":
+        sys.exit("An error occurred (InvalidParameterException): the staging label is attached to another version")
+    os.replace(path + "." + arg("--move-to-version-id"), path)
+'''
+
+
+class ListTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        for name, text in (("aws", FAKE_AWS), ("terraform", "#!/bin/sh\necho '{\"account_id\": \"family\"}'\n")):
+            (self.root / name).write_text(text)
+            (self.root / name).chmod(0o755)
+        self.put("workers-stage/family-mcp", {"FAMILY_SERVICE_SECRET": SECRET})
+        self.put("family-stage/check", {"FAMILY_CHECK": f"{CHECK} 12345678"})
+
+    def file(self, name):
+        return self.root / name.replace("/", "_")
+
+    def put(self, name, value):
+        text = value if isinstance(value, str) else json.dumps(value)
+        self.file(name).write_text(json.dumps({"value": text, "version": "v0"}))
+
+    def have(self, listed, **more):
+        self.put(SETTINGS, {"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": listed, **more})
+
+    def now(self):
+        path = self.file(SETTINGS)
+        return json.loads(json.loads(path.read_text())["value"]) if path.exists() else None
+
+    def run_it(self, command, typed="", ok=True, private=(), after=None, **more):
+        before = self.file(SETTINGS).read_text() if self.file(SETTINGS).exists() else None
+        env = {"PATH": f"{self.root}:{os.environ['PATH']}", "FAKE": str(self.root), "HOME": str(self.root), **more}
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), command], input=typed, capture_output=True, text=True, env=env)
+        said = done.stdout + done.stderr
+        self.assertEqual(done.returncode == 0, ok, said)
+        calls = (self.root / "calls").read_text() if (self.root / "calls").exists() else ""
+        for word in (SECRET, NEW, CHECK, ANN, BO, "12345678", typed.strip() or SECRET, *private):
+            self.assertNotIn(word, said)
+            self.assertNotIn(word, calls)
+        if not ok:
+            left = self.file(SETTINGS).read_text() if self.file(SETTINGS).exists() else None
+            self.assertEqual(left, after or before, "a refusal writes nothing")
+        return said
+
+    def test_starting_lists_the_checking_account_alone_and_only_once(self):
+        self.run_it("start")
+        self.assertEqual(self.now(), {"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": CHECK})
+        self.assertIn("already", self.run_it("start", ok=False))
+
+    def test_adding_keeps_everything_else_there(self):
+        self.have(CHECK, OTHER="kept")
+        self.run_it("add", ANN + "\n")
+        self.assertEqual(self.now(), {"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": f"{CHECK},{ANN}", "OTHER": "kept"})
+        self.assertIn("already", self.run_it("add", ANN.upper(), ok=False))
+
+    def test_adding_after_nobody_makes_a_list_the_api_takes(self):
+        self.have(CHECK)
+        self.run_it("close")
+        self.assertEqual(self.now()["FAMILY_MCP_ALLOWED"], "nobody")
+        self.run_it("add", ANN)
+        self.assertEqual(self.now()["FAMILY_MCP_ALLOWED"], ANN)
+
+    def test_removing_takes_that_person_off_however_the_list_is_written(self):
+        self.have(f"{CHECK}, {ANN};\n{BO}")
+        self.run_it("remove", BO.lower())
+        self.assertEqual(self.now()["FAMILY_MCP_ALLOWED"], f"{CHECK},{ANN}")
+        self.run_it("remove", ANN)
+        self.run_it("remove", CHECK)
+        self.assertEqual(self.now()["FAMILY_MCP_ALLOWED"], "nobody")
+
+    def test_removing_someone_who_is_not_there_says_so_and_fails(self):
+        self.have(CHECK)
+        self.assertIn("NOT ON THE LIST", self.run_it("remove", ANN, ok=False))
+
+    def test_a_mistyped_address_writes_nothing(self):
+        self.have(CHECK)
+        for typed in ("", "ann", "ann@example", "a@example.com,b@example.com", "nobody"):
+            self.run_it("add", typed + "\n", ok=False)
+
+    def test_the_new_secret_keeps_the_list_and_a_bad_one_writes_nothing(self):
+        self.have(f"{CHECK},{ANN}")
+        self.put("workers-stage/family-mcp", {"FAMILY_SERVICE_SECRET": NEW})
+        self.run_it("secret")
+        self.assertEqual(self.now(), {"FAMILY_SERVICE_SECRET": NEW, "FAMILY_MCP_ALLOWED": f"{CHECK},{ANN}"})
+        for bad in ({"FAMILY_SERVICE_SECRET": ""}, {}, "null", "DENIED", {"FAMILY_SERVICE_SECRET": "null"}):
+            self.put("workers-stage/family-mcp", bad)
+            self.run_it("secret", ok=False)
+
+    def test_the_checking_account_comes_back_after_everyone_was_turned_out(self):
+        self.have(f"{CHECK},{ANN}")
+        self.run_it("close")
+        self.run_it("check")
+        self.assertEqual(self.now()["FAMILY_MCP_ALLOWED"], CHECK)
+        self.assertIn("already", self.run_it("check", ok=False))
+
+    def test_somebody_elses_change_in_between_is_never_undone(self):
+        for command, typed in (("add", BO), ("remove", ANN), ("close", ""), ("secret", "")):
+            self.have(f"{CHECK},{ANN}")
+            theirs = json.dumps({"FAMILY_SERVICE_SECRET": SECRET, "FAMILY_MCP_ALLOWED": CHECK})
+            said = self.run_it(command, typed, ok=False, MEANWHILE=theirs, after=json.dumps({"value": theirs, "version": "theirs"}))
+            self.assertIn("NOTHING WAS CHANGED", said, command)
+
+    def test_a_missing_or_blank_list_is_a_mistake_and_not_an_empty_one(self):
+        for blank in ({}, {"FAMILY_MCP_ALLOWED": " "}, {"FAMILY_MCP_ALLOWED": ","}, {"FAMILY_MCP_ALLOWED": None}):
+            self.put(SETTINGS, {"FAMILY_SERVICE_SECRET": SECRET, **blank})
+            for command in ("add", "remove", "check", "secret"):
+                self.assertIn("no list", self.run_it(command, ANN, ok=False), command)
+        self.run_it("close")
+        self.assertEqual(self.now()["FAMILY_MCP_ALLOWED"], "nobody")
+
+    def test_a_list_with_a_bad_entry_is_not_written_again(self):
+        self.have(f"{CHECK},somebody")
+        for command, typed in (("add", ANN), ("remove", CHECK), ("secret", "")):
+            self.assertIn("not an address", self.run_it(command, typed, ok=False), command)
+
+    def test_every_command_but_start_needs_settings(self):
+        for command in ("add", "remove", "close", "check", "secret"):
+            self.assertIn("start first", self.run_it(command, ANN, ok=False), command)
+
+    def test_settings_that_cannot_be_read_are_never_started_anew(self):
+        self.put(SETTINGS, "DENIED")
+        for command in ("start", "add", "remove", "close", "check", "secret"):
+            path = self.file(SETTINGS)
+            env = {"PATH": f"{self.root}:{os.environ['PATH']}", "FAKE": str(self.root), "HOME": str(self.root)}
+            before = path.read_text()
+            done = subprocess.run([sys.executable, "-B", str(SCRIPT), command], input=ANN, capture_output=True, text=True, env=env)
+            self.assertEqual((done.returncode, path.read_text()), (1, before), command)
+            self.assertIn("AccessDenied", done.stderr)
+        # A container that is not there is not one that is empty.
+        self.file(SETTINGS).unlink()
+        self.assertIn("ResourceNotFound", self.run_it("start", ok=False, CONTAINER="no"))
+
+    def test_a_write_that_fails_says_nothing_of_what_was_in_it(self):
+        self.assertIn("AccessDenied", self.run_it("start", ok=False, REFUSE="put-secret-value"))
+        self.have(f"{CHECK},{ANN}")
+        for refused in ("put-secret-value", "update-secret-version-stage"):
+            self.assertIn("AccessDenied", self.run_it("add", BO, ok=False, REFUSE=refused))
+
+    def test_a_secret_that_is_not_what_it_should_be_is_not_repeated(self):
+        self.have(CHECK)
+        self.put("workers-stage/family-mcp", "not-json-but-private")
+        self.assertIn("does not hold", self.run_it("secret", ok=False, private=("not-json-but-private",)))
+
+    def test_at_a_terminal_an_address_is_asked_for_twice_and_never_shown(self):
+        spec = importlib.util.spec_from_file_location("listing", SCRIPT)
+        listing = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(listing)
+        with mock.patch.object(listing.sys, "stdin", mock.Mock(isatty=lambda: True)):
+            for said, right in (([ANN, ANN], True), ([ANN, "ann@exmaple.com"], False)):
+                with mock.patch.object(listing.getpass, "getpass", side_effect=said):
+                    if right:
+                        self.assertEqual(listing.address(twice=True), ANN)
+                    else:
+                        with self.assertRaisesRegex(listing.Stop, "not the same"):
+                            listing.address(twice=True)
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)
