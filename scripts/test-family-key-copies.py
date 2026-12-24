@@ -173,7 +173,11 @@ class KeyCopiesTests(unittest.TestCase):
                 self.assertEqual(self.guard(who, action, BUCKET), want, (who, action))
             for action in ("logs:DeleteLogGroup", "logs:DeleteLogStream", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
                            "logs:AssociateKmsKey", "logs:PutDataProtectionPolicy", "logs:PutTransformer"):
-                self.assertEqual(self.guard(who, action, f"{LOG}:*"), want, (who, action))
+                # the minute's, and those out of which the alarms get their numbers
+                for log in (LOG, f"{LOG}:*", *(f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-key-copies-{f}{end}"
+                                              for f in ("watch", "purge") for end in ("", ":*", ":log-stream:x"))):
+                    self.assertEqual(self.guard(who, action, log), want, (who, action, log))
+                self.assertEqual(self.guard(who, action, f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/example:*"), "NoGrant")
             self.assertEqual(self.guard(who, "logs:PutAccountPolicy", "*"), want, who)
             for role in (COPIER, PURGE, WATCH, RESTORE):
                 for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole", "iam:PassRole", "iam:CreateRole"):
@@ -185,7 +189,9 @@ class KeyCopiesTests(unittest.TestCase):
             self.assertEqual(self.guard(who, "s3:PutObject", "arn:aws:s3:::example/x"), "NoGrant")
             self.assertEqual(self.guard(who, "iam:PutRolePolicy", BROKER), "NoGrant")
             self.assertEqual(self.guard(who, "logs:PutLogEvents", f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:example:log-stream:x"), "NoGrant")
-        self.assertLessEqual(self.r["size"], 5120)
+        # as long as it is in the account: staging's administering role has a longer name than the one here
+        longer = len("OrganizationAccountAccessRole") - len(ADMIN.split("/")[-1])
+        self.assertLessEqual(self.r["size"] + longer * json.dumps(self.r["guard_policy"]).count(ADMIN), 5120)
 
     def test_the_purge_deletes_and_can_read_nothing(self):
         mine = self.r["functions"]["purge"]
