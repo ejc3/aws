@@ -52,6 +52,28 @@ class HandOutTests(unittest.TestCase):
         self.assertIn("WRONG CODE", self.account.messages[-1])
         self.refused(self.account.ask(code), "spent")
 
+    def test_every_message_of_both_functions_begins_the_same(self):
+        # modules/family-alerts passes to Telegram only what begins so
+        code = self.account.approve()
+        was, self.account.statement = self.account.statement, None
+        self.account.ask("ABCDEFGW")  # refused
+        self.account.statement = was
+        other = self.account.approve(task=OTHER)
+        self.account.ask(other)  # a wrong code
+        self.account.ask(code)  # spent
+        self.account.approve()
+        self.account.ask(self.account.approve(restore="r_two"), now=NOW + 900)  # ended
+        self.account.ask(self.account.approve(restore="r_three"))  # handed out
+        self.account.owner({"op": "withdraw", "program": "runner", "definition": DEFINITION, "digest": DIGEST})
+        with self.assertRaises(Exception):
+            self.account.approve()  # refused
+        said = "\n---\n".join(self.account.messages)
+        for words in ("was accepted", "approve this only", "REFUSED", "WRONG CODE", "spent", "ended", "being handed out", "withdrawn",
+                      "was refused"):
+            self.assertIn(words, said)
+        for message in self.account.messages:
+            self.assertTrue(message.startswith("Family recovery key (stage): "), message)
+
     def test_a_later_approval_replaces_the_earlier_one(self):
         first = self.account.approve(now=NOW - 60)
         second = self.account.approve(now=NOW)
