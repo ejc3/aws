@@ -260,7 +260,11 @@ resource "aws_iam_role_policy" "image" {
         Condition = { ArnEquals = { "ecs:cluster" = local.cluster } }
       },
       {
-        Effect    = "Allow", Action = "iam:PassRole", Resource = [var.writer_role_arn, local.execution_role]
+        Effect    = "Allow", Action = "iam:PassRole", Resource = var.writer_role_arn
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      },
+      {
+        Effect    = "Allow", Action = "iam:PassRole", Resource = local.execution_role
         Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
       },
       {

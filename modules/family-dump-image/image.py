@@ -111,9 +111,16 @@ class Image:
         # it may just have been given the next one, which isn't noted yet
         if has != given["target"] and not (now["phase"] == "passed" and has == now["target"]):
             return True
-        number = lambda arn: int(arn.rsplit(":", 1)[1])
-        # the newest made here is one of these two, whatever became of it
-        return number(self.newest()["taskDefinitionArn"]) > max(number(given["target"]), number(now["target"]))
+        # what it was given, or is just being given, may lack what the stack has changed since: also if one was made here from that and failed
+        return self.stack(self.newest()["taskDefinitionArn"], now) > (now["stack"] if has == now["target"] else given["stack"])
+
+    @staticmethod
+    def stack(arn, now):
+        """The number of the stack's own revision that this one has its settings from: itself, unless it was made here."""
+        for made in (now, (now or {}).get("given")):
+            if made and arn == made["target"]:
+                return int(made["stack"])
+        return int(arn.rsplit(":", 1)[1])
 
     def look(self, now):
         strayed = self.strayed(now)
@@ -127,13 +134,17 @@ class Image:
     def start(self, event, now):
         commit, digest = event["commit"], event["digest"]
         proved = self.proof(commit, digest)
+        schedule = self.schedule()
+        # An earlier run gave the schedule its task, and its answer or its note got lost. That is noted first: else an older program than the
+        # one in the schedule would pass for a newer one below, and this run's entry would write over the only trace of it.
+        if now and now["phase"] == "passed" and schedule["Target"]["EcsParameters"]["TaskDefinitionArn"] == now["target"]:
+            self.finish(now)
         accepted = (now or {}).get("accepted_stage_run", 0)
         if proved < accepted:
             if not self.strayed(now):
                 return {"answer": "kept", "why": "a newer release's program is in use"}
             commit, digest = now["given"]["commit"], now["given"]["digest"]  # that one goes back into the schedule, not the one asked for
             proved = self.proof(commit, digest)
-        schedule = self.schedule()
         if schedule.get("State") != "ENABLED":
             return {"answer": "off", "why": OFF}
         before = schedule["Target"]["EcsParameters"]["TaskDefinitionArn"]
@@ -142,6 +153,7 @@ class Image:
         config = only(TASK_FIELDS, TASK_ANSWERS, definition)
         image = f"{self.repository}@{digest}"
         target = definition["taskDefinitionArn"]
+        stack = self.stack(target, now)
         if config["containerDefinitions"][0]["image"] != image:
             config["containerDefinitions"][0]["image"] = image
             target = self.ecs.register_task_definition(**config, tags=[
@@ -150,7 +162,7 @@ class Image:
             self.revision(target)
         record = {
             "name": NAME, "run_number": event["run_number"], "asked": [event["commit"], event["digest"]], "commit": commit, "digest": digest, "stage_run": proved,
-            "accepted_stage_run": accepted, "copied": (now or {}).get("copied", 0), "given": (now or {}).get("given"), "before": before, "target": target, "version": (now or {}).get("version", 0),
+            "accepted_stage_run": accepted, "copied": (now or {}).get("copied", 0), "given": (now or {}).get("given"), "before": before, "target": target, "stack": stack, "version": (now or {}).get("version", 0),
         }
         self.save(record, "prepared")
         return self.check(record)
@@ -233,7 +245,7 @@ class Image:
             parameters["TaskDefinitionArn"] = record["target"]
             self.scheduler.update_schedule(**schedule)
         record["accepted_stage_run"] = record["stage_run"]
-        record["given"] = {key: record[key] for key in ("target", "commit", "digest")}
+        record["given"] = {key: record[key] for key in ("target", "stack", "commit", "digest")}
         if self.clock() - int(record["copied"]) < DAY:
             record["copy"] = "one was started today already"
             self.save(record, "set")

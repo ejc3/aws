@@ -270,6 +270,54 @@ class Tests(unittest.TestCase):
         self.aws.exit = 1
         self.assertEqual((self.start(TWO, 2), self.finish(2), self.look()), ("checking", "failed", "fine"))
 
+    def test_a_failed_check_hides_no_change_of_the_stack_s(self):
+        self.start(ONE, 1)
+        self.finish(1)
+        self.aws.definitions[TASKS + "3"] = {**copy.deepcopy(self.aws.definitions[TASKS + "1"]), "taskDefinitionArn": TASKS + "3", "memory": "2048"}
+        self.aws.exit = 1
+        for which, run in ((TWO, 2), (TWO, 3), (ONE, 4)):  # each registers one of its own over the stack's, or takes the last one
+            self.assertEqual((self.start(which, run), self.finish(run), self.look()), ("checking", "failed", "strayed"))
+        self.aws.exit = 0
+        self.assertEqual((self.start(ONE, 5), self.finish(5), self.look()), ("checking", "set", "fine"))
+        self.assertEqual(self.aws.definitions[self.aws.task]["memory"], "2048")
+        self.aws.exit = 1  # and from here on it is no news any more
+        self.assertEqual((self.start(TWO, 6), self.finish(6), self.look()), ("checking", "failed", "fine"))
+
+    def test_an_image_whose_giving_was_not_noted_still_counts_as_the_newest(self):
+        def interrupted(how):
+            """TWO is in the schedule, and the journal still says ONE."""
+            self.setUp()
+            self.start(ONE, 1)
+            self.finish(1)
+            self.start(TWO, 2)
+            real = self.aws.put_item
+
+            def put_item(Item, **more):
+                if Item["phase"] in ("copying", "set"):
+                    raise TimeoutError("not written")
+                real(Item=Item, **more)
+
+            if how == "the answer":
+                self.aws.lost = "update"
+            else:
+                self.aws.put_item = put_item
+            with self.assertRaises(TimeoutError):
+                self.finish(2)
+            self.aws.put_item = real
+            self.assertEqual((self.aws.item["phase"], self.aws.task, self.aws.item["given"]["commit"]), ("passed", TASKS + "3", ONE[0]))
+
+        for how in ("the answer", "the note"):
+            with self.subTest(how):
+                interrupted(how)
+                self.assertEqual((self.start(ONE, 3), self.aws.task, self.look()), ("kept", TASKS + "3", "fine"))
+                self.assertEqual((int(self.aws.item["accepted_stage_run"]), self.aws.item["given"]["commit"]), (200, TWO[0]))
+                self.stray()  # it is noted for good: also if the schedule is made anew after that, the newer one comes back
+                self.assertEqual((self.start(ONE, 4), self.finish(4)), ("checking", "set"))
+                self.assertEqual(self.aws.definitions[self.aws.task]["containerDefinitions"][0]["image"], f"{REPO}@{TWO[1]}")
+                interrupted(how)
+                self.assertEqual((self.start(THREE, 3), self.finish(3), self.look()), ("checking", "set", "fine"))  # a newer one goes on as ever
+                self.assertEqual(int(self.aws.item["accepted_stage_run"]), 300)
+
     def test_an_old_run_says_that_it_can_t_put_it_right(self):
         self.start(ONE, 1)
         self.finish(1)
