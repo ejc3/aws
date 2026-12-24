@@ -325,8 +325,6 @@ class RecoveryKeyTests(unittest.TestCase):
                                      ("events:DisableRule", started), ("events:DeleteRule", started), ("events:PutRule", started), ("events:RemoveTargets", started)):
                 self.assertEqual(decide(rule, who, action, resource=resource), "Deny", (who, action))
                 self.assertEqual(decide(rule, who, action, resource=resource.replace("recovery", "other")), "NoGrant")
-            self.assertEqual(decide(rule, who, "cloudwatch:PutMetricData", extra={"cloudwatch:namespace": "Family/RecoveryKey"}), "Deny", who)
-            self.assertEqual(decide(rule, who, "cloudwatch:PutMetricData", extra={"cloudwatch:namespace": "Family/Backup"}), "NoGrant")
         self.assertEqual(decide(rule, CHECK, "ssm:PutParameter", resource=READY), "Deny")  # its right to take the statement away works only without the rules
         log = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-recovery-handout:*"
         self.assertEqual((decide(self.r["check_policy"], CHECK, "logs:PutRetentionPolicy", resource=log), decide(rule, CHECK, "logs:PutRetentionPolicy", resource=log)), ("Allow", "Deny"))
@@ -371,6 +369,10 @@ class RecoveryKeyTests(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r'^  alarm_name\s+= "(.*)"$', text, re.M)), ["${local.roles.check}-${each.key}", "${local.roles.check}-silent", "${local.roles[each.key]}-refused"])
         alarms = {"approver-refused", "handout-refused", "check-silent", *(f"check-{key}" for key in re.findall(r"^    (\w+)\s+= \{ metric = ", text, re.M))}
         self.assertEqual(alarms, set(delivery.RECOVERY_KEY))
+        # that nobody looks is told by Lambda's own numbers, which nobody else can write
+        silent = text[text.index('"check_silent"'):]
+        self.assertIn('namespace   = "AWS/Lambda"', silent)
+        self.assertNotIn("Family/RecoveryKey", silent)
         for environment in ("stage", "prod"):
             self.assertLessEqual({f"family-{environment}-recovery-{name}" for name in alarms}, set(delivery.CATEGORIES))
 

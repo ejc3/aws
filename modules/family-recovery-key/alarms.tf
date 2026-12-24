@@ -66,20 +66,35 @@ resource "aws_cloudwatch_metric_alarm" "check" {
   tags                = local.tags
 }
 
+# From Lambda's own numbers, which nobody else can write: whoever may write a log line could make up one of the look's.
 resource "aws_cloudwatch_metric_alarm" "check_silent" {
   provider            = aws.copies
   alarm_name          = "${local.roles.check}-silent"
   alarm_description   = "Nobody has looked for 3 hours whether the rules on Family's recovery key hold, or each look failed."
-  namespace           = "Family/RecoveryKey"
-  metric_name         = "RulesOff" # how often it was said, not what
-  dimensions          = { Environment = local.settings.ENVIRONMENT }
-  statistic           = "SampleCount"
-  period              = 10800
-  evaluation_periods  = 1
   comparison_operator = "LessThanThreshold"
   threshold           = 1
+  evaluation_periods  = 1
   treat_missing_data  = "breaching"
   alarm_actions       = [var.alarm_topic_arn]
   ok_actions          = [var.alarm_topic_arn]
   tags                = local.tags
+  metric_query {
+    id          = "clean"
+    expression  = "FILL(runs, 0) - FILL(errors, 0)"
+    label       = "Clean runs"
+    return_data = true
+  }
+  dynamic "metric_query" {
+    for_each = { runs = "Invocations", errors = "Errors" }
+    content {
+      id = metric_query.key
+      metric {
+        namespace   = "AWS/Lambda"
+        metric_name = metric_query.value
+        dimensions  = { FunctionName = aws_lambda_function.function["check"].function_name }
+        period      = 10800
+        stat        = "Sum"
+      }
+    }
+  }
 }

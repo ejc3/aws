@@ -457,14 +457,6 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = [for f in local.functions : local.role_arns[f]] } }
       },
       {
-        # A number from somebody else would keep the alarm quiet that nobody looks. The look prints its own, which needs no such right.
-        Sid       = "NobodyElseReportsForIt"
-        Effect    = "Deny"
-        Action    = "cloudwatch:PutMetricData"
-        Resource  = "*"
-        Condition = { StringEquals = { "cloudwatch:namespace" = "Family/RecoveryKey" } }
-      },
-      {
         # The hourly look, what starts it, and the alarms on it and on a refused try.
         Sid    = "TheHourlyLookStays"
         Effect = "Deny"
