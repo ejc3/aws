@@ -1278,6 +1278,15 @@ resource "aws_ssm_document" "security_sessions_west2" {
   tags            = { Managed = "terraform" }
 }
 
+resource "aws_ssm_document" "security_sessions_ohio" {
+  provider        = aws.ohio
+  name            = "SSM-SessionManagerRunShell"
+  document_type   = "Session"
+  document_format = "JSON"
+  content         = replace(aws_ssm_document.security_sessions_main.content, "sessions/us-west-1", "sessions/us-east-2")
+  tags            = { Managed = "terraform" }
+}
+
 resource "aws_iam_role_policy" "security_session_logs" {
   for_each = merge(
     {
