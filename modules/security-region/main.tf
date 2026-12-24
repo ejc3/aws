@@ -20,14 +20,15 @@ variable "extra_daily_resource_types" {
   type    = list(string)
   default = []
 }
-# false: no EventBridge forwarding (no rules, targets or DLQ). The Dolphin account uses it: nothing there may write into
-# the admin account, so its findings reach the admin account as GuardDuty and Security Hub administrator instead.
+
 variable "watched_role_arns" {
   type        = list(string)
   default     = []
   description = "Roles that have one narrow job: every management call one of them makes, allowed or refused, is forwarded."
 }
 
+# false: no EventBridge forwarding (no rules, targets or DLQ). The Dolphin account uses it: nothing there may write into
+# the admin account, so its findings reach the admin account as GuardDuty and Security Hub administrator instead.
 variable "forward_findings" {
   type    = bool
   default = true
@@ -244,6 +245,8 @@ resource "aws_cloudwatch_event_target" "watched_role" {
   target_id = "central-security-alerts"
   arn       = var.central_event_bus_arn
   role_arn  = var.forwarding_role_arn
+  dead_letter_config { arn = aws_sqs_queue.delivery_failures[0].arn }
+  depends_on = [aws_sqs_queue_policy.delivery_failures]
 }
 
 resource "aws_cloudwatch_event_target" "central" {
@@ -279,7 +282,7 @@ resource "aws_sqs_queue_policy" "delivery_failures" {
         Principal = { Service = "events.amazonaws.com" }
         Action    = "sqs:SendMessage"
         Resource  = aws_sqs_queue.delivery_failures[0].arn
-        Condition = { ArnEquals = { "aws:SourceArn" = [for rule in aws_cloudwatch_event_rule.findings : rule.arn] } }
+        Condition = { ArnEquals = { "aws:SourceArn" = concat([for rule in aws_cloudwatch_event_rule.findings : rule.arn], aws_cloudwatch_event_rule.watched_role[*].arn) } }
       },
       {
         Effect    = "Deny"

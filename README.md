@@ -479,8 +479,13 @@ the domain's verification as a recipient, because its mail is still in Amazon's 
    appears, say so: the check verifies SES's own header and the sender itself. See that the alarm's message reached the
    owner, not only that the alarm changed state: it crosses from dev-staging to the main topic.
 
+**The watch on the reader** (`security-forward-watched-role`): after the apply, put a sample event through `aws events
+test-event-pattern` with the rule's own pattern: an AssumedRole session whose `sessionIssuer.arn` is the reader's matches,
+another role's doesn't. The whole path to the owner is proved only by the role's first real call.
+
 **Alerts to expect from the apply:** Access Analyzer will most likely report the reader role as trusted from outside, and
-dev-staging forwards its findings and `PutRolePolicy` calls to the owner's alerts. They are this change; don't silence them
+dev-staging forwards its findings, `PutRolePolicy` calls and the `UpdateAssumeRolePolicy` on `security-findings-forward`
+(the watch on the reader needs it) to the owner's alerts. They are this change; don't silence them
 broadly.
 
 ### Family staging identity

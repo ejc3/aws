@@ -300,7 +300,6 @@ resource "aws_s3_bucket_policy" "mail" {
 
 # The reader ------------------------------------------------------------------------------------------------------------
 
-# TRUST: one workflow file on main, in one GitHub environment, for an hour at a time.
 # The most the role can ever do, whatever is added to it later or granted to it elsewhere: these three calls on this
 # bucket. Denied outright, not merely left out, so that no resource's own policy can add to it.
 resource "aws_iam_policy" "reader_most" {
@@ -317,6 +316,7 @@ resource "aws_iam_policy" "reader_most" {
   tags = local.tags
 }
 
+# TRUST: one workflow file on main, in one GitHub environment, for an hour at a time.
 resource "aws_iam_role" "reader" {
   permissions_boundary = aws_iam_policy.reader_most.arn
   name                 = "${var.name}-reader"
