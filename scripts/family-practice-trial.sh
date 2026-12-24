@@ -52,10 +52,48 @@ jq -e '.answered' <<<"$LINE" >/dev/null || stop "1. AWS didn't answer the task: 
 echo "1. a task's session is named after the task: $(jq -r 'if .sessionIsTheTask and .roleIsTheTrials then "YES" else "NO" end' <<<"$LINE")"
 
 [[ "$AGENT" == RUNNING ]] || stop "2. the terminal's agent didn't come up"
-inside() { there ecs execute-command --cluster $NAME --task "$TASK" --container trial --interactive --command "$1" </dev/null 2>&1 || true; }
+# AWS's plugin ends a session at once if nobody can type into it. So it gets a real terminal, for a minute and a half at most.
+TERMINAL='
+import os, pty, select, signal, sys, time
+child, end = pty.fork()
+if child == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+until, said = time.monotonic() + 90, b""
+while time.monotonic() < until:
+    if select.select([end], [], [], 1)[0]:
+        try:
+            part = os.read(end, 65536)
+        except OSError:
+            part = b""
+        if not part:
+            break
+        said += part
+else:
+    os.kill(child, signal.SIGKILL)
+sys.stdout.write(said.decode(errors="replace"))
+'
+inside() (
+  export AWS_ACCESS_KEY_ID="$ID" AWS_SECRET_ACCESS_KEY="$SECRET" AWS_SESSION_TOKEN="$TOKEN"
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE
+  python3 -I -c "$TERMINAL" aws ecs execute-command --cluster $NAME --task "$TASK" --container trial --interactive --command "$1" --region us-west-1
+)
+# Only what was seen is an answer. A connection that failed is none.
+GONE='[Nn]o such file or directory|executable file not found'
 SAID=$(inside "/nodejs/bin/node --version")
-[[ "$SAID" =~ v24\.[0-9]+\.[0-9]+ ]] || { echo "2. a program opens in a container without a shell: NO"; stop "so whether a shell opens can't be told"; }
-echo "2. a program opens in a container without a shell: YES"
-# A shell there would work out the sum. An error that repeats the command doesn't.
+if [[ "$SAID" =~ v24\.[0-9]+\.[0-9]+ ]]; then
+  echo "2. a program opens in a container without a shell: YES"
+elif [[ "$SAID" =~ $GONE ]]; then
+  echo "2. a program opens in a container without a shell: NO"
+  stop "so whether a shell opens can't be told"
+else
+  stop "2. no answer: the terminal didn't connect. Run it again"
+fi
+# A shell there would work out the sum.
 SAID=$(inside "/bin/sh -c 'echo there-is-a-shell-\$((40 + 2))'")
-echo "3. and no shell does: $([[ "$SAID" == *there-is-a-shell-42* ]] && echo NO || echo YES)"
+if [[ "$SAID" == *there-is-a-shell-42* ]]; then
+  echo "3. and no shell does: NO"
+elif [[ "$SAID" =~ $GONE ]]; then
+  echo "3. and no shell does: YES"
+else
+  stop "3. no answer: the terminal didn't connect. Run it again"
+fi

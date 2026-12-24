@@ -32,10 +32,10 @@ elif does == "ecs wait": sys.exit(255 if os.environ.get("DOWN") else 0)
 elif does == "logs get-log-events": print(os.environ["LINE"])
 elif does == "ecs describe-tasks": print(os.environ.get("AGENT", "RUNNING"))
 elif does == "ecs execute-command":
+    if not (os.isatty(0) and os.isatty(1)): sys.exit("Cannot perform start session: EOF")  # as AWS's plugin does
     said = a[a.index("--command") + 1]
     if said.endswith("--version"): print("Starting session\n" + os.environ.get("NODE", "v24.1.0"))
-    elif os.environ.get("SHELL_THERE"): print("there-is-a-shell-42")
-    else: sys.exit("no such file: " + said)
+    else: print({"shell": "there-is-a-shell-42", "lost": "TargetNotConnected: " + said}.get(os.environ.get("SHELL_IS"), "Unable to start command: fork/exec /bin/sh: no such file or directory"))
 elif does != "ecs stop-task": sys.exit("not expected: " + does)
 """
 
@@ -78,11 +78,11 @@ class Script(unittest.TestCase):
         self.assertEqual(self.run_it()[:2], (0, [("1", "YES"), ("2", "YES"), ("3", "YES")]))
         self.assertEqual(self.run_it({**YES, "sessionIsTheTask": False})[1][0], ("1", "NO"))
         self.assertEqual(self.run_it({**YES, "roleIsTheTrials": False})[1][0], ("1", "NO"))
-        self.assertEqual(self.run_it(NODE="error")[1], [("1", "YES"), ("2", "NO")])  # and nothing about a shell
-        self.assertEqual(self.run_it(SHELL_THERE="1")[1][2], ("3", "NO"))
+        self.assertEqual(self.run_it(NODE="fork/exec: no such file or directory")[1], [("1", "YES"), ("2", "NO")])  # and nothing about a shell
+        self.assertEqual(self.run_it(SHELL_IS="shell")[1][2], ("3", "NO"))
 
     def test_what_it_could_not_see_is_no_answer(self):
-        for more, answers in ((dict(line={"answered": False, "why": "sts said 403"}), 0), (dict(line=None), 0), (dict(DOWN="1"), 0), (dict(NONE="1"), 0), (dict(AGENT="PENDING"), 1),
+        for more, answers in ((dict(line={"answered": False, "why": "sts said 403"}), 0), (dict(line=None), 0), (dict(DOWN="1"), 0), (dict(NONE="1"), 0), (dict(AGENT="PENDING"), 1), (dict(NODE="a dropped line"), 1), (dict(SHELL_IS="lost"), 2),
                               (dict(SESSION="None\tNone\tNone"), 0), (dict(how=None), 0), (dict(plugin=False), 0)):
             code, seen, _ = self.run_it(**more)
             self.assertNotEqual(code, 0, more)
