@@ -270,18 +270,19 @@ class RecoveryKeyTests(unittest.TestCase):
     def test_staging_is_off_by_default(self):
         wiring = (ROOT / "family-recovery-key.tf").read_text()
         self.assertRegex(wiring, r'variable "family_recovery_key_stage_enabled" \{\s+type\s+= bool\s+default\s+= false')
-        self.assertRegex(wiring, r'variable "family_recovery_key_stage_rules_on" \{\s+type\s+= bool\s+default\s+= true')
+        self.assertRegex(wiring, r'variable "family_recovery_key_stage_rules_on" \{\s+type\s+= bool\s+default\s+= false')
         code = "\n".join(line for line in wiring.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotRegex(code, r"module\.family_(prod|backup)")
 
 
 
 class SwitchedOn(unittest.TestCase):
-    """Decided on 2026-12-24: no environment has this key before a person's approval names one run of a restore, and the function hands
+    """Decided on 2026-12-24: no environment has this key before a person's approval names one run of a restore, and a second function hands
     the session to that run alone, once. While that isn't here with its refusals proved, a switch that is on fails this."""
 
-    # That a restore's task can't approve its own run is AWS's to refuse, by who calls. So it is proved on the rules themselves, here.
-    BY_THE_RULES = "test_aws_refuses_a_restores_task_an_approval"
+    # That a restore's task can't approve its own run, and that what hands out can't write an approval, is AWS's to refuse, by who calls. So it is
+    # proved on the rules themselves, here.
+    BY_THE_RULES = ("test_aws_refuses_a_restores_task_an_approval", "test_aws_refuses_what_hands_out_a_new_approval")
     REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused")
 
     @staticmethod
@@ -293,28 +294,28 @@ class SwitchedOn(unittest.TestCase):
             if re.search(r'^  source\s+= "\./modules/family-recovery-key"$', body, re.M):
                 by = re.search(r"^  for_each = \{ for k, v in module\.\w+ : k => v if var\.(\w+) \}$", body, re.M)
                 off = by and re.search(r'^variable "%s" \{\n  type\s+= bool\n  default\s+= false\b' % by[1], text, re.M)
-                held = by and re.search(r'^variable "%s" \{\n(?:.*\n)*?    condition     = !var\.%s \|\| !strcontains\(file\("\$\{path\.root\}/modules/family-recovery-key/approver\.py"\), "def take\("\)$' % (by[1], by[1]), text, re.M)
+                held = by and re.search(r'^variable "%s" \{\n(?:.*\n)*?    condition     = !var\.%s \|\| !strcontains\(file\("\$\{path\.root\}/modules/family-recovery-key/approver\.py"\), "assume_role"\)$' % (by[1], by[1]), text, re.M)
                 found[name] = not (off and held)
         return found
 
     @classmethod
     def missing(cls, root):
         """What is still to be built or proved before a switch may be on."""
-        module, lacks = root / "modules/family-recovery-key", []
-        code = (module / "approver.py").read_text()
-        if "def take(" in code or '"take"' in code:
-            lacks.append("the approval function no longer gives a session to whoever holds an approval's id")
-        tests = module / "tests/test_approver.py"
-        ran = subprocess.run([sys.executable, "-S", "-B", str(tests), "-v"], capture_output=True, text=True, timeout=120) if tests.exists() else None
-        for name in cls.REFUSALS:
-            if not (ran and ran.returncode == 0 and re.search(rf"^{name} .*\.\.\. ok$", ran.stderr, re.M)):
-                lacks.append(f"tests/test_approver.py: {name}")
+        lacks, workflow = [], (root / ".github/workflows/drift.yml").read_text()
+        if "assume_role" in (root / "modules/family-recovery-key/approver.py").read_text():
+            lacks.append("what approves can't take the restore's role itself")
+
+        def proved(file, *only):
+            """The tests of a file that really ran and passed. One that CI doesn't run proves nothing, and neither does a file with a failure."""
+            if not file.exists() or file.relative_to(root).as_posix() not in workflow:
+                return set()
+            ran = subprocess.run([sys.executable, "-S", "-B", str(file), "-v", *only], capture_output=True, text=True, timeout=120)
+            return set(re.findall(r"^(\w+) .*\.\.\. ok$", ran.stderr, re.M)) if ran.returncode == 0 else set()
+
+        have = set().union(*(proved(file) for file in sorted((root / "modules/family-recovery-key/tests").glob("test_*.py"))))
+        lacks += [f"modules/family-recovery-key/tests: {name}" for name in cls.REFUSALS if name not in have]
         rules = root / "scripts/test-family-recovery-key.py"
-        ran = subprocess.run([sys.executable, "-S", "-B", str(rules), f"RecoveryKeyTests.{cls.BY_THE_RULES}"], capture_output=True, text=True, timeout=120) if rules.exists() else None
-        if not (ran and ran.returncode == 0 and re.search(rf"^{cls.BY_THE_RULES} .*\.\.\. ok$", ran.stderr, re.M)):
-            lacks.append(f"scripts/test-family-recovery-key.py: {cls.BY_THE_RULES}")
-        if "modules/family-recovery-key/tests/test_approver.py" not in (root / ".github/workflows/drift.yml").read_text():
-            lacks.append("CI runs those tests")
+        lacks += [f"scripts/test-family-recovery-key.py: {name}" for name in cls.BY_THE_RULES if name not in proved(rules, f"RecoveryKeyTests.{name}")]
         return lacks
 
     def test_no_switch_is_on_before_a_session_goes_to_one_approved_run_alone(self):
@@ -322,6 +323,28 @@ class SwitchedOn(unittest.TestCase):
         self.assertIn("family_recovery_key_stage", switches)
         on = [name for name, is_on in switches.items() if is_on]
         self.assertFalse(on and self.missing(ROOT), f"{on} is on, and this is missing: {self.missing(ROOT)}")
+
+    def test_the_rules_wait_for_a_copy_that_was_opened(self):
+        """Terraform's own refusals, asked without a provider: the plan says no, also to a value that somebody gives by hand."""
+        text = (ROOT / "family-recovery-key.tf").read_text()
+        blocks = re.findall(r'^variable "\w+" \{\n.*?^\}\n', text, re.M | re.S)
+        self.assertEqual(len(blocks), 3)
+        for block in blocks:
+            self.assertRegex(block, r"default\s+= (false|null)\n")
+        on, opened, rules = ("family_recovery_key_stage_" + n for n in ("enabled", "opened", "rules_on"))
+        with tempfile.TemporaryDirectory(prefix="family-recovery-key-plan-") as tmp:
+            here = Path(tmp)
+            (here / "modules/family-recovery-key").mkdir(parents=True)
+            (here / "main.tf").write_text("".join(blocks) + "".join(f'output "{v}" {{\n  value = var.{v}\n}}\n' for v in (on, opened, rules)))
+            code = here / "modules/family-recovery-key/approver.py"
+            for source, given, fine in (("sts.assume_role()", {}, True), ("sts.assume_role()", {on: "true"}, False), ("pass", {on: "true"}, True),
+                                        ("pass", {on: "true", rules: "true"}, False), ("pass", {on: "true", opened: "yes", rules: "true"}, False),
+                                        ("pass", {on: "true", opened: "2027-01-05 #1234", rules: "true"}, True)):
+                code.write_text(source)
+                r = subprocess.run(["terraform", "plan", "-input=false", "-no-color", "-lock=false", *(f"-var={k}={v}" for k, v in given.items())], cwd=tmp, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode == 0, fine, (source, given, r.stderr[-600:]))
+                self.assertTrue(fine or "Invalid value for variable" in r.stderr, r.stderr[-600:])
+        self.assertRegex(text, r"stage = length\(module\.family_recovery_key_stage\) > 0 && var\.%s && var\.%s != null\n" % (rules, opened))
 
     def test_that_test_goes_red_for_each_thing_that_is_missing(self):
         with tempfile.TemporaryDirectory(prefix="family-recovery-key-switch-") as tmp:
@@ -333,29 +356,34 @@ class SwitchedOn(unittest.TestCase):
             (root / ".github/workflows").mkdir(parents=True)
             workflow, approver = root / ".github/workflows/drift.yml", tests.parent / "approver.py"
             now = (ROOT / "family-recovery-key.tf").read_text()
-            for text, on in ((now, "default     = true" in now.split("rules_on")[0]), (now.replace("default     = false", "default     = true", 1), True),
+            for text, on in ((now, "default     = true" in now.split('variable "family_recovery_key_stage_opened"')[0]), (now.replace("default     = false", "default     = true", 1), True),
                              (now.replace(" if var.family_recovery_key_stage_enabled", "", 1), True), (now.replace("!strcontains(", "true || !strcontains(", 1), True)):
                 (root / "family-recovery-key.tf").write_text(text)
                 self.assertEqual(self.switches(root), {"family_recovery_key_stage": on})
-            proofs = lambda names, how="pass": "import unittest\nclass RecoveryKeyTests(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main(verbosity=2)\n"
-            workflow.write_text("")
-            for code in ("def take(table): pass", 'if op == "take": pass'):
-                approver.write_text(code)
-                self.assertEqual(len(self.missing(root)), 3 + len(self.REFUSALS))
-            workflow.write_text("python3 modules/family-recovery-key/tests/test_approver.py")
+            proofs = lambda names, how="pass": "import unittest\nclass RecoveryKeyTests(unittest.TestCase):\n" + "".join(f"    def {n}(self): {how}\n" for n in names) + "unittest.main(verbosity=2, buffer=True)\n"
+            files = ["modules/family-recovery-key/tests/test_approver.py", "modules/family-recovery-key/tests/test_handout.py", "scripts/test-family-recovery-key.py"]
+            one, two = tests / "test_approver.py", tests / "test_handout.py"
+            workflow.write_text("\n".join(files))
+            approver.write_text("sts.assume_role()")
+            self.assertEqual(len(self.missing(root)), 1 + len(self.BY_THE_RULES) + len(self.REFUSALS))
+            # wherever a proof lies, all of them together
             approver.write_text("")
-            (tests / "test_approver.py").write_text(proofs(self.REFUSALS))
-            for without in ("", proofs(["test_another"]), proofs([self.BY_THE_RULES], "self.fail()"), proofs([self.BY_THE_RULES], "self.skipTest('later')")):
-                rules.write_text(without)
-                self.assertEqual(self.missing(root), [f"scripts/test-family-recovery-key.py: {self.BY_THE_RULES}"])
-            rules.write_text(proofs([self.BY_THE_RULES]))
-            for left_out in self.REFUSALS:
-                (tests / "test_approver.py").write_text(proofs(n for n in self.REFUSALS if n != left_out))
-                self.assertEqual(self.missing(root), [f"tests/test_approver.py: {left_out}"])
-            for how in ("self.fail()", "self.skipTest('later')"):
-                (tests / "test_approver.py").write_text(proofs(self.REFUSALS, how))
-                self.assertEqual(len(self.missing(root)), len(self.REFUSALS))
-            (tests / "test_approver.py").write_text(proofs(self.REFUSALS))
+            one.write_text(proofs(self.REFUSALS[:1]))
+            two.write_text(proofs(self.REFUSALS[1:]))
+            rules.write_text(proofs(self.BY_THE_RULES))
+            self.assertEqual(self.missing(root), [])
+            for file, names, says in ((two, self.REFUSALS[1:], "modules/family-recovery-key/tests"), (rules, self.BY_THE_RULES, "scripts/test-family-recovery-key.py")):
+                whole = file.read_text()
+                for left_out in names:
+                    file.write_text(proofs(n for n in names if n != left_out))
+                    self.assertEqual(self.missing(root), [f"{says}: {left_out}"])
+                for how in ("self.fail()", "self.skipTest('later')"):
+                    file.write_text(proofs(names, how))
+                    self.assertEqual(self.missing(root), [f"{says}: {name}" for name in names])
+                file.write_text(whole)
+                workflow.write_text("\n".join(f for f in files if f != file.relative_to(root).as_posix()))  # CI doesn't run it
+                self.assertEqual(self.missing(root), [f"{says}: {name}" for name in names])
+                workflow.write_text("\n".join(files))
             self.assertEqual(self.missing(root), [])
 
 
