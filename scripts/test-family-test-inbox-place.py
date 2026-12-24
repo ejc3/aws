@@ -46,8 +46,8 @@ class PlaceTests(unittest.TestCase):
 
     def test_nothing_sends_from_the_domain(self):
         [policy] = blocks(code(INBOX), 'resource "aws_sesv2_email_identity_policy"')
-        for words in ('Effect    = "Deny"', 'Action    = ["ses:SendEmail", "ses:SendRawEmail"]',
-                      '"ses:FromAddress" = "*@${local.family_stage_test_inbox.domain}"',
+        for words in ('Effect    = "Deny"', 'Action    = ["ses:SendEmail", "ses:SendRawEmail", "ses:SendTemplatedEmail", "ses:SendBulkTemplatedEmail"]',
+                      'StringNotLike = { "ses:FromAddress" = "*@${local.family_email_sender.domain}" }',
                       "arn:aws:iam::${module.family_account.account_id}:root"):
             self.assertIn(words, policy)
         self.assertNotIn('"Allow"', policy)
@@ -66,6 +66,13 @@ class PlaceTests(unittest.TestCase):
             for block in blocks(text, 'resource "aws_organizations_policy_attachment"'):
                 if "ai_services_opt_out" not in block:  # no service control policy: it refuses nothing
                     self.assertNotRegex(block, r"dev_staging|organizational_unit\.sandbox|roots\[0\]", f"{path.name}: {block}")
+
+    def test_only_the_retired_role_and_this_reader_trust_dev_staging_s_github_sign_in(self):
+        """It is the recovery account too: a new role that GitHub can take there is a decision of its own."""
+        uses = sorted((path.name, line.strip()) for path, text in FILES.items() for line in text.splitlines()
+                      if "aws_iam_openid_connect_provider.github_staging" in line)
+        self.assertEqual([(name, line.split("=")[0].strip()) for name, line in uses],
+                         [("dev-staging-bootstrap.tf", "Principal"), ("family-stage-test-inbox.tf", "oidc_provider_arn")])
 
     def test_family_s_daily_look_reads_family_s_accounts_only(self):
         [readers] = re.findall(r"^  family_watch_mail_readers = \{\n(.*?)^  \}", code(WATCH), re.M | re.S)

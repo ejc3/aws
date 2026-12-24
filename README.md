@@ -448,7 +448,9 @@ encryption in place. Then check from outside, signed out, that:
 ### Family staging's test inbox
 
 A mailbox for the check that deletes real accounts on staging (`family-stage-test-inbox.tf`, `modules/family-test-inbox`).
-It is in the dev-staging account, outside Family's accounts, which keep no copy of mail. Family's staging account holds only
+It is in the dev-staging account, outside Family's accounts, which keep no copy of mail. That account is also the recovery
+account (backup copies that can't be deleted), and the check's reader is the first working GitHub role there since CI's was
+retired; the role reads and deletes in one bucket and nothing else. Family's staging account holds only
 the domain's verification as a recipient, because its mail is still in Amazon's sandbox. One GitHub job on dolphin-labs'
 `main` reads it; mail is deleted within a day or two. `family_stage_test_inbox_enabled` turns it off.
 
@@ -465,11 +467,18 @@ the domain's verification as a recipient, because its mail is still in Amazon's 
 
 1. Ask staging for a sign-in code for a made-up address at the domain, and list the bucket: one object. If Family's task is
    refused the send (AccessDenied in its log), sandboxed SES wants the recipient's identity in its policy too: add that one
-   identity in dolphin-labs' task policy, keeping the `ses:FromAddress` condition, and nothing wider. If nothing arrives,
+   identity to the policy that sends the codes, keeping the `ses:FromAddress` condition, and nothing wider: dolphin-labs' task
+   policy today, and `family-stage-identity-mail` (`modules/family-identity-mail`) once staging signs in through the key
+   service. If nothing arrives,
    read the filter's log: "stopped" means DMARC or the sender, no line at all means the address filters.
 2. Set the function's reserved concurrency to 0, ask for another code, and list the bucket for an hour, before putting it
    back (SES may retry that message and then store it rightly). The alarm for a failed rule should go off. If an object
-   appears, say so: the check verifies SES's own header and the sender itself.
+   appears, say so: the check verifies SES's own header and the sender itself. See that the alarm's message reached the
+   owner, not only that the alarm changed state: it crosses from dev-staging to the main topic.
+
+**Alerts to expect from the apply:** Access Analyzer will most likely report the reader role as trusted from outside, and
+dev-staging forwards its findings and `PutRolePolicy` calls to the owner's alerts. They are this change; don't silence them
+broadly.
 
 ### Family staging identity
 

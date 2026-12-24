@@ -4,8 +4,10 @@
 # in as anyone does (dolphin-labs-hq/dolphin-labs#8360, a condition for production's first household:
 # dolphin-labs-hq/dolphin-labs#8192). What it holds and who may read it: modules/family-test-inbox.
 #
-# WHERE: the dev-staging account, this repository's own account for trying things (dev-staging-account.tf), not one of
-# Family's. Family's accounts keep no copy of mail (family-watch-accounts.tf, the organisation policy that also refuses
+# WHERE: the dev-staging account (dev-staging-account.tf), not one of Family's. It is this repository's account for trying
+# things AND its recovery account: it holds backup copies of the fleet that can't be deleted, and its GitHub role for CI was
+# retired (dev-staging-bootstrap.tf). The check's reader is the first working GitHub role there since. It may read and delete
+# in one bucket and nothing else, and no other role trusts that account's GitHub sign-in (the test below). Family's accounts keep no copy of mail (family-watch-accounts.tf, the organisation policy that also refuses
 # every receiving rule there), and a real person's mailbox is outside them too. The reader has no way from there into
 # Family's accounts, nor Family's anything into it.
 #
@@ -80,11 +82,12 @@ resource "aws_sesv2_email_identity_policy" "family_stage_test_inbox_no_sending" 
     Statement = [{
       Sid       = "NothingSendsFromIt"
       Effect    = "Deny"
-      Principal = { AWS = "arn:aws:iam::${module.family_account.account_id}:root" }
-      Action    = ["ses:SendEmail", "ses:SendRawEmail"]
+      Principal = { AWS = "arn:aws:iam::${module.family_account.account_id}:root" } # the whole account
+      Action    = ["ses:SendEmail", "ses:SendRawEmail", "ses:SendTemplatedEmail", "ses:SendBulkTemplatedEmail"]
       Resource  = aws_sesv2_email_identity.family_stage_test_inbox_recipient[0].arn
-      # From this domain only: SES also asks this identity about mail sent TO it, which must go on.
-      Condition = { StringLike = { "ses:FromAddress" = "*@${local.family_stage_test_inbox.domain}" } }
+      # Every From but Family's sending domain, and a send that states none. SES also asks this identity about mail sent
+      # TO it, whose From is Family's sender: that must go on.
+      Condition = { StringNotLike = { "ses:FromAddress" = "*@${local.family_email_sender.domain}" } }
     }]
   })
 }
