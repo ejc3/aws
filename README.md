@@ -328,7 +328,7 @@ python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -j
 
 It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
 which Terraform doesn't show: another policy, trust or longer session, a grant, somebody else who may take the role of the restore's task, or somebody else who gets the messages with
-the codes or may write them. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+the codes or may write them, or anything that would drop them on the way. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **Then say how things stand,** on the primary jumpbox with its own role. The hand-out and the release checks go by it, and refuse without it:
 

@@ -91,8 +91,12 @@ RULES = [f"arn:aws:events:{HERE}:rule/family-stage-restore-{tells}" for tells in
 LETS_IN = {"Effect": "Allow", "Principal": {"Service": "events.amazonaws.com"}, "Action": "sns:Publish", "Resource": TOPIC, "Condition": {"ArnEquals": {"aws:SourceArn": RULES}}}
 
 
-def topic_policy(*statements):
-    return {"Attributes": {"Policy": json.dumps({"Statement": list(statements)})}}
+KEEPS_OUT = {"Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "sns:Publish", "Resource": TOPIC, "Condition": {
+    "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}, "ArnNotEquals": {"aws:PrincipalArn": [f"{ROLES}family-stage-recovery-{name}" for name in ("approver", "handout")]}}}
+
+
+def topic_policy(*statements, **more):
+    return {"Attributes": {"Policy": json.dumps({"Statement": list(statements)}), **more}}
 
 
 def beside(**changed):
@@ -100,7 +104,8 @@ def beside(**changed):
     calls = {"list_role_policies": {"PolicyNames": ["all-it-may"]}, "list_attached_role_policies": {"AttachedPolicies": []}, "list_grants": {"Grants": []},
              "list_subscriptions_by_topic": lambda TopicArn, NextToken=None: {"Subscriptions": [PHONE]} if NextToken else {"Subscriptions": [MAIL], "NextToken": "2"},
              "get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "true"}},
-             "get_topic_attributes": topic_policy(LETS_IN), "list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC}]},
+             "get_data_protection_policy": {"DataProtectionPolicy": ""},
+             "get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT), "list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC}]},
              "get_role": lambda RoleName: RUNNER if RoleName == "family-stage-restore-keys" else {"Role": {"AssumeRolePolicyDocument": {"by": RoleName.removeprefix("family-stage-")}, "MaxSessionDuration": 3600}},
              "get_role_policy": lambda RoleName, PolicyName: {"PolicyDocument": {"may": RoleName.removeprefix("family-stage-")}}, **changed}
     return mock.Mock(spec=list(calls), **{f"{name}.{'side_effect' if isinstance(got, Exception) or callable(got) else 'return_value'}": got for name, got in calls.items()})
@@ -192,12 +197,21 @@ class CheckTests(unittest.TestCase):
     def test_whoever_else_gets_the_codes_or_writes_there_is_found(self):
         stranger = {"SubscriptionArn": f"{TOPIC}:3", "Protocol": "https", "Endpoint": "https://example.invalid"}
         said = lambda *all_: {"list_subscriptions_by_topic": {"Subscriptions": list(all_)}}
-        other = lambda **more: topic_policy({**LETS_IN, **more})
+        other = lambda **more: topic_policy({**LETS_IN, **more}, KEEPS_OUT)
+        out = lambda **more: topic_policy(LETS_IN, {**KEEPS_OUT, **more})
+        kept = lambda **more: {"get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "true", **more}}}
         for changed, words in (
                 (said(MAIL, PHONE, stranger), "3 subscriptions"), (said(MAIL), "1 subscriptions"), (said(PHONE), "1 subscriptions"), (said(MAIL, MAIL), "2 subscriptions"), (said({**MAIL, "Endpoint": "other@example.invalid"}, PHONE), "to another address"),
                 (said(MAIL, {**PHONE, "Endpoint": PHONE["Endpoint"] + "2"}), "2 subscriptions"), (said({**MAIL, "SubscriptionArn": "PendingConfirmation"}, PHONE), "the email subscription isn't confirmed"),
                 ({"get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "false"}}}, "isn't confirmed so that only a signed request ends it"),
-                ({"get_topic_attributes": topic_policy(LETS_IN, {**LETS_IN, "Principal": "*"})}, "others than its four event rules"), ({"get_topic_attributes": other(Principal={"AWS": "444455556666"})}, "others than"),
+                (kept(FilterPolicy='{"kind": ["x"]}'), "the email subscription drops messages or puts them somewhere else (FilterPolicy)"), (kept(FilterPolicy='{"kind": ["x"]}'), "the lambda subscription drops"),
+                (kept(RedrivePolicy='{"deadLetterTargetArn": "x"}'), "somewhere else (RedrivePolicy)"), (kept(ReplayPolicy='{"x": "y"}'), "somewhere else (ReplayPolicy)"),
+                ({"get_data_protection_policy": {"DataProtectionPolicy": '{"Name": "x"}'}}, "masks, stops or copies"), ({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, KmsMasterKeyId="x")}, "sealed with a key"),
+                ({"get_topic_attributes": topic_policy(LETS_IN)}, "doesn't keep out everybody"), ({"get_topic_attributes": topic_policy(KEEPS_OUT)}, "others than its four event rules"),
+                ({"get_topic_attributes": out(Condition=LETS_IN["Condition"])}, "doesn't keep out everybody"), ({"get_topic_attributes": out(Principal={"AWS": "444455556666"})}, "doesn't keep out everybody"),
+                ({"get_topic_attributes": out(Condition={**KEEPS_OUT["Condition"], "StringEquals": {"aws:PrincipalAccount": "x"}})}, "doesn't keep out everybody"), ({"get_topic_attributes": out(Effect="Allow")}, "others than"),
+                ({"get_topic_attributes": out(Condition={**KEEPS_OUT["Condition"], "ArnNotEquals": {"aws:PrincipalArn": [f"{ROLES}other", *KEEPS_OUT["Condition"]["ArnNotEquals"]["aws:PrincipalArn"]]}})}, "doesn't keep out everybody"),
+                ({"get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT, {**LETS_IN, "Principal": "*"})}, "others than its four event rules"), ({"get_topic_attributes": other(Principal={"AWS": "444455556666"})}, "others than"),
                 ({"get_topic_attributes": other(Condition={"ArnLike": {"aws:SourceArn": f"arn:aws:events:{HERE}:rule/family-stage-restore-*"}})}, "others than"), ({"get_topic_attributes": other(Condition={})}, "others than"),
                 ({"get_topic_attributes": other(Condition={"ArnEquals": {"aws:SourceArn": [*RULES, RULES[0] + "x"]}})}, "others than"), ({"get_topic_attributes": other(Action="sns:*")}, "others than"),
                 ({"list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC, "InputTransformer": {"InputTemplate": "x"}}]}}, "family-stage-restore-taken: it doesn't just pass on"),
@@ -206,7 +220,11 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(code, 1, words)
             self.assertIn(words, text)
             self.assertNotIn("@", text)
-        for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "list_targets_by_rule"):
+        # the same policy as AWS may give it back: one value with or without its list, in any order
+        again = topic_policy({**KEEPS_OUT, "Sid": "x", "Principal": "*", "Action": ["SNS:Publish"]}, {**LETS_IN, "Condition": {"ArnEquals": {"aws:SourceArn": RULES[::-1]}}})
+        self.assertEqual(run(aws(), other=beside(get_topic_attributes=again))[0], 0)
+        self.assertEqual(run(aws(), other=beside(**kept(FilterPolicy="{}")))[0], 0)
+        for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "get_data_protection_policy", "list_targets_by_rule"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
 
     def test_a_runner_s_role_that_somebody_else_may_take_is_found(self):

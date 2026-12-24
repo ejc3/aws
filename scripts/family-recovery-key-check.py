@@ -129,6 +129,16 @@ def check_one(aws, name, kind, code):
     return found
 
 
+def plain(statement):
+    """A policy's statement in one form: AWS gives a single value back with or without a list, and "*" as {"AWS": "*"}."""
+    listed = lambda value: sorted(str(one) for one in (value if isinstance(value, list) else [value]))
+    principal = statement.get("Principal")
+    return {"Effect": statement.get("Effect"), "Principal": {kind: listed(who) for kind, who in ({"AWS": "*"} if principal == "*" else principal or {}).items()},
+            "Action": [action.lower() for action in listed(statement.get("Action"))], "Resource": listed(statement.get("Resource")),
+            "Condition": {operator: {key: listed(value) for key, value in keys.items()} for operator, keys in (statement.get("Condition") or {}).items()},
+            **{key: value for key, value in statement.items() if key.startswith("Not")}}
+
+
 def readers(aws, name, account, mail):
     """Who gets the messages with the codes, and who may write there. Whoever subscribed before the rules went on would go on getting them."""
     topic, found, more = f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses", [], {}
@@ -148,12 +158,23 @@ def readers(aws, name, account, mail):
         held = aws["sns"].get_subscription_attributes(SubscriptionArn=one["SubscriptionArn"])["Attributes"] if one["SubscriptionArn"].startswith(topic) else {}
         if held.get("PendingConfirmation") != "false" or held.get("ConfirmationWasAuthenticated") != "true":
             found.append(f"the restores' topic: the {one['Protocol']} subscription isn't confirmed so that only a signed request ends it")
+        # The functions say nothing beside the message, so a filter would drop every code and nobody would hear. A queue for what didn't
+        # arrive would keep the codes.
+        kept = [key for key in ("FilterPolicy", "RedrivePolicy", "ReplayPolicy") if held.get(key) not in (None, "", "{}")]
+        if kept:
+            found.append(f"the restores' topic: the {one['Protocol']} subscription drops messages or puts them somewhere else ({', '.join(kept)})")
     rules = [f"arn:aws:events:{REGION}:{account}:rule/{name}-restore-{tells}" for tells in TELLS]
-    policy = json.loads(aws["sns"].get_topic_attributes(TopicArn=topic)["Attributes"]["Policy"])["Statement"]
-    only = policy[0] if len(policy) == 1 else {}
-    if only.get("Effect") != "Allow" or only.get("Principal") != {"Service": "events.amazonaws.com"} or str(only.get("Action")).lower() != "sns:publish" or \
-            list(only.get("Condition") or {}) != ["ArnEquals"] or sorted(only["Condition"]["ArnEquals"].get("aws:SourceArn") or []) != rules:
-        found.append("the restores' topic: others than its four event rules are let in")
+    held = aws["sns"].get_topic_attributes(TopicArn=topic)["Attributes"]
+    if held.get("KmsMasterKeyId") or aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"):
+        found.append("the restores' topic: it is sealed with a key, or something masks, stops or copies messages by what they say")
+    said = [plain(statement) for statement in json.loads(held["Policy"])["Statement"]]
+    publishers = sorted(f"arn:aws:iam::{account}:role/{name}-recovery-{function}" for function in ("approver", "handout"))
+    expected = [  # modules/family-restore-tasks, topic_policy
+        {"Effect": "Allow", "Principal": {"Service": ["events.amazonaws.com"]}, "Action": ["sns:publish"], "Resource": [topic], "Condition": {"ArnEquals": {"aws:SourceArn": rules}}},
+        {"Effect": "Deny", "Principal": {"AWS": ["*"]}, "Action": ["sns:publish"], "Resource": [topic],
+         "Condition": {"ArnNotEquals": {"aws:PrincipalArn": publishers}, "BoolIfExists": {"aws:PrincipalIsAWSService": ["false"]}}}]
+    if sorted(said, key=str) != sorted(expected, key=str):
+        found.append("the restores' topic: its policy lets others than its four event rules in, or doesn't keep out everybody but the two functions")
     for rule in rules:
         targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
         if [one["Arn"] for one in targets] != [topic] or any(one.get(own) for one in targets for own in ("Input", "InputPath", "InputTransformer")):
