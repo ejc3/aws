@@ -1650,10 +1650,10 @@ production backup and recovery" and "Family key broker (A7)".
 | 9 | The app's stack, its task stopped (O3) | 3, 7, 8 | $71.60 | $87.10 | written in dolphin-labs; its alarms are dolphin-labs-hq/dolphin-labs#8877 |
 | 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $87.10 | written |
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $91.10 | #1539 |
-| 12 | The erasure ledger (A5) | 6 | $0.50 | $91.60 | the table is written; its writer comes with O4 |
-| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40.50 | $132.10 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
-| 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.60 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
-| 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $141.40 | #1545, its watcher is #1547 |
+| 12 | The erasure ledger (A5) | 6 | $0.10 | $91.20 | #1585; its replay is dolphin-labs' and not built yet |
+| 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40.50 | $131.70 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
+| 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.20 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
+| 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $141 | #1545, its watcher is #1547 |
 | 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $161 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
 
 **With steps 1 to 14 on, about $141 a month.** The owner agreed to about $140 on 2026-12-23; the weekly test restore and the dump's image, $2 together, came after that. Step 15 comes later and has its own yes. More comes on top with time, size and use:
@@ -1890,7 +1890,8 @@ us-west-2. With them come the role that uses them and the two tables with the lo
 It keeps the list of what people deleted, so that a restore doesn't bring it back. **It has to be on from production's first day.**
 
 - **Switch:** `family_backup_ledger_enabled`, with step 6 on.
-- **First:** the writer and the replay (O4), which "Family production backup and recovery" asks for before the table is made.
+- **First:** the change that lets production's API write from its own account (#1585), and the replay, which dolphin-labs still has to build. The writer is there
+  (dolphin-labs-hq/dolphin-labs#8808).
 - **Two applies,** for step 11's reason, and announced each time. First the rules:
   ```bash
   terraform apply -target=module.family_backup_account.aws_organizations_policy_attachment.recovery \
@@ -1899,13 +1900,15 @@ It keeps the list of what people deleted, so that a restore doesn't bring it bac
   ```
   Then, in the backup account, `aws dynamodb describe-table --region us-west-2 --table-name family-backup-erasure`, until it answers
   `ResourceNotFoundException` several times in a row and not `AccessDeniedException`. Then the rest.
-- **The plan:** the table with its copy in us-west-2, the container of the ledger's key, and the organization's rules for that one table. The
+- **The plan:** the table with its copy in us-west-2, a policy for each of the two, and the organization's rules for that one table. The
   account's rules change in place.
-- **Only the owner:** the yes, the ledger key's value, put into `family-backup/erasure-ledger-hmac` from a file that is then deleted, and where
-  its offline copy is kept.
+- **Only the owner:** the yes. There is no key to make or to keep: an entry has only random ids.
 - **It works when** a made-up deletion is written, can't be rewritten, and is in both Regions. That a restore from before the deletion
   leaves it out is part of the drill (W6).
-- **Cost:** about $0.50: the secret, and a table of a few megabytes. The backup account then comes to about $8 before any dumps, so its budget
+- **Then in dolphin-labs:** the app's production stack gets the table's ARN, from `terraform output family_backup`, before step 13 starts it. Family stays closed at that
+  first start until the ledger has answered, so somebody watches `/healthz` until it says `ledger: on`. After it, one more good release
+  before a restore is relied on, and never back past that one (PRODUCTION.md, "The erasure ledger").
+- **Cost:** about $0.10: a table of a few megabytes, twice, and its recovery. The backup account then comes to about $8 before any dumps, so its budget
   of $10 would mail at 80% in ordinary months. The same pull request raises it to $15.
 - **Back:** the table refuses to be deleted, and should never be.
 
@@ -2000,7 +2003,7 @@ Production starts with the sync server at 0.5 vCPU and 2 GB, as the owner approv
 | Alarms and watching | $20 | alarms in three accounts, their measurements, and the watcher outside ($7.80 of it) |
 | Keys | $11 | eight keys, two of them for the database ($8), and an assumed million calls ($3). With few households the calls cost less. The keys' yearly new material adds up to $12 after two years |
 | Internet addresses | $7.30 | one for each of the two services |
-| Secrets | $3.30 | sign-in, sending, the tunnels, the ledger |
+| Secrets | $2.90 | sign-in, sending, the tunnels |
 | Logs | $1 | |
 | Weekly test restore | $1.50 | the newest nightly dump, restored and thrown away once a week, with its alarm (step 13a; added on 2026-12-24) |
 
@@ -2037,7 +2040,6 @@ sent to an agent or written in a message.
 | 9 | make the key that signs people's sessions, put it into production's secret on a jumpbox, and keep a copy in the password manager | 15 minutes |
 | 9 | say how large the database's storage may grow at most | 2 minutes |
 | 11 | confirm the address of production's identity service | 1 minute |
-| 12 | make the key of the list of deletions, put it into its secret on a jumpbox, and say where a copy is kept | 15 minutes |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
 | 14, or before staging's limit on new connections if that comes first | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
 | 14 | go through the launch list and say go | 30 minutes |
