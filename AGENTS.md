@@ -2994,8 +2994,9 @@ Cloudflare's addresses instead of players'. Cloudflare's protections reach produ
   that the loader merges (refusing a name in both): dolphin-maps its moderation key (`dolphin-maps-moderation.tf`) and
   dolphin-labs `FANTASY_ACCESS_AUD`, which the fantasy draft room checks Access tokens against: the AUD tag of the
   hostname-level application on `dolphin-labs-stage.cc-games.workers.dev` (`dolphin-labs-stage-check.tf`; it takes precedence
-  over the Worker-native gate), written from that application's `aud`, never a literal (`dolphin-labs-stage-fantasy.tf`). Neither
-  name goes in the out-of-band container, and dolphin-aws does not manage either `/terraform` container. Order: apply, then
+  over the Worker-native gate), written from that application's `aud`, never a literal (`dolphin-labs-stage-fantasy.tf`), and
+  `SYNC_CONFIG_SECRET`, the key of its sync's switches (`dolphin-sync-config.tf`). None of these
+  names goes in the out-of-band container, and dolphin-aws does not manage either `/terraform` container. Order: apply, then
   `scripts/workers-stage-secrets.sh dolphin-labs` after the site's deploy has finished (again if the application is re-created).
 - **AWS holds a record of every site's Vercel environment, too** (`vercel-env-secrets.tf`): `vercel-env/<site>/<target>`, one
   administration-only container per project per target (JSON name to value), so Vercel is not the only holder of a site's

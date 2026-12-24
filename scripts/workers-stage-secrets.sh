@@ -8,7 +8,8 @@
 # (dolphin-labs-hq/dolphin-aws, secrets.tf), read through OrganizationAccountAccessRole from this account's
 # administration; every other site's container is in this account. A site whose Worker also gets values Terraform makes
 # (dolphin-maps: the moderation key, dolphin-maps-moderation.tf; dolphin-labs: FANTASY_ACCESS_AUD, the Access audience of
-# its hostname, dolphin-labs-stage-fantasy.tf) has a second container, workers-stage/SITE/terraform, beside it. Lights reads
+# its hostname, dolphin-labs-stage-fantasy.tf, and SYNC_CONFIG_SECRET, the key of its sync's switches,
+# dolphin-sync-config.tf) has a second container, workers-stage/SITE/terraform, beside it. Lights reads
 # its Bedrock settings from that managed container and its two inventory bindings from the shared
 # browserbase/credentials in this account. A name in both refuses the whole load. The result is piped to `wrangler secret bulk`, so no
 # value is on a command line, in a file or in this script's output; only names are printed. Run it AFTER the site's own
@@ -164,7 +165,7 @@ if sys.argv[1] == "dolphin-maps":
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "dolphin-labs":
-    required = {"FANTASY_ACCESS_AUD"}
+    required = {"FANTASY_ACCESS_AUD", "SYNC_CONFIG_SECRET"}
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))

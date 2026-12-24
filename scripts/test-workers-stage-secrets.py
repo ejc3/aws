@@ -80,11 +80,14 @@ class FantasyAudTests(unittest.TestCase):
         self.assertIn("block_public_policy = true", pol)
         self.assertNotRegex(code(FANTASY_TF), r"dev_server|nextjs_dev|sts:AssumeRole")
 
-    def test_the_value_is_the_hostname_applications_aud_and_nothing_else(self):
+    def test_the_values_are_the_hostname_applications_aud_and_the_sync_switches_key(self):
         ver = block(FANTASY_TF, 'resource "aws_secretsmanager_secret_version"', "dolphin_labs_stage_terraform")
         self.assertIn("secret_id = aws_secretsmanager_secret.dolphin_labs_stage_terraform.id", ver)
         names = re.findall(r"^\s+([A-Z][A-Z0-9_]*)\s+=\s+(.+)$", ver, re.M)
-        self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud")])
+        self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud"),
+                                 # The key of the sync's switches (dolphin-sync-config.tf).
+                                 ("SYNC_CONFIG_SECRET", 'random_password.dolphin_sync_config["staging"].result')])
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.dolphin_labs_stage_terraform]", ver)
         # Not the shared Worker-native application: hostname-level Access wins on the Worker's own hostname.
         self.assertNotIn("cloudflare_zero_trust_access_application.workers_stage.aud", code(FANTASY_TF))
         # The precondition ties it to the application on the Worker's own hostname.
@@ -166,7 +169,7 @@ class LoaderTests(unittest.TestCase):
     MANAGED = {"MODERATION_AWS_ACCESS_KEY_ID": "AKIAFAKEMODERATION01", "MODERATION_AWS_SECRET_ACCESS_KEY": "moderation-secret-0123",
                "MODERATION_AWS_REGION": "us-west-1", "MODERATION_TEXT_REGION": "us-west-2"}
 
-    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience"}
+    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience", "SYNC_CONFIG_SECRET": "test-sync-config-key"}
     DEFAULT = object()
 
     def run_loader(self, *args, stage_json=None, managed_json=DEFAULT, **extra_env):
@@ -305,7 +308,8 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(len(reads), 1, self.aws_calls())
         self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=- DEFAULT=-", reads[0])  # read in the Dolphin account
         self.assertIn("secret bulk --name dolphin-labs-stage", self.log.read_text())
-        self.assertNotIn("test-fantasy-audience", out)
+        for value in self.FANTASY.values():
+            self.assertNotIn(value, out)
         stage = SCRIPT.read_text()
         self.assertIn("dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;", stage)
 
@@ -317,7 +321,7 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}),
                                  managed_json=json.dumps({"OTHER_NAME": "x-0123456789"}))
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("missing required names: FANTASY_ACCESS_AUD", out)
+        self.assertIn("missing required names: FANTASY_ACCESS_AUD, SYNC_CONFIG_SECRET", out)
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}), managed_json=None)
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("workers-stage/dolphin-labs/terraform", out)

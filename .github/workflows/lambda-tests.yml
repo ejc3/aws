@@ -120,7 +120,7 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-labs-ci-logs.py
       - name: dolphin-labs' objects' Worker gets exactly its secrets, each environment from its own sources
         run: python3 -S -B scripts/test-dolphin-objects-secrets.py
-      - name: dolphin-labs' sync switch workflows get each environment's own key, in the main-only deploy environment
+      - name: The sync's switches have a key of their own in each environment, and the functions never get it
         run: python3 -S -B scripts/test-dolphin-sync-switch-keys.py
       - name: dolphin-labs' merge queue batch branches are the queue App's alone
         run: python3 -S -B scripts/test-dolphin-labs-merge-queue-ruleset.py

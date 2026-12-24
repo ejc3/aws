@@ -38,7 +38,7 @@
 # Two exceptions to "Terraform never holds a value": dolphin-maps-stage also gets a key Terraform makes (its moderation user,
 # dolphin-maps-moderation.tf), written into a second container of its own, workers-stage/dolphin-maps/terraform in the
 # Dolphin account, and dolphin-labs-stage gets FANTASY_ACCESS_AUD, the Access audience of its hostname
-# (dolphin-labs-stage-fantasy.tf), in workers-stage/dolphin-labs/terraform there. The loader merges each pair and refuses a
+# (dolphin-labs-stage-fantasy.tf), and the key of its sync's switches (dolphin-sync-config.tf), in workers-stage/dolphin-labs/terraform there. The loader merges each pair and refuses a
 # name in both; the out-of-band containers stay out of state.
 #
 # The staging copies use NON-production values where the site has them (their own OAuth client, the non-production
