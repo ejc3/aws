@@ -483,6 +483,29 @@ encryption in place. Then check from outside, signed out, that:
 2. `/google/callback` with a made-up `state`, and `/google/notifications` with a made-up token, are refused by the Worker, not by a login page;
 3. `/`, and any path under those three, never reach anything: a login page or the Worker's 404.
 
+### Family staging's test inbox
+
+A mailbox for the check that deletes real accounts on staging (`family-stage-test-inbox.tf`, `family-test-inbox/inbox.mjs`).
+One address, `check@family-test.dolphin-labs.dev` and its `+` forms, goes through Cloudflare Email Routing to a Worker, which
+keeps only Family's sign-in mail with DMARC passed, for a day, and hands it only to dolphin-labs'
+`family-deletion-check.yml` on `main`. Family's staging account holds only the subdomain's verification as a recipient,
+because its mail is still in Amazon's sandbox. `family_stage_test_inbox_enabled = false` makes the Worker keep nothing and
+answer 404.
+
+**By hand, once, before the first apply:** Cloudflare dashboard, account, `dolphin-labs.dev`, Compute, Email Service, Email
+Routing, the apex domain's Settings, under Subdomains enter `family-test` and submit. Check that `dolphin-labs.dev`'s own MX
+records are unchanged. Don't declare it with `cloudflare_email_routing_dns`: destroying that resource turns Email Routing off
+for the whole zone.
+
+**Also before the apply:** in Family's staging account, `aws sesv2 get-account --region us-west-1` says whether mail is still
+sandboxed (`ProductionAccessEnabled`). The plan is written for sandboxed; say which it was.
+
+**After the apply:** `https://family-test-inbox.dolphin-labs.dev/` answers 404 with nothing in it. Then ask staging for a
+sign-in code for `check+trial@family-test.dolphin-labs.dev` and see the Worker's KV namespace hold one key. If Family's task
+is refused the send (AccessDenied in its log), sandboxed SES wants the recipient's identity in its policy too: add that one
+identity to the policy that sends the codes, keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
+the Email Routing activity log says whether the message reached the Worker.
+
 ### Family staging identity
 
 `family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,
