@@ -143,7 +143,7 @@ resource "aws_iam_role" "channel" {
         "^arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$",
         var.telegram_secret_arn
       ))
-      error_message = "The owner-provisioned Telegram secret must be an exact ARN in the production account and Region."
+      error_message = "The owner-provisioned Telegram secret must be an exact ARN in this account and Region."
     }
   }
 }

@@ -85,7 +85,14 @@ module "family_account" {
   }
   # Family's sign-in codes (dolphin-labs docs/family/FAMILY.md, "Family's own sign-in"): sent through SES in
   # the Family account from sign-in@ this subdomain; its task role may send from that address only.
-  email_sender = local.family_email_sender
+  # With the staging mail events on, the identity uses their configuration set (family-staging-alerts.tf); else null.
+  email_sender = merge(local.family_email_sender, {
+    configuration_set = one([
+      for set in aws_sesv2_configuration_set.family_staging : { name = set.configuration_set_name, arn = set.arn }
+      # Read through the permission check, so that the identity waits for it.
+      if var.family_staging_sign_in_events_enabled && alltrue(data.aws_iam_principal_policy_simulation.family_staging_task_email[*].all_allowed)
+    ])
+  })
 }
 
 output "family_terraform" {

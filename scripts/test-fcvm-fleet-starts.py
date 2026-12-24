@@ -340,8 +340,8 @@ class ProdDecisions(Decisions):
             with self.subTest(name):
                 self.assertEqual(given(pointer, **options), expected)
 
-    # What this tree switches on: neither class, until a promoted image exists and a change of its own turns them on.
-    SWITCHES = {"pages": False, "starts": False}
+    # What this tree switches on.
+    SWITCHES = {"pages": True, "starts": True}
 
     def test_the_switches_of_this_tree_decide_whatever_the_pointer_names(self):
         said = re.search(r"\n  fcvm_fleet_prod_classes = (\{.*\})\n", PROD_CLASSES)[1]

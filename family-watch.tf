@@ -6,9 +6,9 @@
 #
 # WHAT: scripts/family-watch.py turns each such call into one plain sentence (who, what, when), and says whether somebody announced
 # it. It goes to the topic of the other security messages (cost-alerts: the email, and Telegram). This part is the organization's
-# rules, for all of Family's accounts. The accounts' own roles and mail follow.
+# rules, for all of Family's accounts. The accounts' own roles and mail are family-watch-accounts.tf.
 #
-#   AWS records calls to Organizations in us-east-1, whoever makes them and from wherever
+#   AWS records calls to Organizations and IAM in us-east-1, whoever makes them and from wherever
 #     -> the rule there -> the bus here -> the function -> the topic
 #
 # EXPECTED OR NOT: scripts/family-announce.sh says beforehand what will be changed, for at most two hours. Whoever applies a reviewed
@@ -20,7 +20,7 @@
 # that the pattern for them is right: the trail has alarms of its own (security-forward-audit), and AGENTS.md has a try after a change.
 #
 # NOT HERE: what somebody does inside one of Family's accounts, such as leaving the organization or closing it as its root user. AWS
-# records that in that account. It comes with the second part, which reads the organization's trail.
+# records that in that account. family-watch-accounts.tf reads it from the organization's trail.
 #
 # It reports; it stops nothing. Whoever administers this account can switch it off, as every alarm here.
 #
@@ -43,7 +43,9 @@ locals {
     [for account in values(local.family_watch_accounts) : account.organization_policies],
     [for broker in module.family_key_broker_stage : broker.organization_policies],
     [for locks in module.family_key_locks_stage : locks.organization_policies],
-    [{ for policy in concat([aws_organizations_policy.family_snapshots_stay, aws_organizations_policy.family_backup_takes_no_snapshot],
+    [for copies in module.family_key_copies_stage : copies.organization_policies],
+    [{ for policy in concat([aws_organizations_policy.family_snapshots_stay, aws_organizations_policy.family_backup_takes_no_snapshot,
+      aws_organizations_policy.family_prod_mail_settings, aws_organizations_policy.family_mail_keeps_no_copy],
     aws_organizations_policy.family_backup_ledger) : policy.id => policy.name }],
   )...)
 
@@ -57,6 +59,8 @@ locals {
     "DisablePolicyType", "EnablePolicyType",
     "CloseAccount", "MoveAccount", "RemoveAccountFromOrganization",
     "DeleteResourcePolicy", "PutResourcePolicy",
+    # IAM's, and recorded in us-east-1 too: they make it possible to take on root's powers in the other accounts.
+    "EnableOrganizationsRootCredentialsManagement", "EnableOrganizationsRootSessions",
   ]
   # Where an event waits that was not reported.
   family_watch_queues = {
@@ -67,7 +71,7 @@ locals {
   family_watch_pattern = jsonencode({
     "$or" = [
       {
-        source        = ["aws.organizations"]
+        source        = ["aws.organizations", "aws.iam"]
         "detail-type" = ["AWS API Call via CloudTrail"]
         detail        = { eventName = local.family_watch_organization_events }
       },
