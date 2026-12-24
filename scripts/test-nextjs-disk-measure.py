@@ -60,6 +60,7 @@ class Measure(unittest.TestCase):
         put(self.root, "home/alice/rs/target/CACHEDIR.TAG", 10)
         for tree, age in (("idle", old), ("busy", 0)):
             put(self.root, f"home/alice/wt/{tree}/.git", 20, old)
+            (self.root / f"home/alice/wt/{tree}/.git").write_text(f"gitdir: /home/alice/app/.git/worktrees/{tree}\n")
             put(self.root, f"home/alice/wt/{tree}/main.rs", 8192, age)
             put(self.root, f"home/alice/wt/{tree}/node_modules/new-install.js", 8192)
 
@@ -85,6 +86,25 @@ class Measure(unittest.TestCase):
         idle = rows[("alice", "worktrees-idle-7d")]
         self.assertGreaterEqual(idle, 2 * 8192)
         self.assertLess(idle, 2 * 2 * 8192 + 5 * 4096)
+
+    def test_only_opencode_under_local_share_is_a_transcript(self):
+        put(self.root, "home/carol/.local/share/opencode/storage/s")
+        put(self.root, "home/carol/.local/share/pnpm/store/big", 200000)
+        rows = self.report()["rows"]
+        self.assertLess(rows[("carol", "ai-transcripts")], 100000)
+        self.assertGreaterEqual(rows[("carol", "other")], 200000)
+
+    def test_a_busy_worktree_under_a_cache_is_not_idle(self):
+        put(self.root, "home/carol/.cache/trees/t/.git", 20, 30 * 86400)
+        (self.root / "home/carol/.cache/trees/t/.git").write_text("gitdir: /x/.git/worktrees/t\n")
+        put(self.root, "home/carol/.cache/trees/t/main.rs")
+        self.assertNotIn(("carol", "worktrees-idle-7d"), self.report()["rows"])
+
+    def test_a_submodule_is_part_of_its_checkout_not_a_worktree(self):
+        for path, gitdir in (("home/carol/repo/vendor/lib", "../../.git/modules/lib"),):
+            put(self.root, f"{path}/code.c", 8192, 30 * 86400)
+            (self.root / path / ".git").write_text(f"gitdir: {gitdir}\n")
+        self.assertNotIn(("carol", "worktrees-idle-7d"), self.report()["rows"])
 
     def test_no_name_below_an_account_is_reported(self):
         report = self.report()
@@ -153,6 +173,13 @@ class Install(unittest.TestCase):
             self.assertIn(line, text)
         self.assertNotRegex(text, r"apt-get|systemctl (stop|restart|disable|mask)|machinectl")
         self.assertLess(len(text), 60000)
+
+    def test_the_fragment_is_judged_by_what_the_agent_accepted_and_a_busy_hand_run_says_so(self):
+        text = self.rendered()
+        self.assertIn('accepted=/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.d/file_nextjs-disk.json', text)
+        self.assertIn('! cmp -s "$d/agent.json" "$accepted"', text)
+        self.assertIn("a measurement is already running", text)
+        self.assertIn("--conflict-exit-code 75", text)
 
     def test_the_alarm_is_at_ten_percent_free_on_the_shared_topic_and_no_data_is_not_healthy(self):
         alarm = TF.split('resource "aws_cloudwatch_metric_alarm" "nextjs_disk_full" {', 1)[1]

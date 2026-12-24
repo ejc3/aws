@@ -27,8 +27,11 @@ locals {
     cat > "$d/entry" <<'ENTRY'
     #!/bin/sh
     # One at a time, whoever starts it, and behind everything else on the box.
-    exec /usr/bin/flock --nonblock --conflict-exit-code 0 /run/nextjs-disk-measure.lock \
+    /usr/bin/flock --nonblock --conflict-exit-code 75 /run/nextjs-disk-measure.lock \
       /usr/bin/nice -n 19 /usr/bin/ionice -c 3 /usr/bin/python3 -I /usr/local/lib/nextjs-disk-measure/measure.py --region ${var.aws_region} "$@"
+    rc=$?
+    [ "$rc" != 75 ] || echo "a measurement is already running: journalctl -fu nextjs-disk-measure, then /var/lib/nextjs-disk-measure/last.json" >&2
+    exit "$rc"
     ENTRY
     cat > "$d/service" <<'UNIT'
     [Unit]
@@ -41,6 +44,7 @@ locals {
     CPUSchedulingPolicy=idle
     IOSchedulingClass=idle
     NoNewPrivileges=yes
+    SuccessExitStatus=75
     TimeoutStartSec=6h
     UNIT
     cat > "$d/timer" <<'UNIT'
@@ -70,9 +74,11 @@ locals {
 
     ctl=/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
     fragment=/opt/aws/amazon-cloudwatch-agent/etc/nextjs-disk.json
+    # The agent's own copy of a fragment it accepted; a fetch-config, as at setup, removes it.
+    accepted=/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.d/file_nextjs-disk.json
     [ -x "$ctl" ] || { echo "nextjs-disk-measure: no CloudWatch agent; no disk_used_percent" >&2; exit 1; }
     printf '%s\n' '${local.disk_measure_agent_config}' > "$d/agent.json"
-    if ! cmp -s "$d/agent.json" "$fragment"; then
+    if ! cmp -s "$d/agent.json" "$accepted"; then
       install -o root -g root -m 644 "$d/agent.json" "$fragment"
       # A fragment the agent refuses must not stay: the next restart would read it.
       "$ctl" -a append-config -m ec2 -c "file:$fragment" -s || {

@@ -29,7 +29,7 @@ BIG = 5 * GIB
 IDLE = 7 * 86400
 OPAQUE = ("tmp", "home", "root", "srv", "mnt", "media", "opt")
 KIND_DIRS = {"node_modules": "node_modules", ".git": "git", ".next": "next-build", ".cache": "cache", ".gemini": "ai-transcripts"}
-KIND_PAIRS = {(".claude", "projects"), (".codex", "sessions"), (".local", "share")}
+KIND_PATHS = ((".claude", "projects"), (".codex", "sessions"), (".local", "share", "opencode"))
 
 
 def place(parts):
@@ -58,11 +58,21 @@ def kind_of(parent_kind, parts, path):
     name = parts[-1]
     if name in KIND_DIRS:
         return KIND_DIRS[name]
-    if tuple(parts[-2:]) in KIND_PAIRS and (name != "share" or os.path.isdir(os.path.join(path, "opencode"))):
+    if any(tuple(parts[-len(tail) :]) == tail for tail in KIND_PATHS):
         return "ai-transcripts"
     if name == "target" and any(os.path.exists(os.path.join(path, m)) for m in ("CACHEDIR.TAG", ".rustc_info.json")):
         return "rust-target"
     return "other"
+
+
+def linked_worktree(git_file):
+    """A linked worktree's .git file points into the repository's worktrees/; a submodule's into modules/."""
+    try:
+        with open(git_file, "rb") as handle:
+            line = handle.read(4096)
+    except OSError:
+        return False
+    return line.startswith(b"gitdir: ") and b"/worktrees/" in line
 
 
 def measure(root, now):
@@ -80,10 +90,10 @@ def measure(root, now):
         except OSError:
             errors += 1
             continue
-        if parts and any(e.name == ".git" and e.is_file(follow_symlinks=False) for e in entries):
+        if parts and any(e.name == ".git" and e.is_file(follow_symlinks=False) and linked_worktree(e.path) for e in entries):
             account, _, _ = place(parts)
             if account != "host":
-                tree = {"account": account, "bytes": 0, "newest": 0.0}
+                tree = {"account": account, "bytes": 0, "newest": 0.0, "depth": len(parts)}
                 trees.append(tree)
         for entry in entries:
             try:
@@ -119,7 +129,10 @@ def measure(root, now):
                 places[(account, location)] = places.get((account, location), 0) + size
             if tree is not None:
                 tree["bytes"] += size
-                if not is_dir and inner == "other" and entry.name != ".git":
+                # Freshness is judged from inside the worktree, wherever it lives: only what a build or a tool writes there
+                # does not count.
+                built = {"node_modules", "target", ".next", ".git"}
+                if not is_dir and not built.intersection(child[tree["depth"] :]):
                     tree["newest"] = max(tree["newest"], at.st_mtime)
             if is_dir:
                 todo.append((entry.path, child, inner, tree))
