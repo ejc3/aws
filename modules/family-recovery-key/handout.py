@@ -97,7 +97,7 @@ def program_of(settings, definition, purpose):
     raise Refused("that task runs no restore program")
 
 
-def looked_at(clients, settings, task, approval, program):
+def looked_at(clients, settings, task, approval, name, program):
     """Everything about the running task that has to be as approved. Who started it is not looked at: that is free text."""
     definition = task["taskDefinitionArn"]
     if definition != approval["definition"]["S"]:
@@ -122,8 +122,9 @@ def looked_at(clients, settings, task, approval, program):
     if not groups or any(g != sorted(settings["place"]["security_groups"]) for g in groups):
         raise Refused("the task is behind other rules of the network")
     registered = clients.ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"]
-    if registered.get("taskRoleArn") != program["role"]:
-        raise Refused("the task has another role")
+    wrong = approver.definition_is(registered, name, settings, approval["digest"]["S"], program["role"])
+    if wrong:
+        raise Refused(f"the task's definition is not the reviewed program's: {wrong}")
 
 
 def policy_for(purpose, end, folder):
@@ -172,7 +173,10 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     if now - int(approval["made"]["N"]) >= LASTS:
         raise Answer("ended", number)
     # a signed question is good once: sent again within its minute it is another's
-    question = "request#" + hashlib.sha256(json.dumps(event["caller"], sort_keys=True).encode()).hexdigest()
+    signature = re.search(r"Signature=([^,\s]+)", headers["authorization"])
+    if not signature:
+        raise Refused("the request does not read")
+    question = "request#" + hashlib.sha256(signature.group(1).encode()).hexdigest()
     if used(clients, settings, question):
         raise Refused("that signed request was used before")
 
@@ -180,20 +184,30 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     name, program = program_of(settings, task["taskDefinitionArn"], purpose)
     if approval["program"]["S"] != name or approval["environment"]["S"] != settings["environment"]:
         raise Refused("the approval is for another program or environment")
-    looked_at(clients, settings, task, approval, program)
+    looked_at(clients, settings, task, approval, name, program)
 
     about = approver.image_about(name, approval["definition"]["S"], approval["digest"]["S"])
     times, withdrawn = approver.accepted_lines(clients, settings, about)
     if not times or withdrawn:
         raise Refused("this program is not accepted, or was withdrawn")
-    accepted = times[-1]
-    if since is not None and int(accepted.split("#")[1]) <= since:
-        raise Refused("this program was accepted before the rules were on")
+    made = [(int(e.split("#")[1]), e) for e in times]
+    made = [(at, e) for at, e in made if at <= now + approver.CLOCKS]
+    if not made:
+        raise Refused("this program's acceptance is from a time still to come")
+    if since is not None:
+        made = [(at, e) for at, e in made if at > since]
+        if not made:
+            raise Refused("this program was accepted before the rules were on")
+    if purpose == "trial":
+        made = [(at, e) for at, e in made if now - at >= approver.WAIT]
+        if not made:
+            raise Refused("this program was accepted less than 24 hours ago")
+    accepted = made[-1][1]
 
     if not hmac.compare_digest(approver.hashed(code, number), approval["code"]["S"]):
-        clients.publish(f"Family recovery key ({settings['environment']}): a WRONG CODE from {arn}. That approval is spent.")
         clients.dynamodb.put_item(TableName=settings["uses"], ConditionExpression="attribute_not_exists(id)", Item={
             "id": {"S": f"approval#{number}"}, "at": {"N": str(int(now))}, "task": {"S": arn}, "how": {"S": "wrong code"}})
+        clients.publish(f"Family recovery key ({settings['environment']}): a WRONG CODE from {arn}. That approval is spent.")
         raise Answer("wrong", number)
 
     restore = f"restore#{settings['environment']}#{approval['restore']['S']}"

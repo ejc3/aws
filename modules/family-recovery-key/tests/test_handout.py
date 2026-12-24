@@ -95,6 +95,8 @@ class HandOutTests(unittest.TestCase):
                              ("containers", [{"name": "restore", "imageDigest": "sha256:" + "1" * 64}]),
                              ("overrides", {"containerOverrides": [{"name": "restore", "command": ["x"]}]}),
                              ("overrides", {"taskRoleArn": "arn:made-up"}),
+                             ("overrides", {"executionRoleArn": "arn:made-up"}),
+                             ("attachments", [{"details": [{"name": "subnetId", "value": "subnet-made-up"}]}]),
                              ("attachments", [{"details": [{"name": "subnetId", "value": "subnet-other"}]}]),
                              ("startedAt", datetime.fromtimestamp(NOW - 5 * 3600, timezone.utc))]:
             was, task[field] = task[field], value
@@ -104,9 +106,6 @@ class HandOutTests(unittest.TestCase):
             self.account.groups = groups
             self.refused(self.account.ask(code))
         self.account.groups = ["sg-made-up"]
-        self.account.definition = {"taskRoleArn": "arn:made-up"}
-        self.refused(self.account.ask(code))
-        self.account.definition = {"taskRoleArn": SETTINGS["programs"]["runner"]["role"]}
         # none of those tries spent it
         self.assertEqual(self.account.ask(code)["status"], "ok")
 
@@ -151,7 +150,7 @@ class HandOutTests(unittest.TestCase):
         self.account.statement = Account.rules("on", "2027-01-05T12:00:00Z")
         self.refused(self.account.ask(code), "none")
 
-    def test_while_the_rules_are_off_only_practice_which_takes_another_role(self):
+    def test_practice_takes_the_role_that_opens_made_up_copies_only(self):
         self.account.statement = Account.rules("off", None)
         self.refused(self.account.ask(self.account.approve()))
         code = self.account.approve(purpose="practice")
@@ -159,7 +158,7 @@ class HandOutTests(unittest.TestCase):
         self.assertEqual(self.account.ask(code, purpose="practice")["status"], "ok")
         self.assertEqual(self.account.assumed[-1]["RoleArn"], SETTINGS["practice_role"])
 
-    def test_the_statement_says_on_and_the_change_goes_through_so_nothing_happens(self):
+    def test_while_the_rules_do_not_hold_no_real_copy_is_opened(self):
         code = self.account.approve()
         self.account.change = "goes through"
         self.refused(self.account.ask(code))
@@ -172,11 +171,11 @@ class HandOutTests(unittest.TestCase):
             self.account.ask(code)
         self.assertEqual((self.account.assumed, self.account.dynamodb.items["uses"]), ([], {}))
 
-    def test_accepted_rules_on_accepted_again_then_handed_out(self):
-        self.account.statement = Account.rules("on", "2027-01-05T11:30:00Z")
-        code = self.account.approve(now=NOW)
+    def test_a_program_accepted_again_after_the_rules_went_on_counts(self):
+        self.account.statement = Account.rules("on", "2027-01-04T00:00:00Z")
+        code = self.account.approve()
         self.refused(self.account.ask(code))
-        self.account.accept(now=NOW - 60, why="the rules are on now")
+        self.account.accept(now=NOW - 25 * 3600, why="the rules are on now")
         self.assertEqual(self.account.ask(code)["status"], "ok")
 
     def test_no_policy_or_too_long_a_policy_refuses(self):
@@ -211,7 +210,7 @@ class HandOutTests(unittest.TestCase):
         self.refused(got)
         self.assertEqual(self.account.dynamodb.items["uses"], {}, "and it spends nothing")
 
-    def test_only_the_signatures_headers_are_taken_and_ours_must_be_under_it(self):
+    def test_the_request_has_to_be_among_what_was_signed(self):
         code = self.account.approve()
         good = headers("trial", code, 1)
         unsigned = {**good, "authorization": good["authorization"].replace(";" + handout.REQUEST_HEADER, "")}
@@ -246,6 +245,44 @@ class HandOutTests(unittest.TestCase):
         outer = self.account.ask(code)
         self.assertEqual((inner[0]["status"], outer["status"]), ("ok", "refused"))
         self.assertEqual(len(self.account.assumed), 1)
+
+    def test_a_definition_that_is_not_the_reviewed_one_is_refused(self):
+        code = self.account.approve()
+        container = self.account.definition["containerDefinitions"][0]
+        for where, field, value in [
+                (container, "command", ["other"]), (container, "entryPoint", ["/x"]), (container, "secrets", [{"name": "x"}]),
+                (container, "environment", [{"name": "RESTORE_ENVIRONMENT", "value": "staging"}, {"name": "NODE_OPTIONS", "value": "x"}]),
+                (container, "mountPoints", [{"sourceVolume": "x"}]), (container, "image", "r.example/keys:latest"),
+                (container, "logConfiguration", {"logDriver": "awslogs"}), (container, "newThing", 1),
+                (self.account.definition, "volumes", [{"name": "x"}]), (self.account.definition, "executionRoleArn", "arn:made-up"),
+                (self.account.definition, "taskRoleArn", "arn:made-up"), (self.account.definition, "newThing", 1),
+                (self.account.definition, "containerDefinitions", [container, {**container, "name": "beside"}])]:
+            was = where.get(field)
+            where[field] = value
+            self.refused(self.account.ask(code))
+            if was is None:
+                del where[field]
+            else:
+                where[field] = was
+        self.assertEqual(self.account.ask(code)["status"], "ok")
+
+    def test_a_trial_waits_a_day_after_an_acceptance_and_one_from_the_future_counts_never(self):
+        fresh = Account()
+        fresh.accept(now=NOW - 3600)
+        self.assertEqual(fresh.ask(fresh.approve())["status"], "refused")
+        later = Account()
+        later.accept(now=NOW + 3600)
+        self.assertEqual(later.ask(later.approve())["status"], "refused")
+        self.assertIn("still to come", later.messages[-1])
+
+    def test_a_wrong_code_spends_the_approval_also_if_that_cannot_be_told(self):
+        code = self.account.approve()
+        other = self.account.approve(task=OTHER)
+        self.account.silent = True
+        with self.assertRaises(Exception):
+            self.account.ask(other)
+        self.account.silent = False
+        self.refused(self.account.ask(code), "spent")
 
     def test_the_real_check_of_who_calls_refuses_whatever_it_is_given(self):
         code = self.account.approve()

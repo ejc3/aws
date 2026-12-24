@@ -62,6 +62,18 @@ class ApproverTests(unittest.TestCase):
             with self.assertRaisesRegex(approver.Refused, "why"):
                 self.account.accept(why=why)
 
+    def test_a_definition_that_is_not_the_reviewed_one_is_not_accepted(self):
+        self.account.definition["containerDefinitions"][0]["environment"].append({"name": "NODE_OPTIONS", "value": "--inspect"})
+        with self.assertRaisesRegex(approver.Refused, "environment is not the expected one"):
+            self.account.accept()
+        self.assertEqual(self.account.dynamodb.items["approvals"], {})
+
+    def test_the_messages_say_from_when_a_trial_and_how_old_the_acceptance_is(self):
+        self.account.accept(now=NOW - 7200)
+        self.assertIn("counts for a trial from 2027-01-06 10:00 UTC", self.account.messages[-1])
+        self.account.approve()
+        self.assertIn("accepted 2 hours ago", self.account.messages[-1])
+
     def test_nothing_is_written_if_the_message_is_not_taken(self):
         self.account.silent = True
         with self.assertRaises(Failed):

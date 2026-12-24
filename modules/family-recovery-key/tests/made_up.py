@@ -106,7 +106,15 @@ class Account:
         self.messages, self.assumed, self.silent = [], [], False
         self.statement = self.rules("on", "2027-01-01T00:00:00Z")
         self.tasks = {arn: self.task_of(arn) for arn in (TASK, OTHER)}
-        self.definition = {"taskRoleArn": ROLE}
+        self.definition = {
+            "taskDefinitionArn": DEFINITION, "family": "example-restore-keys", "revision": 3, "status": "ACTIVE",
+            "networkMode": "awsvpc", "cpu": "1024", "memory": "4096", "volumes": [], "placementConstraints": [],
+            "taskRoleArn": ROLE, "executionRoleArn": "arn:aws:iam::111122223333:role/family-stage-restore-execution",
+            "containerDefinitions": [{
+                "name": "restore", "image": "r.example/keys@" + DIGEST, "essential": True, "command": ["serve"], "cpu": 0,
+                "portMappings": [], "mountPoints": [], "volumesFrom": [], "linuxParameters": {"initProcessEnabled": True},
+                "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
+                "environment": [{"name": "RESTORE_ENVIRONMENT", "value": "staging"}]}]}
         self.folder = Path(tempfile.mkdtemp())
         (self.folder / "session-trial.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": [
             {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"DateGreaterThanEquals": {"aws:CurrentTime": "@END@"}}}]}))
@@ -162,7 +170,7 @@ class Account:
     def owner(self, event, now=NOW):
         return approver.answer(event, SETTINGS, self, now, lambda _line: None)
 
-    def accept(self, now=NOW - 3600, why="example reason"):
+    def accept(self, now=NOW - 2 * 86400, why="example reason"):
         self.owner({"op": "accept", "program": "runner", "definition": DEFINITION, "digest": DIGEST, "why": why}, now)
 
     def approve(self, task=TASK, now=NOW, restore="r_example", purpose="trial"):

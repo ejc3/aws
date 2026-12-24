@@ -28,6 +28,20 @@ DEFINITION = re.compile(r"arn:aws:ecs:[a-z0-9-]+:\d{12}:task-definition/[A-Za-z0
 TASK = re.compile(r"arn:aws:ecs:[a-z0-9-]+:\d{12}:task/[A-Za-z0-9_-]+/[0-9a-f]{32}")
 RESTORE = re.compile(r"[A-Za-z0-9_-]{1,40}")
 LASTS = 15 * 60  # seconds in which an approval has to be used
+WAIT = 24 * 3600  # an acceptance counts for a trial only this long after it was made; practice and a restore don't wait
+CLOCKS = 60  # seconds that two of AWS's clocks may be apart
+
+# What a program's task definition has to be, field for field: the same image registered with another command or
+# environment is another program. These are what modules/family-restore-tasks registers; a change there is a change here.
+EXECUTION_ROLE = {"stage": "family-stage-restore-execution", "production": "family-prod-restore-execution"}
+ENVIRONMENT_NAME = {"stage": "staging", "production": "production"}
+COMMANDS = {"runner": ["serve"]}
+# what AWS says of a definition besides what it runs; any field not named here or below is refused
+OF_A_DEFINITION = frozenset((
+    "taskDefinitionArn", "family", "revision", "status", "requiresAttributes", "compatibilities", "requiresCompatibilities",
+    "registeredAt", "registeredBy", "networkMode", "cpu", "memory", "runtimePlatform", "enableFaultInjection",
+    "containerDefinitions", "taskRoleArn", "executionRoleArn", "volumes", "placementConstraints"))
+EMPTY_IN_A_CONTAINER = ("portMappings", "mountPoints", "volumesFrom", "systemControls")
 
 
 class Refused(Exception):
@@ -70,6 +84,36 @@ def put_once(table, name, item):
     table.put_item(TableName=name, Item=item, ConditionExpression="attribute_not_exists(about)")
 
 
+def definition_is(registered, program, settings, digest, role):
+    """None, or what is not as the reviewed program's definition has to be."""
+    if set(registered) - OF_A_DEFINITION:
+        return "it has a field that is not known"
+    if registered.get("volumes") or registered.get("placementConstraints") or registered.get("enableFaultInjection"):
+        return "it has volumes, placement rules or fault injection"
+    account = registered["taskDefinitionArn"].split(":")[4]
+    if registered.get("executionRoleArn") != f"arn:aws:iam::{account}:role/{EXECUTION_ROLE[settings['environment']]}":
+        return "it has another execution role"
+    if role is not None and registered.get("taskRoleArn") != role:
+        return "it has another task role"
+    containers = registered.get("containerDefinitions") or []
+    if len(containers) != 1 or containers[0].get("name") != "restore":
+        return "it has other containers than the one"
+    c = containers[0]
+    expected = {
+        "name": "restore", "essential": True, "command": COMMANDS.get(program), "cpu": 0,
+        "linuxParameters": {"initProcessEnabled": True}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
+        "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[settings["environment"]]}]}
+    if not str(c.get("image", "")).endswith("@" + digest):
+        return "its image is not named by the accepted digest"
+    for field, value in c.items():
+        if field == "image" or (field in EMPTY_IN_A_CONTAINER and not value):
+            continue
+        if field not in expected or value != expected[field]:
+            return f"its container's {field} is not the expected one"
+    missing = [f for f in expected if f != "cpu" and f not in c]
+    return f"its container has no {missing[0]}" if missing or COMMANDS.get(program) is None else None
+
+
 def accepted_lines(clients, settings, about):
     """The times a program was accepted, newest last, and whether it was taken back."""
     entries = sorted(i["entry"]["S"] for i in clients.dynamodb.query(
@@ -89,10 +133,14 @@ def image(event, settings, clients, now, entry):
     said = f"{program}\n{definition}\n{digest}"
     if entry == "accepted":
         why = need(event, "why", WHY)
+        registered = clients.ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"]
+        wrong = definition_is(registered, program, settings, digest, settings["programs"][program]["role"])
+        if wrong:
+            raise Refused(f"that definition is not the reviewed program's: {wrong}")
         if accepted_lines(clients, settings, about)[1]:
             raise Refused("it was withdrawn, which is for good")
         line["entry"], line["why"] = {"S": f"accepted#{int(now):010d}"}, {"S": why}
-        word, said = "accepted", f"{said}\nwhy: {why}"
+        word, said = "accepted", f"{said}\nwhy: {why}\nIt counts for a trial from {datetime.fromtimestamp(now + WAIT, timezone.utc):%Y-%m-%d %H:%M} UTC."
     else:
         line["entry"], word = {"S": "withdrawn"}, "withdrawn: it is never accepted again"
     clients.publish(f"Family recovery key ({settings['environment']}): a program was {word}.\n{said}")
@@ -134,6 +182,7 @@ def approve(event, settings, clients, now):
     times, withdrawn = accepted_lines(clients, settings, about)
     if not times or withdrawn:
         raise Refused("this program is not accepted, or was withdrawn")
+    age = max(0, int(now) - int(times[-1].split("#")[1])) // 3600
     approval, code = uuid.uuid4().hex, new_code()
     # one record for each task and purpose, which this function alone writes over: an earlier code is dead the moment a later one
     # is written, and there is one place where that is so
@@ -144,6 +193,7 @@ def approve(event, settings, clients, now):
     clients.publish(
         f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
         f"This is approval {number} for this step.{replaces}\n"
+        f"The program was last accepted {age} hours ago.\n"
         f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
         f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
     clients.dynamodb.put_item(TableName=settings["approvals"], Item={
