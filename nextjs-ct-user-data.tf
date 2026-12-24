@@ -26,7 +26,7 @@
 # and opened in the security group (nextjs-dev.tf, one ingress per port). ejc3 kept nextjs-dev's 2022; Connor's account was
 # added on the owner's request (2026-12-12), when Prompt's ET login there failed because his container had no etterminal.
 locals {
-  nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }
+  nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023, colin = 2024, colton = 2025 }
 }
 
 locals {
