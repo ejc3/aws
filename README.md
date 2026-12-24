@@ -705,7 +705,7 @@ secret, no key, and no right to any. The task itself ends after a quarter of an 
 2. On the primary jumpbox, in the applied checkout: `scripts/family-practice-trial.sh`. It takes a few minutes, needs AWS's `session-manager-plugin`, says YES or NO
    to each with AWS's own words below, leaves every id out, and stops the task, whatever happened.
 3. Copy all that it said to #1535, word for word.
-4. Merge the pull request that takes the trial out, and apply. It is ready before this one is merged.
+4. Merge the pull request that adds the file `family-practice-trial.over`, and apply. That destroys the nine things and nothing else. It is ready beforehand.
 
 **Who can open that terminal:** whoever may administer Family's staging account, as with everything there. AWS's log keeps who did and when, not what was typed.
 

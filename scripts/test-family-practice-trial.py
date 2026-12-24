@@ -42,7 +42,7 @@ elif does != "ecs stop-task": sys.exit("not expected: " + does)
 
 class Setup(unittest.TestCase):
     def test_it_has_no_right_to_anything_and_goes_with_its_switch(self):
-        self.assertRegex(TF, r"  family_practice_trial_enabled = (true|false)\n")
+        self.assertIn('  family_practice_trial_enabled = !fileexists("${path.root}/family-practice-trial.over")\n', TF)
         for kind, name in re.findall(r'^(?:resource|data) "(\w+)" "(\w+)" \{', TF, re.M):
             body = re.search(r'"%s" "%s" \{\n(.*?)^\}' % (kind, name), TF, re.M | re.S)[1]
             self.assertRegex(body, r"(count|for_each)\s+= .*local\.family_practice_trial_enabled", (kind, name))

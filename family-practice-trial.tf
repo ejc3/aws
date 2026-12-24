@@ -1,8 +1,9 @@
 # Two trials of how AWS behaves, for the tasks that restore a Family environment (modules/family-restore-tasks; README.md, "Family's practice
 # trial"): is a task's session named after the task, and can a terminal be opened into a container without a shell? In Family's staging account, in a
-# cluster of its own, with nothing of Family's in it: no data, no secret, no key, and no right to any. The coordinator of Family's work agreed on 2026-12-24. All of it is taken out again right after the trial.
+# cluster of its own, with nothing of Family's in it: no data, no secret, no key, and no right to any. The coordinator of Family's work agreed on 2026-12-24. It is over, and all of it gone, as soon as the file family-practice-trial.over is here: the pull request that adds that one file
+# can be merged whatever else has changed.
 locals {
-  family_practice_trial_enabled = true
+  family_practice_trial_enabled = !fileexists("${path.root}/family-practice-trial.over")
 
   family_practice_trial         = "family-practice-trial"
   family_practice_trial_account = module.family_account.account_id
