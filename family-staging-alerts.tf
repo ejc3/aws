@@ -64,6 +64,7 @@ resource "aws_secretsmanager_secret_policy" "family_staging_alert_telegram" {
         Principal = "*"
         Action = [
           "secretsmanager:DeleteResourcePolicy",
+          "secretsmanager:DeleteSecret",
           "secretsmanager:PutResourcePolicy",
           "secretsmanager:PutSecretValue",
           "secretsmanager:UpdateSecret",
