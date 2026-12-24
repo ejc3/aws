@@ -13,6 +13,10 @@ override_resource {
   values = { arn = "arn:aws:iam::111122223333:role/family-prod-dump-image", id = "family-prod-dump-image" }
 }
 override_resource {
+  target = aws_cloudwatch_event_rule.look
+  values = { arn = "arn:aws:events:us-west-1:111122223333:rule/family-prod-dump-image-look" }
+}
+override_resource {
   target = aws_iam_role.release
   values = { arn = "arn:aws:iam::111122223333:role/family-prod-dump-ci", id = "family-prod-dump-ci" }
 }
@@ -40,6 +44,7 @@ variables {
   }
   staging_oidc_arn = "arn:aws:iam::444455556666:oidc-provider/token.actions.githubusercontent.com"
   writer_role_arn  = "arn:aws:iam::111122223333:role/family-prod-dump"
+  alarm_topic_arn  = "arn:aws:sns:us-west-1:111122223333:example-alerts"
 }
 
 run "the_function_touches_the_one_schedule_and_the_one_task" {
@@ -187,4 +192,22 @@ run "not_before_the_store_for_the_copies" {
   command = plan
   variables { writer_role_arn = null }
   expect_failures = [var.writer_role_arn]
+}
+
+run "a_schedule_that_strayed_is_told" {
+  command = apply
+  assert {
+    condition = (
+      aws_cloudwatch_event_target.look.input == jsonencode({ action = "look" }) && aws_cloudwatch_event_rule.look.schedule_expression == "rate(12 hours)" &&
+      aws_cloudwatch_metric_alarm.strayed.metric_name == "ScheduleStrayed" && aws_cloudwatch_metric_alarm.strayed.dimensions["Schedule"] == "family-prod-dump" &&
+      aws_cloudwatch_metric_alarm.strayed.treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.strayed.alarm_actions == toset([var.alarm_topic_arn])
+    )
+    error_message = "Twice a day, and silence for a day is told as well."
+  }
+}
+
+run "not_before_there_is_somebody_to_tell" {
+  command = plan
+  variables { alarm_topic_arn = null }
+  expect_failures = [var.alarm_topic_arn]
 }

@@ -5,11 +5,14 @@ release of the API, whatever became of it, a workflow asks here for the copy's p
   start    takes the task as dolphin-labs' stack last made it, registers it with the new image, and runs that once with `check`, which only looks
   finish   asked until the check has ended: only a good one gives the schedule the new task. Then one copy is started at once, at most one a day
            this way, since the last night's may have been refused by the older program
-It never goes back: an older program would refuse what a newer release has left in the database. While the schedule is off it touches nothing and
+  look     twice a day by itself: does the schedule still have the task it was given here? An alarm tells if not, or if nobody looked
+It never goes back: an older program would refuse what a newer release has left in the database. If something else has given the schedule another
+task (the stack made it anew, or was applied late), the next question of any release puts the right one back, looked at again first. While the schedule is off it touches nothing and
 connects to nothing: somebody may be restoring. Each step is noted before the next, so that asking again goes on where an answer got lost. This
 is a function of its own so that no fault here holds up a release (modules/family-api-release)."""
 
 import copy
+import json
 import os
 import re
 import time
@@ -52,8 +55,12 @@ def only(kept, dropped, found):
 
 
 def check_event(event):
-    if not isinstance(event, dict) or event.get("action") not in ("start", "finish"):
-        raise ValueError("Expected start or finish")
+    if not isinstance(event, dict) or event.get("action") not in ("start", "finish", "look"):
+        raise ValueError("Expected start, finish or look")
+    if event["action"] == "look":
+        if event.keys() != {"action"}:
+            raise ValueError("A look takes nothing else")
+        return
     fields = {"action", "run_number"} | ({"commit", "digest"} if event["action"] == "start" else set())
     if event.keys() != fields:
         raise ValueError("Unexpected fields for this action")
@@ -75,6 +82,8 @@ class Image:
     def dispatch(self, event):
         check_event(event)
         now = self.journal.get_item(Key={"name": NAME}, ConsistentRead=True).get("Item")
+        if event["action"] == "look":
+            return self.look(now)
         run = event["run_number"]
         if now and run < now["run_number"]:
             return {"answer": "kept", "why": "a newer run was here"}
@@ -83,17 +92,37 @@ class Image:
                 raise ValueError("This run has started nothing")
             return self.finish(now)
         if now and run == now["run_number"]:
-            if (event["commit"], event["digest"]) != (now["commit"], now["digest"]):
+            if [event["commit"], event["digest"]] != now["asked"]:
                 raise ValueError("The same run cannot change its image")
-            return self.check(now) if now["phase"] == "prepared" else self.answer(now)
+            if now["phase"] == "prepared":
+                return self.check(now)
+            return self.start(event, now) if now["phase"] == "set" and self.strayed(now) else self.answer(now)
         return self.start(event, now)
+
+    def strayed(self, now):
+        """Whether the schedule has another task than the last one it was given here."""
+        given, has = (now or {}).get("given"), self.schedule()["Target"]["EcsParameters"]["TaskDefinitionArn"]
+        # it may just have been given the next one, which isn't noted yet
+        return bool(given) and has != given["target"] and not (now["phase"] == "passed" and has == now["target"])
+
+    def look(self, now):
+        strayed = self.strayed(now)
+        # CloudWatch reads the metric from the printed line (embedded metric format).
+        print(json.dumps({
+            "_aws": {"Timestamp": int(self.clock() * 1000), "CloudWatchMetrics": [{
+                "Namespace": "Family/Backup", "Dimensions": [["Schedule"]], "Metrics": [{"Name": "ScheduleStrayed"}]}]},
+            "Schedule": NAME, "ScheduleStrayed": int(strayed)}))
+        return {"answer": "strayed" if strayed else "fine"}
 
     def start(self, event, now):
         commit, digest = event["commit"], event["digest"]
         proved = self.proof(commit, digest)
         accepted = (now or {}).get("accepted_stage_run", 0)
         if proved < accepted:
-            return {"answer": "kept", "why": "a newer release's program is in use"}
+            if not self.strayed(now):
+                return {"answer": "kept", "why": "a newer release's program is in use"}
+            commit, digest = now["given"]["commit"], now["given"]["digest"]  # that one goes back into the schedule, not the one asked for
+            proved = self.proof(commit, digest)
         schedule = self.schedule()
         if schedule.get("State") != "ENABLED":
             return {"answer": "off", "why": OFF}
@@ -110,8 +139,8 @@ class Image:
             ])["taskDefinition"]["taskDefinitionArn"]
             self.revision(target)
         record = {
-            "name": NAME, "run_number": event["run_number"], "commit": commit, "digest": digest, "stage_run": proved,
-            "accepted_stage_run": accepted, "copied": (now or {}).get("copied", 0), "before": before, "target": target, "version": (now or {}).get("version", 0),
+            "name": NAME, "run_number": event["run_number"], "asked": [event["commit"], event["digest"]], "commit": commit, "digest": digest, "stage_run": proved,
+            "accepted_stage_run": accepted, "copied": (now or {}).get("copied", 0), "given": (now or {}).get("given"), "before": before, "target": target, "version": (now or {}).get("version", 0),
         }
         self.save(record, "prepared")
         return self.check(record)
@@ -194,6 +223,7 @@ class Image:
             parameters["TaskDefinitionArn"] = record["target"]
             self.scheduler.update_schedule(**schedule)
         record["accepted_stage_run"] = record["stage_run"]
+        record["given"] = {key: record[key] for key in ("target", "commit", "digest")}
         if self.clock() - int(record["copied"]) < DAY:
             record["copy"] = "one was started today already"
             self.save(record, "set")
