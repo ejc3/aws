@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""family-practice-trial.tf and its script: off, with no right to anything of Family's, and scripts/family-practice-trial.sh, run here for real against
+"""family-practice-trial.tf and its script: it has no right to anything of Family's, and scripts/family-practice-trial.sh, run here for real against
 stand-ins, says what was seen, shows no name, and stops the task however it ends. scripts/family-practice-trial.mjs runs against made-up addresses."""
 import http.server
 import json
@@ -17,7 +17,7 @@ TF = (ROOT / "family-practice-trial.tf").read_text()
 SCRIPT, PROGRAM = ROOT / "scripts/family-practice-trial.sh", ROOT / "scripts/family-practice-trial.mjs"
 TASK = "arn:aws:ecs:us-west-1:000000000000:task/family-practice-trial/0123abcd"
 HOW = {"account": "000000000000", "task_definition": "arn:aws:ecs:us-west-1:000000000000:task-definition/family-practice-trial:1", "subnets": ["example-subnet"], "security_group": "example-group"}
-YES = {"trial": "family-practice", "answered": True, "sessionIsTheTask": True, "roleIsTheTrials": True}
+YES = {"trial": "family-practice", "answered": True, "sessionIsTheTask": True, "roleIsTheTrials": True, "form": "arn:aws:sts::<account>:assumed-role/family-practice-trial-task/<the task's id>"}
 AWS = r"""#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -34,15 +34,15 @@ elif does == "ecs describe-tasks": print(os.environ.get("AGENT", "RUNNING"))
 elif does == "ecs execute-command":
     if not (os.isatty(0) and os.isatty(1)): sys.exit("Cannot perform start session: EOF")  # as AWS's plugin does
     said = a[a.index("--command") + 1]
-    if said.endswith("--version"): print("Starting session\n" + os.environ.get("NODE", "v24.1.0"))
+    if said.endswith("--version"): print("\x1b[1mStarting session\x1b[0m with SessionId: ecs-execute-command-0abc1def of 000000000000 at 10.0.0.1 for " + "0123abcd" * 4 + "-7\r\n" + os.environ.get("NODE", "v24.1.0"))
     else: print({"shell": "there-is-a-shell-42", "lost": "TargetNotConnected: " + said}.get(os.environ.get("SHELL_IS"), "Unable to start command: fork/exec /bin/sh: no such file or directory"))
 elif does != "ecs stop-task": sys.exit("not expected: " + does)
 """
 
 
 class Setup(unittest.TestCase):
-    def test_it_is_off_and_has_no_right_to_anything(self):
-        self.assertIn("  family_practice_trial_enabled = false\n", TF)
+    def test_it_has_no_right_to_anything_and_goes_with_its_switch(self):
+        self.assertRegex(TF, r"  family_practice_trial_enabled = (true|false)\n")
         for kind, name in re.findall(r'^(?:resource|data) "(\w+)" "(\w+)" \{', TF, re.M):
             body = re.search(r'"%s" "%s" \{\n(.*?)^\}' % (kind, name), TF, re.M | re.S)[1]
             self.assertRegex(body, r"(count|for_each)\s+= .*local\.family_practice_trial_enabled", (kind, name))
@@ -61,21 +61,24 @@ class Script(unittest.TestCase):
             for name, body in tools.items():
                 (here / name).write_text(body)
                 (here / name).chmod(0o700)
-            for name in ("bash", "jq", "python3", "env"):
+            for name in ("bash", "jq", "python3", "env", "tr", "sed"):
                 (here / name).symlink_to(shutil.which(name))
             r = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, timeout=60,
                                env={"HERE": tmp, "PATH": tmp, "TASK_ARN": TASK, "LINE": json.dumps(line) if line else "None", **more})
             log = (here / "log").read_text() if (here / "log").exists() else ""
-        for hidden in ("0123abcd", "000000000000", "example-"):
+        for hidden in ("0123abcd", "000000000000", "example-", "0abc1def", "10.0.0.1", "\x1b"):
             self.assertNotIn(hidden, r.stdout + r.stderr)
         started = "ecs run-task" in log and not more.get("NONE")
         self.assertEqual(log.count("ecs stop-task"), int(started), log)  # however it ends
         if log:
             self.assertTrue(all(l.startswith("ASIAEXAMPLE ") for l in log.splitlines()[1:]), log)
+        self.said = re.findall(r"^   AWS said: (.*)$", r.stdout, re.M)
         return r.returncode, re.findall(r"^(\d)\. .*: (YES|NO)$", r.stdout, re.M), r.stderr
 
     def test_it_says_what_it_saw(self):
         self.assertEqual(self.run_it()[:2], (0, [("1", "YES"), ("2", "YES"), ("3", "YES")]))
+        self.assertEqual(self.said, [YES["form"], "Starting session with SessionId: <session> of <account> at <address> for <id>", "v24.1.0",
+                                     "Unable to start command: fork/exec /bin/sh: no such file or directory"])
         self.assertEqual(self.run_it({**YES, "sessionIsTheTask": False})[1][0], ("1", "NO"))
         self.assertEqual(self.run_it({**YES, "roleIsTheTrials": False})[1][0], ("1", "NO"))
         self.assertEqual(self.run_it(NODE="fork/exec: no such file or directory")[1], [("1", "YES"), ("2", "NO")])  # and nothing about a shell

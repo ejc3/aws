@@ -699,13 +699,15 @@ Two trials of how AWS behaves, before the tasks that restore a Family environmen
 2. Can a program be opened in a container that has no shell, and does a shell stay shut there?
 
 `family-practice-trial.tf` makes one small task for it in Family's staging account, in a cluster of its own. There is nothing of Family's in it: no data, no
-secret, no key, and no right to any. It is off.
+secret, no key, and no right to any. The task itself ends after a quarter of an hour at most.
 
-1. Set `family_practice_trial_enabled = true` in a reviewed change and apply. The plan adds nine things and changes nothing.
+1. Apply. The plan adds nine things and changes nothing.
 2. On the primary jumpbox, in the applied checkout: `scripts/family-practice-trial.sh`. It takes a few minutes, needs AWS's `session-manager-plugin`, says YES or NO
-   to each, shows no name or id, and stops the task, whatever happened. A task that it couldn't stop ends by itself within half an hour.
-3. Write the three lines it said on #1535.
-4. Set the switch back to false and apply. That removes all of it.
+   to each with AWS's own words below, leaves every id out, and stops the task, whatever happened.
+3. Copy all that it said to #1535, word for word.
+4. Merge the pull request that takes the trial out, and apply. It is ready before this one is merged.
+
+**Who can open that terminal:** whoever may administer Family's staging account, as with everything there. AWS's log keeps who did and when, not what was typed.
 
 **Cost:** a few cents for a run, and nothing that stays.
 

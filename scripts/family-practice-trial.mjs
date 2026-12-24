@@ -1,5 +1,5 @@
 // What the practice trial's task runs (family-practice-trial.tf): it asks AWS who it is, with a signed request as any program could send it, and says
-// whether AWS names its session after this very task. It says yes or no and no name. Then it waits, so that a terminal can be opened to it.
+// whether AWS names its session after this very task, with the form of AWS's answer and no id. Then it waits, so that a terminal can be opened to it.
 import { createHash, createHmac } from 'node:crypto'
 
 const env = process.env
@@ -36,15 +36,17 @@ let line
 try {
   const { TaskARN } = await json(`${env.ECS_CONTAINER_METADATA_URI_V4}/task`)
   const arn = await whoAmI(TaskARN.split(':')[3])
-  const [kind, role, session, ...more] = arn.split(':').pop().split('/')
+  const [kind, role, session = '', ...more] = arn.split(':').pop().split('/')
+  const itself = session === TaskARN.split('/').pop()
   line = {
     answered: true,
-    sessionIsTheTask: kind === 'assumed-role' && more.length === 0 && session === TaskARN.split('/').pop(),
+    sessionIsTheTask: kind === 'assumed-role' && more.length === 0 && itself,
     roleIsTheTrials: role === env.TRIAL_ROLE,
+    form: [arn.replace(/\d{12}.*$/, '<account>:') + kind, role, itself ? "<the task's id>" : `<${session.length} characters, not the task's id>`, ...more.map(() => '<more>')].join('/'),
   }
 } catch (e) {
   line = { answered: false, why: e instanceof Error ? e.message : 'unknown' }
 }
 console.log(JSON.stringify({ trial: 'family-practice', ...line }))
-// Half an hour at most, whoever forgets it.
-if (env.TRIAL_WAIT_MS !== '0') setTimeout(() => process.exit(0), Number(env.TRIAL_WAIT_MS ?? 1_800_000))
+// A quarter of an hour at most, whoever forgets it.
+if (env.TRIAL_WAIT_MS !== '0') setTimeout(() => process.exit(0), Number(env.TRIAL_WAIT_MS ?? 900_000))

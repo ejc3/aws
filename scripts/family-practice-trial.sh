@@ -4,7 +4,7 @@
 #   scripts/family-practice-trial.sh
 #
 # It starts one task, reads its one line, opens a program in it without a shell, sees that a shell can't be opened, and stops the task, whatever
-# happened. It says yes or no to each and shows no name, address or id. It may be run again. It needs AWS's session-manager-plugin.
+# happened. It says yes or no to each, with AWS's own words below and every id left out. It may be run again. It needs AWS's session-manager-plugin.
 set -euo pipefail
 { set +x; } 2>/dev/null
 [[ $# == 0 ]] || { echo "usage: family-practice-trial.sh" >&2; exit 2; }
@@ -27,7 +27,7 @@ TASK=""
 leave() {
   local how=$?
   [[ -z "$TASK" ]] || there ecs stop-task --cluster $NAME --task "$TASK" --reason "the trial has ended" >/dev/null 2>&1 ||
-    echo "the task could not be stopped; it ends by itself within half an hour" >&2
+    echo "the task could not be stopped; it ends by itself within a quarter of an hour" >&2
   exit "$how"
 }
 trap leave EXIT
@@ -50,6 +50,7 @@ done
 [[ "$LINE" == "{"* ]] || stop "the task said nothing"
 jq -e '.answered' <<<"$LINE" >/dev/null || stop "1. AWS didn't answer the task: $(jq -r .why <<<"$LINE")"
 echo "1. a task's session is named after the task: $(jq -r 'if .sessionIsTheTask and .roleIsTheTrials then "YES" else "NO" end' <<<"$LINE")"
+echo "   AWS said: $(jq -r .form <<<"$LINE")"
 
 [[ "$AGENT" == RUNNING ]] || stop "2. the terminal's agent didn't come up"
 # AWS's plugin ends a session at once if nobody can type into it. So it gets a real terminal, for a minute and a half at most.
@@ -77,23 +78,32 @@ inside() (
   unset AWS_PROFILE AWS_DEFAULT_PROFILE
   python3 -I -c "$TERMINAL" aws ecs execute-command --cluster $NAME --task "$TASK" --container trial --interactive --command "$1" --region us-west-1
 )
+# What came over the terminal, without control characters, ids, accounts and addresses.
+words() { printf %s "$SAID" | tr -d '\r' | sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' | tr -d '\000-\010\013-\037' |
+  sed -E 's/ecs-execute-command-[a-z0-9]+/<session>/g; s/[0-9a-f]{32}(-[0-9]+)?/<id>/g; s/[0-9]{12}/<account>/g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/<address>/g; /^[[:space:]]*$/d; s/^/   AWS said: /'; echo; }
 # Only what was seen is an answer. A connection that failed is none.
 GONE='[Nn]o such file or directory|executable file not found'
 SAID=$(inside "/nodejs/bin/node --version")
 if [[ "$SAID" =~ v24\.[0-9]+\.[0-9]+ ]]; then
   echo "2. a program opens in a container without a shell: YES"
+  words
 elif [[ "$SAID" =~ $GONE ]]; then
   echo "2. a program opens in a container without a shell: NO"
+  words
   stop "so whether a shell opens can't be told"
 else
+  words
   stop "2. no answer: the terminal didn't connect. Run it again"
 fi
 # A shell there would work out the sum.
 SAID=$(inside "/bin/sh -c 'echo there-is-a-shell-\$((40 + 2))'")
 if [[ "$SAID" == *there-is-a-shell-42* ]]; then
   echo "3. and no shell does: NO"
+  words
 elif [[ "$SAID" =~ $GONE ]]; then
   echo "3. and no shell does: YES"
+  words
 else
+  words
   stop "3. no answer: the terminal didn't connect. Run it again"
 fi
