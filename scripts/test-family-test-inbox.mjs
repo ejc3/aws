@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import worker, { allowed, claimsHold, forgetKeys, ISSUER, ours, whyNot } from '../family-test-inbox/inbox.mjs'
+import worker, { allowed, claimsHold, ISSUER, ours, whyNot } from '../family-test-inbox/inbox.mjs'
 
 const env = () => {
   const kept = new Map()
@@ -128,23 +128,15 @@ describe('who is given it', () => {
       assert.equal(await allowed(await token(changed), env(), get), false)
     })
 
-  it('believes a key for an hour, and lets everybody wait for the one asking', async () => {
-    forgetKeys()
-    let asked = 0
-    const slow = async () => {
-      asked++
-      await new Promise((resolve) => setImmediate(resolve))
-      return Response.json(jwks)
-    }
-    const now = Date.now()
+  it('keeps no key of its own, and waits for nobody else’s fetch', async () => {
     const good = await token()
-    assert.deepEqual(await Promise.all([allowed(good, env(), slow, now), allowed(good, env(), slow, now)]), [true, true])
-    assert.equal(asked, 1)
-    // GitHub takes the key back: an hour later it opens nothing.
-    const later = now + 3_600_001
-    const long = await token({ exp: Math.floor(later / 1000) + 300 })
-    assert.equal(await allowed(long, env(), async () => Response.json({ keys: [] }), later), false)
-    forgetKeys()
+    assert.equal(await allowed(good, env(), get), true)
+    // GitHub takes the key back: the next look opens nothing.
+    assert.equal(await allowed(good, env(), async () => Response.json({ keys: [] })), false)
+    assert.equal(await allowed(good, env(), async () => new Response(null, { status: 503 })), false)
+    // Another request's fetch that never ends holds nobody up.
+    void allowed(good, env(), () => new Promise(() => {}))
+    assert.equal(await allowed(good, env(), get), true)
   })
 
   it('refuses a signature that is not GitHub’s, another algorithm and no token', async () => {

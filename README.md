@@ -496,7 +496,7 @@ answer 404.
 Routing, the apex domain's Settings, under Subdomains enter `family-test` and submit. Check that `dolphin-labs.dev`'s own MX
 records are unchanged. Don't declare it with `cloudflare_email_routing_dns`: destroying that resource turns Email Routing off
 for the whole zone, and the apex's own `cloudflare_email_routing_dns.dolphin` is that resource: the plan after
-this step must show no change to it, and stop if it does. To take the subdomain out again, remove it on the same Settings page.
+this step must show no change to it: stop if it shows one. To take the subdomain out again, remove it on the same Settings page.
 
 **Also before the apply:** in Family's staging account, `aws sesv2 get-account --region us-west-1` says whether mail is still
 sandboxed (`ProductionAccessEnabled`). The plan is written for sandboxed; say which it was.

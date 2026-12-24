@@ -50,7 +50,8 @@ resource "cloudflare_workers_script" "family_stage_test_inbox" {
   content_file       = local.family_stage_test_inbox.module
   content_sha256     = filesha256(local.family_stage_test_inbox.module)
   compatibility_date = "2026-10-01"
-  observability      = { enabled = true } # why a message was dropped, in a word; never the message
+  # Why a message was dropped, in a word. No invocation logs: they would hold each request's address and recipient.
+  observability = { enabled = true, logs = { enabled = true, invocation_logs = false } }
 
   bindings = concat(
     [{ name = "MAIL", type = "kv_namespace", namespace_id = cloudflare_workers_kv_namespace.family_stage_test_inbox.id }],

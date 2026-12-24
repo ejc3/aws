@@ -73,35 +73,14 @@ export function claimsHold(claims, env, nowS) {
   )
 }
 
-const HOUR = 3_600_000
-let keys = { at: 0, byId: new Map(), asking: null }
 /**
- * GitHub's signing key of that id. A key is believed for an hour, so one GitHub takes back stops working. Asked again
- * when the hour is over or for an unknown id, at most once a minute, and everybody who needs it waits for the one asking.
+ * GitHub's signing key of that id. Cloudflare's cache holds GitHub's answer for five minutes, so nothing is kept or
+ * shared between requests here: a fetch belongs to the request that began it, and one whose caller hangs up never ends.
  */
-async function keyOf(kid, get, now) {
-  const stale = now - keys.at > HOUR
-  if ((stale || !keys.byId.has(kid)) && !keys.asking && now - (keys.tried ?? 0) > 60_000) {
-    keys.tried = now
-    keys.asking = (async () => {
-      try {
-        const reply = await get(JWKS)
-        if (!reply.ok) return
-        keys.byId = new Map((await reply.json()).keys.map((k) => [k.kid, k]))
-        keys.at = now
-      } catch {
-        // Asked again in a minute.
-      } finally {
-        keys.asking = null
-      }
-    })()
-  }
-  if (keys.asking) await keys.asking
-  return now - keys.at > HOUR ? undefined : keys.byId.get(kid)
+async function keyOf(kid, get) {
+  const reply = await get(JWKS, { cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 300, '400-599': 0 } } })
+  return reply.ok ? (await reply.json()).keys.find((k) => k.kid === kid) : undefined
 }
-
-/** For the tests: as a Worker that has only just started. */
-export const forgetKeys = () => (keys = { at: 0, byId: new Map(), asking: null })
 
 export async function allowed(token, env, get = fetch, now = Date.now()) {
   try {
@@ -110,7 +89,7 @@ export async function allowed(token, env, get = fetch, now = Date.now()) {
     const { alg, kid } = part(head)
     // The claims first: a stranger's token never makes the Worker fetch anything.
     if (alg !== 'RS256' || !claimsHold(part(body), env, Math.floor(now / 1000))) return false
-    const jwk = await keyOf(kid, get, now)
+    const jwk = await keyOf(kid, get)
     if (!jwk) return false
     const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
     const key = await crypto.subtle.importKey('jwk', jwk, algorithm, false, ['verify'])
