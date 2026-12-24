@@ -18,6 +18,8 @@ TASK_DEFS = {
     "boot_race_fargate": "boot-race.tf",
     "boot_race_ec2": "boot-race.tf",
 }
+# In another account, and gone after one run: ECS's own agent for a terminal writes to the root file system, and that terminal is what is tried.
+WRITABLE = {"family_practice_trial": "family-practice-trial.tf"}
 
 
 def resource(path, name):
@@ -62,7 +64,13 @@ class EveryTaskDefinitionIsListed(unittest.TestCase):
         for tf in ROOT.glob("*.tf"):
             for name in re.findall(r'^resource "aws_ecs_task_definition" "([^"]+)"', tf.read_text(), re.M):
                 found[name] = tf.name
-        self.assertEqual(found, TASK_DEFS)
+        self.assertEqual(found, {**TASK_DEFS, **WRITABLE})
+
+    def test_the_one_that_may_write_is_not_in_this_account(self):
+        for name, path in WRITABLE.items():
+            block = resource(path, name)
+            self.assertIn("provider                 = aws.family\n", block)
+            self.assertIn("count                    = local.family_practice_trial_enabled ? 1 : 0\n", block)
 
 
 class ReadOnlyRoot(unittest.TestCase):
