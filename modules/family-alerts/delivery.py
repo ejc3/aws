@@ -15,10 +15,15 @@ CATEGORIES = {
     **{f"family-{env}-{name}": words for env in ("staging", "prod") for name, words in (
         ("task-stopped", "A server task stopped"),
         ("memory", "A server is over 60 percent of its memory"),
+        ("memory-sync", "The sync server is over 60 percent of its memory"),
+        ("cpu", "The database has been over 80 percent busy for 15 minutes"),
+        ("storage", "The database has under 4 GB of disk left. When the disk is full, nothing can be saved"),
+        ("connections", "The database has nearly as many connections open as it allows"),
         ("deployment-failed", "A release failed"),
         ("slot-lag", "The database's replication slot is far behind"),
         ("wal-disk", "The database's log is filling its disk"),
         ("code-not-sent", "A sign-in code could not be sent"),
+        ("push-refused", "Apple is refusing notifications to people's phones"),
     )},
     **{f"family-backup-dump-overdue-{region}": f"Database dump past its deletion date ({region})"
        for region in ("us-west-1", "us-west-2")},
