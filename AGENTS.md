@@ -1633,7 +1633,7 @@ Available if a task needs them; neither needs a key on disk.
   and `dolphin-labs-news-x`, their journal bucket `dolphin-labs-news-<Dolphin account id>`, their secrets
   (`dolphin-labs/news`, `dolphin-labs/monid`, the provider keys), the deploy role for `deploy-news.yml` and the alarms on
   `dolphin-alerts` are dolphin-aws `news.tf`. A `lambda`, `logs` or `s3` call with this account's credentials finds no news
-  function at all: an agent on nextjs-dev reaches them as `dolphin-terraform` (the owner's container only), from a jumpbox
+  function at all: an agent on nextjs-dev looks at them as `dolphin-read` (the owner's container only), from a jumpbox
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
@@ -1990,8 +1990,9 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   provider `aws.dolphin` through OrganizationAccountAccessRole); dolphin-aws must never manage either.
 - **Applied from nextjs-dev and fcvm-metal-arm only, never CI.** Role `dolphin-terraform` in the Dolphin account
   (AdministratorAccess there, one-hour sessions) trusts exactly `nextjs-dev-role`, which has one inline policy
-  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on `dolphin-ci-controller-read` (dolphin-aws's,
-  reads the CI controller's logs and code: use it to look, never the apply role), and dev-server-role pinned to fcvm-arm's
+  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on dolphin-aws's two readers, which are for
+  looking, where the apply role is not: `dolphin-ci-controller-read` (the CI controller's log) and `dolphin-read` (alarms,
+  metrics, the logs `/aws/lambda/dolphin-labs-*` and `/dolphin/*`, those functions' settings), and dev-server-role pinned to fcvm-arm's
   instance (`ec2:SourceInstanceARN`; fcvm-x86 shares the role and cannot), granted in `assume-constellation-terraform`
   because dev-server-role has no room for another policy (owner, 2026-10-22). dolphin-aws's provider and backend both `assume_role` it from the instance role, so
   there is no login step; `scripts/apply.sh` there plans and applies origin/main from a throwaway worktree. GitHub holds no
