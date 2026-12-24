@@ -224,6 +224,21 @@ class TheRuleset(Case):
         self.assertEqual(self.run_it("on", "--apply")[0], 0)
         self.assertEqual(self.world.ruleset["bypass_actors"], [OTHER, QUEUE])
 
+    def test_the_queue_that_may_always_go_past_the_rules_is_not_off(self):
+        self.world.ruleset["bypass_actors"] = [{**QUEUE, "bypass_mode": "always"}]
+        self.assertIn("-> []; nothing written", self.run_it("off")[1])
+        self.world.pulls = lambda minute: [batch(n, green=n, landed=n) for n in (1, 2, 3)]
+        self.assertEqual(self.trial()[0], 0)
+        self.assertEqual(self.world.sent, [(0, {"bypass_actors": []})])
+
+        def always(minute):
+            self.world.ruleset["bypass_actors"] = [{**QUEUE, "bypass_mode": "always"}]
+            return []
+        self.setUp()
+        self.world.pulls = always
+        self.assertEqual(self.trial()[0], 3)
+        self.assertEqual(self.world.ruleset["bypass_actors"], [QUEUE])
+
     def test_a_key_that_github_adds_to_an_actor_makes_nobody_a_stranger(self):
         self.world.ruleset["bypass_actors"] = [{**QUEUE, "new": 1}]
         self.assertIn("nothing written", self.run_it("off")[1])

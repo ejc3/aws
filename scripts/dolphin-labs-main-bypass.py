@@ -120,16 +120,25 @@ def read():
     return path, {field: live[field] for field in FIELDS}
 
 
-def is_queue(actor, keys=("actor_id", "actor_type", "bypass_mode")):
-    return all(actor.get(key) == QUEUE[key] for key in keys)
+def is_queue(actor):
+    """In whatever mode: one that may always go past the rules is no less a bypass."""
+    return all(actor.get(key) == QUEUE[key] for key in ("actor_id", "actor_type"))
 
 
 def others(ruleset):
-    return [actor for actor in ruleset["bypass_actors"] if not is_queue(actor, ("actor_id", "actor_type"))]
+    return [actor for actor in ruleset["bypass_actors"] if not is_queue(actor)]
+
+
+def state_of(ruleset):
+    """`off`, `on`, or None for the queue in another mode than it had: neither."""
+    queue = [actor for actor in ruleset["bypass_actors"] if is_queue(actor)]
+    if not queue:
+        return "off"
+    return "on" if [actor.get("bypass_mode") for actor in queue] == [QUEUE["bypass_mode"]] else None
 
 
 def is_off():
-    return not any(is_queue(actor) for actor in read()[1]["bypass_actors"])
+    return state_of(read()[1]) == "off"
 
 
 def may_go(ruleset):
@@ -153,10 +162,9 @@ def may_go(ruleset):
 def change(bypass, write=True):
     """Makes the bypass `on` or `off`, and says what it did."""
     path, before = read()
-    there = any(is_queue(actor) for actor in before["bypass_actors"])
     if bypass == "off":
         may_go(before)
-    if there == (bypass == "on"):
+    if state_of(before) == bypass:
         return f"the queue's bypass is already {bypass}; nothing to do"
     wanted = others(before) + [QUEUE] if bypass == "on" else []
     if not write:
@@ -166,7 +174,7 @@ def change(bypass, write=True):
         live = read()[1]
     except Refused as problem:
         raise Unsettled(f"THE CHANGE WAS SENT, and whether GitHub made it is not known: run this again without --apply to see. {problem}") from problem
-    if any(is_queue(actor) for actor in live["bypass_actors"]) != (bypass == "on"):
+    if state_of(live) != bypass:
         raise Unsettled(f"THE CHANGE WAS SENT, but GitHub still answers bypass_actors {json.dumps(live['bypass_actors'])}")
     changed = ", ".join(field for field in FIELDS if field != "bypass_actors" and live[field] != before[field])
     rest = f"LOOK AT IT: meanwhile something else changed in {changed}" if changed else "everything else as it was"
@@ -325,7 +333,7 @@ def trial(minutes, issue):
 
     before = read()[1]
     may_go(before)
-    if not before["bypass_actors"]:
+    if state_of(before) == "off":
         raise Refused("the bypass is off already: is another trial running? `settle` says so")
     if latest(issue)[0] == "running":
         raise Refused(f"the last note on #{issue} says that a trial is running: `settle` first")
