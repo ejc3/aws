@@ -169,6 +169,32 @@ run "recovery_adds_a_narrow_regional_ceiling_and_pins_both_roles" {
   }
 }
 
+run "the_nightly_copys_parts_are_nobodys_business_but_the_apply_roles" {
+  command = plan
+  variables {
+    recovery = {
+      peer_vpc_arn = "arn:aws:ec2:us-west-1:111122223333:vpc/vpc-0123456789abcdef0"
+      region       = "us-west-2"
+      actions      = ["kms:DescribeKey"]
+    }
+  }
+  assert {
+    # What dolphin-labs' stack makes for it in the app's own Region (apps/family/infra/modules/app/dump.tf). The apply role is an administrator.
+    # A rule with NotAction is about other Regions, or about one table.
+    condition = alltrue(flatten([
+      for policy in [aws_organizations_policy.guardrails.content, aws_organizations_policy.recovery[0].content] : [
+        for s in jsondecode(policy).Statement : [
+          for call in ["scheduler:CreateSchedule", "scheduler:CreateScheduleGroup", "scheduler:UpdateSchedule", "iam:PassRole", "iam:CreateRole", "ecr:CreateRepository",
+            "ecs:RegisterTaskDefinition", "ecs:RunTask"] : !anytrue([
+              for denied in flatten([try(s.Action, [])]) : can(regex("^${replace(denied, "*", ".*")}$", call))
+          ])
+        ]
+      ]
+    ]))
+    error_message = "A rule on the account refuses something that the nightly copy's schedule is made of."
+  }
+}
+
 run "a_restricted_account_cannot_admit_a_second_development_principal" {
   command = plan
 
@@ -330,4 +356,58 @@ run "one_named_backup_ledger_replica_can_be_created" {
     )
     error_message = "The backup OU feature relaxes the denial only for its named recovery table and the bootstrap role."
   }
+}
+
+run "named_tables_are_all_a_second_region_admits" {
+  command = plan
+
+  variables {
+    appliers                = merge(var.appliers, { nextjs_dev_role_arn = "arn:aws:iam::111122223333:role/example-staging-dev" })
+    bootstrap_audit_key_arn = null
+    monthly_budget_usd      = 60
+    budget_email            = "example-alert@example.com"
+    second_region_tables    = { region = "us-west-2", names = ["example-table"] }
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_organizations_policy.guardrails.content).Statement : s
+      if contains(["DenyOutsideTheAppsRegion", "DenyDynamoDbInAnyOtherRegion", "DenyOtherTablesInTheSecondRegion"], s.Sid)
+      ] == jsondecode(jsonencode([
+        {
+          Sid       = "DenyOutsideTheAppsRegion"
+          Effect    = "Deny"
+          NotAction = ["iam:*", "sts:*", "dynamodb:*"]
+          Resource  = "*"
+          Condition = { StringNotEquals = { "aws:RequestedRegion" = ["us-west-1"] } }
+        },
+        {
+          Sid       = "DenyDynamoDbInAnyOtherRegion"
+          Effect    = "Deny"
+          Action    = "dynamodb:*"
+          Resource  = "*"
+          Condition = { StringNotEquals = { "aws:RequestedRegion" = ["us-west-1", "us-west-2"] } }
+        },
+        {
+          Sid         = "DenyOtherTablesInTheSecondRegion"
+          Effect      = "Deny"
+          Action      = "dynamodb:*"
+          NotResource = ["arn:aws:dynamodb:us-west-2:*:table/example-table"]
+          Condition   = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+        },
+    ]))
+    error_message = "The second Region admits DynamoDB on the named table alone; every other Region and action stays refused."
+  }
+  assert {
+    condition     = length(jsondecode(aws_organizations_policy.guardrails.content).Statement) == 6 && length(aws_organizations_policy.guardrails.content) <= 5120
+    error_message = "The other guardrails stay as they were."
+  }
+}
+
+run "a_second_region_names_its_tables_exactly" {
+  command = plan
+  variables {
+    second_region_tables = { region = "us-west-2", names = ["example-*"] }
+  }
+  expect_failures = [var.second_region_tables]
 }

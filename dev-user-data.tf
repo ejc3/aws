@@ -288,8 +288,8 @@ sysctl -p /etc/sysctl.d/99-fcvm.conf \
 PODMANSYS
 
   # Interactive shell setup: starship, fzf, atuin, zsh plugins, .zshrc (identical on both arches)
-  # Normalizes the shell-history hooks Atuin's installer adds to Claude Code and Codex (see
-  # the script's docstring). Tested offline by scripts/test-atuin-agent-hooks.py.
+  # Strips the Claude Code and Codex hooks Atuin's installer adds and disables Atuin thread
+  # capture (see the script's docstring). Tested offline by scripts/test-atuin-agent-hooks.py.
   atuin_agent_hooks_py = file("${path.module}/scripts/atuin-agent-hooks.py")
 
   # opencode with DeepSeek on Amazon Bedrock, for ubuntu on the metal boxes and every account in the nextjs-ct
@@ -355,9 +355,9 @@ TOML
 [ -d ~/.fzf ] || git clone --depth 1 https://github.com/junegunn/fzf.git ~/.fzf
 [ -f ~/.fzf.zsh ] || ~/.fzf/install --all --no-bash --no-fish
 curl --proto '=https' --tlsv1.2 -sSf https://setup.atuin.sh | bash
-# The installer above adds a shell-history hook to Claude Code and Codex each time it runs.
-# Keep exactly one per event, by absolute path (scripts/atuin-agent-hooks.py explains why).
-python3 - "$HOME" <<'ATUINHOOKS' || echo "WARNING: could not normalize Atuin agent hooks"
+# The installer above adds shell-history hooks to Claude Code and Codex and enables thread
+# capture, which bloats Atuin DBs to multi-GB on agent-heavy boxes (scripts/atuin-agent-hooks.py).
+python3 - "$HOME" <<'ATUINHOOKS' || echo "WARNING: could not strip Atuin agent hooks"
 ${local.atuin_agent_hooks_py}
 ATUINHOOKS
 [ -d ~/.zsh/zsh-autosuggestions ] || git clone https://github.com/zsh-users/zsh-autosuggestions ~/.zsh/zsh-autosuggestions

@@ -3,6 +3,7 @@ mock_provider "archive" {}
 
 variables {
   account_id          = "111122223333"
+  account_name        = "backup"
   region              = "us-west-1"
   email_endpoint      = "example-recipient@example.invalid"
   telegram_secret_arn = "arn:aws:secretsmanager:us-west-1:111122223333:secret:example-telegram-AbCd12"

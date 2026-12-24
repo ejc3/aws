@@ -2,7 +2,9 @@
 """Offline tests for fcvm-fleet.tf and modules/fcvm-fleet-region (ejc3/aws#606): the fleet's network admits TCP 443 only,
 the GPU hosts and the coordinator stay off until their gates and inputs exist, and the coordinator's role reaches GPU hosts
 and EC2 tiles from their templates only."""
+import ipaddress
 import re
+import shlex
 import importlib.util
 import json
 import os
@@ -98,7 +100,7 @@ class NetworkTests(unittest.TestCase):
     def test_ipv4_opening_requires_all_supplied_images_to_have_the_private_reviewed_guard(self):
         self.assertIn('data "aws_ami" "guarded"', MOD, "Public IPv4 requires AMI guard admission first")
         admitted = block('data "aws_ami" "guarded"', MOD)
-        self.assertRegex(admitted, r"for_each\s*=\s*toset\(compact\(concat\(values\(var.gpu_amis\), values\(var.tile_amis\)\)\)\)")
+        self.assertRegex(admitted, r"for_each\s*=\s*toset\(compact\(concat\(values\(var.gpu_amis\), values\(var.tile_amis\), values\(var.renders_amis\)\)\)\)")
         self.assertRegex(admitted, r'owners\s*=\s*\["self"\]')
         validated = re.search(r'  dynamic "filter" \{\n.*?\n  \}', admitted, re.S)
         self.assertIsNotNone(validated)
@@ -272,15 +274,32 @@ class HostTests(unittest.TestCase):
             for label, (join, forward) in bypasses.items():
                 for actual, marker in ((unlisted, enforced), (image, "")):
                     cases.append((actual, approved_prefix, agent_args, "8", "0", False, marker, join, forward))
-            allow = ("forward ip6 daddr { 2001:db8:1:2:3::e, 2001:db8:1:2:3::f, "
-                     "2001:db8:1:2:3::10, 2001:db8:1:2:3::11 } tcp dport 25565 return")
+            cases = [case + ("4",) for case in cases]
+            # The deployment's count is the most servers (ejc3/fcvm#2119): the agent may run fewer (an image whose agent
+            # runs only 4), never more, and its count must be a plain number.
+            for args, most, allowed in (("--windows 4 --minecraft 16", "16", True), ("--windows 4 --minecraft 4", "16", True),
+                                        ("--windows 4 --minecraft 17", "16", False), ("--windows 4 --minecraft 016", "16", False),
+                                        ("--windows 4 --minecraft 0", "16", False), ("--windows 4 --minecraft 5", "4", False),
+                                        ("--windows 4 --minecraft 16", "1025", False)):
+                cases.append((image, approved_prefix, args, "8", "0", allowed, "", live_join, live_forward, most))
+            def allow_for(args):
+                servers = int(shlex.split(args)[shlex.split(args).index("--minecraft") + 1])
+                first = 2 + 8 + 4
+                net = ipaddress.IPv6Network(approved_prefix)
+                return ("forward ip6 daddr { " + ", ".join(str(net[i]) for i in range(first, first + servers))
+                        + " } tcp dport 25565 return")
+            allow = allow_for(agent_args)
+            self.assertEqual(allow, "forward ip6 daddr { 2001:db8:1:2:3::e, 2001:db8:1:2:3::f, "
+                                    "2001:db8:1:2:3::10, 2001:db8:1:2:3::11 } tcp dport 25565 return")
             labels = {rules: label for label, rules in bypasses.items()}
-            for actual, prefix, args, gpu_count, status, forward_allowed, limits, join, forward in cases:
+            for actual, prefix, args, gpu_count, status, forward_allowed, limits, join, forward, most in cases:
+                if forward_allowed:
+                    allow = allow_for(args)
                 with self.subTest(labels.get((join, forward), ""), actual=actual, prefix=prefix, args=args,
-                                  gpu_count=gpu_count, status=status, limits=limits, join=join, forward=forward):
+                                  gpu_count=gpu_count, status=status, limits=limits, join=join, forward=forward, most=most):
                     limits_env.write_text(limits)
                     result = subprocess.run(
-                        ["/bin/bash", "-x", "-c", script, "--", "open", approved_list, gpu_count, "4", "4"],
+                        ["/bin/bash", "-x", "-c", script, "--", "open", approved_list, gpu_count, "4", most],
                         env=dict(os.environ, BOOT_AMI=actual, PREFIX=prefix, NFT_STATUS=status, IP6_JOIN=join,
                                  IP6_FORWARD=forward, FCVM_JAVA_GUARD_WAIT="0",
                                  FLEET_AGENT_ARGS=args, WINDOWS_AGENT_ARGS="--windows-image /fixture/windows"),
@@ -464,7 +483,7 @@ class HostTests(unittest.TestCase):
                                r'\["host/x86_64/0e910245"\]\.ids, data\.aws_ami_ids\.fcvm_ami_build_region_copies'
                                r'\["host/x86_64/cad0ddad"\]\.ids\)\n')
         guard = MOD.split('%{if length(var.potato_host_amis) > 0~}\n', 1)[1].split("    unset token boot_ami\n", 1)[0]
-        self.assertEqual(guard.count("--minecraft ${var.minecraft_count}"), 1)
+        self.assertEqual(guard.count("--minecraft $mc"), 1)
         # the nested Windows case, rendered as Terraform does when the list is not empty
         windows_if = "      %{if length(var.windows_host_amis) > 0~}\n"
         minecraft_if = "      %{if length(var.minecraft_host_amis) > 0~}\n"
@@ -507,11 +526,42 @@ class HostTests(unittest.TestCase):
             ):
                 with self.subTest(actual=actual):
                     result = subprocess.run(
-                        ["/bin/bash", "-eux", "-c", "agent_args='--phones 2'\n" + boot + '\nprintf "%s" "$agent_args"'],
+                        ["/bin/bash", "-eux", "-c", "agent_args='--phones 2'\nmc=4\n" + boot + '\nprintf "%s" "$agent_args"'],
                         env=dict(os.environ, BOOT_AMI=actual), capture_output=True, text=True, check=True, timeout=5,
                     )
                     self.assertEqual(result.stdout, expected)
                     self.assertNotIn("fixture-token", result.stderr)
+
+    def test_minecraft_servers_are_the_most_the_booted_images_agent_runs(self):
+        # An agent from before ejc3/fcvm#2119 allocated 4 published Minecraft ports and refuses a fifth server, and then
+        # the host's agent does not start at all: the bootstrap gives an image no more servers than its build wrote into
+        # /etc/fcvm-fleet/minecraft.env (MINECRAFT_SERVERS_MAX, ejc3/fcvm fleet/ami/host/build.sh), and 4 without it.
+        start = MOD.index("    mc=$( {")
+        lines = MOD[start:].split("\n", 2)[:2]
+        self.assertTrue(lines[1].startswith("    mc=$${mc:-4};"), lines)
+        shell = textwrap.dedent("\n".join(lines)).replace("$${", "${")
+        self.assertNotIn("%{", shell)
+        with tempfile.TemporaryDirectory() as temp:
+            env = Path(temp) / "minecraft.env"
+            shell = shell.replace("/etc/fcvm-fleet/minecraft.env", str(env))
+            enforced = "MINECRAFT_JOIN_LIMITS=enforced\n"
+            for name, marker, most, want in (
+                ("an image from before the line", enforced, 16, "4"),
+                ("no minecraft.env", None, 16, "4"),
+                ("an image whose agent runs 1024", enforced + "MINECRAFT_SERVERS_MAX=1024\n", 16, "16"),
+                ("the deployment asks for fewer than 4", enforced + "MINECRAFT_SERVERS_MAX=1024\n", 2, "2"),
+                ("an image whose agent runs 8", "MINECRAFT_SERVERS_MAX=8\n", 16, "8"),
+                ("anything else on the line is not the line", "MINECRAFT_SERVERS_MAX=1024 # x\n", 16, "4"),
+                ("zero is not a count", "MINECRAFT_SERVERS_MAX=0\n", 16, "4"),
+                ("the last line counts", "MINECRAFT_SERVERS_MAX=8\nMINECRAFT_SERVERS_MAX=12\n", 16, "12"),
+            ):
+                with self.subTest(name):
+                    env.unlink(missing_ok=True)
+                    if marker is not None:
+                        env.write_text(marker)
+                    result = subprocess.run(["/bin/bash", "-eu", "-c", shell.replace("${var.minecraft_count}", str(most))
+                                             + '\nprintf "%s" "$mc"'], capture_output=True, text=True, check=True, timeout=5)
+                    self.assertEqual(result.stdout, want)
 
     def test_factory_host_needs_both_local_image_and_agent_support_for_each_extra_mode(self):
         # Feed the actual fallback shell fake read-only probes, using a non-default
@@ -542,7 +592,7 @@ exit 1
             shell = (textwrap.dedent(fallback).replace('/usr/local/bin/fcvm', str(fcvm))
                      .replace('/usr/bin/podman', str(podman))
                      .replace('/etc/fcvm-fleet/windows.env', str(windows_env))
-                     .replace('${var.minecraft_count}', '3')
+                     .replace('$mc', '3')
                      .replace('${var.windows_count}', '2'))
             potato_image = 'localhost/fcvm-potato:fleet'
             minecraft_image = 'localhost/fcvm-minecraft:fleet'
@@ -786,9 +836,10 @@ class HealthAlarmTests(unittest.TestCase):
         """The coordinator filters match log calls from the staging image. CI verifies the excerpts at their source."""
         phrases = {
             "fcvm-fleet-state-not-written": ["state not written", "the last state was not stored"],
-            "fcvm-fleet-coordinator-degraded": ["listing the GPU hosts failed", "terminating GPU hosts failed",
-                                                "launching GPU hosts failed", "EC2 refused a GPU host launch",
-                                                "asking a lost GPU host launch again failed", "text check failed"],
+            # Every host class's scale component (`scale`, `scale-renders`, `scale-starts`), then the text check.
+            "fcvm-fleet-coordinator-degraded": [p.replace("NOUN", noun) for noun in ("GPU host", "renders host", "Starts host") for p in (
+                "listing the NOUNs failed", "terminating NOUNs failed", "launching NOUNs failed", "EC2 refused a NOUN launch",
+                "asking a lost NOUN launch again failed")] + ["text check failed"],
             "fcvm-fleet-certificate-renewal-failed": ["certificate renewal failed", "the renewed certificate was not stored",
                                                       "the certificate secret could not be read"],
             "fcvm-fleet-tunnel-down": ["Serve tunnel error", "Unable to establish connection", "Retrying connection in up to"],
@@ -797,15 +848,23 @@ class HealthAlarmTests(unittest.TestCase):
             entry = ALARMS.split(f'"{name}" = {{', 1)[1].split("\n    }", 1)[0]
             pattern = re.search(r'pattern\s+= "(.*)"\n', entry)[1]
             self.assertEqual(re.findall(r'\?\\"([^"\\]+)\\"', pattern), want, name)
+            # CloudWatch Logs refuses a filter pattern over 1,024 characters.
+            self.assertLessEqual(len(pattern.replace('\\"', '"')), 1024, name)
         # A spot capacity refusal is routine and is not a degraded state.
         self.assertFalse([l for l in ALARMS.splitlines() if "pattern" in l and "spot launch refused" in l])
         revision, source = (ROOT / "scripts/fixtures/fcvm-coordinator-log-lines.txt").read_text().split("\n", 1)
         self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        # hosts.rs words its host-class lines from the class's noun ("listing the {}s failed", cfg.class.noun()), so a
+        # phrase is a string literal's start, or a template's with each noun the fixture pins (HostClass::... => "...").
+        nouns = re.findall(r'HostClass::\w+ => "([^"]+)"', source)
+        self.assertEqual(nouns, ["GPU host", "renders host", "Starts host"])
+        written = [t.replace("{}", noun) for t in re.findall(r'"([^"]*\{\}[^"]*)", cfg\.class\.noun\(\)', source) for noun in nouns]
         for name, want in phrases.items():
             if name == "fcvm-fleet-tunnel-down":
                 continue
             for phrase in want:
-                self.assertIn('"' + phrase, source, f"{name}: {phrase!r} is missing from ejc3/fcvm at {revision}")
+                self.assertTrue('"' + phrase in source or any(w.startswith(phrase) for w in written),
+                                f"{name}: {phrase!r} is missing from ejc3/fcvm at {revision}")
 
 
 class SpendBackstopTests(unittest.TestCase):
@@ -814,7 +873,7 @@ class SpendBackstopTests(unittest.TestCase):
 
     def test_the_daily_budget_is_750_on_each_stacks_tagged_instances_only(self):
         self.assertIn("fcvm_fleet_daily_budget_usd = 750", BUDGET)
-        self.assertIn('fcvm_fleet_budget_purposes  = ["fcvm-fleet-host", "fcvm-fleet-tile"]', BUDGET)
+        self.assertIn('fcvm_fleet_budget_purposes  = ["fcvm-fleet-host", "fcvm-fleet-tile", "fcvm-fleet-renders", "fcvm-fleet-starts"]', BUDGET)
         legacy = block('resource "aws_budgets_budget" "fcvm_fleet_daily"', BUDGET)
         stage = block('resource "aws_budgets_budget" "fcvm_fleet_stage_daily"', BUDGET)
         prod = block('resource "aws_budgets_budget" "fcvm_fleet_prod_daily"', BUDGET)
@@ -856,8 +915,9 @@ class SpendBackstopTests(unittest.TestCase):
             tag = block('resource "aws_ce_cost_allocation_tag" "%s"' % key, BUDGET)
             self.assertNotRegex(tag, r"provider\s+=")  # only the management account activates cost allocation tags
             self.assertIn("prevent_destroy = true", tag)
-        # Each host and tile launch template tags its instance with the Purpose the budget filters on.
+        # Each host, tile and renders host launch template tags its instance with a Purpose the budget filters on.
         self.assertEqual(len(re.findall(r'Purpose = "fcvm-fleet-host"', MOD)), 1)
+        self.assertEqual(len(re.findall(r'Purpose = "fcvm-fleet-renders"', MOD)), 1)
         self.assertGreaterEqual(len(re.findall(r'Purpose = "fcvm-fleet-tile"', MOD)), 3)
 
     def test_the_backstop_denies_only_new_launches_to_the_coordinator(self):
@@ -931,7 +991,8 @@ class CoordinatorTests(unittest.TestCase):
     def test_the_task_role_reaches_hosts_and_tiles_only(self):
         pol = block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"')
         self.assertIn('"ec2:LaunchTemplate"', pol)
-        self.assertIn('Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"] } }', pol)
+        # A third Purpose only once a renders template exists (RendersHostTests).
+        self.assertIn('Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_renders_purposes, local.fcvm_fleet_starts_purposes) } }', pol)
         self.assertIn('Condition = { StringEquals = { "ec2:CreateAction" = ["RunInstances", "CreateFleet"] } }', pol)
         self.assertIn('"ec2:ResourceTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"]', pol)
         self.assertIn("Resource  = [aws_iam_role.fcvm_fleet_host.arn, aws_iam_role.fcvm_fleet_tile.arn]", pol)
@@ -973,12 +1034,33 @@ class SecretTests(unittest.TestCase):
         self.assertIn('Principal = "*"', policy)
         self.assertIn('Resource  = aws_secretsmanager_secret.fcvm_fleet_stage_tls.arn', policy)
         self.assertIn('Action    = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]', policy)
-        roles = re.search(r'ArnNotEquals = \{ "aws:PrincipalArn" = \[(.*?)\]', policy, re.S)
+        roles = re.search(r'ArnNotEquals = \{ "aws:PrincipalArn" = concat\(\[(.*?)\], (.*?)\) \} \}', policy, re.S)
         self.assertIsNotNone(roles)
         self.assertEqual(set(re.findall(r"[\w.]+", roles[1])), {
             "aws_iam_role.fcvm_fleet_coordinator_task.arn", "aws_iam_role.fcvm_fleet_host.arn",
             "aws_iam_role.fcvm_fleet_tile.arn", "local.fcvm_lambda_tile_role_arns.stage", "local.fcvm_fleet_access_role_arn",
         })
+        # The renders host's role exists only with its class.
+        self.assertEqual(roles[2], "aws_iam_role.fcvm_fleet_renders[*].arn")
+
+    def test_every_role_granted_the_staging_certificate_passes_its_resource_policy(self):
+        # The secret's policy denies every principal it does not list, so an identity grant alone is not enough: each
+        # role whose policy names the certificate (local.fcvm_fleet_secret_arn["tls"]) must be in that list.
+        listed = re.search(r'ArnNotEquals = \{ "aws:PrincipalArn" = (.*?) \} \}',
+                           block('resource "aws_secretsmanager_secret_policy" "fcvm_fleet_stage_tls"', STAGE_CERT), re.S)[1]
+        granted = set()
+        for name in ("fcvm-fleet.tf", "fcvm-fleet-lambda.tf", "fcvm-fleet-ci.tf", "fcvm-fleet-broadcast.tf"):
+            text = (ROOT / name).read_text()
+            for policy in re.finditer(r'^resource "aws_iam_(?:role_)?policy" "\w+" \{\n.*?^\}', text, re.S | re.M):
+                body = policy.group()
+                if 'local.fcvm_fleet_secret_arn["tls"]' not in body:
+                    continue
+                role = re.search(r"\n  role\s+= aws_iam_role\.(\w+)", body)
+                self.assertIsNotNone(role, "a policy granting the certificate names no role: " + body[:80])
+                granted.add(role[1])
+        self.assertIn("fcvm_fleet_renders", granted)
+        for role in granted:
+            self.assertRegex(listed, r"aws_iam_role\.%s(\[\*\])?\.arn" % role, role)
 
     def test_only_the_certificate_container_is_created_here(self):
         names = re.findall(r'resource "aws_secretsmanager_secret" "[^"]+" \{[^}]*?\bname\s+= ([^\n]+)', TF, re.S)
@@ -1173,7 +1255,8 @@ class CoordinatorTileTypes(unittest.TestCase):
         s = stmt(CoordinatorLaunchSplit, "FleetTypesOnly")
         self.assertIn('Effect    = "Deny"', s)
         self.assertIn('Action    = "ec2:RunInstances"', s)
-        self.assertIn('"ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types)', s)
+        # A fifth type only once a renders template exists (RendersHostTests).
+        self.assertIn('"ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_renders_types, local.fcvm_fleet_starts_types) }', s)
         tagged = stmt(CoordinatorLaunchSplit, "FleetInstancesAreTagged")
         self.assertIn('Action    = "ec2:RunInstances"', tagged)
         t = stmt(CoordinatorLaunchSplit, "TileTemplatesLaunchTileTypesOnly")
@@ -1343,9 +1426,13 @@ class SlotV4Tests(unittest.TestCase):
         self.assertIn("fcvm_fleet_slot_tls_port_base = local.fcvm_fleet_published_ports.gpu_host_ipv4.base", TF)
         for local, mode in (("fcvm_fleet_host_gpu_slots", "slot"), ("fcvm_fleet_host_windows", "windows")):
             self.assertRegex(TF, rf"{local}\s+= local\.fcvm_fleet_tls_port_ranges\.{mode}\.count\b")
+        # Minecraft's range is host-local (ejc3/fcvm#2119): its count is the agent's ceiling, not --minecraft, which is a
+        # setting of its own per environment, within that ceiling.
         self.assertFalse(ranges["minecraft"]["published"])
         stage_mc = int(re.search(r"(?m)^  fcvm_fleet_host_minecraft\s+= (\d+)$", TF)[1])
-        self.assertTrue(0 < stage_mc <= ranges["minecraft"]["count"], stage_mc)
+        prod_mc = int(re.search(r"(?m)^  fcvm_fleet_prod_host_minecraft\s+= (\d+)$", TF)[1])
+        for count in (stage_mc, prod_mc):
+            self.assertTrue(0 < count <= ranges["minecraft"]["count"], count)
         self.assertNotRegex(TF, r"fcvm_fleet_slot_tls_port_base\s+=\s+\d", "the base is a literal again")
         # Every region's range is one expression over the declaration; regions differ only in which modes they admit.
         ports = re.search(r"  fcvm_fleet_ipv4_viewer_ports = \{(.*?)\n  \} \}", TF, re.S)[1]
@@ -1356,7 +1443,7 @@ class SlotV4Tests(unittest.TestCase):
                       "local.fcvm_fleet_tls_port_ranges[m].offset + local.fcvm_fleet_tls_port_ranges[m].count], "
                       "[for r in local.fcvm_fleet_ipv4_retired_ports[region] : r.offset + r.count])...) - 1", ports)
         retired_blk = re.search(r"  fcvm_fleet_ipv4_retired_ports = \{(.*?)\n  \}", TF, re.S)[1]
-        self.assertIn(f'"us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? '
+        self.assertIn('"us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? '
                       "local.fcvm_fleet_published_ports.gpu_host_ipv4.retired : []", retired_blk)
         self.assertRegex(retired_blk, r'(?m)^    "us-east-2" = \[\]$')
         self.assertRegex(retired_blk, r'(?m)^    "us-west-2" = \[\]$')
@@ -1366,26 +1453,31 @@ class SlotV4Tests(unittest.TestCase):
         self.assertRegex(block(f'variable "{gate}"'), r"(?m)^  default\s*= true$")
         modes = re.search(r"  fcvm_fleet_ipv4_viewer_modes = \{(.*?)\n  \}", TF, re.S)[1]
         self.assertIn(f'"us-east-1" = var.{gate} ? [', modes)
-        self.assertIn('for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated)', modes)
+        self.assertIn('for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated) && m != "renders"', modes)
         self.assertIn('] : ["slot"]', modes)
         self.assertRegex(modes, r'(?m)^    "us-east-2" = \["slot"\]$')
         self.assertRegex(modes, r'(?m)^    "us-west-2" = \["slot"\]$')
         self.assertIn("fcvm_fleet_aggregate_tls_port = local.fcvm_fleet_slot_tls_port_base + "
                       "local.fcvm_fleet_tls_port_ranges.aggregate.offset", TF)
-        # Published + retired ranges admit 20200..20215; host-local Minecraft range (21200+) stays outside the SG.
+        # What that evaluates to today: the published ranges and the retired Minecraft ports (an agent from before
+        # ejc3/fcvm#2119 listens there) admit 20200 to 20215, as before the move; the aggregator's port is the one after.
         retired = decl["gpu_host_ipv4"]["retired"]
         end = max([r["offset"] + r["count"] for m, r in ranges.items() if r["published"] and m != "aggregate"] +
                   [r["offset"] + r["count"] for r in retired])
         self.assertEqual((base, base + end - 1, base + ranges["aggregate"]["offset"]), (20200, 20215, 20216))
         self.assertEqual({m: (base + r["offset"], r["count"], r["published"]) for m, r in ranges.items()},
                          {"slot": (20200, 8, True), "windows": (20208, 4, True), "aggregate": (20216, 1, True),
-                          "minecraft": (21200, 1024, False)})
+                          "minecraft": (21200, 1024, False), "starts": (22224, 1, False),
+                          "renders": (22225, 1, False)})
         self.assertEqual([(r["mode"], base + r["offset"], r["count"]) for r in retired], [("minecraft", 20212, 4)])
-        self.assertGreater(base + ranges["minecraft"]["offset"],
-                           base + max(r["offset"] + r["count"] for r in ranges.values() if r["published"]))
-        # The counts the agent is started with are the ones the range was sized for, in every region.
+        # No host-local port is inside the span any region admits.
+        published_end = base + max(r["offset"] + r["count"] for r in ranges.values() if r["published"])
+        for mode, r in ranges.items():
+            if not r["published"]:
+                self.assertGreater(base + r["offset"], published_end, mode)
+        # The counts the agent is started with: Windows the range was sized for, Minecraft the environment's own.
         self.assertIn('agent_args="$agent_args --windows ${var.windows_count}"', MOD)
-        self.assertIn('agent_args="$agent_args --minecraft ${var.minecraft_count}"', MOD)
+        self.assertEqual(MOD.count('agent_args="$agent_args --minecraft $mc"'), 2)
         self.assertEqual(len(re.findall(r"windows_count\s*=\s*local\.fcvm_fleet_host_windows\n", TF)), 3)
         self.assertEqual(len(re.findall(r"minecraft_count\s*=\s*local\.fcvm_fleet_host_minecraft\n", TF)), 3)
         # The agent forwards from the same base.
@@ -1718,6 +1810,7 @@ class StateVersionRecoveryTests(unittest.TestCase):
 
 
 PROD = (ROOT / "fcvm-fleet-prod.tf").read_text() if (ROOT / "fcvm-fleet-prod.tf").exists() else ""
+PROD_CLASSES = (ROOT / "fcvm-fleet-prod-renders.tf").read_text() if (ROOT / "fcvm-fleet-prod-renders.tf").exists() else ""
 PROD_DNS = (ROOT / "fcvm-fleet-prod-dns.tf").read_text() if (ROOT / "fcvm-fleet-prod-dns.tf").exists() else ""
 PROD_BC = (ROOT / "fcvm-fleet-prod-broadcast.tf").read_text() if (ROOT / "fcvm-fleet-prod-broadcast.tf").exists() else ""
 DEV_PROD = (ROOT / "fcvm-dev-prod.tf").read_text()
@@ -1766,11 +1859,12 @@ class StageSubzoneCertificateTests(unittest.TestCase):
         policy = block('resource "aws_secretsmanager_secret_policy" "fcvm_fleet_stage_tls"', STAGE_CERT)
         self.assertIn('Effect    = "Deny"', policy)
         self.assertIn('Action    = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]', policy)
-        principals = policy.split('"aws:PrincipalArn" = [', 1)[1].split("]", 1)[0]
+        principals, renders = policy.split('"aws:PrincipalArn" = concat([', 1)[1].split("]", 1)
         self.assertEqual(re.findall(r"[\w.\[\]]+(?=,)", principals),
                          ["aws_iam_role.fcvm_fleet_coordinator_task.arn", "aws_iam_role.fcvm_fleet_host.arn",
                           "aws_iam_role.fcvm_fleet_tile.arn", "local.fcvm_lambda_tile_role_arns.stage",
                           "local.fcvm_fleet_access_role_arn"])
+        self.assertTrue(renders.startswith(", aws_iam_role.fcvm_fleet_renders[*].arn)"), renders[:60])
         self.assertNotIn("prod", policy)
         # Empty or unverified secrets must block every consumer, including targeted template or role plans.
         guard = block('data "aws_secretsmanager_secret_versions" "fcvm_fleet_stage_tls"', STAGE_CERT)
@@ -1831,9 +1925,12 @@ class ProdStackTests(unittest.TestCase):
     staging's resources render exactly as before."""
 
     PROD_FILES = {"fcvm-fleet-prod.tf": PROD, "fcvm-fleet-prod-dns.tf": PROD_DNS, "fcvm-fleet-prod-broadcast.tf": PROD_BC,
-                  "fcvm-fleet-prod-drills.tf": (ROOT / "fcvm-fleet-prod-drills.tf").read_text()}
+                  "fcvm-fleet-prod-drills.tf": (ROOT / "fcvm-fleet-prod-drills.tf").read_text(), "fcvm-fleet-prod-renders.tf": PROD_CLASSES}
     GATES = (r"local\.fcvm_fleet_prod", r"2 \* local\.fcvm_fleet_prod", r"local\.fcvm_fleet_prod_broadcast",
-             r"var\.fcvm_fleet_prod_enabled \? .+ : 0", r"length\(aws_iam_policy\.fcvm_fleet_prod_coordinator_java\)")
+             r"var\.fcvm_fleet_prod_enabled \? .+ : 0", r"length\(aws_iam_policy\.fcvm_fleet_prod_coordinator_(java|renders)\)",
+             # The renders and Starts classes: nothing while prod's own pointer, itself behind the switch, names no image.
+             r"length\(local\.fcvm_fleet_prod_renders_amis\) > 0 \? 1 : 0", r"length\(aws_iam_role\.fcvm_fleet_prod_renders\)",
+             r"length\(local\.fcvm_fleet_prod_class_purposes\) > 0 \? 1 : 0")
 
     def stack(self, name):
         return TF.split("fcvm_fleet_stacks = {", 1)[1].split("\n  }\n", 1)[0].split(f"{name} = {{", 1)[1].split("\n    }", 1)[0]
@@ -2065,6 +2162,11 @@ class ProdStackTests(unittest.TestCase):
         for arg in ("potato_host_amis", "windows_host_amis", "minecraft_host_amis", "minecraft_java_access",
                     "slot_tls_ports", "windows_count", "minecraft_count", "hosts_enabled"):
             pick = lambda text: re.sub(r"\s+", " ", re.search(r"\n  %s\s+= (.*?)\n  [a-z_]+\s+=" % arg, text, re.S).group(1))
+            if arg == "minecraft_count":
+                # A setting of its own per environment (ejc3/fcvm#2119), no longer a port range's count.
+                self.assertEqual(pick(stage), "local.fcvm_fleet_host_minecraft")
+                self.assertEqual(pick(prod), "local.fcvm_fleet_prod_host_minecraft")
+                continue
             if arg == "hosts_enabled":
                 # The same gate, each for its own stack's list (fcvm-fleet.tf, local.fcvm_fleet_coordinator_host_regions).
                 self.assertEqual(pick(stage), 'local.fcvm_fleet_hosts_enabled && contains(local.fcvm_fleet_coordinator_host_regions.stage, "us-east-1")')
@@ -2225,6 +2327,654 @@ class HostRegionTests(unittest.TestCase):
         for arg in ("ami_release_guarded", "potato_host_amis", "windows_host_amis", "minecraft_host_amis", "minecraft_java_access"):
             self.assertNotIn(arg, west, arg)
         self.assertIn('"us-west-2" = ["slot"]', TF)
+
+
+class RendersHostTests(unittest.TestCase):
+    """The renders host class ("One VM per page"): a CPU-only arm64 host of its own, for staging only, that exists only
+    once the release pointer names its image. Its template is the GPU host's without a GPU, the coordinator launches it
+    through its own templates only, and the GPU host's boot script is not touched (the image publisher pins its digest)."""
+
+    RELEASE = (ROOT / "fcvm-fleet-ami-release.tf").read_text()
+    PURPOSE = "fcvm-fleet-renders"
+
+    def template(self):
+        return block('resource "aws_launch_template" "renders"', MOD)
+
+    @staticmethod
+    def renders_type():
+        return re.search(r'\n  fcvm_fleet_renders_type\s+= "([^"]+)"\n', TF)[1]
+
+    def policy(self):
+        return block('resource "aws_iam_policy" "fcvm_fleet_coordinator_renders"')
+
+    def stmt(self, sid):
+        parts = re.split(r'Sid +="%s"' % sid, self.policy().replace('= "', '="'), maxsplit=1)
+        self.assertEqual(len(parts), 2, sid)
+        return parts[1].split("\n      },", 1)[0].replace('="', '= "')
+
+    @staticmethod
+    def heredoc(name):
+        return MOD.split("\n  %s = base64encode(<<-EOT\n" % name, 1)[1].split("\n  EOT\n", 1)[0]
+
+    @staticmethod
+    def args(name, text=TF):
+        return re.findall(r'^    "(--[^"]+)",$', text.split("%s = join(" % name, 1)[1].split("\n  ]", 1)[0], re.M)
+
+    # ------------------------------------------------------------------------------------------- the module
+    def test_the_class_is_off_unless_an_arm64_image_is_named(self):
+        amis = block('variable "renders_amis"', MOD)
+        self.assertRegex(amis, r"default\s+= \{\}\n")
+        self.assertIn('arch == "arm64" && (ami == "" || can(regex("^ami-[0-9a-f]{17}$", ami)))', amis)
+        self.assertRegex(block('variable "renders_agent_args"', MOD), r'default\s+= ""\n')
+        self.assertRegex(block('variable "renders_instance_type"', MOD), r'default\s+= "m8gd.metal-24xl"\n')
+        self.assertIn("renders_types   = { arm64 = var.renders_instance_type }", MOD)
+        self.assertIn('renders_archs   = [for a in sort(keys(local.renders_types)) : a if try(var.renders_amis[a], "") != ""]', MOD)
+        self.assertRegex(self.template(), r"\n  for_each\s+= toset\(local\.renders_archs\)\n")
+        # Behind the GPU hosts' gate too, for what the coordinator and its role are given.
+        self.assertIn("renders_on      = var.hosts_enabled && length(local.renders_archs) > 0", MOD)
+        for output, value in (("renders_template_names", "[for a in local.renders_archs : aws_launch_template.renders[a].name]"),
+                              ("renders_template_arns", "[for t in aws_launch_template.renders : t.arn]"),
+                              ("renders_types", "[for a in local.renders_archs : local.renders_types[a]]")):
+            self.assertIn("value = local.renders_on ? %s : []" % value, block('output "%s"' % output, MOD), output)
+
+    def test_the_template_is_the_gpu_hosts_without_a_gpu(self):
+        lt, host = self.template(), block('resource "aws_launch_template" "host"', MOD)
+        self.assertRegex(lt, r'\n  name\s+= "\$\{var\.name_prefix\}-renders-\$\{each\.key\}"\n')
+        self.assertRegex(lt, r"\n  image_id\s+= var\.renders_amis\[each\.key\]\n")
+        self.assertRegex(lt, r"\n  instance_type\s+= local\.renders_types\[each\.key\]\n")
+        self.assertRegex(lt, r"\n  user_data\s+= local\.renders_user_data\n")
+        # What it shares with the GPU host's template, line for line.
+        for line in ("    associate_public_ip_address = true\n", "    ipv6_prefix_count           = 1\n",
+                     '    http_tokens                 = "required"\n', "    http_put_response_hop_limit = 1\n",
+                     "  update_default_version = true\n"):
+            self.assertIn(line, lt, line)
+            self.assertIn(line, host, line)
+        # Its own: the profile, the group, and the pointer whose apply-time guard it awaits (the renders pointer's,
+        # not the pair's).
+        self.assertIn("    name = var.renders_profile_name\n", lt)
+        self.assertIn("    security_groups             = [aws_security_group.renders[0].id]\n", lt)
+        self.assertIn("  depends_on             = [var.renders_release_parameter_version]\n", lt)
+        self.assertNotIn("host_profile_name", lt)
+        self.assertNotIn("aws_security_group.fleet", lt)
+        self.assertNotIn("ami_release_parameter_version", lt)
+        self.assertRegex(block('variable "renders_release_parameter_version"', MOD), r"ephemeral\s+= true")
+        self.assertNotIn("ipv6_address_count", lt)  # EC2 refuses a prefix count and an address count together
+        # No Minecraft group, no spot market in the template (the coordinator's fleet request chooses the market, as
+        # for a GPU host), no block device override (the image's 128 GiB root).
+        self.assertNotIn("minecraft", lt)
+        self.assertNotIn("instance_market_options", lt)
+        self.assertNotIn("block_device_mappings", lt)
+        self.assertIn("length(local.renders_user_data) * 3 / 4 - length(regex(\"=*$\", local.renders_user_data)) <= 16384", lt)
+
+    def test_its_group_has_one_ingress_argument_that_opens_only_by_the_release(self):
+        # What it admits for which release is evaluated in scripts/test-fcvm-renders-region.py. An argument, never blocks:
+        # its empty list is what removes a rule, where a group without any ingress block keeps the rules it already has.
+        sg = block('resource "aws_security_group" "renders"', MOD)
+        self.assertRegex(sg, r"\n  count\s+= length\(local\.renders_archs\) > 0 \? 1 : 0\n")
+        self.assertIn("depends_on  = [data.aws_ami.guarded, var.renders_release_parameter_version]", sg)
+        self.assertEqual(re.findall(r"^  (?:dynamic \")?ingress\b.*$", sg, re.M), ["  ingress = [for port in(var.renders_ingress_open ? [443] : []) : {"])
+        self.assertNotIn("aws_security_group.renders", "".join(re.findall(
+            r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))
+        # The description cannot be changed in place: a new one would replace the group.
+        self.assertIn('description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"', sg)
+        self.assertIn("value = [for g in aws_security_group.renders : g.id]", block('output "renders_security_group_ids"', MOD))
+        # Closed unless the caller opens it, and only staging's us-east-1 does, by the release.
+        self.assertRegex(block('variable "renders_ingress_open"', MOD), r"default\s+= false\n")
+        self.assertEqual(re.findall(r"\n  renders_ingress_open\s+= (.*)", TF), ["local.fcvm_fleet_renders_ingress_open"])
+        self.assertRegex(block('module "fcvm_fleet_east1"'), r"\n  renders_ingress_open\s+= ")
+
+    def test_its_instances_carry_their_own_purpose_and_the_stacks_fleet_tag(self):
+        lt = self.template()
+        specs = re.findall(r"  tag_specifications \{\n(.*?)\n  \}", lt, re.S)
+        self.assertEqual(len(specs), 1)
+        self.assertIn('resource_type = "instance"', specs[0])
+        self.assertIn('tags          = { Name = "fcvm-fleet-renders", Purpose = "%s", Fleet = var.fleet }' % self.PURPOSE, specs[0])
+        self.assertIn('tags = { Name = "${var.name_prefix}-renders-${each.key}", Fleet = var.fleet }', lt)
+        # Apart from the GPU hosts and the tiles: no other template uses this Purpose, and this one uses no other.
+        self.assertEqual(MOD.count('Purpose = "%s"' % self.PURPOSE), 1)
+        self.assertNotRegex(lt, r'Purpose = "fcvm-fleet-(host|tile)"')
+
+    def test_boot_starts_the_images_renders_unit_with_agent_env_only(self):
+        host, renders = self.heredoc("user_data"), self.heredoc("renders_user_data")
+        # The image's own unit (ejc3/fcvm fleet/ami/renders/fcvm-fleet-renders-agent.service): it reads agent.env, then
+        # the image's renders.env, which sets RENDERS_AGENT_ARGS and RENDERS_FRAME_ARGS itself. The boot writes the
+        # host's FLEET_AGENT_ARGS and starts the unit, which a first boot skips before user data has run.
+        tail = renders.split("    agent_args='${var.renders_agent_args}'\n", 1)[1].split("    %{endif~}", 1)[0]
+        self.assertEqual(tail, "    printf 'FLEET_AGENT_ARGS=%s\\n' \"$agent_args\" > /etc/fcvm-fleet/agent.env\n"
+                               "    systemctl start --no-block fcvm-fleet-renders-agent.service\n")
+        self.assertNotIn("fcvm-fleet-agent.service", renders)  # the image has no such unit
+        for image_owned in ("RENDERS_AGENT_ARGS", "RENDERS_FRAME_ARGS", "renders.env"):
+            self.assertNotIn(image_owned, renders)
+        self.assertTrue(renders.startswith("    #!/bin/bash\n    set -eu\n    ${var.ip_options_bootstrap}\n"), renders)
+        self.assertIn('    %{if var.renders_agent_args != ""~}\n    install -d -m 0755 /etc/fcvm-fleet\n'
+                      "    agent_args='${var.renders_agent_args}'\n", renders)
+        # The arguments are written inside single quotes, so the variable takes nothing that could close them.
+        self.assertIn('can(regex("^[A-Za-z0-9 ._:/=,@+-]*$", var.renders_agent_args))', block('variable "renders_agent_args"', MOD))
+        # None of the GPU host's modes.
+        for gpu_only in ("potato", "windows", "minecraft", "podman", "imds"):
+            self.assertNotIn(gpu_only, renders)
+        self.assertEqual(set(re.findall(r"\bvar\.(\w+)", renders)), {"ip_options_bootstrap", "renders_agent_args"})
+        # The publisher pins the digest of the GPU host's script (HOST_FIX_BOOT_SHA): that script reads no input of
+        # this class and the digest is still its own.
+        self.assertFalse([v for v in re.findall(r"\b(?:var|local)\.(\w+)", host) if "renders" in v])
+        self.assertNotIn("renders", host)
+        self.assertIn("value       = sha256(local.user_data)", block('output "host_user_data_sha256"', MOD))
+        pipeline = (ROOT / "fcvm-fleet-ami-pipeline.tf").read_text()
+        self.assertIn("HOST_FIX_BOOT_SHA = module.fcvm_fleet_east1.host_user_data_sha256", pipeline)
+
+    def test_it_launches_only_where_its_type_is_offered(self):
+        offerings = block('data "aws_ec2_instance_type_offerings" "renders"', MOD)
+        self.assertRegex(offerings, r"for_each\s+= toset\(local\.renders_archs\)\n")
+        self.assertIn('location_type = "availability-zone"', offerings)
+        self.assertIn("values = [local.renders_types[each.key]]", offerings)
+        self.assertIn("renders_azs     = sort(distinct(flatten([for o in data.aws_ec2_instance_type_offerings.renders : o.locations])))", MOD)
+        self.assertIn("renders_subnets = [for az in local.renders_azs : aws_subnet.public[az].id if contains(local.azs, az)]", MOD)
+        self.assertIn("value = local.renders_subnets", block('output "renders_subnet_ids"', MOD))
+
+    def test_the_image_publishers_renders_track_is_given_the_template_and_the_pair_is_not(self):
+        # publish.py's pair requires exactly four templates, a host and three tiles, all x86_64: the renders template is
+        # not in image_templates. The renders track (RENDERS_JSON, RENDERS_TRACK) gets it from its own output.
+        self.assertNotIn("renders", block('output "image_templates"', MOD))
+        self.assertIn("fcvm_ami_compute_templates = module.fcvm_fleet_east1.image_templates", self.RELEASE)
+        self.assertIn('{ region = local.region, id = template.id, kind = "renders", arch = arch }',
+                      block('output "renders_image_templates"', MOD))
+        pipeline = (ROOT / "fcvm-fleet-ami-pipeline.tf").read_text()
+        self.assertIn("fcvm_ami_renders_templates = module.fcvm_fleet_east1.renders_image_templates", pipeline)
+        publish = (ROOT / "fcvm-fleet-ami-pipeline" / "publish.py").read_text()
+        self.assertIn("len(self.templates) == 4", publish)
+
+    # ------------------------------------------------------------------------------------------- staging
+    def test_each_stack_has_the_class_in_us_east_1_only(self):
+        east = block('module "fcvm_fleet_east1"')
+        self.assertRegex(east, r'\n  renders_amis\s+= local\.fcvm_fleet_renders_east1_amis\n')
+        self.assertRegex(east, r"\n  renders_agent_args\s+= local\.fcvm_fleet_renders_agent_args\n")
+        self.assertRegex(east, r"\n  renders_instance_type\s+= local\.fcvm_fleet_renders_type\n")
+        self.assertRegex(east, r"\n  renders_profile_name\s+= one\(aws_iam_instance_profile\.fcvm_fleet_renders\[\*\]\.name\)\n")
+        self.assertRegex(east, r"\n  renders_release_parameter_version = one\(ephemeral\.aws_ssm_parameter\.fcvm_ami_renders_release_guard\[\*\]\.version\)\n")
+        self.assertRegex(TF, r'\n  fcvm_fleet_renders_type\s+= "m8gd.metal-24xl"\n')
+        for region in ("east2", "west2"):
+            self.assertNotIn("renders", block('module "fcvm_fleet_%s"' % region), region)
+        # Production's has the same inputs (ProdHostClassTests).
+
+    def test_the_image_is_the_renders_pointers_and_an_empty_pointer_means_no_class(self):
+        # The renders track's own pointer, never the pair's: a renders publication writes only it.
+        data = block('data "aws_ssm_parameter" "fcvm_ami_renders_release"', self.RELEASE)
+        for line in ("count           = var.fcvm_ami_pipeline_enabled ? 1 : 0",
+                     "name            = aws_ssm_parameter.fcvm_ami_renders_release.name",
+                     'try(jsondecode(self.value).track, "") == "renders"', "try(jsondecode(self.value).version, 0) == 1",
+                     '(try(length(jsondecode(self.value).renders_amis), 1) == 0 ||\n        try(jsondecode(self.value).guard_sha256, "") == filesha256("${path.module}/scripts/cve-2026-98432-mitigation.py"))',
+                     'contains(local.fcvm_fleet_regions, region) && length(arches) == 1 && contains(keys(arches), "arm64")',
+                     'can(regex("^ami-[0-9a-f]{17}$", image))'):
+            self.assertIn(line, data, line)
+        guard = block('ephemeral "aws_ssm_parameter" "fcvm_ami_renders_release_guard"', self.RELEASE)
+        self.assertIn("arn             = aws_ssm_parameter.fcvm_ami_renders_release.arn", guard)
+        self.assertIn("condition     = self.version == data.aws_ssm_parameter.fcvm_ami_renders_release[0].version", guard)
+        self.assertIn("fcvm_active_renders_amis = var.fcvm_ami_pipeline_enabled ? "
+                      "nonsensitive(jsondecode(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value).renders_amis) : {}", self.RELEASE)
+        self.assertNotIn("data.aws_ssm_parameter.fcvm_ami_release[0].value).renders_amis", self.RELEASE)
+        # The pointer starts empty, so the class exists only after the renders track's first publication.
+        self.assertIn("renders_amis = {}", block('resource "aws_ssm_parameter" "fcvm_ami_renders_release"', self.RELEASE))
+        # No image id for this class is written in the repository.
+        self.assertNotIn("renders", block('resource "aws_ssm_parameter" "fcvm_ami_release"', self.RELEASE))
+        self.assertNotRegex(TF, r"renders[^\n]*ami-[0-9a-f]{17}")
+        # The image passes the same admission as a host's or tile's (NetworkTests) before the template can use it.
+        self.assertIn("values(var.renders_amis)", block('data "aws_ami" "guarded"', MOD))
+
+    def test_the_agent_gets_only_the_hosts_own_arguments(self):
+        host, renders = self.args("fcvm_fleet_host_agent_args"), self.args("fcvm_fleet_renders_agent_args")
+        flag = lambda a: a.split(" ", 1)[0]
+        # Only what names the stack, each spelled exactly as the GPU host's, in the GPU host's order.
+        self.assertEqual(renders, [a for a in host if a in renders])
+        self.assertEqual([flag(a) for a in renders],
+                         ["--dial", "--access-secret", "--tls-secret", "--secret-region", "--spot-notice-url", "--store-ready-file"])
+        # The image owns the rest: its renders.env gives the mode's options and every frame-socket option that is the
+        # same on every renders host, and the agent refuses an option given twice.
+        for image_owned in ("--renders", "--image", "--base-port", "--host-from-imds", "--renders-arg", "--publish-ip",
+                            "--tls-publish-base", "--public-ipv4-from-imds", "--tls-dir", "--ipv6-prefix-from-imds",
+                            "--frame-zone"):
+            self.assertNotIn(image_owned, map(flag, renders))
+        definition = TF.split("fcvm_fleet_renders_agent_args = join(", 1)[1].split("\n\n", 1)[0]
+        self.assertNotIn("PLACEHOLDER", TF)
+        self.assertNotIn("fcvm_fleet_renders_mode_args", TF)
+        for gpu_only in ("aggregate", "fcvm-renderer", "phone"):
+            self.assertNotIn(gpu_only, definition)
+
+    def test_the_coordinator_gets_the_class_in_its_environment_only_once_it_exists(self):
+        self.assertIn('fcvm_fleet_renders_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.renders_template_names : "${r}:${t}"]])', TF)
+        subnets = TF.split("fcvm_fleet_renders_subnets = flatten(", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('[for s in m.renders_subnet_ids : "${r}:${s}"]', subnets)
+        self.assertIn("if length(m.renders_template_names) > 0", subnets)
+        td = block('resource "aws_ecs_task_definition" "fcvm_fleet_coordinator"')
+        added = td.split("], [for v in [\n", 1)[1].split("\n      ])\n", 1)[0]
+        self.assertEqual([l.strip() for l in added.splitlines()], [
+            '{ name = "FLEET_RENDERS_TEMPLATES", value = join(",", local.fcvm_fleet_renders_templates) },',
+            '{ name = "FLEET_RENDERS_SUBNETS", value = join(",", local.fcvm_fleet_renders_subnets) },',
+            '{ name = "FLEET_STARTS_TEMPLATES", value = join(",", local.fcvm_fleet_starts_templates) },',
+            '{ name = "FLEET_STARTS_SUBNETS", value = join(",", local.fcvm_fleet_starts_subnets) },',
+            # Absent, not empty, without a template: the task definition, and so the running coordinator, is not
+            # replaced by an apply that creates no renders host.
+            '] : v if v.value != ""'])
+        # Environment, not arguments: an older coordinator image refuses an unknown argument and does not start.
+        self.assertNotIn("renders", command(TF, "fcvm_fleet_coordinator_command").lower())
+
+    # ------------------------------------------------------------------------------------------- the task role
+    def test_the_class_has_its_own_policy_only_once_a_template_exists(self):
+        pol = self.policy()
+        self.assertRegex(pol, r"\n  count\s+= length\(local\.fcvm_fleet_renders_templates\) > 0 \? 1 : 0\n")
+        self.assertRegex(pol, r"\n  provider\s+= aws\.fcvm_fleet\n")
+        att = block('resource "aws_iam_role_policy_attachment" "fcvm_fleet_coordinator_renders"')
+        self.assertRegex(att, r"\n  count\s+= length\(aws_iam_policy\.fcvm_fleet_coordinator_renders\)\n")
+        self.assertRegex(att, r"\n  role\s+= aws_iam_role\.fcvm_fleet_coordinator_task\.name\n")
+        self.assertRegex(att, r"\n  policy_arn\s+= aws_iam_policy\.fcvm_fleet_coordinator_renders\[count\.index\]\.arn\n")
+        # The staging role only, and nothing of it in the inline policy, which is at its size limit, beyond the two
+        # lists below.
+        self.assertEqual(TF.count("aws_iam_policy.fcvm_fleet_coordinator_renders"), 2)
+        inline = block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"')
+        self.assertEqual(sorted(set(re.findall(r"local\.fcvm_fleet_renders_\w+", tf_code(inline)))),
+                         ["local.fcvm_fleet_renders_purposes", "local.fcvm_fleet_renders_types"])
+        self.assertNotIn(self.PURPOSE, tf_code(inline))
+        self.assertEqual(re.findall(r'Sid\s+= "(\w+)"', pol), [
+            "LaunchRendersFromTheirTemplates", "LaunchRendersWithTheirOwnResources", "ValidatedRendersImagesOnly",
+            "RendersTemplatesLaunchRendersTypesOnly", "RendersTemplatesAreTaggedRendersOnly", "PassTheRendersRoleOnly",
+            "TerminateRendersInstancesOnly",
+            # The Starts class's own, present only with its template (StartsHostTests).
+            "LaunchStartsWithTheirOwnResources", "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly",
+            "StartsTemplatesLaunchTaggedSpotOnly", "StartsTemplatesNeverLaunchOnDemand", "TerminateStartsInstancesOnly", "ReadStartsHostConsoles"])
+        self.assertNotRegex(pol, r'Resource\s*=\s*"\*"')
+        self.assertNotRegex(pol, r'Action\s*=\s*"(ec2|iam):\*"')
+
+    def test_the_coordinator_launches_the_class_through_its_templates_with_its_own_resources(self):
+        created = self.stmt("LaunchRendersFromTheirTemplates")
+        self.assertIn('Effect    = "Allow"', created)
+        self.assertIn('Action    = "ec2:RunInstances"', created)
+        self.assertIn("Resource  = local.fcvm_fleet_tile_created_arns", created)
+        self.assertIn('Condition = { ArnLike = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_image_template_arns } }', created)
+        referenced = self.stmt("LaunchRendersWithTheirOwnResources")
+        self.assertIn('Action    = ["ec2:RunInstances", "ec2:CreateFleet"]', referenced)
+        self.assertIn("Resource  = local.fcvm_fleet_renders_referenced_arns", referenced)
+        self.assertIn('Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns } }', referenced)
+        self.assertIn("fcvm_fleet_renders_image_template_arns = concat(local.fcvm_fleet_renders_template_arns, local.fcvm_fleet_starts_template_arns)", TF)
+        # The same shape as the GPU hosts' two statements.
+        gpu = CoordinatorLaunchSplit.stmt(CoordinatorLaunchSplit, "LaunchHostsWithTheirOwnResources")
+        self.assertIn('Action    = ["ec2:RunInstances", "ec2:CreateFleet"]', gpu)
+        self.assertIn("ArnLikeIfExists", gpu)
+        self.assertIn("fcvm_fleet_renders_template_arns = flatten([for m in values(local.fcvm_fleet_regional) : m.renders_template_arns])", TF)
+        refs = TF.split("fcvm_fleet_renders_referenced_arns = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertEqual(refs.count("if length(m.renders_template_names) > 0"), 2)
+        self.assertIn(':subnet/${s}"] if length(m.renders_template_names) > 0', refs)
+        self.assertIn("for s in m.renders_subnet_ids", refs)
+        self.assertIn('[for g in m.renders_security_group_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:security-group/${g}"] if length(m.renders_template_names) > 0', refs)
+        self.assertNotIn("m.security_group_id", refs)  # never the GPU hosts' group
+        self.assertIn("local.fcvm_fleet_renders_template_arns,", refs)
+        self.assertNotIn("image/", refs)  # its image is admitted by kind, never by a wildcard here
+        self.assertNotIn("host_subnet_ids", refs)
+
+    def test_a_renders_template_launches_only_a_validated_renders_image(self):
+        image = self.stmt("ValidatedRendersImagesOnly")
+        self.assertIn('Effect   = "Allow"', image)
+        self.assertIn('Resource = [for region in local.fcvm_fleet_regions : "arn:aws:ec2:${region}::image/*"]', image)
+        for key, value in (("ec2:Owner", "local.fcvm_fleet_account_id"), ("ec2:ResourceTag/Purpose", '"fcvm-fleet"'),
+                           ("ec2:ResourceTag/FleetImageKind", '"renders"'), ("ec2:ResourceTag/FleetImageValidated", '"true"'),
+                           ("ec2:ResourceTag/GuardHelperSHA256", 'filesha256("${path.module}/scripts/cve-2026-98432-mitigation.py")')):
+            self.assertRegex(image, r'"%s"\s+= %s\n' % (re.escape(key), re.escape(value)), key)
+        self.assertRegex(image, r'Bool\s+= \{ "ec2:Public" = "false" \}')
+        self.assertRegex(image, r'ArnLikeIfExists = \{ "ec2:LaunchTemplate" = local\.fcvm_fleet_renders_image_template_arns \}')
+        # The host and tile statements still admit their own kind only, through their own templates.
+        kinds = self.RELEASE.split('resource "aws_iam_policy" "fcvm_ami_validated_images"', 1)[1]
+        self.assertEqual(re.findall(r'"ec2:ResourceTag/FleetImageKind"\s+= "(\w+)"', kinds), ["tile", "host"])
+
+    def test_each_template_launches_its_own_type_and_purpose_and_no_other_classes(self):
+        types = self.stmt("RendersTemplatesLaunchRendersTypesOnly")
+        tagged = self.stmt("RendersTemplatesAreTaggedRendersOnly")
+        for deny in (types, tagged):
+            self.assertIn('Effect   = "Deny"', deny)
+            self.assertIn('Action   = "ec2:RunInstances"', deny)
+            self.assertIn('Resource = "arn:aws:ec2:*:*:instance/*"', deny)
+            self.assertIn('ArnLike         = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns }', deny)
+        self.assertIn('StringNotEquals = { "ec2:InstanceType" = local.fcvm_fleet_renders_types }', types)
+        self.assertIn('StringNotEquals = { "aws:RequestTag/Purpose" = "%s" }' % self.PURPOSE, tagged)
+        # The reverse: a GPU host or tile template still launches its own types and Purpose only, so neither reaches
+        # the CPU type or this Purpose through the two wider lists below.
+        inline = CoordinatorLaunchSplit.stmt
+        self.assertIn('StringNotEquals = { "ec2:InstanceType" = local.fcvm_fleet_host_types }',
+                      inline(CoordinatorLaunchSplit, "HostTemplatesLaunchHostTypesOnly"))
+        self.assertIn('StringNotEquals = { "ec2:InstanceType" = local.fcvm_fleet_tile_types }',
+                      inline(CoordinatorLaunchSplit, "TileTemplatesLaunchTileTypesOnly"))
+        self.assertIn('StringNotEquals = { "aws:RequestTag/Purpose" = "fcvm-fleet-host" }',
+                      inline(CoordinatorLaunchSplit, "HostTemplatesAreTaggedHostsOnly"))
+        self.assertIn('StringNotEquals = { "aws:RequestTag/Purpose" = "fcvm-fleet-tile" }',
+                      inline(CoordinatorLaunchSplit, "TileTemplatesAreTaggedTilesOnly"))
+        for types_list in ("fcvm_fleet_host_types", "fcvm_fleet_tile_types"):
+            self.assertNotIn(self.renders_type(), re.search(r"\n  %s\s+= (\[[^\n]*\])\n" % types_list, TF).group(1))
+
+    def test_the_existing_denies_admit_the_class_only_while_it_has_a_template(self):
+        # An explicit deny wins over the class's allows, so the two fleet-wide denies must name its type and Purpose;
+        # both lists are empty without a template, and the inline policy then renders as it did.
+        inline = CoordinatorLaunchSplit.stmt
+        self.assertIn('StringNotEquals = { "ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_renders_types, local.fcvm_fleet_starts_types) }',
+                      inline(CoordinatorLaunchSplit, "FleetTypesOnly"))
+        self.assertIn('StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_renders_purposes, local.fcvm_fleet_starts_purposes) }',
+                      inline(CoordinatorLaunchSplit, "FleetInstancesAreTagged"))
+        self.assertRegex(TF, r"\n  fcvm_fleet_renders_types\s+= distinct\(flatten\(\[for m in values\(local\.fcvm_fleet_regional\) : m\.renders_types\]\)\)\n")
+        self.assertRegex(TF, r'\n  fcvm_fleet_renders_purposes\s+= length\(local\.fcvm_fleet_renders_templates\) > 0 \? \["%s"\] : \[\]\n' % self.PURPOSE)
+
+    def test_the_coordinator_terminates_the_class_by_its_purpose_within_its_stack(self):
+        end = self.stmt("TerminateRendersInstancesOnly")
+        self.assertIn('Effect    = "Allow"', end)
+        self.assertIn('Action    = "ec2:TerminateInstances"', end)
+        self.assertIn('Resource  = "arn:aws:ec2:*:*:instance/*"', end)
+        self.assertIn('Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "%s", "aws:RequestedRegion" = local.fcvm_fleet_regions } }' % self.PURPOSE, end)
+        # No start, stop, retag or spot-request grant for it: those are the tile pool's.
+        self.assertEqual(self.policy().count('"ec2:TerminateInstances"'), 2)  # this class's and the Starts class's
+        for action in ("StartInstances", "StopInstances", "CreateTags", "DeleteTags", "CancelSpotInstanceRequests"):
+            self.assertNotIn(action, self.policy(), action)
+        # The Fleet tag comes from the stack's scope policy, which denies launching or terminating anything not
+        # tagged for the stack, whatever its Purpose (StackScopeTests).
+        scope = block('resource "aws_iam_policy" "fcvm_fleet_stack_scope"')
+        self.assertIn('Condition = { StringNotEquals = { "aws:RequestTag/Fleet" = each.value.fleet } }', scope)
+        self.assertIn('Condition = { StringNotEquals = { "ec2:ResourceTag/Fleet" = each.value.fleet } }', scope)
+        # It passes the class's own role, whose profile the template uses, and no other.
+        self.assertIn("name = var.renders_profile_name", self.template())
+        passing = self.stmt("PassTheRendersRoleOnly")
+        self.assertIn('Action    = "iam:PassRole"', passing)
+        self.assertIn("Resource  = aws_iam_role.fcvm_fleet_renders[*].arn", passing)
+        self.assertIn('Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }', passing)
+        self.assertEqual(self.policy().count("iam:PassRole"), 1)
+
+    def test_its_role_reads_the_certificate_the_agent_token_and_its_store_and_nothing_else(self):
+        gated = "local.fcvm_fleet_renders_enabled ? 1 : 0"
+        self.assertRegex(TF, r"fcvm_fleet_renders_enabled\s+= length\(local\.fcvm_fleet_renders_east1_amis\) > 0")
+        role = block('resource "aws_iam_role" "fcvm_fleet_renders"')
+        self.assertIn("count    = " + gated, role)
+        self.assertIn('name     = "fcvm-fleet-renders"', role)
+        self.assertIn('Principal = { Service = "ec2.amazonaws.com" }', role)
+        for name in ('resource "aws_iam_role_policy" "fcvm_fleet_renders"', 'resource "aws_iam_role_policy_attachment" "fcvm_fleet_renders_ssm"',
+                     'resource "aws_iam_instance_profile" "fcvm_fleet_renders"'):
+            self.assertIn("count", block(name))
+            self.assertIn("length(aws_iam_role.fcvm_fleet_renders)", block(name))
+        policy = block('resource "aws_iam_role_policy" "fcvm_fleet_renders"')
+        self.assertEqual(re.findall(r'Sid\s+= "(\w+)"', policy), ["ReadTheCertificateAndTheAgentToken", "ReadTheRendersStore"])
+        self.assertIn('Resource = [local.fcvm_fleet_secret_arn["tls"], local.fcvm_fleet_secret_arn["agent-access-token"]]', policy)
+        self.assertIn('Action   = "s3:GetObject"', policy)
+        self.assertIn('Resource = "${aws_s3_bucket.fcvm_fleet_assets.arn}/factory/*/renders/store/*"', policy)
+        self.assertNotIn("ListBucket", policy)
+        self.assertIn('policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"',
+                      block('resource "aws_iam_role_policy_attachment" "fcvm_fleet_renders_ssm"'))
+        # The class is built in us-east-1 only; a plan that drops us-east-1 from the coordinator's regions refuses.
+        self.assertIn('condition     = contains(local.fcvm_fleet_coordinator_host_regions.stage, "us-east-1")', role)
+        # The GPU host's role is not widened for this class.
+        self.assertNotIn("renders", block('resource "aws_iam_role_policy" "fcvm_fleet_host"'))
+
+    def test_no_per_place_ipv4_port_opens_for_the_renders_frame_socket(self):
+        # When ejc3/fcvm's declaration gains the renders range (offset 17, one port), the us-east-1 range still ends at
+        # the last place's port, the aggregator's while aggregated streaming is off: the frame socket is reached through
+        # the front on 443 only.
+        decl = json.loads((ROOT / "fcvm-fleet-published-ports.json").read_text())
+        ranges = {r["mode"]: r for r in decl["gpu_host_ipv4"]["ranges"]}
+        ranges.setdefault("renders", {"mode": "renders", "offset": 17, "count": 1, "published": True})
+        aggregated = re.search(r"fcvm_fleet_aggregated = (true|false)\n", TF).group(1) == "true"
+        modes = [m for m, r in ranges.items() if r["published"] and (m != "aggregate" or aggregated) and m != "renders"]
+        base = decl["gpu_host_ipv4"]["base"]
+        top = base + max(ranges[m]["offset"] + ranges[m]["count"] for m in modes) - 1
+        self.assertLess(top, base + ranges["renders"]["offset"])
+        self.assertIn('for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated) && m != "renders"', TF)
+
+    # ------------------------------------------------------------------------------------------- what follows a new Purpose
+    def test_the_spend_backstop_and_the_boot_guard_cover_the_new_purpose(self):
+        # A distinct Purpose would otherwise put this class outside the $750 a day budget and outside the fleet
+        # account's 30-minute guard association, both of which select instances by Purpose.
+        self.assertIn('"%s"' % self.PURPOSE, re.search(r"fcvm_fleet_budget_purposes\s+= (\[[^\n]*\])", BUDGET).group(1))
+        guard = (ROOT / "linux-ip-options.tf").read_text()
+        fleet = re.findall(r'resource "aws_ssm_association" "linux_ip_options_fleet_(\w+)" \{(.*?)\n\}', guard, re.S)
+        self.assertEqual([name for name, _ in fleet], ["east2", "west2", "east1"])
+        for name, body in fleet:
+            values = re.search(r'key    = "tag:Purpose"\n    values = \[([^\]]*)\]', body).group(1)
+            self.assertIn('"%s"' % self.PURPOSE, values, name)
+            self.assertLessEqual(values.count('"fcvm-'), 5, name)  # State Manager takes five values per target
+
+
+class StartsHostTests(unittest.TestCase):
+    """The Starts host class: a c9gd.metal-48xl that runs only the Starts demo, on spot only, from the renders image's
+    Starts role, for staging only. It has the renders class's image and role, and its own template, Purpose,
+    limits and security group. scripts/test-fcvm-fleet-starts.py renders these policies with Terraform and decides requests against them."""
+
+    RELEASE = RendersHostTests.RELEASE
+    PURPOSE = "fcvm-fleet-starts"
+    TYPE = "c9gd.metal-48xl"
+    policy, stmt, heredoc = RendersHostTests.policy, RendersHostTests.stmt, staticmethod(RendersHostTests.heredoc)
+
+    def template(self):
+        return block('resource "aws_launch_template" "starts"', MOD)
+
+    # ------------------------------------------------------------------------------------------- the module
+    def test_the_class_needs_the_renders_image_and_its_own_switch(self):
+        self.assertRegex(block('variable "starts_enabled"', MOD), r"default\s+= false\n")
+        self.assertIn("starts_archs   = var.starts_enabled ? local.renders_archs : []", MOD)
+        self.assertRegex(self.template(), r"\n  for_each\s+= toset\(local\.starts_archs\)\n")
+        self.assertIn("starts_on      = var.hosts_enabled && length(local.starts_archs) > 0", MOD)
+        for output, value in (("starts_template_names", "[for a in local.starts_archs : aws_launch_template.starts[a].name]"),
+                              ("starts_template_arns", "[for t in aws_launch_template.starts : t.arn]"),
+                              ("starts_types", "[for a in local.starts_archs : var.starts_instance_type]")):
+            self.assertIn("value = local.starts_on ? %s : []" % value, block('output "%s"' % output, MOD))
+
+    def test_its_template_is_the_renders_template_with_its_own_type_purpose_and_boot(self):
+        """Every line of the renders template, but for the class's name, type, user data, security group and Purpose."""
+        def lines(resource):
+            text = block('resource "aws_launch_template" "%s"' % resource, MOD)
+            return [re.sub(r"\s+", " ", l).strip() for l in text.splitlines() if l.strip()]
+        renders, starts = lines("renders"), lines("starts")
+        differs = ("resource ", "for_each", "security_groups =", "name =", "description =", "instance_type =", "user_data =", "tags =", "condition =", "error_message =")
+        self.assertEqual([l for l in starts if not l.startswith(differs)], [l for l in renders if not l.startswith(differs)])
+        lt = self.template()
+        self.assertIn("    security_groups             = [aws_security_group.starts[0].id]\n", lt)
+        self.assertRegex(lt, r"\n  image_id\s+= var\.renders_amis\[each\.key\]\n")
+        self.assertRegex(lt, r"\n  instance_type\s+= var\.starts_instance_type\n")
+        self.assertRegex(lt, r"\n  user_data\s+= local\.starts_user_data\n")
+        self.assertIn('name                   = "${var.name_prefix}-starts-${each.key}-${split(".", var.starts_instance_type)[0]}"', lt)
+        specs = re.findall(r"  tag_specifications \{\n(.*?)\n  \}", lt, re.S)
+        self.assertEqual(len(specs), 1)
+        self.assertIn('tags          = { Name = "%s", Purpose = "%s", Fleet = var.fleet }' % (self.PURPOSE, self.PURPOSE), specs[0])
+        self.assertEqual(MOD.count('Purpose = "%s"' % self.PURPOSE), 1)
+        self.assertIn('length(local.starts_user_data) * 3 / 4 - length(regex("=*$", local.starts_user_data)) <= 16384', lt)
+
+    def test_its_own_group_admits_443_over_both_families_and_nothing_else(self):
+        # Viewers reach the board at <prefix>::2000 and, over IPv4, through the agent's front: 443 for both. The board's own
+        # IPv4 port behind the front stays closed.
+        sg, renders = (block('resource "aws_security_group" "%s"' % name, MOD) for name in ("starts", "renders"))
+        self.assertRegex(sg, r"\n  count\s+= length\(local\.starts_archs\) > 0 \? 1 : 0\n")
+        self.assertIn("depends_on  = [data.aws_ami.guarded]", sg)
+        self.assertIn('  name        = "${var.name_prefix}-starts"\n', sg)
+        rules = re.findall(r"  ingress \{\n(.*?)\n  \}", sg, re.S)
+        self.assertEqual(len(re.findall(r"^  (?:dynamic \")?ingress\b", sg, re.M)), 1)
+        self.assertEqual({re.sub(r"\s+", " ", l).strip() for l in rules[0].splitlines()},
+                         {'description = "HTTPS"', "from_port = 443", "to_port = 443", 'protocol = "tcp"',
+                          'cidr_blocks = ["0.0.0.0/0"]', 'ipv6_cidr_blocks = ["::/0"]'})
+        egress = lambda text: re.findall(r"  egress \{\n.*?\n  \}", text, re.S)
+        self.assertEqual(egress(sg), egress(renders))
+        self.assertEqual(len(egress(sg)), 1)
+        # No rule of its own anywhere else, and no other template with it.
+        self.assertNotIn("aws_security_group.starts", "".join(re.findall(
+            r'resource "aws_(?:vpc_security_group_ingress_rule|security_group_rule)".*?\n\}', MOD, re.S)))
+        self.assertEqual(re.findall(r'aws_security_group\.starts\b[^\n]*', MOD),
+                         ["aws_security_group.starts[0].id]", "aws_security_group.starts : g.id]"])
+        self.assertNotIn("aws_security_group.renders", self.template())
+        self.assertIn("value = [for g in aws_security_group.starts : g.id]", block('output "starts_security_group_ids"', MOD))
+
+    def test_the_coordinators_role_names_its_own_group_and_no_other(self):
+        refs = TF.split("fcvm_fleet_starts_referenced_arns = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertIn('[for g in m.starts_security_group_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:security-group/${g}"] if length(m.starts_template_names) > 0', refs)
+        self.assertNotRegex(refs, r"m\.(renders_security_group_ids|security_group_id)\b")
+        own = self.stmt("LaunchStartsWithTheirOwnResources")
+        self.assertIn("Resource  = local.fcvm_fleet_starts_referenced_arns", own)
+        self.assertIn('Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns } }', own)
+
+    def test_boot_starts_the_images_starts_unit_with_starts_agent_env_only(self):
+        """The renders host's script with the role's file and unit: ejc3/fcvm fleet/ami/README.md, "The Starts role"."""
+        renders, starts = self.heredoc("renders_user_data"), self.heredoc("starts_user_data")
+        self.assertEqual(starts, renders.replace("fcvm-fleet renders host booted", "fcvm-fleet Starts host booted")
+                         .replace("/etc/fcvm-fleet/agent.env", "/etc/fcvm-fleet/starts-agent.env")
+                         .replace("fcvm-fleet-renders-agent.service", "fcvm-fleet-starts-agent.service"))
+        # The image runs pages mode's agent wherever agent.env exists, so this boot must not write it.
+        self.assertNotIn("/agent.env", starts)
+        # The image's starts.env gives the rate and the demo's options; its unit refuses them from the user data.
+        self.assertNotRegex(starts, r"--starts|STARTS_AGENT_ARGS|starts\.env")
+
+    def test_it_launches_only_where_its_type_is_offered(self):
+        offerings = block('data "aws_ec2_instance_type_offerings" "starts"', MOD)
+        self.assertRegex(offerings, r"for_each\s+= toset\(local\.starts_archs\)\n")
+        self.assertIn('location_type = "availability-zone"', offerings)
+        self.assertIn("values = [var.starts_instance_type]", offerings)
+        self.assertIn("starts_azs     = sort(distinct(flatten([for o in data.aws_ec2_instance_type_offerings.starts : o.locations])))", MOD)
+        self.assertIn("starts_subnets = [for az in local.starts_azs : aws_subnet.public[az].id if contains(local.azs, az)]", MOD)
+        self.assertIn("value = local.starts_subnets", block('output "starts_subnet_ids"', MOD))
+
+    def test_the_publisher_gets_both_templates_of_the_renders_image(self):
+        output = block('output "renders_image_templates"', MOD)
+        for kind in ("renders", "starts"):
+            self.assertIn('[for arch, template in aws_launch_template.%s : { region = local.region, id = template.id, kind = "%s", arch = arch }]' % (kind, kind), output)
+        self.assertNotIn("starts", block('output "image_templates"', MOD))
+
+    # ------------------------------------------------------------------------------------------- staging
+    def test_each_stack_has_the_class_in_us_east_1_only(self):
+        self.assertRegex(TF, r'\n  fcvm_fleet_starts_type\s+= "%s"\n' % re.escape(self.TYPE))
+        east = block('module "fcvm_fleet_east1"')
+        self.assertRegex(east, r"\n  starts_enabled\s+= local\.fcvm_active_renders_image_has_starts\n")
+        self.assertRegex(east, r"\n  starts_instance_type\s+= local\.fcvm_fleet_starts_type\n")
+        for region in ("east2", "west2"):
+            self.assertNotIn("starts_", block('module "fcvm_fleet_%s"' % region), region)
+
+    def test_the_class_waits_for_a_release_whose_public_listener_requires_admission(self):
+        # Which pointers pass is decided in scripts/test-fcvm-fleet-starts.py. Here: both conditions read the one release,
+        # and the generation is the reviewed one, built from ejc3/fcvm 3cf74b665 (#2894, #2903).
+        gate = re.search(r"\n  fcvm_active_renders_image_has_starts = (.*)\n", self.RELEASE)[1]
+        for part in ('.build.boot_params), "numa=off")', ".generation >= local.fcvm_fleet_starts_first_generation, false) : false"):
+            self.assertIn(part, gate)
+        self.assertEqual(set(re.findall(r"data\.[\w.\[\]]+", gate)), {"data.aws_ssm_parameter.fcvm_ami_renders_release[0].value"})
+        self.assertRegex(TF, r"\n  fcvm_fleet_starts_first_generation = 3\n")
+
+    def test_the_coordinator_gets_the_class_in_its_environment_only_once_it_exists(self):
+        self.assertIn('fcvm_fleet_starts_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.starts_template_names : "${r}:${t}"]])', TF)
+        subnets = TF.split("fcvm_fleet_starts_subnets = flatten(", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('[for s in m.starts_subnet_ids : "${r}:${s}"]', subnets)
+        self.assertIn("if length(m.starts_template_names) > 0", subnets)
+        # The rest is RendersHostTests' (absent, not empty). Environment only: an older image refuses an unknown argument.
+        self.assertNotIn("starts-", command(TF, "fcvm_fleet_coordinator_command").lower())
+
+    # ------------------------------------------------------------------------------------------- the task role
+    def test_its_own_statements_exist_only_with_its_template(self):
+        own = self.policy().split("], [for s in [\n", 1)[1]
+        self.assertEqual(re.findall(r'Sid\s+= "(\w+)"', own), [
+            "LaunchStartsWithTheirOwnResources", "StartsTemplatesLaunchStartsTypesOnly", "StartsTemplatesAreTaggedStartsOnly", "StartsTemplatesLaunchTaggedSpotOnly",
+            "StartsTemplatesNeverLaunchOnDemand", "TerminateStartsInstancesOnly", "ReadStartsHostConsoles"])
+        self.assertIn("] : s if length(local.fcvm_fleet_starts_templates) > 0])", own)
+        self.assertRegex(TF, r"\n  fcvm_fleet_starts_types\s+= distinct\(flatten\(\[for m in values\(local\.fcvm_fleet_regional\) : m\.starts_types\]\)\)\n")
+        self.assertRegex(TF, r'\n  fcvm_fleet_starts_purposes\s+= length\(local\.fcvm_fleet_starts_templates\) > 0 \? \["%s"\] : \[\]\n' % self.PURPOSE)
+
+    def test_a_starts_template_launches_its_type_and_purpose_on_spot_only(self):
+        for sid, condition in (("StartsTemplatesLaunchStartsTypesOnly", 'StringNotEquals = { "ec2:InstanceType" = local.fcvm_fleet_starts_types }'),
+                               ("StartsTemplatesAreTaggedStartsOnly", 'StringNotEquals = { "aws:RequestTag/Purpose" = "%s" }' % self.PURPOSE),
+                               # The coordinator tags each launch with its market (hosts.rs create_fleet_params).
+                               ("StartsTemplatesLaunchTaggedSpotOnly", 'StringNotEquals = { "aws:RequestTag/Market" = "spot" }'),
+                               ("StartsTemplatesNeverLaunchOnDemand", 'StringEquals = { "ec2:InstanceMarketType" = "on-demand" }')):
+            deny = re.sub(r" +", " ", self.stmt(sid))
+            for part in ('Effect = "Deny"', 'Action = "ec2:RunInstances"', 'Resource = "arn:aws:ec2:*:*:instance/*"',
+                         'ArnLike = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns }', condition):
+                self.assertIn(part, deny, sid)
+
+    # ------------------------------------------------------------------------------------------- what follows a new Purpose
+    def test_the_spend_backstop_and_the_boot_guard_cover_the_new_purpose(self):
+        self.assertIn('"%s"' % self.PURPOSE, re.search(r"fcvm_fleet_budget_purposes\s+= (\[[^\n]*\])", BUDGET).group(1))
+        guard = (ROOT / "linux-ip-options.tf").read_text()
+        for body in re.findall(r'resource "aws_ssm_association" "linux_ip_options_fleet_\w+" \{(.*?)\n\}', guard, re.S):
+            self.assertIn('"%s"' % self.PURPOSE, re.search(r'key    = "tag:Purpose"\n    values = \[([^\]]*)\]', body).group(1))
+
+
+class ProdHostClassTests(unittest.TestCase):
+    """fcvm-fleet-prod-renders.tf: production's renders and Starts hosts, from production's own pointer, with production's
+    own role, secrets and templates. Which pointers make which class, and who may launch what, are decided in
+    scripts/test-fcvm-fleet-starts.py."""
+
+    CI = (ROOT / "fcvm-fleet-prod-ci.tf").read_text()
+
+    def test_the_pointer_starts_empty_and_never_from_staging(self):
+        # Staging's pointer moves before staging's smokes have run, so its value is no evidence.
+        pointer = block('resource "aws_ssm_parameter" "fcvm_fleet_prod_ami_renders_release"', PROD_CLASSES)
+        self.assertIn('name        = "${local.fcvm_prod_ami_release_parameter}-renders"', pointer)
+        value = pointer.split("value = jsonencode({", 1)[1].split("})", 1)[0]
+        for line in ("generation   = 0", "renders_amis = {}", "build        = null", "previous     = null"):
+            self.assertIn(line, value)
+        self.assertIn("ignore_changes  = [value]", pointer)
+        self.assertIn("prevent_destroy = true", pointer)
+        code = tf_code(PROD_CLASSES)
+        for staging in ("fcvm_ami_renders_release", "fcvm_active_renders", "fcvm_fleet_renders_east1_amis", "fcvm_fleet_renders_ingress_open"):
+            self.assertNotIn(staging, code)
+        # Staging's schema check, whose condition is the same text.
+        check = lambda text: re.search(r"condition = \(\n(.*?)\n\s+\)\n", text, re.S)[1].split()
+        self.assertEqual(check(pointer), check(block('data "aws_ssm_parameter" "fcvm_ami_renders_release"', RendersHostTests.RELEASE)))
+        guard = block('ephemeral "aws_ssm_parameter" "fcvm_fleet_prod_ami_renders_release_guard"', PROD_CLASSES)
+        self.assertIn("self.version == aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release[0].version", guard)
+
+    def test_the_region_module_gets_prods_values_and_stagings_types(self):
+        given = dict(re.findall(r"\n  ((?:renders|starts)_\w+)\s+= (.+)", block('module "fcvm_fleet_prod_east1"', PROD)))
+        self.assertEqual(given, {
+            "renders_amis": "local.fcvm_fleet_prod_renders_amis",
+            "renders_release_parameter_version": "one(ephemeral.aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release_guard[*].version)",
+            "renders_agent_args": "local.fcvm_fleet_prod_renders_agent_args",
+            "renders_ingress_open": "local.fcvm_fleet_prod_renders_ingress_open",
+            "renders_instance_type": "local.fcvm_fleet_renders_type",
+            "renders_profile_name": "one(aws_iam_instance_profile.fcvm_fleet_prod_renders[*].name)",
+            "starts_enabled": "local.fcvm_fleet_prod_starts_enabled",
+            "starts_instance_type": "local.fcvm_fleet_starts_type"})
+        self.assertEqual(set(given), {k for k, _ in re.findall(r"\n  ((?:renders|starts)_\w+)\s+= (.+)", block('module "fcvm_fleet_east1"'))})
+
+    def test_the_agents_differ_from_stagings_only_in_their_stack(self):
+        stage = RendersHostTests.args("fcvm_fleet_renders_agent_args")
+        prod = re.findall(r'^    "(--[^"]+)",$', PROD_CLASSES.split("fcvm_fleet_prod_renders_agent_args = ", 1)[1].split("\n  ])", 1)[0], re.M)
+        flag = lambda a: a.split(" ", 1)[0]
+        self.assertEqual([flag(a) for a in stage], [flag(a) for a in prod])
+        self.assertEqual({flag(s): p for s, p in zip(stage, prod) if s != p}, {
+            "--dial": "--dial wss://${local.fcvm_dev_agent_prod_path}",
+            "--access-secret": "--access-secret ${aws_secretsmanager_secret.fcvm_fleet_prod_agent_access[0].name}",
+            "--tls-secret": "--tls-secret ${aws_secretsmanager_secret.fcvm_fleet_prod_tls[0].name}"})
+
+    def test_the_hosts_role_reads_prods_secrets_and_the_store_and_its_certificate_policy_admits_it(self):
+        role = block('resource "aws_iam_role_policy" "fcvm_fleet_prod_renders"', PROD_CLASSES)
+        self.assertEqual(re.findall(r"\n\s+Resource = (.+)", role), [
+            "[aws_secretsmanager_secret.fcvm_fleet_prod_tls[0].arn, aws_secretsmanager_secret.fcvm_fleet_prod_agent_access[0].arn]",
+            '"${aws_s3_bucket.fcvm_fleet_assets.arn}/factory/*/renders/store/*"'])
+        self.assertEqual(re.findall(r'\n\s+Action   = "(.+)"', role), ["secretsmanager:GetSecretValue", "s3:GetObject"])
+        self.assertIn("], aws_iam_role.fcvm_fleet_prod_renders[*].arn) } }", block('resource "aws_secretsmanager_secret_policy" "fcvm_fleet_prod_tls"', PROD))
+        self.assertNotIn("local.fcvm_fleet_secret_arn", PROD_CLASSES)
+        self.assertNotRegex(tf_code(PROD_CLASSES), r"aws_iam_role\.fcvm_fleet_renders\b|local\.fcvm_fleet_(renders|starts)_(templates|template_arns|referenced_arns|subnets)\b")
+
+    def test_the_coordinator_gets_the_same_variables_as_stagings_only_with_a_class(self):
+        pick = lambda text: re.search(r'\], \[for v in \[\n(.*?)\n\s+\] : v if v\.value != ""\n', text, re.S)[1].split()
+        prod = pick(block('resource "aws_ecs_task_definition" "fcvm_fleet_prod_coordinator"', PROD))
+        self.assertEqual(prod, [w.replace("local.fcvm_fleet_", "local.fcvm_fleet_prod_") for w in pick(block('resource "aws_ecs_task_definition" "fcvm_fleet_coordinator"'))])
+        self.assertIn("aws_iam_role_policy_attachment.fcvm_fleet_prod_coordinator_renders,", block('resource "aws_ecs_service" "fcvm_fleet_prod_coordinator"', PROD))
+
+    def test_the_smoke_is_told_of_a_class_exactly_when_the_coordinator_is(self):
+        variables = block('resource "github_actions_environment_variable" "fcvm_prod"', self.CI)
+        for name, local in (("PROD_PAGES_HOST", "renders"), ("PROD_STARTS_HOST", "starts")):
+            self.assertRegex(variables, r"\n    %s\s+= tostring\(length\(local\.fcvm_fleet_prod_%s_templates\) > 0\)\n" % (name, local))
+
+    def test_both_image_collectors_may_read_prods_pointer(self):
+        # publish.py retain_renders and dispatch.py renders_references: a refused read would stop their collection.
+        pipeline = (ROOT / "fcvm-fleet-ami-pipeline.tf").read_text()
+        arn = "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}"
+        self.assertIn(f'Action = "ssm:GetParameter", Resource = [for track in ["", "-renders"] : "{arn}${{track}}"] }}',
+                      block('resource "aws_iam_role_policy" "fcvm_ami_publish_fleet"', pipeline))
+        self.assertIn(f'"{arn}-renders"] }}', block('resource "aws_iam_role_policy" "fcvm_ami_broker_fleet"', pipeline))
+
+    def test_the_ceiling_the_budget_and_the_quotas_count_both_stacks(self):
+        self.assertRegex(PROD, r"\n  fcvm_fleet_prod_daily_spend_usd = 750\n")
+        self.assertIn('fcvm_fleet_budget_purposes  = ["fcvm-fleet-host", "fcvm-fleet-tile", "fcvm-fleet-renders", "fcvm-fleet-starts"]', BUDGET)
+        prod = block('resource "aws_budgets_budget" "fcvm_fleet_prod_daily"', BUDGET)
+        self.assertIn("values        = local.fcvm_fleet_budget_purposes", prod)
+        # Two stacks, each a host and a replacement beside one shutting down: 96 vCPUs in either market, 192 on spot.
+        account = (ROOT / "fcvm-fleet-account.tf").read_text()
+        self.assertRegex(account, r"\n  fcvm_fleet_standard_vcpus = %d\n" % (2 * 2 * 96))
+        self.assertRegex(account, r"\n  fcvm_fleet_spot_standard_vcpus = local\.fcvm_fleet_standard_vcpus \+ 4 \* 192\n")
 
 
 class LambdaLaneEnableTests(unittest.TestCase):

@@ -66,6 +66,16 @@ class AccessTests(unittest.TestCase):
         # The games pass: the Ball Don't Lie key's policy lets the loop's role read it, and the function is told its name.
         bdl = (ROOT / "dolphin-maps-balldontlie.tf").read_text()
         self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn, aws_iam_role.dolphin_maps_loop.arn])", bdl)
+        self.assertIn('local.nextjs_ct_serving ? { StringNotEquals = { "aws:userid" = local.dolphin_maps_balldontlie_nextjs_sessions } } : {}', bdl)
+        self.assertIn('local.family_apple_owner_session,', bdl)
+        self.assertIn('"${aws_iam_role.nextjs_dev.unique_id}:ct-skevh",', bdl)
+        # Only ejc3 and skevh on nextjs-ct read it and nothing more, through the secret's own policy.
+        allow = re.search(r'Sid       = "ApprovedNextjsContainersReadIt".*?\n      \},', bdl, re.S).group()
+        self.assertIn('Effect    = "Allow"', allow)
+        self.assertIn("Principal = { AWS = aws_iam_role.nextjs_dev.arn }", allow)
+        self.assertIn('Action    = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]', allow)
+        self.assertIn("Resource  = aws_secretsmanager_secret.balldontlie.arn", allow)
+        self.assertIn('Condition = { StringEquals = { "aws:userid" = local.dolphin_maps_balldontlie_nextjs_sessions } }', allow)
         self.assertIn("BALLDONTLIE_SECRET_ID = aws_secretsmanager_secret.balldontlie.name", block("aws_lambda_function", "dolphin_maps_loop"))
 
     def test_the_drives_credential_is_read_by_the_loop_and_administration_only(self):

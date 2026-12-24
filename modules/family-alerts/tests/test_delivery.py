@@ -50,14 +50,30 @@ class AlarmTests(unittest.TestCase):
 
     def test_normalization_uses_only_fixed_category_state_and_utc_time(self):
         alert = alarm_text(alarm_event(), [INGRESS], PREFIX)
-        self.assertEqual(alert, "Family · Email bounce rate · ALARM · 2026-01-02T03:05:06+00:00")
+        self.assertEqual(alert, "Family production · Email bounce rate · ALARM · 2026-01-02T03:05:06+00:00")
         self.assertNotIn(PRIVATE, alert)
         self.assertNotIn(ACCOUNT, alert)
 
     def test_new_alarm_names_use_a_fixed_label(self):
+        self.assertTrue(alarm_text(alarm_event(), [INGRESS], PREFIX, "backup").startswith("Family backup · "))
         alert = alarm_text(alarm_event(name="family-prod-owner-local-detail"), [INGRESS], PREFIX)
         self.assertIn("Service alarm", alert)
         self.assertNotIn("owner-local-detail", alert)
+
+    def test_each_alarm_of_the_app_says_what_is_wrong_in_both_environments(self):
+        # dolphin-labs apps/family/infra/modules/app/alarms.tf names them, and this repository can't read that one: a new alarm there is
+        # added here too, and to the list in its own test.
+        names = {"task-stopped", "deployment-failed", "cpu", "storage", "connections", "slot-lag", "wal-disk", "memory", "memory-sync",
+                 "sync-connections",
+                 "code-not-sent", "push-refused"}
+        said = {}
+        for env in ("staging", "prod"):
+            for name in names:
+                alert = alarm_text(alarm_event(name=f"family-{env}-{name}"), [INGRESS], PREFIX)
+                self.assertNotIn("Service alarm", alert, name)
+                said.setdefault(name, set()).add(alert)
+        self.assertEqual({len(alerts) for alerts in said.values()}, {1})  # the same words in both
+        self.assertEqual(len({alert for alerts in said.values() for alert in alerts}), len(names))  # and other ones for each alarm
 
     def test_rejects_foreign_topics_names_regions_states_and_invalid_times(self):
         wrong = [
@@ -113,7 +129,7 @@ class AlarmTests(unittest.TestCase):
         self.assertIsNone(alarm_text(event, [INGRESS], PREFIX))
         self.assertEqual(
             alarm_text(event, [INGRESS, HEALTH], PREFIX),
-            "Family · Telegram delivery failures · ALARM · 2026-01-02T03:05:06+00:00",
+            "Family production · Telegram delivery failures · ALARM · 2026-01-02T03:05:06+00:00",
         )
 
     def test_email_publishes_only_fixed_subject_and_normalized_message(self):
@@ -128,7 +144,7 @@ class AlarmTests(unittest.TestCase):
         client = Mock()
         sdk = Mock(return_value=client)
         env = {"CHANNEL": "email", "EMAIL_TOPIC_ARN": EMAIL, "INPUT_TOPICS": json.dumps([INGRESS, HEALTH]),
-               "ALARM_ARN_PREFIX": PREFIX}
+               "ALARM_ARN_PREFIX": PREFIX, "ACCOUNT_NAME": "production"}
         with patch.dict(sys.modules, {"boto3": SimpleNamespace(client=sdk)}), patch.dict(os.environ, env, clear=True):
             with patch("builtins.print") as log:
                 handler(alarm_event(), None)

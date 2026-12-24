@@ -10,6 +10,14 @@ terraform {
 }
 
 variable "account_id" { type = string }
+variable "account_name" {
+  type        = string
+  description = "Which of Family's accounts this is, as each message says: they can have alarms of the same names."
+  validation {
+    condition     = contains(["production", "backup", "staging"], var.account_name)
+    error_message = "account_name must be production, backup or staging."
+  }
+}
 variable "region" { type = string }
 variable "telegram_secret_arn" { type = string }
 

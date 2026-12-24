@@ -199,8 +199,9 @@ class Cleaner(unittest.TestCase):
         self.assertTrue((self.derived / "Old-abc").exists())  # caches wait until simulators are exhausted
         self.assertIn("1 simulators erased (0.0 GiB)", out)
 
-    def test_ages_out_old_derived_data_and_temp_entries_and_never_runner_work(self):
+    def test_ages_out_old_derived_data_and_temp_entries_and_follows_no_link(self):
         recent = self.now - 2 * HOUR
+        os.utime(self.work / "checkout/big", (recent, recent))       # a checkout used 2 hours ago: kept
         self.sim(1, "Shutdown", 1, 1)                               # too recent to erase
         self.blob(self.derived / "Old-abc/Build/Products/a", 2)
         self.blob(self.derived / "Fresh-def/Build/a", 2)
@@ -371,7 +372,8 @@ class Cleaner(unittest.TestCase):
         self.assertEqual(erased, [udid(2), udid(3)])
         self.assertTrue((self.devices / udid(1) / "data/Containers/app").exists())
         self.assertIn("1 simulators of busy runners skipped", out)
-        self.assertEqual(result["status"], "1 simulators wait for their runners")
+        # mini-1's checkout waits for its runner too.
+        self.assertEqual(result["status"], "1 simulators wait for their runners; 1 checkouts wait for their runners")
 
     def test_a_runner_whose_jobs_cannot_be_read_counts_as_busy(self):
         self.sim(1, "Shutdown", 2, 12)
@@ -435,6 +437,129 @@ class Cleaner(unittest.TestCase):
         self.assertTrue(kept.exists())
         self.assertNotIn("emergency tier", out)
 
+    def runner(self, name, work="_work", listening=True):
+        """A runner registered under ~/runners/<name>, its .runner written as the runner does (with a BOM)."""
+        folder = self.home / "runners" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ".runner").write_bytes(b"\xef\xbb\xbf" + json.dumps({"agentName": name, "workFolder": work}).encode())
+        if listening:
+            line = f"{folder}/bin/Runner.Listener run --startuptype service"
+            os.environ["FAKE_PS"] = ";".join(filter(None, [os.environ.get("FAKE_PS", ""), line]))
+        return folder
+
+    def test_checkouts_go_after_the_caches_oldest_first_and_only_from_idle_runners(self):
+        # The MacBook's kidsports-ci VM filled with 18 GiB of checkouts (ejc3/aws#1285): its runner's folder is not
+        # mini-N, and its checkouts are what this pass removes. Never the runner's own folders, never a link.
+        recent = self.now - 2 * HOUR
+        old = self.now - 48 * HOUR
+        macbook = self.runner("kidsports-ci-kidsports-ios-1")
+        self.blob(macbook / "_work/dolphin-labs/dolphin-labs/big", 3, mtime=old - HOUR)   # oldest: first
+        self.blob(macbook / "_work/kid-sports-highlights/kid-sports-highlights/big", 2, mtime=old)
+        self.blob(macbook / "_work/recent/recent/big", 2, mtime=recent)                  # used 2 hours ago: kept
+        for own in ("_actions/actions/checkout/x", "_tool/node/x", "_temp/x", "_PipelineMapping/o/r/PipelineFolder.json"):
+            self.blob(macbook / "_work" / own, 1, mtime=old)                             # the runner's own: kept
+        (macbook / "_work/linked").symlink_to(self.derived)                              # a link: kept, not followed
+        os.utime(self.work / "checkout/big", (old, old))
+        self.worker(1)                                    # mini-1 is busy: its old checkout waits
+        stopped = self.runner("stopped-1", listening=False)
+        self.blob(stopped / "_work/repo/repo/big", 1, mtime=old)                         # not running: unknown, kept
+        outside = self.runner("outside-1", work="../../Library")
+        self.blob(outside.parent.parent / "Library/repo/big", 1, mtime=old)              # outside its folder: ignored
+        self.blob(self.derived / "Old-abc/Build/x", 1, mtime=old)
+        result, erased, out = self.run_clean(min_free_mib=10_000)
+        self.assertFalse((self.derived / "Old-abc").exists())
+        self.assertEqual(sorted(p.name for p in (macbook / "_work").iterdir()),
+                         ["_PipelineMapping", "_actions", "_temp", "_tool", "linked", "recent"])
+        self.assertTrue((self.work / "checkout/big").exists())
+        self.assertTrue((stopped / "_work/repo/repo/big").exists())
+        self.assertTrue((self.home / "Library/repo/big").exists())
+        self.assertIn("2 runner checkouts removed", out)
+        # mini-1's waits for its job to end; the stopped runner's for it to run again.
+        self.assertEqual(result["status"], "2 checkouts wait for their runners")
+        # Oldest first, and no further than needed: with room for one more checkout's worth, one goes.
+        self.blob(macbook / "_work/dolphin-labs/dolphin-labs/big", 3, mtime=old - HOUR)
+        self.blob(macbook / "_work/kid-sports-highlights/kid-sports-highlights/big", 2, mtime=old)
+        result, erased, out = self.run_clean(min_free_mib=(self.free() + 2 * MIB) // MIB)
+        self.assertFalse((macbook / "_work/dolphin-labs").exists())
+        self.assertTrue((macbook / "_work/kid-sports-highlights").exists())
+        self.assertEqual(result["status"], "enough room")
+
+    def test_a_caches_room_leaves_every_checkout(self):
+        self.runner("kidsports-ci-kidsports-ios-1")
+        kept = self.blob(self.home / "runners/kidsports-ci-kidsports-ios-1/_work/repo/repo/big", 1)
+        self.blob(self.derived / "Old-abc/Build/x", 3)
+        result, erased, out = self.run_clean(min_free_mib=(self.free() + 2 * MIB) // MIB)
+        self.assertFalse((self.derived / "Old-abc").exists())
+        self.assertTrue(kept.exists())
+        self.assertTrue((self.work / "checkout/big").exists())
+
+    def test_a_job_that_starts_before_the_rename_keeps_its_checkout(self):
+        macbook = self.runner("kidsports-ci-kidsports-ios-1")
+        self.blob(macbook / "_work/repo/repo/big", 2)
+        os.environ["FAKE_PS"] += f";{self.home}/runners/mini-1/bin/Runner.Worker spawnclient 1 2"  # mini-1's stays
+        real, calls = self.m.folder_state, []
+
+        def state(folder):
+            if folder == macbook:
+                calls.append(1)
+                if len(calls) >= 2:
+                    return "busy"  # the job starts between the first check and the one just before the rename
+            return real(folder)
+
+        self.m.folder_state = state
+        result, erased, out = self.run_clean(min_free_mib=10_000)
+        self.assertTrue((macbook / "_work/repo/repo/big").exists())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["status"], "2 checkouts wait for their runners")
+
+    def test_a_job_admitted_as_the_checkout_is_renamed_gets_it_back(self):
+        # The job's Runner.Worker appears between the last check and the rename (Codex, #1361): the check after the
+        # rename sees it, and the checkout is renamed back whole before anything is deleted.
+        macbook = self.runner("kidsports-ci-kidsports-ios-1")
+        big = self.blob(macbook / "_work/repo/repo/big", 2)
+        real, calls = self.m.folder_state, []
+
+        def state(folder):
+            if folder == macbook:
+                calls.append(1)
+                if len(calls) >= 3:
+                    return "busy"
+            return real(folder)
+
+        self.m.folder_state = state
+        result, erased, out = self.run_clean(min_free_mib=10_000)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(big.exists())
+        self.assertEqual([p.name for p in (macbook / "_work").iterdir()], ["repo"])
+        self.assertEqual(result["status"], "1 checkouts wait for their runners")
+
+    def test_a_work_folder_that_is_the_runners_own_is_never_cleaned(self):
+        dot = self.runner("dot-1", work=".")
+        kept = self.blob(dot / "bin/Runner.Listener.dll", 1, mtime=self.now - 48 * HOUR)
+        self.run_clean(min_free_mib=10_000)
+        self.assertTrue(kept.exists())
+
+    def test_an_emergency_takes_an_idle_runners_recent_checkout_and_never_a_busy_ones(self):
+        self.m.EMERGENCY_FREE = 10_000 * MIB
+        recent = self.now - 10 * 60
+        macbook = self.runner("kidsports-ci-kidsports-ios-1")
+        self.blob(macbook / "_work/repo/repo/big", 2, mtime=recent)    # idle runner, used 10 minutes ago: goes
+        busy = self.blob(self.work / "checkout/big", 1, mtime=recent)
+        self.worker(1)
+        result, erased, out = self.run_clean(min_free_mib=10_000)
+        self.assertFalse((macbook / "_work/repo").exists())
+        self.assertTrue(busy.exists())
+        self.assertIn("1 runner checkouts removed", out)
+        self.assertIn("1 by the emergency tier", out)
+
+    def test_a_checkout_left_half_removed_goes_in_the_next_run(self):
+        macbook = self.runner("kidsports-ci-kidsports-ios-1")
+        leftover = self.blob(macbook / "_work/_ci-disk-clean-removing.123.repo/repo/big", 1, mtime=self.now)
+        self.run_clean(min_free_mib=10_000, dry_run=True)
+        self.assertTrue(leftover.exists())                              # a dry run removes nothing
+        self.run_clean(min_free_mib=10_000)
+        self.assertFalse((macbook / "_work/_ci-disk-clean-removing.123.repo").exists())
+
     def clock(self, step):
         """The cleaner's monotonic clock advances `step` seconds at each reading."""
         ticks = [0.0]
@@ -481,10 +606,13 @@ class Cleaner(unittest.TestCase):
         result, erased, out = self.run_clean(min_free_mib=10_000, dry_run=True)
         self.assertEqual(erased, [])
         self.assertTrue((self.derived / "Old-abc").exists() and (self.tmp / "old-file").exists())
+        self.assertTrue((self.work / "checkout/big").exists())
         self.assertIn("(dry run)", out)
         self.assertIn("1 simulators erased", out)
+        self.assertIn("1 runner checkouts removed", out)
         result, erased, out = self.run_clean(min_free_mib=10_000)
         self.assertEqual(erased, [udid(1)])
+        self.assertFalse((self.work / "checkout").exists())
         for secret in (udid(1), "Dolphin", "Old-abc", "old-file", str(self.root), "/"):
             self.assertNotIn(secret, out)
 

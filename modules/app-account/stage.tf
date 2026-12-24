@@ -1,9 +1,13 @@
 # The app's staging host: one remote-managed tunnel to the app's task (its connector runs there,
 # with the token written into the app's account below), one hostname, and Access. As astryx-stage.tf:
 # the sign-in path is behind Access; the API's own paths bypass it (the API checks its own tokens);
-# zero-cache, when there is one, takes everything else; anything else is a 404.
+# zero-cache, when there is one, gets the sync connection and nothing else; every other path is a 404.
 
 locals {
+  # All that reaches an app's zero-cache from outside, in staging and production: the connection every Zero
+  # client opens, at its protocol version. The server's other paths are for its operator and its own task.
+  sync_path_regex = "^/sync/v[0-9]+/connect$"
+
   stage_on   = var.stage != null
   login_path = local.stage_on ? "${var.stage.hostname}${var.stage.login_path}" : null
   stage_pointer = local.stage_on ? {
@@ -12,6 +16,9 @@ locals {
     access_aud         = cloudflare_zero_trust_access_application.login[0].aud
     site_access_aud    = var.stage.site_access_aud
     tunnel_secret_name = aws_secretsmanager_secret.tunnel[0].name
+    # Null until the app's zero-cache has an address of its own (stage-sync.tf).
+    sync_hostname           = var.stage.sync_hostname
+    sync_tunnel_secret_name = one(aws_secretsmanager_secret.sync_tunnel[*].name)
   } : null
 }
 
@@ -80,6 +87,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "stage" {
       ],
       var.stage.zero_port == null ? [] : [{
         hostname = var.stage.hostname
+        path     = local.sync_path_regex
         service  = "http://localhost:${var.stage.zero_port}"
       }],
       [{ service = "http_status:404" }],

@@ -2,6 +2,7 @@
 output "broker" {
   value = {
     key_arns           = local.key_arns
+    find_key_arns      = local.find_key_arns
     broker_role_arn    = aws_iam_role.broker.arn
     oidc_provider_arn  = aws_iam_openid_connect_provider.federation.arn
     issuer_url         = var.federation.issuer_url
@@ -17,4 +18,9 @@ output "broker" {
 # publishes through its own role and needs no statement.
 output "alarm_topic_statement" {
   value = local.alarm_topic_statement
+}
+
+# family-watch.tf names these to the owner when one is changed. Every organization policy of this module is here.
+output "organization_policies" {
+  value = { for policy in [aws_organizations_policy.identity_guard, aws_organizations_policy.key_guard] : policy.id => policy.name }
 }

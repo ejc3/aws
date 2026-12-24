@@ -229,6 +229,7 @@ cp "$HOME/release.tgz" "$2"''')
         mac = textwrap.dedent(mac).replace("${local.antigravity_setup}", ":").replace(
             "${local.antigravity_owner_models}", ":").replace(
             '${chomp(file("${path.module}/scripts/mac/bin/mac-agents-md"))}', "#!/bin/zsh").replace(
+            '${chomp(file("${path.module}/scripts/mac/bin/mac-device"))}', "#!/usr/bin/perl").replace(
             '${file("${path.module}/scripts/antigravity-tunnel-status.sh")}',
             (ROOT / "scripts/antigravity-tunnel-status.sh").read_text())
         self.tool("ssh", '''while [ "$#" -gt 2 ]; do shift; done
@@ -257,6 +258,18 @@ if [ "$1" = air ]; then echo "$SSH_ERROR" >&2; exit "$SSH_STATUS"; fi''')
                 self.assertEqual(contacted.read_text().splitlines(), ["mac", "air", "mini", "colton-mac", "colin-mac"])
         self.assertIn("CF-Access-Client-Secret: test-only", (self.home / "headers").read_text())
         subprocess.run(["/bin/bash", "-n", str(self.home / "received")], check=True)
+
+    def test_macs_get_mac_device_before_the_renderer_that_calls_it(self):
+        # #1366: mac-agents-md calls `mac-device health`. Shipping the renderer alone to a Mac whose mac-device predates
+        # health would write "Unknown" for its devices, so the association ships mac-device too, first.
+        tf = (ROOT / "antigravity.tf").read_text()
+        mac = tf.split("<<'MACS'\n", 1)[1].split("      MACS\n", 1)[0]
+        device = mac.index('${chomp(file("${path.module}/scripts/mac/bin/mac-device"))}')
+        renderer = mac.index('${chomp(file("${path.module}/scripts/mac/bin/mac-agents-md"))}')
+        self.assertLess(device, renderer)
+        self.assertIn('device=$HOME/.local/bin/mac-device', mac)
+        # The heredoc delimiter never appears in the script it wraps.
+        self.assertNotIn("\nDEVICE\n", "\n" + (ROOT / "scripts/mac/bin/mac-device").read_text())
 
 
 if __name__ == "__main__":

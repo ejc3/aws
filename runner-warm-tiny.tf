@@ -1,8 +1,9 @@
 # Warm small Linux spot runner pool for dolphin-labs' seconds-long CI jobs (#1292).
 #
-# Keeps var.warm_tiny_hosts (default 2) diversified xlarge spot hosts spread across us-west-1a
-# and us-west-1c, each running 2 persistent listeners registered exclusively to
-# dolphin-labs-hq/dolphin-labs with labels [self-hosted, Linux, X64, dolphin, tiny].
+# Keeps var.warm_tiny_hosts (default 2) diversified xlarge spot hosts across local.runner_app_regions
+# (us-east-2 primary, us-west-1 fallback), spread across AZs, each running 2 persistent listeners
+# registered exclusively to dolphin-labs-hq/dolphin-labs with labels
+# [self-hosted, Linux, X64, dolphin, tiny].
 #
 # Isolated from runner-app.tf's ephemeral 1-job-per-VM pool via Role=github-warm-tiny-runner so
 # neither controller can adopt or reap the other's hosts. Set warm_tiny_hosts = 0 to drain and
@@ -15,8 +16,7 @@ variable "warm_tiny_hosts" {
 }
 
 locals {
-  # Cheapest diversified 4-vCPU / 8-GB x86 spot families in us-west-1 (~$0.067-$0.108/h each;
-  # 2 hosts across 2 AZs = ~$3.80-$4.80/day total vs ~$30-$35/day in GitHub Linux 1-min minimums).
+  # Cheapest diversified 4-vCPU / 8-GB x86 spot families (us-east-2 primary, us-west-1 fallback).
   runner_warm_tiny_types = ["c6a.xlarge", "c6i.xlarge", "c7i.xlarge", "c7a.xlarge"]
 }
 
@@ -72,19 +72,20 @@ resource "aws_iam_role_policy" "runner_warm_tiny" {
         Sid      = "ResolveUbuntuImage"
         Effect   = "Allow"
         Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:us-west-1::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"]
       },
       {
-        Sid      = "DescribeInstances"
-        Effect   = "Allow"
-        Action   = ["ec2:DescribeInstances", "ec2:DescribeImages"]
-        Resource = "*"
+        Sid       = "DescribeInstances"
+        Effect    = "Allow"
+        Action    = ["ec2:DescribeInstances", "ec2:DescribeImages"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.runner_app_regions } }
       },
       {
         Sid      = "LaunchCanonicalImagesOnly"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1::image/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}::image/*"]
         Condition = {
           StringEquals = { "ec2:Owner" = [local.runner_app_ami_owner, "amazon"] }
         }
@@ -93,7 +94,7 @@ resource "aws_iam_role_policy" "runner_warm_tiny" {
         Sid      = "LaunchPrebuiltRunnerImages"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1::image/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}::image/*"]
         Condition = {
           StringEquals = {
             "ec2:Owner"               = data.aws_caller_identity.current.account_id
@@ -105,13 +106,13 @@ resource "aws_iam_role_policy" "runner_warm_tiny" {
         Sid      = "LaunchIntoRunnerSubnetsWithAppGroup"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = concat(local.runner_launch_subnet_arns, [aws_security_group.runner_app[0].arn])
+        Resource = concat(local.runner_app_subnet_arns, local.runner_app_sg_arns)
       },
       {
         Sid      = "LaunchTaggedWarmTinyInstance"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:instance/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:instance/*"]
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-warm-tiny-runner", "ec2:MetadataHttpTokens" = "required" }
           ArnEquals    = { "ec2:InstanceProfile" = aws_iam_instance_profile.runner_app[0].arn }
@@ -121,23 +122,23 @@ resource "aws_iam_role_policy" "runner_warm_tiny" {
         Sid      = "LaunchTaggedWarmTinyENI"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:network-interface/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:network-interface/*"]
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-warm-tiny-runner" }
-          ArnEquals    = { "ec2:Subnet" = local.runner_launch_subnet_arns }
+          ArnEquals    = { "ec2:Subnet" = local.runner_app_subnet_arns }
         }
       },
       {
         Sid      = "LaunchWarmTinySpotRequest"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:spot-instances-request/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:spot-instances-request/*"]
       },
       {
         Sid      = "LaunchEncryptedWarmTinyVolume"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:volume/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:volume/*"]
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-warm-tiny-runner" }
           Bool         = { "ec2:Encrypted" = "true" }
@@ -147,7 +148,7 @@ resource "aws_iam_role_policy" "runner_warm_tiny" {
         Sid      = "TagOnlyDuringWarmTinyLaunch"
         Effect   = "Allow"
         Action   = "ec2:CreateTags"
-        Resource = [for kind in ["instance", "volume", "network-interface"] : "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:${kind}/*"]
+        Resource = flatten([for r in local.runner_app_regions : [for kind in ["instance", "volume", "network-interface"] : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:${kind}/*"]])
         Condition = {
           StringEquals                = { "ec2:CreateAction" = "RunInstances", "aws:RequestTag/Role" = "github-warm-tiny-runner" }
           "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Name", "Role", "Repo", "Size", "Vcpus", "InspectorEc2Exclusion"] }
@@ -166,7 +167,7 @@ resource "aws_iam_role_policy" "runner_warm_tiny" {
         Sid      = "TerminateWarmTinyRunnersOnly"
         Effect   = "Allow"
         Action   = "ec2:TerminateInstances"
-        Resource = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:instance/*"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:instance/*"]
         Condition = {
           StringEquals = { "aws:ResourceTag/Role" = "github-warm-tiny-runner" }
         }
@@ -193,7 +194,7 @@ resource "aws_iam_role_policy" "runner_warm_tiny" {
         Resource = "arn:aws:ssm:us-west-1:${data.aws_caller_identity.current.account_id}:parameter/github-runner/bootstrap/*"
         Condition = {
           StringEquals = { "aws:RequestTag/Role" = "github-warm-tiny-runner" }
-          StringLike   = { "aws:RequestTag/InstanceArn" = "arn:aws:ec2:us-west-1:${data.aws_caller_identity.current.account_id}:instance/i-*" }
+          StringLike   = { "aws:RequestTag/InstanceArn" = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:instance/i-*"] }
         }
       },
       {
@@ -238,8 +239,7 @@ resource "aws_lambda_function" "runner_warm_tiny" {
       IMAGE_NAME        = "dolphin-labs-runner"
       RUNNER_APP_SECRET = aws_secretsmanager_secret.github_app_runners[0].name
       INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app[0].name
-      SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
-      LAUNCH_SUBNETS    = jsonencode([for s in local.runner_launch_subnets : { subnet_id = s.id, availability_zone = s.availability_zone }])
+      LAUNCH_NETWORKS   = jsonencode(local.runner_app_launch_networks)
       INSTANCE_TYPES    = jsonencode(local.runner_warm_tiny_types)
     }
   }

@@ -22,6 +22,24 @@
 #   g4dn.metal, and a spot launch there failed with InvalidFleetConfiguration (2026-10-24).
 # - EC2 tiles: a launch template per architecture (g4dn.xlarge, g5g.xlarge) with one IPv6 address; no group, since the
 #   coordinator launches and terminates tiles itself (its task role is limited to these templates).
+# - Renders hosts (optional, off by default): a second host class for the "One VM per page" mode, a CPU-only arm64 metal
+#   host (var.renders_instance_type) of its own, so the mode's VMs have a whole host's cores and its vCPUs count against
+#   the Standard quotas (fcvm-fleet-account.tf), not the G quota the GPU hosts share. It exists only where var.renders_amis
+#   names an arm64 image (the renders image's own pointer, /fcvm-fleet/ami-release-renders): a launch template
+#   <prefix>-renders-arm64 with an instance profile (var.renders_profile_name) and a security group (443 only, both
+#   families) of its own, the GPU host's public IPv4 address, delegated IPv6 /80 and IMDSv2 hop limit, its own user data
+#   (the image's fcvm-fleet-renders-agent.service, started with var.renders_agent_args in agent.env), and
+#   Purpose = fcvm-fleet-renders on its instances, so the coordinator finds, counts, meters and terminates this class
+#   apart from the GPU hosts. The coordinator launches it as it launches a GPU host (outputs renders_template_names,
+#   renders_subnet_ids). Its template is not in output image_templates, the pair's: the image publisher's renders
+#   track moves it onto each renders release (output renders_image_templates), and Terraform reads the same pointer.
+# - Starts host (optional, off by default): a third host class, one 192-vCPU arm64 metal host (var.starts_instance_type)
+#   that runs only the Starts demo, while someone watches it. It boots the renders image in its Starts role, so it exists
+#   only where the renders class does and var.starts_enabled says that image has the role. A launch template
+#   <prefix>-starts-arm64-<family> like the renders one, with the same image, profile and agent arguments, and a security
+#   group of its own (443 only, both families). Its user data writes starts-agent.env and starts the image's fcvm-fleet-starts-agent.service, and its instances are tagged
+#   Purpose = fcvm-fleet-starts. The coordinator launches it on spot only (outputs starts_template_names,
+#   starts_subnet_ids), and the renders track moves it onto each release with the renders template.
 # - Stack: every template, and every instance and spot request one launches, is tagged Fleet = var.fleet. A stack's
 #   coordinator may act only on instances and spot requests that carry its own Fleet tag (fcvm-fleet.tf,
 #   aws_iam_policy.fcvm_fleet_stack_scope). The network's names and security groups carry var.name_prefix too, so a second
@@ -118,6 +136,66 @@ variable "host_agent_args" {
   default     = ""
 }
 
+variable "renders_amis" {
+  description = "The renders host AMI per architecture in this region (arm64 only); empty leaves the class out: no template, no outputs"
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for arch, ami in var.renders_amis : arch == "arm64" && (ami == "" || can(regex("^ami-[0-9a-f]{17}$", ami)))])
+    error_message = "renders_amis takes an arm64 key only, holding an exact EC2 AMI ID or an empty string."
+  }
+}
+
+variable "renders_agent_args" {
+  description = "The renders host agent's arguments (fcvm fleet agent, FLEET_AGENT_ARGS in /etc/fcvm-fleet/agent.env); empty leaves the agent off"
+  type        = string
+  default     = ""
+
+  # The boot script writes the value inside single quotes.
+  validation {
+    condition     = can(regex("^[A-Za-z0-9 ._:/=,@+-]*$", var.renders_agent_args))
+    error_message = "renders_agent_args must be plain space-separated arguments (letters, digits and . _ : / = , @ + -)."
+  }
+}
+
+variable "renders_ingress_open" {
+  description = "Admit TCP 443 from anywhere to the renders hosts; false leaves their security group with no inbound rule"
+  type        = bool
+  default     = false
+}
+
+variable "renders_profile_name" {
+  description = "The renders host's instance profile; only its template uses it"
+  type        = string
+  default     = null
+}
+
+variable "renders_release_parameter_version" {
+  description = "Ephemeral version from the renders pointer's guard; only the renders template awaits it"
+  type        = number
+  ephemeral   = true
+  default     = null
+}
+
+variable "renders_instance_type" {
+  description = "The renders host's instance type: arm64 metal without a GPU"
+  type        = string
+  default     = "m8gd.metal-24xl"
+}
+
+variable "starts_enabled" {
+  description = "Create the Starts host class: true only when the renders image in renders_amis has the Starts role"
+  type        = bool
+  default     = false
+}
+
+variable "starts_instance_type" {
+  description = "The Starts host's instance type: arm64 metal without a GPU"
+  type        = string
+  default     = "c9gd.metal-48xl"
+}
+
 variable "potato_host_amis" {
   description = "Exact reviewed host AMIs that include the potato player image; empty disables potato mode."
   type        = set(string)
@@ -141,7 +219,7 @@ variable "windows_host_amis" {
 }
 
 variable "minecraft_host_amis" {
-  description = "Exact reviewed host AMIs whose fcvm has Minecraft mode and the tile image; their hosts run four Minecraft servers."
+  description = "Exact reviewed host AMIs whose fcvm has Minecraft mode and the tile image; their hosts run minecraft_count servers, or fewer when the image's minecraft.env says its agent runs fewer (4 without the line)."
   type        = set(string)
   default     = []
 
@@ -175,7 +253,7 @@ variable "minecraft_java_access" {
 }
 
 variable "slot_tls_ports" {
-  description = "The GPU host ports each place's TLS port is forwarded on (GPU slots, then Windows sandboxes, then Minecraft servers), for IPv4 viewers (fcvm fleet agent --tls-publish-base)"
+  description = "The GPU host ports the security group admits for IPv4 viewers beside 443: the published ranges of ejc3/fcvm fleet/published-ports.json (GPU slots, then Windows sandboxes) and its retired ones (fcvm fleet agent --tls-publish-base)"
   type        = object({ from = number, to = number })
 }
 
@@ -185,7 +263,7 @@ variable "windows_count" {
 }
 
 variable "minecraft_count" {
-  description = "Minecraft servers on a host booted from one of minecraft_host_amis (--minecraft); their TLS ports follow the sandboxes'."
+  description = "The most Minecraft servers a host runs (--minecraft); a host runs fewer when its image's minecraft.env says its agent runs fewer (MINECRAFT_SERVERS_MAX, 4 without the line). Their IPv4 listeners are host-local, behind the host's front on 443 (ejc3/fcvm#2119)."
   type        = number
 }
 
@@ -214,7 +292,7 @@ data "aws_region" "current" {}
 # A public listener may resume before cloud-init. Admit only images with the
 # persistent reviewed guard, including every nonempty caller-supplied override.
 data "aws_ami" "guarded" {
-  for_each = toset(compact(concat(values(var.gpu_amis), values(var.tile_amis))))
+  for_each = toset(compact(concat(values(var.gpu_amis), values(var.tile_amis), values(var.renders_amis))))
   owners   = ["self"]
   filter {
     name   = "image-id"
@@ -258,6 +336,24 @@ data "aws_ec2_instance_type_offerings" "host" {
   }
 }
 
+data "aws_ec2_instance_type_offerings" "renders" {
+  for_each      = toset(local.renders_archs)
+  location_type = "availability-zone"
+  filter {
+    name   = "instance-type"
+    values = [local.renders_types[each.key]]
+  }
+}
+
+data "aws_ec2_instance_type_offerings" "starts" {
+  for_each      = toset(local.starts_archs)
+  location_type = "availability-zone"
+  filter {
+    name   = "instance-type"
+    values = [var.starts_instance_type]
+  }
+}
+
 locals {
   region = data.aws_region.current.region
   azs    = sort(data.aws_availability_zones.available.names)
@@ -271,6 +367,18 @@ locals {
   host_subnets = [for az in local.host_azs : aws_subnet.public[az].id if contains(local.azs, az)]
   # Whether the coordinator launches hosts here: enabled and an AMI exists.
   hosts_on = var.hosts_enabled && length(local.host_archs) > 0
+  # The renders class: one arm64 type, a template only where its AMI exists, launched only in the subnets of the AZs
+  # that offer the type, and handed to the coordinator behind the same gate as the GPU hosts.
+  renders_types   = { arm64 = var.renders_instance_type }
+  renders_archs   = [for a in sort(keys(local.renders_types)) : a if try(var.renders_amis[a], "") != ""]
+  renders_azs     = sort(distinct(flatten([for o in data.aws_ec2_instance_type_offerings.renders : o.locations])))
+  renders_subnets = [for az in local.renders_azs : aws_subnet.public[az].id if contains(local.azs, az)]
+  renders_on      = var.hosts_enabled && length(local.renders_archs) > 0
+  # The Starts class: the renders image again, in the subnets of the AZs that offer its own type, behind the same gate.
+  starts_archs   = var.starts_enabled ? local.renders_archs : []
+  starts_azs     = sort(distinct(flatten([for o in data.aws_ec2_instance_type_offerings.starts : o.locations])))
+  starts_subnets = [for az in local.starts_azs : aws_subnet.public[az].id if contains(local.azs, az)]
+  starts_on      = var.hosts_enabled && length(local.starts_archs) > 0
   # The subnet a tile launches in when the launch names none. The coordinator names each fleet subnet in turn
   # (FLEET_EC2_SUBNETS, fcvm-fleet.tf); an image older than that launches from the template alone, and an interface
   # without a subnet lands in the default VPC, where the fleet's security group does not exist and the task role may
@@ -320,6 +428,8 @@ locals {
     systemctl daemon-reload
     %{endif~}
     agent_args='${var.host_agent_args}'
+    mc=$( { /usr/bin/sed -n 's/^MINECRAFT_SERVERS_MAX=\([1-9][0-9]\{0,3\}\)$/\1/p' /etc/fcvm-fleet/minecraft.env 2>/dev/null || :; } | /usr/bin/tail -n 1)
+    mc=$${mc:-4}; [ "$mc" -le ${var.minecraft_count} ] || mc=${var.minecraft_count}
     %{if length(var.potato_host_amis) > 0~}
     # The publisher changes ImageId without changing user data. Check the
     # actual boot image so publishing or rolling back cannot break older agents.
@@ -341,7 +451,7 @@ locals {
       %{if length(var.minecraft_host_amis) > 0~}
       # An agent from an older image has no --minecraft and would refuse it.
       case "$boot_ami" in
-        ${join("|", sort(tolist(var.minecraft_host_amis)))}) agent_args="$agent_args --minecraft ${var.minecraft_count}" ;;
+        ${join("|", sort(tolist(var.minecraft_host_amis)))}) agent_args="$agent_args --minecraft $mc" ;;
       esac
       %{endif~}
     fi
@@ -374,7 +484,7 @@ locals {
         agent_args="$agent_args --potato-players 96"
       fi
       if "$minecraft_present" && grep -Eq -- '^[[:space:]]+--minecraft([[:space:]=]|$)' <<< "$mode_help"; then
-        agent_args="$agent_args --minecraft ${var.minecraft_count}"
+        agent_args="$agent_args --minecraft $mc"
       fi
       if "$windows_present" && grep -Eq -- '^[[:space:]]+--windows([[:space:]=]|$)' <<< "$mode_help"; then
         agent_args="$agent_args --windows ${var.windows_count}"
@@ -400,6 +510,44 @@ locals {
     printf '[Service]\nEnvironment=FLEET_TLS_SECRET=%s\nExecStartPost=/usr/bin/systemctl --no-block start fcvm-fleet-nginx.service\n' '${var.tile_tls_secret}' > /etc/systemd/system/fcvm-fleet-tls.service.d/10-fleet-stack.conf
     systemctl daemon-reload
     systemctl restart --no-block fcvm-fleet-tls.service
+    %{endif~}
+  EOT
+  )
+  # The renders host boots with the GPU host's guard and none of its modes. The image's own unit,
+  # fcvm-fleet-renders-agent.service (ejc3/fcvm fleet/ami/renders), runs `fcvm fleet agent $FLEET_AGENT_ARGS
+  # $RENDERS_AGENT_ARGS $RENDERS_FRAME_ARGS` as ubuntu once /etc/fcvm-fleet/agent.env exists; the image writes the
+  # other two into /etc/fcvm-fleet/renders.env at build, and that file, read after agent.env, sets RENDERS_FRAME_ARGS
+  # itself. So the boot writes FLEET_AGENT_ARGS, the host's own arguments, and nothing else. The unit is enabled in the
+  # image but skipped at a first boot whose user data has not run yet, so the boot starts it. A local of its own, so
+  # local.user_data, whose digest the image publisher pins (output host_user_data_sha256), is not touched.
+  renders_user_data = base64encode(<<-EOT
+    #!/bin/bash
+    set -eu
+    ${var.ip_options_bootstrap}
+    echo "fcvm-fleet renders host booted $(date -u +%FT%TZ)" > /var/log/fcvm-fleet-boot.log
+    %{if var.renders_agent_args != ""~}
+    install -d -m 0755 /etc/fcvm-fleet
+    agent_args='${var.renders_agent_args}'
+    printf 'FLEET_AGENT_ARGS=%s\n' "$agent_args" > /etc/fcvm-fleet/agent.env
+    systemctl start --no-block fcvm-fleet-renders-agent.service
+    %{endif~}
+  EOT
+  )
+  # The Starts host boots the same image in its other role (ejc3/fcvm fleet/ami/README.md, "The Starts role"): the file
+  # the boot writes chooses it. fcvm-fleet-starts-agent.service runs `fcvm fleet agent $FLEET_AGENT_ARGS
+  # $STARTS_AGENT_ARGS` as root once starts-agent.env exists and agent.env does not. The image's starts.env gives the
+  # second (--starts-only, the rate, the addresses), and the unit takes from the boot only the options that name the
+  # stack, which are the renders host's.
+  starts_user_data = base64encode(<<-EOT
+    #!/bin/bash
+    set -eu
+    ${var.ip_options_bootstrap}
+    echo "fcvm-fleet Starts host booted $(date -u +%FT%TZ)" > /var/log/fcvm-fleet-boot.log
+    %{if var.renders_agent_args != ""~}
+    install -d -m 0755 /etc/fcvm-fleet
+    agent_args='${var.renders_agent_args}'
+    printf 'FLEET_AGENT_ARGS=%s\n' "$agent_args" > /etc/fcvm-fleet/starts-agent.env
+    systemctl start --no-block fcvm-fleet-starts-agent.service
     %{endif~}
   EOT
   )
@@ -579,6 +727,177 @@ resource "aws_launch_template" "host" {
     precondition {
       condition     = length(local.user_data) * 3 / 4 - length(regex("=*$", local.user_data)) <= 16384
       error_message = "The Fleet host startup script exceeds EC2's 16 KiB user-data limit."
+    }
+  }
+}
+
+# ------------------------------------------------------------------------------------------------ renders hosts
+# The renders host's own group: viewers reach its frame socket on 443 over both families (IPv4 through the agent's front
+# on the host's own address, IPv6 at <prefix>::1, ejc3/fcvm fleet/PROTOCOL.md, "The frame socket"). Nothing else in:
+# not the GPU slots' per-place IPv4 ports the fleet group admits, and not the renders frame socket's own IPv4 port
+# behind the front. Only where the class exists.
+#
+# 443 is open only while var.renders_ingress_open, which the caller derives from the released image; else no rule in. One
+# argument for both states: its empty list is what removes a rule, where a group with no ingress leaves the rules a live
+# group has. As an argument it takes every attribute of a rule. The description stays: changing it replaces the group.
+resource "aws_security_group" "renders" {
+  depends_on  = [data.aws_ami.guarded, var.renders_release_parameter_version]
+  count       = length(local.renders_archs) > 0 ? 1 : 0
+  name        = "${var.name_prefix}-renders"
+  description = "fcvm fleet renders hosts: TCP 443 in from anywhere, nothing else in"
+  vpc_id      = aws_vpc.this.id
+
+  ingress = [for port in(var.renders_ingress_open ? [443] : []) : {
+    description      = "HTTPS"
+    from_port        = port
+    to_port          = port
+    protocol         = "tcp"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+    prefix_list_ids  = []
+    security_groups  = []
+    self             = false
+  }]
+
+  egress {
+    description      = "All outbound"
+    from_port        = 0
+    to_port          = 0
+    protocol         = "-1"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+
+  tags = { Name = "${var.name_prefix}-renders", Fleet = var.fleet }
+}
+
+# The GPU host's template without a GPU: its public IPv4 address, delegated IPv6 /80 and IMDSv2 hop limit, with the
+# class's own profile and group. No Minecraft group. The root volume is the AMI's as it is (128 GiB at build): no
+# initialization rate has been measured for this class. Its image is the renders pointer's, rechecked at apply time.
+resource "aws_launch_template" "renders" {
+  depends_on             = [var.renders_release_parameter_version]
+  update_default_version = true
+  for_each               = toset(local.renders_archs)
+  name                   = "${var.name_prefix}-renders-${each.key}"
+  description            = "fcvm fleet renders host, ${each.key} (${local.renders_types[each.key]}): CPU only, a delegated IPv6 /80, IMDSv2 hop 1"
+  image_id               = var.renders_amis[each.key]
+  instance_type          = local.renders_types[each.key]
+  user_data              = local.renders_user_data
+
+  iam_instance_profile {
+    name = var.renders_profile_name
+  }
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  network_interfaces {
+    device_index                = 0
+    security_groups             = [aws_security_group.renders[0].id]
+    associate_public_ip_address = true
+    ipv6_prefix_count           = 1
+    delete_on_termination       = true
+  }
+
+  tag_specifications {
+    resource_type = "instance"
+    tags          = { Name = "fcvm-fleet-renders", Purpose = "fcvm-fleet-renders", Fleet = var.fleet }
+  }
+
+  tags = { Name = "${var.name_prefix}-renders-${each.key}", Fleet = var.fleet }
+
+  lifecycle {
+    ignore_changes = [description]
+
+    # EC2 counts decoded bytes, not the base64 length or Unicode characters.
+    precondition {
+      condition     = length(local.renders_user_data) * 3 / 4 - length(regex("=*$", local.renders_user_data)) <= 16384
+      error_message = "The Fleet renders host startup script exceeds EC2's 16 KiB user-data limit."
+    }
+  }
+}
+
+# The Starts host's own group: viewers reach its board on 443 over both families (IPv6 at <prefix>::2000, IPv4 through the
+# agent's front on the host's own address), and nothing else comes in: not the board's own IPv4 port behind the front.
+# Every path there that gives content requires the coordinator's admission (ejc3/fcvm#2894), in every image this class can
+# boot (fcvm-fleet-ami-release.tf, fcvm_active_renders_image_has_starts). Apart from the renders group, which is closed
+# until its frame socket does the same.
+resource "aws_security_group" "starts" {
+  depends_on  = [data.aws_ami.guarded]
+  count       = length(local.starts_archs) > 0 ? 1 : 0
+  name        = "${var.name_prefix}-starts"
+  description = "fcvm fleet Starts hosts: TCP 443 in from anywhere, nothing else in"
+  vpc_id      = aws_vpc.this.id
+
+  ingress {
+    description      = "HTTPS"
+    from_port        = 443
+    to_port          = 443
+    protocol         = "tcp"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+
+  egress {
+    description      = "All outbound"
+    from_port        = 0
+    to_port          = 0
+    protocol         = "-1"
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+
+  tags = { Name = "${var.name_prefix}-starts", Fleet = var.fleet }
+}
+
+# The Starts host's template: the renders template with the class's own type, user data, group and Purpose. No market here: EC2
+# Fleet takes it from the coordinator's request, and the coordinator's role refuses this template on demand
+# (fcvm-fleet.tf, StartsTemplatesLaunchTaggedSpotOnly).
+resource "aws_launch_template" "starts" {
+  depends_on             = [var.renders_release_parameter_version]
+  update_default_version = true
+  for_each               = toset(local.starts_archs)
+  name                   = "${var.name_prefix}-starts-${each.key}-${split(".", var.starts_instance_type)[0]}"
+  description            = "fcvm fleet Starts host, ${each.key} (${var.starts_instance_type}): CPU only, a delegated IPv6 /80, IMDSv2 hop 1"
+  image_id               = var.renders_amis[each.key]
+  instance_type          = var.starts_instance_type
+  user_data              = local.starts_user_data
+
+  iam_instance_profile {
+    name = var.renders_profile_name
+  }
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  network_interfaces {
+    device_index                = 0
+    security_groups             = [aws_security_group.starts[0].id]
+    associate_public_ip_address = true
+    ipv6_prefix_count           = 1
+    delete_on_termination       = true
+  }
+
+  tag_specifications {
+    resource_type = "instance"
+    tags          = { Name = "fcvm-fleet-starts", Purpose = "fcvm-fleet-starts", Fleet = var.fleet }
+  }
+
+  tags = { Name = "${var.name_prefix}-starts-${each.key}-${split(".", var.starts_instance_type)[0]}", Fleet = var.fleet }
+
+  lifecycle {
+    ignore_changes = [description]
+
+    # EC2 counts decoded bytes, not the base64 length or Unicode characters.
+    precondition {
+      condition     = length(local.starts_user_data) * 3 / 4 - length(regex("=*$", local.starts_user_data)) <= 16384
+      error_message = "The Fleet Starts host startup script exceeds EC2's 16 KiB user-data limit."
     }
   }
 }
@@ -890,4 +1209,61 @@ output "alert_topic_arns" {
 
 output "host_types" {
   value = [for a in local.host_archs : local.host_types[a]]
+}
+
+# The renders class, as the coordinator is given it (FLEET_RENDERS_TEMPLATES, FLEET_RENDERS_SUBNETS) and as its task
+# role is limited to it: empty unless the gate is on and the class has an AMI here.
+output "renders_template_names" {
+  value = local.renders_on ? [for a in local.renders_archs : aws_launch_template.renders[a].name] : []
+}
+
+output "renders_template_arns" {
+  value = local.renders_on ? [for t in aws_launch_template.renders : t.arn] : []
+}
+
+output "renders_subnet_ids" {
+  value = local.renders_subnets
+}
+
+# The renders class's own group, which a launch from its template references (the coordinator's role names it).
+output "renders_security_group_ids" {
+  value = [for g in aws_security_group.renders : g.id]
+}
+
+# The renders image's templates, the renders host's and the Starts host's, which the image publisher's renders track moves
+# onto each renders release together (fcvm-fleet-ami-pipeline.tf, local.fcvm_ami_renders_templates), whether or not the
+# coordinator is given them.
+output "renders_image_templates" {
+  value = concat(
+    [for arch, template in aws_launch_template.renders : { region = local.region, id = template.id, kind = "renders", arch = arch }],
+    [for arch, template in aws_launch_template.starts : { region = local.region, id = template.id, kind = "starts", arch = arch }],
+  )
+}
+
+# The types those templates launch: what the coordinator's task role admits for this class.
+output "renders_types" {
+  value = local.renders_on ? [for a in local.renders_archs : local.renders_types[a]] : []
+}
+
+# The Starts class, as the coordinator is given it (FLEET_STARTS_TEMPLATES, FLEET_STARTS_SUBNETS) and as its task role is
+# limited to it.
+output "starts_template_names" {
+  value = local.starts_on ? [for a in local.starts_archs : aws_launch_template.starts[a].name] : []
+}
+
+output "starts_template_arns" {
+  value = local.starts_on ? [for t in aws_launch_template.starts : t.arn] : []
+}
+
+output "starts_subnet_ids" {
+  value = local.starts_subnets
+}
+
+# The class's own group, which a launch from its template references (the coordinator's role names it).
+output "starts_security_group_ids" {
+  value = [for g in aws_security_group.starts : g.id]
+}
+
+output "starts_types" {
+  value = local.starts_on ? [for a in local.starts_archs : var.starts_instance_type] : []
 }

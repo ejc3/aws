@@ -24,6 +24,21 @@
 #   $7.824 an hour in us-east-1, so 2 is $15.65 an hour. The account's on-demand G and VT quota there (L-DB2E81BA) is
 #   local.fcvm_fleet_on_demand_g_vcpus (fcvm-fleet-account.tf), shared with the on-demand EC2 tiles (4 vCPU each), the
 #   gpubox test hosts and the AMI builders; other workloads can exhaust the regional quota before a coordinator reaches its cap.
+# - The renders host class ("One VM per page", working id renders) is behind neither switch but behind its image: a
+#   CPU-only arm64 host of its own per stack (local.fcvm_fleet_renders_type), woken and put to sleep with the fleet, spot
+#   first and on demand when spot is refused, in us-east-1. Staging's here; production's, from a pointer of its own, are
+#   in fcvm-fleet-prod-renders.tf. Nothing of it exists until the renders pointer
+#   (/fcvm-fleet/ami-release-renders, the image factory's renders track) names a renders image in us-east-1
+#   (local.fcvm_active_renders_amis, fcvm-fleet-ami-release.tf): no launch template, security group, role or instance
+#   profile, no fcvm-fleet-coordinator-renders policy, no FLEET_RENDERS_* variables, and the task role's type and
+#   Purpose lists as they were. An m8gd.metal-24xl is $5.53536 an hour on demand in us-east-1 (AWS Price List,
+#   2026-11-25).
+# - The Starts host class (?mode=starts at 1,000 verified VM starts a second): one local.fcvm_fleet_starts_type host that
+#   boots the renders image in its Starts role, in us-east-1. The coordinator runs it only while a viewer
+#   watches Starts and for 120 s after the last one, and on SPOT ONLY: when spot is refused the GPU host's own Starts
+#   board serves, so the coordinator never asks on demand and its role refuses this template there. Nothing of it exists
+#   until the renders pointer names an image with the role (local.fcvm_active_renders_image_has_starts). Spot was $2.19 to
+#   $3.24 an hour by zone on 2026-12-22, and the class is inside the $750 a day ceiling.
 # - local.fcvm_fleet_coordinator_enabled: the coordinator service (one Fargate task, 0.5 vCPU and 1 GB ARM64, about $15 a
 #   month; 4 vCPU and 8 GB, about $115, with the broadcast, fcvm-fleet-broadcast.tf). Its initial image is fcvm-fleet/coordinator:<local.fcvm_fleet_coordinator_tag>;
 #   main-only CI releases immutable digests through fcvm-fleet-ci.tf.
@@ -149,6 +164,16 @@ locals {
   fcvm_fleet_host_subnets = flatten([for r in local.fcvm_fleet_coordinator_host_regions.stage :
     [for s in local.fcvm_fleet_regional[r].host_subnet_ids : "${r}:${s}"]
   if contains(keys(local.fcvm_fleet_regional), r) && length(try(local.fcvm_fleet_regional[r].host_template_names, [])) > 0])
+  # The same for the renders host class (FLEET_RENDERS_TEMPLATES, FLEET_RENDERS_SUBNETS, in the same <region>:<name>
+  # form): its templates, and the subnets of the AZs that offer its type. Both empty until a renders image exists.
+  fcvm_fleet_renders_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.renders_template_names : "${r}:${t}"]])
+  fcvm_fleet_renders_subnets = flatten([for r, m in local.fcvm_fleet_regional : [for s in m.renders_subnet_ids : "${r}:${s}"]
+  if length(m.renders_template_names) > 0])
+  # And for the Starts host class (FLEET_STARTS_TEMPLATES, FLEET_STARTS_SUBNETS).
+  fcvm_fleet_starts_templates = flatten([for r, m in local.fcvm_fleet_regional : [for t in m.starts_template_names : "${r}:${t}"]])
+  fcvm_fleet_starts_subnets = flatten([for r, m in local.fcvm_fleet_regional : [for s in m.starts_subnet_ids : "${r}:${s}"]
+  if length(m.starts_template_names) > 0])
+
   # Whether the coordinator keeps its 8 EC2 tiles stopped between wakes and starts them at the next one (--ec2-pool,
   # ejc3/fcvm#1273) instead of launching them: a tile then reaches its first frame in about 16 s instead of 81 to 84 s.
   # Needs a coordinator image with --ec2-pool (an unknown flag stops the task). Standing cost: 8 stopped 32 GB gp3 root
@@ -174,14 +199,21 @@ locals {
   # a viewer connects to is declared once, in ejc3/fcvm fleet/published-ports.json, copied here byte for byte as
   # fcvm-fleet-published-ports.json (scripts/test-fcvm-fleet.py fails when the copy differs from ejc3/fcvm main). The agent
   # allocates each mode's ports inside that mode's range and refuses a place outside it, so the agent's --tls-publish-base,
-  # its --windows and --minecraft counts and the fleet security group's port range all come from the same file.
+  # its --windows count and the fleet security group's port range all come from the same file. A range the file marks
+  # not published (Minecraft's, ejc3/fcvm#2119) is host-local: IPv4 viewers reach those places only through the host's
+  # front on 443, so the group does not admit it and its count is not the agent's --minecraft.
   fcvm_fleet_published_ports    = jsondecode(file("${path.module}/fcvm-fleet-published-ports.json"))
   fcvm_fleet_tls_port_ranges    = { for r in local.fcvm_fleet_published_ports.gpu_host_ipv4.ranges : r.mode => r }
   fcvm_fleet_slot_tls_port_base = local.fcvm_fleet_published_ports.gpu_host_ipv4.base
   fcvm_fleet_host_gpu_slots     = local.fcvm_fleet_tls_port_ranges.slot.count # a g4dn.metal's T4s
   fcvm_fleet_host_windows       = local.fcvm_fleet_tls_port_ranges.windows.count
-  # Minecraft's range is host-local (ejc3/fcvm#2119); keep the standing 4-server count here until #1163 raises staging.
-  fcvm_fleet_host_minecraft = 4
+  # How many Minecraft servers a host runs, by environment. A host's bootstrap gives its image no more than the image's
+  # /etc/fcvm-fleet/minecraft.env says its agent runs (MINECRAFT_SERVERS_MAX), and 4 to an image without that line:
+  # an agent from before ejc3/fcvm#2119 refuses a fifth server. Both staging and prod run 128 per host (256 live
+  # servers across prod's two awake g4dn.metal hosts); staging verified 128/host on Gen 35 with 41–49% CPU idle,
+  # 307 GiB RAM free, 4% btrfs used, and 30.0 fps on all co-resident GPU wall tiles.
+  fcvm_fleet_host_minecraft      = 128
+  fcvm_fleet_prod_host_minecraft = 128
 
   # Aggregated streaming (ejc3/fcvm#1232): each GPU host's aggregator, and the EC2 half's beside the coordinator, serve
   # browsers with TLS under per-launch names (agg-<host>-<token>, agg-ec2-<token>). Off: the page runs direct (one stream
@@ -200,10 +232,12 @@ locals {
   # the shared group also serves independently launched lab hosts. Opening a mode there is its own reviewed change: the
   # bootstrap and these ports together. Only these mode lists differ by region: every range is computed
   # from fcvm-fleet-published-ports.json by the one expression in fcvm_fleet_ipv4_viewer_ports, so a mode, count or base
-  # fcvm changes reaches every region's group together.
+  # fcvm changes reaches every region's group together. Only published ranges are admitted, and in us-east-1 the
+  # declaration's retired ranges too: ports an agent from before a range moved still listens on (Minecraft's view sockets
+  # at offsets 12 to 15, before ejc3/fcvm#2119), while a host can boot such an image (minecraft_host_amis below).
   fcvm_fleet_ipv4_viewer_modes = {
     "us-east-1" = var.fcvm_fleet_extra_ipv4_viewer_ports_enabled ? [
-      for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated)
+      for m, r in local.fcvm_fleet_tls_port_ranges : m if r.published && (m != "aggregate" || local.fcvm_fleet_aggregated) && m != "renders"
     ] : ["slot"]
     "us-east-2" = ["slot"]
     "us-west-2" = ["slot"]
@@ -240,6 +274,41 @@ locals {
     "--aggregate-port ${local.fcvm_fleet_aggregate_port}",
     "--aggregate-tls-port ${local.fcvm_fleet_aggregate_tls_port}",
   ] : []))
+
+  # The renders host class: its instance type, and the host's own agent arguments (FLEET_AGENT_ARGS in agent.env). The
+  # image's fcvm-fleet-renders-agent.service runs the agent as ubuntu with these, then the image's RENDERS_AGENT_ARGS
+  # (--renders, the placeholder --image and --base-port a host without GPU slots needs, --host-from-imds and the
+  # module's options) and RENDERS_FRAME_ARGS (ejc3/fcvm fleet/ami/renders/host-check.py agent-env; read after
+  # agent.env, so the boot cannot set it). The image owns every option that is the same on every renders host: the
+  # frame socket's listen ports, --publish-ip, --tls-publish-base, the certificate directory, --public-ipv4-from-imds and
+  # the IPv6 prefix (taken by a root oneshot unit in the image). The boot owns only what names the stack, each one
+  # spelled as in fcvm_fleet_host_agent_args (scripts/test-fcvm-fleet.py compares them). The agent refuses an option
+  # given twice, so none of the image's is here.
+  fcvm_fleet_renders_type = "m8gd.metal-24xl"
+  # The first renders release (the pointer's generation) with which the renders group admits 443 from anywhere: one built
+  # from an ejc3/fcvm commit that has #2903, whose admission checks the open group relies on. A release's source never
+  # precedes the one before it (publish.py, renders_source_fence), so every later generation has them too. 3 is the
+  # release built from ejc3/fcvm 3cf74b665, and 2 came from a commit without it. Never lower it; null means closed.
+  # Before the group opens, no renders host on an older image may be running: the rule reaches every host at once.
+  fcvm_fleet_renders_first_open_generation = 3
+  fcvm_fleet_renders_agent_args = join(" ", [
+    "--dial wss://${local.fcvm_dev_agent_path}",
+    "--access-secret ${aws_secretsmanager_secret.fcvm_fleet_agent_access.name}",
+    "--tls-secret ${data.aws_secretsmanager_secret_versions.fcvm_fleet_stage_tls.secret_name}",
+    "--secret-region ${local.fcvm_fleet_home_region}",
+    "--spot-notice-url http://169.254.169.254",
+    "--store-ready-file /var/lib/fcvm-fleet/store-ready",
+  ])
+  # The Starts host class's one instance type (192 vCPUs). Measured on the fleet's host kernel, 2026-12-22: 1,050 verified
+  # starts a second for 300 s with no second under 1,039. c8gd.metal-48xl fell under 1,000 in 11 to 16 of 60 seconds, so it
+  # is not offered. The host takes the renders host's agent arguments: both roles of the image accept only what names the
+  # stack, and the image's starts.env has the rest, the rate included.
+  fcvm_fleet_starts_type = "c9gd.metal-48xl"
+  # The first renders release (the pointer's generation) this class may boot: one built from an ejc3/fcvm commit that has
+  # #2894 and #2903, whose admission checks the class's group, open on 443 to everyone, relies on. A release's source never
+  # precedes the one before it (publish.py, renders_source_fence), so every later generation has them too. 3 is the
+  # release built from ejc3/fcvm 3cf74b665, and 2 came from a commit without them. Never lower it; null means no Starts class, whatever the pointer names.
+  fcvm_fleet_starts_first_generation = 3
 
   # The coordinator's arguments (fcvm fleet/PROTOCOL.md, "Coordinator", "Running it"); its state bucket and key and its
   # host templates come from the task's environment. The fleet sleeps after 10 minutes with no viewer (every GPU host
@@ -556,6 +625,73 @@ resource "aws_iam_role_policy_attachment" "fcvm_fleet_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# The renders host's own role (modules/fcvm-fleet-region, "Renders hosts"), only once the class exists: the agents' Access
+# service token, the fleet certificate its frame socket serves with (fcvm_fleet_renders_agent_args), its store's parts
+# (ejc3/fcvm fleet/ami/host/s3-cat.py reads factory/<input>/renders/store/<part> with GetObject alone) and Session
+# Manager. The Starts host runs with the same role: it boots the same image, store and secrets.
+locals {
+  fcvm_fleet_renders_east1_amis = try(local.fcvm_active_renders_amis["us-east-1"], {})
+  fcvm_fleet_renders_enabled    = length(local.fcvm_fleet_renders_east1_amis) > 0
+}
+
+resource "aws_iam_role" "fcvm_fleet_renders" {
+  provider = aws.fcvm_fleet
+  count    = local.fcvm_fleet_renders_enabled ? 1 : 0
+  name     = "fcvm-fleet-renders"
+  lifecycle {
+    # The class is built in us-east-1 only (module.fcvm_fleet_east1), and that module hands the coordinator its
+    # templates only while us-east-1 is one of staging's coordinator host regions: elsewhere the template would exist
+    # and never launch.
+    precondition {
+      condition     = contains(local.fcvm_fleet_coordinator_host_regions.stage, "us-east-1")
+      error_message = "The renders host class runs in us-east-1 and needs us-east-1 among staging's coordinator host regions (local.fcvm_fleet_host_regions.stage)."
+    }
+  }
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "ec2.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+  tags = { Name = "fcvm-fleet-renders", Fleet = local.fcvm_fleet_stage.fleet }
+}
+
+resource "aws_iam_role_policy" "fcvm_fleet_renders" {
+  provider = aws.fcvm_fleet
+  count    = length(aws_iam_role.fcvm_fleet_renders)
+  name     = "fleet-renders"
+  role     = aws_iam_role.fcvm_fleet_renders[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadTheCertificateAndTheAgentToken"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = [local.fcvm_fleet_secret_arn["tls"], local.fcvm_fleet_secret_arn["agent-access-token"]]
+      },
+      {
+        Sid      = "ReadTheRendersStore"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${aws_s3_bucket.fcvm_fleet_assets.arn}/factory/*/renders/store/*"
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "fcvm_fleet_renders_ssm" {
+  provider   = aws.fcvm_fleet
+  count      = length(aws_iam_role.fcvm_fleet_renders)
+  role       = aws_iam_role.fcvm_fleet_renders[0].name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "fcvm_fleet_renders" {
+  provider = aws.fcvm_fleet
+  count    = length(aws_iam_role.fcvm_fleet_renders)
+  name     = "fcvm-fleet-renders"
+  role     = aws_iam_role.fcvm_fleet_renders[0].name
+}
+
 resource "aws_iam_instance_profile" "fcvm_fleet_host" {
   provider = aws.fcvm_fleet
   name     = "fcvm-fleet-host"
@@ -661,7 +797,7 @@ module "fcvm_fleet_east1" {
   windows_host_amis = concat(data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/cad0ddad"].ids, data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/c12ad070"].ids, ["ami-089b83ada9f380d5e"])
   # Minecraft mode (?mode=minecraft, ejc3/fcvm docs/fleet/minecraft.md): a host booted from the publisher's copy of the
   # 853eb034 host, the first with fcvm's --minecraft and the tile image (ejc3/fcvm#1757 to #1762), runs four Pumpkin
-  # servers (--minecraft 4), CPU-only fcvm VMs restored from a gold snapshot the agent makes of the tile image, each at
+  # servers (--minecraft 4, the most its agent runs), CPU-only fcvm VMs restored from a gold snapshot the agent makes of the tile image, each at
   # its own IPv6 address. Older images' agents have no --minecraft, so the argument follows the boot image. The
   # 0e910245 host (generation ten) carries ejc3/fcvm#1824, with which a restored server keeps its bots connected.
   minecraft_host_amis = concat(data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/853eb034"].ids, data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/0e910245"].ids, data.aws_ami_ids.fcvm_ami_build_region_copies["host/x86_64/cad0ddad"].ids)
@@ -682,6 +818,16 @@ module "fcvm_fleet_east1" {
   tile_profile_name         = aws_iam_instance_profile.fcvm_fleet_tile.name
   flow_log_destination      = "${aws_s3_bucket.fcvm_fleet_flow_logs.arn}/vpc-flow"
   flow_log_bucket_policy_id = aws_s3_bucket_policy.fcvm_fleet_flow_logs.id
+  # The renders host class, in this region only: nothing until the renders pointer names its image here.
+  renders_amis                      = local.fcvm_fleet_renders_east1_amis
+  renders_release_parameter_version = one(ephemeral.aws_ssm_parameter.fcvm_ami_renders_release_guard[*].version)
+  renders_agent_args                = local.fcvm_fleet_renders_agent_args
+  renders_ingress_open              = local.fcvm_fleet_renders_ingress_open
+  renders_instance_type             = local.fcvm_fleet_renders_type
+  renders_profile_name              = one(aws_iam_instance_profile.fcvm_fleet_renders[*].name)
+  # The Starts host class, once that image has the role.
+  starts_enabled       = local.fcvm_active_renders_image_has_starts
+  starts_instance_type = local.fcvm_fleet_starts_type
 }
 
 locals {
@@ -725,9 +871,31 @@ locals {
   fcvm_fleet_host_types              = ["g4dn.metal", "g5g.metal"]
   # CreateFleet authorizes the fleet and its newly created instances/volumes separately from the resources in the
   # launch template (those still need RunInstances). Keep instance-only conditions off fleet and volume resources.
+  # The renders host class: what its templates launch and what a launch of one may reference (the subnets that offer
+  # its type, the fleet's group, the templates; its image is authorized by kind in the class's own policy). Every list
+  # is empty until a renders template exists, so until then the task role's inline policy renders as it did.
+  fcvm_fleet_renders_template_arns = flatten([for m in values(local.fcvm_fleet_regional) : m.renders_template_arns])
+  fcvm_fleet_renders_referenced_arns = concat(
+    flatten([for r, m in local.fcvm_fleet_regional : [for s in m.renders_subnet_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:subnet/${s}"] if length(m.renders_template_names) > 0]),
+    flatten([for r, m in local.fcvm_fleet_regional : [for g in m.renders_security_group_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:security-group/${g}"] if length(m.renders_template_names) > 0]),
+    local.fcvm_fleet_renders_template_arns,
+  )
+  fcvm_fleet_renders_types      = distinct(flatten([for m in values(local.fcvm_fleet_regional) : m.renders_types]))
+  fcvm_fleet_renders_purposes   = length(local.fcvm_fleet_renders_templates) > 0 ? ["fcvm-fleet-renders"] : []
   fcvm_fleet_host_fleet_arns    = [for r in local.fcvm_fleet_regions : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:fleet/*"]
   fcvm_fleet_host_instance_arns = [for r in local.fcvm_fleet_regions : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:instance/*"]
   fcvm_fleet_host_volume_arns   = [for r in local.fcvm_fleet_regions : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:volume/*"]
+  # The Starts host class, the same way: empty until its template exists.
+  fcvm_fleet_starts_template_arns = flatten([for m in values(local.fcvm_fleet_regional) : m.starts_template_arns])
+  fcvm_fleet_starts_referenced_arns = concat(
+    flatten([for r, m in local.fcvm_fleet_regional : [for s in m.starts_subnet_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:subnet/${s}"] if length(m.starts_template_names) > 0]),
+    flatten([for r, m in local.fcvm_fleet_regional : [for g in m.starts_security_group_ids : "arn:aws:ec2:${r}:${local.fcvm_fleet_account_id}:security-group/${g}"] if length(m.starts_template_names) > 0]),
+    local.fcvm_fleet_starts_template_arns,
+  )
+  fcvm_fleet_starts_types    = distinct(flatten([for m in values(local.fcvm_fleet_regional) : m.starts_types]))
+  fcvm_fleet_starts_purposes = length(local.fcvm_fleet_starts_templates) > 0 ? ["fcvm-fleet-starts"] : []
+  # The templates that launch the renders image, in either role.
+  fcvm_fleet_renders_image_template_arns = concat(local.fcvm_fleet_renders_template_arns, local.fcvm_fleet_starts_template_arns)
 }
 
 # Spot launches (the tile templates are one-time spot, the hosts spot first) need EC2's spot service-linked role, which a
@@ -1074,12 +1242,13 @@ resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task" {
       },
       {
         # A launch from a template can still override the instance type: only the fleet's four types, whatever the
-        # request says, and each template only its own kind (below).
+        # request says, and each template only its own kind (below). The renders host's and the Starts host's join
+        # once their templates exist; fcvm-fleet-coordinator-renders holds each of those templates to its own.
         Sid       = "FleetTypesOnly"
         Effect    = "Deny"
         Action    = "ec2:RunInstances"
         Resource  = "arn:aws:ec2:*:*:instance/*"
-        Condition = { StringNotEquals = { "ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types) } }
+        Condition = { StringNotEquals = { "ec2:InstanceType" = concat(local.fcvm_fleet_tile_types, local.fcvm_fleet_host_types, local.fcvm_fleet_renders_types, local.fcvm_fleet_starts_types) } }
       },
       {
         Sid      = "TileTemplatesLaunchTileTypesOnly"
@@ -1103,12 +1272,13 @@ resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task" {
       },
       {
         # The instance a launch creates must carry Purpose=fcvm-fleet-tile or fcvm-fleet-host, which is what termination
-        # is limited to.
+        # is limited to (or fcvm-fleet-renders or fcvm-fleet-starts, once its template exists;
+        # fcvm-fleet-coordinator-renders).
         Sid       = "FleetInstancesAreTagged"
         Effect    = "Deny"
         Action    = "ec2:RunInstances"
         Resource  = "arn:aws:ec2:*:*:instance/*"
-        Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = ["fcvm-fleet-tile", "fcvm-fleet-host"] } }
+        Condition = { StringNotEquals = { "aws:RequestTag/Purpose" = concat(["fcvm-fleet-tile", "fcvm-fleet-host"], local.fcvm_fleet_renders_purposes, local.fcvm_fleet_starts_purposes) } }
       },
       {
         # These keys exist on RunInstances instances, not the generic CreateFleet parent or volumes/interfaces.
@@ -1305,6 +1475,183 @@ resource "aws_iam_role_policy_attachment" "fcvm_fleet_coordinator_java" {
   policy_arn = aws_iam_policy.fcvm_fleet_coordinator_java[count.index].arn
 }
 
+# The renders host class (modules/fcvm-fleet-region, "Renders hosts"), for the staging coordinator, and only once a
+# renders template exists. A managed policy, because the task role's inline policy is at its size limit. The shape is
+# the GPU hosts': the coordinator launches the class with CreateFleet, whose parent authorization the inline policy
+# already gives for every fleet region (LaunchHostsAsInstantFleets, LaunchFleetInstancesInFleetRegionsOnly), and whose
+# instances, volumes and interfaces are authorized as RunInstances through the class's templates only. Two inline denies
+# admit the class beside these (FleetTypesOnly, FleetInstancesAreTagged, by local.fcvm_fleet_renders_types and
+# local.fcvm_fleet_renders_purposes), and the stack's scope policy below adds Fleet = stage to the launch and the
+# terminate. It passes the class's own role (fcvm-fleet-renders), whose profile the template uses.
+#
+# The Starts host class is granted here too: a role holds ten managed policies, this is the role's eighth and the spend
+# block (fcvm-fleet-budget.tf) is a ninth when it applies, so a policy of its own would use the last place. Both classes
+# launch the same image with the same role, so the grants for created resources and the image name both classes'
+# templates. The second list below is the Starts class's alone and empty until its template exists: its subnets and group
+# through its template only (its group is open on 443, and a renders host launched into it would be too), its own type
+# and Purpose only, and never on demand.
+resource "aws_iam_policy" "fcvm_fleet_coordinator_renders" {
+  provider    = aws.fcvm_fleet
+  count       = length(local.fcvm_fleet_renders_templates) > 0 ? 1 : 0
+  name        = "fcvm-fleet-coordinator-renders"
+  description = "The staging fleet coordinator launches and terminates renders hosts through their templates only."
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([
+      {
+        # Created resources: only through a renders or Starts template, in the fleet regions.
+        Sid       = "LaunchRendersFromTheirTemplates"
+        Effect    = "Allow"
+        Action    = "ec2:RunInstances"
+        Resource  = local.fcvm_fleet_tile_created_arns
+        Condition = { ArnLike = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_image_template_arns } }
+      },
+      {
+        # Referenced resources: exactly the subnets that offer the type, the fleet's group and the renders templates,
+        # for both authorization actions (IfExists as in LaunchHostsWithTheirOwnResources).
+        Sid       = "LaunchRendersWithTheirOwnResources"
+        Effect    = "Allow"
+        Action    = ["ec2:RunInstances", "ec2:CreateFleet"]
+        Resource  = local.fcvm_fleet_renders_referenced_arns
+        Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns } }
+      },
+      {
+        # Its image by kind, as ValidatedHostImagesOnly admits a host's (fcvm-fleet-ami-release.tf): owned, private,
+        # validated, carrying the reviewed guard, and tagged FleetImageKind = renders, so a renders template cannot
+        # launch a host or tile image and a host or tile template cannot launch this one.
+        Sid      = "ValidatedRendersImagesOnly"
+        Effect   = "Allow"
+        Action   = ["ec2:RunInstances", "ec2:CreateFleet"]
+        Resource = [for region in local.fcvm_fleet_regions : "arn:aws:ec2:${region}::image/*"]
+        Condition = {
+          StringEquals = {
+            "ec2:Owner"                           = local.fcvm_fleet_account_id
+            "ec2:ResourceTag/Purpose"             = "fcvm-fleet"
+            "ec2:ResourceTag/FleetImageKind"      = "renders"
+            "ec2:ResourceTag/FleetImageValidated" = "true"
+            "ec2:ResourceTag/GuardHelperSHA256"   = filesha256("${path.module}/scripts/cve-2026-98432-mitigation.py")
+          }
+          Bool            = { "ec2:Public" = "false" }
+          ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_image_template_arns }
+        }
+      },
+      {
+        # A renders template launches the class's type only. HostTemplatesLaunchHostTypesOnly and
+        # TileTemplatesLaunchTileTypesOnly (inline) keep the GPU templates from launching it.
+        Sid      = "RendersTemplatesLaunchRendersTypesOnly"
+        Effect   = "Deny"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:*:*:instance/*"
+        Condition = {
+          ArnLike         = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns }
+          StringNotEquals = { "ec2:InstanceType" = local.fcvm_fleet_renders_types }
+        }
+      },
+      {
+        Sid      = "RendersTemplatesAreTaggedRendersOnly"
+        Effect   = "Deny"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:*:*:instance/*"
+        Condition = {
+          ArnLike         = { "ec2:LaunchTemplate" = local.fcvm_fleet_renders_template_arns }
+          StringNotEquals = { "aws:RequestTag/Purpose" = "fcvm-fleet-renders" }
+        }
+      },
+      {
+        # The class's own role, for its template's profile, and no other through this policy.
+        Sid       = "PassTheRendersRoleOnly"
+        Effect    = "Allow"
+        Action    = "iam:PassRole"
+        Resource  = aws_iam_role.fcvm_fleet_renders[*].arn
+        Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
+      },
+      {
+        Sid       = "TerminateRendersInstancesOnly"
+        Effect    = "Allow"
+        Action    = "ec2:TerminateInstances"
+        Resource  = "arn:aws:ec2:*:*:instance/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-renders", "aws:RequestedRegion" = local.fcvm_fleet_regions } }
+      },
+      ], [for s in [
+        {
+          Sid       = "LaunchStartsWithTheirOwnResources"
+          Effect    = "Allow"
+          Action    = ["ec2:RunInstances", "ec2:CreateFleet"]
+          Resource  = local.fcvm_fleet_starts_referenced_arns
+          Condition = { ArnLikeIfExists = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns } }
+        },
+        {
+          Sid      = "StartsTemplatesLaunchStartsTypesOnly"
+          Effect   = "Deny"
+          Action   = "ec2:RunInstances"
+          Resource = "arn:aws:ec2:*:*:instance/*"
+          Condition = {
+            ArnLike         = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns }
+            StringNotEquals = { "ec2:InstanceType" = local.fcvm_fleet_starts_types }
+          }
+        },
+        {
+          Sid      = "StartsTemplatesAreTaggedStartsOnly"
+          Effect   = "Deny"
+          Action   = "ec2:RunInstances"
+          Resource = "arn:aws:ec2:*:*:instance/*"
+          Condition = {
+            ArnLike         = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns }
+            StringNotEquals = { "aws:RequestTag/Purpose" = "fcvm-fleet-starts" }
+          }
+        },
+        {
+          # Spot only. The coordinator tags every launch with its market (ejc3/fcvm hosts.rs, create_fleet_params), and that
+          # tag reaches this check with the Purpose above.
+          Sid      = "StartsTemplatesLaunchTaggedSpotOnly"
+          Effect   = "Deny"
+          Action   = "ec2:RunInstances"
+          Resource = "arn:aws:ec2:*:*:instance/*"
+          Condition = {
+            ArnLike         = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns }
+            StringNotEquals = { "aws:RequestTag/Market" = "spot" }
+          }
+        },
+        {
+          # EC2's own word for the market, whatever the tag says. An equality, not StringNotEquals: it is not recorded whether
+          # CreateFleet's launches carry this key, and a negated test on a missing key would refuse spot too.
+          Sid      = "StartsTemplatesNeverLaunchOnDemand"
+          Effect   = "Deny"
+          Action   = "ec2:RunInstances"
+          Resource = "arn:aws:ec2:*:*:instance/*"
+          Condition = {
+            ArnLike      = { "ec2:LaunchTemplate" = local.fcvm_fleet_starts_template_arns }
+            StringEquals = { "ec2:InstanceMarketType" = "on-demand" }
+          }
+        },
+        {
+          Sid       = "TerminateStartsInstancesOnly"
+          Effect    = "Allow"
+          Action    = "ec2:TerminateInstances"
+          Resource  = "arn:aws:ec2:*:*:instance/*"
+          Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-starts", "aws:RequestedRegion" = local.fcvm_fleet_regions } }
+        },
+        {
+          # The coordinator reads the console of a Starts host whose agent has not said hello (30 s after it runs, and before
+          # the 300 s deadline terminates it), as fcvm-fleet-coordinator-host-console lets it for a GPU host.
+          Sid       = "ReadStartsHostConsoles"
+          Effect    = "Allow"
+          Action    = "ec2:GetConsoleOutput"
+          Resource  = "arn:aws:ec2:*:*:instance/*"
+          Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-starts", "aws:RequestedRegion" = local.fcvm_fleet_regions } }
+        },
+    ] : s if length(local.fcvm_fleet_starts_templates) > 0])
+  })
+  tags = { Fleet = local.fcvm_fleet_stage.fleet }
+}
+
+resource "aws_iam_role_policy_attachment" "fcvm_fleet_coordinator_renders" {
+  provider   = aws.fcvm_fleet
+  count      = length(aws_iam_policy.fcvm_fleet_coordinator_renders)
+  role       = aws_iam_role.fcvm_fleet_coordinator_task.name
+  policy_arn = aws_iam_policy.fcvm_fleet_coordinator_renders[count.index].arn
+}
+
 # Each stack's coordinator acts only on its own stack (ejc3/fcvm fleet production plan, invariant I2): the task role's
 # grants above reach any fleet instance by its Purpose tag, and these denies add the stack's Fleet tag, on the instance
 # a call acts on and on the instance a launch creates. Every coordinator image since ejc3/fcvm 8c96e28e (tiles) and
@@ -1481,6 +1828,15 @@ resource "aws_ecs_task_definition" "fcvm_fleet_coordinator" {
         # The Lambda lane a release set (fcvm-fleet-ci.tf, /fcvm-fleet/stage/lambda-image); absent while it is none.
         ], [for lane in [nonsensitive(aws_ssm_parameter.fcvm_coordinator_lane.value)] :
         { name = "FLEET_LAMBDA_IMAGE", value = lane } if lane != "none"
+        # The renders and Starts host classes' templates and subnets, in the host variables' form. Environment, not
+        # arguments, for the same reason. Absent while a class has no template, so until then the task definition is as it
+        # was and an apply of this file does not replace the running coordinator.
+        ], [for v in [
+          { name = "FLEET_RENDERS_TEMPLATES", value = join(",", local.fcvm_fleet_renders_templates) },
+          { name = "FLEET_RENDERS_SUBNETS", value = join(",", local.fcvm_fleet_renders_subnets) },
+          { name = "FLEET_STARTS_TEMPLATES", value = join(",", local.fcvm_fleet_starts_templates) },
+          { name = "FLEET_STARTS_SUBNETS", value = join(",", local.fcvm_fleet_starts_subnets) },
+        ] : v if v.value != ""
       ])
       logConfiguration = {
         logDriver = "awslogs"
@@ -1603,6 +1959,8 @@ output "fcvm_fleet_infra" {
     cluster            = aws_ecs_cluster.fcvm_fleet.name
     coordinator_repo   = aws_ecr_repository.fcvm_fleet_coordinator.repository_url
     host_templates     = local.fcvm_fleet_host_templates
+    renders_templates  = local.fcvm_fleet_renders_templates
+    starts_templates   = local.fcvm_fleet_starts_templates
     on_demand_max      = local.fcvm_fleet_on_demand_max
     coordinator_on     = local.fcvm_fleet_coordinator_running
     tile_template_arns = local.fcvm_fleet_tile_template_arns

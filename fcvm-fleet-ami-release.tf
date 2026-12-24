@@ -22,6 +22,33 @@ resource "aws_ssm_parameter" "fcvm_ami_release" {
   }
 }
 
+# The renders host image's release pointer (fcvm-fleet-ami-pipeline.tf, the renders track): only the renders publication
+# writes it, and the pair's never reads or writes it. renders_amis names the build region's original (the next renders
+# build's base) and the release region's copy (the renders host template's image): { region = { arm64 = "ami-..." } }.
+# Empty until the first renders publication; the renders host class exists only once it names an image.
+resource "aws_ssm_parameter" "fcvm_ami_renders_release" {
+  provider    = aws.fcvm_fleet_east1
+  name        = "/fcvm-fleet/ami-release-renders"
+  description = "Validated Fleet renders host AMI and previous release; the image-only publisher owns the value"
+  type        = "String"
+  value = jsonencode({
+    version      = 1
+    track        = "renders"
+    generation   = 0
+    source_sha   = ""
+    build_id     = ""
+    guard_sha256 = filesha256("${path.module}/scripts/cve-2026-98432-mitigation.py")
+    renders_amis = {}
+    versions     = {}
+    build        = null
+    previous     = null
+  })
+  lifecycle {
+    ignore_changes  = [value]
+    prevent_destroy = true
+  }
+}
+
 # Every published host and tile image is also copied into these regions: the fixed ones, so
 # agents' GPU boxes and other work can run outside the staging fleet's region and quotas, and
 # every other region staging lists for its GPU hosts (fcvm-fleet.tf, local.fcvm_fleet_host_regions),
@@ -115,6 +142,64 @@ ephemeral "aws_ssm_parameter" "fcvm_ami_copies_guard" {
       error_message = "The Fleet AMI copy record changed after planning; create a fresh plan."
     }
   }
+}
+
+# The renders pointer, read the way the release pointer is: the renders host class's image (fcvm-fleet.tf) comes from it,
+# and from nothing in the pair's pointer. renders_amis is { region = { arm64 = "ami-..." } }: the build region's original
+# and the release region's copy, which the publisher's renders track writes; only fleet regions, the arm64 key and exact
+# image ids are accepted. The guard digest is checked once the pointer names an image: the empty pointer keeps the digest
+# it was created with (ignore_changes), and a guard change before the first renders release must not fail every plan.
+# A malformed pointer fails the plan on purpose: reading it as empty would plan the destruction of a live template.
+data "aws_ssm_parameter" "fcvm_ami_renders_release" {
+  provider        = aws.fcvm_fleet_east1
+  count           = var.fcvm_ami_pipeline_enabled ? 1 : 0
+  name            = aws_ssm_parameter.fcvm_ami_renders_release.name
+  with_decryption = false
+  lifecycle {
+    postcondition {
+      condition = (
+        try(jsondecode(self.value).version, 0) == 1 &&
+        try(jsondecode(self.value).track, "") == "renders" &&
+        (try(length(jsondecode(self.value).renders_amis), 1) == 0 ||
+        try(jsondecode(self.value).guard_sha256, "") == filesha256("${path.module}/scripts/cve-2026-98432-mitigation.py")) &&
+        try(alltrue([for region, arches in jsondecode(self.value).renders_amis : contains(local.fcvm_fleet_regions, region) && length(arches) == 1 && contains(keys(arches), "arm64") && alltrue([
+          for arch, image in arches : can(regex("^ami-[0-9a-f]{17}$", image))
+        ])]), false)
+      )
+      error_message = "The Fleet renders AMI release schema or guard digest is incompatible; keep the current renders template and review the release."
+    }
+  }
+}
+
+# A saved plan made before the publisher last wrote the renders pointer would put the renders template back on an older
+# image: refuse it, as the release guard does for the pair's.
+ephemeral "aws_ssm_parameter" "fcvm_ami_renders_release_guard" {
+  provider        = aws.fcvm_fleet_east1
+  count           = var.fcvm_ami_pipeline_enabled ? 1 : 0
+  arn             = aws_ssm_parameter.fcvm_ami_renders_release.arn
+  with_decryption = false
+  lifecycle {
+    postcondition {
+      condition     = self.version == data.aws_ssm_parameter.fcvm_ami_renders_release[0].version
+      error_message = "The Fleet renders AMI release changed after planning; create a fresh plan."
+    }
+  }
+}
+
+locals {
+  # Whether the renders group admits 443 (modules/fcvm-fleet-region, "Renders hosts"): the released generation is at or
+  # after local.fcvm_fleet_renders_first_open_generation (fcvm-fleet.tf). Closed while that is null, below it, with the
+  # pipeline disabled, and on a pointer without a generation. A pointer put back to an older generation closes it again
+  # at the next apply, not before.
+  fcvm_fleet_renders_ingress_open = var.fcvm_ami_pipeline_enabled ? try(jsondecode(nonsensitive(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value)).generation >= local.fcvm_fleet_renders_first_open_generation, false) : false
+  # The renders host class's images (fcvm-fleet.tf): {} until the renders track's first publication, and while the
+  # pipeline is disabled. With {} the class has no launch template, group, role or policy and no coordinator variables.
+  fcvm_active_renders_amis = var.fcvm_ami_pipeline_enabled ? nonsensitive(jsondecode(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value).renders_amis) : {}
+  # Whether that image has the Starts role, so the Starts host class (fcvm-fleet.tf) may exist. The role came with the
+  # boot line without numa=off, which a host with two NUMA nodes must not boot with, and the release's build record
+  # carries the line. A release without the record, or with numa=off, makes no Starts class. Neither does one before
+  # local.fcvm_fleet_starts_first_generation: the class opens 443 to everyone.
+  fcvm_active_renders_image_has_starts = var.fcvm_ami_pipeline_enabled ? try(!contains(split(" ", jsondecode(nonsensitive(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value)).build.boot_params), "numa=off") && jsondecode(nonsensitive(data.aws_ssm_parameter.fcvm_ami_renders_release[0].value)).generation >= local.fcvm_fleet_starts_first_generation, false) : false
 }
 
 locals {

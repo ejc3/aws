@@ -148,10 +148,9 @@ class ServiceTests(unittest.TestCase):
         body = re.search(r"claw_master_profile_reserve = \{(.*?)\n  \}", TF, re.S).group(1)
         self.assertIn('"claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }', body)
         self.assertIn('" last-resort"', TF)
-        # Colin's and Connor's main subscriptions are theirs alone for the first 5 days of each week, and their own
-        # requests reach them first (owner, 2026-12-12); the server needs ejc3/CLIProxyAPI#54 to read these words.
-        self.assertIn('"claude-colin-renewed-20261213"  = { reserve = 100, first_days = 5, owner = "colin" }', body)
-        self.assertIn('"claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }', body)
+        # Colin shares from the start of the week. Connor can use his own reserve during the first five days.
+        self.assertNotRegex(body, r'"claude-colin(?:-|")')
+        self.assertRegex(body, r'"claude-connor-renewed-20261211"\s+= \{ reserve = 100, first_days = 5, owner = "connor" \}')
         self.assertIn('" first-days ${local.claw_master_profile_reserve[p].first_days}"', TF)
         self.assertIn('" owner ${local.claw_master_profile_reserve[p].owner}"', TF)
         # The file is replaced by one rename (never read half-written) and readable by the server's group only.

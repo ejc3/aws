@@ -28,8 +28,21 @@ fi
 REPO='@@REPO@@'
 LABELS='@@LABELS@@'
 REGISTRATION='@@REGISTRATION@@'
-RUNNER_VERSION='2.337.0'
-RUNNER_SHA256='70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613'
+RUNNER_VERSION='2.338.2'
+case "$(uname -m)" in
+  aarch64|arm64)
+    RUNNER_ARCH='arm64'
+    RUNNER_SHA256='670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945'
+    ;;
+  x86_64|amd64)
+    RUNNER_ARCH='x64'
+    RUNNER_SHA256='baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40'
+    ;;
+  *)
+    echo "github-app-runner: unsupported architecture $(uname -m)" >&2
+    exit 1
+    ;;
+esac
 # The control region (app_runner.py CONTROL_REGION), whatever region this host runs in: the bootstrap credential is
 # always written there. Its read below names the region as well, so nothing on the host can move it.
 CONTROL_REGION=us-west-1
@@ -68,7 +81,7 @@ if [ "$(cat "$DIR/.runner-version" 2>/dev/null || true)" != "$RUNNER_VERSION" ];
   rm -rf "$DIR"
   mkdir -p "$DIR"
   curl -fsSL -o /tmp/actions-runner.tgz \
-    "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/actions-runner-linux-x64-$RUNNER_VERSION.tar.gz"
+    "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/actions-runner-linux-${RUNNER_ARCH:-x64}-$RUNNER_VERSION.tar.gz"
   echo "$RUNNER_SHA256  /tmp/actions-runner.tgz" | sha256sum -c -
   tar xzf /tmp/actions-runner.tgz -C "$DIR"
   rm -f /tmp/actions-runner.tgz
@@ -94,6 +107,205 @@ install -d -o runner -g runner "$WORK"
 if [ "$PREPARE_ONLY" = 1 ]; then
   echo "github-app-runner: installed for an image build at $(date -Is); not registering"
   exit 0
+fi
+
+# Unprivileged user namespaces on every host, as the KVM hosts below already have them: Ubuntu 24.04's
+# AppArmor default (kernel.apparmor_restrict_unprivileged_userns=1) refuses them. dolphin-labs' Buck2 checks
+# bind-mount a shared tree (web's node_modules) read-only into each check's work tree inside one
+# (build/rules/defs.bzl); without it every Jest check copies 1.3 GB, about 25 times the time
+# (dolphin-labs#7230). A kernel setting, so it is set on each boot here, not baked into an image.
+sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+sysctl -w kernel.unprivileged_userns_clone=1 || true
+
+# Bare-metal KVM setup for dolphin-labs-hq/dolphin-labs fcvm snapshots and cgroup v2 bin-packing
+# (ejc3/aws#1380). Runs only on hosts launched with the `kvm` label, before reading any bootstrap
+# credential or registering with GitHub: a host without /dev/kvm, local NVMe Btrfs scratch, tmpfs,
+# or delegated cgroup v2 controllers refuses to register and powers off.
+KVM_HOST=0
+case ",$LABELS," in
+  *,kvm,*) KVM_HOST=1 ;;
+esac
+
+if [ "$KVM_HOST" = 1 ]; then
+  KVM_DEVICE=${FCVM_KVM_DEVICE:-/dev/kvm}
+  USERFAULTFD_DEVICE=${FCVM_USERFAULTFD_DEVICE:-/dev/userfaultfd}
+  UDEV_RULES_DIR=${FCVM_UDEV_RULES_DIR:-/etc/udev/rules.d}
+  SYSCTL_D_DIR=${FCVM_SYSCTL_D_DIR:-/etc/sysctl.d}
+  PROC_SYS_ROOT=${FCVM_PROC_SYS:-/proc/sys}
+  CGROUP_ROOT=${FCVM_CGROUP_ROOT:-/sys/fs/cgroup}
+  CGROUP_SLICE_NAME=${FCVM_CGROUP_SLICE_NAME:-dolphin-ci.slice}
+  CGROUP_SLICE_DIR="$CGROUP_ROOT/$CGROUP_SLICE_NAME"
+  SYSTEMD_UNIT_DIR=${FCVM_SYSTEMD_UNIT_DIR:-/etc/systemd/system}
+  BTRFS_MOUNT=${FCVM_BTRFS_MOUNT:-/mnt/btrfs}
+  SCRATCH_DIR=${FCVM_SCRATCH_DIR:-$BTRFS_MOUNT/fcvm-scratch}
+  ASSETS_DIR=${FCVM_ASSETS_DIR:-$(dirname "$SCRATCH_DIR")/fcvm-assets}
+  TMPFS_DIR=${FCVM_TMPFS_DIR:-/mnt/fcvm-tmpfs}
+  TMPFS_SIZE=${FCVM_TMPFS_SIZE:-32G}
+  MIN_SCRATCH_KIB=${FCVM_MIN_SCRATCH_KIB:-20971520} # 20 GiB
+  FCVM_BIN_PATH=${FCVM_BIN:-/usr/local/bin/fcvm}
+  FCVM_KERNEL_FILE=${FCVM_KERNEL_PATH:-/opt/fcvm/vmlinux}
+  FCVM_OPT_DIR=$(dirname "$FCVM_KERNEL_FILE")
+  FCVM_CONFIG_FILE=${FCVM_CONFIG_PATH:-/etc/fcvm/rootfs-config.toml}
+  FCVM_PREBAKED_ASSETS_DIR=${FCVM_PREBAKED_ASSETS_DIR:-$FCVM_OPT_DIR/assets}
+
+  # 1. Hardware KVM device R/W access for the runner user via the kvm group, plus Ubuntu 24.04
+  #    userns/UFFD sysctls and /dev/userfaultfd permissions (ejc3/aws#1391).
+  if [ ! -e "$KVM_DEVICE" ] || [ -d "$KVM_DEVICE" ]; then
+    echo "github-app-runner: FATAL: $KVM_DEVICE missing on KVM runner; refusing to register" >&2
+    exit 1
+  fi
+  getent group kvm >/dev/null 2>&1 || groupadd -f kvm
+  usermod -aG kvm runner
+  chgrp kvm "$KVM_DEVICE"
+  chmod 0660 "$KVM_DEVICE"
+  mkdir -p "$UDEV_RULES_DIR" "$SYSCTL_D_DIR"
+  printf 'KERNEL=="kvm", GROUP="kvm", MODE="0660"\n' > "$UDEV_RULES_DIR/99-dolphin-kvm.rules"
+  printf 'KERNEL=="userfaultfd", MODE="0666"\n' > "$UDEV_RULES_DIR/99-fcvm-userfaultfd.rules"
+  cat > "$SYSCTL_D_DIR/99-fcvm.conf" <<'SYSCTL_EOF'
+# Ubuntu 24.04 userns, UFFD snapshot paging, and guest networking sysctls for ejc3/fcvm (ejc3/aws#1391).
+kernel.apparmor_restrict_unprivileged_userns = 0
+kernel.unprivileged_userns_clone = 1
+vm.unprivileged_userfaultfd = 1
+net.ipv4.conf.all.forwarding = 1
+net.ipv4.ping_group_range = 0 2147483647
+SYSCTL_EOF
+  chmod 0644 "$SYSCTL_D_DIR/99-fcvm.conf"
+  for sysctl_pair in \
+    'kernel.apparmor_restrict_unprivileged_userns=0' \
+    'kernel.unprivileged_userns_clone=1' \
+    'vm.unprivileged_userfaultfd=1' \
+    'net.ipv4.conf.all.forwarding=1' \
+    'net.ipv4.ping_group_range=0 2147483647'; do
+    sysctl_key=${sysctl_pair%%=*}
+    if [ -r "$PROC_SYS_ROOT/${sysctl_key//./\/}" ]; then
+      sysctl -w "$sysctl_pair" >/dev/null 2>&1 || true
+    fi
+  done
+  if [ -e "$USERFAULTFD_DEVICE" ] && [ ! -d "$USERFAULTFD_DEVICE" ]; then
+    chmod 0666 "$USERFAULTFD_DEVICE" || true
+  fi
+
+  # 2. Local NVMe instance store formatted as Btrfs at /mnt/btrfs for CoW reflink snapshots and
+  #    per-action FCVM_DATA_DIR isolation (>= 20 GiB free).
+  ROOT_SRC=$(findmnt -no SOURCE /)
+  ROOT_DEV=$(lsblk -dn -o PKNAME "$ROOT_SRC")
+  if [ -z "$ROOT_DEV" ]; then
+    echo "github-app-runner: FATAL: cannot identify root disk; refusing to format" >&2
+    exit 1
+  fi
+  NVME_DEVS=$(lsblk -dn -o NAME,TYPE,MODEL | awk -v root="$ROOT_DEV" \
+    '$1 != root && $2 == "disk" && / Amazon EC2 NVMe Instance Storage[[:space:]]*$/ {print "/dev/" $1}')
+  if [ -z "$NVME_DEVS" ]; then
+    echo "github-app-runner: FATAL: no instance-store NVMe found for $BTRFS_MOUNT; refusing to register" >&2
+    exit 1
+  fi
+  command -v mkfs.btrfs >/dev/null 2>&1 || { apt-get update -q && apt-get install -y -q btrfs-progs; }
+  mkdir -p "$BTRFS_MOUNT"
+  if mountpoint -q "$BTRFS_MOUNT"; then
+    # Accept an existing Btrfs mount only when every member is one of this host's instance stores.
+    MOUNTED_DEVS=$(btrfs filesystem show --raw "$BTRFS_MOUNT" | awk '$1 == "devid" {print $NF}' | sort)
+    if [ "$MOUNTED_DEVS" != "$(sort <<< "$NVME_DEVS")" ]; then
+      echo "github-app-runner: FATAL: unexpected devices mounted at $BTRFS_MOUNT" >&2
+      exit 1
+    fi
+    mount -o remount,user_subvol_rm_allowed "$BTRFS_MOUNT"
+  else
+    mapfile -t NVME_PATHS <<< "$NVME_DEVS"
+    # The first boot of an ephemeral runner gets blank disks. Refuse existing filesystem signatures.
+    if [ "${#NVME_PATHS[@]}" -ge 2 ]; then
+      mkfs.btrfs -d raid0 -m raid0 "${NVME_PATHS[@]}"
+    else
+      mkfs.btrfs "${NVME_PATHS[0]}"
+    fi
+    mount -o user_subvol_rm_allowed "${NVME_PATHS[0]}" "$BTRFS_MOUNT"
+  fi
+  install -d -o runner -g runner -m 0755 "$SCRATCH_DIR"
+  install -d -o runner -g runner -m 0755 "$ASSETS_DIR"
+  AVAIL_KIB=$(df -Pk "$SCRATCH_DIR" | awk 'NR == 2 { print $4 }')
+  if [ -z "$AVAIL_KIB" ] || [ "$AVAIL_KIB" -lt "$MIN_SCRATCH_KIB" ]; then
+    echo "github-app-runner: FATAL: $SCRATCH_DIR has ${AVAIL_KIB:-0} KiB free (< $MIN_SCRATCH_KIB KiB required)" >&2
+    exit 1
+  fi
+
+  # 3. Sized tmpfs mount for ephemeral Layer 2 runtime checkpoints (--memory-dir).
+  mkdir -p "$TMPFS_DIR"
+  if [ "$(findmnt -no FSTYPE "$TMPFS_DIR" 2>/dev/null || true)" != tmpfs ]; then
+    RUNNER_UID=$(id -u runner)
+    RUNNER_GID=$(id -g runner)
+    mount -t tmpfs -o "size=$TMPFS_SIZE,mode=0755,uid=$RUNNER_UID,gid=$RUNNER_GID" tmpfs "$TMPFS_DIR"
+  fi
+
+  # 4. Unified cgroup v2 delegation (dolphin-ci.slice with cpu, memory, io controllers writable by runner).
+  if [ ! -f "$CGROUP_ROOT/cgroup.controllers" ] || [ ! -f "$CGROUP_ROOT/cgroup.subtree_control" ]; then
+    echo "github-app-runner: FATAL: unified cgroup v2 hierarchy not mounted at $CGROUP_ROOT; refusing to register" >&2
+    exit 1
+  fi
+  mkdir -p "$SYSTEMD_UNIT_DIR"
+  cat > "$SYSTEMD_UNIT_DIR/$CGROUP_SLICE_NAME" <<'SLICE_EOF'
+[Unit]
+Description=Delegated cgroup v2 slice for Dolphin CI fcvm bin-packing
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+TasksAccounting=yes
+SLICE_EOF
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl start "$CGROUP_SLICE_NAME" >/dev/null 2>&1 || true
+  fi
+  if ! (grep -qw cpu "$CGROUP_ROOT/cgroup.subtree_control" && grep -qw memory "$CGROUP_ROOT/cgroup.subtree_control" && grep -qw io "$CGROUP_ROOT/cgroup.subtree_control"); then
+    printf '+cpu +memory +io\n' > "$CGROUP_ROOT/cgroup.subtree_control"
+  fi
+  mkdir -p "$CGROUP_SLICE_DIR"
+  if [ ! -f "$CGROUP_SLICE_DIR/cgroup.subtree_control" ]; then
+    echo "github-app-runner: FATAL: $CGROUP_SLICE_DIR/cgroup.subtree_control missing; refusing to register" >&2
+    exit 1
+  fi
+  if ! (grep -qw cpu "$CGROUP_SLICE_DIR/cgroup.subtree_control" && grep -qw memory "$CGROUP_SLICE_DIR/cgroup.subtree_control" && grep -qw io "$CGROUP_SLICE_DIR/cgroup.subtree_control"); then
+    printf '+cpu +memory +io\n' > "$CGROUP_SLICE_DIR/cgroup.subtree_control"
+  fi
+  for ctrl in cpu memory io; do
+    if ! grep -qw "$ctrl" "$CGROUP_SLICE_DIR/cgroup.subtree_control"; then
+      echo "github-app-runner: FATAL: cgroup v2 controller $ctrl not delegated in $CGROUP_SLICE_DIR" >&2
+      exit 1
+    fi
+  done
+  chown runner:runner "$CGROUP_SLICE_DIR"
+  chmod 0755 "$CGROUP_SLICE_DIR"
+  for cg_file in cgroup.procs cgroup.subtree_control cgroup.threads; do
+    [ -e "$CGROUP_SLICE_DIR/$cg_file" ] && chown runner:runner "$CGROUP_SLICE_DIR/$cg_file"
+  done
+
+  # 5. Standard paths for pinned fcvm binary and Firecracker guest kernel (verified fail-closed by
+  #    dolphin-labs `build/fcvm_snapshot_builder.py check-host` against `build/fcvm/layers.json`).
+  #    When booted from the pre-baked dolphin-labs-fcvm-runner AMI (ejc3/aws#1391), hydrate
+  #    pre-staged non-KVM assets onto the fresh NVMe Btrfs volume, create /run/fcvm-<uid>, and
+  #    complete `fcvm setup` on canonical FCVM_DATA_DIR before registering so `fcvm_setup_host.sh`
+  #    takes its <1s fast-path.
+  install -d -o runner -g runner -m 0755 "$FCVM_OPT_DIR"
+  if [ -x "$FCVM_BIN_PATH" ] && [ -f "$FCVM_CONFIG_FILE" ]; then
+    if [ -d "$FCVM_PREBAKED_ASSETS_DIR" ]; then
+      cp -a "$FCVM_PREBAKED_ASSETS_DIR/." "$ASSETS_DIR/"
+      chown -R runner:runner "$ASSETS_DIR"
+    fi
+    env FCVM_DATA_DIR="$SCRATCH_DIR" "$FCVM_BIN_PATH" setup --runtime-dir --config "$FCVM_CONFIG_FILE" \
+      || echo "github-app-runner: WARNING: fcvm setup --runtime-dir failed; job bootstrap will retry" >&2
+    if sudo -u runner -H env FCVM_DATA_DIR="$SCRATCH_DIR" "$FCVM_BIN_PATH" setup --config "$FCVM_CONFIG_FILE"; then
+      if [ -f "$FCVM_OPT_DIR/.fcvm-install-stamp" ]; then
+        STAMP_COMMIT=$(awk '{print $1; exit}' "$FCVM_OPT_DIR/.fcvm-install-stamp")
+        if [ -n "$STAMP_COMMIT" ]; then
+          printf '%s\n' "$STAMP_COMMIT" > "$ASSETS_DIR/.fcvm-setup-commit"
+          chown runner:runner "$ASSETS_DIR/.fcvm-setup-commit"
+        fi
+      fi
+    else
+      echo "github-app-runner: WARNING: pre-registration fcvm setup failed; job bootstrap will retry" >&2
+    fi
+  fi
+  echo "github-app-runner: KVM host ready (kvm=$KVM_DEVICE scratch=$SCRATCH_DIR assets=$ASSETS_DIR tmpfs=$TMPFS_DIR cgroup=$CGROUP_SLICE_DIR fcvm=$FCVM_BIN_PATH kernel=$FCVM_KERNEL_FILE)"
 fi
 
 case "$REGISTRATION" in
@@ -150,6 +362,10 @@ fi
 # AGENT_TOOLSDIRECTORY for the setup-* actions, RUNNER_TOOL_CACHE for the runner's own
 # ${{ runner.tool_cache }}.
 printf 'AGENT_TOOLSDIRECTORY=%s\nRUNNER_TOOL_CACHE=%s\n' "$TOOL_CACHE" "$TOOL_CACHE" >> "$DIR/.env"
+if [ "$KVM_HOST" = 1 ]; then
+  printf 'FCVM_BIN=%s\nFCVM_KERNEL_PATH=%s\nFCVM_DATA_DIR=%s\nFCVM_SCRATCH_DIR=%s\nFCVM_TMPFS_DIR=%s\nDOLPHIN_CGROUP_SLICE=%s\n' \
+    "$FCVM_BIN_PATH" "$FCVM_KERNEL_FILE" "$SCRATCH_DIR" "$SCRATCH_DIR" "$TMPFS_DIR" "$CGROUP_SLICE_DIR" >> "$DIR/.env"
+fi
 
 # A prebuilt image lists the directories its toolchains live in (runner-app/images/), one per
 # line, so a job's setup finds them already installed; Canonical's image has no such file. They

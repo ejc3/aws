@@ -7,8 +7,8 @@
 #       before the agent starts: TCP 25565 is dropped to the host and to every guest.
 #   fcvm-minecraft-java-guard open APPROVED GPUS WINDOWS SERVERS
 #       after the agent starts (fcvm-minecraft-java-open.service): opens 25565 to the
-#       four Minecraft guests only once all of these hold, and otherwise leaves it closed
-#       and says why:
+#       agent's Minecraft guests (its --minecraft, at most SERVERS) only once all of these
+#       hold, and otherwise leaves it closed and says why:
 #       - the booted image is APPROVED (comma-separated) or its build said its servers
 #         carry the join limits (MINECRAFT_JOIN_LIMITS=enforced in minecraft.env, written
 #         by ejc3/fcvm fleet/ami/host/build.sh); that is a precondition, not the proof;
@@ -88,13 +88,16 @@ from pathlib import Path
 
 try:
     prefix = ipaddress.IPv6Network(sys.argv[1])
-    gpus, windows, servers = map(int, sys.argv[2:])
-    if prefix.prefixlen != 80 or not (0 < gpus <= 8 and 0 < windows <= 4 and 0 < servers <= 4):
+    gpus, windows, most = map(int, sys.argv[2:])
+    # The deployment's most servers; the bootstrap gives an image no more than its agent runs, so the
+    # agent's own --minecraft may be lower (ejc3/fcvm#2119). 1024 is the agent's local range.
+    if prefix.prefixlen != 80 or not (0 < gpus <= 8 and 0 < windows <= 4 and 0 < most <= 1024):
         sys.exit(1)
     args = shlex.split(os.environ["FLEET_AGENT_ARGS"])
     windows_args = shlex.split(os.environ["WINDOWS_AGENT_ARGS"])
+    servers = args[args.index("--minecraft") + 1]
     if (args[args.index("--windows") + 1] != str(windows)
-            or args[args.index("--minecraft") + 1] != str(servers)
+            or not servers.isdigit() or str(int(servers)) != servers or not 0 < int(servers) <= most
             or "--gpus" in args or "--sysfs-root" in args
             or not windows_args[windows_args.index("--windows-image") + 1]):
         sys.exit(1)
@@ -107,7 +110,7 @@ try:
     if inventory != gpus:
         sys.exit(1)
     first = 2 + gpus + windows
-    print(", ".join(str(prefix[i]) for i in range(first, first + servers)))
+    print(", ".join(str(prefix[i]) for i in range(first, first + int(servers))))
 except (ValueError, KeyError, IndexError, OSError):
     sys.exit(1)
 PYTHON

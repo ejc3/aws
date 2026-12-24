@@ -185,8 +185,9 @@ and a `completed` delivery is answered 202 at once and checked for reuse in
 `github-runner-reuse`, so reuse never holds the webhook's execution.
 
 **The front.** `github-runner-webhook-front` (`runner-webhook-front.tf`) takes the deliveries,
-with 20 reserved executions: one CI run delivered about 20 events in 10 seconds, 9 of them
-within 0.32 seconds at 14:10:04Z on 2026-09-13. It verifies, strips and invokes the webhook's
+with 100 reserved executions: one merge queue run creates about 50 jobs in the same second. It had 20 until
+2026-12-22, when it throttled 13 deliveries of one such run; GitHub does not send a delivery again, so those jobs had no
+host launched for them. `github-runner-webhook-front-throttles` alarms on any throttle. It verifies, strips and invokes the webhook's
 `delivery` alias with `InvocationType=Event`, so a burst waits in Lambda's asynchronous queue
 instead of being dropped, and the webhook still decides every launch one execution at a time.
 The alias and the unqualified function both have 0 retries and a 300-second maximum event
@@ -318,7 +319,7 @@ The token is on no command line. sudo writes the command it runs to `auth.log` a
 journal as `COMMAND=`, and the job user `ubuntu` reads both through `adm`; `ps` shows every
 process's arguments to every user. So `sudo -u ubuntu bash -c` takes the token on stdin, and
 that unprivileged shell hands it to `config.sh` as `ACTIONS_RUNNER_INPUT_TOKEN`, which the
-runner (2.337.0, `CommandSettings`) reads when `--token` is absent and removes from its own
+runner (2.338.2, `CommandSettings`) reads when `--token` is absent and removes from its own
 environment. sudo logs the literal `$(cat)` in its place, and it still resets the
 environment, so the runner's `.env` and `.path` are what they were. Xtrace is off wherever a
 token is held: the IMDSv2 session tokens in user data, which echoes the MAC, ENI, region and
@@ -803,7 +804,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 - **Routing.** The same front (`github-runner-webhook-front`) routes by `repository.full_name`
   after the signature check. `ejc3/fcvm`, and deliveries naming no repository, take Pattern B's
   path unchanged. The served repos go to Lambda `github-app-runner`: `queued` jobs, and `completed` ones only when
-  they failed or were cancelled on one of its hosts (`runner_name` `i-...`), for spot reruns (below).
+  they failed or were cancelled on one of its hosts (`runner_name` `i-...`), for spot reruns (below), and the start of a
+  job (`in_progress`) on one of its hosts, for the list of open jobs (below).
   Anything else is answered and dropped.
 - **Labels.** A job is served only if every label it asks for is one these runners carry:
   `self-hosted`, `linux`, `x64`, the repo label (`cc-games`, `dolphin`, `imagine` or `constellation`) and one size
@@ -832,6 +834,10 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   queue tick, used at most 4 vCPUs on average, about 32 of the day's 84 8xlarge instance-hours). A runner of this
   size carries `sq` alone, like `lq`. The controller derives it from `s` (`SMALL_PRIORITY_SIZE` in `app_runner.py`),
   as it derives `prod-l` from `l`, so it is not in `runner_app_sizes` and adds nothing to the Lambda environment.
+  And `sp`, `s` with `lp`'s rank, derived the same way (`SMALL_FIRST_SIZE`): for a job that must not wait behind the
+  batches and needs no 32 vCPUs, which is the merge queue's tick. In `sq` it would stand in line with the very batch
+  jobs it lands, oldest first (dolphin-labs #8165: up to 707 s). dolphin-labs asks for it through its
+  `MERGE_QUEUE_TICK_SIZE` variable.
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
@@ -890,15 +896,31 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   while `DescribeInstances` has not yet caught up with a host launched seconds earlier. A definite
   failure releases the claim; an ambiguous one keeps it for 15 minutes. Each VM is also tagged
   with its `JobId`. Each repo has its own cap, counted as the hosts `DescribeInstances` lists
-  plus the unexpired claims for launches it does not list yet (a consistent read, and the controller
-  is serialized), so a burst of launches the listing has not caught up with still cannot pass it.
+  plus the unexpired claims for launches it does not list yet (a consistent read), so a burst of launches the
+  listing has not caught up with still cannot pass it. `github-app-runner` takes up to 10 deliveries at once (#1401;
+  at one at a time it throttled thousands an hour and dropped dozens at the 300-second event age). What keeps two of
+  them, or a delivery and the reconcile or tick, from both finding the last place under a cap is the **decision
+  lock** (`decision_lock` in `app_runner.py`): reading the claims, every cap, the budget bucket and the
+  group's reservation, and taking the job's claim happen under one lock per cap scope (a budget group, or a repo in
+  none), a conditional write in the claims table (`repo` = `__decide__`). The launch runs outside it: the claim
+  already counts the host. So does the listing of the fleet, just before it (#1465): EC2 lists ended hosts for about an
+  hour, and reading them under the lock held it 3 s a decision in busy hours. A listing counts for at most 20 s
+  (`LISTING_SECONDS`), and a job's claim is replaced only once its host is listed and has ended or is 60 s old
+  (`HOST_SETTLED_SECONDS`), so a host a listing is too old to show always has its claim, as long as EC2 lists a launch
+  within 40 s. The production and KVM lanes still list under the lock. For an
+  org-pool job the delivery's own GitHub record of the job, read just before, stands
+  in for asking again, so on that path the lock is held for no GitHub call; a refusal at a cap, or for a job that has a host, with a listing over 5 s
+  old is checked once more against a new one. A lock lasts 120 s, the functions' timeout, so it never lapses under a live
+  holder. A decision waits for the lock while its invocation has time for a launch, then stops as at its deadline
+  (`LaunchRefusals`, `Reason=decision-lock`; 10 in five minutes alarm); each delivery logs its wait and hold (`decision
+  lock`). Claims and locks are released only by the nonce that took them.
   For `ejc3/imagine`, `ejc3/constellation` and the dolphin repos the cap is set by their [budget bucket](#budget-buckets):
   512 vCPUs and 64 hosts each while the bucket is healthy, their throttled host caps (Imagine 8, constellation 4,
   `dolphin-labs` 8, `dolphin-films`, `dolphin-maps` and `dolphin-family` 2) and one vCPU cap for the whole group while it is
   throttled. `colton-games` is in no bucket and keeps its cap of 8.
   A repo may also set `max_vcpus`, a vCPU cap in every mode (no repo sets it now; a bucket's caps work the same way). A launch then waits when the
   vCPUs of the repo's hosts in use, plus those of its launches not listed yet, plus the vCPUs of the size the job asks for,
-  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64; `sq` takes `s`'s, `prod-l` `l`'s), next to
+  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64; `sq` and `sp` take `s`'s, `prod-l` `l`'s), next to
   `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's.
 
   The prices below are us-west-1's, the fallback once Ohio goes first; Ohio's were about 45% lower on 2026-12-12 (`c7i.2xlarge` $0.13/h,
@@ -907,7 +929,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 
   | Size | Instance types (tried in order) | vCPUs | Lifecycle & typical boot | Measured `us-west-1` spot (2026-12-07) |
   | --- | --- | ---: | --- | --- |
-  | `s` / `sq` | `c7a/c7i/c8i/c6a/c6i.2xlarge` | 8 | 1 job/VM (`sq` the `lq` lane's light jobs), ~35–55 s boot (prebuilt image), powers off on exit | $0.206–$0.215/h (~$0.0035/min) |
+  | `s` / `sq` / `sp` | `c7a/c7i/c8i/c6a/c6i.2xlarge` | 8 | 1 job/VM (`sq` the `lq` lane's light jobs, `sp` the queue's tick), ~35–55 s boot (prebuilt image), powers off on exit | $0.206–$0.215/h (~$0.0035/min) |
   | `m` | `c7a/c7i/c8i/c6a/c6i.4xlarge` | 16 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $0.362–$0.389/h (~$0.0063/min) |
   | `l` / `lq` / `lp` | `c7a/c7i/c8i/c6a/c6i.8xlarge` | 32 | 1 job/VM (`lq` merge queue/main, `lp` priority deploys), ~35–55 s boot, powers off on exit | $0.832–$0.895/h (~$0.0144/min) |
   | `xl` | `c7a/c7i/c8i/c6a/c6i.16xlarge` | 64 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $1.188–$1.276/h (~$0.0205/min) |
@@ -917,6 +939,12 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   | Label | Hosts & types | Slots | Lifecycle & pickup | Measured `us-west-1` spot (2026-12-08) |
   | --- | --- | ---: | --- | --- |
   | `[self-hosted, dolphin, tiny]` | 2 warm `c6a/c6i/c7i/c7a.xlarge` (4 vCPU, 8 GB) across `us-west-1a` + `us-west-1c` | 4 (2/host) | Persistent listeners (`dolphin-labs` repo only), ~1–2 s pickup, temp cleanup hook between jobs, zero-gap rolling replacement every 12 h (hard cap 13 h) | ~$0.067–$0.108/h each (**~$3.80–$4.80/day total**) |
+
+  For `dolphin-labs-hq/dolphin-labs`'s bare-metal `fcvm` snapshot builds and cgroup v2 bin-packing (`ejc3/aws#1380`), `runner-app.tf` provides an opt-in **ARM64 bare-metal KVM lane** matched strictly on `[self-hosted, linux, arm64, kvm, fcvm]` (`dolphin-labs-hq/dolphin-labs` only; sibling Dolphin repos and other extra repos are never routed here, and existing x86 pools are untouched):
+
+  | Selector labels | Instance types & regions | Cap & alarm | Lifecycle & bootstrap |
+  | --- | --- | --- | --- |
+  | `[self-hosted, linux, arm64, kvm, fcvm]` | `c7gd.metal`, `m7gd.metal`, `r7gd.metal` (64 vCPU, Graviton3 + NVMe) spot in `us-east-2` primary / `us-west-1` fallback | `var.dolphin_fcvm_kvm_max_runners` (default `2`, max `4`; `0` disables), cross-Lambda mutex `__kvm__`, `too-many-app-kvm-runners-dolphin` on `LiveKvmRunners` | Ephemeral repository runner registered via `github-app/runners` / `dolphin-labs` repo token (never `/github-runner/pat`, never `dolphin-linux` org group); 15 m boot grace; boots `dolphin-labs-fcvm-runner` arm64 `Purpose=github-app-runner-image` or Canonical Ubuntu 24.04 arm64; `bootstrap.sh` fails closed before registration unless `/dev/kvm` (`kvm` group), NVMe Btrfs `/mnt/btrfs/fcvm-scratch` (`>= 20 GiB`), sized tmpfs `/mnt/fcvm-tmpfs`, and delegated cgroup v2 `dolphin-ci.slice` (`cpu memory io`) are ready, exporting `FCVM_BIN=/usr/local/bin/fcvm` and `FCVM_KERNEL_PATH=/opt/fcvm/vmlinux` |
 
   Set `warm_tiny_hosts = 0` to drain and shut down the warm pool cleanly. A host is
   counted by its `Vcpus` tag, set at launch (a host launched before that tag existed, by its `Size` tag through the map).
@@ -930,8 +958,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   The controller checks whether the reserved job is still queued before holding another job back. A reservation
   expires after eight minutes without renewal. Running jobs finish normally and the group's vCPU cap still applies.
   A repo without `max_vcpus` is capped by hosts alone, as before.
-  Each check takes the claims first, then a fresh listing, and counts a host by its state in that
-  listing. A claim is dropped once ITS OWN launch is listed, in any state, found by the claim's
+  Each check counts a host by its state in its listing. A claim stops counting once ITS OWN launch
+  is listed, in any state, found by the claim's
   nonce in the host's `ClientToken`: a finished host frees its slot at once, and an older dead host
   of the same job never releases the claim of its relaunch. A live host covers the job it is tagged
   for, registered or not, idle or busy, unless it is known to be running ANOTHER job: busy and named
@@ -998,7 +1026,55 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   After its launches it stores the jobs it found and left waiting (not reached, deferred at its share, at a cap, or
   refused by every pool; the oldest 100) as `queue/<repo>` in the budget table, for the tick. A job whose launch raised
   is left out: it would raise again at the head of every tick.
-- **Tick (#1250).** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
+- **Open jobs: how a waiting job gets its machine.** GitHub sends an event when a job is queued and another when it
+  starts, which names the machine. The controller keeps a list from them: a queued job goes on, and comes off when it starts. Every
+  minute the sweep (`{"sweep": true}`, in the deliveries' function `github-app-runner`) counts, for each pool and size, the
+  open jobs, less the machines that have not started a job, less the launches under way. For what is missing it hands the
+  first jobs in line (production, `lp`, `lq`, then the oldest) to deliveries of their own, as many as there is room for, and they launch side by
+  side. While jobs are short of a machine it looks again every 10 seconds.
+  - **Switching it off, without a deploy.** This brings back the tick and the reconcile's own launches, as described
+    below, from the next minute:
+
+    ```sh
+    aws dynamodb put-item --region us-west-1 --table-name github-app-runner-budget \
+      --item '{"group": {"S": "switch/open-jobs"}, "state": {"S": "off"}}'
+    ```
+
+    The same with `"on"` turns the list on again; it is on when there is no such item. Only a person writes it. While it
+    is off nothing reads or writes the list, and what is on it is checked with GitHub once it is on again.
+  - **Why.** The tick looks for waiting jobs by reading GitHub's runs one at a time, and on 2026-12-22, with 60 to 80 runs
+    listed, it did not get through them. From 13:57 three `lq` jobs waited 17 minutes while 4 to 11 of the pool's 31 places
+    stood empty: other jobs had taken 11 of their machines, and the tick saw that late or not at all and launched one job after another.
+  - **A machine that another job took.** GitHub gives a machine to any job of its size. The started event says so, within
+    seconds. Often the taker's own machine is still coming and serves the other job, so only a shortage in the count above
+    launches: at most one machine there and then for each one taken, and none for an event that comes twice.
+  - **It launches no more than before.** Each launch goes through `deliver()`: GitHub's record of the job must still say
+    queued, and the job's claim, the caps, the budget and the decision lock hold as for any other. A job for which
+    machines come up in vain is tried after 1, 1, 1, 2, 4, 10 and then every 30 minutes, and leaves the list after a day,
+    when GitHub fails it. A launch that fails (GitHub or EC2 is down, every pool refuses) is tried again every minute, so an
+    outage holds nothing up once it is over.
+  - **Under a throttled budget** the oldest job too large for the room there is keeps its reservation (`waiting/<group>`):
+    the sweep sends it to renew it and gives younger, smaller jobs only what is left beside it.
+  - **Lost events.** A queued or started event that never comes puts the count off on both sides at once, or is made up for: the sweep
+    asks GitHub about each job it has not heard of for 4 minutes (8 a minute at most), and the reconcile reads the runs for jobs and
+    starts that no event told of. It reads eight runs at once, the one unread the longest first, at most 45 calls a repo and round, and a queued run over
+    an hour old with nothing of ours in it only every 5 minutes, behind the others; `runs/<repo>` in the budget table holds when each was read. It launches nothing:
+    the next sweep does. Its log says how many runs it read and how many are left for the next round.
+    A machine that has been up for 3 minutes and is not known to have started a job does not count as free.
+  - **Replays.** `scripts/test-app-runner-open-jobs.py` runs the controller through four stretches of 2026-12-22 at three
+    speeds of GitHub, and through three of them with one event in twenty lost, as many doubled and one in ten late.
+  - **Where it is kept.** In the claims table, partition `__open__`: `<repo>#<job id>` for a job, `ran#<instance id>` for a
+    machine that has started a job, `full#<scope>` or `full#<repo>/<size>` for when there was last no room in a pool, or for
+    that repo's jobs of that size. A job that has started leaves a mark for 15 minutes, so that an answer GitHub gave before
+    its start cannot list it again. One that left the list for its age leaves one for a week.
+    A job's wait counts from when the front got its event, not from GitHub's `created_at`: a job that first waits for an
+    approval or for its turn in a concurrency group is made long before it is queued.
+  - **Alarm.** `github-app-runner-waiting-with-room-dolphin` fires when a job has waited over 5 minutes, counted from when it
+    was queued or, if later, the pool was last full (`WaitingWithRoomSeconds`, per label, every minute); a job that waits for
+    the production or KVM lane does not count. The log names the job.
+    `OpenJobs` (per label) is the list's length, and `HostsWithoutJob` (per repo) the machines the reconcile ended for being
+    idle or not registered after 10 minutes: 41 of about 6,000 launches in the day before this.
+- **Tick (#1250), when the list is switched off.** The owner, 2026-12-04: "Add a lambda poller that can tick the lambda without a GitHub web hook".
   Every minute EventBridge rule `github-app-runner-tick` invokes the same function with `{"tick": true}`. For each
   served repo it lists the queued runs oldest first (`GET /actions/runs?status=queued`, walked back from the last page as
   the reconcile does) and the jobs of each (`jobs?filter=latest`), at most 20 GitHub calls a repo, and adds what the last reconcile left waiting (`queue/<repo>`,
@@ -1015,6 +1091,15 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   seconds a minute, 29 at worst, leaves the reconcile its up to 75 seconds every two minutes and the deliveries the rest
   of the one-at-a-time function. Afterwards it drops the jobs it launched for, or found running or gone, from
   `queue/<repo>`, so the next tick does not deliver them again ahead of newer work.
+  - **Quiet runs (#1435).** Since #1445 the tick also reads the in-progress runs, up to 30 calls a repo, which is how it
+    sees that a job's host was taken by a sibling. It reads the queued runs first, oldest first, and on 2026-12-22 at least
+    71 old ones stood there (Mac jobs waiting for a Mac, and runs weeks old with no job in them), so replaying that
+    morning's outage #1445 still never got past them. The tick now remembers each queued run over an hour old that it
+    read to the end with no unfinished job of ours in it (`quiet/<repo>` in the budget table), and reads those last: up to
+    6 a tick, the longest untried first. They are read again because such a run can get a job of ours later and GitHub does
+    not always move its `updated_at` then; one whose `updated_at` did move is read at once. In a long backlog one overdue
+    run (30 minutes) a tick goes ahead. A run listed as in progress never rests: a job of ours in it may have taken
+    another job's host, and only reading the run shows that. The replay is `scripts/test-app-runner-replay.py`.
   - **Why it exists.** On 2026-12-04 from 03:10Z dolphin-labs jobs waited up to 2022 s with no limit we saw refusing.
     The front received GitHub's deliveries and was never throttled. This function runs one
     execution at a time, though, and the 25 to 70 second reconciles held it: Lambda throttled the queued deliveries
@@ -1033,12 +1118,17 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
     each when nothing waits). GitHub: one call per served repo per tick when no run is queued (60 an hour per repo's
     token; 300 an hour for the five repos served on 2026-12-04), at most 20 per repo to find jobs, then two or three per job it tries (the job's
     record in `deliver()`, again in `ensure_runner()` for the Dolphin pool, and a registration token for a repository
-    runner). One DynamoDB read per repo per tick and one write per repo per reconcile.
+    runner). One DynamoDB read per repo per tick and one write per repo per reconcile; and, in a tick that found jobs,
+    one EC2 listing (each runner region) of their repos' live hosts.
   - **Metrics.** Per label, every tick: `PollerLaunched` and `PollerQueuedUnlaunched` (jobs it found queued and did not
     launch for: refused by every pool, a launch that raised, or not reached in its time; 0 when none). Jobs waiting at a
     cap or the budget's group wait are not counted: that is the cap working (`LaunchRefusals` and `Throttled` show when
-    they bind). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched` that tick unless it
-    already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. Every tick:
+    they bind). Nor are jobs a live host is tagged for, which GitHub lists as queued while the host boots: the tick
+    settles those from one listing of every repo's live hosts before it launches (`tick_covered`), so they take none of
+    its launch window. Until 2026-12-19 each went through `deliver()` at a GitHub call or more apiece; in a burst the
+    window ran out on them, at most 2 jobs a tick launched, and every job behind counted, host or not (dolphin-labs
+    #6992: 9 alarms that day). A label whose queues the tick did not read to the end gets no `PollerQueuedUnlaunched`
+    that tick unless it already counts a job, so an unchecked queue never reads as empty. Per repo: `PollerGitHubCalls`. Every tick:
     `PollerTicks`, its heartbeat. The log line is `<repo>: tick {outcome: count}; N GitHub calls`.
   - **Alarms.** `github-app-runner-poller-unlaunched-<label>`: `PollerQueuedUnlaunched` above 0 in every 5 minutes of
     15. A missing point is unknown, not failing: a busy dolphin-labs queue (18 queued runs on 2026-12-04) is more than
@@ -1329,9 +1419,24 @@ aws cloudwatch get-metric-statistics --region us-west-1 --namespace GitHubAppRun
 
 WebKit's GPU process hangs at start in the Mac CI VMs (VideoToolbox's paravirtualization set-up), so a job that needs a
 live WebKit page asks for `[self-hosted, macOS, bare-metal]`. `bare-metal` is on the Mac runners that are not virtual
-machines and on nothing else: today `macrun-unit-06`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
+machines and on nothing else: today `macrun-unit-06` and `macrun-unit-17`. `scripts/bare-metal-runners.sh` keeps it there (an org-admin gh
 login; `--dry-run` shows what it would change), and refuses a holder that carries `tart-vm`, the label
 `scripts/mac-vm-setup.sh` gives every VM runner it registers. A new bare-metal Mac joins the script's `HOLDERS`.
+
+To onboard a new rented MacRun unit safely without breaking simulator jobs (#1466, #1468), run
+`scripts/macrun-setup.sh macrun-unit-NN runner@<tailscale-ip>`:
+
+1. `--provision` installs the pool's Homebrew toolchain (`python@3.12`, `node@22`, `pnpm`, `scons`, `awscli`, `ffmpeg`,
+   `xcodegen`, `cocoapods`, `fastlane`, `sdl2-compat`, `sdl3`), pinned `rustup` + Rust `1.99.1` and Apple/wasm targets,
+   and the `iOS 26.5` simulator runtime, and writes `~/actions-runner/.env` and `.path`.
+2. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
+   dolphin-labs' workflows pin (27.2, 27B52) to be the selected one, creates and boots a throwaway
+   `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), and confirms zero code-signing identities.
+3. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
+   (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
+4. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
+   `ios-audio`, and `bare-metal`; then add the unit to `runner-app.tf`, `scripts/simulator-listeners.sh`, and
+   `scripts/bare-metal-runners.sh`.
 
 ### `ejc3/imagine`
 
@@ -1409,6 +1514,14 @@ It is served exactly as Imagine is, and is separated from `ejc3/fcvm` and `ejc3/
 - **Must stay private** while these runners serve it, like every Pattern C repo (Threat model, below).
 - **macOS.** The `swift` job runs on GitHub's `macos-15`; these pools are x86 Linux only.
 
+### Unprivileged user namespaces
+
+Every app runner host (`runner-app/bootstrap.sh`, on each boot) and every autoscaled runner (`runner-autoscale.tf`)
+sets `kernel.apparmor_restrict_unprivileged_userns=0`, which Ubuntu 24.04 sets to 1. dolphin-labs' Buck2 checks run
+each test in a work tree with web's `node_modules` bind-mounted read-only inside a user namespace; refused one, each
+check copies the 1.3 GB tree instead. Measured on a check box without namespaces: 1,707 s for 100 Jest suites copied,
+67 s with the tree linked (dolphin-labs#7230). It is a kernel setting, so the boot sets it; an image cannot carry it.
+
 ### Prebuilt images
 
 Until 2026-10-17 Canonical's Ubuntu 24.04 was the only image this controller could launch. The owner widened that rule for
@@ -1422,8 +1535,8 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   (`LaunchCanonicalImagesOnly`, as before) or this account owns it **and** it carries `Purpose=github-app-runner-image`
   (`LaunchPrebuiltRunnerImages`), the tag only the pipeline's own role may put on, at `CreateImage`. Not fcvm's
   `Purpose=github-runner` images, which fcvm's launcher and the Ohio replicator pick by that tag, and no image of any
-  other account. The controller asks for the newest available x86 image tagged with the repo's `image` name and its own
-  `Repo`, and checks owner and tags itself as well; a plan refuses an `image` built for another repo.
+  other account. The controller asks for the newest available image matching the lane's architecture, image name and
+  `Repo`, and checks owner, architecture and tags itself as well; a plan refuses an `image` built for another repo.
 - **Copied to every app runner region.** Images are built in us-west-1 only. On every 5-minute step the pipeline copies
   the newest available build of each name to each other region of `runner_app_regions` that has no copy of it, pending
   or available (`COPY_REGIONS`; `CopyImage` with the source's `Purpose`, `Image` and `Repo` tags on the image and its
@@ -1436,6 +1549,13 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   such image in any region, or whose images cannot be listed, launches Canonical's too, with a log line saying so. On a prebuilt image
   the bootstrap skips what is there (the packages, the runner of its exact pinned version) and installs anything else as
   on a stock host; the jobs' own setup steps still install any toolchain that is missing or of another version.
+- **Dolphin's ARM64 KVM image.** The weekly build of `dolphin-labs-fcvm-runner` uses an on-demand ARM64 builder.
+  Its kernel, fcvm source commit and Rust toolchain match Dolphin's `build/fcvm/layers.json`. The builder checks
+  the kernel and rustup installer digests, installs fcvm and the static fc-agent, and stages the runner bundle.
+  Each new KVM host copies these assets onto its local NVMe Btrfs volume and runs fcvm setup before registration.
+  Check the first build's `BuildStatus=complete`, the available source AMI and its Ohio copy. The first real
+  KVM job should name that AMI and complete Dolphin's `build/fcvm_setup_host.sh` without compiling or fetching
+  the pinned binaries. Measure the job step and the time from instance launch to registration.
 - **What is in `imagine-runner`.** Everything bootstrap installs, by bootstrap itself (`GITHUB_APP_RUNNER_PREPARE_ONLY=1`,
   which stops before registration), so the runner is bootstrap's pin, refreshed at every build; then
   `runner-app/images/imagine-runner.sh`: pkg-config, docker.io and docker-buildx (the runner in the docker group), rustup
@@ -1549,8 +1669,8 @@ process), so an in-flight request may finish after the polling admission deadlin
 It preserves the existing NVMe/IPv6 gates, validates GitHub's exact `.runner` identity,
 and conditionally claims the same instance-ARN DynamoDB row before starting any service.
 
-Bootstrap downloads runner `2.337.0` and verifies its architecture-specific SHA-256
-against the [official release asset digests](https://github.com/actions/runner/releases/tag/v2.337.0)
+Bootstrap downloads runner `2.338.2` and verifies its architecture-specific SHA-256
+against the [official release asset digests](https://github.com/actions/runner/releases/tag/v2.338.2)
 before extraction. A failed download or checksum never reaches registration.
 Registration uses `--ephemeral --disableupdate`, so automatic updates cannot replace the
 verified wrapper. The credential is unset from the shell and its SSM
@@ -1564,11 +1684,11 @@ deletion and requests poweroff; earlier
 NVMe/IPv6/download failures retain the controller's existing startup/lease reaping.
 Controller cleanup remains the fallback if a shutdown request fails.
 
-Verified against released runner `v2.337.0`, source commit
-[`397b032`](https://github.com/actions/runner/tree/397b032cbf865e9c3ddfab89d533ec19325e1273):
-[`Runner.cs`](https://github.com/actions/runner/blob/397b032cbf865e9c3ddfab89d533ec19325e1273/src/Runner.Listener/Runner.cs#L523)
+Verified against released runner `v2.338.2`, source commit
+[`d1eb12d`](https://github.com/actions/runner/tree/d1eb12d4b115c301201de27d667284e1a80f2ab5):
+[`Runner.cs`](https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L602)
 returns success after an ephemeral job, and
-[`RunnerService.js`](https://github.com/actions/runner/blob/397b032cbf865e9c3ddfab89d533ec19325e1273/src/Misc/layoutbin/RunnerService.js#L74)
+[`RunnerService.js`](https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Misc/layoutbin/RunnerService.js#L83)
 stops on that exit. The environment setting stops unknown/signal exits after one
 failure; known retry/update exits remain capped at ten consecutive attempts. The
 standard `runsvc.sh` waits for that wrapper, allowing systemd's post-stop hook to run.

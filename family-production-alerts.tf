@@ -5,17 +5,12 @@ variable "family_prod_alerts_enabled" {
   description = "Create the approved Family production alarm paths."
 }
 
-variable "family_prod_alert_email" {
-  type        = string
-  default     = null
-  sensitive   = true
-  description = "The owner's approved direct SNS email endpoint, supplied privately by the jumpbox."
-}
-
-variable "family_prod_alert_telegram_secret_arn" {
-  type        = string
-  default     = null
-  description = "Exact production ARN for the owner-provisioned Telegram target secret."
+module "family_prod_alerts_secret" {
+  count           = var.family_prod_alerts_enabled ? 1 : 0
+  source          = "./modules/family-alerts-secret"
+  providers       = { aws = aws.family_prod }
+  account_id      = module.family_prod_account.account_id
+  admin_role_name = local.family_production_appliers.bootstrap_role_name
 }
 
 module "family_prod_alerts" {
@@ -25,7 +20,8 @@ module "family_prod_alerts" {
     aws = aws.family_prod
   }
   account_id          = module.family_prod_account.account_id
+  account_name        = "production"
   region              = local.family_primary_region
-  email_endpoint      = var.family_prod_alert_email
-  telegram_secret_arn = var.family_prod_alert_telegram_secret_arn
+  email_endpoint      = local.browser_manager_owner # as the account's budget
+  telegram_secret_arn = module.family_prod_alerts_secret[0].arn
 }

@@ -1,10 +1,16 @@
 #!/bin/sh
 # Installed as ~/.local/bin/swift, ~/.local/bin/xcodebuild and ~/.local/bin/xcrun (symlinks), ahead of
-# /usr/bin on PATH. Heavy builds go through mac-build (at most two at once); everything else runs the
-# real tool directly, with no other effect. Installed by ejc3/aws scripts/mac-setup.sh.
+# /usr/bin on PATH. Heavy builds, and booting a simulator, go through mac-build (at most two at once); everything else
+# runs the real tool directly, with no other effect. Installed by ejc3/aws scripts/mac-setup.sh.
 real=${MAC_REAL_BIN_DIR:-/usr/bin}
 tool=${0##*/}
-cap() { exec "${MAC_BUILD:-$HOME/.local/bin/mac-build}" "$real/$tool" "$@"; }
+cap() {
+  if [ "$1" = --boot ]; then
+    shift; device=$1; shift
+    exec "${MAC_BUILD:-$HOME/.local/bin/mac-build}" --boot "$device" "$real/$tool" "$@"
+  fi
+  exec "${MAC_BUILD:-$HOME/.local/bin/mac-build}" "$real/$tool" "$@"
+}
 pass() { exec "$real/$tool" "$@"; }
 
 [ -n "${MAC_BUILD_SLOT:-}" ] && pass "$@"
@@ -54,6 +60,27 @@ case "$tool" in
           k=$((k + 1))
         done
         [ $builds = yes ] && cap "$@" ;;
+      simctl)
+        # `simctl boot DEVICE`, and `simctl bootstatus DEVICE -b`, which boots it first.
+        while [ $j -le $# ]; do
+          eval "a=\${$j}"
+          case "$a" in --set|--profiles) j=$((j + 2)) ;; -*) j=$((j + 1)) ;; *) break ;; esac
+        done
+        sub=${a:-}; device=; boots=no
+        [ "$sub" = boot ] && boots=yes
+        case "$sub" in boot|bootstatus) ;; *) pass "$@" ;; esac
+        k=$((j + 1))
+        while [ $k -le $# ]; do
+          eval "a=\${$k}"
+          case "$a" in
+            --*) ;;
+            -*b*) boots=yes ;;
+            -*) ;;
+            *) [ -n "$device" ] || device=$a ;;
+          esac
+          k=$((k + 1))
+        done
+        [ $boots = yes ] && [ -n "$device" ] && cap --boot "$device" "$@" ;;
     esac
     pass "$@" ;;
   *)

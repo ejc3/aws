@@ -24,6 +24,17 @@ variable "fcvm_ami_factory_paused" {
   default     = false
 }
 
+# The renders track (ejc3/fcvm fleet/ami/README.md, "The renders track"): pages mode's arm64 host image, built by a
+# CodeBuild project of its own (fcvm-fleet-image-factory-renders) on m8gd.metal-24xl, with its own queue, slots, lease,
+# release pointer (/fcvm-fleet/ami-release-renders) and failure record (dispatch.py, publish.py). Enabled now that
+# ejc3/fcvm's executor carries FLEET_AMI_TRACK=renders on main (fleet/ami/pipeline.py, fleet/ami/renders/).
+# fcvm_ami_pipeline_enabled and fcvm_ami_factory_paused apply to this track as to the pair.
+variable "fcvm_ami_renders_track_enabled" {
+  description = "Build the renders host image on its own factory track for every admitted request"
+  type        = bool
+  default     = true
+}
+
 locals {
   # Reviewed legacy transitions never accept caller-supplied images or fake factory provenance.
   fcvm_ami_reviewed_seed = {
@@ -116,6 +127,17 @@ locals {
   fcvm_ami_guard_sha      = filesha256("${path.module}/scripts/cve-2026-98432-mitigation.py")
   # An older dispatcher still inherits this default; the new broker sets the per-build override.
   fcvm_ami_build_minutes = 240
+  # The renders track: its project, the type its builder and validator run on and their root (dispatch.py
+  # RENDERS_TYPES, RENDERS_VOLUMES), its slots, and its lease, which ejc3/fcvm's executor caps at 360 minutes
+  # (pipeline.py LEASE_MINUTES). No renders build has been measured against it yet.
+  fcvm_ami_renders_project = "fcvm-fleet-image-factory-renders"
+  fcvm_ami_renders_type    = "m8gd.metal-24xl"
+  fcvm_ami_renders_root    = 128
+  fcvm_ami_renders_slots   = ["renders-build", "renders-verify"]
+  fcvm_ami_renders_minutes = 360
+  # The launch templates the publisher moves onto each renders release together, and retention reads: the renders host's
+  # and the Starts host's, each only once its class exists (modules/fcvm-fleet-region, renders_image_templates).
+  fcvm_ami_renders_templates = module.fcvm_fleet_east1.renders_image_templates
 }
 
 resource "aws_s3_bucket" "fcvm_ami_pipeline" {
@@ -182,6 +204,18 @@ resource "aws_ssm_parameter" "fcvm_ami_failure" {
   lifecycle { ignore_changes = [value] }
 }
 
+# The renders track's failure record, written as the pair's is (with "track": "renders"), so a renders failure never
+# replaces the pair's latest one:
+#   aws --region us-east-1 ssm get-parameter --name /fcvm-fleet/ami-factory-failure-renders
+resource "aws_ssm_parameter" "fcvm_ami_renders_failure" {
+  provider    = aws.fcvm_fleet_east1
+  name        = "/fcvm-fleet/ami-factory-failure-renders"
+  description = "Sanitized cause of the latest failed renders image build; the factory dispatcher owns the value"
+  type        = "String"
+  value       = jsonencode({ version = 1, request_id = "" })
+  lifecycle { ignore_changes = [value] }
+}
+
 data "aws_ami" "fcvm_ami_canonical" {
   provider    = aws.fcvm_fleet_west2
   most_recent = true
@@ -200,11 +234,30 @@ data "aws_ami" "fcvm_ami_canonical" {
   }
 }
 
-# The builders' subnet is the fleet's in the build AZ, which must offer both builder types
-# (checked on the dispatcher below).
+# The renders track's first base: Canonical's arm64 Noble image, as ejc3/fcvm build-ami.sh reads it for `launch renders`.
+data "aws_ami" "fcvm_ami_canonical_arm64" {
+  provider    = aws.fcvm_fleet_west2
+  most_recent = true
+  owners      = ["099720109477"]
+  filter {
+    name   = "name"
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*"]
+  }
+  filter {
+    name   = "architecture"
+    values = ["arm64"]
+  }
+  filter {
+    name   = "state"
+    values = ["available"]
+  }
+}
+
+# The builders' subnet is the fleet's in the build AZ, which must offer every builder type, the renders
+# track's included (checked on the dispatcher below).
 data "aws_ec2_instance_type_offerings" "fcvm_ami_builder" {
   provider      = aws.fcvm_fleet_west2
-  for_each      = toset(["g4dn.metal", "g4dn.xlarge"])
+  for_each      = toset(["g4dn.metal", "g4dn.xlarge", local.fcvm_ami_renders_type])
   location_type = "availability-zone"
   filter {
     name   = "instance-type"
@@ -259,6 +312,41 @@ resource "aws_iam_instance_profile" "fcvm_ami_builder" {
   role     = aws_iam_role.fcvm_ami_builder.name
 }
 
+# The renders track's builders and validators: a role and profile of their own, which reach their own instance's export
+# prefix and Session Manager like the pair's builders, and none of the pair's TLS canary secrets (the renders executor
+# makes no certificate, and those secrets' policy admits only the pair's builder and worker roles).
+resource "aws_iam_role" "fcvm_ami_renders_builder" {
+  provider = aws.fcvm_fleet_east1
+  name     = "fcvm-fleet-ami-renders-builder"
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
+    Effect = "Allow", Principal = { Service = "ec2.amazonaws.com" }, Action = "sts:AssumeRole"
+  }] })
+}
+
+resource "aws_iam_instance_profile" "fcvm_ami_renders_builder" {
+  provider = aws.fcvm_fleet_east1
+  name     = "fcvm-fleet-ami-renders-builder"
+  role     = aws_iam_role.fcvm_ami_renders_builder.name
+}
+
+resource "aws_iam_role_policy" "fcvm_ami_renders_builder_ssm" {
+  provider = aws.fcvm_fleet_east1
+  name     = "managed-instance-without-parameters"
+  role     = aws_iam_role.fcvm_ami_renders_builder.id
+  policy   = aws_iam_policy.ssm_managed_instance.policy
+}
+
+resource "aws_iam_role_policy" "fcvm_ami_renders_builder_data" {
+  provider = aws.fcvm_fleet_east1
+  name     = "own-instance-artifacts-only"
+  role     = aws_iam_role.fcvm_ami_renders_builder.id
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"], Resource = "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/$${ec2:SourceInstanceARN}/*" },
+    { Effect = "Deny", Action = ["s3:DeleteObject", "s3:DeleteObjectVersion", "iam:*", "sts:AssumeRole*", "ssm:GetParameter*", "secretsmanager:*"], Resource = "*" },
+    { Effect = "Deny", Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"], NotResource = "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/$${ec2:SourceInstanceARN}/*" }
+  ] })
+}
+
 resource "aws_iam_role" "fcvm_ami_dispatch" {
   name = "fcvm-fleet-ami-dispatch"
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
@@ -270,7 +358,7 @@ resource "aws_iam_role" "fcvm_ami_codebuild" {
   name = "fcvm-fleet-ami-codebuild"
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
     Effect    = "Allow", Principal = { Service = "codebuild.amazonaws.com" }, Action = "sts:AssumeRole",
-    Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }, ArnEquals = { "aws:SourceArn" = "arn:aws:codebuild:${var.aws_region}:${data.aws_caller_identity.current.account_id}:project/${local.fcvm_ami_project}" } }
+    Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }, ArnEquals = { "aws:SourceArn" = [for project in [local.fcvm_ami_project, local.fcvm_ami_renders_project] : "arn:aws:codebuild:${var.aws_region}:${data.aws_caller_identity.current.account_id}:project/${project}"] } }
   }] })
 }
 
@@ -343,6 +431,14 @@ data "archive_file" "fcvm_ami_publish" {
       # Prod's image pointer (fcvm-fleet-prod-ci.tf): retention keeps its images and its previous ones. Absent while
       # the prod stack is off, which retention reads as no prod release.
       PROD_RELEASE_PARAMETER = local.fcvm_prod_ami_release_parameter
+      # The renders track's publication (publish.py run_renders): its project, its pointer and its templates.
+      RENDERS_JSON = jsonencode({
+        enabled           = var.fcvm_ami_renders_track_enabled
+        project           = local.fcvm_ami_renders_project
+        builder_profile   = aws_iam_instance_profile.fcvm_ami_renders_builder.arn
+        release_parameter = aws_ssm_parameter.fcvm_ami_renders_release.name
+        templates         = local.fcvm_ami_renders_templates
+      })
     })
     filename = "publisher-config.json"
   }
@@ -359,7 +455,7 @@ resource "aws_lambda_function" "fcvm_ami_dispatch" {
   lifecycle {
     precondition {
       condition     = alltrue([for o in data.aws_ec2_instance_type_offerings.fcvm_ami_builder : contains(o.locations, local.fcvm_ami_build_az)])
-      error_message = "The image factory's build AZ must offer g4dn.metal and g4dn.xlarge."
+      error_message = "The image factory's build AZ must offer g4dn.metal, g4dn.xlarge and the renders track's type."
     }
   }
   function_name                  = "fcvm-fleet-ami-dispatch"
@@ -399,6 +495,16 @@ resource "aws_lambda_function" "fcvm_ami_dispatch" {
       TEMPLATES_JSON    = jsonencode(local.fcvm_ami_templates) # retention keeps each one's default image
 
       PROD_RELEASE_PARAMETER = local.fcvm_prod_ami_release_parameter
+      # The renders track (dispatch.py renders_config): its project, pointer, failure record, first base and templates.
+      RENDERS_TRACK = jsonencode({
+        enabled           = var.fcvm_ami_renders_track_enabled
+        project           = local.fcvm_ami_renders_project
+        release_parameter = aws_ssm_parameter.fcvm_ami_renders_release.name
+        failure_parameter = aws_ssm_parameter.fcvm_ami_renders_failure.name
+        canonical_ami     = data.aws_ami.fcvm_ami_canonical_arm64.id
+        builder_profile   = aws_iam_instance_profile.fcvm_ami_renders_builder.arn
+        templates         = local.fcvm_ami_renders_templates
+      })
     }
   }
 }
@@ -435,6 +541,84 @@ resource "aws_codebuild_project" "fcvm_ami" {
     compute_type    = "BUILD_GENERAL1_SMALL"
     image           = "aws/codebuild/standard:7.0"
     privileged_mode = false
+    environment_variable {
+      name  = "FLEET_AMI_BROKER_ARN"
+      value = aws_lambda_alias.fcvm_ami_build.arn
+    }
+    environment_variable {
+      name  = "FLEET_AMI_WORKER_ROLE_ARN"
+      value = aws_iam_role.fcvm_ami_worker_fleet.arn
+    }
+    environment_variable {
+      name  = "FLEET_AMI_DOCUMENT"
+      value = aws_ssm_document.fcvm_ami_build.name
+    }
+    environment_variable {
+      name  = "FLEET_AMI_BUCKET"
+      value = aws_s3_bucket.fcvm_ami_pipeline.id
+    }
+    environment_variable {
+      name  = "FLEET_AMI_REGION"
+      value = local.fcvm_ami_build_region
+    }
+    environment_variable {
+      name  = "FLEET_AMI_SECRET_REGION"
+      value = local.fcvm_ami_region
+    }
+    environment_variable {
+      name  = "FLEET_AMI_ASSET_REGION"
+      value = local.fcvm_fleet_home_region
+    }
+    environment_variable {
+      name  = "FLEET_AMI_PUBLISHED_ASSET_BUCKET"
+      value = aws_s3_bucket.fcvm_fleet_assets.id
+    }
+    environment_variable {
+      name  = "FLEET_AMI_PUBLISHED_ASSET_REGION"
+      value = local.fcvm_fleet_home_region
+    }
+    environment_variable {
+      name  = "FLEET_AMI_TLS_BUILD_ARN"
+      value = aws_secretsmanager_secret.fcvm_ami_tls["build"].arn
+    }
+    environment_variable {
+      name  = "FLEET_AMI_TLS_TEST_ARN"
+      value = aws_secretsmanager_secret.fcvm_ami_tls["test"].arn
+    }
+  }
+  logs_config {
+    cloudwatch_logs { group_name = aws_cloudwatch_log_group.fcvm_ami_codebuild.name }
+  }
+}
+
+# The renders track's project: the same source and unchanged buildspec, the same broker alias and executor settings (the
+# executor reads the TLS ARNs as configuration and uses neither for this track), its own name, lease and concurrency, and
+# FLEET_AMI_TRACK=renders. Its builds log to the pair's group, one stream per build.
+resource "aws_codebuild_project" "fcvm_ami_renders" {
+  name                   = local.fcvm_ami_renders_project
+  description            = "Fixed two-slot renders host image factory; no Terraform or production credentials"
+  service_role           = aws_iam_role.fcvm_ami_codebuild.arn
+  build_timeout          = local.fcvm_ami_renders_minutes
+  queued_timeout         = 5
+  concurrent_build_limit = 1
+  artifacts { type = "NO_ARTIFACTS" }
+  cache { type = "NO_CACHE" }
+  source {
+    type            = "GITHUB"
+    location        = local.fcvm_ami_source
+    git_clone_depth = 1
+    buildspec       = file("${path.module}/fcvm-fleet-ami-pipeline/buildspec.yml")
+  }
+  environment {
+    type            = "LINUX_CONTAINER"
+    compute_type    = "BUILD_GENERAL1_SMALL"
+    image           = "aws/codebuild/standard:7.0"
+    privileged_mode = false
+    # The track is the project's, never an override (dispatch.py journal checks it).
+    environment_variable {
+      name  = "FLEET_AMI_TRACK"
+      value = "renders"
+    }
     environment_variable {
       name  = "FLEET_AMI_BROKER_ARN"
       value = aws_lambda_alias.fcvm_ami_build.arn
@@ -537,7 +721,7 @@ resource "aws_s3_bucket_policy" "fcvm_ami_pipeline" {
   bucket   = aws_s3_bucket.fcvm_ami_pipeline.id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Sid = "TLSOnly", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [aws_s3_bucket.fcvm_ami_pipeline.arn, "${aws_s3_bucket.fcvm_ami_pipeline.arn}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
-    { Sid = "FleetWorkers", Effect = "Allow", Principal = { AWS = [aws_iam_role.fcvm_ami_builder.arn, aws_iam_role.fcvm_ami_worker_fleet.arn, aws_iam_role.fcvm_ami_publish_fleet.arn] },
+    { Sid = "FleetWorkers", Effect = "Allow", Principal = { AWS = [aws_iam_role.fcvm_ami_builder.arn, aws_iam_role.fcvm_ami_renders_builder.arn, aws_iam_role.fcvm_ami_worker_fleet.arn, aws_iam_role.fcvm_ami_publish_fleet.arn] },
     Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"], Resource = ["${aws_s3_bucket.fcvm_ami_pipeline.arn}/runs/*", "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/*"] },
     # The failed phase's archived tail, read where the fix is written (issue #1330): fcvm-metal-arm's agents read the
     # builders' diagnostics (bounded to 1 MiB, kept seven days) without the jumpbox. Read and list only, only that prefix,
@@ -569,6 +753,8 @@ resource "aws_iam_role_policy" "fcvm_ami_broker_fleet" {
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Sid = "Metadata", Effect = "Allow", Action = ["ec2:DescribeImages", "ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeLaunchTemplateVersions"], Resource = "*" },
     { Sid = "CanonicalBase", Effect = "Allow", Action = "ec2:RunInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_build_region}::image/${data.aws_ami.fcvm_ami_canonical.id}" },
+    # The renders track's first base: Canonical's arm64 image, as the pair's is its x86_64 one.
+    { Sid = "CanonicalRendersBase", Effect = "Allow", Action = "ec2:RunInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_build_region}::image/${data.aws_ami.fcvm_ami_canonical_arm64.id}" },
     { Sid = "PrivateFactoryImages", Effect = "Allow", Action = "ec2:RunInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_build_region}::image/*",
     Condition = { StringEquals = { "ec2:Owner" = local.fcvm_fleet_account_id, "ec2:ResourceTag/Purpose" = "fcvm-fleet", "ec2:ResourceTag/PipelineSanitized" = "true", "ec2:ResourceTag/GuardHelperSHA256" = local.fcvm_ami_guard_sha }, Bool = { "ec2:Public" = "false" } } },
     { Sid = "FixedNetwork", Effect = "Allow", Action = "ec2:RunInstances", Resource = ["arn:aws:ec2:${local.fcvm_ami_build_region}:${local.fcvm_fleet_account_id}:subnet/${local.fcvm_ami_builder_subnet}", aws_security_group.fcvm_ami_builder.arn] },
@@ -576,6 +762,13 @@ resource "aws_iam_role_policy" "fcvm_ami_broker_fleet" {
     Condition = { StringEquals = { "aws:RequestTag/Purpose" = local.fcvm_ami_builder_tag, "ec2:InstanceType" = ["g4dn.metal", "g4dn.xlarge"], "ec2:InstanceProfile" = aws_iam_instance_profile.fcvm_ami_builder.arn, "ec2:MetadataHttpTokens" = "required" }, NumericEquals = { "ec2:MetadataHttpPutResponseHopLimit" = 1 } } },
     { Sid = "FixedRoot", Effect = "Allow", Action = "ec2:RunInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_build_region}:${local.fcvm_fleet_account_id}:volume/*",
     Condition = { StringEquals = { "aws:RequestTag/Purpose" = local.fcvm_ami_builder_tag, "ec2:VolumeType" = "gp3" }, Bool = { "ec2:Encrypted" = "true" }, NumericLessThanEquals = { "ec2:VolumeSize" = 96 } } },
+    # The renders track's builder and validator: its type and its 128 GiB root, only in a renders slot. IAM cannot tie a
+    # volume's size to the instance type of the same launch, so both are tied to the FactorySlot tag the broker puts on
+    # the instance and its volume; FixedInstance and FixedRoot above stay the pair's and admit neither.
+    { Sid = "RendersInstance", Effect = "Allow", Action = "ec2:RunInstances", Resource = local.fcvm_ami_instance_arn,
+    Condition = { StringEquals = { "aws:RequestTag/Purpose" = local.fcvm_ami_builder_tag, "aws:RequestTag/FactorySlot" = local.fcvm_ami_renders_slots, "ec2:InstanceType" = local.fcvm_ami_renders_type, "ec2:InstanceProfile" = aws_iam_instance_profile.fcvm_ami_renders_builder.arn, "ec2:MetadataHttpTokens" = "required" }, NumericEquals = { "ec2:MetadataHttpPutResponseHopLimit" = 1 } } },
+    { Sid = "RendersRoot", Effect = "Allow", Action = "ec2:RunInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_build_region}:${local.fcvm_fleet_account_id}:volume/*",
+    Condition = { StringEquals = { "aws:RequestTag/Purpose" = local.fcvm_ami_builder_tag, "aws:RequestTag/FactorySlot" = local.fcvm_ami_renders_slots, "ec2:VolumeType" = "gp3" }, Bool = { "ec2:Encrypted" = "true" }, NumericLessThanEquals = { "ec2:VolumeSize" = local.fcvm_ami_renders_root } } },
     { Sid = "TaggedInterface", Effect = "Allow", Action = "ec2:RunInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_build_region}:${local.fcvm_fleet_account_id}:network-interface/*", Condition = { StringEquals = { "aws:RequestTag/Purpose" = local.fcvm_ami_builder_tag } } },
     { Sid = "TagAtLaunch", Effect = "Allow", Action = "ec2:CreateTags", Resource = local.fcvm_ami_created_arns,
     Condition = { StringEquals = { "ec2:CreateAction" = "RunInstances" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Name", "Purpose", "FactoryBuild", "FactorySlot", "SourceSHA"] } } },
@@ -584,15 +777,19 @@ resource "aws_iam_role_policy" "fcvm_ami_broker_fleet" {
     { Sid = "CreateCandidate", Effect = "Allow", Action = "ec2:CreateImage", Resource = local.fcvm_ami_image_arns, Condition = { StringEquals = { "aws:RequestTag/Purpose" = "fcvm-fleet" } } },
     { Sid = "TagCandidateAtCreation", Effect = "Allow", Action = "ec2:CreateTags", Resource = local.fcvm_ami_image_arns,
     Condition = { StringEquals = { "ec2:CreateAction" = "CreateImage" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Purpose", "PipelineBuildId", "FleetImageKind", "PipelineSanitized", "SourceCommit", "InputSHA256", "GuardHelperSHA256"] } } },
-    { Sid = "OnlyBuilderProfile", Effect = "Allow", Action = "iam:PassRole", Resource = aws_iam_role.fcvm_ami_builder.arn, Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } } },
+    { Sid = "OnlyBuilderProfile", Effect = "Allow", Action = "iam:PassRole", Resource = [aws_iam_role.fcvm_ami_builder.arn, aws_iam_role.fcvm_ami_renders_builder.arn], Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } } },
     { Sid = "FactoryImageRetention", Effect = "Allow", Action = ["ec2:DeregisterImage", "ec2:DeleteSnapshot"], Resource = local.fcvm_ami_image_arns,
     Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet", "ec2:ResourceTag/PipelineSanitized" = "true" } } },
-    { Sid = "NoOtherProfile", Effect = "Deny", Action = "iam:PassRole", NotResource = aws_iam_role.fcvm_ami_builder.arn },
+    { Sid = "NoOtherProfile", Effect = "Deny", Action = "iam:PassRole", NotResource = [aws_iam_role.fcvm_ami_builder.arn, aws_iam_role.fcvm_ami_renders_builder.arn] },
     # The fixed broker pins InstanceId from an immutable slot; workers never get this unscoped read.
     { Sid = "OwnCommandStatusBroker", Effect = "Allow", Action = "ssm:GetCommandInvocation", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.fcvm_ami_build_region } } },
     { Effect = "Allow", Action = "ssm:GetParameter", Resource = [aws_ssm_parameter.fcvm_ami_release.arn, aws_ssm_parameter.fcvm_ami_copies.arn,
-    "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}"] },
+      "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}",
+    "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}-renders"] },
     { Sid = "SanitizedFailureReason", Effect = "Allow", Action = "ssm:PutParameter", Resource = aws_ssm_parameter.fcvm_ami_failure.arn },
+    # The renders track's base and retention read its pointer; its failures go to its own record.
+    { Sid = "RendersRelease", Effect = "Allow", Action = "ssm:GetParameter", Resource = aws_ssm_parameter.fcvm_ami_renders_release.arn },
+    { Sid = "RendersFailureReason", Effect = "Allow", Action = "ssm:PutParameter", Resource = aws_ssm_parameter.fcvm_ami_renders_failure.arn },
     { Effect = "Deny", Action = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "s3:GetObject*", "sts:AssumeRole*", "iam:Create*", "iam:Put*", "iam:Attach*", "iam:Update*"], Resource = "*" }
   ] })
 }
@@ -604,6 +801,7 @@ resource "aws_iam_role_policy" "fcvm_ami_dispatch" {
     { Effect = "Allow", Action = ["ssm:GetParameter", "ssm:PutParameter", "ssm:GetParametersByPath"], Resource = local.fcvm_ami_state_arn },
     { Effect = "Allow", Action = ["codebuild:StartBuild", "codebuild:ListBuildsForProject"], Resource = aws_codebuild_project.fcvm_ami.arn },
     { Effect = "Allow", Action = ["codebuild:BatchGetBuilds", "codebuild:StopBuild"], Resource = aws_codebuild_project.fcvm_ami.arn },
+    { Sid = "RendersProject", Effect = "Allow", Action = ["codebuild:StartBuild", "codebuild:ListBuildsForProject", "codebuild:BatchGetBuilds", "codebuild:StopBuild"], Resource = aws_codebuild_project.fcvm_ami_renders.arn },
     { Effect = "Allow", Action = "sts:AssumeRole", Resource = [aws_iam_role.fcvm_ami_broker_fleet.arn, aws_iam_role.fcvm_ami_worker_fleet.arn] },
     { Effect = "Allow", Action = "sts:TagSession", Resource = aws_iam_role.fcvm_ami_worker_fleet.arn },
     { Sid = "RedriveOnlyTheFixedPublisher", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:fcvm-fleet-ami-publish" },
@@ -714,6 +912,8 @@ resource "aws_iam_role_policy" "fcvm_ami_publish" {
   role = aws_iam_role.fcvm_ami_publish.id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = "codebuild:BatchGetBuilds", Resource = aws_codebuild_project.fcvm_ami.arn },
+    { Sid = "RendersProjectBuilds", Effect = "Allow", Action = "codebuild:BatchGetBuilds", Resource = aws_codebuild_project.fcvm_ami_renders.arn },
+    { Sid = "RendersRequests", Effect = "Allow", Action = "ssm:PutParameter", Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.fcvm_ami_state_prefix}/renders/requests/*" },
     { Effect = "Allow", Action = "ssm:GetParameter", Resource = local.fcvm_ami_state_arn },
     { Effect = "Allow", Action = "ssm:PutParameter", Resource = ["arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.fcvm_ami_state_prefix}/requests/*", "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.fcvm_ami_state_prefix}/publications/*", "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.fcvm_ami_state_prefix}/gate"] },
     { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectVersionAttributes"], Resource = "${aws_s3_bucket.fcvm_ami_pipeline.arn}/runs/*" },
@@ -745,8 +945,15 @@ resource "aws_iam_role_policy" "fcvm_ami_publish_fleet" {
       Resource = "arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:spot-instances-request/*",
     Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = "fcvm-fleet-tile", "aws:RequestedRegion" = local.fcvm_ami_region } } },
     { Effect = "Allow", Action = ["ssm:GetParameter", "ssm:PutParameter"], Resource = [aws_ssm_parameter.fcvm_ami_release.arn, aws_ssm_parameter.fcvm_ami_copies.arn] },
+    # The renders track's publication: its pointer, the renders and Starts host templates (none until each class exists),
+    # and on a critical release both classes' hosts on an older image (publish.py retire_renders).
+    { Sid = "RendersRelease", Effect = "Allow", Action = ["ssm:GetParameter", "ssm:PutParameter"], Resource = aws_ssm_parameter.fcvm_ami_renders_release.arn },
+    { Sid = "RendersTemplates", Effect = "Allow", Action = ["ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:DeleteLaunchTemplateVersions"],
+    Resource = length(local.fcvm_ami_renders_templates) > 0 ? [for template in local.fcvm_ami_renders_templates : "arn:aws:ec2:${template.region}:${local.fcvm_fleet_account_id}:launch-template/${template.id}"] : ["arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:launch-template/none"] },
+    { Sid = "RetireOldRendersHosts", Effect = "Allow", Action = "ec2:TerminateInstances", Resource = "arn:aws:ec2:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:instance/*",
+    Condition = { StringEquals = { "ec2:ResourceTag/Purpose" = ["fcvm-fleet-renders", "fcvm-fleet-starts"], "ec2:ResourceTag/Fleet" = local.fcvm_fleet_stage.fleet, "ec2:InstanceType" = [local.fcvm_ami_renders_type, local.fcvm_fleet_starts_type], "aws:RequestedRegion" = local.fcvm_ami_region } } },
     # Read only: retention keeps prod's images (fcvm-fleet-prod-ci.tf). Only the prod release function writes it.
-    { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}" },
+    { Effect = "Allow", Action = "ssm:GetParameter", Resource = [for track in ["", "-renders"] : "arn:aws:ssm:${local.fcvm_ami_region}:${local.fcvm_fleet_account_id}:parameter${local.fcvm_prod_ami_release_parameter}${track}"] },
     { Sid      = "CopyPublishedImagesOnly", Effect = "Allow", Action = "ec2:CopyImage",
       Resource = local.fcvm_ami_release_image_arns,
     Condition = { StringEquals = { "aws:RequestedRegion" = local.fcvm_ami_release_regions } } },
@@ -858,4 +1065,28 @@ resource "aws_lambda_permission" "fcvm_ami_success" {
   function_name = aws_lambda_function.fcvm_ami_publish.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.fcvm_ami_success.arn
+}
+
+# The renders track's successful builds, to the same publisher, which sends them to their own publication by project.
+resource "aws_cloudwatch_event_rule" "fcvm_ami_renders_success" {
+  name = "fcvm-fleet-image-factory-renders-success"
+  event_pattern = jsonencode({ source = ["aws.codebuild"], "detail-type" = ["CodeBuild Build State Change"],
+  account = [data.aws_caller_identity.current.account_id], detail = { "build-status" = ["SUCCEEDED"], "project-name" = [local.fcvm_ami_renders_project] } })
+}
+
+resource "aws_cloudwatch_event_target" "fcvm_ami_renders_success" {
+  rule = aws_cloudwatch_event_rule.fcvm_ami_renders_success.name
+  arn  = aws_lambda_function.fcvm_ami_publish.arn
+  retry_policy {
+    maximum_event_age_in_seconds = 86400
+    maximum_retry_attempts       = 185
+  }
+}
+
+resource "aws_lambda_permission" "fcvm_ami_renders_success" {
+  statement_id  = "OnlyFactorySuccessfulRendersBuilds"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fcvm_ami_publish.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.fcvm_ami_renders_success.arn
 }

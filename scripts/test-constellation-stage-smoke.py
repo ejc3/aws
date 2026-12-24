@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """constellation-stage-smoke.tf: constellation's lights-stage smoke gets an Access service token that only the exact
-lights-stage hostname admits, held as secrets of constellation's main-only `cloudflare-deploy` environment, with no
-copy elsewhere."""
+lights-stage hostname admits, held as secrets of constellation's main-only `cloudflare-deploy` environment and, while
+Lights moves into dolphin-labs, of that repository's too (dolphin-labs-lights.tf), with no copy elsewhere."""
 import re
 import unittest
 from pathlib import Path
@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "constellation-stage-smoke.tf").read_text()
 STAGE = (ROOT / "workers-stage.tf").read_text()
+DOLPHIN = (ROOT / "dolphin-labs-lights.tf").read_text()
 EVERYTHING = "\n".join(path.read_text() for path in sorted(ROOT.glob("*.tf")))
 TOKEN = "cloudflare_zero_trust_access_service_token.lights_stage_smoke"
 POLICY = "cloudflare_zero_trust_access_policy.lights_stage_smoke.id"
@@ -64,7 +65,8 @@ class GitHubTests(unittest.TestCase):
             self.assertIn(ENV, sec)
             reference = f"{TOKEN}.{value}"
             self.assertRegex(sec, rf"(?m)^  plaintext_value\s*= {re.escape(reference)}$")
-            self.assertEqual(EVERYTHING.count(reference), 1)
+            # Here and in dolphin-labs' own main-only environment (scripts/test-dolphin-labs-lights.py), nowhere else.
+            self.assertEqual((TF.count(reference), DOLPHIN.count(reference), EVERYTHING.count(reference)), (1, 1, 2))
             self.assertIn("depends_on = [cloudflare_zero_trust_access_application.lights_stage_smoke]", sec)
         self.assertIn('"constellation"', re.search(r"workers_deploy_environments_ejc3 = toset\(\[[^\]]*\]\)", EVERYTHING).group(0))
 

@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "workers-stage-secrets.tf").read_text()
 SCRIPT = ROOT / "scripts" / "workers-stage-secrets.sh"
-SITES = ["colton-games", "imagine", "nest-step", "remote-claw"]
+SITES = ["colton-games", "family-identity", "imagine", "nest-step", "remote-claw"]
 # Kept in the Dolphin account (dolphin-labs-hq/dolphin-aws) and read there through OrganizationAccountAccessRole.
 DOLPHIN_SITES = ["dolphin-films", "dolphin-labs", "dolphin-maps"]
 DOLPHIN_ROLE = "arn:aws:iam::484888470752:role/OrganizationAccountAccessRole"
@@ -80,11 +80,14 @@ class FantasyAudTests(unittest.TestCase):
         self.assertIn("block_public_policy = true", pol)
         self.assertNotRegex(code(FANTASY_TF), r"dev_server|nextjs_dev|sts:AssumeRole")
 
-    def test_the_value_is_the_hostname_applications_aud_and_nothing_else(self):
+    def test_the_values_are_the_hostname_applications_aud_and_the_sync_switches_key(self):
         ver = block(FANTASY_TF, 'resource "aws_secretsmanager_secret_version"', "dolphin_labs_stage_terraform")
         self.assertIn("secret_id = aws_secretsmanager_secret.dolphin_labs_stage_terraform.id", ver)
         names = re.findall(r"^\s+([A-Z][A-Z0-9_]*)\s+=\s+(.+)$", ver, re.M)
-        self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud")])
+        self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud"),
+                                 # The key of the sync's switches (dolphin-sync-config.tf).
+                                 ("SYNC_CONFIG_SECRET", 'random_password.dolphin_sync_config["staging"].result')])
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.dolphin_labs_stage_terraform]", ver)
         # Not the shared Worker-native application: hostname-level Access wins on the Worker's own hostname.
         self.assertNotIn("cloudflare_zero_trust_access_application.workers_stage.aud", code(FANTASY_TF))
         # The precondition ties it to the application on the Worker's own hostname.
@@ -166,7 +169,7 @@ class LoaderTests(unittest.TestCase):
     MANAGED = {"MODERATION_AWS_ACCESS_KEY_ID": "AKIAFAKEMODERATION01", "MODERATION_AWS_SECRET_ACCESS_KEY": "moderation-secret-0123",
                "MODERATION_AWS_REGION": "us-west-1", "MODERATION_TEXT_REGION": "us-west-2"}
 
-    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience"}
+    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience", "SYNC_CONFIG_SECRET": "test-sync-config-key"}
     DEFAULT = object()
 
     def run_loader(self, *args, stage_json=None, managed_json=DEFAULT, **extra_env):
@@ -219,6 +222,65 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("has no value yet", out)
         self.assertIn("ResourceNotFoundException", out)  # AWS's own reason is shown
         self.assertFalse(self.log.exists())
+
+    def test_family_identity_takes_its_signing_key_and_nothing_else(self):
+        key = {"kid": "example", "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}
+        whole = {"AWS_FEDERATION_SIGNING_KEYS": json.dumps([key])}
+        account = "parent-" + "a1" * 16 + "@family-smoke.invalid SAMPTE23SAMPTE23"
+        accounts = account + "\n" + account.replace("parent", "other").replace("a1", "b2")
+        for bad, why in (
+            ({**whole, "SERVICE": "on"}, "nothing else"),
+            ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
+            ({"SERVICE": "on"}, "nothing else"),
+            ({"APP_TOKEN_KEY": "example:" + "0" * 64}, "nothing else"),
+            ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 63}, "not a name and an Ed25519 seed"),
+            ({**whole, "APP_TOKEN_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "COPIES_SIGNING_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 64 + ":" + "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "CHECK_ACCOUNTS": account}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": f"{account}\n{account}\n{account}"}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": accounts.replace("family-smoke.invalid", "example.com")}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": accounts.replace("SAMPTE23", "SAMPLE01")}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "REVIEW_ADDRESS": "example"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com a+second@example.com a+second@example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com, a+second@example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com  a+second@example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.invalid a+second@example.invalid"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@192.0.2.1 a+second@192.0.2.1"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com b@example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com a@example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com a+second@example.net"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": f"{'a' * 60}@example.com {'a' * 60}+second@example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": account.split()[0]}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@b..com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@family-smoke.example.com"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@192.0.2.1"}, "not one address that mail can reach"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
+        ):
+            r, out = self.run_loader("family-identity", stage_json=json.dumps(bad))
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn(why, out)
+            self.assertNotIn("a1a1", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+        seed = "example:" + "ab" * 32
+        checks = {"CHECK_ACCOUNTS": accounts, "REVIEW_ADDRESS": "abab@example.com"}
+        for more in (
+            {"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed},
+            checks, {"APP_TOKEN_KEY": seed, **checks}, {"REVIEW_ADDRESS": "abab@example.com abab+second@example.com"},
+            {"REVIEW_ADDRESS": "abab+x@example.com abab+x-second@example.com"},
+        ):
+            r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, **more}))
+            self.assertEqual(r.returncode, 0, out)
+            self.assertEqual(json.loads(self.stdin.read_text()), {**whole, **more})
+            for shown in ("abab", "a1a1", "SAMPTE23"):
+                self.assertNotIn(shown, out)
+        r, out = self.run_loader("family-identity", stage_json=json.dumps(whole))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), whole)
+        self.assertIn("secret bulk --name family-identity-stage", self.log.read_text())
+        self.assertNotIn("private-part-0123456789", out)
 
     def test_the_site_argument_is_validated(self):
         for bad in ("../x", "Imagine", "a b", "x;rm", ""):
@@ -273,7 +335,8 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(len(reads), 1, self.aws_calls())
         self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=- DEFAULT=-", reads[0])  # read in the Dolphin account
         self.assertIn("secret bulk --name dolphin-labs-stage", self.log.read_text())
-        self.assertNotIn("test-fantasy-audience", out)
+        for value in self.FANTASY.values():
+            self.assertNotIn(value, out)
         stage = SCRIPT.read_text()
         self.assertIn("dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;", stage)
 
@@ -285,7 +348,7 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}),
                                  managed_json=json.dumps({"OTHER_NAME": "x-0123456789"}))
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("missing required names: FANTASY_ACCESS_AUD", out)
+        self.assertIn("missing required names: FANTASY_ACCESS_AUD, SYNC_CONFIG_SECRET", out)
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}), managed_json=None)
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("workers-stage/dolphin-labs/terraform", out)
@@ -402,6 +465,28 @@ class LoaderTests(unittest.TestCase):
                                  managed_json=None)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("FAMILY_SITE_URL is a var", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    LIGHTS_MCP = {**{k: v for k, v in FAMILY_MCP.items() if k.startswith("ACCESS_")},
+                  "LIGHTS_SITE": "https://site.example", "LIGHTS_SERVICE_SECRET": "test-lights-service-0123"}
+
+    def test_lights_mcp_loads_its_own_container_alone_and_refuses_a_missing_name(self):
+        r, out = self.run_loader("lights-mcp", stage_json=json.dumps(self.LIGHTS_MCP), managed_json=None)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), self.LIGHTS_MCP)
+        self.assertIn("secret bulk --name lights-mcp-stage", self.log.read_text())
+        # Not the site's: no shared credential, no second container, no other account.
+        self.assertFalse([c for c in self.aws_calls() if "assume-role" in c or "/terraform" in c or "browserbase" in c])
+        for secret in ("test-client-secret-0123", "test-lights-service-0123"):
+            self.assertNotIn(secret, out)
+            self.assertNotIn(secret, self.log.read_text())
+        self.log.unlink()
+        self.assertEqual(len(self.LIGHTS_MCP), 8)
+        for name in sorted(self.LIGHTS_MCP):
+            partial = {k: v for k, v in self.LIGHTS_MCP.items() if k != name}
+            r, out = self.run_loader("lights-mcp", stage_json=json.dumps(partial), managed_json=None)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("missing required names: " + name, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_other_sites_never_assume_a_role(self):

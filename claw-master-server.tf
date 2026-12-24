@@ -52,8 +52,8 @@ variable "enable_claw_master_server" {
 }
 
 locals {
-  claw_master_tag            = "claw-master-9f49732"
-  claw_master_sha256_aarch64 = "bb92724c95fda80ece1a9fbbe621b369b87a2f6b061dfcfb93c7764a56d24f5c"
+  claw_master_tag            = "claw-master-97e1c69"
+  claw_master_sha256_aarch64 = "880a41701881772a14f83553ad15926c88e984c4bede3f89d9dc39e715db14d9"
 
   # CloudWatch agent: receives the proxy's OTLP metrics on loopback and ships them (and the log file) to
   # CloudWatch. Pinned by version and sha256 like cloudflared; the versioned S3 path is the same file as
@@ -95,11 +95,11 @@ locals {
   # and the running server picks it up within about two minutes, with no restart.
   # first_days = D holds the reserve only for the first D days after each weekly reset; in the rest of the week the
   # pool may use what is left (ejc3/CLIProxyAPI#54). owner = NAME lets requests from the Claude account labelled NAME
-  # (the account-label file) use the subscription first, through its reserve. Colin's and Connor's main subscriptions
-  # are theirs alone for the first 5 days of each week (owner, 2026-12-12). Keys are exact profile names: a renewal
-  # under a new name needs its entry moved.
+  # (the account-label file) use the subscription first, through its reserve. Connor has his main subscription to
+  # himself for the first five days of each week. Move its entry when a renewal changes the profile name.
+  # No entry is needed for limit resets: while a subscription has a weekly one banked, claw-master lifts its reserve
+  # (ejc3/CLIProxyAPI#57) and uses it up before the others, moving conversations onto it (#58).
   claw_master_profile_reserve = {
-    "claude-colin-renewed-20261213"  = { reserve = 100, first_days = 5, owner = "colin" }
     "claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }
     "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
   }

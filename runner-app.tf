@@ -32,9 +32,10 @@ locals {
     # validations and its production releases (its PRIORITY_RUNNER_SIZE variable). A runner of
     # this size carries `lp` alone, and the controller launches for it first (PRIORITY_SIZES).
     lp = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
-    # One more size is not listed here: `sq`, `s` in the `lq` lane, for that lane's jobs that use a core or two. The
-    # controller derives it from `s` (app_runner.py SMALL_PRIORITY_SIZE), as it derives `prod-l` from `l`, so the
-    # Lambda environment does not carry another type list (GITHUB-RUNNERS.md, Pattern C).
+    # Two more sizes are not listed here: `sq`, `s` in the `lq` lane, for that lane's jobs that use a core or two, and
+    # `sp`, `s` with `lp`'s rank, for the merge queue's tick. The controller derives both from `s` (app_runner.py
+    # SMALL_PRIORITY_SIZE, SMALL_FIRST_SIZE), as it derives `prod-l` from `l`, so the Lambda environment does not carry
+    # another type list (GITHUB-RUNNERS.md, Pattern C).
     m = ["c7a.4xlarge", "c7i.4xlarge", "c8i.4xlarge", "c6a.4xlarge", "c6i.4xlarge"]
     s = ["c7a.2xlarge", "c7i.2xlarge", "c8i.2xlarge", "c6a.2xlarge", "c6i.2xlarge"]
   }
@@ -431,8 +432,12 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid    = "ResolveUbuntuImage"
         Effect = "Allow"
         Action = "ssm:GetParameter"
-        # Canonical's public parameter names a different AMI in each region: each runner region's own.
-        Resource = [for r in local.runner_app_regions : "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"]
+        # Canonical's public parameter names a different AMI in each region: each runner region's own
+        # (amd64 for x86 VMs, arm64 for dolphin-labs' opt-in bare-metal KVM lane).
+        Resource = flatten([for r in local.runner_app_regions : [
+          "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id",
+          "arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id",
+        ]])
       },
       {
         # Describe calls take no resource ARN, so the region is the bound: the runner regions, and no other.
@@ -579,6 +584,14 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Resource = aws_dynamodb_table.runner_app_claims[0].arn
       },
       {
+        # The sweep hands each open job to a delivery of its own (app_runner.py, "open jobs"): the deliveries' function
+        # invokes itself, one level deep, and nothing else. By name: a reference would be a cycle.
+        Sid      = "HandJobsToDeliveries"
+        Effect   = "Allow"
+        Action   = "lambda:InvokeFunction"
+        Resource = "arn:aws:lambda:us-west-1:${data.aws_caller_identity.current.account_id}:function:github-app-runner"
+      },
+      {
         # Jobs lost with a reclaimed spot host (app_runner.py, "spot reruns"): one record per logical job, created and
         # moved between states only by conditional writes, so a job is rerun at most once.
         Sid      = "SpotReruns"
@@ -589,7 +602,9 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
       {
         # The budget buckets (app_runner.py update_bucket): a consistent read, then a write conditional on the version.
         # The same table keeps the group wait, where each repo's queue scan stopped (scan/<repo>), the pools that
-        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>).
+        # recently refused capacity (pools/refused) and the jobs the last reconcile left waiting for the tick (queue/<repo>),
+        # and the runs the tick need not read again (quiet/<repo>), when the reconcile last read each run (runs/<repo>), and the
+        # switch between the list of open jobs and the tick (switch/open-jobs), which only a person writes.
         Sid      = "BudgetBuckets"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
@@ -645,6 +660,7 @@ locals {
     DOLPHIN_POOL_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_linux[0].id : "0"
     DOLPHIN_POOL_REPOS    = jsonencode(local.dolphin_runner_pool_repos)
     DOLPHIN_PROD_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_production[0].id : "0"
+    DOLPHIN_KVM_MAX       = tostring(var.dolphin_fcvm_kvm_max_runners)
 
     # The budget buckets (locals above): one item per group in BUDGET_TABLE.
     BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name
@@ -671,9 +687,18 @@ resource "aws_lambda_function" "runner_app" {
   # listing would run out. 256 MB also doubles the CPU share, which shortens every round.
   memory_size = 256
 
-  # Dedicated delivery slot (#1258): one webhook delivery at a time, never blocked by the
-  # 2-minute reconcile (25-70s) or 1-minute tick (15-29s), which run in runner_app_reconcile.
-  reserved_concurrent_executions = 1
+  # Webhook deliveries only (#1258): the 2-minute reconcile and 1-minute tick run in runner_app_reconcile.
+  # Ten at a time (#1401). At one, on 2026-12-19 the function was busy up to 56 s of a minute, throttled 1,800 to
+  # 4,700 times an hour and dropped 25 to 79 deliveries an hour at the 300-second event age, with up to 156 deliveries
+  # arriving in a minute (65 at the 99th percentile) and a launch taking about 6 s (90th percentile). Ten covers that
+  # 99th-percentile minute with every delivery a launch (65 x 6 s / 60 s = 6.5). A job's claim stops two deliveries
+  # launching for one job, and the decision lock (app_runner.py, decision_lock) serializes each cap scope's decisions,
+  # so the caps hold as they did at one; the launches, and the scopes, overlap. The dolphin budget group is one scope,
+  # so its decisions (claims, the caps, the bucket; no EC2 listing outside the production and KVM lanes, and GitHub only
+  # when the job's record is over 5 s old) still go one at a time, and its waiters hold slots: each delivery logs its
+  # wait and hold ("decision lock"), and a wait that runs out of time is counted as LaunchRefusals Reason=decision-lock.
+  # Ten also bounds the EC2 and GitHub calls in flight.
+  reserved_concurrent_executions = 10
 
   environment {
     variables = local.runner_app_env
@@ -740,7 +765,8 @@ resource "aws_lambda_function" "runner_app" {
 # and IAM role with its own reserved_concurrent_executions = 1, so 25-70s reconciles and 15-29s
 # ticks no longer throttle GitHub webhook deliveries into the 300s AsyncEventsDropped cliff.
 # Per-job conditional claims in CLAIMS_TABLE (and PROD_LANE_CLAIM for the single production lane)
-# prevent duplicate launches across the two functions.
+# prevent duplicate launches across the two functions, and the decision lock (app_runner.py,
+# decision_lock) keeps their decisions and the deliveries' from passing a cap together.
 resource "aws_lambda_function" "runner_app_reconcile" {
   count            = var.enable_github_runner ? 1 : 0
   filename         = data.archive_file.runner_app.output_path
@@ -765,6 +791,10 @@ resource "aws_lambda_function" "runner_app_reconcile" {
 
 # Deliveries arrive asynchronously from the front. No retry after an error: a retry after a
 # launch could double it, and the one-minute tick and two-minute reconcile cover anything dropped.
+# maximum_retry_attempts governs function errors only: Lambda already retries a THROTTLED event,
+# with backoff, until it is maximum_event_age_in_seconds old (#1401's drops were events that aged
+# out that way). 300 s stays: by then the one-minute tick has run five times, and a longer age would
+# only slow github-app-runner-delivery-drops.
 resource "aws_lambda_function_event_invoke_config" "runner_app" {
   count                        = var.enable_github_runner ? 1 : 0
   function_name                = aws_lambda_function.runner_app[0].function_name
@@ -828,6 +858,25 @@ resource "aws_lambda_permission" "runner_app_tick" {
   source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn
 }
 
+# The sweep (app_runner.py, "open jobs"): every minute, a machine for each open job that is short of one. It runs among the
+# deliveries, so that a long reconcile cannot hold it up. The list of open jobs decides unless its switch is off, and then
+# the tick above does: whichever is not in charge returns at once.
+resource "aws_cloudwatch_event_target" "runner_app_sweep" {
+  count = var.enable_github_runner ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.runner_app_tick[0].name
+  arn   = aws_lambda_function.runner_app[0].arn
+  input = jsonencode({ sweep = true })
+}
+
+resource "aws_lambda_permission" "runner_app_sweep" {
+  count         = var.enable_github_runner ? 1 : 0
+  statement_id  = "AllowEventBridgeSweep"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.runner_app[0].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.runner_app_tick[0].arn
+}
+
 # ============================================ alarms
 # The alarms that mean a pool's jobs are waiting or its launcher has stopped also go to the Dolphin account's
 # dolphin-alerts topic (#1261): dolphin-aws's router (alerts-github.tf) opens one GitHub issue per alarm in
@@ -844,7 +893,10 @@ locals {
   runner_stall_alarm_arns = var.enable_github_runner ? concat(
     [for a in [aws_cloudwatch_metric_alarm.app_runner_reconcile_silent, aws_cloudwatch_metric_alarm.app_runner_spot_quota,
       aws_cloudwatch_metric_alarm.app_runner_spot_usage, aws_cloudwatch_metric_alarm.app_runner_backstop_waiting,
-    aws_cloudwatch_metric_alarm.app_runner_tick_silent] : a[0].arn],
+      aws_cloudwatch_metric_alarm.app_runner_tick_silent, aws_cloudwatch_metric_alarm.app_runner_lq_starved,
+      aws_cloudwatch_metric_alarm.app_runner_waiting_with_room,
+    aws_cloudwatch_metric_alarm.app_runner_decision_lock, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
+    [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
     [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
     aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
   ) : []
@@ -1033,6 +1085,30 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_spot_quota" {
   treat_missing_data  = "notBreaching"
 }
 
+# Decisions that gave up waiting for the decision lock (app_runner.py LOCK_MAX_WAIT_SECONDS, #1404): 10 or more in five
+# minutes, counting the deliveries, the reconcile and the tick. Each is a job left to the tick, which launches only a few
+# a minute. A few refusals are normal: from 2026-12-21 00:00Z to 12-22 11:00Z the metric was above 0 in 16 of 35 hours
+# and never above 5 in five minutes. The threshold rests on ONE burst: at 11:20Z on 12-22, 43 `lq` jobs brought 21
+# refusals and more than half of the jobs waited over 5 minutes, for some of that time with room in the pool. It will fire
+# on most such bursts until a decision holds the lock for less (#1465); measure it again then. It does not see the smaller
+# cases of 09:40 and 10:50 that day (3 refusals each): a count that low is also reached when nobody waits long.
+resource "aws_cloudwatch_metric_alarm" "app_runner_decision_lock" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-decision-lock"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  threshold           = 10
+  alarm_description   = "10 or more app runner launch decisions in five minutes gave up waiting for the decision lock (LaunchRefusals Reason=decision-lock), so their jobs wait for the tick. See #1465."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LaunchRefusals"
+  dimensions          = { Reason = "decision-lock" }
+  statistic           = "Sum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
 # A runner region that refused a launch outright (an authorization, an image: Reason=fallback-refused), which the launch
 # fell back from, in two five-minute periods running. Jobs still run in the next region, so nothing queues and the
 # stall alarms stay quiet; but no later round fixes it, and every launch pays the refused call first. Read the
@@ -1134,12 +1210,63 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_runner_vcpus_per_repo" {
   treat_missing_data  = "notBreaching"
 }
 
+# Dedicated backstop for dolphin-labs-hq/dolphin-labs' opt-in bare-metal arm64 KVM lane (ejc3/aws#1380):
+# capped independently of the x86 VM pool so metal bursts cannot starve ejc3/fcvm or regional Spot quotas.
+resource "aws_cloudwatch_metric_alarm" "too_many_app_kvm_runners" {
+  count               = var.enable_github_runner && var.dolphin_fcvm_kvm_max_runners > 0 ? 1 : 0
+  alarm_name          = "too-many-app-kvm-runners-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3 # 15 minutes
+  threshold           = var.dolphin_fcvm_kvm_max_runners
+  alarm_description   = "More dolphin-labs-hq/dolphin-labs bare-metal KVM runners than its cap of ${var.dolphin_fcvm_kvm_max_runners}, for 15+ minutes - the controller is over-launching"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+  ok_actions          = [aws_sns_topic.cost_alerts.arn]
+  namespace           = "GitHubAppRunner"
+  metric_name         = "LiveKvmRunners"
+  dimensions          = { Repo = "dolphin-labs-hq/dolphin-labs" }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
 # Per runner label: a queued job of ours has waited more than 30 minutes with no host (issue #991: a dolphin `l` job
 # waited from 16:04 to 19:59 and nothing said so). The controller publishes OldestQueuedSeconds per label on every
 # reconcile, from its own queue scan, so this needs nothing in GitHub Actions to run. The repos sharing a label (the
 # dolphin repos) share one series. A scan can take a few rounds to come back to a job deep in a long queue
 # (app_runner.py queued_jobs), so one breaching 5-minute period in the last 30 minutes raises it, and it clears only
 # after 30 minutes without one. Missing data is the reconcile-silent alarm's to report.
+# Each Mac runner down for 30 minutes (#1318, #1363): offline, or gone from the organization's runner list. The Macs are
+# the organization's own runners and nothing here launches them, but the reconcile publishes MacRunnerOnline {Runner}
+# (1 or 0) every round for each Mac runner in that list (GITHUB-RUNNERS.md "Mac pool metrics"). Nothing read it until
+# #1362: on 2026-12-10 every Mac dropped off and macbook-kidsports-1 stayed offline 3.7 days, found only when a job sat
+# queued (#1361). One alarm per runner the pool expects, so the alert names the Mac, and missing data breaches: a runner
+# deregistered or re-registered under another name publishes nothing, which the count of offline runners (#1362's alarm,
+# which this replaces) could not see. Maximum below 1 in every five minutes of half an hour, so a runner restarting or a
+# VM rebooting does not fire it. A round that cannot read the list publishes nothing either, so a long read failure fires
+# every runner's alarm (reconcile-silent covers a reconcile that stopped). local.mac_runners is the runners
+# scripts/simulator-listeners.sh manages labels for (scripts/test-app-runner.py keeps them equal).
+locals {
+  mac_runners = ["mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "macrun-unit-17", "air-1"]
+}
+
+resource "aws_cloudwatch_metric_alarm" "mac_runner_down" {
+  for_each            = var.enable_github_runner ? toset(local.mac_runners) : toset([])
+  alarm_name          = "github-mac-runner-down-${each.key}"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 6
+  datapoints_to_alarm = 6
+  threshold           = 1
+  alarm_description   = "Mac runner ${each.key} has been offline, or missing from dolphin-labs-hq's runner list, for 30 minutes (GitHubAppRunner MacRunnerOnline). Check its host: the tunnel, the Tart VM, the runner service, a full disk, or a re-registration under another name."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "MacRunnerOnline"
+  dimensions          = { Runner = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "breaching"
+}
+
 resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])
   alarm_name          = "github-app-runner-queued-too-long-${each.key}"
@@ -1153,6 +1280,49 @@ resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {
   namespace           = "GitHubAppRunner"
   metric_name         = "OldestQueuedSeconds"
   dimensions          = { Label = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# An `lq` (landing/merge-queue priority) job waited more than 5 minutes while the dolphin pool was under its cap
+# (#1435, #1438). Unlike queued-too-long (30 m, fires under sustained caps too), this pages only when capacity is
+# available and an `lq` job is still uncovered.
+resource "aws_cloudwatch_metric_alarm" "app_runner_lq_starved" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-lq-starved-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 5 * 60
+  alarm_description   = "A queued [self-hosted, dolphin, lq] job has waited more than 5 minutes while the dolphin pool is under its cap (#1435)."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "OldestUncappedLqQueuedSeconds"
+  dimensions          = { Label = "dolphin" }
+  statistic           = "Maximum"
+  period              = 300
+  treat_missing_data  = "notBreaching"
+}
+
+# Any job of the Dolphin pool, not only `lq`, that has waited more than 5 minutes, counted from when it was queued or, if
+# later, the pool was last full. The sweep measures it (WaitingWithRoomSeconds) every minute from the list of open jobs, for
+# jobs that GitHub said are queued within the last 5 minutes, and not for those that wait for the production or KVM lane. A
+# job with a machine on its way counts too: another job may take that machine.
+resource "aws_cloudwatch_metric_alarm" "app_runner_waiting_with_room" {
+  count               = var.enable_github_runner ? 1 : 0
+  alarm_name          = "github-app-runner-waiting-with-room-dolphin"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 5 * 60
+  alarm_description   = "A [self-hosted, dolphin, ...] job has been queued for more than 5 minutes with room in the pool. Read the github-app-runner log for 'with room in the pool', which names the job."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "WaitingWithRoomSeconds"
+  dimensions          = { Label = "dolphin" }
   statistic           = "Maximum"
   period              = 300
   treat_missing_data  = "notBreaching"
@@ -1509,6 +1679,17 @@ variable "enable_dolphin_runner_pool" {
   default     = true
 }
 
+variable "dolphin_fcvm_kvm_max_runners" {
+  description = "Maximum concurrent bare-metal arm64 KVM runners for dolphin-labs-hq/dolphin-labs (0 disables the KVM lane)"
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.dolphin_fcvm_kvm_max_runners >= 0 && var.dolphin_fcvm_kvm_max_runners <= 4 && floor(var.dolphin_fcvm_kvm_max_runners) == var.dolphin_fcvm_kvm_max_runners
+    error_message = "dolphin_fcvm_kvm_max_runners must be an integer between 0 and 4 so it cannot starve ejc3/fcvm or breach regional Spot vCPU quotas."
+  }
+}
+
 variable "enable_dolphin_runner_pool_expansion" {
   description = "Add Dolphin Business and Cloud to the organization Linux runner pool after selecting both in the runners App installation"
   type        = bool
@@ -1688,8 +1869,9 @@ resource "github_actions_runner_group" "dolphin_production" {
   }
 }
 
-# The Mac signing runner (scripts/mac-vm-setup.sh air-ci, air-sign-1; dolphin-labs#1891): the one runner whose VM keeps
-# the build keychain. Only dolphin-labs' TestFlight uploads on main reach it, so a pull request's job, or a branch's copy
+# The Mac signing runner's group (dolphin-labs#1891): the one runner whose VM would keep the build keychain. Empty since
+# 2026-12-14, when the Air's air-sign-1 was retired for the light-jobs pool (scripts/mac-vm-setup.sh air-ci); kept for a
+# signing VM cloned fresh later (ejc3/aws#1349). Only dolphin-labs' TestFlight uploads on main reach it, so a pull request's job, or a branch's copy
 # of a workflow that names its label, gets no runner. A new signing workflow is added here and to dolphin-labs'
 # web/__tests__/ciSigningRunners.test.ts in step.
 resource "github_actions_runner_group" "dolphin_mac_signing" {

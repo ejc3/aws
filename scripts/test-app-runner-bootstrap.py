@@ -117,7 +117,7 @@ class BootstrapTests(unittest.TestCase):
             for directory in (runner / "bin", commands, modules, etc / "sudoers.d", etc / "apt" / "apt.conf.d",
                               etc / "github-app-runner"):
                 directory.mkdir(parents=True)
-            (runner / ".runner-version").write_text("2.337.0\n")
+            (runner / ".runner-version").write_text("2.338.2\n")
             (etc / "github-app-runner" / "path").write_text("/opt/dev-tools/bin\n")
             (etc / "github-app-runner" / "env").write_text(
                 "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/dolphin-ci-agent/hooks/job-started.sh\n"

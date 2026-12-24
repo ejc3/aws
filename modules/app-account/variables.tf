@@ -74,6 +74,22 @@ variable "recovery" {
     error_message = "A recovery DynamoDB replica must name one table, without wildcards."
   }
 }
+variable "second_region_tables" {
+  type = object({
+    region = string
+    names  = list(string)
+  })
+  default     = null
+  description = "DynamoDB tables this account may have in one other Region, by name, for an account without a recovery Region. Nothing else is allowed there."
+  validation {
+    condition     = var.second_region_tables == null ? true : var.second_region_tables.region != var.region && length(var.second_region_tables.names) > 0 && alltrue([for n in var.second_region_tables.names : can(regex("^[a-z][a-z0-9-]{2,62}$", n))])
+    error_message = "Name another Region and at least one table there, without wildcards."
+  }
+  validation {
+    condition     = var.second_region_tables == null || var.recovery == null
+    error_message = "An account with a recovery Region admits its tables there through recovery."
+  }
+}
 variable "monthly_budget_usd" {
   type    = number
   default = null
@@ -90,8 +106,8 @@ variable "budget_email" {
 
 # The app's staging host (optional): a remote-managed tunnel to its task, one hostname, and Access.
 # On the host: login_path is behind Access (a native app's sign-in); api_path_regex goes to the API
-# with no Access (the API checks its own tokens); with zero_port, everything else goes to zero-cache;
-# without, everything else is a 404. A path not named is never reachable.
+# with no Access (the API checks its own tokens); with zero_port, the sync connection goes to zero-cache
+# (sync_path_regex, stage.tf). Everything else is a 404: a path not named is never reachable.
 variable "stage" {
   type = object({
     cloudflare_account_id = string
@@ -102,8 +118,10 @@ variable "stage" {
     idp_ids               = list(string)
     api_port              = number
     zero_port             = optional(number)
-    login_path            = string
-    api_path_regex        = string
+    # An address of zero-cache's own, with a tunnel and a connector of its own (stage-sync.tf).
+    sync_hostname  = optional(string)
+    login_path     = string
+    api_path_regex = string
     # Who may sign in at login_path: existing Access policies (e.g. the family allowlist).
     login_policy_ids = list(string)
     # Audience of a separate staging site, for the app to verify at its own token exchange.
@@ -115,6 +133,10 @@ variable "stage" {
     # no metacharacter can make it miss while the API's bypass rule still matches.
     condition     = var.stage == null || can(regex("^/[A-Za-z0-9/_-]+$", var.stage.login_path))
     error_message = "stage.login_path is a plain path: /, letters, digits, _ and -."
+  }
+  validation {
+    condition     = try(var.stage.sync_hostname, null) == null ? true : var.stage.zero_port != null && var.stage.sync_hostname != var.stage.hostname
+    error_message = "stage.sync_hostname is an address of its own, for an app that has a zero_port."
   }
 }
 

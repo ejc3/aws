@@ -63,7 +63,7 @@ def load(networks=NETWORKS):
             return T.Hooked(ec2s[region_name])
         if name == "ssm":
             return T.Hooked(ssms[region_name])
-        return T.Hooked({"secretsmanager": secrets, "dynamodb": dynamo, "cloudwatch": cw}[name])
+        return T.Hooked({"secretsmanager": secrets, "dynamodb": dynamo, "cloudwatch": cw, "lambda": T.FakeLambda()}[name])
 
     fake_boto3 = types.ModuleType("boto3")
     fake_boto3.client = client
@@ -295,7 +295,7 @@ class FleetReadTests(Base):
 class ControlPlaneTests(Base):
     def test_the_control_plane_clients_are_us_west_1_and_ec2_is_every_runner_region(self):
         mod, _, _, _, made = load()
-        for service in ("secretsmanager", "dynamodb", "cloudwatch"):
+        for service in ("secretsmanager", "dynamodb", "cloudwatch", "lambda"):
             self.assertEqual({r for n, r in made if n == service}, {WEST}, service)
         self.assertEqual({r for n, r in made if n == "ec2"}, {OHIO, WEST})
         # SSM outside us-west-1 only for Canonical's public image parameter.
@@ -333,8 +333,9 @@ class TerraformTests(unittest.TestCase):
     INSTANCE = block(APP_TF, 'resource "aws_iam_role_policy" "runner_app_instance"')
 
     def statement(self, sid):
-        return self.POLICY.split(f'Sid      = "{sid}"', 1)[1].split("\n      },", 1)[0] if f'Sid      = "{sid}"' in self.POLICY \
-            else self.POLICY.split(f'Sid       = "{sid}"', 1)[1].split("\n      },", 1)[0]
+        match = re.search(rf'Sid\s+=\s+"{re.escape(sid)}"(.*?)\n      \}},', self.POLICY, re.S)
+        self.assertIsNotNone(match, sid)
+        return match.group(1)
 
     def test_ohio_first_then_us_west_1_each_with_its_app_runner_network(self):
         regions = json.loads(re.search(r"\n  runner_app_regions = (\[[^\]]*\])\n", APP_TF).group(1))
@@ -384,8 +385,11 @@ class TerraformTests(unittest.TestCase):
         self.assertIn('Resource = "arn:aws:ssm:us-west-1:', self.statement("DeleteBrokeredCredentialOnly"))
         for line in re.findall(r"arn:aws:(?:logs|ssm):[^:]*:", self.POLICY + self.INSTANCE):
             self.assertIn(line, ("arn:aws:logs:us-west-1:", "arn:aws:ssm:us-west-1:", "arn:aws:ssm:${r}:"), line)
-        # The only per-region SSM read is Canonical's public parameter.
-        self.assertIn('[for r in local.runner_app_regions : "arn:aws:ssm:${r}::parameter/aws/service/canonical/', self.POLICY)
+        # The only per-region SSM reads are Canonical's public Ubuntu 24.04 parameters (amd64 and arm64).
+        resolve = self.statement("ResolveUbuntuImage")
+        self.assertIn("for r in local.runner_app_regions", resolve)
+        self.assertIn('"arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"', resolve)
+        self.assertIn('"arn:aws:ssm:${r}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"', resolve)
         # The host's own role: its credential is read in us-west-1, and only by the ARN of the instance asking.
         self.assertNotIn("${r}", self.INSTANCE)
         self.assertIn('"ssm:resourceTag/InstanceArn" = "$${ec2:SourceInstanceARN}"', self.INSTANCE)

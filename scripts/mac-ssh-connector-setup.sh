@@ -23,8 +23,9 @@
 #     STDIN only: never an argument, never written on fcvm-arm or here. On the Mac it belongs to the account every
 #     client logs in as, so any client can read it: a connector run with it can only take this tunnel's traffic and
 #     break connections, never get in (Access still gates every request) nor pass for the Mac (clients pin its host key)
-#   * the LaunchAgent com.ccgames.<alias>-ssh.cloudflared: `cloudflared tunnel --no-autoupdate run --token-file ...`,
-#     started at login and restarted by launchd when it drops
+#   * the LaunchAgent com.ccgames.<alias>-ssh.cloudflared: `cloudflared tunnel --no-autoupdate --protocol http2 run
+#     --token-file ...`, started at login and restarted by launchd when it drops. HTTP/2 over TCP, not QUIC: on the
+#     MacBook's Wi-Fi QUIC kept timing out in bursts (up to ~15 reconnects an hour) while TCP stayed up
 #   * a managed block in ~/.ssh/authorized_keys with each client's ~/.ssh/to-<alias>.pub, read from the clients' boxes
 #     (fcvm-arm over ssh, each nextjs-ct account's own file over its own SSM Run Command) and kept only if it is exactly
 #     one `ssh-ed25519 <blob>`; every other line is kept, and a line elsewhere for one of those keys (the bootstrap
@@ -301,7 +302,7 @@ cat > "\$PLIST.new" <<PL
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array>
-    <string>\$HOME/.local/bin/cloudflared</string><string>tunnel</string><string>--no-autoupdate</string>
+    <string>\$HOME/.local/bin/cloudflared</string><string>tunnel</string><string>--no-autoupdate</string><string>--protocol</string><string>http2</string>
     <string>run</string><string>--token-file</string><string>\$HOME/$TOKEN_FILE</string>
   </array>
   <key>RunAtLoad</key><true/>

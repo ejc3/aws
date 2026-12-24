@@ -80,11 +80,25 @@ PLIST
   fi
 }
 
+# The owner's Claude Code hook that answers Bash approval prompts. mac-setup.sh sends the script to the owner's Macs only.
+# The Command Line Tools' own python3 first: /usr/bin/python3 is a stub that fails while the selected Xcode's licence is
+# not accepted (the Air).
+allow_bash_hook() {
+  [[ -f $src/claude-allow-bash-hook.py ]] || return 0
+  local python=/Library/Developer/CommandLineTools/usr/bin/python3
+  [[ -x $python ]] || python=/usr/bin/python3
+  "$python" -I "$src/claude-allow-bash-hook.py" \
+    || { echo "mac-setup: the Bash approval hook is not installed (see above); everything else is" >&2; return 1; }
+}
+
 tools=(mac-build mac-build-shim mac-device)
 if [[ $mode = --build-only ]]; then
   mkdir -p -m 700 "$HOME/agent-work"
   chmod 700 "$HOME/agent-work"
   tools+=(mac-agents-md)
+  # The Tart VM whose CI runners share this Mac's cores: mac-build lets one build at a time run beside a CI job there.
+  mkdir -p "$HOME/.config/mac-setup"
+  print -r -- ci > "$HOME/.config/mac-setup/ci-vm"
 else
   tools+=(mac-gui mac-lease peekaboo mac-agents-md)
   # A hand-made peekaboo wrapper predates this; keep the first copy we replace.
@@ -129,11 +143,16 @@ if [[ $mode = --build-only ]]; then
   else
     ln -sfn "$HOME/agent-tools/tmux/bin/tmux" "$bin/tmux"
   fi
+  # The root daemon that finishes Xcode's setup after an update needs an administrator to install, so this only says when
+  # it is missing or not this version.
+  cmp -s "$src/xcode-setup" /Library/com.ejc3.xcode-setup/xcode-setup \
+    || echo "mac-setup: WARNING: Xcode's setup daemon is missing or not this version; use a separate local administrator account at the mini. See README, 'Xcode updates on the mini'." >&2
   agents_md mini "$src/mini-AGENTS.md"
   runner_host_awake
   echo "mac-setup: ~/AGENTS.md written (and hourly); the iOS toolchain is in ~/agent-tools (source ~/agent-tools/env.zsh)"
   echo "mac-setup: build tools ready in $bin; create each workspace with mktemp -d ~/agent-work/task.XXXXXXXX"
   "$bin/mac-build" --status
+  allow_bash_hook
   exit 0
 fi
 
@@ -189,3 +208,4 @@ fi
 echo "mac-setup: installed mac-gui, mac-lease, mac-build (+ swift/xcodebuild/xcrun shims), peekaboo, mac-agents-md into $bin; ~/AGENTS.md written (and hourly)"
 "$bin/mac-lease" status | sed 's/^/mac-setup: desktop lease: /'
 "$bin/mac-build" --status | sed 's/^/mac-setup: build /'
+allow_bash_hook

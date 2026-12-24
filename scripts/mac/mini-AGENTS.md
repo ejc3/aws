@@ -9,9 +9,21 @@ file by hand: change `scripts/mac/mini-AGENTS.md` in ejc3/aws.
 
 - **A workspace of your own per task:** `(umask 077; mktemp -d ~/agent-work/task.XXXXXXXX)`. Copy
   the exact revision in; copy results out; remove only what you made.
-- **Heavy builds take a slot:** `mac-build --status` shows the two. `swift`, `xcodebuild` and
-  `xcrun` in `~/.local/bin` take one automatically; run anything else heavy through it yourself
-  (`mac-build cargo build --release ...`), since a toolchain of your own on PATH skips the shims.
+- **Heavy builds take a slot:** `mac-build --status` shows the two, and whether CI runs. While a CI job
+  runs in the VM here, only one host build starts at a time; one already running is never stopped.
+  `swift`, `xcodebuild` and `xcrun` in `~/.local/bin` take a slot automatically; run anything else heavy
+  through it yourself (`mac-build cargo build --release ...`), since a toolchain of your own on PATH, or
+  a full path such as `/usr/bin/xcodebuild`, skips the shims.
+- **A simulator takes a slot too.** `xcrun simctl boot` waits for one, and it is held until that simulator is
+  shut down or your script ends; your script's builds run in it. Best is the whole script in one slot, simulator
+  included: `mac-build ./my-ui-test.sh`. Shut down what you boot. After 30 minutes with no build the slot
+  goes to others.
+- **Usually there is one slot, because CI is busy most of the day.** A build that waits says who holds it and for
+  how long, and starts by itself, first come, first served. Its place in line ends with it: one you stop and start
+  again goes to the back. Do not go round it (a full path, `MAC_BUILD_SLOT`, `MAC_BUILD_SLOTS`): on
+  2026-12-22 that load kept a merge batch's simulator from starting, with ten pull requests in it.
+- **A waiting build looks like a running one in `ps`:** its elapsed time includes the wait. `mac-build --status`
+  says who really holds a slot.
 - **The CI runners come first.** They are VMs on this machine's cores, so everything you start over
   SSH runs at nice 10 and yields to them. Do not raise it back, and do not run two heavy builds of
   your own at once.
@@ -54,6 +66,13 @@ mac-device release "<udid|name>" --owner "<project, agent, PR>"
 - Only the holder (the same `--owner` text) releases early. Never release another's claim: if it is
   stale it expires, and if it is not, wait or use the other phone. `take` on a held phone exits 1 and says
   who holds it and until when.
+- **"Device service not answering" is not "no phone".** The hourly `mac-device health` restarts a hung
+  `CoreDeviceService` by itself (never while a phone is claimed) and says so above the phones in `--status` and in
+  this file's devices section. "Xcode's components are not installed" is not a hang: Xcode was updated, and the root
+  daemon `com.ejc3.xcode-setup` installs them once no build runs and no phone is claimed. `cat
+  /Library/com.ejc3.xcode-setup/state` says what it is doing. Do not run `devicectl` or `xcodebuild -runFirstLaunch`
+  yourself meanwhile: they ask for an administrator, and `take` refuses until it is done. A phone flagged "needs a person" (unavailable for hours) needs a cable, an unlock or
+  Trust This Computer: report it once to the owner instead of retrying.
 - Claims are files under `~/agent-work/devices/`, one per UDID. Messages to another session are a
   courtesy, never the lock.
 

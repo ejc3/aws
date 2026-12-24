@@ -12,6 +12,7 @@ import sys
 import types
 import unittest
 import urllib.error
+import urllib.parse
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -399,6 +400,84 @@ class FcvmSpotRerunTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             mod.handler({}, None)
         self.assertIn(('ejc3/fcvm#spot', 'i-0eeeeeeeeeeeeeeee'), mod.dynamodb.items)
+
+    def test_discovers_lost_job_in_older_run_behind_page_of_stale_runs(self):
+        # Regression test for #1386: a rerun keeps its original created_at so it sits
+        # behind a full page of runs whose updated_at is older than earliest_reclaim.
+        inst = make_instance('i-088e61d4afdf21775', reason='Service initiated (2026-12-07 06:00:00 GMT)')
+        mod, _ = load_module({'us-east-2': FakeEC2([inst])})
+        stale_runs = [
+            {'id': 80000 + i, 'status': 'completed', 'conclusion': 'failure',
+             'run_attempt': 1, 'updated_at': '2026-12-06T12:00:00Z'}
+            for i in range(120)
+        ]
+        target_run = {
+            'id': 49939111049, 'status': 'completed', 'conclusion': 'failure',
+            'run_attempt': 4, 'updated_at': '2026-12-07T06:10:00Z',
+        }
+        all_runs = stale_runs + [target_run]
+        job_calls = []
+        reran = []
+
+        def fake_github(method, path, token, body=None):
+            if method == 'GET' and path.startswith('/repos/ejc3/fcvm/actions/runs?'):
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+                per_page = int(qs.get('per_page', ['30'])[0])
+                page = int(qs.get('page', ['1'])[0])
+                status = qs.get('status', [None])[0]
+                pool = [r for r in all_runs if status is None or r['status'] == status or r.get('conclusion') == status]
+                start = (page - 1) * per_page
+                return {'workflow_runs': pool[start:start + per_page]}
+            if method == 'GET' and path.startswith('/repos/ejc3/fcvm/actions/runs/49939111049/jobs?'):
+                job_calls.append(path)
+                return {'jobs': [{'id': 777, 'name': 'Host-x64', 'status': 'completed',
+                                  'conclusion': 'failure', 'runner_name': 'runner-i-088e61d4afdf21775',
+                                  'completed_at': '2026-12-07T06:10:00Z', 'run_attempt': 4}]}
+            if method == 'GET' and path == '/repos/ejc3/fcvm/actions/runs/49939111049':
+                return dict(target_run)
+            if method == 'POST' and path == '/repos/ejc3/fcvm/actions/jobs/777/rerun':
+                reran.append(path)
+                return {}
+            raise AssertionError((method, path))
+
+        mod.github = fake_github
+        res = mod.handler({}, None)
+        self.assertEqual(res['discovered_jobs'], 1)
+        self.assertEqual(res['outcomes'], {'rerun': 1})
+        self.assertEqual(reran, ['/repos/ejc3/fcvm/actions/jobs/777/rerun'])
+        self.assertEqual(len(job_calls), 1, 'stale runs must not trigger /jobs fetches')
+
+    def test_discovers_in_progress_old_run_and_deduplicates_across_status_lists(self):
+        inst = make_instance('i-0830fe3b76af19d4d', reason='Service initiated (2026-12-07 06:00:00 GMT)')
+        mod, _ = load_module({'us-east-2': FakeEC2([inst])})
+        in_prog_run = {
+            'id': 49958208159, 'status': 'in_progress', 'conclusion': None,
+            'run_attempt': 3, 'updated_at': '2026-12-07T06:10:00Z',
+        }
+        job_calls = []
+
+        def fake_github(method, path, token, body=None):
+            if method == 'GET' and path.startswith('/repos/ejc3/fcvm/actions/runs?'):
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+                status = qs.get('status', [None])[0]
+                # Simulate the run appearing in both status=in_progress and status=failure as it finishes.
+                if status in ('in_progress', 'failure'):
+                    return {'workflow_runs': [in_prog_run]}
+                return {'workflow_runs': []}
+            if method == 'GET' and path.startswith('/repos/ejc3/fcvm/actions/runs/49958208159/jobs?'):
+                job_calls.append(path)
+                return {'jobs': [{'id': 888, 'name': 'Host-Root-x64-SnapshotEnabled', 'status': 'completed',
+                                  'conclusion': 'failure', 'runner_name': 'runner-i-0830fe3b76af19d4d',
+                                  'completed_at': '2026-12-07T06:10:00Z', 'run_attempt': 3}]}
+            if method == 'GET' and path == '/repos/ejc3/fcvm/actions/runs/49958208159':
+                return dict(in_prog_run)
+            raise AssertionError((method, path))
+
+        mod.github = fake_github
+        res = mod.handler({}, None)
+        self.assertEqual(res['discovered_jobs'], 1)
+        self.assertEqual(res['outcomes'], {'spot': 1})
+        self.assertEqual(len(job_calls), 1, 'run seen in both status lists must be scanned once')
 
 
 class FcvmSpotRerunInfraTests(unittest.TestCase):

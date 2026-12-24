@@ -1,9 +1,24 @@
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::444455556666:role/example" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-west-1:444455556666:function:example" }
+  }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-west-1:444455556666:rule/example" }
+  }
+}
 mock_provider "aws" { alias = "backup_recovery" }
 mock_provider "aws" { alias = "prod" }
 mock_provider "aws" { alias = "prod_recovery" }
 
 variables {
+  restorers = {
+    role_arn      = "arn:aws:iam::777788889999:role/example-admin"
+    instance_arns = ["arn:aws:ec2:us-west-1:777788889999:instance/i-0123456789abcdef0"]
+  }
+  alarm_topic_arn       = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   production_account_id = "111122223333"
   backup_account_id     = "444455556666"
   bootstrap_role_name   = "ExampleBootstrap"

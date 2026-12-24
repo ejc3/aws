@@ -1,4 +1,4 @@
-"""Produce a fixed operational alert from a production CloudWatch SNS event."""
+"""Produce a fixed operational alert from a CloudWatch SNS event of one of Family's accounts."""
 
 import datetime
 import json
@@ -6,9 +6,63 @@ import os
 import re
 import urllib.request
 
+# What ends the copies of Family's encryption keys on time (modules/family-key-copies). Late means days, not minutes.
+KEY_COPIES = {
+    "quiet": "The key service has gone quiet. While it is silent, its other alarms can't tell",
+    "deletion-late": "A household's or person's deletion is more than an hour late",
+    "deletion-late-seen": "A household's or person's deletion is more than an hour late, by the records of the copies",
+    "wipe-owed": "The lock of a deleted key has not been wiped everywhere",
+    "lock-faults": "A lock on an encryption key is missing or doesn't fit. It has to be repaired within 11 days",
+    "key-waits": "Somebody has been waiting for a new encryption key for more than 10 minutes",
+    "not-copied": "Changes to the encryption keys have not been copied for more than 10 minutes",
+    "overdue": "A copy of the encryption keys is still there after the day it had to be gone. Deleted data may be readable past 37 days",
+    "no-daily-set": "No daily copy of the encryption keys for 26 hours. If the keys are lost, the last copy lasts 20 days",
+    "lifecycle": "The second way of ending old key copies is not working. The first still is, unless another alarm says so",
+    "purge-silent": "Old copies of the encryption keys are not being deleted",
+    "watch-silent": "Nobody can tell whether old copies of the encryption keys are being deleted",
+}
 CATEGORIES = {
+    **{f"family-{environment}-key-copies-{name}": words for environment in ("stage", "prod") for name, words in KEY_COPIES.items()},
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
+    "family-staging-backup-stale": "The database's backup is old, or nothing is checking it",
+    "family-staging-mail-bounced": "Sign-in codes are bouncing",
+    # The app's own alarms (dolphin-labs apps/family/infra/modules/app/alarms.tf).
+    **{f"family-{env}-{name}": words for env in ("staging", "prod") for name, words in (
+        ("task-stopped", "A server task stopped"),
+        ("memory", "A server is over 60 percent of its memory"),
+        ("memory-sync", "The sync server is over 60 percent of its memory"),
+        ("sync-connections", "The sync server is near the point for the next size: about 30 households are connected at once"),
+        ("cpu", "The database has been over 80 percent busy for 15 minutes"),
+        ("storage", "The database has under 4 GB of disk left. When the disk is full, nothing can be saved"),
+        ("connections", "The database has nearly as many connections open as it allows"),
+        ("deployment-failed", "A release failed"),
+        ("slot-lag", "The database's replication slot is far behind"),
+        ("wal-disk", "The database's log is filling its disk"),
+        ("code-not-sent", "A sign-in code could not be sent"),
+        ("push-refused", "Apple is refusing notifications to people's phones"),
+    )},
+    **{f"family-backup-dump-overdue-{region}": f"Database dump past its deletion date ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-backup-dump-unwatched-{region}": f"Nobody is checking old database dumps ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-backup-dump-missing-{region}": f"No database dump for more than 30 hours ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    "family-prod-snapshot-notice": "Database snapshot due for deletion. Late copies can expire now. Set the incident reason in family-snapshot-hold. If the original date is unknown or the database is not family-prod, also set family-snapshot-owner-until to the approved end date",
+    "family-prod-snapshot-held": "Database snapshot on incident hold. A known-age family-prod snapshot's ordinary hold ends at 28 days. For other snapshots or longer holds, check the owner's approved end date",
+    "family-prod-snapshot-unknown": "A database snapshot of unknown age",
+    "family-prod-snapshot-expiry": "Old database snapshots are not being ended",
+    **{f"family-scratch-left-{region}": f"A copy of the database needs a decision, and may be production ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-ending-{region}": f"A test copy of the database will be deleted within 12 hours ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    **{f"family-scratch-unwatched-{region}": f"Nobody is checking for old test copies of the database ({region})"
+       for region in ("us-west-1", "us-west-2")},
+    "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
+    "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
+    "family-backup-weekly-restore-overdue": "No database dump has passed its weekly test restore for 8 days",
+    "family-backup-weekly-restore-programs": "The weekly test restore uses another program than the dump, twice running",
+    "family-prod-dump-strayed": "The nightly database dump is not as it was last set up, or nobody is checking that",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",
@@ -30,7 +84,7 @@ class RefuseRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def alarm_text(event, topics, alarm_prefix):
+def alarm_text(event, topics, alarm_prefix, account="production"):
     records = event.get("Records") if isinstance(event, dict) else None
     if not isinstance(records, list) or len(records) != 1:
         return None
@@ -62,11 +116,11 @@ def alarm_text(event, topics, alarm_prefix):
         utc = when.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
     except (ValueError, OverflowError, RecursionError):
         return None
-    return f"Family · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
+    return f"Family {account} · {CATEGORIES.get(name, 'Service alarm')} · {STATES[state]} · {utc}"
 
 
-def deliver(event, *, channel, topics, alarm_prefix, send, log=print):
-    message = alarm_text(event, topics, alarm_prefix)
+def deliver(event, *, channel, topics, alarm_prefix, send, account="production", log=print):
+    message = alarm_text(event, topics, alarm_prefix, account)
     if message is None:
         log(json.dumps({"channel": channel, "delivery": "discarded"}))
         return
@@ -126,5 +180,6 @@ def handler(event, context):
         channel=channel,
         topics=json.loads(os.environ["INPUT_TOPICS"]),
         alarm_prefix=os.environ["ALARM_ARN_PREFIX"],
+        account=os.environ["ACCOUNT_NAME"],
         send=send,
     )

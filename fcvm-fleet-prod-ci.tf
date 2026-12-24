@@ -24,6 +24,8 @@
 #   only while Power{Fleet=prod} is 0 (asleep) with no prod instance running; rollback-prod returns to the pointer's
 #   previous release under the same conditions. Its fleet role can change prod's templates only. Staging's publisher
 #   reads the prod pointer so its retention never removes an image prod launches from (fcvm-fleet-ami-pipeline.tf).
+#   The same function moves the renders image (ProdRendersPublisher: renders-status, promote-renders, rollback-renders),
+#   on /fcvm-fleet/prod/ami-release-renders and the renders and Starts templates (fcvm-fleet-prod-renders.tf).
 # - A Workers deploy token of prod's own (Workers Scripts Write and Account Settings Read, as workers-deploy.tf's).
 #   Cloudflare scopes Workers Scripts Write to the account, not to one script, so it could deploy staging's Worker
 #   too; it lives only in fleet-prod-deploy, never in a repository secret, and the staging token lives only in
@@ -84,6 +86,11 @@ resource "github_actions_environment_variable" "fcvm_prod" {
     PROD_ORIGIN = local.fcvm_fleet_prod_site_origin
     # Whether fcvm.dev serves the Worker yet: the go-live PR (plan A6) sets "true", and the smoke then requires the page.
     PROD_SITE_LIVE = tostring(local.fcvm_fleet_prod_page_public)
+    # Whether the coordinator has each CPU host class (fcvm-fleet-prod-renders.tf): "true" makes the prod smoke require
+    # its host over both families. Their presence tells fleet-prod-renders-promote.yml that the release function takes
+    # the renders actions.
+    PROD_PAGES_HOST  = tostring(length(local.fcvm_fleet_prod_renders_templates) > 0)
+    PROD_STARTS_HOST = tostring(length(local.fcvm_fleet_prod_starts_templates) > 0)
   } : {}
   repository    = "fcvm"
   environment   = github_repository_environment.fcvm_prod[0].environment
@@ -450,11 +457,11 @@ resource "aws_iam_role_policy" "fcvm_ami_prod_release_fleet" {
     { Effect = "Allow", Action = ["ec2:DescribeImages", "ec2:DescribeInstances", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeLaunchTemplates"], Resource = "*" },
     {
       Effect   = "Allow", Action = ["ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate", "ec2:DeleteLaunchTemplateVersions"]
-      Resource = [for t in module.fcvm_fleet_prod_east1[0].image_templates : "arn:aws:ec2:${t.region}:${data.aws_caller_identity.fcvm_fleet_prod[0].account_id}:launch-template/${t.id}"]
+      Resource = [for t in concat(module.fcvm_fleet_prod_east1[0].image_templates, module.fcvm_fleet_prod_east1[0].renders_image_templates) : "arn:aws:ec2:${t.region}:${data.aws_caller_identity.fcvm_fleet_prod[0].account_id}:launch-template/${t.id}"]
     },
-    # Staging's live release, read only; prod's pointer, which only this function writes after Terraform creates it.
-    { Effect = "Allow", Action = "ssm:GetParameter", Resource = aws_ssm_parameter.fcvm_ami_release.arn },
-    { Effect = "Allow", Action = ["ssm:GetParameter", "ssm:PutParameter"], Resource = aws_ssm_parameter.fcvm_fleet_prod_ami_release[0].arn },
+    # Staging's live releases, read only; prod's pointers, which only this function writes after Terraform creates them.
+    { Effect = "Allow", Action = "ssm:GetParameter", Resource = [aws_ssm_parameter.fcvm_ami_release.arn, aws_ssm_parameter.fcvm_ami_renders_release.arn] },
+    { Effect = "Allow", Action = ["ssm:GetParameter", "ssm:PutParameter"], Resource = [aws_ssm_parameter.fcvm_fleet_prod_ami_release[0].arn, aws_ssm_parameter.fcvm_fleet_prod_ami_renders_release[0].arn] },
     # Power{Fleet=prod}. GetMetricData has no resource-level authorization.
     { Effect = "Allow", Action = "cloudwatch:GetMetricData", Resource = "*" },
     {
@@ -478,6 +485,7 @@ resource "aws_lambda_function" "fcvm_ami_prod_release" {
   environment {
     variables = {
       TEMPLATES_JSON          = jsonencode(module.fcvm_fleet_prod_east1[0].image_templates)
+      RENDERS_TEMPLATES_JSON  = jsonencode(module.fcvm_fleet_prod_east1[0].renders_image_templates) # none until a class exists
       CONTROL_REGION          = var.aws_region
       COMPUTE_REGION          = local.fcvm_ami_region
       CONTROL_ACCOUNT         = data.aws_caller_identity.current.account_id

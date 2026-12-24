@@ -11,11 +11,15 @@
 # copied in from the host's ~/Applications/Xcode.app, Homebrew tools), then registers its runners. ci's are a pool
 # named mini-<n> in dolphin-labs-hq's Default group: an eligible private repository can select any runner in the shared
 # iOS pool or require the mini using its host label. air-ci's one runner is the signing runner (dolphin-labs #1891),
-# and only its VM gets the builds' signing keychain.
+# and only its VM gets the builds' signing keychain. No VM is the signing runner's today: air-ci is a pool VM again
+# (owner, 2026-12-14), and signing stays in the mini's ci VM until a VM is cloned fresh for it.
 # Once the signing runner has taken the uploads, delete the keychain the pool's VM still holds:
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --drop-keychain
 # To install only the test slots and the hourly disk cleaner (ci-disk-clean) on a running CI VM:
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --simulator-slots
+# The MacBook's pool VM kidsports-ci (runner macbook-kidsports-1) takes that install and nothing else: kid-sports-highlights'
+# scripts/ci-vm.sh makes the VM and registers its runner, under TART_HOME=/Volumes/Scratch/.tart-kidsports on the MacBook:
+#   scripts/mac-vm-setup.sh kidsports-ci --lan mac --simulator-slots
 # To install only Rust (dolphin-labs' pinned channel with the Apple targets, for jobs that build a crate as an Apple
 # static library), which is safe while the runners build (it adds to the guest's ~/.cargo and nothing else):
 #   scripts/mac-vm-setup.sh ci --lan mini-lan --rust
@@ -38,7 +42,8 @@ set -euo pipefail
 BASE=ghcr.io/cirruslabs/macos-tahoe-base@sha256:1b093499716409d29e8b5336844528e1cae375db97d2ad8e5aeff78cf0da201e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun-unit-06 (not the MacBook since #1285).
+# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun-unit-06 and the Air's air-1
+# (macbook-kidsports-1 was retired from heavyweight ios-pool jobs in #1374/#1375 and keeps ios-simulator only).
 # mini selects this host and gww-ios supports workflows that still use the older label.
 CI_ORG=dolphin-labs-hq
 # ios-queue is on every mini: dolphin-labs' merge queue batches ask for it (docs/MERGE_QUEUE.md, "Runners: batches
@@ -55,6 +60,9 @@ FAST_LABEL=ios-fast
 # carries it, as does macrun-unit-06 by hand; never the Air's VM until its sound test ends (#1289).
 AUDIO_LABEL=ios-audio
 CI_LABELS=gww-ios,mini,ios-pool,ios-queue,$VM_LABEL,$FAST_LABEL
+# The pool's labels, kept apart from CI_LABELS: a VM that registers with fewer (air-ci) still has them taken off a runner
+# it reuses (Codex on #1369: an old air-1 with ios-pool would keep taking the heavy jobs).
+POOL_LABELS=$CI_LABELS
 # Two runners in this VM (owner, 2026-11-28), not four: four jobs at once on one VM made a 28-minute swift test run
 # past its 2-hour limit (dolphin-labs batch #2689). mini-3 takes queue batches alone; mini-4 is the shared runner and
 # the one simulator. mini-1 and mini-2 are retired: deregistered, their service and directory removed.
@@ -68,7 +76,9 @@ RETIRED_RUNNERS="mini-1 mini-2"
 # in the same guest user's keychain as mini-4's, so either runner can take it.
 QUEUE_RUNNER=mini-3
 # And ios-simulator (owner, 2026-11-29: "We have other runners!"): Family's and Costume Party's Mac jobs ask for it alone,
-# so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never (#1150).
+# so mini-3 takes them when it is free; GWWKit's swift test and iPhone UI tests ask for ios-pool too, so never. (Not
+# because of #1150: its WebKit hang is in every Tart VM, and jobs that need WebKit ask for bare-metal. Owner, 2026-12-14:
+# keep mini-3 reserved for batches.)
 # scripts/simulator-listeners.sh lists it, so its next run keeps the label.
 QUEUE_LABELS=ios-queue,ios-simulator,$VM_LABEL,$FAST_LABEL,gww-ios
 SIMULATOR_RUNNER=mini-4
@@ -97,7 +107,11 @@ RUST_TARGETS=aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-ap
 RUNNER_VERSION=2.338.0
 RUNNER_SHA256=df4cebda25c86a886ed204e49fee63f5c2e7cec5f447b5c98440a826bbdf9df2
 
-usage() { echo "usage: mac-vm-setup.sh ci|skevh|air-ci --lan SSH_DEST [--runners|--simulator-slots|--rust|--drop-keychain]" >&2; exit 2; }
+usage() {
+  echo "usage: mac-vm-setup.sh ci|skevh|air-ci --lan SSH_DEST [--runners|--simulator-slots|--rust|--drop-keychain]" >&2
+  echo "       mac-vm-setup.sh kidsports-ci --lan SSH_DEST --simulator-slots" >&2
+  exit 2
+}
 VM=${1:-}
 shift || true
 LAN=""
@@ -116,28 +130,43 @@ while [ $# -gt 0 ]; do
   esac
 done
 [[ $LAN =~ ^[A-Za-z0-9][A-Za-z0-9.@_-]*$ ]] || usage
-# The CI VMs: ci on the Mac mini, air-ci on the MacBook Air.
-ci_vm() { [ "$VM" = ci ] || [ "$VM" = air-ci ]; }
+# The CI VMs: ci on the Mac mini, air-ci on the MacBook Air, kidsports-ci on the MacBook (--simulator-slots only, below).
+ci_vm() { [ "$VM" = ci ] || [ "$VM" = air-ci ] || [ "$VM" = kidsports-ci ]; }
 [ -z "$RUNNERS$SLOTS_ONLY$RUST_ONLY$DROP_KEYCHAIN" ] || ci_vm || usage
 # At most one of the four modes.
 [ $(( ${#RUNNERS} + ${#SLOTS_ONLY} + ${#RUST_ONLY} + ${#DROP_KEYCHAIN} )) -le 1 ] || usage
+# Tart on the host, as the remote shell runs it: the mini's and the Air's at ~/.local/bin/tart, in Tart's default home.
+TART='$HOME/.local/bin/tart'
 case "$VM" in
   # The two guests' RAM stays resident on the host (a guest fills it with its own cache), so together they must
   # leave macOS room beside its ~7 GB wired: at 36 + 16 of 64 GB the host ran out and hung (2026-11-22, #999).
   ci) CPU=9 MEMORY_MB=28672 DISK_GB=200 DIRS='--dir=xcode:$HOME/Applications/Xcode.app:ro' ;;
   skevh) CPU=4 MEMORY_MB=16384 DISK_GB=100 DIRS='' ;;
-  # The MacBook Air (M2: 4 performance and 4 efficiency cores, 24 GB, 228 GB with about 83 GB free; owner,
+  # The MacBook Air (M2: 4 performance and 4 efficiency cores, 24 GB, 228 GB internal NVMe; owner,
   # 2026-11-28: "not a personal machine"): one VM, one runner. 6 cores and 18 GB leave the host 2 cores and 6 GB.
-  # Its runner is the signing runner, air-sign-1 (dolphin-labs #1891), in a VM of its own on a Mac of its own: the
-  # mini fits only two macOS VMs (ci and skevh), and a second user in ci would share a VM with pull requests' code.
+  # A pool VM carrying ios-pool and ios-simulator (owner, 2026-12-14: replaced macbook-kidsports-1 in ios-pool after
+  # #1374/#1375, with Xcode 27B52 and the iOS 26.5 simulator runtime installed). `air` lets a job ask for it by name.
+  # The signing runner air-sign-1 (dolphin-labs #1891, ejc3/aws #1349) is retired with it, before any identity was
+  # moved here: signing stays on the mini's VM. This VM now runs pull requests' code, so signing on the Air later needs
+  # a VM cloned fresh for it (the .signing-fresh marker below refuses this one).
   air-ci) CPU=6 MEMORY_MB=18432 DISK_GB=120 DIRS='--dir=xcode:$HOME/Applications/Xcode.app:ro'
-    CI_RUNNERS="air-sign-1"
-    SIGNING_RUNNER=air-sign-1
-    # The VM was first set up by hand with dolphin-labs' apps/native/scripts/ci-vm.sh (2026-11-27), which registered
-    # air-ci-1 with ios-pool alone; air-1 then took the pool's jobs here until #1891. Both retired for air-sign-1.
-    RETIRED_RUNNERS="air-ci-1 air-1"
+    CI_RUNNERS="air-1"
+    CI_LABELS="ios-pool,air,$VM_LABEL"
+    EXTRA_LABELS=",$SHARED_SIMULATOR_LABEL"
+    # air-ci-1 (dolphin-labs' ci-vm.sh, 2026-11-27) and air-sign-1 (#1891, 2026-12-06 to 12-14) ran here before.
+    RETIRED_RUNNERS="air-ci-1 air-sign-1"
     QUEUE_RUNNER=""
     SIMULATOR_RUNNER=""
+    ;;
+  # The MacBook Pro's VM (dolphin-labs #6312): its runner macbook-kidsports-1 carries ios-simulator only, without
+  # ios-pool (#1374: retired from heavyweight jobs; simulator-listeners.sh). kid-sports-highlights' scripts/ci-vm.sh created it and registered the runner, so this
+  # script never clones, sizes, restarts or registers anything there: it installs the guest's disk cleaner, runner
+  # keepalive, test slots, coreaudiod check and microphone decision, as in the mini's VM. Its data volume filled on
+  # 2026-12-06 with no cleaner at all (ejc3/aws#1285). Tart there is Homebrew's or ~/.local/bin's, and the VM lives in
+  # its own Tart home on the scratch volume.
+  kidsports-ci)
+    [ -n "$SLOTS_ONLY" ] || usage
+    TART='/usr/bin/env TART_HOME=/Volumes/Scratch/.tart-kidsports PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH tart'
     ;;
   *) usage ;;
 esac
@@ -149,7 +178,7 @@ on_host() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$LAN" "$@"; }
 install_sim_slots() {
   tar -C "$ROOT/scripts/mac" -cf - bin/mac-build ci/sim-slot-shim ci/swift-test-shim ci/ci-disk-clean ci/ci-coreaudio-check ci/ci-runner-keepalive \
       ci/ci-simulator-microphone install-ci-sim-slots.sh |
-    on_host "\$HOME/.local/bin/tart exec -i $VM /bin/zsh -lc $(printf '%q' '
+    on_host "$TART exec -i $VM /bin/zsh -lc $(printf '%q' '
       set -e
       d=$(mktemp -d)
       trap "rm -rf -- \"$d\"" EXIT
@@ -494,10 +523,13 @@ for name in $CI_RUNNERS; do
   echo "   $name: registered at $CI_ORG ($labels)"
 done
 
-# Each runner registered before: the labels this script manages (CI_LABELS, QUEUE_LABELS, SIGNING_LABEL and AUDIO_LABEL) made what
+# Each runner registered before: the labels this script manages (POOL_LABELS, CI_LABELS, QUEUE_LABELS, SIGNING_LABEL and AUDIO_LABEL) made what
 # its line above says, by the API. Only those it should not have are removed and only missing ones added; the simulator
 # labels are mini-4's own, kept above. Plain words, not an associative array: the Mac's /bin/bash is 3.2.
-managed=$CI_LABELS,$QUEUE_LABELS,$SIGNING_LABEL,$AUDIO_LABEL
+managed=""
+for label in ${POOL_LABELS//,/ } ${CI_LABELS//,/ } ${QUEUE_LABELS//,/ } $SIGNING_LABEL $AUDIO_LABEL; do
+  [[ ,$managed, == *,$label,* ]] || managed+=${managed:+,}$label
+done
 for entry in $registered_ids; do
   name=${entry%%:*}; rest=${entry#*:}; id=${rest%%:*}; want=${rest#*:}
   current=$(gh api "orgs/$CI_ORG/actions/runners/$id" --jq '[.labels[].name] | join(",")')

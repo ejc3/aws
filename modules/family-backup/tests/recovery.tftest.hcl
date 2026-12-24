@@ -1,4 +1,14 @@
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::444455556666:role/example" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-west-1:444455556666:function:example" }
+  }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-west-1:444455556666:rule/example" }
+  }
+}
 mock_provider "aws" { alias = "backup_recovery" }
 mock_provider "aws" { alias = "prod" }
 mock_provider "aws" { alias = "prod_recovery" }
@@ -28,12 +38,12 @@ override_resource {
   values = { arn = "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" }
 }
 
-override_resource {
-  target = aws_secretsmanager_secret.ledger_key[0]
-  values = { arn = "arn:aws:secretsmanager:us-west-1:444455556666:secret:family-backup/erasure-ledger-hmac-EXAMPL" }
-}
-
 variables {
+  restorers = {
+    role_arn      = "arn:aws:iam::777788889999:role/example-admin"
+    instance_arns = ["arn:aws:ec2:us-west-1:777788889999:instance/i-0123456789abcdef0"]
+  }
+  alarm_topic_arn       = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   production_account_id = "111122223333"
   backup_account_id     = "444455556666"
   bootstrap_role_name   = "ExampleBootstrap"
@@ -186,6 +196,25 @@ run "logical_dumps_only" {
   }
 }
 
+run "a_restore_reads_and_changes_nothing" {
+  command = apply
+  assert {
+    condition = one(jsondecode(aws_iam_role.restore_reader.assume_role_policy).Statement) == jsondecode(jsonencode({
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::777788889999:role/example-admin" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = ["arn:aws:ec2:us-west-1:777788889999:instance/i-0123456789abcdef0"] } }
+    }))
+    error_message = "The administration role, on the named instances alone."
+  }
+  assert {
+    condition = sort(distinct(flatten([for s in jsondecode(aws_iam_role_policy.restore_reader.policy).Statement : s.Action]))) == tolist([
+      "kms:Decrypt", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions",
+    ])
+    error_message = "It reads."
+  }
+}
+
 run "erasure_ledger_has_an_independent_recovery_copy" {
   command = apply
 
@@ -209,11 +238,183 @@ run "erasure_ledger_has_an_independent_recovery_copy" {
   }
 
   assert {
+    condition     = output.recovery.ledger == { primary_table_arn = "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" }
+    error_message = "The table, and no key: an entry has random ids alone."
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.ledger[0].server_side_encryption) == 0
+    error_message = "With AWS's managed key nobody of another account could write: the table keeps the default one."
+  }
+
+  assert {
+    condition = jsondecode(aws_dynamodb_resource_policy.ledger[0].policy).Statement[0] == jsondecode(jsonencode({
+      Sid       = "ProductionsApiAddsAndReads"
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::111122223333:root" }
+      Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      Resource  = "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure"
+      Condition = { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111122223333:role/family-prod-task" } }
+    })) && length([for s in concat(jsondecode(aws_dynamodb_resource_policy.ledger[0].policy).Statement, jsondecode(aws_dynamodb_resource_policy.ledger_copy[0].policy).Statement) : s if s.Effect == "Allow"]) == 1
+    error_message = "Production's API alone is let in, to add and to read one, on the first side."
+  }
+
+  assert {
+    condition = alltrue([for side in [
+      { policy = aws_dynamodb_resource_policy.ledger[0], region = "us-west-1", adds = ["arn:aws:iam::111122223333:role/family-prod-task"] },
+      { policy = aws_dynamodb_resource_policy.ledger_copy[0], region = "us-west-2", adds = [] },
+      ] : side.policy.resource_arn == "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure" &&
+      jsonencode([for s in jsondecode(side.policy.policy).Statement : s if s.Effect == "Deny"]) == jsonencode([for rule in [
+        { sid = "NobodyChangesAnEntry", but = [], actions = [
+          "dynamodb:BatchWriteItem", "dynamodb:BulkPutItems", "dynamodb:DeleteItem", "dynamodb:PartiQLDelete", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate",
+          "dynamodb:UpdateItem", "dynamodb:WriteDataForReplication",
+        ] },
+        { sid = "OnlyTheApiAdds", but = side.adds, actions = ["dynamodb:PutItem"] },
+        { sid = "OnlyAReviewedApplyChangesTheTable", but = ["arn:aws:iam::444455556666:role/ExampleBootstrap"], actions = [
+          "dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable", "dynamodb:DeleteTableReplica", "dynamodb:PutResourcePolicy", "dynamodb:UpdateContinuousBackups",
+          "dynamodb:UpdateTable", "dynamodb:UpdateTimeToLive",
+        ] },
+        ] : {
+        Sid       = rule.sid
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = rule.actions
+        Resource  = "arn:aws:dynamodb:${side.region}:444455556666:table/family-backup-erasure"
+        Condition = {
+          ArnNotEquals = { "aws:PrincipalArn" = concat(rule.but, ["arn:aws:iam::444455556666:role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication"]) }
+          BoolIfExists = { "aws:PrincipalIsAWSService" = "false" }
+        }
+    }])])
+    error_message = "On both sides nobody changes an entry and nobody else adds one, and AWS's replication is never refused."
+  }
+}
+
+run "the_dumps_end_on_time_by_a_role_of_their_own" {
+  command = apply
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.dump_expiry["purge"].policy).Statement == jsondecode(jsonencode([
+      {
+        Effect    = "Allow"
+        Action    = "s3:ListBucketVersions"
+        Resource  = ["arn:aws:s3:::family-backup-dumps-444455556666-us-west-1", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2"]
+        Condition = { StringEquals = { "s3:prefix" = "dumps/" } }
+      },
+      {
+        Effect = "Allow"
+        Action = "s3:DeleteObjectVersion"
+        Resource = [
+          "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*",
+          "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*",
+        ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:aws:logs:us-west-1:444455556666:log-group:/aws/lambda/family-backup-dump-purge:*"
+      },
+    ]))
+    error_message = "The purge may list versions and delete one by its id. It reads no dump and changes no lock."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.dump_expiry["watch"].policy).Statement : s.Action
+    ] == [["s3:ListBucketMultipartUploads", "s3:ListBucketVersions"], ["logs:CreateLogStream", "logs:PutLogEvents"]]
+    error_message = "The watcher only lists."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      [for s in jsondecode(policy).Statement : [s.Effect, s.Principal, s.Action, s.Condition.ArnNotEquals["aws:PrincipalArn"]] if s.Sid == "OnlyThePurgeDeletesAVersion"]
+      == [["Deny", "*", "s3:DeleteObjectVersion", "arn:aws:iam::444455556666:role/family-backup-dump-purge"]]
+      ]) && [
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      one([for s in jsondecode(policy).Statement : s.Resource if s.Sid == "OnlyThePurgeDeletesAVersion"])
+      ] == [
+      "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/*", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/*",
+    ]
+    error_message = "In both Regions no other role deletes a version."
+  }
+
+  assert {
+    condition = [
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      one([for s in jsondecode(policy).Statement : [s.Effect, s.NotResource] if s.Sid == "NothingOutsideDumps"])
+      ] == [
+      ["Deny", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*"],
+      ["Deny", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/dumps/*"],
+    ]
+    error_message = "Nothing is written where nothing would delete it."
+  }
+
+  assert {
+    condition = [
+      for policy in [aws_s3_bucket_policy.dump_primary.policy, aws_s3_bucket_policy.dump_recovery.policy] :
+      one([for s in jsondecode(policy).Statement : [s.Effect, s.Action, s.Resource, try(s.Condition.ArnNotEquals["aws:PrincipalArn"], "nobody")] if s.Sid == "OnlyTheNightlyJobUploads"])
+      ] == [
+      ["Deny", "s3:PutObject", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/*", "arn:aws:iam::111122223333:role/family-prod-dump"],
+      ["Deny", "s3:PutObject", "arn:aws:s3:::family-backup-dumps-444455556666-us-west-2/*", "nobody"],
+    ]
+    error_message = "Nobody copies an old dump to a new date: the job alone uploads, and only to the first Region."
+  }
+
+  assert {
     condition = (
-      output.recovery.ledger.primary_table_arn == "arn:aws:dynamodb:us-west-1:444455556666:table/family-backup-erasure" &&
-      output.recovery.ledger.key_secret_arn == "arn:aws:secretsmanager:us-west-1:444455556666:secret:family-backup/erasure-ledger-hmac-EXAMPL" &&
-      aws_secretsmanager_secret.ledger_key[0].recovery_window_in_days == 30
+      aws_lambda_function.dump_expiry["purge"].handler == "dumps.purge_handler" &&
+      aws_lambda_function.dump_expiry["watch"].handler == "dumps.watch_handler" &&
+      jsondecode(aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS) == {
+        "us-west-1" = "family-backup-dumps-444455556666-us-west-1"
+        "us-west-2" = "family-backup-dumps-444455556666-us-west-2"
+      } &&
+      aws_lambda_function.dump_expiry["purge"].environment[0].variables.BUCKETS == aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS &&
+      toset([for a in values(aws_cloudwatch_metric_alarm.dump_overdue) : a.dimensions.Bucket]) == toset([
+        "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",
+      ]) &&
+      toset(flatten([for a in values(aws_cloudwatch_metric_alarm.dump_unwatched) : [for q in a.metric_query : q.metric[0].dimensions.Bucket if q.id == "looked"]])) == toset([
+        "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",
+      ]) &&
+      alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.dump_overdue), values(aws_cloudwatch_metric_alarm.dump_unwatched), [aws_cloudwatch_metric_alarm.dump_purge_failed]) :
+      a.alarm_actions == toset(["arn:aws:sns:us-west-1:444455556666:example-alerts"])]) &&
+      alltrue([for a in values(aws_cloudwatch_metric_alarm.dump_unwatched) : a.treat_missing_data == "breaching"]) &&
+      aws_cloudwatch_metric_alarm.dump_purge_failed.treat_missing_data == "breaching"
     )
-    error_message = "Only backup-account metadata and the secret container are provisioned for O4."
+    error_message = "Both functions cover both buckets, and an old dump, a silent watcher and a failing purge each raise an alarm."
+  }
+}
+
+run "there_is_no_dump_storage_without_somebody_to_tell" {
+  command = plan
+  variables {
+    alarm_topic_arn = null
+  }
+  expect_failures = [var.alarm_topic_arn]
+}
+
+run "a_night_without_a_dump_is_noticed_once_dumps_are_expected" {
+  command = plan
+
+  variables {
+    dumps_expected = true
+  }
+
+  assert {
+    condition = (
+      toset([for a in values(aws_cloudwatch_metric_alarm.dump_missing) : a.dimensions.Bucket]) == toset(values(local.dump_buckets)) &&
+      alltrue([for a in values(aws_cloudwatch_metric_alarm.dump_missing) :
+        a.metric_name == "NewestDumpHours" && a.threshold == 30 && a.comparison_operator == "GreaterThanThreshold" &&
+      a.treat_missing_data == "breaching" && a.alarm_actions == toset([var.alarm_topic_arn])])
+    )
+    error_message = "Each Region's bucket has an alarm for a dump that is too old or missing, to the topic that reaches the owner."
+  }
+}
+
+run "no_dump_is_missed_before_there_are_any" {
+  command = plan
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.dump_missing) == 0
+    error_message = "Until the nightly dump runs, its absence is no alarm."
   }
 }
