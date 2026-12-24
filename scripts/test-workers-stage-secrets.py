@@ -238,12 +238,17 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "CHECK_ACCOUNTS": f"{account}\n{account}\n{account}"}, "not two addresses at family-smoke.invalid"),
             ({**whole, "CHECK_ACCOUNTS": accounts.replace("family-smoke.invalid", "example.com")}, "not two addresses at family-smoke.invalid"),
             ({**whole, "CHECK_ACCOUNTS": accounts.replace("SAMPTE23", "SAMPLE01")}, "not two addresses at family-smoke.invalid"),
-            ({**whole, "REVIEW_ADDRESS": "example"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.com b@example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": account.split()[0]}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@b..com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@family-smoke.example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@192.0.2.1"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "example"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com b@example.com c@example.com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com, b@example.com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com  b@example.com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.invalid b@example.com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@192.0.2.1 b@example.com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com b@family-smoke.example.com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": account.split()[0]}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@b..com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@family-smoke.example.com"}, "not one or two addresses that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "a@192.0.2.1"}, "not one or two addresses that mail can reach"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
@@ -257,7 +262,7 @@ class LoaderTests(unittest.TestCase):
         checks = {"CHECK_ACCOUNTS": accounts, "REVIEW_ADDRESS": "abab@example.com"}
         for more in (
             {"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed},
-            checks, {"APP_TOKEN_KEY": seed, **checks},
+            checks, {"APP_TOKEN_KEY": seed, **checks}, {"REVIEW_ADDRESS": "abab@example.com abab+second@example.com"},
         ):
             r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, **more}))
             self.assertEqual(r.returncode, 0, out)

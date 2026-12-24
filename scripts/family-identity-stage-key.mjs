@@ -3,7 +3,7 @@
 //   node scripts/family-identity-stage-key.mjs app-token    beside it, the key it signs people's app tokens with
 //   node scripts/family-identity-stage-key.mjs copies       beside it, the key it signs the copies of Family's keys with
 //   node scripts/family-identity-stage-key.mjs checks       beside it, the two accounts that a release's checks sign in as
-//   node scripts/family-identity-stage-key.mjs review       beside it, the address that App Review signs in with
+//   node scripts/family-identity-stage-key.mjs review       beside it, the address that App Review signs in with, and a second one for a made-up household of two
 //   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it
 // `checks` and `review` take `anew` after them: new codes for the same two accounts, or the address as people/addresses has it now.
 // Run it on the primary jumpbox, after the apply that makes the container (family-identity-stage.tf has the
@@ -86,7 +86,13 @@ export function reviewable(v) {
   return `${local}@${domain}`;
 }
 
-/** App Review's address, which staging's review account already has (README "Family web staging"). Nobody types it here. */
+/** Another address of the same mailbox, so that no code ever goes to somebody else, also once it is mailed again. */
+const second = (address) => address.replace(/(\+[^@]*)?@/, "+second@");
+
+/**
+ * App Review's address, which staging's review account already has (README "Family web staging"), and `second` beside it. Nobody types
+ * either here.
+ */
 export function reviewAddress(run = aws) {
   const got = run(["get-secret-value", ...PEOPLE, "--query", "SecretString", "--output", "text"]);
   if (got.status !== 0) throw new Error(`could not read people/addresses: ${got.stderr.trim()}`);
@@ -98,7 +104,9 @@ export function reviewAddress(run = aws) {
   }
   if (!address)
     throw new Error("people/addresses has no family_stage_smoke.review_email that can be used; nothing was made");
-  return address;
+  const other = reviewable(second(address));
+  if (!other || other === address) throw new Error("no second address can be made beside family_stage_smoke.review_email; nothing was made");
+  return `${address} ${other}`;
 }
 
 /** The label of a value that is not the current one yet. */
@@ -109,7 +117,7 @@ export const ADDED = {
   "app-token": { name: "APP_TOKEN_KEY", what: "an app-token key" },
   copies: { name: "COPIES_SIGNING_KEY", what: "a key that signs the copies", shown: true },
   checks: { name: "CHECK_ACCOUNTS", what: "the checks' accounts", anew: (_run, old) => checkAccounts(old) },
-  review: { name: "REVIEW_ADDRESS", what: "App Review's address", anew: (run) => reviewAddress(run) },
+  review: { name: "REVIEW_ADDRESS", what: "App Review's address and the second one", anew: (run) => reviewAddress(run) },
 };
 
 const REPO = "repos/dolphin-labs-hq/dolphin-labs";
@@ -160,8 +168,9 @@ export function load(run = loader, ask = gh, now = Date.now) {
   // GitHub's clock and this one may differ
   const began = new Date(now() - 60_000).toISOString().replace(/\.\d+/, "");
   if (run().status !== 0) throw new Error("the load failed: the Worker has what it had, or some of the new values. Run this again");
-  const moved = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=100`, "--jq", `[.workflow_runs[] | select(.updated_at >= "${began}")] | length`]);
-  if (moved.status !== 0 || moved.stdout.trim() !== "0" || deploying(ask))
+  // every page: a run from long ago that was started again and has ended meanwhile keeps its old place in the list
+  const moved = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=100`, "--paginate", "--jq", `.workflow_runs[] | select(.updated_at >= "${began}") | .id`]);
+  if (moved.status !== 0 || moved.stdout.trim() !== "" || deploying(ask))
     throw new Error(`a ${DEPLOY} run moved meanwhile, or GitHub didn't say whether one did, so the new values may be lost. Once it has ended, run this again`);
   return "loaded, and no deploy came in between";
 }

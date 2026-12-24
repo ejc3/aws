@@ -240,13 +240,13 @@ test("new codes keep the two addresses, whose accounts they are, and replace not
   await assert.rejects(add("app-token", over({ ...FEDERATION, APP_TOKEN_KEY: newSeedKey() }).run, NOW, true), /is not replaced here/);
 });
 
-test("App Review's address is the one that people/addresses has, and is shown nowhere", async () => {
+test("App Review's address is the one that people/addresses has, with a second of the same mailbox, and is shown nowhere", async () => {
   const people = (review_email) => ok(`${JSON.stringify({ family_stage_smoke: { review_email }, other: "private-example" })}\n`);
   for (const [again, held] of [[false, FEDERATION], [true, { ...FEDERATION, REVIEW_ADDRESS: "old@example.com" }]]) {
     const aws = over(held, people("review+example@example.com"));
     const said = await add("review", aws.run, NOW, again);
-    assert.deepEqual(aws.stored(), { ...FEDERATION, REVIEW_ADDRESS: "review+example@example.com" });
-    for (const secret of ["review+example", "private-example", "old@"]) assert.equal((said + aws.shown()).includes(secret), false);
+    assert.deepEqual(aws.stored(), { ...FEDERATION, REVIEW_ADDRESS: "review+example@example.com review+second@example.com" });
+    for (const secret of ["review+", "private-example", "old@"]) assert.equal((said + aws.shown()).includes(secret), false);
   }
   for (const [answer, why] of [
     [failed("AccessDeniedException"), /could not read people\/addresses: AccessDenied/],
@@ -264,6 +264,10 @@ test("App Review's address is the one that people/addresses has, and is shown no
     assert.equal(aws.calls.some(([args]) => args[0] === "put-secret-value"), false);
   }
   assert.throws(() => reviewAddress(() => people(undefined)));
+  assert.equal(reviewAddress(() => people("Review@Example.com")), "review@example.com review+second@example.com");
+  // one that would be the same, or too long
+  for (const none of ["review+second@example.com", `${"a".repeat(60)}@example.com`])
+    assert.throws(() => reviewAddress(() => people(none)), (e) => /no second address/.test(e.message) && !e.message.includes("@"));
 });
 
 /** What neither side takes. */
@@ -283,15 +287,16 @@ test("an address is taken as the service takes it, and one it would refuse is re
 });
 
 /** GitHub, with runs in these states before the load and after it, and how many moved since. */
-const hub = ({ before = {}, after = {}, moved = "0", fails } = {}) => {
+const hub = ({ before = {}, after = {}, moved = "", fails } = {}) => {
   const asked = [];
   const state = { loaded: false };
-  const ask = ([url, , query]) => {
+  const ask = ([url, ...rest]) => {
+    const query = rest.at(-1);
     asked.push(`${url} ${query}`);
     if (fails && `${url} ${query}`.includes(fails)) return failed("example 403");
     const which = /[?&]status=([a-z_]+)/.exec(url)?.[1];
     if (query.includes('"completed"')) return ok("0\n"); // the one that runs is far down the list
-    return ok(`${which ? ((state.loaded ? after : before)[which] ?? 0) : moved}\n`);
+    return which ? ok(`${(state.loaded ? after : before)[which] ?? 0}\n`) : ok(rest.includes("--paginate") ? moved : "");
   };
   const run = (status) => () => ((state.loaded = true), { status });
   return { asked, ask, state, run };
@@ -344,7 +349,7 @@ test("a load says that it may be lost if a deploy ran before it or moved meanwhi
   assert.equal(silent.state.loaded, false);
   const mute = hub({ fails: '"completed"' });
   assert.throws(() => load(mute.run(0), mute.ask), /could not see.*nothing was loaded/);
-  for (const h of [hub({ moved: "1" }), hub({ moved: "" }), hub({ fails: "updated_at" })]) assert.throws(() => load(h.run(0), h.ask), /may be lost/);
+  for (const h of [hub({ moved: "12345\n" }), hub({ moved: "12345\n67890\n" }), hub({ fails: "updated_at" })]) assert.throws(() => load(h.run(0), h.ask), /may be lost/);
   const broken = hub();
   assert.throws(() => load(broken.run(1), broken.ask), /the load failed/);
 });
@@ -352,7 +357,8 @@ test("a load says that it may be lost if a deploy ran before it or moved meanwhi
 /** By the loader's own pattern. */
 test("the loader takes every address that is made here, and none that isn't", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("./workers-stage-secrets.sh", import.meta.url)), "utf8");
-  const pattern = new RegExp(`^(?:${/"REVIEW_ADDRESS": \("review", r"(.+?)", "/.exec(source)[1]})$`);
+  const one = /^    address = r"(.+)"$/m.exec(source)[1];
+  const pattern = new RegExp(`^(?:${one}( ${one})?)$`);
   for (const a of ["a@example.com", "review+example@mail.example.com", "a.b_c'd@x-y.example", "a@xn--bcher-kva.example", `${"a".repeat(64)}@b.example`]) {
     assert.equal(reviewable(a), a);
     assert.match(a, pattern);

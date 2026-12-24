@@ -411,8 +411,9 @@ node scripts/family-identity-stage-key.mjs checks &&
 
 - **`checks`** makes two accounts, a parent and somebody who isn't one: addresses where no mail can come, each with a code that doesn't change. Nobody types or
   sees either.
-- **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"). Whoever knows it can
-  sign in with it, since its code is shown in the app, so the account behind it is a made-up household's and nobody's.
+- **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
+  same mailbox, for a made-up household of two: the part before the `@`, up to a `+` if there is one, and then `+second`. Whoever knows one of them can
+  sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
 - **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
