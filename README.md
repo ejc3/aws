@@ -1975,6 +1975,7 @@ Production starts with the sync server at 0.5 vCPU and 2 GB, as the owner approv
 | Internet addresses | $7.30 | one for each of the two services |
 | Secrets | $3.30 | sign-in, sending, the tunnels, the ledger |
 | Logs | $1 | |
+| Weekly test restore | $1 | the newest nightly dump, restored and thrown away once a week, with its alarm (step 13a; added on 2026-12-24) |
 
 **Decided by the owner on 2026-12-23:** nothing is made smaller, and steps 9 to 14 wait until about three weeks before the launch. Each step still gets its own yes
 before it is applied.
