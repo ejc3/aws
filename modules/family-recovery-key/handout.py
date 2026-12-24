@@ -6,6 +6,7 @@ It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, wro
 """
 
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import json
 import os
@@ -21,6 +22,8 @@ LASTS = approver.LASTS
 OLDEST = 4 * 3600
 POLICY_MAX = 2048
 END = "@END@"
+# among the headers the task signs: the SHA-256 of what it asks for, so that nobody can put another code to its question
+REQUEST_HEADER = "x-family-restore-request"
 
 
 class Refused(Exception):
@@ -129,6 +132,9 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     purpose, code = event["purpose"], event["code"]
     if purpose not in approver.PURPOSES or not isinstance(code, str) or not re.fullmatch(f"[{approver.ALPHABET}]{{8}}", code):
         raise Refused("the request does not read")
+    asked = hashlib.sha256(f"{purpose}\n{code}".encode()).hexdigest()
+    if not isinstance(event["caller"], dict) or event["caller"].get(REQUEST_HEADER) != asked:
+        raise Refused("what is asked for is not what was signed")
     try:
         arn = caller_task(event["caller"], purpose, function_arn, now)
     except caller.Refused as no:

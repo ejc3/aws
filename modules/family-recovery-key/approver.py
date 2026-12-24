@@ -117,8 +117,13 @@ def approve(event, settings, clients, now):
     if entries != {"accepted"}:
         raise Refused("this program is not accepted, or was withdrawn")
     approval, code = uuid.uuid4().hex, new_code()
+    # which of this task's approvals for this purpose it is: only the newest counts
+    number = 1 + sum(i.get("purpose", {}).get("S") == purpose for i in clients.dynamodb.query(
+        TableName=settings["approvals"], ConsistentRead=True, KeyConditionExpression="about = :a",
+        ExpressionAttributeValues={":a": {"S": f"task#{task}"}})["Items"])
     clients.publish(
         f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
+        f"This is approval {number} for this step: codes of earlier ones no longer count.\n"
         f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
         f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
     put(clients.dynamodb, settings["approvals"], {

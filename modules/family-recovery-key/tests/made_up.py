@@ -2,6 +2,7 @@
 the rules' statement and STS."""
 import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -147,5 +148,6 @@ class Account:
 
     def ask(self, code, task=TASK, now=NOW, purpose="trial", settings=SETTINGS, who=None):
         """Asks for the session as `task`: the stand-in for the check that is not decided yet says who is calling."""
-        return handout.answer({"purpose": purpose, "code": code, "caller": {}}, "arn:made-up:function", settings, self, now,
+        signed = {handout.REQUEST_HEADER: hashlib.sha256(f"{purpose}\n{code}".encode()).hexdigest()}
+        return handout.answer({"purpose": purpose, "code": code, "caller": signed}, "arn:made-up:function", settings, self, now,
                               who or (lambda *_: task), self.folder, lambda _line: None)

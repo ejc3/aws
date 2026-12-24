@@ -55,7 +55,9 @@ class HandOutTests(unittest.TestCase):
 
     def test_the_newest_approval_counts_and_an_older_one_is_dead(self):
         first = self.account.approve(now=NOW - 60)
+        self.assertIn("approval 1 for this step", self.account.messages[-1])
         second = self.account.approve(now=NOW)
+        self.assertIn("approval 2 for this step", self.account.messages[-1])
         self.assertEqual(self.account.ask(second)["status"], "ok")
         self.account.assumed.clear()
         self.refused(self.account.ask(first), "spent")
@@ -149,6 +151,14 @@ class HandOutTests(unittest.TestCase):
         self.account.silent = True
         with self.assertRaises(Exception):
             self.account.ask("ABCDEFGW", purpose="restore")
+
+    def test_another_code_cannot_be_put_to_a_signed_question(self):
+        code = self.account.approve()
+        asked = {"purpose": "trial", "code": code, "caller": {handout.REQUEST_HEADER: "0" * 64}}
+        got = handout.answer(asked, "arn:made-up:function", SETTINGS, self.account, NOW, lambda *_: TASK, self.account.folder,
+                             lambda _line: None)
+        self.refused(got)
+        self.assertEqual(self.account.dynamodb.items["uses"], {}, "and it spends nothing")
 
     def test_the_real_check_of_who_calls_refuses_whatever_it_is_given(self):
         code = self.account.approve()
