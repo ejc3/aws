@@ -234,6 +234,23 @@ class WaitingTests(unittest.TestCase):
                     for words in ("How many cases wait for a person isn't known", "still runs isn't known", "that was promised isn't known"):
                         self.assertIn(words, sent[0][1])
 
+    def test_only_the_newest_line_with_numbers_says_how_it_is_now(self):
+        # two minutes ago a case waited until tomorrow; now one waits without a day, and then none
+        for now_there, words in (({"EndingWaiting": 1}, "By which day isn't known"), ({"EndingWaiting": 0}, None)):
+            line = json.dumps({"ending": {**WELL, **now_there}})
+            sent = run(there=Log({"EndingWaiting": (3, 3), "EndingDecideDays": (1, 3), "EndingPromiseDays": (-1, 3), "EndingBroken": (1, 3)}, lines=[(1, line)]))[0]
+            self.assertEqual(bool(sent), words is not None)
+            if words:
+                self.assertIn(words, sent[0][1])
+                self.assertNotIn("deletion", sent[0][1])
+
+    def test_a_word_in_place_of_a_number_is_no_number(self):
+        for wrong in ("2", True, [2], {"n": 2}):
+            with self.subTest(wrong=wrong):
+                sent, clean = run({**WELL, "EndingWaiting": wrong})
+                self.assertTrue(clean)
+                self.assertIn("How many cases wait for a person isn't known", sent[0][1])
+
     def test_nothing_of_the_line_but_the_known_numbers_is_told_or_logged(self):
         line = json.dumps({"at": 1, "g": "example-secret", "ending": {**WELL, "EndingWaiting": 2, "example-secret": 1, "household": "example-secret"}, "example-secret": 5})
         sent, _ = run(there=Log(lines=[(1, line)]))
