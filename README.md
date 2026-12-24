@@ -476,7 +476,8 @@ and from answering for a person. Until both are live there, `remote_mcp` stays o
 
 **To take someone off:** `scripts/family-mcp-stage-list.py remove`. It fails, and says so, if the address was not on the list.
 If it says that Family's API may still go by the old list, or is stopped halfway, run `scripts/family-mcp-stage-list.py send`
-until it works, then the same command again: it must say that the address is not on the list.
+until it works, then the same command again: it must say that the address is not on the list. Run `send` once more a minute
+after any removal, too: right after a change AWS can still answer with the list as it was, and whatever is sent then is the old one.
 Their access stops within 30 seconds, open streams included, and a connection used after that is ended for good. One that
 nobody uses meanwhile stays for up to 30 days and would work again if they were put back.
 

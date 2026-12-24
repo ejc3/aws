@@ -52,7 +52,8 @@ class Same(Stop):
 def aws(args, env=None, stdin=None):
     """An aws command's output. What it was given on stdin is never repeated, whatever goes wrong."""
     # In the Family account nothing but the session: a profile that is set here means this account.
-    ours = {k: v for k, v in os.environ.items() if not (env and k in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"))}
+    there = env and "AWS_SESSION_TOKEN" in env
+    ours = {k: v for k, v in os.environ.items() if not (there and k in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"))}
     done = subprocess.run(["aws", *args], input=stdin, capture_output=True, text=True, env={**ours, **(env or {})})
     if done.returncode:
         raise Stop(f"aws {args[0]} {args[1]}: {done.stderr.strip() or 'failed'}")
@@ -117,12 +118,16 @@ def write(env, now, over):
         # AWS refuses this unless `over` is still the current one.
         try:
             aws(["secretsmanager", "update-secret-version-stage", *on, "--version-stage", "AWSCURRENT", "--move-to-version-id",
-                 new, "--remove-from-version-id", over])
+                 new, "--remove-from-version-id", over], {"AWS_MAX_ATTEMPTS": "1"})  # tried again by itself, it would be refused as made
         except Stop as e:
             if REFUSED.search(str(e)):
                 raise Stop(f"NOTHING WAS CHANGED: somebody else may have changed it meanwhile. Run it again. ({e})")
             # No answer is no refusal: it may have been made.
-            if settings()[1] != new:
+            try:
+                made = settings()[1] == new
+            except Stop:
+                made = False
+            if not made:
                 raise Stop(f"IT IS NOT KNOWN WHETHER THIS WAS CHANGED: run send, then the same command again. ({e})")
     send(env, (text, new), over)
     n = len(listed)
@@ -133,6 +138,9 @@ def kept():
     now, version = settings()
     if not version:
         raise Stop("there are no settings yet: start first")
+    # One bad entry, put there by hand, would close the server to everyone.
+    if not SECRET.fullmatch(str(now.get("FAMILY_SERVICE_SECRET"))) or not all(map(ADDRESS.fullmatch, people(now.get("FAMILY_MCP_ALLOWED")))):
+        raise Stop("an entry of the list is not an address, or the Worker's secret is not one: put it right, or close")
     return json.dumps(now), version
 
 

@@ -27,12 +27,14 @@ if args[:2] == ["sts", "assume-role"]:
 arg = lambda name: args[args.index(name) + 1] if name in args else None
 name = arg("--secret-id")
 here = name == "constellation/nonprod/family-service"
-if here != (os.environ.get("AWS_ACCESS_KEY_ID") == "in-family") or here and "AWS_PROFILE" in os.environ:
+if here != (os.environ.get("AWS_ACCESS_KEY_ID") == "in-family") or here and {"AWS_PROFILE", "AWS_DEFAULT_PROFILE"} & set(os.environ):
     sys.exit("AccessDeniedException: the wrong account")
 if os.environ.get("REFUSE") == args[1] or here and os.environ.get("REFUSE") == "familys":
     sys.exit("An error occurred (AccessDeniedException)")
 if here and args[1] != "put-secret-value":
     sys.exit("An error occurred (AccessDeniedException): only written, never read")
+if os.path.exists(root + "/all"):
+    sys.exit("Could not connect to the endpoint URL")
 path = root + "/" + name.replace("/", "_")
 kept = name == "workers-stage/family-mcp-people"
 if args[1] == "get-secret-value":
@@ -53,6 +55,8 @@ elif args[1] == "put-secret-value":
         open(root + "/later", "w").close()
         json.dump({"value": os.environ["LATER"], "version": "theirs"}, open(root + "/workers-stage_family-mcp-people", "w"))
 elif args[1] == "update-secret-version-stage":
+    if os.environ.get("AWS_MAX_ATTEMPTS") != "1":
+        sys.exit("tried more than once, a change that was made is refused")
     if os.environ.get("LOST") == "before":
         sys.exit("Could not connect to the endpoint URL")
     if json.load(open(path))["version"] != arg("--remove-from-version-id") or arg("--version-stage") != "AWSCURRENT":
@@ -60,8 +64,14 @@ elif args[1] == "update-secret-version-stage":
     if os.environ.get("STALE"):  # for a while, reads answer as before
         json.dump(json.load(open(path)), open(root + "/stale", "w"))
     os.replace(path + "." + arg("--move-to-version-id"), path)
-    if os.environ.get("LOST") == "after":
+    if os.environ.get("LOST") in ("after", "all"):
+        open(root + "/" + os.environ["LOST"], "w").close()
         sys.exit("Read timeout on endpoint URL")
+    if os.environ.get("STOP"):
+        import signal
+        os.kill(os.getppid(), getattr(signal, os.environ["STOP"]))
+        import time
+        time.sleep(0.2)
 '''
 
 
@@ -206,7 +216,32 @@ class ListTests(unittest.TestCase):
 
     def test_a_profile_set_here_is_not_used_in_the_family_account(self):
         self.have(CHECK)
-        self.run_it("send", AWS_PROFILE="mine", AWS_DEFAULT_PROFILE="mine")
+        for profile in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+            self.run_it("send", **{profile: "mine"})
+
+    def test_no_answer_at_all_is_said_to_be_unknown(self):
+        self.have(f"{CHECK},{ANN}")
+        self.file(FAMILYS).write_text(self.file(SETTINGS).read_text())
+        env = {"PATH": f"{self.root}:{os.environ['PATH']}", "FAKE": str(self.root), "HOME": str(self.root), "LOST": "all"}
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "remove"], input=ANN, capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("NOT KNOWN", done.stderr)
+
+    def test_a_connection_that_ends_does_not_stop_a_change_and_an_interrupt_says_what_to_do(self):
+        self.have(f"{CHECK},{ANN}")
+        self.run_it("remove", ANN, STOP="SIGHUP")
+        self.assertEqual(self.now(FAMILYS)["FAMILY_MCP_ALLOWED"], CHECK)
+        self.have(f"{CHECK},{ANN}")
+        env = {"PATH": f"{self.root}:{os.environ['PATH']}", "FAKE": str(self.root), "HOME": str(self.root), "STOP": "SIGINT"}
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "remove"], input=ANN, capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("run send", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_kept_list_with_a_bad_entry_is_never_sent(self):
+        self.have(f"{CHECK},somebody")
+        self.assertIn("not an address", self.run_it("send", ok=False))
+        self.assertFalse(self.file(FAMILYS).exists())
 
     def test_the_last_change_here_is_the_last_there_when_two_are_sent_at_once(self):
         self.have(f"{CHECK},{ANN}")
