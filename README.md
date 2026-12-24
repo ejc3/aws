@@ -405,6 +405,30 @@ Then staging's key broker can be switched on ("Family key broker (A7)", above): 
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
 
+### Family's server at the directory (staging)
+
+Family's staging API reaches the identity service, the directory, through Access with a service token of its own (`family-directory-access.tf`).
+
+1. Apply this repository. It makes the token, one Access application with its policy, and `family-stage/directory-access` (administration only).
+2. dolphin-labs' release and its apply of Family's stack make the container `constellation/nonprod/family-directory-access` and let the API read it. **The container
+   isn't made from a jumpbox,** as for the checking account above; only its value is.
+3. On the primary jumpbox, in the applied checkout: `scripts/family-directory-access.sh`. It puts both halves into that container and shows neither. It answers with the
+   container's name. Before step 1 or 2 it stores nothing and says so. It can be run again at any time.
+4. Only then dolphin-labs switches the directory on for the API, which reads the token when it starts. Its log then says whether it asks through Access or without.
+
+**The token lasts a year.** From 60 days before its end every plan here warns. Then raise its `duration` in `family-directory-access.tf` and apply: it lasts anew from that
+moment, and nothing has to be loaded again.
+
+**To give it a new secret,** after a leak say, in this order:
+
+1. On the token in `family-directory-access.tf`, set `client_secret_version` one higher (it begins at 1) and `previous_client_secret_expires_at`, both in one change: the provider
+   takes neither alone. After a leak the time is the present moment, so that the old secret ends with the apply. Without a leak it is a day ahead. Both lines stay in the
+   file afterwards. If the apply fails half way, apply again before going on.
+2. After a leak, "Revoke existing tokens" on this application in Cloudflare's dashboard. A session that began before lasts 15 minutes at most.
+3. Step 3 above.
+4. The API reads the token when it starts, so it is started again (dolphin-labs' release or apply). Until then it is without the directory, if the old secret has ended.
+   **A known limit:** before this is ever done to a production with people in it, the API has to read the token while it runs.
+
 ### Family staging MCP
 
 `family-mcp-stage.tf` prepares Family's remote MCP Worker, `family-mcp-stage` (dolphin-labs `apps/family/mcp`), behind
