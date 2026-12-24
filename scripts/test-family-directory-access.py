@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """family-directory-access.tf, family-directory-site.tf: Family's staging server has an Access token of its own for the directory, let in to the addresses the
 server calls and to nothing else, held for administration alone, and renewed before it ends. So has its website, for the app's addresses."""
+import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "family-directory-access.tf").read_text()
-SCRIPT = (ROOT / "scripts/family-note-key.mjs").read_text()
+SCRIPT = ROOT / "scripts/family-directory-access.sh"
 EVERYTHING = "\n".join(path.read_text() for path in sorted(ROOT.glob("*.tf")))
 ACCESS, POLICY, TOKEN = ("cloudflare_zero_trust_access_" + kind for kind in ("application", "policy", "service_token"))
 
@@ -61,12 +66,6 @@ class Values(unittest.TestCase):
         self.assertEqual(code(EVERYTHING).count(TOKEN + ".family_directory_server.client_secret"), 1)
         self.assertNotIn('output "', TF)
 
-    def test_the_script_reads_that_container_and_those_names(self):
-        self.assertIn('ACCESS_CONTAINER = "family-stage/directory-access"', SCRIPT)
-        self.assertRegex(block("aws_secretsmanager_secret", "family_directory_access"), r'name\s+= "family-stage/directory-access"')
-        for name in ("FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"):
-            self.assertIn(name + ": /", SCRIPT)
-
     def test_it_ends_with_a_warning_and_is_renewed_not_replaced(self):
         token = block(TOKEN, "family_directory_server")
         self.assertIn('duration   = "8760h"', token)
@@ -107,6 +106,64 @@ class Website(unittest.TestCase):
         self.assertEqual(policies(app), server[:4] + [("family_directory_site", "5")])
         for thing in (TOKEN + ".family_directory_site.id", POLICY + ".family_directory_site.id", TOKEN + ".family_directory_site.client_secret"):
             self.assertEqual(code(EVERYTHING).count(thing), 1)
+
+
+AWS = r"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+here, a = Path(os.environ["HERE"]), " ".join(sys.argv[1:])
+open(here / "seen", "a").write(a + repr({k: v for k, v in os.environ.items() if k != "HELD"}))
+open(here / "log", "a").write(os.environ.get("AWS_ACCESS_KEY_ID", "-") + "/" + os.environ.get("AWS_PROFILE", "-") + " " + a + "\n")
+if "assume-role" in a: print(os.environ.get("SESSION", "ASIAFAMILY\tfake-secret\tfake-session"))
+elif "put-secret-value" in a:
+    if os.environ.get("MISSING"): sys.exit("An error occurred (ResourceNotFoundException)")
+    (here / "put").write_text(sys.stdin.read()); print(sys.argv[sys.argv.index("--secret-id") + 1])
+elif not os.environ["HELD"]: sys.exit("An error occurred (ResourceNotFoundException)")
+else: print(os.environ["HELD"])
+"""
+HALVES = {"FAMILY_DIRECTORY_ACCESS_ID": "0123456789abcdef.access", "FAMILY_DIRECTORY_ACCESS_SECRET": "example-half-".ljust(64, "0")}
+
+
+class Script(unittest.TestCase):
+    """scripts/family-directory-access.sh, run for real against stand-ins."""
+
+    def run_it(self, *args, held=HALVES, account="000000000000", **more):
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp)
+            (here / "aws").write_text(AWS)
+            (here / "terraform").write_text('#!/bin/sh\necho \'{"account_id":"%s"}\'\n' % account)
+            (here / "jq").write_text('#!/bin/sh\n{ echo "$*"; env | grep -v ^HELD=; } >> "$HERE/seen"\nexec %s "$@"\n' % shutil.which("jq"))
+            for name in ("aws", "terraform", "jq"):
+                (here / name).chmod(0o700)
+            env = {"HERE": tmp, "PATH": f"{tmp}:{os.environ['PATH']}", "HELD": held if isinstance(held, str) else json.dumps(held), "AWS_PROFILE": "example-profile", **more}
+            r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60)
+            read = lambda name: (here / name).read_text() if (here / name).exists() else ""
+            shown = r.stdout + r.stderr + read("seen")
+            self.assertFalse(any(half in shown for half in HALVES.values()), "a half was seen")  # and this doesn't say which
+            return r.returncode, r.stdout.strip(), read("put"), read("log").splitlines()
+
+    def test_both_halves_go_into_familys_own_container_and_nothing_else(self):
+        code_, said, put, log = self.run_it()
+        self.assertEqual((code_, said), (0, "constellation/nonprod/family-directory-access"))
+        self.assertEqual(json.loads(put), HALVES)
+        self.assertIn("arn:aws:iam::000000000000:role/OrganizationAccountAccessRole", log[0])
+        self.assertEqual([(l.split()[0], re.search(r"--secret-id (\S+)", l)[1]) for l in log[1:]],
+                         [("-/example-profile", "family-stage/directory-access"), ("ASIAFAMILY/-", "constellation/nonprod/family-directory-access")])
+        self.assertRegex(block("aws_secretsmanager_secret", "family_directory_access"), r'name\s+= "family-stage/directory-access"')
+
+    def test_nothing_is_stored_by_halves_or_in_the_wrong_account_and_it_says_so(self):
+        one, two = HALVES.items()
+        for case in (dict(held=""), dict(held="{}"), dict(held="null"), dict(held="not json"), dict(held=dict([one])), dict(held=dict([two])),
+                     dict(held={**HALVES, "OTHER": "x"}), dict(held={**HALVES, one[0]: two[1]}), dict(held={**HALVES, two[0]: two[1] + "\n"}),
+                     dict(held={**HALVES, two[0]: ""}), dict(held={**HALVES, two[0]: 1}), dict(SESSION=""), dict(SESSION="None\tNone\tNone"), dict(account="null")):
+            code_, said, put, _ = self.run_it(**case)
+            self.assertNotEqual(code_, 0, sorted(case))
+            self.assertEqual((said, put), ("", ""), sorted(case))
+        self.assertNotEqual(self.run_it(MISSING="1")[0], 0)
+        self.assertEqual(self.run_it("--help")[0], 2)
+
+    def test_names_the_caller_exported_hand_nothing_on(self):
+        self.assertEqual(self.run_it(**{name: "x" for name in ("ACCOUNT", "ID", "SECRET", "TOKEN", "line")})[0], 0)
 
 
 if __name__ == "__main__":
