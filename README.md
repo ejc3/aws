@@ -3475,8 +3475,9 @@ jobs on 2026-12-14 (owner, #1374/#1375: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 
 alone for light jobs, while the Air's `air-1` (6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52) joined `ios-pool`. A job that may run on any Mac's simulator asks
 for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
 `--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
-API only: it never registers a runner or mints a token. Re-registering a runner (`config.sh --replace`) resets its
-labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
+API only: it never registers a runner or mints a token. It gives a label only to a Mac that dolphin-labs' `mac-ready.yml` has passed for
+it in the last day, and otherwise starts that check and asks to be run again (#1468). Re-registering a runner
+(`config.sh --replace`) resets its labels, so run it again after one; `mac-vm-setup.sh --runners` gives `mini-4` the label itself, and the MacBook's
 runner is registered by kid-sports-highlights' `scripts/ci-vm.sh`. General builds and archives can still use all four mini runners. Setup adds a missing
 simulator label to the existing registration through GitHub, preserving its other labels and active job.
 

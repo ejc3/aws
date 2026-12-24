@@ -7,6 +7,13 @@
 #   scripts/simulator-listeners.sh            check, and add or remove each managed label where it is wrong
 #   scripts/simulator-listeners.sh --dry-run  print what it would change, change nothing
 #
+# It takes a wrong label away at once. It gives one only to a Mac that dolphin-labs' mac-ready.yml has passed for that
+# label on `main` in the last 24 hours: otherwise it starts that check, a few minutes on the Mac itself, and exits 3;
+# run it again when the check is over. A Mac without what a label's jobs need fails them in seconds, so it is free
+# again at once and takes the next: macrun-unit-17 failed 8 in its first hour (#1468). The check also fails a Mac whose
+# selected Xcode is not the one dolphin-labs' workflows name, so a listed Mac on another Xcode keeps the labels it has
+# and gets a lost one back only once its Xcode is that one.
+#
 # The listeners (owner, 2026-11-27: "MacBook Pro can be used for Mac testing", dolphin-labs #2650):
 #   mini-4               the Mac mini's CI VM `ci` (scripts/mac-vm-setup.sh), which also keeps `mini-simulator`
 #   mini-3               the same VM's other runner, reserved for dolphin-labs' merge queue batches (`ios-queue`). It
@@ -41,10 +48,12 @@
 # It only labels: it never registers, replaces or removes a runner, and needs no registration token. A listener that
 # is not registered stops it with an error (register it where its VM is made). Re-registering a runner with
 # `config.sh --replace` resets its labels, so run this again after one (mac-vm-setup.sh --runners gives mini-3 and
-# mini-4 theirs itself). Needs a gh login with the admin:org scope (gh auth refresh -h github.com -s admin:org).
+# mini-4 theirs itself, unchecked). Needs a gh login with the admin:org scope (gh auth refresh -h github.com -s
+# admin:org) that may also run dolphin-labs' workflows.
 set -euo pipefail
 
 CI_ORG=dolphin-labs-hq
+CHECK="repos/$CI_ORG/dolphin-labs/actions/workflows/mac-ready.yml"
 # Each managed label and exactly the runners that carry it (#1364). These four are the labels that were added by hand
 # through the runner-labels API, or that a re-registration made elsewhere can drop, so one list here keeps them: a
 # label below is added to each runner named and removed from every other runner in the organization. Labels not named
@@ -74,6 +83,42 @@ act() { # act <what> <gh api args...>
   [ -n "$DRY" ] || gh api "${@:2}" --silent
 }
 
+# ready <runner id> <name> <its labels> <label>: whether the Mac passed its check for the label; starts one if not.
+# A run is found by its title, "mac ready <name> <label>", as mac-ready.yml's run-name writes it; the newest counts.
+# Called in a condition, where `set -e` does not act, so each call to GitHub says itself that it failed.
+checks=""
+waiting=0
+named=" "
+stop() { echo "$*; no label was given" >&2; exit 1; }
+ready() {
+  local id=$1 name=$2 labels=$3 label=$4 state="" recent="" url=""
+  if [[ -z $checks ]]; then
+    checks=$(gh api "$CHECK/runs?branch=main&event=workflow_dispatch&per_page=100" --jq '
+      .workflow_runs[] | [.display_title, (if .status == "completed" then .conclusion else "running" end),
+        (now - (.created_at | fromdateiso8601) < 86400), .html_url] | @tsv') \
+      || stop "GitHub did not list the checks of mac-ready.yml"
+    checks+=$'\n'
+  fi
+  IFS=$'\t' read -r _ state recent url < <(awk -F'\t' -v t="mac ready $name $label" '$1 == t { print; exit }' <<<"$checks") || true
+  [[ $state == success && $recent == true ]] && return 0
+  waiting=1
+  # The check asks for the Mac by a label with its own name. First of all: a Mac registered again while its check waits has
+  # lost it, and that check would never find it.
+  if [[ ",$labels," != *",$name,"* && $named != *" $name "* ]]; then
+    act "$name: add its own name as a label" -X POST "orgs/$CI_ORG/actions/runners/$id/labels" -f "labels[]=$name" \
+      || stop "$name could not be given its own name as a label"
+    named+="$name "
+  fi
+  if [[ $state == running ]]; then
+    echo "   $name: no $label yet, its check has not ended: $url"
+    return 1
+  fi
+  [[ -z $state || $state == success ]] || echo "   $name: its last check for $label ended in $state: $url"
+  act "$name: no $label yet, check it first" -X POST "$CHECK/dispatches" -f ref=main -f "inputs[runner]=$name" -f "inputs[label]=$label" \
+    || stop "the check of $name for $label could not be started"
+  return 1
+}
+
 # Every named runner first, so a missing or doubled one changes nothing.
 for entry in "${MANAGED[@]}"; do
   for name in ${entry#*:}; do
@@ -82,22 +127,41 @@ for entry in "${MANAGED[@]}"; do
   done
 done
 
-for entry in "${MANAGED[@]}"; do
-  label=${entry%%:*}
-  holders=" ${entry#*:} "
-  changed=0
+# wrong <entry of MANAGED>: a line for each runner whose label is wrong, "add" or "remove" before its row of $runners.
+wrong() {
+  local holders=" ${1#*:} " label=${1%%:*} id name labels holds
   while IFS=$'\t' read -r id name labels; do
     [[ -n $id ]] || continue
-    [[ $id =~ ^[1-9][0-9]*$ ]] || { echo "unexpected runner id $id" >&2; exit 1; }
+    [[ $id =~ ^[1-9][0-9]*$ ]] || { echo "unexpected runner id $id" >&2; return 1; }
     holds=false
     [[ ",$labels," == *",$label,"* ]] && holds=true
     if [[ $holders == *" $name "* && $holds == false ]]; then
-      act "$name: add $label" -X POST "orgs/$CI_ORG/actions/runners/$id/labels" -f "labels[]=$label"
-      changed=1
+      printf 'add\t%s\t%s\t%s\n' "$id" "$name" "$labels"
     elif [[ $holders != *" $name "* && $holds == true ]]; then
-      act "$name: remove $label (not listed for it)" -X DELETE "orgs/$CI_ORG/actions/runners/$id/labels/$label"
-      changed=1
+      printf 'remove\t%s\t%s\t%s\n' "$id" "$name" "$labels"
     fi
   done <<<"$runners"
-  [[ $changed == 1 ]] || echo "   $label: on${holders% } and no other runner, as it should be"
+}
+
+# Every wrong label goes before one is given: a check that cannot be started stops the giving, never the taking away.
+for what in remove add; do
+  for entry in "${MANAGED[@]}"; do
+    label=${entry%%:*}
+    rows=$(wrong "$entry")
+    [[ -n $rows || $what == add ]] || echo "   $label: on ${entry#*:} and no other runner, as it should be"
+    while IFS=$'\t' read -r todo id name labels; do
+      [[ $todo == "$what" ]] || continue
+      if [[ $what == remove ]]; then
+        act "$name: remove $label (not listed for it)" -X DELETE "orgs/$CI_ORG/actions/runners/$id/labels/$label"
+      else
+        ready "$id" "$name" "$labels" "$label" || continue
+        act "$name: add $label" -X POST "orgs/$CI_ORG/actions/runners/$id/labels" -f "labels[]=$label"
+      fi
+    done <<<"$rows"
+  done
 done
+
+if [[ $waiting == 1 ]]; then
+  echo "Not every label is on yet: run this again when the checks above are over." >&2
+  exit 3
+fi
