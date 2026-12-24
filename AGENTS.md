@@ -2419,10 +2419,13 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Two paths are open, by name:** the federation issuer's `openid-configuration` and `jwks.json`, which AWS reads and
   which hold public keys only. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
   before the service refuses every caller with no credential on each route itself, with a test per route.
-- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` and `COPIES_SIGNING_KEY`, and nothing else.** The loader
+- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY`, `COPIES_SIGNING_KEY`, `CHECK_ACCOUNTS` and `REVIEW_ADDRESS`, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
   staging's Family. The third is what a restore knows the service's own copies by. All exist in the container and the Worker only.
-- **The two later ones are made and loaded only once the service that is deployed names them** in its `scripts/deploy-check.mjs` (tag
+- **`CHECK_ACCOUNTS` and `REVIEW_ADDRESS` are for staging alone:** codes that never change, and an address whose code is shown. Production never gets either. Only the
+  key script writes them. Neither is ever put in a file, a pull request, a log or a chat: whoever knows App Review's address can sign in with it. The checks' accounts are
+  not typed or shown either. The address comes from `people/addresses`, where a person puts it.
+- **The later ones are made and loaded only once the service that is deployed names them** in its `scripts/deploy-check.mjs` (tag
   `release/deploy-family-identity` in dolphin-labs), and while no deploy runs. The key script holds to that: an older check refuses every
   deploy of a Worker that holds a secret it doesn't know.
 - **The check's service token** opens this hostname and no other.
