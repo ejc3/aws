@@ -1635,8 +1635,11 @@ def remember_refused(refused, instance_type, az):
 
 
 def launch(repo, cfg, subnets, size, job_id, token, nonce):
-    """One spot VM for `size`, trying each region, subnet and instance type in order, the pools that refused capacity
+    """One spot VM for `size`, trying each region, instance type and subnet in order, the pools that refused capacity
     in the last REFUSED_POOL_SECONDS last.
+
+    A type is tried in every zone of the region before the next type is: in Ohio, from 2026-12-13 to 12-24, AWS
+    reclaimed 0.3% of c7a.2xlarge hosts mid-job and 4% of the c7i.2xlarge ones a full c7a zone used to send us to.
 
     Regions in the order of `subnets` (config()'s networks, local.runner_app_regions): every pool of the primary region
     before any of the next region's, each region with its own image (runner_images: a region without a usable one is
@@ -1657,8 +1660,8 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     refused = refused_pools()
     image_in = runner_images(repo, cfg, regions, arch='arm64' if kvm else 'x86_64',
                              image_name=KVM_IMAGE if kvm else None)
-    pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for subnet in n['subnets']
-             for t in cfg['sizes'][size]]
+    pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for t in cfg['sizes'][size]
+             for subnet in n['subnets']]
     # Stable: the refused pools keep their order among themselves, and so do the others; a refused pool goes behind
     # every other region's pools too, so a region whose pools just refused sends the next launch to the next region.
     pools.sort(key=lambda p: f"{p[3]}@{p[2]['availability_zone']}" in refused)

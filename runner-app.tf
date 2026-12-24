@@ -16,7 +16,7 @@
 #
 # and nothing else; a job asking for any other label is never served here.
 #
-# SIZES. Diversified x86 compute pools, tried in order, each subnet in turn. x86 because every
+# SIZES. Diversified x86 compute pools: each type in turn, in every zone of the region before the next type. x86 because every
 # one of these pools scored 9/10 for spot placement in us-west-1 against 3/10 for arm64
 # (2026-09-27), and the repos' toolchains (Playwright webkit, semgrep, SwiftShader) are known
 # good there. c7a first: its vCPUs are whole cores, and this work is CPU-bound.
@@ -260,11 +260,20 @@ locals {
     "us-west-1" = { subnets = local.runner_launch_subnets, security_group = aws_security_group.runner_app[0] }
     "us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }
   } : {}
+  # The zone a region's walk starts in; its other zones follow in their usual order. Ohio's us-east-2c: from 2026-12-19
+  # 06:00Z to 12-24 06:00Z its c7a.8xlarge was the cheapest of the three in every hour ($0.572/h on average, against $0.640
+  # in us-east-2a and $0.643 in us-east-2b), and c7a.2xlarge cost the same as in us-east-2a within 2%. Over the 33 days from
+  # 2026-11-21 it was the cheapest on 25, by $0.07 on average. A constant, not a price read at launch: choosing the zone
+  # by the day before, once a week, would have cost slightly more over those weeks.
+  runner_app_first_zone = { "us-east-2" = "us-east-2c" }
   # The controller's LAUNCH_NETWORKS: each subnet a [subnet_id, availability_zone] pair (Lambda's environment is 4 KB).
   runner_app_launch_networks = var.enable_github_runner ? [for r in local.runner_app_regions : {
     region            = r
     security_group_id = local.runner_app_networks[r].security_group.id
-    subnets           = [for subnet in local.runner_app_networks[r].subnets : [subnet.id, subnet.availability_zone]]
+    subnets = [for subnet in concat(
+      [for s in local.runner_app_networks[r].subnets : s if s.availability_zone == lookup(local.runner_app_first_zone, r, "")],
+      [for s in local.runner_app_networks[r].subnets : s if s.availability_zone != lookup(local.runner_app_first_zone, r, "")],
+    ) : [subnet.id, subnet.availability_zone]]
   }] : []
   # For IAM: built from the same entries, so a pool the controller tries is always one it may launch into.
   runner_app_subnet_arns = var.enable_github_runner ? flatten([for r in local.runner_app_regions : local.runner_app_networks[r].subnets[*].arn]) : []
