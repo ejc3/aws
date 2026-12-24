@@ -366,10 +366,11 @@ takes the role with the federation token it already has for its key and its lock
 ### Family web staging
 
 Leave the optional `family_stage_smoke` input unset until a jumpbox administrator confirms
-the existing staging review account belongs to the designated synthetic household. Add
-the object with `review_email` and `household_id` (a string) to the protected `people/addresses`
-input alongside its existing keys, then apply from the jumpbox. Keep both values out of Git
-and logs.
+the existing staging review account belongs to the designated synthetic household. Then somebody
+who knows the address runs `scripts/family-review-address.sh` on the primary jumpbox. It adds the
+object with `review_email` and `household_id` (a string) to the protected `people/addresses`
+input alongside its existing keys. The next apply from the jumpbox sets what is below. Keep both
+values out of Git and logs.
 
 Terraform sets the `FAMILY_STAGE_REVIEW_EMAIL` secret and the `FAMILY_STAGE_SMOKE_HOUSEHOLD`
 and `FAMILY_STAGE_SYNC_URL` variables in the `dolphin-labs` repository's main-only
@@ -513,10 +514,13 @@ node scripts/family-identity-stage-key.mjs checks &&
 - **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
   same mailbox, for a made-up household of two: the same with `+second` before the `@`, or `-second` where there is a `+` already. Whoever knows one of them can
   sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
+  **If it says that the address isn't there:** somebody who knows it runs `scripts/family-review-address.sh` in the applied checkout. It asks for the address twice without
+  showing it, takes the household's id from dolphin-labs' web release (`FAMILY_STAGE_SMOKE_HOUSEHOLD` in `family-deploy-web.yml`), leaves everything else in `people/addresses` as it is, and then
+  runs `review` and `load` itself. Whatever is wrong, it changes nothing and says why.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
 - **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
-  clean up in its household is in dolphin-labs' document. After another address in `people/addresses`: `review anew`, then `load`. That puts
+  clean up in its household is in dolphin-labs' document. For another address: `scripts/family-review-address.sh anew`. That puts
   nobody out who has signed in with the old ones: end those accounts' sign-ins and screens too.
 - **Nothing outside the Worker has the checks' codes yet.** The check that signs in with them comes with dolphin-labs' first open routes, and gets them then.
 
