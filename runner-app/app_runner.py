@@ -86,6 +86,9 @@ PROD_SIZE = 'prod-l'
 # priority (dolphin-labs #5569). Launched for in `lq`'s turn (PRIORITY_ORDER). Derived from `s` here, as PROD_SIZE is
 # from `l`, so the Lambda environment (4 KB, nearly full) does not carry another copy of the size's type list.
 SMALL_PRIORITY_SIZE = 'sq'
+# And `s` with `lp`'s rank: for a job that has to go before the batches and needs no 32 vCPUs. The merge queue's tick is
+# that job: half of its two minutes are GitHub calls, one after the other.
+SMALL_FIRST_SIZE = 'sp'
 # Cross-Lambda mutex key in CLAIMS_TABLE for the single production lane: prevents a delivery
 # (github-app-runner) and a reconcile/tick (github-app-runner-reconcile) from launching two
 # production hosts concurrently for two different queued production jobs (#1258).
@@ -386,10 +389,11 @@ def config():
     for repo, cfg in repos.items():
         for key, value in shared.items():
             cfg.setdefault(key, value)
-        if 's' in cfg.get('sizes', {}) and SMALL_PRIORITY_SIZE not in cfg['sizes']:
-            # New dicts: REPO_SHARED's maps are one object shared by every repo.
-            cfg['sizes'] = {**cfg['sizes'], SMALL_PRIORITY_SIZE: cfg['sizes']['s']}
-            cfg['vcpus'] = {**cfg['vcpus'], SMALL_PRIORITY_SIZE: cfg['vcpus']['s']}
+        for small in (SMALL_PRIORITY_SIZE, SMALL_FIRST_SIZE):
+            if 's' in cfg.get('sizes', {}) and small not in cfg['sizes']:
+                # New dicts: REPO_SHARED's maps are one object shared by every repo.
+                cfg['sizes'] = {**cfg['sizes'], small: cfg['sizes']['s']}
+                cfg['vcpus'] = {**cfg['vcpus'], small: cfg['vcpus']['s']}
         if group_id and repo in members:
             cfg['org_group'] = group_id
             cfg['org_members'] = members
@@ -1094,11 +1098,12 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
 # releases, so they should not wait behind PR runs. A runner registers with its own size's label,
 # so an `lq` host takes only `lq` jobs. A separate label is the only way to hold a host for a job class: a host
 # launched for one job goes to whichever queued job with its labels GitHub picks (dolphin-labs #3749).
-PRIORITY_SIZES = frozenset({'lq', 'lp', SMALL_PRIORITY_SIZE})
+PRIORITY_SIZES = frozenset({'lq', 'lp', SMALL_PRIORITY_SIZE, SMALL_FIRST_SIZE})
 # Their order among themselves: `lp` (dolphin-labs' data refresh validations and production releases, which go
 # ahead of even a batch: a stale feed and an unshipped fix are felt by fans now) before `lq`; the rest after.
-# `sq` is the same lane as `lq` on a smaller host, so it shares `lq`'s place (oldest first between them).
-PRIORITY_ORDER = {'lp': 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1}
+# `sq` is the same lane as `lq` on a smaller host, so it shares `lq`'s place (oldest first between them), as `sp` shares
+# `lp`'s.
+PRIORITY_ORDER = {'lp': 0, SMALL_FIRST_SIZE: 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1}
 
 
 def queued_production(repo, cfg, pat, budget):

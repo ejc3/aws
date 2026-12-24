@@ -86,7 +86,11 @@ class Rules(unittest.TestCase):
         for service in ("ecs:CreateService", "ecs:UpdateService", "ecs:CreateTaskSet", "ecs:CreateExpressGatewayService", "ecs:UpdateExpressGatewayService"):
             for definition in (*DEFINITIONS, "example-keys", "example-keys:3"):
                 self.only([], service, f"arn:aws:ecs:{HERE}:service/example/example", ecs__task_definition=definition)
-            self.only(EVERYONE, service, f"arn:aws:ecs:{HERE}:service/example/example", ecs__task_definition=f"arn:aws:ecs:{HERE}:task-definition/example-other:1")
+            # Under a name that isn't a restore's: whoever may register one with a restore's role, the applying role, has nothing started for it
+            for more in ({"ecs__task_definition": f"arn:aws:ecs:{HERE}:task-definition/example-other:1"}, {}):
+                self.only([who for who in EVERYONE if who != APPLY], service, f"arn:aws:ecs:{HERE}:service/example/example", **more)
+        for job in ("batch:RegisterJobDefinition", "batch:SubmitJob"):
+            self.only([who for who in EVERYONE if who != APPLY], job, f"arn:aws:batch:{HERE}:job-definition/example-other")
 
     def test_only_the_person_attaches_and_nobody_changes_what_is_recorded(self):
         for thing in (CLUSTER, f"arn:aws:ecs:{HERE}:task/example-restores/0123"):

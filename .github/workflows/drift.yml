@@ -52,6 +52,16 @@ jobs:
             AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null TF_IN_AUTOMATION=1 \
             terraform -chdir="$fixture" test -no-color
 
+      - name: "Family production's nightly copy: who may prove, publish and set its image (mocked providers)"
+        run: |
+          terraform -chdir=modules/family-dump-image init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-dump-image test -no-color
+
+      - name: "Family production's weekly test restore: what its task may read, and when its alarm fires (mocked providers)"
+        run: |
+          terraform -chdir=modules/family-weekly-restore init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-weekly-restore test -no-color
+
       - name: Verify who may send, read and receive Family's alerts (mocked providers)
         run: |
           terraform -chdir=modules/family-alerts init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
@@ -142,6 +152,9 @@ jobs:
         run: |
           terraform -chdir=modules/family-key-copies init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-copies test -no-color
+
+      - name: "The security trail's selectors that can be off, as Terraform makes them (offline)"
+        run: SECURITY_TEST_TERRAFORM="$(command -v terraform)" python3 -S -B scripts/test-security-delivery.py TrailSelectorTests
 
       - name: "Family recovery key: who may open the copies, approve it, or change any of that (rendered policies, offline)"
         run: |

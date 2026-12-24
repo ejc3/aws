@@ -144,6 +144,16 @@ locals {
         Condition = { ArnEquals = { "aws:PrincipalArn" = local.apply } }
       },
       {
+        # Nor by a way that starts it later: it may pass the restores' roles, so a service or a batch job of another name could run with one,
+        # and the event rules wouldn't tell of that.
+        Sid    = "NorDoesItHaveOneStarted"
+        Effect = "Deny"
+        Action = ["batch:RegisterJobDefinition", "batch:SubmitJob",
+        "ecs:CreateExpressGatewayService", "ecs:CreateService", "ecs:CreateTaskSet", "ecs:UpdateExpressGatewayService", "ecs:UpdateService"]
+        Resource  = "*"
+        Condition = { ArnEquals = { "aws:PrincipalArn" = local.apply } }
+      },
+      {
         Sid       = "NothingElseRunsInTheRestoresCluster"
         Effect    = "Deny"
         Action    = ["ecs:RunTask", "ecs:StartTask"]

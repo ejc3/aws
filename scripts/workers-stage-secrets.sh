@@ -8,7 +8,8 @@
 # (dolphin-labs-hq/dolphin-aws, secrets.tf), read through OrganizationAccountAccessRole from this account's
 # administration; every other site's container is in this account. A site whose Worker also gets values Terraform makes
 # (dolphin-maps: the moderation key, dolphin-maps-moderation.tf; dolphin-labs: FANTASY_ACCESS_AUD, the Access audience of
-# its hostname, dolphin-labs-stage-fantasy.tf) has a second container, workers-stage/SITE/terraform, beside it. Lights reads
+# its hostname, dolphin-labs-stage-fantasy.tf, and SYNC_CONFIG_SECRET, the key of its sync's switches,
+# dolphin-sync-config.tf) has a second container, workers-stage/SITE/terraform, beside it. Lights reads
 # its Bedrock settings from that managed container and its two inventory bindings from the shared
 # browserbase/credentials in this account. A name in both refuses the whole load. The result is piped to `wrangler secret bulk`, so no
 # value is on a command line, in a file or in this script's output; only names are printed. Run it AFTER the site's own
@@ -18,7 +19,8 @@
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
-# tokens and the copies of Family's keys are signed with; the load refuses any other name.
+# tokens and the copies of Family's keys are signed with, the checks' accounts and App Review's address; the load refuses any
+# other name.
 # family (Worker family-stage) is Terraform's alone too (family-directory-site.tf): its Access token for the directory, and nothing else.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
@@ -164,7 +166,7 @@ if sys.argv[1] == "dolphin-maps":
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "dolphin-labs":
-    required = {"FANTASY_ACCESS_AUD"}
+    required = {"FANTASY_ACCESS_AUD", "SYNC_CONFIG_SECRET"}
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
@@ -194,15 +196,25 @@ if sys.argv[1] == "family":
     if set(merged) != {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}:
         sys.exit("workers-stage/family/terraform must hold both halves of the token for the directory, and nothing else (family-directory-site.tf)")
 if sys.argv[1] == "family-identity":
-    # The federation signing key, the two others if they are there, and nothing else (family-identity-stage.tf). The deploy
+    # The federation signing key, the others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
     # KMS (KEY_WRAP_KEY).
-    added = {"APP_TOKEN_KEY": "app-token", "COPIES_SIGNING_KEY": "copies"}
+    seed = (r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
+    check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
+    # the second one is of the same mailbox: the code of either is shown to whoever asks
+    box, domain = r"(?=[^@]{1,64}@)[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+)*", r"(?!family-smoke\.)([a-z0-9-]{1,63}\.)+(?!invalid(?: |$)|[0-9]+(?: |$))[a-z0-9-]{1,63}"
+    review = "(?P<box>" + box + ")@(?P<at>" + domain + ")( (?=[^@]{1,64}@)(?P=box)[+-]second@(?P=at))?"
+    added = {
+        "APP_TOKEN_KEY": ("app-token", *seed),
+        "COPIES_SIGNING_KEY": ("copies", *seed),
+        "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
+        "REVIEW_ADDRESS": ("review", review, "one address that mail can reach, or that and its second one"),
+    }
     if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
-        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % " and ".join(added))
-    for name, word in added.items():
-        if name in merged and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", merged[name]):
-            sys.exit("%s is not a name and an Ed25519 seed (scripts/family-identity-stage-key.mjs %s makes it)" % (name, word))
+        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % ", ".join(added))
+    for name, (word, form, what) in added.items():
+        if name in merged and not re.fullmatch(form, merged[name]):
+            sys.exit("%s is not %s (scripts/family-identity-stage-key.mjs %s makes it)" % (name, what, word))
     try:
         keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
         whole = bool(keys) and all(k["kid"] and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
