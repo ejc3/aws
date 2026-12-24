@@ -2,7 +2,7 @@
 """lights-receipts.tf: receipts by email. One literal Email Routing rule (no catch-all) to the Lights staging Worker; a
 parser Lambda that can call only Haiku 5.5's InvokeModel; the Worker's key may invoke it through its AWS_IAM URL only;
 the deploy role updates only its code, from one constellation workflow on main in a main-only environment; the raw-mail
-bucket has no expiry. Offline: reads the Terraform source, calls nothing."""
+bucket deletes what is 90 days old. Offline: reads the Terraform source, calls nothing."""
 import re
 import unittest
 from pathlib import Path
