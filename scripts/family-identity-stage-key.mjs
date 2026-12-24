@@ -120,7 +120,8 @@ export const ADDED = {
   "app-token": { name: "APP_TOKEN_KEY", what: "an app-token key" },
   copies: { name: "COPIES_SIGNING_KEY", what: "a key that signs the copies", shown: true },
   checks: { name: "CHECK_ACCOUNTS", what: "the checks' accounts", anew: (_run, old) => checkAccounts(old) },
-  review: { name: "REVIEW_ADDRESS", what: "App Review's address and the second one", anew: (run) => reviewAddress(run) },
+  // `given`: from elsewhere and not made here, so what is held can be compared with it, and `anew` is no loss where nothing is held
+  review: { name: "REVIEW_ADDRESS", what: "App Review's address and the second one", anew: (run) => reviewAddress(run), given: true },
 };
 
 const REPO = "repos/dolphin-labs-hq/dolphin-labs";
@@ -185,7 +186,7 @@ export function load(run = loader, ask = gh, now = Date.now) {
  * Secrets Manager checks and does in one step: of two runs at once, for two keys or one, the later is refused and loses nobody's key.
  */
 export async function add(which, run = aws, early = tooEarly, again = false) {
-  const { name, what, shown, anew } = ADDED[which];
+  const { name, what, shown, anew, given } = ADDED[which];
   if (again && !anew) throw new Error(`${what} is not replaced here; nothing was made`);
   const why = early(name);
   if (why) throw new Error(`${why}; nothing was made`);
@@ -203,9 +204,11 @@ export async function add(which, run = aws, early = tooEarly, again = false) {
   if (typeof held?.AWS_FEDERATION_SIGNING_KEYS !== "string") throw new Error(`${CONTAINER} does not hold the federation key; nothing was made`);
   const half = (key) => (shown ? `\nIts public half: ${publicHalf(key)}` : "");
   const there = Object.hasOwn(held, name);
-  if (there && !again) return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
-  if (!there && again) throw new Error(`${CONTAINER} has no value to replace: run this without \`anew\`; nothing was made`);
-  const key = anew ? anew(run, held[name]) : newSeedKey();
+  const now = given && anew(run);
+  if (there && (given ? held[name] === now : !again)) return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
+  if (there && !again) throw new Error(`${CONTAINER} has another ${name} than people/addresses gives: run \`${which} anew\`, then \`load\`; nothing was made`);
+  if (!there && again && !given) throw new Error(`${CONTAINER} has no value to replace: run this without \`anew\`; nothing was made`);
+  const key = given ? now : anew ? anew(run, held[name]) : newSeedKey();
   const put = run(
     ["put-secret-value", ...AT, "--version-stages", NEXT, "--secret-string", "file:///dev/stdin", "--query", "VersionId", "--output", "text"],
     JSON.stringify({ ...held, [name]: key }),
