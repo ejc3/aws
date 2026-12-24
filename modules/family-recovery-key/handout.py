@@ -1,0 +1,248 @@
+"""Hands a session of the recovery key's restore role to the one task a person approved, once (dolphin-labs
+docs/family/RESTORE-RUNNER.md, "The recovery key"). It can't make an approval: it has no right to write one.
+
+A restore's task calls it: {"purpose": "trial", "code": "ABCDEFGH", "caller": {...}}
+It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, wrong, refused.
+"""
+
+from datetime import datetime, timezone
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+
+import approver
+import caller
+
+SESSION = 3600
+LASTS = approver.LASTS
+# a task older than this gets no first session
+OLDEST = 4 * 3600
+POLICY_MAX = 2048
+END = "@END@"
+
+
+class Refused(Exception):
+    """Told to the owner and logged; the caller hears only "refused"."""
+
+
+class Answer(Exception):
+    """A status that is not a refusal."""
+
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
+
+
+def iso(at):
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def rules(clients, settings, now):
+    """Since when the organization's rules are on, or None while they are off. Anything unclear refuses."""
+    try:
+        said = json.loads(clients.ssm.get_parameter(Name=settings["rules"])["Parameter"]["Value"])
+        assert said["v"] == 1 and said["environment"] == settings["environment"] and said["key"] == settings["key"]
+        assert said["account"] == settings["place"]["account"]
+        written = datetime.fromisoformat(said["written_at"].replace("Z", "+00:00")).timestamp()
+        assert written <= now + 60 and said["rules"] in ("on", "off")
+        if said["rules"] == "off":
+            assert said["since"] is None
+            return None
+        since = datetime.fromisoformat(said["since"].replace("Z", "+00:00")).timestamp()
+        assert since <= now
+        return since
+    except Exception:
+        raise Refused("the statement about the rules is missing or does not read") from None
+
+
+def entries(clients, table, about):
+    return clients.dynamodb.query(TableName=table, ConsistentRead=True, KeyConditionExpression="about = :a",
+                                  ExpressionAttributeValues={":a": {"S": about}})["Items"]
+
+
+def used(clients, settings, key):
+    return clients.dynamodb.get_item(TableName=settings["uses"], Key={"id": {"S": key}}, ConsistentRead=True).get("Item")
+
+
+def described(clients, settings, arn):
+    found = clients.ecs.describe_tasks(cluster=settings["cluster"], tasks=[arn]).get("tasks", [])
+    if len(found) != 1 or found[0].get("taskArn") != arn:
+        raise Refused("that task is not in the restores' cluster")
+    return found[0]
+
+
+def program_of(settings, definition, purpose):
+    family = definition.split("/")[1].split(":")[0]
+    for name, program in settings["programs"].items():
+        if program["family"] == family:
+            if purpose not in program["purposes"]:
+                raise Refused("that program gets no session for this purpose")
+            return name, program
+    raise Refused("that task runs no restore program")
+
+
+def looked_at(clients, settings, task, approval, program):
+    """Everything about the running task that has to be as approved. Who started it is not looked at: that is free text."""
+    definition = task["taskDefinitionArn"]
+    if definition != approval["definition"]["S"]:
+        raise Refused("the task runs another revision than the one approved")
+    if task.get("lastStatus") != "RUNNING" or task.get("launchType") != "FARGATE":
+        raise Refused("the task is not running on Fargate")
+    containers = task.get("containers", [])
+    if sorted(c.get("name") for c in containers) != sorted(program["containers"]):
+        raise Refused("the task's containers are not the expected ones")
+    if any(c.get("imageDigest") != approval["digest"]["S"] for c in containers):
+        raise Refused("the task runs another image than the one approved")
+    overrides = task.get("overrides", {})
+    if overrides.get("taskRoleArn") or overrides.get("executionRoleArn") or any(
+            set(o) - {"name"} for o in overrides.get("containerOverrides", [])):
+        raise Refused("something of the task was overridden at its start")
+    subnets = [d["value"] for a in task.get("attachments", []) for d in a.get("details", []) if d.get("name") == "subnetId"]
+    if not subnets or any(s not in settings["place"]["subnets"] for s in subnets):
+        raise Refused("the task is in another network")
+    registered = clients.ecs.describe_task_definition(taskDefinition=definition)["taskDefinition"]
+    if registered.get("taskRoleArn") != program["role"]:
+        raise Refused("the task has another role")
+
+
+def policy_for(purpose, end, folder):
+    try:
+        text = (folder / f"session-{purpose}.json").read_text().replace(END, iso(end))
+    except OSError:
+        raise Refused("there is no session policy for this purpose") from None
+    if len(text) > POLICY_MAX:
+        raise Refused("the session policy is too long")
+    return text
+
+
+def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
+    if not isinstance(event, dict) or set(event) != {"purpose", "code", "caller"}:
+        raise Refused("the request does not read")
+    purpose, code = event["purpose"], event["code"]
+    if purpose not in approver.PURPOSES or not isinstance(code, str) or not re.fullmatch(f"[{approver.ALPHABET}]{{8}}", code):
+        raise Refused("the request does not read")
+    try:
+        arn = caller_task(event["caller"], purpose, function_arn, now)
+    except caller.Refused as no:
+        raise Refused(f"who is calling: {no}") from None
+    since = rules(clients, settings, now)
+    if since is None and purpose != "trial":
+        raise Refused("while the rules are off only a trial is handed out")
+
+    approvals = [i for i in entries(clients, settings["approvals"], f"task#{arn}")
+                 if i["entry"]["S"].startswith("approval#") and i["purpose"]["S"] == purpose
+                 and int(i["made"]["N"]) <= now and (since is None or int(i["made"]["N"]) > since)]
+    if not approvals:
+        raise Answer("none")
+    # the newest counts; an older one that was never used is dead
+    approval = max(approvals, key=lambda i: (int(i["made"]["N"]), i["entry"]["S"]))
+    number = approval["entry"]["S"].split("#")[1]
+    if used(clients, settings, f"approval#{number}"):
+        raise Answer("spent")
+    if now - int(approval["made"]["N"]) >= LASTS:
+        raise Answer("ended")
+
+    task = described(clients, settings, arn)
+    name, program = program_of(settings, task["taskDefinitionArn"], purpose)
+    if approval["program"]["S"] != name or approval["environment"]["S"] != settings["environment"]:
+        raise Refused("the approval is for another program or environment")
+    looked_at(clients, settings, task, approval, program)
+
+    about = approver.image_about(name, approval["definition"]["S"], approval["digest"]["S"])
+    accepted = {i["entry"]["S"]: i for i in entries(clients, settings["approvals"], about)}
+    if set(accepted) != {"accepted"}:
+        raise Refused("this program is not accepted, or was withdrawn")
+    if since is not None and int(accepted["accepted"]["made"]["N"]) <= since:
+        raise Refused("this program was accepted before the rules were on")
+
+    if not hmac.compare_digest(approver.hashed(code, number), approval["code"]["S"]):
+        clients.publish(f"Family recovery key ({settings['environment']}): a WRONG CODE from {arn}. That approval is spent.")
+        clients.dynamodb.put_item(TableName=settings["uses"], ConditionExpression="attribute_not_exists(id)", Item={
+            "id": {"S": f"approval#{number}"}, "at": {"N": str(int(now))}, "task": {"S": arn}, "how": {"S": "wrong code"}})
+        raise Answer("wrong")
+
+    restore = f"restore#{settings['environment']}#{approval['restore']['S']}"
+    before = used(clients, settings, restore)
+    if before and before["task"]["S"] != arn and int(before["ends"]["N"]) > now:
+        raise Refused(f"another task of this restore holds a session: stop it first ({before['task']['S']})")
+    if not (before and before["task"]["S"] == arn):
+        started = task.get("startedAt")
+        if started is None or now - started.timestamp() > OLDEST:
+            raise Refused("the task is too old for a first session: start a new one")
+
+    end = int(now) + SESSION
+    policy = policy_for(purpose, end, folder)
+    # told before anything is written: a use that nobody hears of doesn't happen
+    clients.publish(f"Family recovery key ({settings['environment']}): the session is being handed out.\n"
+                    f"restore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
+    write(clients, settings, approval, about, number, arn, restore, before, now, end)
+    name_ = f"approval-{number}"
+    session = clients.sts.assume_role(RoleArn=settings["role"], RoleSessionName=name_, SourceIdentity=name_,
+                                      DurationSeconds=SESSION, Policy=policy)["Credentials"]
+    return {"status": "ok", "session": {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
+                                        "SessionToken": session["SessionToken"], "Expiration": iso(end)}}
+
+
+def write(clients, settings, approval, about, number, arn, restore, before, now, end):
+    """In one step: the approval is there, the program still accepted, and neither line has changed."""
+    count = int(before["count"]["N"]) if before else 0
+    line = {"id": {"S": restore}, "task": {"S": arn}, "approval": {"S": number},
+            "first": before["first"] if before else {"N": str(int(now))}, "ends": {"N": str(end)}, "count": {"N": str(count + 1)}}
+    as_read = {"ConditionExpression": "#c = :c", "ExpressionAttributeNames": {"#c": "count"},
+               "ExpressionAttributeValues": {":c": {"N": str(count)}}} if before else {"ConditionExpression": "attribute_not_exists(id)"}
+
+    def there(key, expression):
+        return {"ConditionCheck": {"TableName": settings["approvals"], "Key": key, "ConditionExpression": expression}}
+
+    try:
+        clients.dynamodb.transact_write_items(TransactItems=[
+            there({"about": approval["about"], "entry": approval["entry"]}, "attribute_exists(about)"),
+            there({"about": {"S": about}, "entry": {"S": "accepted"}}, "attribute_exists(about)"),
+            there({"about": {"S": about}, "entry": {"S": "withdrawn"}}, "attribute_not_exists(about)"),
+            {"Put": {"TableName": settings["uses"], "ConditionExpression": "attribute_not_exists(id)", "Item": {
+                "id": {"S": f"approval#{number}"}, "at": {"N": str(int(now))}, "task": {"S": arn}, "how": {"S": "given"}}}},
+            {"Put": {"TableName": settings["uses"], "Item": line, **as_read}},
+        ])
+    except Exception as error:
+        if clients.code_of(error) == "TransactionCanceledException":
+            raise Refused("something changed while this was being handed out") from None
+        raise
+
+
+def answer(event, function_arn, settings, clients, now, caller_task, folder, log=print):
+    try:
+        result = hand_out(event, function_arn, settings, clients, now, caller_task, folder)
+    except Answer as said:
+        log(json.dumps({"status": said.status}))
+        return {"status": said.status}
+    except Refused as no:
+        log(json.dumps({"refused": str(no)}))
+        try:
+            clients.publish(f"Family recovery key ({settings['environment']}): a request for the session was REFUSED: {no}")
+        except Exception:
+            log(json.dumps({"untold": True}))
+        return {"status": "refused"}
+    log(json.dumps({"status": "ok"}))
+    return result
+
+
+def settings_of(env):
+    return {**approver.settings_of(env), "uses": env["USES"], "role": env["RESTORE_ROLE"], "key": env["KEY"], "rules": env["RULES"],
+            "place": json.loads(env["PLACE"])}
+
+
+class Clients(approver.Clients):
+    def __init__(self, env):
+        import boto3
+
+        super().__init__(env)
+        self.ssm, self.sts = boto3.client("ssm"), boto3.client("sts")
+
+
+def handler(event, context):
+    import time
+
+    return answer(event, context.invoked_function_arn, settings_of(os.environ), Clients(os.environ), time.time(), caller.task,
+                  Path(__file__).parent)
