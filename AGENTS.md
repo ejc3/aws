@@ -2117,7 +2117,7 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   `lights-stage`, `lights-receipts+<token>` to `lights-prod`, both on dolphin-labs.dev; functions `lights-receipts-stage`
   and `lights-receipts-prod`; buckets `lights-receipts` and `lights-receipts-prod` (raw mail gone at 90 days at the latest);
   each Worker's key invokes its own function only. Production has two switches: `local.lights_prod_receipts_enabled`
-  (on: the function, grant, deploy variable and alarms) and `local.lights_prod_receipts_routed` (off: the mail rule and
+  (on: the function, grant, deploy variable and alarms) and `local.lights_prod_receipts_routed` (on: the mail rule and
   the four settings; refused without the first). Until routed, Cloudflare refuses `lights-receipts+...` as any unknown
   address. dolphin-labs' `lights-receipts.yml` deploys the code (role `dolphin-labs-lights-receipts`, both functions;
   `LIGHTS_RECEIPTS_FUNCTION_PROD` names production's). Order: apply; that workflow deploys the real code to production's
