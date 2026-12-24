@@ -35,6 +35,8 @@ def condition_holds(op, key, expected, request):
         return value is not None and float(value) == float(expected)
     if op == "NumericNotEquals":  # true when the request doesn't say
         return value is None or float(value) != float(expected)
+    if op == "DateGreaterThanEquals":  # both written the same way, to the second, in UTC
+        return value is not None and value >= expected
     if op == "ArnLike":
         return value is not None and any(fnmatchcase(value, e) for e in broker.as_list(expected))
     return known(op, key, expected, request)
@@ -45,13 +47,19 @@ decide = broker.decide
 
 KEY = f"arn:aws:kms:us-west-1:{ACCOUNT}:key/01234567-89ab-4cde-8123-456789abcdef"
 RESTORE = f"arn:aws:iam::{ACCOUNT}:role/family-stage-key-copies-restore"
-APPROVER, OPERATOR, KEY_END = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-recovery-{r}" for r in ("approver", "operator", "key-end"))
-FUNCTION = f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-stage-recovery-approver"
-TABLE = f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/family-stage-recovery-approvals"
+APPROVER, HANDOUT, CHECK, OPERATOR, KEY_END = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-recovery-{r}" for r in ("approver", "handout", "check", "operator", "key-end"))
+RUNNER = f"arn:aws:iam::{ACCOUNT}:role/family-stage-restore-keys"  # the restore's task
+APPROVES, HANDS_OUT, LOOKS = (f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-stage-recovery-{f}" for f in ("approver", "handout", "check"))
+APPROVALS, USES = (f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/family-stage-recovery-{t}" for t in ("approvals", "uses"))
+RULES = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/rules"
+TOPIC = f"arn:aws:sns:us-west-1:{ACCOUNT}:family-stage-restore-uses"
+A_TASK = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task/family-stage-restores/" + "a" * 32
+RESTORES = {"cluster": "family-stage-restores", "vpc": "vpc-0123456789abcdef0", "subnets": ["subnet-0123456789abcdef0"], "security_groups": ["sg-0123456789abcdef0"],
+            "topic": "family-stage-restore-uses", "runner": {"family": "family-stage-restore-keys", "role": "family-stage-restore-keys", "containers": ["restore"]}}
 MANAGEMENT = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
 MACHINE = "arn:aws:ec2:us-west-1:444455556666:instance/i-0123456789abcdef0"
-ROLES = [RESTORE, APPROVER, OPERATOR, KEY_END]
-HERE = [ADMIN, *ROLES, copies.COPIER, copies.PURGE, copies.WATCH, *IN_ACCOUNT]
+ROLES = [RESTORE, APPROVER, HANDOUT, CHECK, OPERATOR, KEY_END]
+HERE = [ADMIN, *ROLES, RUNNER, copies.COPIER, copies.PURGE, copies.WATCH, *IN_ACCOUNT]
 ANYWHERE = [*HERE, MANAGEMENT, *[o for o in OTHERS if o not in IN_ACCOUNT]]
 OAEP = {"kms:EncryptionAlgorithm": "RSAES_OAEP_SHA_256"}
 WINDOW = "kms:ScheduleKeyDeletionPendingWindowInDays"
@@ -63,12 +71,13 @@ def render():
     inputs = {
         "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "admin_role_arn": ADMIN,
         "copies": {"bucket": BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-key-copies"},
-        "operator_role_arn": MANAGEMENT,
+        "operator_role_arn": MANAGEMENT, "restores": RESTORES,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
-    names = ["key_policy", "restore_trust", "restore_policy", "approver_trust", "approver_policy", "person_trust", "operator_policy",
-             "key_end_policy", "table_policy", "inside_rule", "outside_rule"]
+    names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "person_trust", "operator_policy",
+             "key_end_policy", "inside_rule", "outside_rule"]
     expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names)
+                  + ", tables = { for name, policy in local.table_policy : name => jsondecode(policy) }, trial = local.sessions.trial, purposes = keys(local.sessions)"
                   + ", inside_size = length(local.inside_rule), outside_size = length(local.outside_rule) })\n")
     with tempfile.TemporaryDirectory(prefix="family-recovery-key-test-") as tmp:
         Path(tmp, "main.tf").write_text(text + "locals {\n  key_arn = " + json.dumps(KEY) + "\n" + body + "}\n")
@@ -118,26 +127,75 @@ class RecoveryKeyTests(unittest.TestCase):
     def test_its_end_can_be_called_off_and_terraform_can_read_it(self):
         for action in ("CancelKeyDeletion", "EnableKey", "DescribeKey", "GetKeyPolicy", "GetPublicKey", "ListResourceTags"):
             self.assertEqual(self.each(ADMIN, f"kms:{action}", KEY), ("Allow", "NoGrant", "NoGrant"), action)
-        for who in [w for w in ANYWHERE if w != ADMIN]:  # no path through the account's own policies either
+        for action in ("CancelKeyDeletion", "EnableKey"):  # whoever may ask for the end may take that back, also without the management account's apply
+            self.assertEqual(self.each(KEY_END, f"kms:{action}", KEY), ("Allow", "NoGrant", "NoGrant"), action)
+            self.assertEqual(decide(self.r["key_end_policy"], KEY_END, f"kms:{action}", resource=KEY), "Allow")
+        for who in [w for w in ANYWHERE if w not in (ADMIN, KEY_END)]:  # no path through the account's own policies either
             self.assertEqual(decide(self.r["key_policy"], who, "kms:EnableKey"), "NoGrant", who)
 
-    def test_the_restores_session_comes_from_the_function_with_an_approvals_id(self):
+    def test_the_restores_session_comes_from_the_hand_out_with_an_approvals_id(self):
         trust, named = self.r["restore_trust"], {"sts:SourceIdentity": "approval-x"}
         for call in ("sts:AssumeRole", "sts:SetSourceIdentity"):
-            self.assertEqual(decide(trust, APPROVER, call, extra=named), "Allow")
-            self.assertEqual(decide(trust, APPROVER, call), "NoGrant")
-            self.assertEqual(decide(trust, APPROVER, call, extra={"sts:SourceIdentity": "someone"}), "NoGrant")
-            for who in [w for w in ANYWHERE if w != APPROVER]:
+            self.assertEqual(decide(trust, HANDOUT, call, extra=named), "Allow")
+            self.assertEqual(decide(trust, HANDOUT, call), "NoGrant")
+            self.assertEqual(decide(trust, HANDOUT, call, extra={"sts:SourceIdentity": "someone"}), "NoGrant")
+            for who in [w for w in ANYWHERE if w != HANDOUT]:
                 self.assertEqual(decide(trust, who, call, extra=named), "NoGrant", who)
 
     def test_another_function_with_the_same_role_gets_no_session(self):
         for call in ("sts:AssumeRole", "sts:SetSourceIdentity"):
-            for policy in ("inside_rule", "approver_policy"):
-                good = decide(self.r[policy], APPROVER, call, resource=RESTORE, extra={"lambda:SourceFunctionArn": FUNCTION})
-                self.assertEqual(good, "Allow" if policy == "approver_policy" else "NoGrant")
-                for elsewhere in ({"lambda:SourceFunctionArn": FUNCTION.replace("approver", "other")}, {}):
-                    self.assertEqual(decide(self.r[policy], APPROVER, call, resource=RESTORE, extra=elsewhere), "NoGrant" if policy == "approver_policy" else "Deny")
+            for policy in ("inside_rule", "handout_policy"):
+                good = decide(self.r[policy], HANDOUT, call, resource=RESTORE, extra={"lambda:SourceFunctionArn": HANDS_OUT})
+                self.assertEqual(good, "Allow" if policy == "handout_policy" else "NoGrant")
+                for elsewhere in ({"lambda:SourceFunctionArn": APPROVES}, {"lambda:SourceFunctionArn": HANDS_OUT + "2"}, {}):
+                    self.assertEqual(decide(self.r[policy], HANDOUT, call, resource=RESTORE, extra=elsewhere), "NoGrant" if policy == "handout_policy" else "Deny")
             self.assertEqual(decide(self.r["inside_rule"], ADMIN, call, resource=ADMIN), "NoGrant")
+
+    # The next three are what the switch waits for (Hold): AWS itself keeps the two halves apart, whatever the functions' code does.
+    def test_aws_refuses_a_restores_task_an_approval(self):
+        rule = self.r["inside_rule"]
+        for who in (RUNNER, HANDOUT, RESTORE):
+            for function in (APPROVES, APPROVES + ":$LATEST"):
+                self.assertEqual(decide(rule, who, "lambda:InvokeFunction", resource=function), "Deny", who)
+            for action in ("PutItem", "UpdateItem", "BatchWriteItem", "PartiQLInsert"):
+                self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=APPROVALS), "Deny", (who, action))
+                self.assertEqual(decide(self.r["tables"]["approvals"], who, f"dynamodb:{action}", resource=APPROVALS), "Deny", (who, action))
+        self.assertEqual(decide(rule, RUNNER, "lambda:InvokeFunction", resource=HANDS_OUT), "NoGrant")  # what it may ask
+
+    def test_aws_refuses_what_hands_out_a_new_approval(self):
+        for action in ("dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"):
+            self.assertNotEqual(decide(self.r["handout_policy"], HANDOUT, action, resource=APPROVALS), "Allow", action)
+            self.assertEqual(decide(self.r["tables"]["approvals"], HANDOUT, action, resource=APPROVALS), "Deny", action)
+            self.assertEqual(decide(self.r["inside_rule"], HANDOUT, action, resource=APPROVALS), "Deny", action)
+        self.assertEqual(decide(self.r["handout_policy"], HANDOUT, "dynamodb:PutItem", resource=USES), "Allow")
+        self.assertEqual(decide(self.r["handout_policy"], HANDOUT, "lambda:InvokeFunction", resource=APPROVES), "Deny")
+
+    def test_aws_refuses_what_approves_the_restores_role(self):
+        for call in ("sts:AssumeRole", "sts:SetSourceIdentity"):
+            for here in (APPROVES, HANDS_OUT):
+                extra = {"lambda:SourceFunctionArn": here, "sts:SourceIdentity": "approval-x"}
+                self.assertEqual(decide(self.r["approver_policy"], APPROVER, call, resource=RESTORE, extra=extra), "Deny")
+                self.assertEqual(decide(self.r["restore_trust"], APPROVER, call, extra=extra), "NoGrant")
+            self.assertEqual(decide(self.r["inside_rule"], APPROVER, call, resource=RESTORE, extra={"lambda:SourceFunctionArn": APPROVES}), "Deny")
+        for action in ("PutItem", "GetItem"):  # nor may it touch what was used
+            self.assertNotEqual(decide(self.r["approver_policy"], APPROVER, f"dynamodb:{action}", resource=USES), "Allow")
+        self.assertEqual(decide(self.r["inside_rule"], APPROVER, "dynamodb:PutItem", resource=USES), "Deny")
+
+    def test_a_trials_session_reads_and_opens_only_from_the_restores_network_until_its_end(self):
+        self.assertEqual(self.r["purposes"], ["trial"])
+        end = "2027-01-05T13:00:00Z"
+        text = self.r["trial"].replace("@END@", end)
+        self.assertEqual(self.r["trial"].count("@END@"), 1)
+        self.assertLessEqual(len(text), 2048)
+        policy, there = json.loads(text), {"aws:SourceVpc": RESTORES["vpc"], "aws:CurrentTime": "2027-01-05T12:59:59Z"}
+        for action, resource in (("kms:Decrypt", KEY), ("s3:GetObjectVersion", copies.COPIES[0]), ("s3:ListBucketVersions", BUCKET), ("logs:GetLogEvents", copies.STREAM)):
+            self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra=there), "Allow", action)
+            self.assertEqual(decide(self.r["restore_policy"], RESTORE, action, resource=resource), "Allow", action)  # a session never has more than its role
+            for wrong in ({"aws:SourceVpc": "vpc-other"}, {"aws:CurrentTime": end}, {"aws:CurrentTime": "2027-01-06T00:00:00Z"}):
+                self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra={**there, **wrong}), "Deny", wrong)
+            self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra={"aws:CurrentTime": there["aws:CurrentTime"]}), "Deny")
+        for action, resource in (("s3:PutObject", copies.COPIES[0]), ("kms:Encrypt", KEY), ("dynamodb:PutItem", APPROVALS), ("sts:AssumeRole", RESTORE)):
+            self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra=there), "NoGrant", action)
 
     def test_a_restore_reads_the_copies_and_the_minutes_and_writes_nothing(self):
         mine, log = self.r["restore_policy"], copies.STREAM
@@ -152,17 +210,29 @@ class RecoveryKeyTests(unittest.TestCase):
         for action in ("logs:PutLogEvents", "sts:AssumeRole", "lambda:InvokeFunction", "dynamodb:GetItem", "kms:ReEncryptFrom", "iam:PassRole"):
             self.assertEqual(decide(mine, RESTORE, action, resource="*"), "Deny", action)
 
-    def test_the_function_does_nothing_but_approve(self):
-        mine = self.r["approver_policy"]
-        here = {"lambda:SourceFunctionArn": FUNCTION}
-        for action, resource in (("dynamodb:PutItem", TABLE), ("dynamodb:UpdateItem", TABLE), ("sts:AssumeRole", RESTORE), ("sts:SetSourceIdentity", RESTORE)):
-            self.assertEqual(decide(mine, APPROVER, action, resource=resource, extra=here), "Allow", action)
-        self.assertEqual(decide(mine, APPROVER, "sts:AssumeRole", resource=KEY_END, extra=here), "NoGrant")
-        for action in ("kms:Decrypt", "s3:GetObject", "dynamodb:DeleteItem", "dynamodb:Scan", "lambda:InvokeFunction", "iam:PassRole"):
-            self.assertEqual(decide(mine, APPROVER, action, resource="*"), "Deny", action)
-        self.assertEqual(decide(self.r["approver_trust"], "lambda.amazonaws.com", "sts:AssumeRole"), "Allow")
+    def test_each_function_does_its_own_part_and_nothing_else(self):
+        here = {"lambda:SourceFunctionArn": HANDS_OUT}
+        log = "arn:aws:logs:us-west-1:%s:log-group:/aws/lambda/family-stage-recovery-%s:log-stream:x"
+        may = {
+            APPROVER: ("approver", [*((f"dynamodb:{a}", APPROVALS) for a in ("GetItem", "PutItem", "Query")), ("ecs:DescribeTasks", A_TASK), ("sns:Publish", TOPIC)]),
+            HANDOUT: ("handout", [*((f"dynamodb:{a}", APPROVALS) for a in ("ConditionCheckItem", "GetItem", "Query")), ("dynamodb:GetItem", USES), ("dynamodb:PutItem", USES),
+                                  ("ecs:DescribeTasks", A_TASK), ("ecs:DescribeTaskDefinition", "*"), ("ec2:DescribeNetworkInterfaces", "*"), ("ssm:GetParameter", RULES), ("sns:Publish", TOPIC),
+                                  ("sts:AssumeRole", RESTORE), ("sts:SetSourceIdentity", RESTORE)]),
+            CHECK: ("check", [("dynamodb:Scan", APPROVALS), ("dynamodb:Scan", USES), ("ssm:GetParameter", RULES), ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*")]),
+        }
+        asked = {pair for _, pairs in may.values() for pair in pairs} | {("sts:AssumeRole", KEY_END), ("sns:Publish", TOPIC + "2"), ("ecs:DescribeTasks", A_TASK.replace("stage", "prod"))}
+        for who, (name, pairs) in may.items():
+            mine = self.r[f"{name}_policy"]
+            for action, resource in sorted(asked):
+                got = decide(mine, who, action, resource=resource, extra=here)
+                self.assertEqual(got == "Allow", (action, resource) in pairs, (name, action, resource, got))
+            for other in ("approver", "handout", "check"):
+                self.assertEqual(decide(mine, who, "logs:PutLogEvents", resource=log % (ACCOUNT, other)) == "Allow", other == name)
+            for action in ("kms:Decrypt", "s3:GetObject", "dynamodb:DeleteItem", "dynamodb:UpdateItem", "lambda:InvokeFunction", "iam:PassRole", "ssm:PutParameter", "sns:Subscribe"):
+                self.assertEqual(decide(mine, who, action, resource="*"), "Deny", (name, action))
+        self.assertEqual(decide(self.r["function_trust"], "lambda.amazonaws.com", "sts:AssumeRole"), "Allow")
         for who in ANYWHERE:
-            self.assertEqual(decide(self.r["approver_trust"], who, "sts:AssumeRole"), "NoGrant", who)
+            self.assertEqual(decide(self.r["function_trust"], who, "sts:AssumeRole"), "NoGrant", who)
 
     def test_a_person_comes_only_from_an_administration_machine(self):
         trust, there = self.r["person_trust"], {"ec2:SourceInstanceARN": MACHINE}
@@ -173,25 +243,28 @@ class RecoveryKeyTests(unittest.TestCase):
         self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole", extra={"ec2:SourceInstanceARN": elsewhere}), "NoGrant")
         for who in [w for w in ANYWHERE if w != MANAGEMENT]:
             self.assertEqual(decide(trust, who, "sts:AssumeRole", extra=there), "NoGrant", who)
-        self.assertEqual(decide(self.r["operator_policy"], OPERATOR, "lambda:InvokeFunction", resource=FUNCTION), "Allow")
-        self.assertEqual(decide(self.r["operator_policy"], OPERATOR, "lambda:InvokeFunction", resource=FUNCTION + "x"), "NoGrant")
+        self.assertEqual(decide(self.r["operator_policy"], OPERATOR, "lambda:InvokeFunction", resource=APPROVES), "Allow")
+        self.assertEqual(decide(self.r["operator_policy"], OPERATOR, "lambda:InvokeFunction", resource=HANDS_OUT), "NoGrant")
         for policy, who in (("operator_policy", OPERATOR), ("key_end_policy", KEY_END)):
             for action in ("kms:Decrypt", "sts:AssumeRole", "s3:GetObject", "lambda:UpdateFunctionCode", "dynamodb:PutItem", "kms:DisableKey"):
                 self.assertEqual(decide(self.r[policy], who, action, resource="*"), "Deny", (who, action))
 
-    def test_only_the_operator_calls_the_function_and_nobody_changes_it(self):
+    def test_a_person_calls_one_function_and_a_restores_task_the_other_and_nobody_changes_them(self):
         rule = self.r["inside_rule"]
         for who in HERE:
-            for function in (FUNCTION, FUNCTION + ":any"):
-                for action in ("InvokeFunction", "InvokeFunctionUrl", "InvokeAsync"):
-                    self.assertEqual(decide(rule, who, f"lambda:{action}", resource=function), "NoGrant" if who == OPERATOR else "Deny", (who, action))
-                for action in ("UpdateFunctionCode", "UpdateFunctionConfiguration", "AddPermission", "RemovePermission", "DeleteFunction", "CreateFunctionUrlConfig",
-                               "PutFunctionEventInvokeConfig", "UpdateFunctionEventInvokeConfig", "PublishVersion", "CreateAlias", "PutRuntimeManagementConfig"):
-                    self.assertEqual(decide(rule, who, f"lambda:{action}", resource=function), "Deny", (who, action))
-            for action in ("CreateEventSourceMapping", "UpdateEventSourceMapping"):
-                self.assertEqual(decide(rule, who, f"lambda:{action}", extra={"lambda:FunctionArn": FUNCTION}), "Deny", (who, action))
-                self.assertEqual(decide(rule, who, f"lambda:{action}", extra={"lambda:FunctionArn": FUNCTION.replace("recovery", "other")}), "NoGrant")
-            self.assertEqual(decide(rule, who, "lambda:GetFunction", resource=FUNCTION), "NoGrant")  # Terraform reads it at each plan
+            for function, caller in ((APPROVES, OPERATOR), (HANDS_OUT, RUNNER)):
+                for form in (function, function + ":any"):
+                    for action in ("InvokeFunction", "InvokeFunctionUrl", "InvokeAsync"):
+                        self.assertEqual(decide(rule, who, f"lambda:{action}", resource=form), "NoGrant" if who == caller else "Deny", (who, action))
+            for function in (APPROVES, HANDS_OUT, LOOKS):
+                for form in (function, function + ":any"):
+                    for action in ("UpdateFunctionCode", "UpdateFunctionConfiguration", "AddPermission", "RemovePermission", "DeleteFunction", "CreateFunctionUrlConfig",
+                                   "PutFunctionEventInvokeConfig", "UpdateFunctionEventInvokeConfig", "PublishVersion", "CreateAlias", "PutRuntimeManagementConfig", "PutFunctionConcurrency"):
+                        self.assertEqual(decide(rule, who, f"lambda:{action}", resource=form), "Deny", (who, action))
+                for action in ("CreateEventSourceMapping", "UpdateEventSourceMapping"):
+                    self.assertEqual(decide(rule, who, f"lambda:{action}", extra={"lambda:FunctionArn": function}), "Deny", (who, action))
+                    self.assertEqual(decide(rule, who, f"lambda:{action}", extra={"lambda:FunctionArn": function.replace("recovery", "other")}), "NoGrant")
+                self.assertEqual(decide(rule, who, "lambda:GetFunction", resource=function), "NoGrant")  # Terraform reads it at each plan
 
     def test_nobody_changes_the_roles_or_lends_one_to_another_function(self):
         for who in HERE:
@@ -201,35 +274,59 @@ class RecoveryKeyTests(unittest.TestCase):
                 self.assertEqual(decide(self.r["inside_rule"], who, "iam:GetRole", resource=role), "NoGrant")
             self.assertEqual(decide(self.r["inside_rule"], who, "iam:PassRole", resource=copies.PURGE), "NoGrant")
 
-    def test_only_the_function_writes_an_approval(self):
-        for who in HERE:
-            for action in ("PutItem", "UpdateItem", "DeleteItem", "BatchWriteItem", "PartiQLInsert", "PartiQLUpdate"):
-                want = "NoGrant" if who == APPROVER else "Deny"
-                self.assertEqual(decide(self.r["inside_rule"], who, f"dynamodb:{action}", resource=TABLE), want, (who, action))
-                self.assertEqual(decide(self.r["table_policy"], who, f"dynamodb:{action}", resource=TABLE), want, (who, action))
-            for action in ("DeleteTable", "UpdateTable", "PutResourcePolicy", "DeleteResourcePolicy", "UpdateTimeToLive", "RestoreTableFromBackup"):
-                self.assertEqual(decide(self.r["inside_rule"], who, f"dynamodb:{action}", resource=TABLE), "Deny", (who, action))
-        self.assertEqual(decide(self.r["table_policy"], MANAGEMENT, "dynamodb:PutItem", resource=TABLE), "Deny")
+    def test_each_table_has_one_writer_and_no_other_readers(self):
+        rule = self.r["inside_rule"]
+        for name, table, writer in (("approvals", APPROVALS, APPROVER), ("uses", USES, HANDOUT)):
+            for who in HERE:
+                for action in ("PutItem", "UpdateItem", "DeleteItem", "BatchWriteItem", "PartiQLInsert", "PartiQLUpdate"):
+                    want = "NoGrant" if who == writer else "Deny"
+                    self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table), want, (who, action))
+                    self.assertEqual(decide(self.r["tables"][name], who, f"dynamodb:{action}", resource=table), want, (who, action))
+                for action in ("GetItem", "Query", "Scan", "BatchGetItem", "ExportTableToPointInTime", "CreateBackup"):
+                    self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table), "NoGrant" if who in (APPROVER, HANDOUT, CHECK) else "Deny", (who, action))
+                for action in ("DeleteTable", "UpdateTable", "PutResourcePolicy", "DeleteResourcePolicy", "UpdateTimeToLive", "RestoreTableFromBackup"):
+                    self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table), "Deny", (who, action))
+                self.assertEqual(decide(rule, who, "dynamodb:DescribeTable", resource=table), "NoGrant")  # Terraform's
+            self.assertEqual(decide(self.r["tables"][name], MANAGEMENT, "dynamodb:PutItem", resource=table), "Deny")
 
-    def test_the_functions_log_stays_and_only_it_writes_there(self):
-        log = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-recovery-approver"
+    def test_only_the_apply_says_since_when_the_rules_are_on(self):
         for who in HERE:
-            for action in ("DeleteLogGroup", "DeleteLogStream", "PutRetentionPolicy", "AssociateKmsKey", "PutDataProtectionPolicy", "PutTransformer"):
-                self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=f"{log}:*"), "Deny", (who, action))
-                self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=f"{log}2:*"), "NoGrant")
-            self.assertEqual(decide(self.r["inside_rule"], who, "logs:PutLogEvents", resource=f"{log}:log-stream:x"), "NoGrant" if who == APPROVER else "Deny", who)
-            self.assertEqual(decide(self.r["inside_rule"], who, "logs:FilterLogEvents", resource=f"{log}:*"), "NoGrant")
+            for action in ("PutParameter", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"):
+                self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=RULES), "NoGrant" if who == ADMIN else "Deny", (who, action))
+                self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=RULES + "2"), "NoGrant")
+
+    def test_the_functions_logs_stay_and_only_they_write_there(self):
+        for name in ("approver", "handout", "check"):
+            log = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-recovery-{name}"
+            for who in HERE:
+                for action in ("DeleteLogGroup", "DeleteLogStream", "PutRetentionPolicy", "AssociateKmsKey", "PutDataProtectionPolicy", "PutTransformer"):
+                    for form in (log, f"{log}:*"):
+                        self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=form), "Deny", (who, action))
+                    self.assertEqual(decide(self.r["inside_rule"], who, f"logs:{action}", resource=f"{log.replace('recovery', 'other')}:*"), "NoGrant")
+                self.assertEqual(decide(self.r["inside_rule"], who, "logs:PutLogEvents", resource=f"{log}:log-stream:x"), "NoGrant" if who in (APPROVER, HANDOUT, CHECK) else "Deny", who)
+                self.assertEqual(decide(self.r["inside_rule"], who, "logs:FilterLogEvents", resource=f"{log}:*"), "NoGrant")
+
+    def test_the_hourly_look_stays_and_the_change_it_asks_for_is_the_rules_to_refuse(self):
+        rule = self.r["inside_rule"]
+        alarm, started = f"arn:aws:cloudwatch:us-west-1:{ACCOUNT}:alarm:family-stage-recovery-check-found", f"arn:aws:events:us-west-1:{ACCOUNT}:rule/family-stage-recovery-check"
+        for who in HERE:
+            for action, resource in (("cloudwatch:DeleteAlarms", alarm), ("cloudwatch:DisableAlarmActions", alarm), ("cloudwatch:PutMetricAlarm", alarm), ("cloudwatch:SetAlarmState", alarm),
+                                     ("events:DisableRule", started), ("events:DeleteRule", started), ("events:PutRule", started), ("events:RemoveTargets", started)):
+                self.assertEqual(decide(rule, who, action, resource=resource), "Deny", (who, action))
+                self.assertEqual(decide(rule, who, action, resource=resource.replace("recovery", "other")), "NoGrant")
+        log = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/aws/lambda/family-stage-recovery-handout:*"
+        self.assertEqual((decide(self.r["check_policy"], CHECK, "logs:PutRetentionPolicy", resource=log), decide(rule, CHECK, "logs:PutRetentionPolicy", resource=log)), ("Allow", "Deny"))
 
     def test_the_rules_reach_nothing_else_and_fit(self):
         other_key = KEY.replace("0123", "4567")
         for who in HERE:
-            for action, resource in (("kms:Decrypt", other_key), ("kms:PutKeyPolicy", other_key), ("lambda:InvokeFunction", FUNCTION.replace("recovery", "other")),
-                                     ("dynamodb:PutItem", TABLE + "2"), ("iam:PutRolePolicy", ADMIN), ("s3:GetObject", "arn:aws:s3:::example/x")):
+            for action, resource in (("kms:Decrypt", other_key), ("kms:PutKeyPolicy", other_key), ("lambda:InvokeFunction", APPROVES.replace("recovery", "other")),
+                                     ("dynamodb:PutItem", APPROVALS + "2"), ("iam:PutRolePolicy", ADMIN), ("s3:GetObject", "arn:aws:s3:::example/x")):
                 self.assertEqual(decide(self.r["inside_rule"], who, action, resource=resource), "NoGrant", (who, action))
                 self.assertEqual(decide(self.r["outside_rule"], who, action, resource=resource), "NoGrant", (who, action))
         for rule in ("inside_rule", "outside_rule"):
             self.assertEqual({s["Effect"] for s in self.r[rule]["Statement"]}, {"Deny"})
-        self.assertLessEqual(self.r["inside_size"], 5120)
+        self.assertLessEqual(self.r["inside_size"], 8192)  # AWS allows 10,240
         self.assertLessEqual(self.r["outside_size"], 5120)
 
     def test_the_rule_on_the_key_reaches_that_key_of_the_one_account(self):
@@ -237,7 +334,7 @@ class RecoveryKeyTests(unittest.TestCase):
         policy, other = self.r["outside_rule"], "444455556666"
         self.assertEqual({s["Resource"] for s in policy["Statement"]}, {KEY})
         everyday = [("kms:Decrypt", KEY.replace(ACCOUNT, other)), ("kms:Decrypt", KEY[:-1] + "0"), ("kms:PutKeyPolicy", KEY.replace("us-west-1", "us-west-2")),
-                    ("s3:GetObject", "arn:aws:s3:::example/key"), ("sts:AssumeRole", RESTORE), ("dynamodb:GetItem", TABLE)]
+                    ("s3:GetObject", "arn:aws:s3:::example/key"), ("sts:AssumeRole", RESTORE), ("dynamodb:GetItem", APPROVALS)]
         for account in (ACCOUNT, other):
             for action, resource in everyday:
                 self.assertEqual(decide(policy, f"arn:aws:iam::{account}:role/example-ordinary", action, resource=resource,
@@ -259,15 +356,19 @@ class RecoveryKeyTests(unittest.TestCase):
             body = re.search(r'resource "aws_organizations_policy" "%s" \{(.*?)\n\}' % name, main, re.S)[1]
             self.assertRegex(body, r"\n  content\s+= local\.%s\n" % rule)
         policies = re.search(r"\n  role_policies = \{(.*?)\n  \}", main, re.S)[1]
-        self.assertEqual(dict(re.findall(r"(\w+)\s+= local\.(\w+)", policies)), {r: f"{r}_policy" for r in ("restore", "approver", "operator", "key_end")})
+        self.assertEqual(dict(re.findall(r"(\w+)\s+= local\.(\w+)", policies)), {r: f"{r}_policy" for r in ("restore", "approver", "handout", "check", "operator", "key_end")})
         attached = re.search(r'resource "aws_organizations_policy_attachment" "rule" \{(.*?)\n\}', main, re.S)[1]
-        for first in ("aws_dynamodb_resource_policy.approvals", "aws_iam_role_policy.all", "aws_kms_alias.recovery", "aws_lambda_function.approver"):
+        for first in ("aws_dynamodb_resource_policy.table", "aws_iam_role_policy.all", "aws_kms_alias.recovery", "aws_lambda_function.function",
+                      "aws_cloudwatch_metric_alarm.refused", "aws_cloudwatch_metric_alarm.check", "aws_cloudwatch_event_target.check", "aws_lambda_permission.check"):
             self.assertIn(first, attached)
-        for kind, name in (("aws_kms_key", "recovery"), ("aws_dynamodb_table", "approvals"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy", "outsiders"), ("terraform_data", "one_key")):
+        for kind, name in (("aws_kms_key", "recovery"), ("aws_dynamodb_table", "table"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy", "outsiders"), ("terraform_data", "one_key")):
             self.assertIn("prevent_destroy = true", re.search(r'resource "%s" "%s" \{(.*?)\n\}' % (kind, name), main, re.S)[1], (kind, name))
         self.assertIn("triggers_replace = aws_kms_key.recovery.arn", main)  # a key that is ending can't be replaced by another in passing
-        for word in ("aws_lambda_function_event_invoke_config", "aws_lambda_permission", "aws_kms_grant", "function_url"):
-            self.assertNotIn(word, main)  # a result kept anywhere would hold a session
+        whole = main + (ROOT / "modules/family-recovery-key/alarms.tf").read_text()
+        for word in ("aws_lambda_function_event_invoke_config", "aws_kms_grant", "function_url", "dead_letter_config"):
+            self.assertNotIn(word, whole)  # a result kept anywhere would hold a session
+        self.assertEqual(whole.count('resource "aws_lambda_permission"'), 1)  # the schedule's, for the hourly look alone
+        self.assertIn('function_name = aws_lambda_function.function["check"].function_name\n  principal     = "events.amazonaws.com"', whole)
 
 
 class Hold(unittest.TestCase):
@@ -277,7 +378,9 @@ class Hold(unittest.TestCase):
 
     # AWS has to refuse these by itself, by who calls. So they are proved on the rules, here.
     BY_THE_RULES = ("test_aws_refuses_a_restores_task_an_approval", "test_aws_refuses_what_hands_out_a_new_approval", "test_aws_refuses_what_approves_the_restores_role")
-    REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused")
+    REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused",
+                # written once the practice trial has answered (family-practice-trial.tf): caller.py refuses everybody until then
+                "test_the_real_caller_check_names_the_task")
     TOLD = "test_the_restore_s_role_and_what_guards_the_copies"
     OFF = {"enabled": False, "opened": None, "rules_on": False, "lifted": None}
     OPENED = {"on": "2026-12-24", "in": "#1234", "key": "0a1b2c3d-example"}
@@ -301,6 +404,7 @@ class Hold(unittest.TestCase):
         """What is still to be built or proved before the key may be on."""
         module, rules, watch_ = "modules/family-recovery-key", "scripts/test-family-recovery-key.py", "scripts/test-family-watch-accounts.py"
         lacks = ["what approves can't take the restore's role itself"] if "assume_role" in (root / module / "approver.py").read_text() else []
+        lacks += ["nothing can tell yet which task is asking"] if "not decided yet" in (root / module / "caller.py").read_text() else []
         have = set().union(*(cls.proved(root, f"{module}/tests/{file.name}") for file in sorted((root / module / "tests").glob("test_*.py"))))
         lacks += [f"{module}/tests: {name}" for name in cls.REFUSALS if name not in have]
         lacks += [f"{rules}: {name}" for name in cls.BY_THE_RULES if name not in cls.proved(root, rules, f"RecoveryKeyTests.{name}")]
@@ -372,14 +476,15 @@ class Hold(unittest.TestCase):
 
     def with_all_proofs(self, root):
         tests, ci = root / "modules/family-recovery-key/tests", root / ".github/workflows/drift.yml"
-        (root / "modules/family-recovery-key/approver.py").write_text("")
+        for name in ("approver.py", "caller.py"):
+            (root / "modules/family-recovery-key" / name).write_text("")
         (tests / "test_approver.py").write_text(self.PROOFS(self.REFUSALS[:1]))
         (tests / "test_check.py").write_text(self.PROOFS([]))
         (tests / "test_handout.py").write_text(self.PROOFS(self.REFUSALS[1:]))
         (root / "scripts/test-family-recovery-key.py").write_text(self.PROOFS(self.BY_THE_RULES))
         (root / "scripts/test-family-watch-accounts.py").write_text(self.PROOFS([self.TOLD]))
         line = "          python3 -S -B modules/family-recovery-key/tests/test_check.py\n"
-        ci.write_text(ci.read_text().replace(line, line + line.replace("test_check", "test_handout")))
+        self.assertIn(line.replace("test_check", "test_handout"), ci.read_text())
 
     def set(self, root, **settings):
         """The block with other values, as somebody would write them."""
@@ -396,7 +501,9 @@ class Hold(unittest.TestCase):
             self.set(root)
             self.assertEqual(self.problems(root), [])
             self.set(root, enabled=True)
-            self.assertEqual(len(self.problems(root)), 1 + len(self.REFUSALS) + len(self.BY_THE_RULES) + 1)
+            # the two functions' refusals are proved already; the rules' tests and the watcher's are not in this copy
+            self.assertEqual(self.problems(root), ["nothing can tell yet which task is asking", f"modules/family-recovery-key/tests: {self.REFUSALS[-1]}",
+                                                   *(f"scripts/test-family-recovery-key.py: {name}" for name in self.BY_THE_RULES), f"scripts/test-family-watch-accounts.py: {self.TOLD}"])
             self.with_all_proofs(root)
             self.assertEqual(self.problems(root), [])
             for settings, says in (
@@ -463,18 +570,24 @@ class Hold(unittest.TestCase):
         gate = re.search(r'^resource "terraform_data" "family_recovery_key_gate" \{\n.*?^\}\n', text, re.M | re.S)[0]
         with tempfile.TemporaryDirectory(prefix="family-recovery-key-plan-") as tmp:
             root = self.copy(tmp)
-            code = root / "modules/family-recovery-key/approver.py"
             here = root / "plan"
             (here / "modules/family-recovery-key").mkdir(parents=True)
             rules = dict(enabled=True, rules_on=True, opened=self.OPENED)
-            for source, settings, fine in (("sts.assume_role()", {}, True), ("sts.assume_role()", dict(enabled=True), False), ("", dict(enabled=True), True), ("", dict(rules_on=True), False),
-                                           ("", dict(enabled=True, rules_on=True), False), ("", rules, True), ("", dict(enabled=True, opened=self.OPENED), False), ("", dict(enabled=True, opened=self.OPENED, lifted='"#1235"'), True)):
+            places = re.search(r"^locals \{\n  family_recovery_key_restores .*\n\}\n", text, re.M)[0]
+            self.assertIn("stage = null", places)
+            somewhere, open_caller = places.replace("null", '{ cluster = "x" }'), "raise Refused('not decided yet')"
+            for source, caller, place, settings, fine in (
+                    ("sts.assume_role()", open_caller, places, {}, True), ("sts.assume_role()", "", somewhere, dict(enabled=True), False),
+                    ("", open_caller, somewhere, dict(enabled=True), False), ("", "", places, dict(enabled=True), False), ("", "", somewhere, dict(enabled=True), True),
+                    ("", "", somewhere, dict(rules_on=True), False), ("", "", somewhere, dict(enabled=True, rules_on=True), False), ("", "", somewhere, rules, True),
+                    ("", "", somewhere, dict(enabled=True, opened=self.OPENED), False), ("", "", somewhere, dict(enabled=True, opened=self.OPENED, lifted='"#1235"'), True)):
                 self.set(root, **settings)
                 block = re.search(r"^locals \{\n(?:.*\n)*?^\}\n", (root / "family-recovery-key.tf").read_text(), re.M)[0]
-                (here / "main.tf").write_text(block + gate)
+                (here / "main.tf").write_text(block + place + gate)
                 (here / "modules/family-recovery-key/approver.py").write_text(source)
+                (here / "modules/family-recovery-key/caller.py").write_text(caller)
                 r = subprocess.run("terraform init -backend=false >/dev/null && terraform plan -input=false -no-color -lock=false", shell=True, cwd=here, capture_output=True, text=True, timeout=120)
-                self.assertEqual(r.returncode == 0, fine, (source, settings, r.stderr[-500:]))
+                self.assertEqual(r.returncode == 0, fine, (source, caller, place, settings, r.stderr[-500:]))
                 self.assertTrue(fine or "Resource precondition failed" in r.stderr, r.stderr[-500:])
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
         rule = re.search(r'^resource "aws_organizations_policy_attachment" "rule" \{\n.*?^\}', main, re.M | re.S)[0]

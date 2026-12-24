@@ -24,6 +24,15 @@ variables {
   operator_role_arn = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
   rules_on          = true
   opened_key        = "example-key"
+  alarm_topic_arn   = "arn:aws:sns:us-west-1:111122223333:example-alerts"
+  restores = {
+    cluster         = "family-stage-restores"
+    vpc             = "vpc-0123456789abcdef0"
+    subnets         = ["subnet-0123456789abcdef0"]
+    security_groups = ["sg-0123456789abcdef0"]
+    topic           = "family-stage-restore-uses"
+    runner          = { family = "family-stage-restore-keys", role = "family-stage-restore-keys", containers = ["restore"] }
+  }
 }
 
 run "an_rsa_key_that_waits_thirty_days_for_its_end" {
@@ -38,16 +47,35 @@ run "an_rsa_key_that_waits_thirty_days_for_its_end" {
   }
   assert {
     condition = (
-      aws_iam_role.approver.assume_role_policy == local.approver_trust &&
+      alltrue([for r in aws_iam_role.function : r.assume_role_policy == local.function_trust]) &&
       { for k, r in aws_iam_role.taken : k => r.assume_role_policy } == { restore = local.restore_trust, operator = local.person_trust, key_end = local.person_trust } &&
       aws_iam_role.taken["restore"].name == "family-stage-key-copies-restore" && alltrue([for r in aws_iam_role.taken : r.max_session_duration == 3600]) &&
-      aws_iam_role_policy.all["approver"].policy == local.approver_policy && aws_iam_role_policy.all["operator"].policy == local.operator_policy
+      aws_iam_role_policy.all["approver"].policy == local.approver_policy && aws_iam_role_policy.all["check"].policy == local.check_policy &&
+      aws_iam_role_policy.all["operator"].policy == local.operator_policy
     )
     error_message = "Each role has its tested trust and policy, and the restore's has the name that the bucket lets read."
   }
   assert {
-    condition     = aws_dynamodb_table.approvals.deletion_protection_enabled && aws_dynamodb_resource_policy.approvals.policy == local.table_policy && aws_lambda_function.approver.environment[0].variables.RESTORE_ROLE == local.role_arns.restore
-    error_message = "The approvals are kept, and the function takes the restore's role."
+    condition = (
+      toset(keys(aws_dynamodb_table.table)) == toset(["approvals", "uses"]) && alltrue([for table in aws_dynamodb_table.table : table.deletion_protection_enabled]) &&
+      alltrue([for name, policy in aws_dynamodb_resource_policy.table : policy.policy == local.table_policy[name]])
+    )
+    error_message = "The approvals and their uses are kept, each with its tested policy."
+  }
+  assert {
+    condition = (
+      toset(keys(aws_lambda_function.function)) == toset(["approver", "handout", "check"]) &&
+      alltrue([for name, f in aws_lambda_function.function : f.handler == "${name}.handler" && f.publish != true]) &&
+      !contains(keys(local.function.approver.settings), "RESTORE_ROLE") && keys(local.sessions) == ["trial"] && local.programs.runner.purposes == ["trial"]
+    )
+    error_message = "Three functions, the one that approves without the restore's role, and a session for a trial only."
+  }
+  assert {
+    condition = (
+      toset(keys(aws_cloudwatch_metric_alarm.refused)) == toset(["approver", "handout"]) && aws_cloudwatch_metric_alarm.check_silent.treat_missing_data == "breaching" &&
+      alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.refused), [aws_cloudwatch_metric_alarm.check, aws_cloudwatch_metric_alarm.check_silent]) : a.actions_enabled != false && a.alarm_actions == toset([var.alarm_topic_arn])])
+    )
+    error_message = "A refused try, a finding of the hourly look and its silence each tell the owner."
   }
 }
 
@@ -87,6 +115,36 @@ run "a_wildcard_operator_is_refused" {
 
 run "a_provider_in_another_region_is_refused" {
   command = plan
-  variables { region = "us-east-1" }
-  expect_failures = [aws_iam_role.approver]
+  variables {
+    region          = "us-east-1"
+    alarm_topic_arn = "arn:aws:sns:us-east-1:111122223333:example-alerts"
+  }
+  expect_failures = [aws_iam_role.function]
+}
+
+run "no_key_without_a_place_where_a_restore_runs" {
+  command = plan
+  variables { restores = null }
+  expect_failures = [var.restores]
+}
+
+run "another_environments_restores_are_refused" {
+  command = plan
+  variables {
+    restores = {
+      cluster         = "family-prod-restores"
+      vpc             = "vpc-0123456789abcdef0"
+      subnets         = ["subnet-0123456789abcdef0"]
+      security_groups = ["sg-0123456789abcdef0"]
+      topic           = "family-stage-restore-uses"
+      runner          = { family = "family-stage-restore-keys", role = "family-stage-restore-keys", containers = ["restore"] }
+    }
+  }
+  expect_failures = [var.restores]
+}
+
+run "an_alarm_topic_elsewhere_is_refused" {
+  command = plan
+  variables { alarm_topic_arn = "arn:aws:sns:us-east-1:111122223333:example-alerts" }
+  expect_failures = [var.alarm_topic_arn]
 }

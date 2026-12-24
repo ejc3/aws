@@ -269,8 +269,16 @@ whether that happens, and compares its own listing with S3's inventory. Their al
 
 `family-recovery-key.tf` holds the key that opens the copies in "Family key copies" (dolphin-labs-hq/dolphin-labs
 `docs/family/KEY-COPIES.md`, "The recovery key"). The identity service has its public half and seals each copy to it.
-Whoever can use this key and read the bucket can read every family, so nobody has standing use: a restore needs an
-approval, which works once and ends within hours, and its session ends with it.
+Whoever can use this key and read the bucket can read every family, so nobody has standing use. A person approves one named run
+of a restore, and has 15 minutes to use that approval, once. The session goes to that run alone and ends after an hour.
+
+| Function | Called by | Does | Can't |
+| --- | --- | --- | --- |
+| `family-<env>-recovery-approver` | a person, as `family-<env>-recovery-operator` | accepts a restore's program by its image's digest, takes that back, approves one run | take the restore's role |
+| `family-<env>-recovery-handout` | the restore's task | checks the approval, the code a person typed and what the task runs, tells the owner, writes down the use, then answers with the session | write an approval |
+| `family-<env>-recovery-check` | a schedule, each hour | asks for a harmless change that the rules refuse, and looks for entries that no function wrote | change anything |
+
+The first two send their message before they write anything. If it isn't taken, nothing is approved and nothing handed out.
 
 It is off: in `family-recovery-key.tf`, `enabled` and `rules_on` are false. Once on, it stays: without this key the copies can't be opened.
 
@@ -282,16 +290,20 @@ root user, its apply role, and the role this repository applies with.
 | `family-<env>-recovery-key-guard` (service control policy, on the account) | open a copy with the key | the restore's role, with an approval |
 | | change the key's policy, lend it by a grant, take a grant back, or switch the key off | nobody |
 | | ask for the key's end | the role `family-<env>-recovery-key-end`, from an administration machine, 30 days ahead |
-| | change, delete or pass on the four roles: the restore's, the function's, the operator's, the one for the key's end | nobody |
-| | change, delete or replace the approval function, or put anything in front of it | nobody |
-| | call that function | the role `family-<env>-recovery-operator`, from an administration machine |
-| | write an approval, or delete or reconfigure their table | the function writes them |
-| | delete, mask or shorten the function's log, or write into it | the function writes it |
-| | take the restore's role with the function's role, from any other function | this one function |
+| | change, delete or pass on the six roles: the restore's, the three functions', the operator's, the one for the key's end | nobody |
+| | change, delete or replace the three functions, or put anything in front of them | nobody |
+| | call the function that approves | the role `family-<env>-recovery-operator`, from an administration machine |
+| | call the function that hands out | the restore's task role |
+| | write an approval, or a use of one | the one function that writes each |
+| | read either table, delete it or reconfigure it | the three functions read them |
+| | say since when the rules are on (the parameter `/family/family-<env>-recovery/rules`) | the role this repository applies with |
+| | delete, mask or shorten the functions' logs, or write into them | the functions write them |
+| | change what starts the hourly look, or the alarms on it and on a refused try | nobody |
+| | take the restore's role with the hand-out's role, from any other function | this one function |
 | `family-<env>-recovery-key-outsiders` (resource control policy, on the key) | the first three, for callers from every account, this repository's management account included | the same as above |
 
-What still can be done: the role this repository applies with, and no other, may call off the key's end, switch the key on again,
-and read its policy and public half. Everything in the account that isn't named here is as before.
+What still can be done: the role this repository applies with and the role `family-<env>-recovery-key-end` may call off the key's end
+and switch the key on again. Only the first reads its policy and public half. Everything in the account that isn't named here is as before.
 
 **To change something these rules protect,** or if one is ever in the way: reviewed pull requests and three applies from the
 jumpbox. The first sets `rules_on = false`, with its own number in `lifted`, and nothing else: it takes both rules off the account
@@ -303,20 +315,23 @@ restore's role open a copy, but the function and the roles are as open to the ac
 **So each time the rules go on, the first time too,** run, as the role this repository applies with:
 
 ```bash
-python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -r .stage.approver_code)"
+python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage.code)"
 ```
 
-It compares the function with the reviewed one and looks for what somebody could have put beside it while the rules were off,
+It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off,
 which Terraform doesn't show. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **While the key waits for its end, apply nothing here.** To Terraform such a key looks gone. The plan then fails on `terraform_data.one_key`,
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
-**It can't be switched on yet.** Decided on 2026-12-24: a person approves one named run of a restore, and a second function hands the session to
-that run alone, once. It comes in a pull request of its own. Until it is here, a plan with `enabled` is refused. Until each refusal is proved and the
-owner is told of each use, `scripts/test-family-recovery-key.py` fails. The switches are locals, so no value can be given by hand past both. The part
-"To approve a restore" below changes with that function.
+**It can't be switched on yet.** The plan refuses `enabled`, and `scripts/test-family-recovery-key.py` fails with it, until:
+
+- the function can tell which task is asking. `caller.py` refuses everybody until the practice trial (`family-practice-trial.tf`) has answered;
+- there is a place where a restore runs (`modules/family-restore-tasks`), named in `family_recovery_key_restores`;
+- each refusal is proved, in the functions' tests and on the rules, and the owner is told of each use.
+
+The switches are locals, so no value can be given by hand past them.
 
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
@@ -331,18 +346,22 @@ which reads staging's records from the moment this is on and tells the owner of 
    KEY-COPIES.md, "Each refusal is proved", has the list. For the key's end, use a key made for the test, never this one. Only then,
    and with step 4's copy opened under the rules, may a real household's copies be sealed to this key.
 
-**To approve a restore,** on an administration machine, as the operator's role. The second answer is the restore's session. It
-goes from the call into the environment, never into a file, a command line or a log:
+**To approve a restore,** on an administration machine, as the operator's role. First, once for each new version of the restore's program,
+accept it. Take the digest from the build's own signed record on GitHub, not from a file or from what a program prints:
 
 ```bash
 call() { aws lambda invoke --function-name family-stage-recovery-approver --cli-binary-format raw-in-base64-out --payload "$1" /dev/fd/3 3>&1 >/dev/null; }
-id=$(call '{"op": "approve", "minutes": 60}' | jq -r .id)
-session=$(call "{\"op\": \"take\", \"id\": \"$id\"}")
-export AWS_ACCESS_KEY_ID=$(printf %s "$session" | jq -r .AccessKeyId) AWS_SECRET_ACCESS_KEY=$(printf %s "$session" | jq -r .SecretAccessKey) AWS_SESSION_TOKEN=$(printf %s "$session" | jq -r .SessionToken)
-unset session
+call '{"op": "accept", "program": "runner", "definition": "<the task definition's ARN with its revision>", "digest": "sha256:<digest>"}'
 ```
 
-If the answer is lost, the approval is spent: make another.
+Then start the restore. When it asks for an approval, it shows the task, the restore's id and the new pair. Approve exactly that:
+
+```bash
+call '{"op": "approve", "task": "<the task's ARN>", "purpose": "trial", "restore": "<the restore's id>", "environment": "stage", "pair": 2}'
+```
+
+The owner gets a message with the same lines and a code. If they match the restore's screen, type the code there within 15 minutes. A wrong
+code spends the approval: make another, and only the newest one counts. `"op": "withdraw"` takes an accepted program back for good.
 
 **To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
 administration machine, and with the 30 days written out, since a request without them is refused:
@@ -351,7 +370,8 @@ administration machine, and with the 30 days written out, since a request withou
 aws kms schedule-key-deletion --pending-window-in-days 30 --key-id "$(terraform output -json family_recovery_key | jq -r .stage.arn)"
 ```
 
-From then on no copy can be opened. It can be called off for 30 days (above), and the copies themselves end within 20.
+From then on no copy can be opened. The same role can call it off for 30 days (`aws kms cancel-key-deletion`, then `aws kms enable-key`), and the
+copies themselves end within 20. A restore that is running is stopped first (`aws ecs stop-task`): its session lives only in that task.
 
 ### Family identity mail
 
