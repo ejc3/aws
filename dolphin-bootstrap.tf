@@ -152,7 +152,7 @@ resource "aws_iam_role_policy_attachment" "dolphin_terraform_admin" {
 
 # The one grant on the management-account side: nextjs-dev may assume exactly that role, for reviewed applies, and
 # dolphin-aws's two readers, so that looking never takes an administrator's session: the CI controller's logs (its
-# ci-controller-read.tf), and alarms, metrics, logs and functions' settings (its dolphin-read.tf). What each may read, and
+# ci-controller-read.tf), and dolphin-labs' functions, services and jobs' logs (its dolphin-read.tf). What each may read, and
 # which session of nextjs-dev's role may take it, is said there.
 resource "aws_iam_role_policy" "nextjs_dev_dolphin_terraform" {
   name = "assume-dolphin-terraform"
