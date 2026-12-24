@@ -434,7 +434,9 @@ class LoaderTests(unittest.TestCase):
             self.assertIn(var + " is a var", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
-    LIGHTS_MCP = {**{k: v for k, v in FAMILY_MCP.items() if k.startswith("ACCESS_")},
+    LIGHTS_MCP = {"ACCESS_CLIENT_ID": "test-client-id", "ACCESS_CLIENT_SECRET": "test-client-secret-0123",
+                  "ACCESS_AUTHORIZATION_URL": "https://team.example/authorization", "ACCESS_TOKEN_URL": "https://team.example/token",
+                  "ACCESS_JWKS_URL": "https://team.example/jwks", "ACCESS_ISSUER": "https://team.example",
                   "LIGHTS_SITE": "https://site.example", "LIGHTS_SERVICE_SECRET": "test-lights-service-0123"}
 
     def test_lights_mcp_loads_its_own_container_alone_and_refuses_a_missing_name(self):
