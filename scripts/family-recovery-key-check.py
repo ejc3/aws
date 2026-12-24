@@ -151,10 +151,12 @@ def tokens(call, key, token="nextToken", **asked):
         more = {token: page[token]}
 
 
-def standing(aws, name):
+def standing(aws, name, note=print):
     """What runs or could be started with a role of the restores and isn't a restore a person started: a service goes on by itself, a daemon
-    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones."""
+    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones. A restore that is running is no finding, and is
+    named for the person at the screen: they know whether it's theirs."""
     ours, ecs, known, found = f"role/{name}-restore-", aws["ecs"], {}, []
+    families = (f"{name}-restore-database", f"{name}-restore-keys")
 
     def takes(definition):
         if definition not in known:
@@ -175,8 +177,16 @@ def standing(aws, name):
             if any(takes(definition) for definition in sorted(used - {None})):
                 found.append(f"a service runs with a restore's role: {short}/{service['serviceName']}")
         for task in described(ecs.describe_tasks, "tasks", list(tokens(ecs.list_tasks, "taskArns", cluster=cluster)), 100, cluster=cluster):
-            if short != f"{name}-restores" and takes(task["taskDefinitionArn"]):
-                found.append(f"a task outside the restores' cluster runs with a restore's role: {short}/{task['taskArn'].rsplit('/', 1)[1]}")
+            which, given = f"{short}/{task['taskArn'].rsplit('/', 1)[1]}", task.get("overrides") or {}
+            if short != f"{name}-restores":
+                if takes(task["taskDefinitionArn"]) or ours in json.dumps(given, default=str):  # a role can be given at the start, too
+                    found.append(f"a task outside the restores' cluster runs with a restore's role: {which}")
+            elif task["taskDefinitionArn"].rsplit("/", 1)[1].split(":")[0] not in families:
+                found.append(f"a task that is no restore runs in the restores' cluster: {which}")
+            elif given.get("taskRoleArn") or given.get("executionRoleArn"):
+                found.append(f"a restore's task was given another role at its start: {which}")
+            else:
+                note(f"RUNNING: {which}, since {task.get('startedAt') or task.get('createdAt')}, started by {str(task.get('startedBy'))[:80]!r}. Is it yours?")
     if not hasattr(ecs, "list_daemon_task_definitions"):
         raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
     for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):

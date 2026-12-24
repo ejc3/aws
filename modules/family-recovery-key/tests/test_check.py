@@ -150,7 +150,7 @@ def run(client, *arguments, other=None):
 
 class CheckTests(unittest.TestCase):
     def test_nothing_beside_it_is_the_only_all_clear(self):
-        self.assertEqual(run(aws()), (0, "The four functions are the reviewed ones, and nothing was put in beside them.\n"))
+        self.assertEqual(run(aws(), other=beside(list_tasks=lambda cluster, nextToken=None: {"taskArns": []})), (0, "The four functions are the reviewed ones, and nothing was put in beside them.\n"))
 
     def test_each_thing_that_could_be_put_in_is_found(self):
         names = [f"family-stage-recovery-{kind}" for kind in check.FUNCTIONS]
@@ -275,6 +275,20 @@ class CheckTests(unittest.TestCase):
             code, said = run(aws(), other=beside(describe_task_definition=roles, **changed))
             self.assertEqual(code, 1, words)
             self.assertIn(words, said)
+        def tasks(where, **more):
+            """The one task of that cluster, with something else about it."""
+            return lambda cluster, tasks: {"tasks": [{"taskArn": one, "taskDefinitionArn": RESTORE if "restores" in one else APP, **(more if f"/{where}/" in one else {})} for one in tasks]}
+
+        role = {"overrides": {"containerOverrides": [{"name": "x"}], "taskRoleArn": f"{ROLES}family-stage-restore-database"}}
+        for changed, words in ((tasks("family", **role), "a task outside the restores' cluster runs with a restore's role: family/2"), (tasks("family-stage-restores", **role), "was given another role at its start: family-stage-restores/1"),
+                               (tasks("family-stage-restores", overrides={"executionRoleArn": f"{ROLES}other"}), "was given another role"), (tasks("family-stage-restores", taskDefinitionArn=APP), "a task that is no restore runs in the restores' cluster")):
+            code, said = run(aws(), other=beside(describe_tasks=changed))
+            self.assertEqual(code, 1, words)
+            self.assertIn(words, said)
+        # a restore that is running is named, with who started it, and is no finding
+        code, said = run(aws(), other=beside(describe_tasks=tasks("family-stage-restores", startedBy="example\nFOUND: x", startedAt=NOW)))
+        self.assertEqual(code, 0)
+        self.assertIn("RUNNING: family-stage-restores/1, since 2027-01-05 00:00:00+00:00, started by 'example\\nFOUND: x'. Is it yours?\n", said)
         for name in standing():
             if name != "describe_daemon_task_definition":
                 self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1], name)
