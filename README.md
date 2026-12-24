@@ -6117,7 +6117,7 @@ In order, each a reviewed change of the locals in that file, applied by the jump
    task roles, the person's role, the locked bucket for the run records, the alarm and its mail, the image repositories, and
    the role one workflow of dolphin-labs pushes with. **Then confirm the mail subscription** with authentication needed to
    unsubscribe: `aws sns confirm-subscription --topic-arn <topic> --token <from the mail> --authenticate-on-unsubscribe true`.
-2. Run the workflow `family-restore-image` in dolphin-labs on `main` (its own page says what it needs), and put the digest it
+2. After the recovery key is applied: `practice_key = true`, which gives the build the practice key's ARN. Then run the workflow `family-restore-image` in dolphin-labs on `main` (its own page says what it needs), and put the digest it
    reports in `image`. A task definition then exists, and the recovery key's `family_recovery_key_restores` can take this
    module's output `restores`.
 3. `endpoints_on = true` before a run and `false` after: four private endpoints in one zone.

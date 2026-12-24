@@ -10,7 +10,8 @@ locals {
   family_restore = {
     stage = {
       enabled      = false
-      image        = null # "sha256:..."
+      practice_key = false # once the recovery key's module has made alias/family-stage-recovery-practice
+      image        = null  # "sha256:..."
       endpoints_on = false
     }
   }
@@ -114,4 +115,20 @@ resource "github_actions_environment_variable" "family_restore_image_role" {
   environment   = github_repository_environment.family_restore_image[each.key].environment
   variable_name = "FAMILY_RESTORE_IMAGE_ROLE_ARN"
   value         = aws_iam_role.family_restore_image[each.key].arn
+}
+
+# The practice key the image is built to open made-up copies with. Its ARN is not secret; the build needs it.
+data "aws_kms_alias" "family_restore_practice" {
+  provider = aws.family
+  for_each = { for env, m in module.family_restore_stage : env => m if local.family_restore[env].practice_key }
+  name     = "alias/family-stage-recovery-practice"
+}
+
+resource "github_actions_environment_variable" "family_restore_practice_key" {
+  provider      = github.dolphin_labs_ci
+  for_each      = data.aws_kms_alias.family_restore_practice
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.family_restore_image[each.key].environment
+  variable_name = "FAMILY_RESTORE_PRACTICE_KEY_ARN"
+  value         = each.value.target_key_arn
 }
