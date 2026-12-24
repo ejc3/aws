@@ -542,6 +542,8 @@ jobs:
 
       - name: "app accounts (modules/app-account) and the Family account: guardrails, one exact apply role, Access on the sign-in path only, the API's paths exactly (family-account.tf)"
         run: python3 -S -B scripts/test-app-account.py
+      - name: "Family's practice trial: no right to anything, and its script stops the task however it ends (offline)"
+        run: python3 -S -B scripts/test-family-practice-trial.py
       - name: Family staging image promotion, retry recovery and CI permissions (offline)
         run: python3 -S -B scripts/test-family-stage-api.py
       - name: Family production staging-proof, release journal and rollback tests (offline)
