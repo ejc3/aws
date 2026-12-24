@@ -24,6 +24,7 @@ variables {
   operator_role_arn = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
   rules_on          = true
   practised         = true
+  owner_mail        = "example@example.invalid"
   alarm_topic_arn   = "arn:aws:sns:us-west-1:111122223333:example-alerts"
   restores = {
     cluster         = "family-stage-restores"

@@ -67,6 +67,16 @@ variable "alarm_topic_arn" {
   }
 }
 
+variable "owner_mail" {
+  type        = string
+  sensitive   = true
+  description = "The address that the restores' topic writes to (alert_email of modules/family-restore-tasks). The check compares it with who is really subscribed, by its SHA-256."
+  validation {
+    condition     = can(regex("^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$", var.owner_mail))
+    error_message = "owner_mail must be one address."
+  }
+}
+
 variable "restores" {
   type = object({
     cluster         = string

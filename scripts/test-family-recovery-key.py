@@ -325,7 +325,7 @@ class RecoveryKeyTests(unittest.TestCase):
             for form in (SENDS, SENDS + ":$LATEST"):
                 for action in ("InvokeFunction", "InvokeAsync", "InvokeFunctionUrl"):
                     self.assertEqual(decide(rule, who, f"lambda:{action}", resource=form), "Deny", (who, action))
-            for action in ("PutSecretValue", "UpdateSecret", "UpdateSecretVersionStage", "DeleteSecret", "PutResourcePolicy", "DeleteResourcePolicy", "RotateSecret", "CancelRotateSecret"):
+            for action in ("PutSecretValue", "UpdateSecret", "UpdateSecretVersionStage", "DeleteSecret", "PutResourcePolicy", "DeleteResourcePolicy", "RotateSecret", "CancelRotateSecret", "ReplicateSecretToRegions", "RemoveRegionsFromReplication", "StopReplicationToReplica"):
                 self.assertEqual(decide(rule, who, f"secretsmanager:{action}", resource=BOT), "Deny", (who, action))  # the role that applies included
                 self.assertEqual(decide(rule, who, f"secretsmanager:{action}", resource=BOT.replace("family-stage-recovery", "family-alerts")), "NoGrant")
             for policy in (rule, self.r["secret_policy"]):
@@ -523,7 +523,6 @@ class Hold(unittest.TestCase):
         root = Path(tmp)
         (root / "scripts").mkdir()
         shutil.copytree(ROOT / "modules/family-recovery-key", root / "modules/family-recovery-key", ignore=shutil.ignore_patterns(".terraform*"))
-        shutil.copytree(ROOT / "modules/family-alerts", root / "modules/family-alerts", ignore=shutil.ignore_patterns(".terraform*"))  # whose delivery.py the phone's function has
         shutil.copytree(ROOT / ".github/workflows", root / ".github/workflows")
         shutil.copy(ROOT / "family-recovery-key.tf", root)
         for script in ("check", "say"):  # which the module's tests load

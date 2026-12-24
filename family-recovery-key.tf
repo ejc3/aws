@@ -76,6 +76,7 @@ module "family_recovery_key_stage" {
   rules_on          = local.family_recovery_key.stage.rules_on
   practised         = local.family_recovery_key.stage.practised != null
   restores          = local.family_recovery_key_restores.stage
+  owner_mail        = local.browser_manager_owner # as the alarms'
   alarm_topic_arn   = one(module.family_staging_alerts[*].ingress_topic_arn)
   depends_on        = [module.family_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
 }

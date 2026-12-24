@@ -1,5 +1,6 @@
 """scripts/family-recovery-key-check.py against a made-up Lambda. Offline: python3 -S -B modules/family-recovery-key/tests/test_check.py"""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -24,7 +25,7 @@ class Failed(Exception):
 
 CODE = "A" * 43 + "="
 KEY = "arn:aws:kms:us-west-1:111122223333:key/01234567-89ab-4cde-8123-456789abcdef"
-GIVEN = json.dumps({"arn": KEY, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
+GIVEN = json.dumps({"arn": KEY, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
 HERE = "us-west-1:111122223333"
 TOLD = {
     "ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
@@ -193,7 +194,7 @@ class CheckTests(unittest.TestCase):
         said = lambda *all_: {"list_subscriptions_by_topic": {"Subscriptions": list(all_)}}
         other = lambda **more: topic_policy({**LETS_IN, **more})
         for changed, words in (
-                (said(MAIL, PHONE, stranger), "3 subscriptions"), (said(MAIL), "1 subscriptions"), (said(PHONE), "1 subscriptions"), (said(MAIL, MAIL), "2 subscriptions"),
+                (said(MAIL, PHONE, stranger), "3 subscriptions"), (said(MAIL), "1 subscriptions"), (said(PHONE), "1 subscriptions"), (said(MAIL, MAIL), "2 subscriptions"), (said({**MAIL, "Endpoint": "other@example.invalid"}, PHONE), "to another address"),
                 (said(MAIL, {**PHONE, "Endpoint": PHONE["Endpoint"] + "2"}), "2 subscriptions"), (said({**MAIL, "SubscriptionArn": "PendingConfirmation"}, PHONE), "the email subscription isn't confirmed"),
                 ({"get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "false"}}}, "isn't confirmed so that only a signed request ends it"),
                 ({"get_topic_attributes": topic_policy(LETS_IN, {**LETS_IN, "Principal": "*"})}, "others than its four event rules"), ({"get_topic_attributes": other(Principal={"AWS": "444455556666"})}, "others than"),
@@ -204,7 +205,7 @@ class CheckTests(unittest.TestCase):
             code, text = run(aws(), other=beside(**changed))
             self.assertEqual(code, 1, words)
             self.assertIn(words, text)
-            self.assertNotIn("example@", text)
+            self.assertNotIn("@", text)
         for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "list_targets_by_rule"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
 

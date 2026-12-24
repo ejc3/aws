@@ -1,12 +1,14 @@
 """What goes to the owner's phone (phone.py), with what the two functions really send. Offline:
 python3 -S -B modules/family-recovery-key/tests/test_phone.py"""
 from datetime import datetime, timezone
+import io
 import json
 from pathlib import Path
 import sys
+import types
 import unittest
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[2] / "family-alerts")]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from made_up import Account, NOW  # noqa: E402
 import phone  # noqa: E402
 
@@ -76,6 +78,28 @@ class PhoneTests(unittest.TestCase):
         self.assertIn("AWS refused it or it failed", self.told({"detail": {**call, "errorCode": "AccessDenied"}}))
         for name in ("RunTask", "StartTask", "ExecuteCommand", "RegisterTaskDefinition", "AssumeRole"):  # each that modules/family-restore-tasks has a rule for
             self.assertIn("somebody", self.told({"detail": {**call, "eventName": name}}))
+
+    def test_it_goes_to_the_one_chat_and_nothing_else_is_taken_for_sent(self):
+        asked = []
+
+        class Answer(io.BytesIO):
+            status = 200
+
+        def opener(answer):
+            return types.SimpleNamespace(open=lambda request, timeout: asked.append(request) or answer)
+
+        bot = {"bot_token": "123:synthetic-token", "chat_id": 1000}
+        phone.telegram("made-up", bot, opener(Answer(b'{"ok": true}')))
+        self.assertEqual((asked[0].full_url, asked[0].method), ("https://api.telegram.org/bot123:synthetic-token/sendMessage", "POST"))
+        self.assertEqual(json.loads(asked[0].data), {"chat_id": "1000", "text": "made-up", "link_preview_options": {"is_disabled": True}})
+        with self.assertRaises(ValueError):
+            phone.telegram("made-up", bot, opener(Answer(b'{"ok": false}')))
+        asked.clear()
+        for wrong in ({}, {**bot, "chat_id": -1000}, {**bot, "chat_id": None}, {**bot, "bot_token": "x"}, {**bot, "bot_token": "123:a/b"}):  # a group's number is below zero
+            with self.assertRaises(ValueError):
+                phone.telegram("made-up", wrong, opener(Answer(b'{"ok": true}')))
+        self.assertEqual(asked, [])
+        self.assertIsNone(phone.NoRedirect().redirect_request(None, None, 307, "", {}, "https://example.invalid"))
 
     def test_an_approval_lasts_as_long_here_as_where_it_is_made(self):
         import approver

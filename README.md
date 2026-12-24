@@ -361,7 +361,7 @@ which reads staging's records from the moment this is on and tells the owner of 
    sends a message, and so does each call that AWS refuses before a function runs (within minutes, from the account's records). Only "there is no
    approval yet" is quiet.
 3. In one reviewed change, record that in `practised` (the day, and the pull request with the results) and set `rules_on`. Apply, run the check above, say `rules on`.
-4. Accept the program again. A day later, with purpose `trial`, open a made-up copy that was sealed by hand to the real key, and prove each refusal of the
+4. Accept the program again, and **see that message on the owner's phone:** once the rules are on nobody can read whose chat is in the secret, so this is the proof. A day later, with purpose `trial`, open a made-up copy that was sealed by hand to the real key, and prove each refusal of the
    rules: the same request allowed where it should be and refused where it shouldn't, and the message that followed. KEY-COPIES.md, "Each refusal is
    proved", has the list. For the key's end, use a key made for the test, never this one.
 5. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs. Only now does it seal copies to it.

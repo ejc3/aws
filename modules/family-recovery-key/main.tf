@@ -71,7 +71,7 @@ locals {
       })
     }
     phone = {
-      files    = { "phone.py" = file("${path.module}/phone.py"), "delivery.py" = file("${path.module}/../family-alerts/delivery.py") }
+      files    = { "phone.py" = file("${path.module}/phone.py") }
       settings = { ENVIRONMENT = local.settings.ENVIRONMENT, TOPIC = local.topic_arn, SECRET = local.secret_name }
     }
     check = {

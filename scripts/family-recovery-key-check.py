@@ -11,6 +11,7 @@ on an administration machine, with credentials for the role this repository appl
 key's ARN, the digests of the reviewed code by function, and each role as reviewed.
 Ends with 0 only if it could look at everything and found nothing.
 """
+import hashlib
 import json
 import re
 import sys
@@ -128,7 +129,7 @@ def check_one(aws, name, kind, code):
     return found
 
 
-def readers(aws, name, account):
+def readers(aws, name, account, mail):
     """Who gets the messages with the codes, and who may write there. Whoever subscribed before the rules went on would go on getting them."""
     topic, found, more = f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses", [], {}
     subscribed = []
@@ -141,6 +142,8 @@ def readers(aws, name, account):
     if sorted(one["Protocol"] for one in subscribed) != ["email", "lambda"] or \
             [one["Endpoint"] for one in subscribed if one["Protocol"] == "lambda"] != [f"arn:aws:lambda:{REGION}:{account}:function:{name}-recovery-phone"]:
         found.append(f"the restores' topic: {len(subscribed)} subscriptions, and it has to be the owner's mail and the function for the phone")
+    if any(hashlib.sha256(one["Endpoint"].lower().encode()).hexdigest() != mail for one in subscribed if one["Protocol"] == "email"):
+        found.append("the restores' topic: the mail goes to another address than the reviewed one")
     for one in subscribed:
         held = aws["sns"].get_subscription_attributes(SubscriptionArn=one["SubscriptionArn"])["Attributes"] if one["SubscriptionArn"].startswith(topic) else {}
         if held.get("PendingConfirmation") != "false" or held.get("ConfirmationWasAuthenticated") != "true":
@@ -180,7 +183,7 @@ def check(aws, name, key):
     if not trust or any(s.get("Effect") != "Allow" or s.get("Principal") != {"Service": "ecs-tasks.amazonaws.com"} or s.get("Action") != "sts:AssumeRole" or
                         (s.get("Condition") or {}).get("StringEquals", {}).get("aws:SourceAccount") != account for s in trust):
         found.append(f"{key['runner']}: may be taken by others than the container service")
-    found += readers(aws, name, account)
+    found += readers(aws, name, account, key["mail_sha256"])
     # a grant lets somebody use the key past its policy
     if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
         found.append("the key: is lent to somebody by a grant")
@@ -192,7 +195,7 @@ def reviewed(text, name):
     try:
         given = json.loads(text)
         key, codes = given["arn"], given["code"]
-        good = re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
+        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
     except (ValueError, KeyError, TypeError):
         return None
     return given if good else None

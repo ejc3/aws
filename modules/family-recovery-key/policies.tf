@@ -436,9 +436,10 @@ locals {
       },
       {
         # Nobody, the role that applies included: with another value in it, the codes would go to somebody else.
-        Sid      = "ThePhoneStaysTheOwners"
-        Effect   = "Deny"
-        Action   = ["secretsmanager:*Rotat*", "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret", "secretsmanager:Put*", "secretsmanager:Update*"]
+        Sid    = "ThePhoneStaysTheOwners"
+        Effect = "Deny"
+        Action = ["secretsmanager:CancelRotateSecret", "secretsmanager:Delete*", "secretsmanager:Put*", "secretsmanager:RemoveRegionsFromReplication",
+        "secretsmanager:Replicate*", "secretsmanager:RotateSecret", "secretsmanager:StopReplicationToReplica", "secretsmanager:Update*"]
         Resource = local.secret_arn
       },
       {

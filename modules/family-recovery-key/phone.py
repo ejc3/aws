@@ -12,13 +12,30 @@ import os
 import re
 import urllib.request
 
-import delivery  # modules/family-alerts: how a message goes to Telegram
-
+TOKEN, CHAT = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{1,128}"), re.compile(r"[1-9][0-9]{0,23}")  # a chat with one person, never a group
 LASTS = 15 * 60  # seconds in which an approval has to be used (approver.py)
 CALLS = {
     "RunTask": "started a restore", "StartTask": "started a restore", "ExecuteCommand": "attached to a restore",
     "RegisterTaskDefinition": "registered what a restore runs", "AssumeRole": "took the role that starts a restore",
 }
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+def telegram(message, bot, opener):
+    """As modules/family-alerts does it. A copy, so that a change of Family's other alarms never changes this function."""
+    token, chat = bot.get("bot_token"), str(bot.get("chat_id"))
+    if not isinstance(token, str) or not TOKEN.fullmatch(token) or not CHAT.fullmatch(chat):
+        raise ValueError("the bot or the chat does not read")
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage", method="POST", headers={"Content-Type": "application/json"},
+        data=json.dumps({"chat_id": chat, "text": message, "link_preview_options": {"is_disabled": True}}).encode())
+    with opener.open(request, timeout=8) as response:
+        if response.status != 200 or json.loads(response.read(16_384)).get("ok") is not True:
+            raise ValueError("Telegram did not take the message")
 
 
 def text(event, topic, environment, now):
@@ -69,8 +86,7 @@ def handler(event, context):
     import boto3
 
     def send(message):
-        def target():
-            return json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["SECRET"])["SecretString"])
-        delivery.telegram(message, target, urllib.request.build_opener(delivery.RefuseRedirect()))
+        bot = json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["SECRET"])["SecretString"])
+        telegram(message, bot, urllib.request.build_opener(NoRedirect))
 
     pass_on(event, os.environ["TOPIC"], os.environ["ENVIRONMENT"], time.time(), send)
