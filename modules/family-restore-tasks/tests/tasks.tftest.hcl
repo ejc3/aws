@@ -44,6 +44,10 @@ run "who_starts_cannot_say_what_runs" {
     condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent")
     error_message = "The person's role needs a second factor."
   }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    error_message = "The person's role is taken in its own Region."
+  }
 }
 
 run "a_task_reaches_only_its_record_and_the_approval" {

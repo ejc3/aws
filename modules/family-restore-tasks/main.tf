@@ -282,7 +282,10 @@ resource "aws_iam_role" "person" {
       Effect    = "Allow"
       Principal = { AWS = var.person_principal }
       Action    = "sts:AssumeRole"
-      Condition = { Bool = { "aws:MultiFactorAuthPresent" = "true" } }
+      Condition = {
+        Bool         = { "aws:MultiFactorAuthPresent" = "true" }
+        StringEquals = { "aws:RequestedRegion" = var.region }
+      }
     }]
   })
 }
@@ -398,6 +401,7 @@ resource "aws_sns_topic_subscription" "owner" {
 output "rule_inputs" {
   value = {
     person_role     = aws_iam_role.person.name
+    execution_role  = aws_iam_role.execution.name
     cluster         = aws_ecs_cluster.restores.name
     tasks           = { for k, f in local.tasks : f => aws_iam_role.task[k].name }
     image_parameter = trimprefix(aws_ssm_parameter.image.name, "/")
