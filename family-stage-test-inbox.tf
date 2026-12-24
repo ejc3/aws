@@ -4,14 +4,14 @@
 # in as anyone does (dolphin-labs-hq/dolphin-labs#8360, a condition for production's first household:
 # dolphin-labs-hq/dolphin-labs#8192). What it holds and who may read it: modules/family-test-inbox.
 #
-# OFF until the owner has agreed to its one new right: the check's job may read and delete the mail in this inbox. To turn it
-# on, set family_stage_test_inbox_enabled to true; and only once apps/family's check is on dolphin-labs' `main`
-# (.github/workflows/family-deletion-check.yml), since the role trusts that file and no other.
+# ON: the owner agreed on 2026-12-24 to its one new right, the check's job reading and deleting the mail in this inbox.
+# The role trusts one workflow file, .github/workflows/family-deletion-check.yml on dolphin-labs' `main`. That file is not
+# there yet, so until it lands no job can assume the role, and whatever Family sends here is deleted after a day.
 
 variable "family_stage_test_inbox_enabled" {
   type        = bool
-  default     = false
-  description = "Provision Family staging's test inbox. Needs the owner's yes (dolphin-labs-hq/dolphin-labs#8360)."
+  default     = true
+  description = "Provision Family staging's test inbox (dolphin-labs-hq/dolphin-labs#8360). The owner agreed to it."
 }
 
 locals {
