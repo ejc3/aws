@@ -225,7 +225,8 @@ resource "aws_iam_role_policy" "image" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.image.arn}:*" },
-      local.reads_proofs,
+      # both proofs of a commit: the image's own, and the API's, whose staging run says which release is the newer
+      { Effect = "Allow", Action = "dynamodb:GetItem", Resource = var.release.proof_table_arn },
       { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = aws_dynamodb_table.journal.arn },
       { Effect = "Allow", Action = "ecr:BatchGetImage", Resource = local.prod_image },
       { Effect = "Allow", Action = ["scheduler:GetSchedule", "scheduler:UpdateSchedule"], Resource = local.schedule },
