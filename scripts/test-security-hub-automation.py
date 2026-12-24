@@ -82,6 +82,7 @@ DEFAULT_GROUPS = {
     "dolphin_west1_default": ("aws.dolphin", "data.aws_vpc.dolphin_west1_default.id"),
     "dolphin_build": ("aws.dolphin", "each.value"),
     "family_weekly_restore": ("aws.family_backup", "module.family_weekly_restore[0].vpc_id"),
+    "outside_second": ("aws.outside_second", "aws_vpc.outside_second[0].id"),
 }
 
 

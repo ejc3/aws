@@ -5362,8 +5362,23 @@ It also speaks when the API reports its deletion sweep late, or says nothing it 
 When the API says `visitorAddress` is neither on nor off for 10 minutes, `family-staging-visitor-address` says so (an
 API without the word counts for neither; its first reading may send one recovery).
 
+It also speaks when a replication slot is left unread for 15 minutes (`family-staging-slot-unread`, once the API says the word).
+
+`family-outside-identity.tf` has the same two functions ask the staging identity service's `/health`, behind Access with a
+service token of their own: `family-identity-staging-not-answering` (no healthy answer for 5 minutes), `-promise-late`
+(a deleted person's fingerprints outlasted their day, or its dates failed), `-dates-waiting` (two checks in a row), `-household-not-closed` (access ended and
+Family has not closed the household; set `family_outside_household_closing_expected` when Family's key is set on the
+service) and its certificate under 14 and 7 days. The token lasts a year; `terraform apply
+-replace=cloudflare_zero_trust_access_service_token.family_outside_identity` renews it.
+
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
+
+`family-outside-second.tf` is the same watcher again in a region that is not Family's, with its own alarms, topics,
+Telegram and email functions there, so that a us-west-1 outage is still told. It is off until
+`family_outside_second_region` is set. To turn it on: tell the owner a confirmation email is coming, apply, put the bot
+token and chat id into that region's `alerts/telegram-outside` secret, confirm the email, and look at its
+`family-staging-not-answering` as above. With both on, an outage sends two messages down and two up.
 
 The API also says whether its database's access rules are as they were set. Two more alarms read that:
 `family-staging-database-rules-differ` goes off at the first reading that they aren't, and

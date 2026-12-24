@@ -74,6 +74,8 @@ CATEGORIES = {
     "family-backup-weekly-restore-overdue": "No database dump has passed its weekly test restore for 8 days",
     "family-backup-weekly-restore-programs": "The weekly test restore uses another program than the dump, twice running",
     "family-prod-dump-strayed": "The nightly database dump is not as it was last set up, or nobody is checking that",
+    "family-staging-not-answering": "Staging has stopped answering, or the watcher has stopped looking",
+    "family-prod-not-answering": "Family has stopped answering, or the watcher has stopped looking",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",

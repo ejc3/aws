@@ -92,6 +92,7 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_host"
     { id = cloudflare_zero_trust_access_policy.cc_games_service.id, precedence = 2 },
     { id = cloudflare_zero_trust_access_policy.workers_stage_agents.id, precedence = 3 },
     { id = cloudflare_zero_trust_access_policy.family_identity_stage_check.id, precedence = 4 },
+    { id = cloudflare_zero_trust_access_policy.family_outside_identity.id, precedence = 5 }, # the outside watcher's
   ]
 
   lifecycle {
