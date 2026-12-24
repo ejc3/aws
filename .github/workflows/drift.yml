@@ -144,6 +144,7 @@ jobs:
         run: |
           python3 -S -B scripts/test-family-recovery-key.py
           python3 -S -B modules/family-recovery-key/tests/test_approver.py
+          python3 -S -B modules/family-recovery-key/tests/test_caller.py
           python3 -S -B modules/family-recovery-key/tests/test_handout.py
           python3 -S -B modules/family-recovery-key/tests/test_hourly.py
           python3 -S -B modules/family-recovery-key/tests/test_check.py

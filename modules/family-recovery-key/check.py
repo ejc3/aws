@@ -132,6 +132,6 @@ def handler(event, context):
     # CloudWatch reads the numbers from the printed line (embedded metric format). A run that fails prints none, and the third alarm misses it.
     print(json.dumps({
         "_aws": {"Timestamp": int(now * 1000), "CloudWatchMetrics": [{"Namespace": "Family/RecoveryKey", "Dimensions": [["Environment"]],
-                                                                      "Metrics": [{"Name": name} for name in ("Looked", "RulesOff", "Wrong")]}]},
-        "Environment": os.environ["ENVIRONMENT"], "Looked": 1, "RulesOff": int(off), "Wrong": len(found), "found": found}))
+                                                                      "Metrics": [{"Name": name} for name in ("RulesOff", "Wrong")]}]},
+        "Environment": os.environ["ENVIRONMENT"], "RulesOff": int(off), "Wrong": len(found), "found": found}))
     return {"off": off, "found": len(found)}

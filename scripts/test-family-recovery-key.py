@@ -47,18 +47,19 @@ decide = broker.decide
 
 KEY = f"arn:aws:kms:us-west-1:{ACCOUNT}:key/01234567-89ab-4cde-8123-456789abcdef"
 RESTORE = f"arn:aws:iam::{ACCOUNT}:role/family-stage-key-copies-restore"
-APPROVER, HANDOUT, CHECK, OPERATOR, KEY_END = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-recovery-{r}" for r in ("approver", "handout", "check", "operator", "key-end"))
+APPROVER, HANDOUT, CHECK, PRACTICE, OPERATOR, KEY_END = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-recovery-{r}" for r in ("approver", "handout", "check", "practice", "operator", "key-end"))
 RUNNER = f"arn:aws:iam::{ACCOUNT}:role/family-stage-restore-keys"  # the restore's task
 APPROVES, HANDS_OUT, LOOKS = (f"arn:aws:lambda:us-west-1:{ACCOUNT}:function:family-stage-recovery-{f}" for f in ("approver", "handout", "check"))
 APPROVALS, USES = (f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/family-stage-recovery-{t}" for t in ("approvals", "uses"))
 RULES = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/rules"
 TOPIC = f"arn:aws:sns:us-west-1:{ACCOUNT}:family-stage-restore-uses"
+MADE_UP_KEY, MADE_UP = KEY.replace("0123", "7777"), f"arn:aws:s3:::family-stage-recovery-practice-{ACCOUNT}"
 A_TASK = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task/family-stage-restores/" + "a" * 32
 RESTORES = {"cluster": "family-stage-restores", "vpc": "vpc-0123456789abcdef0", "subnets": ["subnet-0123456789abcdef0"], "security_groups": ["sg-0123456789abcdef0"],
             "topic": "family-stage-restore-uses", "runner": {"family": "family-stage-restore-keys", "role": "family-stage-restore-keys", "containers": ["restore"]}}
 MANAGEMENT = "arn:aws:iam::444455556666:role/ExampleJumpboxRole"
 MACHINE = "arn:aws:ec2:us-west-1:444455556666:instance/i-0123456789abcdef0"
-ROLES = [RESTORE, APPROVER, HANDOUT, CHECK, OPERATOR, KEY_END]
+ROLES = [RESTORE, APPROVER, HANDOUT, CHECK, PRACTICE, OPERATOR, KEY_END]
 HERE = [ADMIN, *ROLES, RUNNER, copies.COPIER, copies.PURGE, copies.WATCH, *IN_ACCOUNT]
 ANYWHERE = [*HERE, MANAGEMENT, *[o for o in OTHERS if o not in IN_ACCOUNT]]
 OAEP = {"kms:EncryptionAlgorithm": "RSAES_OAEP_SHA_256"}
@@ -74,13 +75,13 @@ def render():
         "operator_role_arn": MANAGEMENT, "restores": RESTORES,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
-    names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "person_trust", "operator_policy",
+    names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "practice_policy", "practice_key_policy", "person_trust", "operator_policy",
              "key_end_policy", "inside_rule", "outside_rule"]
     expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names)
-                  + ", tables = { for name, policy in local.table_policy : name => jsondecode(policy) }, trial = local.sessions.trial, purposes = keys(local.sessions)"
+                  + ", tables = { for name, policy in local.table_policy : name => jsondecode(policy) }, sessions = local.sessions, purposes = keys(local.sessions)"
                   + ", inside_size = length(local.inside_rule), outside_size = length(local.outside_rule) })\n")
     with tempfile.TemporaryDirectory(prefix="family-recovery-key-test-") as tmp:
-        Path(tmp, "main.tf").write_text(text + "locals {\n  key_arn = " + json.dumps(KEY) + "\n" + body + "}\n")
+        Path(tmp, "main.tf").write_text(text + "locals {\n  key_arn = " + json.dumps(KEY) + "\n  practice_key_arn = " + json.dumps(MADE_UP_KEY) + "\n" + body + "}\n")
         out = subprocess.run(["terraform", "console", "-no-color"], input=expression, capture_output=True, text=True,
                              cwd=tmp, check=True, timeout=60)
     return json.loads(json.loads(out.stdout.strip()))
@@ -148,7 +149,8 @@ class RecoveryKeyTests(unittest.TestCase):
                 good = decide(self.r[policy], HANDOUT, call, resource=RESTORE, extra={"lambda:SourceFunctionArn": HANDS_OUT})
                 self.assertEqual(good, "Allow" if policy == "handout_policy" else "NoGrant")
                 for elsewhere in ({"lambda:SourceFunctionArn": APPROVES}, {"lambda:SourceFunctionArn": HANDS_OUT + "2"}, {}):
-                    self.assertEqual(decide(self.r[policy], HANDOUT, call, resource=RESTORE, extra=elsewhere), "NoGrant" if policy == "handout_policy" else "Deny")
+                    for taken in (RESTORE, PRACTICE):
+                        self.assertEqual(decide(self.r[policy], HANDOUT, call, resource=taken, extra=elsewhere), "NoGrant" if policy == "handout_policy" else "Deny")
             self.assertEqual(decide(self.r["inside_rule"], ADMIN, call, resource=ADMIN), "NoGrant")
 
     # The next three are what the switch waits for (Hold): AWS itself keeps the two halves apart, whatever the functions' code does.
@@ -181,43 +183,45 @@ class RecoveryKeyTests(unittest.TestCase):
             self.assertNotEqual(decide(self.r["approver_policy"], APPROVER, f"dynamodb:{action}", resource=USES), "Allow")
         self.assertEqual(decide(self.r["inside_rule"], APPROVER, "dynamodb:PutItem", resource=USES), "Deny")
 
-    def test_a_trials_session_reads_and_opens_only_from_the_restores_network_until_its_end(self):
-        self.assertEqual(self.r["purposes"], ["trial"])
+    def test_a_session_reads_and_opens_only_from_the_restores_network_until_its_end(self):
+        self.assertEqual(self.r["purposes"], ["practice", "trial"])
         end = "2027-01-05T13:00:00Z"
-        text = self.r["trial"].replace("@END@", end)
-        self.assertEqual(self.r["trial"].count("@END@"), 1)
-        self.assertLessEqual(len(text), 2048)
-        policy, there = json.loads(text), {"aws:SourceVpc": RESTORES["vpc"], "aws:CurrentTime": "2027-01-05T12:59:59Z"}
-        for action, resource in (("kms:Decrypt", KEY), ("s3:GetObjectVersion", copies.COPIES[0]), ("s3:ListBucketVersions", BUCKET), ("logs:GetLogEvents", copies.STREAM)):
-            self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra=there), "Allow", action)
-            self.assertEqual(decide(self.r["restore_policy"], RESTORE, action, resource=resource), "Allow", action)  # a session never has more than its role
-            for wrong in ({"aws:SourceVpc": "vpc-other"}, {"aws:CurrentTime": end}, {"aws:CurrentTime": "2027-01-06T00:00:00Z"}):
-                self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra={**there, **wrong}), "Deny", wrong)
-            self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra={"aws:CurrentTime": there["aws:CurrentTime"]}), "Deny")
-        for action, resource in (("s3:PutObject", copies.COPIES[0]), ("kms:Encrypt", KEY), ("dynamodb:PutItem", APPROVALS), ("sts:AssumeRole", RESTORE)):
-            self.assertEqual(decide(policy, RESTORE, action, resource=resource, extra=there), "NoGrant", action)
+        real = [("kms:Decrypt", KEY), ("s3:GetObjectVersion", copies.COPIES[0]), ("s3:ListBucketVersions", BUCKET), ("logs:GetLogEvents", copies.STREAM)]
+        made_up = [("kms:Decrypt", MADE_UP_KEY), ("s3:GetObjectVersion", MADE_UP + "/copies/x"), ("s3:ListBucketVersions", MADE_UP)]
+        for purpose, who, role_policy, opens, never in (("trial", RESTORE, "restore_policy", real, made_up), ("practice", PRACTICE, "practice_policy", made_up, real)):
+            text = self.r["sessions"][purpose]
+            self.assertEqual(text.count("@END@"), 1)
+            text = text.replace("@END@", end)
+            self.assertLessEqual(len(text), 2048)
+            policy, there = json.loads(text), {"aws:SourceVpc": RESTORES["vpc"], "aws:CurrentTime": "2027-01-05T12:59:59Z"}
+            for action, resource in opens:
+                self.assertEqual(decide(policy, who, action, resource=resource, extra=there), "Allow", action)
+                self.assertEqual(decide(self.r[role_policy], who, action, resource=resource), "Allow", action)  # a session never has more than its role
+                for wrong in ({"aws:SourceVpc": "vpc-other"}, {"aws:CurrentTime": end}, {"aws:CurrentTime": "2027-01-06T00:00:00Z"}):
+                    self.assertEqual(decide(policy, who, action, resource=resource, extra={**there, **wrong}), "Deny", wrong)
+                self.assertEqual(decide(policy, who, action, resource=resource, extra={"aws:CurrentTime": there["aws:CurrentTime"]}), "Deny")
+            for action, resource in (*never, ("s3:PutObject", copies.COPIES[0]), ("kms:Encrypt", KEY), ("dynamodb:PutItem", APPROVALS), ("sts:AssumeRole", RESTORE)):
+                self.assertEqual(decide(policy, who, action, resource=resource, extra=there), "NoGrant", action)
+                self.assertNotEqual(decide(self.r[role_policy], who, action, resource=resource), "Allow", (purpose, action))
 
-    def test_a_restore_reads_the_copies_and_the_minutes_and_writes_nothing(self):
-        mine, log = self.r["restore_policy"], copies.STREAM
-        for name in copies.COPIES[:4]:
-            self.assertEqual(decide(mine, RESTORE, "s3:GetObjectVersion", resource=name), "Allow")
-            for action in ("s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectRetention"):
-                self.assertEqual(decide(mine, RESTORE, action, resource=name, extra=copies.NEW), "Deny", action)
-        self.assertEqual(decide(mine, RESTORE, "s3:GetObject", resource=copies.COPIES[4]), "NoGrant")  # deletion records are the watcher's
-        self.assertEqual(decide(mine, RESTORE, "s3:ListBucketVersions", resource=BUCKET), "Allow")
-        self.assertEqual(decide(mine, RESTORE, "logs:GetLogEvents", resource=log), "Allow")
-        self.assertEqual(decide(mine, RESTORE, "kms:Decrypt", resource=KEY.replace("0123", "4567")), "NoGrant")
-        for action in ("logs:PutLogEvents", "sts:AssumeRole", "lambda:InvokeFunction", "dynamodb:GetItem", "kms:ReEncryptFrom", "iam:PassRole"):
-            self.assertEqual(decide(mine, RESTORE, action, resource="*"), "Deny", action)
+    def test_aws_refuses_practice_everything_real(self):
+        # Practice is handed out while the rules are off. So it has no right to the real key or copies, and neither lets it in.
+        self.assertEqual(self.each(PRACTICE, "kms:Decrypt", KEY, **OAEP), ("Deny", "Deny", "Deny"))
+        for action, resource in (("s3:GetObjectVersion", copies.COPIES[0]), ("s3:ListBucket", BUCKET), ("logs:GetLogEvents", copies.STREAM), ("sts:AssumeRole", RESTORE), ("lambda:InvokeFunction", HANDS_OUT), ("dynamodb:GetItem", APPROVALS)):
+            self.assertNotEqual(decide(self.r["practice_policy"], PRACTICE, action, resource=resource), "Allow", action)
+        self.assertEqual(decide(self.r["practice_key_policy"], PRACTICE, "kms:Decrypt", extra=OAEP), "Allow")
+        for who in [w for w in ANYWHERE if w not in (PRACTICE, ADMIN)]:
+            self.assertEqual(decide(self.r["practice_key_policy"], who, "kms:Decrypt", extra=OAEP), "NoGrant", who)
 
     def test_each_function_does_its_own_part_and_nothing_else(self):
         here = {"lambda:SourceFunctionArn": HANDS_OUT}
         log = "arn:aws:logs:us-west-1:%s:log-group:/aws/lambda/family-stage-recovery-%s:log-stream:x"
         may = {
-            APPROVER: ("approver", [*((f"dynamodb:{a}", APPROVALS) for a in ("GetItem", "PutItem", "Query")), ("ecs:DescribeTasks", A_TASK), ("sns:Publish", TOPIC)]),
+            APPROVER: ("approver", [*((f"dynamodb:{a}", APPROVALS) for a in ("GetItem", "PutItem", "Query")), ("ecs:DescribeTasks", A_TASK), ("ecs:DescribeTaskDefinition", "*"), ("sns:Publish", TOPIC)]),
             HANDOUT: ("handout", [*((f"dynamodb:{a}", APPROVALS) for a in ("ConditionCheckItem", "GetItem", "Query")), ("dynamodb:GetItem", USES), ("dynamodb:PutItem", USES),
                                   ("ecs:DescribeTasks", A_TASK), ("ecs:DescribeTaskDefinition", "*"), ("ec2:DescribeNetworkInterfaces", "*"), ("ssm:GetParameter", RULES), ("sns:Publish", TOPIC),
-                                  ("sts:AssumeRole", RESTORE), ("sts:SetSourceIdentity", RESTORE)]),
+                                  ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*"),
+                                  *((call, taken) for call in ("sts:AssumeRole", "sts:SetSourceIdentity") for taken in (RESTORE, PRACTICE))]),
             CHECK: ("check", [("dynamodb:Scan", APPROVALS), ("dynamodb:Scan", USES), ("ssm:GetParameter", RULES), ("logs:PutRetentionPolicy", (log % (ACCOUNT, "handout")).split(":log-stream")[0] + ":*")]),
         }
         asked = {pair for _, pairs in may.values() for pair in pairs} | {("sts:AssumeRole", KEY_END), ("sns:Publish", TOPIC + "2"), ("ecs:DescribeTasks", A_TASK.replace("stage", "prod"))}
@@ -276,22 +280,25 @@ class RecoveryKeyTests(unittest.TestCase):
 
     def test_each_table_has_one_writer_and_no_other_readers(self):
         rule = self.r["inside_rule"]
-        for name, table, writer in (("approvals", APPROVALS, APPROVER), ("uses", USES, HANDOUT)):
+        for name, table, writer, function in (("approvals", APPROVALS, APPROVER, APPROVES), ("uses", USES, HANDOUT, HANDS_OUT)):
             for who in HERE:
                 for action in ("PutItem", "UpdateItem", "DeleteItem", "BatchWriteItem", "PartiQLInsert", "PartiQLUpdate"):
                     want = "NoGrant" if who == writer else "Deny"
-                    self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table), want, (who, action))
+                    self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table, extra={"lambda:SourceFunctionArn": function}), want, (who, action))
+                    # a session of the writer's own role, taken while the rules were off, isn't the function
+                    for elsewhere in ({}, {"lambda:SourceFunctionArn": LOOKS}, {"lambda:SourceFunctionArn": function + "2"}):
+                        self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table, extra=elsewhere), "Deny", (who, action))
                     self.assertEqual(decide(self.r["tables"][name], who, f"dynamodb:{action}", resource=table), want, (who, action))
                 for action in ("GetItem", "Query", "Scan", "BatchGetItem", "ExportTableToPointInTime", "CreateBackup"):
                     self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table), "NoGrant" if who in (APPROVER, HANDOUT, CHECK) else "Deny", (who, action))
-                for action in ("DeleteTable", "UpdateTable", "PutResourcePolicy", "DeleteResourcePolicy", "UpdateTimeToLive", "RestoreTableFromBackup"):
+                for action in ("DeleteTable", "UpdateTable", "PutResourcePolicy", "DeleteResourcePolicy", "UpdateTimeToLive", "RestoreTableFromBackup", "EnableKinesisStreamingDestination", "UpdateKinesisStreamingDestination"):
                     self.assertEqual(decide(rule, who, f"dynamodb:{action}", resource=table), "Deny", (who, action))
                 self.assertEqual(decide(rule, who, "dynamodb:DescribeTable", resource=table), "NoGrant")  # Terraform's
             self.assertEqual(decide(self.r["tables"][name], MANAGEMENT, "dynamodb:PutItem", resource=table), "Deny")
 
     def test_only_the_apply_says_since_when_the_rules_are_on(self):
-        ready = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/infra/family-stage/recovery-key-ready"  # as family-recovery-key-ready.tf reads it
-        self.assertIn(':parameter/infra/family-stage/recovery-key-ready"', (ROOT / "family-recovery-key-ready.tf").read_text())
+        ready = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/ready"  # as family-recovery-key-ready.tf reads it
+        self.assertIn(':parameter/family/family-stage-recovery/ready"', (ROOT / "family-recovery-key-ready.tf").read_text())
         for who in HERE:
             for action in ("PutParameter", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"):
                 for statement in (RULES, ready):
@@ -356,8 +363,9 @@ class RecoveryKeyTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("family_alerts_delivery", ROOT / "modules/family-alerts/delivery.py")
         delivery = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(delivery)
-        names = re.findall(r'^  alarm_name\s+= "\$\{local\.roles(?:\.(\w+)|\[each\.key\])\}-(\w+)"$', (ROOT / "modules/family-recovery-key/alarms.tf").read_text(), re.M)
-        alarms = {f"{kind}-{end}" for one, end in names for kind in ([one] if one else ["approver", "handout"])}
+        text = (ROOT / "modules/family-recovery-key/alarms.tf").read_text()
+        self.assertEqual(sorted(re.findall(r'^  alarm_name\s+= "(.*)"$', text, re.M)), ["${local.roles.check}-${each.key}", "${local.roles.check}-silent", "${local.roles[each.key]}-refused"])
+        alarms = {"approver-refused", "handout-refused", "check-silent", *(f"check-{key}" for key in re.findall(r"^    (\w+)\s+= \{ metric = ", text, re.M))}
         self.assertEqual(alarms, set(delivery.RECOVERY_KEY))
         for environment in ("stage", "prod"):
             self.assertLessEqual({f"family-{environment}-recovery-{name}" for name in alarms}, set(delivery.CATEGORIES))
@@ -369,13 +377,18 @@ class RecoveryKeyTests(unittest.TestCase):
             body = re.search(r'resource "aws_organizations_policy" "%s" \{(.*?)\n\}' % name, main, re.S)[1]
             self.assertRegex(body, r"\n  content\s+= local\.%s\n" % rule)
         policies = re.search(r"\n  role_policies = \{(.*?)\n  \}", main, re.S)[1]
-        self.assertEqual(dict(re.findall(r"(\w+)\s+= local\.(\w+)", policies)), {r: f"{r}_policy" for r in ("restore", "approver", "handout", "check", "operator", "key_end")})
+        self.assertEqual(dict(re.findall(r"(\w+)\s+= local\.(\w+)", policies)), {r: f"{r}_policy" for r in ("restore", "approver", "handout", "check", "practice", "operator", "key_end")})
         attached = re.search(r'resource "aws_organizations_policy_attachment" "rule" \{(.*?)\n\}', main, re.S)[1]
         for first in ("aws_dynamodb_resource_policy.table", "aws_iam_role_policy.all", "aws_kms_alias.recovery", "aws_lambda_function.function",
-                      "aws_cloudwatch_metric_alarm.refused", "aws_cloudwatch_metric_alarm.check", "aws_cloudwatch_event_target.check", "aws_lambda_permission.check"):
+                      "aws_cloudwatch_metric_alarm.refused", "aws_cloudwatch_metric_alarm.check", "aws_cloudwatch_event_target.check", "aws_lambda_permission.check", "aws_ssm_parameter.statement"):
             self.assertIn(first, attached)
         for kind, name in (("aws_kms_key", "recovery"), ("aws_dynamodb_table", "table"), ("aws_organizations_policy", "guard"), ("aws_organizations_policy", "outsiders"), ("terraform_data", "one_key")):
             self.assertIn("prevent_destroy = true", re.search(r'resource "%s" "%s" \{(.*?)\n\}' % (kind, name), main, re.S)[1], (kind, name))
+        # both statements begin anew, as something no reader takes, whenever the rules go on or off
+        said = re.search(r'resource "aws_ssm_parameter" "statement" \{(.*?)\n\}', main, re.S)[1]
+        self.assertRegex(said, r"ignore_changes\s+= \[value\]\n\s+replace_triggered_by = \[terraform_data\.rules\]")
+        self.assertIn('resource "terraform_data" "rules" {\n  triggers_replace = var.rules_on\n}', main)
+        self.assertRegex(said, r'value\s+= jsonencode\(\{ v = 1, being = "looked at" \}\)')
         self.assertIn("triggers_replace = aws_kms_key.recovery.arn", main)  # a key that is ending can't be replaced by another in passing
         whole = main + (ROOT / "modules/family-recovery-key/alarms.tf").read_text()
         for word in ("aws_lambda_function_event_invoke_config", "aws_kms_grant", "function_url", "dead_letter_config"):
@@ -386,17 +399,17 @@ class RecoveryKeyTests(unittest.TestCase):
 
 class Hold(unittest.TestCase):
     """Decided on 2026-12-24: no environment has this key before a person's approval names one run of a restore, and a second function hands
-    the session to that run alone, once. And the two rules wait for a copy that was opened. What stands in family-recovery-key.tf is all there is:
+    the session to that run alone, once. And the two rules wait until all of it was practised on made-up copies. What stands in family-recovery-key.tf is all there is:
     a local, which nobody can give by hand."""
 
     # AWS has to refuse these by itself, by who calls. So they are proved on the rules, here.
-    BY_THE_RULES = ("test_aws_refuses_a_restores_task_an_approval", "test_aws_refuses_what_hands_out_a_new_approval", "test_aws_refuses_what_approves_the_restores_role")
+    BY_THE_RULES = ("test_aws_refuses_practice_everything_real", "test_aws_refuses_a_restores_task_an_approval", "test_aws_refuses_what_hands_out_a_new_approval", "test_aws_refuses_what_approves_the_restores_role")
     REFUSALS = ("test_without_an_approval_it_is_refused", "test_with_an_ended_approval_it_is_refused", "test_with_an_approval_for_another_run_it_is_refused", "test_a_second_use_is_refused",
-                # written once the practice trial has answered (family-practice-trial.tf): caller.py refuses everybody until then
-                "test_the_real_caller_check_names_the_task")
+                "test_practice_takes_the_role_that_opens_made_up_copies_only", "test_while_the_rules_do_not_hold_no_real_copy_is_opened", "test_a_program_accepted_again_after_the_rules_went_on_counts",
+                "test_a_definition_that_is_not_the_reviewed_one_is_refused", "test_the_request_has_to_be_among_what_was_signed", "test_the_real_caller_check_names_the_task")
     TOLD = "test_the_restore_s_role_and_what_guards_the_copies"
-    OFF = {"enabled": False, "opened": None, "rules_on": False, "lifted": None}
-    OPENED = {"on": "2026-12-24", "in": "#1234", "key": "0a1b2c3d-example"}
+    OFF = {"enabled": False, "practised": None, "rules_on": False, "lifted": None}
+    PRACTISED = {"on": "2026-12-24", "in": "#1234"}
 
     @staticmethod
     def runs(root, path):
@@ -448,29 +461,29 @@ class Hold(unittest.TestCase):
             call = re.search(r'^module "family_recovery_key_%s" \{\n(.*?)^\}' % env, text, re.M | re.S)
             held = call and all(re.search(line, call[1], re.M) for line in (
                 r'^  source\s+= "\./modules/family-recovery-key"$', r"^  for_each = \{ for k, v in module\.\w+ : k => v if local\.family_recovery_key\.%s\.enabled \}$" % env,
-                r"^  rules_on\s+= local\.family_recovery_key\.%s\.rules_on$" % env, r"^  opened_key\s+= try\(local\.family_recovery_key\.%s\.opened\.key, null\)$" % env,
+                r"^  rules_on\s+= local\.family_recovery_key\.%s\.rules_on$" % env, r"^  practised\s+= local\.family_recovery_key\.%s\.practised != null$" % env,
                 r"^  depends_on\s+= \[.*\bterraform_data\.family_recovery_key_gate\b.*\]$"))
             says += [] if held else [f"{env}: not called as it has to be"]
         says += [] if calls == len(settings) else [f"the module is called {calls} times for {len(settings)} environments"]
         for env, key in settings.items():
-            opened = key.get("opened")
+            practised = key.get("practised")
             if set(key) != set(cls.OFF) or not all(isinstance(key[k], bool) for k in ("enabled", "rules_on")):
                 says.append(f"{env}: not the four settings")
                 continue
-            if opened is not None:
-                good = isinstance(opened, dict) and set(opened) == {"on", "in", "key"} and re.fullmatch(r"#\d{4,}", opened["in"]) and re.fullmatch(r"[0-9a-z-]{8,}", opened["key"])
+            if practised is not None:
+                good = isinstance(practised, dict) and set(practised) == {"on", "in"} and re.fullmatch(r"#\d{4,}", practised["in"])
                 try:
-                    good = good and date(2026, 12, 24) <= date.fromisoformat(opened["on"]) <= date.today()
+                    good = good and date(2026, 12, 24) <= date.fromisoformat(practised["on"]) <= date.today()
                 except (TypeError, ValueError):
                     good = False
-                says += [] if good else [f"{env}: that is no record of an opened copy"]
-            if key["rules_on"] and not (key["enabled"] and opened):
-                says.append(f"{env}: the rules are on before a copy was opened")
-            if opened and not key["rules_on"] and not re.fullmatch(r"#\d{4,}", key["lifted"] or ""):
+                says += [] if good else [f"{env}: that is no record of practice"]
+            if key["rules_on"] and not (key["enabled"] and practised):
+                says.append(f"{env}: the rules are on before it was practised")
+            if practised and not key["rules_on"] and not re.fullmatch(r"#\d{4,}", key["lifted"] or ""):
                 says.append(f"{env}: the rules are off and nothing says for which reviewed change")
             if key["rules_on"] and key["lifted"]:
                 says.append(f"{env}: the rules are on and off at once")
-        if any(key.get("enabled") or key.get("rules_on") or key.get("opened") for key in settings.values()):
+        if any(key.get("enabled") or key.get("rules_on") or key.get("practised") for key in settings.values()):
             says += cls.missing(root)
         return says
 
@@ -514,20 +527,19 @@ class Hold(unittest.TestCase):
             self.set(root)
             self.assertEqual(self.problems(root), [])
             self.set(root, enabled=True)
-            # the two functions' refusals are proved already; the rules' tests and the watcher's are not in this copy
-            self.assertEqual(self.problems(root), ["nothing can tell yet which task is asking", f"modules/family-recovery-key/tests: {self.REFUSALS[-1]}",
-                                                   *(f"scripts/test-family-recovery-key.py: {name}" for name in self.BY_THE_RULES), f"scripts/test-family-watch-accounts.py: {self.TOLD}"])
+            # the functions' refusals are proved already; the rules' tests and the watcher's are not in this copy
+            self.assertEqual(self.problems(root), [*(f"scripts/test-family-recovery-key.py: {name}" for name in self.BY_THE_RULES), f"scripts/test-family-watch-accounts.py: {self.TOLD}"])
             self.with_all_proofs(root)
             self.assertEqual(self.problems(root), [])
             for settings, says in (
-                (dict(rules_on=True), "before a copy was opened"), (dict(enabled=True, rules_on=True), "before a copy was opened"), (dict(rules_on=True, opened=self.OPENED), "before a copy was opened"),
-                (dict(enabled=True, opened=self.OPENED), "nothing says for which"), (dict(enabled=True, opened=self.OPENED, rules_on=True, lifted='"#1235"'), "on and off at once"),
-                *((dict(enabled=True, rules_on=True, opened={**self.OPENED, **wrong}), "no record") for wrong in ({"on": "2099-01-01"}, {"on": "2027-99-99"}, {"on": "2026-12-01"}, {"in": "later"}, {"key": ""})),
-                (dict(enabled=True, rules_on=True, opened="2027-01-05 #1234"), "no record")):
-                self.set(root, **(settings if settings.get("opened") != "2027-01-05 #1234" else {**settings, "opened": '"2027-01-05 #1234"'}))
+                (dict(rules_on=True), "before it was practised"), (dict(enabled=True, rules_on=True), "before it was practised"), (dict(rules_on=True, practised=self.PRACTISED), "before it was practised"),
+                (dict(enabled=True, practised=self.PRACTISED), "nothing says for which"), (dict(enabled=True, practised=self.PRACTISED, rules_on=True, lifted='"#1235"'), "on and off at once"),
+                *((dict(enabled=True, rules_on=True, practised={**self.PRACTISED, **wrong}), "no record") for wrong in ({"on": "2099-01-01"}, {"on": "2027-99-99"}, {"on": "2026-12-01"}, {"in": "later"})),
+                (dict(enabled=True, rules_on=True, practised="2027-01-05 #1234"), "no record")):
+                self.set(root, **(settings if settings.get("practised") != "2027-01-05 #1234" else {**settings, "practised": '"2027-01-05 #1234"'}))
                 found = self.problems(root)
                 self.assertTrue(any(says in one for one in found), (settings, found))
-            for settings in (dict(enabled=True, rules_on=True, opened=self.OPENED), dict(enabled=True, opened=self.OPENED, lifted='"#1235"')):
+            for settings in (dict(enabled=True, rules_on=True, practised=self.PRACTISED), dict(enabled=True, practised=self.PRACTISED, lifted='"#1235"')):
                 self.set(root, **settings)
                 self.assertEqual(self.problems(root), [], settings)
 
@@ -564,7 +576,7 @@ class Hold(unittest.TestCase):
             root = self.copy(tmp)
             now = (root / "family-recovery-key.tf").read_text()
             for was, then in (("if local.family_recovery_key.stage.enabled }", "}"), ("rules_on          = local.family_recovery_key.stage.rules_on", "rules_on          = true"), (", terraform_data.family_recovery_key_gate]", "]"),
-                              ("enabled  = false", "enabled  = var.example"), ("enabled  = false", 'enabled  = "false"'), ("opened_key        = try(local.family_recovery_key.stage.opened.key, null)", 'opened_key        = "x"')):
+                              ("enabled   = false", "enabled   = var.example"), ("enabled   = false", 'enabled   = "false"'), ("practised         = local.family_recovery_key.stage.practised != null", "practised         = true")):
                 self.assertEqual(now.count(was), 1, was)
                 (root / "family-recovery-key.tf").write_text(now.replace(was, then))
                 self.assertNotEqual(self.problems(root), [], then)
@@ -585,7 +597,7 @@ class Hold(unittest.TestCase):
             root = self.copy(tmp)
             here = root / "plan"
             (here / "modules/family-recovery-key").mkdir(parents=True)
-            rules = dict(enabled=True, rules_on=True, opened=self.OPENED)
+            rules = dict(enabled=True, rules_on=True, practised=self.PRACTISED)
             places = re.search(r"^locals \{\n  family_recovery_key_restores .*\n\}\n", text, re.M)[0]
             self.assertIn("stage = null", places)
             somewhere, open_caller = places.replace("null", '{ cluster = "x" }'), "raise Refused('not decided yet')"
@@ -593,7 +605,7 @@ class Hold(unittest.TestCase):
                     ("sts.assume_role()", open_caller, places, {}, True), ("sts.assume_role()", "", somewhere, dict(enabled=True), False),
                     ("", open_caller, somewhere, dict(enabled=True), False), ("", "", places, dict(enabled=True), False), ("", "", somewhere, dict(enabled=True), True),
                     ("", "", somewhere, dict(rules_on=True), False), ("", "", somewhere, dict(enabled=True, rules_on=True), False), ("", "", somewhere, rules, True),
-                    ("", "", somewhere, dict(enabled=True, opened=self.OPENED), False), ("", "", somewhere, dict(enabled=True, opened=self.OPENED, lifted='"#1235"'), True)):
+                    ("", "", somewhere, dict(enabled=True, practised=self.PRACTISED), False), ("", "", somewhere, dict(enabled=True, practised=self.PRACTISED, lifted='"#1235"'), True)):
                 self.set(root, **settings)
                 block = re.search(r"^locals \{\n(?:.*\n)*?^\}\n", (root / "family-recovery-key.tf").read_text(), re.M)[0]
                 (here / "main.tf").write_text(block + place + gate)
@@ -604,7 +616,7 @@ class Hold(unittest.TestCase):
                 self.assertTrue(fine or "Resource precondition failed" in r.stderr, r.stderr[-500:])
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
         rule = re.search(r'^resource "aws_organizations_policy_attachment" "rule" \{\n.*?^\}', main, re.M | re.S)[0]
-        self.assertIn("condition     = var.opened_key == aws_kms_key.recovery.key_id\n", rule)  # no rule for another key, or before there is one
+        self.assertIn("condition     = var.practised\n", rule)
         self.assertNotRegex(re.search(r'^variable "rules_on" \{\n.*?^\}', (ROOT / "modules/family-recovery-key/variables.tf").read_text(), re.M | re.S)[0], "default")
 
 

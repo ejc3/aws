@@ -71,9 +71,9 @@ resource "aws_cloudwatch_metric_alarm" "check_silent" {
   alarm_name          = "${local.roles.check}-silent"
   alarm_description   = "Nobody has looked for 3 hours whether the rules on Family's recovery key hold, or each look failed."
   namespace           = "Family/RecoveryKey"
-  metric_name         = "Looked"
+  metric_name         = "RulesOff" # how often it was said, not what
   dimensions          = { Environment = local.settings.ENVIRONMENT }
-  statistic           = "Sum"
+  statistic           = "SampleCount"
   period              = 10800
   evaluation_periods  = 1
   comparison_operator = "LessThanThreshold"

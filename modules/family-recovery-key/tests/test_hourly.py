@@ -147,7 +147,7 @@ class HourlyTests(unittest.TestCase):
         self.aws.refusal = None
         _, said = self.run_handler({"source": "aws.events"})
         numbers = json.loads(said)
-        self.assertEqual((numbers["Looked"], numbers["RulesOff"], numbers["Wrong"], numbers["Environment"]), (1, 1, 1, "stage"))
+        self.assertEqual((numbers["RulesOff"], numbers["Wrong"], numbers["Environment"]), (1, 1, "stage"))
         metrics = numbers["_aws"]["CloudWatchMetrics"][0]
         alarms = (Path(__file__).resolve().parents[1] / "alarms.tf").read_text()
         self.assertIn(f'namespace           = "{metrics["Namespace"]}"', alarms)
