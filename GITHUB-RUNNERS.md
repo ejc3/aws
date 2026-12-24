@@ -1590,7 +1590,7 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
 - **The pipeline.** Lambda `github-app-runner-image` (`runner-app/image_builder.py`), the shape of fcvm's builder
   (Pattern A) without a GitHub identity: weekly (Monday 09:00 UTC, `{"build": true}`) and on demand it launches one
   on-demand `github-app-runner-image-builder` host from Canonical's image into the runner subnets with
-  `github-app-runner-sg`; the host provisions itself, tags itself `BuildStatus=complete` (its role's only permission) and
+  `github-app-runner-sg`; the host provisions itself, tags itself `BuildStatus=complete` (its role's only permission besides reading the pinned artifacts) and
   powers off. Every 5 minutes the function images a stopped, complete builder, terminates it once the image is
   available, keeps the newest 3 images of each name and deregisters the rest with their snapshots. A builder that stops
   without completing, runs past 60 minutes, or whose image fails is terminated after its console (the end of its build

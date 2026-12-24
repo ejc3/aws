@@ -19,7 +19,7 @@
 #   SWIFT_VERSION        optional, with SWIFT_SHA256: swift.org's x86_64 Ubuntu toolchain of that release,
 #                        checked against SWIFT_SHA256 (the repo's pin), in /opt/swift-<version> with its
 #                        usr/bin on a job's PATH, and the Ubuntu packages it needs to build and link
-#   DOLPHIN_CI_AGENT_URL optional, with DOLPHIN_CI_AGENT_SHA256: the CI pool's job profiler (dolphin-labs
+#   DOLPHIN_CI_AGENT_URL optional, with DOLPHIN_CI_AGENT_SHA256: dolphin-labs' job profiler (its
 #                        dolphin-ci/agent, built by its package.sh), an s3:// or https:// tarball checked against
 #                        the pinned sha256, in /opt/dolphin-ci-agent, and its two job hooks named in
 #                        /etc/github-app-runner/env, which bootstrap.sh adds to the runner's .env

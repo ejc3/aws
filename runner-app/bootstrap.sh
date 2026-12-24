@@ -379,7 +379,7 @@ if [ -s /etc/github-app-runner/path ]; then
   printf 'PATH=%s:%s\n' "$EXTRA_PATH" "$JOB_PATH" >> "$DIR/.env"
 fi
 
-# A prebuilt image may name variables for every job, one NAME=value a line: the job hooks of the CI pool's
+# A prebuilt image may name variables for every job, one NAME=value a line: the job hooks of dolphin-labs' job
 # profiler (runner-app/images/node-web-runner.sh, DOLPHIN_CI_AGENT_URL). Canonical's image has no such file.
 if [ -s /etc/github-app-runner/env ]; then
   cat /etc/github-app-runner/env >> "$DIR/.env"

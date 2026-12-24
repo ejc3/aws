@@ -94,12 +94,12 @@ locals {
         RUST_COMPONENTS     = "rustfmt,clippy,llvm-tools"
         RUST_TARGETS        = "wasm32-unknown-unknown,aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin"
         APT_PACKAGES        = "postgresql-16"
-        # The CI pool's job profiler and its two job hooks (dolphin-labs dolphin-ci/agent, stage T0 of its CI pool
-        # design, dolphin-labs#6196): exact per-job CPU and memory from the runner's cgroup, and a 1-second series.
+        # dolphin-labs' job profiler and its two job hooks (its dolphin-ci/agent; dolphin-labs#9830, first asked for in
+        # dolphin-labs#6196): exact per-job CPU and memory from the runner's cgroup, and a 1-second series.
         # The tarball dolphin-ci/agent/package.sh builds (reproducibly) at the commit in its key, which its COMMIT
         # file repeats, under runner_app_artifacts' agent prefix; a new build is a new key and a new hash.
-        DOLPHIN_CI_AGENT_URL    = "s3://ejc3-github-app-runner-artifacts/dolphin-ci-agent/c762c78968204331ac782d86e60c2f18d39b9de7/dolphin-ci-agent-0.1.0-x86_64-unknown-linux-musl.tar.gz"
-        DOLPHIN_CI_AGENT_SHA256 = "b5e6f36e135b2e805e2d6a1edb01e4963a4e59722b940ee20fba24298c7f5054"
+        DOLPHIN_CI_AGENT_URL    = "s3://ejc3-github-app-runner-artifacts/dolphin-ci-agent/4b4095e2586e0d378d5b132b52d5df9ec68ded50/dolphin-ci-agent-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+        DOLPHIN_CI_AGENT_SHA256 = "2e6d2c0bb56c285e02ba57351e001ce3cc8613e57f11192b5b8c906a74290f90"
       }
     }
     "dolphin-films-runner" = {
@@ -246,7 +246,7 @@ resource "aws_iam_role_policy" "runner_app_image_builder" {
   })
 }
 
-# Pinned build artifacts an image installs that no public mirror serves: today the CI pool's job profiler, which
+# Pinned build artifacts an image installs that no public mirror serves: today dolphin-labs' job profiler, which
 # dolphin-labs builds (dolphin-ci/agent/package.sh, reproducible, so a rebuild from the same commit gives the
 # pinned sha256) and the jumpbox uploads under dolphin-ci-agent/. Private; the builder reads only that prefix.
 resource "aws_s3_bucket" "runner_app_artifacts" {
