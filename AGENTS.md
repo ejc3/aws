@@ -2598,7 +2598,7 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   CloudTrail; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
   `family-backup-terraform`; the taking of a role that IAM Identity Center gives a person; `sts:AssumeRoot`; anything the root user does, any
   sign-in to AWS's website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an
-  AWS service does by itself. Staging's account is not read, but for the daily look at its mail.
+  AWS service does by itself. Staging's account is read only for the key that opens the copies of its encryption keys (below), and for the daily look at its mail.
 - **Not seen:** a refused try from another account, the main one included, at taking on a role there. AWS doesn't write it into these accounts'
   records. It changed nothing.
 - **At most two messages an account in a run, every 5 minutes, and six an hour:**
@@ -2611,6 +2611,15 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
     organization, closing the account, `AssumeRoot`) goes at the next run, at the top of its message, and the six an hour don't hold it back.
     It is never "Expected", an apply's own included.
 - **If a message comes again every hour,** the table takes no marks: the log of `family-watch-accounts-send` says why.
+- **The key that opens the copies of Family's encryption keys** (`family-recovery-key.tf`), once it is on: each use, each change or refused try at
+  the key, the four roles, the three functions, the approvals' table, the copies' buckets, their logs and alarms. An alarm rule that mutes is refused but not told. A restore's hundreds of uses are one line with
+  a count. A use without an approval, and a change that opens, lends, stops or ends the key, is `GRAVE`: nobody should be able to. The names come
+  from the module's `watched` output (`KEY_COPIES`), and staging is judged by that list alone (`NARROW`): its other role changes
+  are not told, as decided. Staging has no heartbeat of its own. An apply on these things there is "Expected" when announced, like the others.
+  **Never seen,** because AWS writes these as data events and the trail doesn't take them for these things: a refused call of the approval
+  function, a refused write of an approval, and a refused read, write or deletion of a copy. The rules refuse them and nothing changed. What counts
+  is seen: taking on a role, and each use of the key. So on staging these refusals are proved by AWS's answer, without a message.
+  Not seen on a real record yet: what a `Decrypt` with this kind of key looks like in the trail. Look at one after the first proof on staging.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
 - **After a jumpbox is replaced,** its takings of an applying role are reported until this repository is applied again: the functions know the
   jumpboxes by instance id.
@@ -2704,8 +2713,8 @@ README "Family recovery key" has the table of what nobody can do any more, the o
 
 - **Never call the approval function to see whether it works, and never take a session** unless a person asked for a restore
   or a proof on staging. A session goes into the environment and nowhere else.
-- **It isn't switched on before the part that tells the owner of each use** (the reader in `family-watch-accounts.tf` learns this key and the
-  staging account). Today nobody would be told.
+- **Each use reaches the owner** within minutes, by "Family's protections are watched". The design's check from outside, that the restore's own
+  record, AWS's record and the message agree for each use, comes with the restore (step 5): there is no restore that keeps a record yet.
 - **The two rules bind the role this repository applies with.** A plan that changes the key's policy, one of the four roles, the
   function or the approvals' table plans cleanly and fails when applied. It takes three applies: the rules off, the change, the rules on.
 - **The function has no destination, no queue and no permission for a service to call it.** Lambda would put a session into

@@ -318,8 +318,8 @@ that run alone, once. It comes in a pull request of its own. Until it is here, a
 owner is told of each use, `scripts/test-family-recovery-key.py` fails. The switches are locals, so no value can be given by hand past both. The part
 "To approve a restore" below changes with that function.
 
-**Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and so is the fourth part, which tells the owner
-of every use of this key. Without that part a use is written in the organization's log and nobody is told.
+**Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
+which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
 
 1. Set `enabled` in a reviewed change and apply, the rules still off. **Made-up households only,** until step 5 is done.
 2. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs.
