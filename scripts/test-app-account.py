@@ -235,6 +235,11 @@ class ProductionAccountTests(unittest.TestCase):
             self.assertRegex(settings, rf"(?m)^\s*{re.escape(key)}\s*=\s*aws\.{alias}$")
         self.assertIn("depends_on", settings)
         self.assertIn("aws_organizations_policy_attachment.family_backup_ledger", settings)
+        # what an apply does to the ledger's second side, its policy included, is among what the account's rule lets through there
+        allowed = re.search(r"recovery_table_actions = .*? : \[\n(.*?)\n  \]", (MOD / "account.tf").read_text(), re.S)[1]
+        self.assertIn('resource "aws_dynamodb_resource_policy" "ledger_copy"', (ROOT / "modules/family-backup/ledger.tf").read_text())
+        for action in ("CreateTableReplica", "DescribeTable", "PutResourcePolicy", "GetResourcePolicy", "DeleteResourcePolicy"):
+            self.assertIn(f'"dynamodb:{action}"', allowed)
         guard = block('resource "aws_organizations_policy" "family_backup_ledger"', source)
         self.assertIn('"dynamodb:CreateTableReplica"', guard)
         self.assertIn(':${module.family_backup_account.account_id}:table/${local.family_erasure_ledger_name}', guard)
