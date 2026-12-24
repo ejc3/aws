@@ -236,8 +236,10 @@ run "each_role_is_granted_exactly_these_actions" {
             "dynamodb:GetItem arn:aws:dynamodb:us-west-1:111122223333:table/family-prod-api-stage-tested",
             "ecs:DescribeServices arn:aws:ecs:us-west-1:111122223333:service/family-prod/family-prod",
             "rds:CreateDBSnapshot arn:aws:rds:us-west-1:111122223333:db:family-prod",
+            "rds:CreateDBSnapshot arn:aws:rds:us-west-1:111122223333:db:family-prod-r????????-????",
             "rds:CreateDBSnapshot arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*",
             "rds:DescribeDBSnapshots arn:aws:rds:us-west-1:111122223333:db:family-prod",
+            "rds:DescribeDBSnapshots arn:aws:rds:us-west-1:111122223333:db:family-prod-r????????-????",
             "rds:DescribeDBSnapshots arn:aws:rds:us-west-1:111122223333:snapshot:family-prod-predeploy-*",
           ]
         },

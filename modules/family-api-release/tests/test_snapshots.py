@@ -239,6 +239,15 @@ class SnapshotTests(unittest.TestCase):
             run(rds, 7)
             self.assertEqual(rds.kept, {}, name)
 
+    def test_a_restored_instances_release_snapshot_is_known_like_the_first_ones(self):
+        rds = Rds({RELEASE: 0}, DBInstanceIdentifier="family-prod-r20261227-0905")
+        said, _ = run(rds, 6)
+        self.assertEqual(said.get("SnapshotsUnknown", 0), 0)
+        run(rds, 6.5)
+        self.assertNotIn(RELEASE, rds.kept)
+        practice = Rds({RELEASE: 0}, DBInstanceIdentifier="family-scratch-20261227")
+        self.assertEqual(run(practice, 0)[0].get("SnapshotsUnknown"), 1)
+
     def test_one_whose_rows_have_no_known_age_is_said_in_every_run_and_ends_too(self):
         for change in ({"DBInstanceIdentifier": "family-prod-restored"}, {"OriginalSnapshotCreateTime": None}):
             rds = Rds({RELEASE: 0}, **change)

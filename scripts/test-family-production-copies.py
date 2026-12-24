@@ -52,7 +52,10 @@ class CopyTests(unittest.TestCase):
         self.assertIn("module.family_backup_account.account_id", attached)
 
     def test_production_is_known_in_its_own_region_only(self):
-        self.assertRegex(COPIES, r'production\s+= \{ \(local\.family_primary_region\) = "family-prod" \}')
+        self.assertRegex(COPIES, r'production\s+= \{ \(local\.family_primary_region\) = var\.family_prod_database \}')
+        names = (ROOT / "family-database-names.tf").read_text()
+        self.assertIn('default = "family-prod"', " ".join(names.split()))
+        self.assertIn('regex("^family-prod(-r[0-9]{8}-[0-9]{4})?$"', names)
 
     def test_each_accounts_drill_databases_end_wherever_its_alarms_are_on(self):
         for account in ("prod", "backup"):

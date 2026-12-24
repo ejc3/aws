@@ -147,7 +147,7 @@ resource "aws_cloudwatch_metric_alarm" "family_staging_mail" {
 # ------------------------------------------------------------ the database's backup, grown old
 # RDS publishes no metric for it, so a function asks every five minutes (scripts/family-backup-age.py).
 locals {
-  family_staging_database = "family" # the instance dolphin-labs's staging stack makes
+  family_staging_database = var.family_staging_database # family-database-names.tf
   family_staging_backup   = var.family_staging_alerts_enabled ? 1 : 0
 }
 

@@ -743,6 +743,14 @@ runs twice a day and ends every manual snapshot:
   `family-prod-snapshot-unknown` reports it twice a day. If a restored database takes over the `family-prod` name, reconcile pending
   deletions against the restore point before resuming releases.
 
+**After a restore of the database.** The restored instance has a name of its own, `family-prod-r<YYYYMMDD>-<HHMM>` (staging:
+`family-r…`; `family-database-names.tf`). The release's snapshot right and the snapshot expiry take that pattern already. The
+backup copies, the practice-copy expiry and staging's backup-age alarm follow `family_prod_database` and
+`family_staging_database`: set the name there, in a pull request. The replication of automated backups is kept from being
+destroyed, so before that apply take the lost instance's one out of the state
+(`terraform state rm 'module.family_backup[0].aws_db_instance_automated_backups_replication.production[0]'`); it keeps the lost
+instance's copies until their retention ends.
+
 A day without a clean run raises `family-prod-snapshot-expiry`. The alarms go to `family-alerts`, and the function cannot be
 switched on without it.
 
