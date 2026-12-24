@@ -539,7 +539,7 @@ encryption in place. Then check from outside, signed out, that:
 ### Family staging's test inbox
 
 A mailbox for the check that deletes real accounts on staging (`family-stage-test-inbox.tf`, `family-test-inbox/inbox.mjs`).
-One address, `check@family-test.dolphin-labs.dev` and its `+` forms, goes through Cloudflare Email Routing to a Worker, which
+One address, the local part `check` (and its `+` forms) on `family-test.dolphin-labs.dev`, goes through Cloudflare Email Routing to a Worker, which
 keeps only Family's sign-in mail with DMARC passed, for a day, and hands it only to dolphin-labs'
 `family-deletion-check.yml` on `main`. Family's staging account holds only the subdomain's verification as a recipient,
 because its mail is still in Amazon's sandbox. `family_stage_test_inbox_enabled = false` makes the Worker keep nothing and
@@ -555,7 +555,7 @@ this step must show no change to it: stop if it shows one. To take the subdomain
 sandboxed (`ProductionAccessEnabled`). The plan is written for sandboxed; say which it was.
 
 **After the apply:** `https://family-test-inbox.dolphin-labs.dev/` answers 404 with nothing in it. Then ask staging for a
-sign-in code for `check+trial@family-test.dolphin-labs.dev` and see the Worker's KV namespace hold one key. If Family's task
+sign-in code for `check+trial` at `family-test.dolphin-labs.dev` and see the Worker's KV namespace hold one key. If Family's task
 is refused the send (AccessDenied in its log), sandboxed SES wants the recipient's identity in its policy too: add that one
 identity to the policy that sends the codes (dolphin-labs' task policy today, `family-stage-identity-mail` once staging signs
 in through the key service), keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
