@@ -12,14 +12,15 @@ mock_provider "aws" {
 }
 
 variables {
-  name                  = "family-stage"
-  account_id            = "111111111111"
-  region                = "us-west-1"
-  images                = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", database = "r.example/db@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
-  person_principal      = "arn:aws:iam::222222222222:user/example-person"
-  approval_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-approval"
-  records_bucket        = "example-restore-records"
-  alert_email           = "owner@example.com"
+  name                 = "family-stage"
+  account_id           = "111111111111"
+  region               = "us-west-1"
+  images               = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", database = "r.example/db@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+  person_principal     = "arn:aws:iam::222222222222:user/example-person"
+  handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-handout"
+  records_bucket       = "example-restore-records"
+  availability_zone    = "us-west-1a"
+  alert_email          = "owner@example.com"
 }
 
 run "no_task_writes_a_log" {
@@ -108,4 +109,31 @@ run "the_database_restore_reads_the_ledger_and_changes_nothing" {
     condition     = strcontains(aws_iam_role_policy.person.policy, "family-weekly-restore")
     error_message = "The backup account's person role starts the weekly test."
   }
+}
+
+run "nothing_charged_by_the_hour_until_a_run" {
+  command = apply
+  assert {
+    condition     = length(aws_vpc_endpoint.private) == 0 && aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway"
+    error_message = "Only the free endpoint stands by itself."
+  }
+}
+
+run "before_a_run_keys_the_log_sts_and_the_hand_out_are_reached_inside" {
+  command = apply
+  variables {
+    endpoints_on = true
+  }
+  assert {
+    condition     = toset(keys(aws_vpc_endpoint.private)) == toset(["kms", "logs", "sts", "lambda"])
+    error_message = "The session works from this network alone."
+  }
+}
+
+run "the_approving_function_is_not_the_tasks" {
+  command = plan
+  variables {
+    handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-approver"
+  }
+  expect_failures = [var.handout_function_arn]
 }

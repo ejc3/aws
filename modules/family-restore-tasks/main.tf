@@ -54,9 +54,13 @@ variable "person_principal" {
   }
 }
 
-variable "approval_function_arn" {
+variable "handout_function_arn" {
   type        = string
-  description = "The function that answers a task with a session for the recovery key."
+  description = "The function that hands a task the session a person approved (modules/family-recovery-key's handout output). Not the approving one."
+  validation {
+    condition     = endswith(var.handout_function_arn, "-handout")
+    error_message = "The handing-out function, never the approving one."
+  }
 }
 
 variable "records_bucket" {
@@ -209,7 +213,7 @@ resource "aws_iam_role_policy" "task" {
           Condition = { StringLike = { "s3:prefix" = "restore-reports/*" } }
         },
       ],
-      [for statement in [{ Sid = "AskForTheSession", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.approval_function_arn }] : statement if each.key == "keys"],
+      [for statement in [{ Sid = "AskForTheSession", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.handout_function_arn }] : statement if each.key == "keys"],
       # the replay reads which accounts and households were erased; nobody may change an entry
       [for statement in [{ Sid = "ReadTheErasureLedger", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"], Resource = "arn:aws:dynamodb:${local.here}:table/${var.erasure_table}" }] : statement if each.key == "database" && var.erasure_table != ""],
     )
