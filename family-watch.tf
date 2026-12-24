@@ -43,6 +43,7 @@ locals {
     [for account in values(local.family_watch_accounts) : account.organization_policies],
     [for broker in module.family_key_broker_stage : broker.organization_policies],
     [for locks in module.family_key_locks_stage : locks.organization_policies],
+    [for key in module.family_prod_database_key : key.organization_policies],
     [for copies in module.family_key_copies_stage : copies.organization_policies],
     [for recovery in module.family_recovery_key_stage : recovery.organization_policies],
     [{ for policy in concat([aws_organizations_policy.family_snapshots_stay, aws_organizations_policy.family_backup_takes_no_snapshot,

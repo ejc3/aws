@@ -416,6 +416,7 @@ resource "aws_secretsmanager_secret_policy" "app_store_connect" {
         aws_iam_role.nextjs_dev.arn,
         aws_iam_role.dolphin_labs_testflight.arn,
         aws_iam_role.kid_sports_highlights_testflight.arn,
+        aws_iam_role.vail_ski_day_testflight.arn,
         aws_iam_role.dolphin_maps_testflight.arn,
         aws_iam_role.dolphin_labs_family_testflight.arn,
         aws_iam_role.dolphin_labs_costume_testflight.arn,
