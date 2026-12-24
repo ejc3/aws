@@ -465,13 +465,16 @@ the domain's verification as a recipient, because its mail is still in Amazon's 
 
 **To check once it is applied, in this order:**
 
-1. Ask staging for a sign-in code for a made-up address at the domain, and list the bucket: one object. If Family's task is
+1. Ask staging for a sign-in code for a made-up address at the domain, and list the bucket: one new object (SES leaves a setup notice of its own,
+   `AMAZON_SES_SETUP_NOTIFICATION`, for a day; it doesn't count here or in step 2). If Family's task is
    refused the send (AccessDenied in its log), sandboxed SES wants the recipient's identity in its policy too: add that one
    identity to the policy that sends the codes, keeping the `ses:FromAddress` condition, and nothing wider: dolphin-labs' task
    policy today, and `family-stage-identity-mail` (`modules/family-identity-mail`) once staging signs in through the key
    service. If nothing arrives,
    read the filter's log: "stopped" means DMARC or the sender, no line at all means the address filters.
-2. Set the function's reserved concurrency to 0, ask for another code, and list the bucket for an hour, before putting it
+2. A drill by hand, the one exception to changing AWS with the CLI: in dev-staging, `aws lambda put-function-concurrency
+   --function-name family-stage-test-inbox --reserved-concurrent-executions 0`, and afterwards `aws lambda
+   delete-function-concurrency --function-name family-stage-test-inbox` (run it even if the drill is cut short). With it at 0, ask for another code, and list the bucket for an hour, before putting it
    back (SES may retry that message and then store it rightly). The alarm for a failed rule should go off. If an object
    appears, say so: the check verifies SES's own header and the sender itself. See that the alarm's message reached the
    owner, not only that the alarm changed state: it crosses from dev-staging to the main topic.

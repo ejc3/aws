@@ -1263,8 +1263,10 @@ class Mail(Base):
         aws.addresses = {"staging": {"family-test.example.com": {"ForwardingEnabled": True, "HeadersInBounceNotificationsEnabled": False,
                                                                  "HeadersInComplaintNotificationsEnabled": False,
                                                                  "HeadersInDeliveryNotificationsEnabled": False}}}
+        asked, tell = [], aws.get_identity_notification_attributes
+        aws.get_identity_notification_attributes = lambda Identities: asked.extend(Identities) or tell(Identities=Identities)
         self.look(aws)
-        self.assertIn("get_identity_notification_attributes", dir(aws))
+        self.assertIn("family-test.example.com", asked)  # it was looked at, and there was nothing to say
         self.assertEqual(aws.sent, [])
 
     def test_the_daily_look_reports_what_could_keep_mail_or_pass_it_on(self):
