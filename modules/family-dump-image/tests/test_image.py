@@ -1,8 +1,13 @@
 """The nightly copy's image: only a proved one, only after a good look at the database, and never back. Against stand-ins that keep state.
 
 Run from the repo root:  python3 -S -B modules/family-dump-image/tests/test_image.py"""
+import contextlib
 import copy
 from decimal import Decimal
+import importlib.util
+import io
+import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -212,6 +217,78 @@ class Tests(unittest.TestCase):
         self.aws.proofs[f"dump/{ONE[0]}"]["stage_run_id"] = "900"  # its image alone: the API's run was 100
         self.assertEqual((self.start(ONE, 2), self.aws.task), ("kept", TASKS + "2"))
         self.assertEqual((self.start(THREE, 3), self.finish(3)), ("checking", "set"))
+
+    def stray(self, to=TASKS + "1"):
+        self.aws.kept["Target"]["EcsParameters"]["TaskDefinitionArn"] = to
+
+    def look(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            answer = self.image.dispatch({"action": "look"})["answer"]
+        said = json.loads(out.getvalue())
+        self.assertEqual((said["ScheduleStrayed"], said["Schedule"]), (int(answer == "strayed"), NAME))
+        return answer
+
+    def test_a_schedule_that_was_given_another_task_gets_the_right_one_back(self):
+        # the stack made the schedule anew, with the first image
+        self.start(THREE, 1)
+        self.finish(1)
+        for which, run in ((THREE, 1), (TWO, 2), (TWO, 2), (THREE, 3)):  # the same run again, an older release, that one again, the same release in a new run
+            with self.subTest(run=run):
+                self.stray()
+                self.assertEqual(self.look(), "strayed")
+                checks = len(self.checks())
+                self.assertEqual(self.start(which, run), "checking")
+                self.assertEqual(self.start(which, run), "checking")  # an answer that was lost
+                self.assertEqual((len(self.checks()), self.aws.task), (checks + 1, TASKS + "1"))  # looked at first
+                said = self.image.dispatch({"action": "finish", "run_number": run})
+                self.assertEqual((said["answer"], said["commit"]), ("set", THREE[0]))
+                self.assertEqual(self.aws.definitions[self.aws.task]["containerDefinitions"][0]["image"], f"{REPO}@{THREE[1]}")
+                self.assertEqual(self.look(), "fine")
+        self.assertEqual(self.start(TWO, 4), "kept")
+
+    def test_a_right_one_that_can_no_longer_copy_isn_t_put_back(self):
+        self.start(THREE, 1)
+        self.finish(1)
+        self.stray()
+        self.aws.exit = 1
+        self.assertEqual((self.start(TWO, 2), self.finish(2), self.aws.task, self.look()), ("checking", "failed", TASKS + "1", "strayed"))
+
+    def test_nothing_has_strayed_before_the_first_and_while_one_is_given(self):
+        self.assertEqual(self.look(), "fine")
+        self.start(ONE, 1)
+        self.assertEqual(self.look(), "fine")
+        real = self.aws.put_item
+
+        def put_item(Item, **more):
+            if Item["phase"] == "copying":
+                raise TimeoutError("not written")
+            real(Item=Item, **more)
+
+        self.finish(1)
+        self.start(TWO, 2)
+        self.aws.now += 90_000
+        self.aws.put_item = put_item
+        with self.assertRaises(TimeoutError):
+            self.finish(2)
+        self.assertEqual((self.look(), self.aws.task), ("fine", TASKS + "3"))
+
+    def test_the_alarm_reaches_the_owner_in_words(self):
+        here = Path(__file__).resolve().parents[1]
+        name, = re.findall(r'alarm_name\s*= "([^"]+)"', (here / "main.tf").read_text())
+        found = importlib.util.spec_from_file_location("delivery", here.parent / "family-alerts/delivery.py")
+        delivery = importlib.util.module_from_spec(found)
+        found.loader.exec_module(delivery)
+        self.assertIn("dump", delivery.CATEGORIES[name])
+
+    def test_a_look_changes_nothing(self):
+        self.start(ONE, 1)
+        self.finish(1)
+        self.stray()
+        before = (len(self.aws.calls), copy.deepcopy(self.aws.item))
+        self.look()
+        self.assertEqual((len(self.aws.calls), self.aws.item), before)
+        with self.assertRaises(ValueError):
+            self.image.dispatch({"action": "look", "run_number": 1})
 
     def test_without_the_api_s_proof_there_is_none(self):
         del self.aws.proofs[ONE[0]]

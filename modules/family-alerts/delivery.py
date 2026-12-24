@@ -39,6 +39,7 @@ CATEGORIES = {
     "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
     "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
     "family-backup-weekly-restore-overdue": "No database dump has passed its weekly test restore for 8 days",
+    "family-prod-dump-strayed": "The nightly database dump runs an older program, or nobody is checking that",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",

@@ -1786,7 +1786,9 @@ Each job has a role of its own, for that workflow on `main` in its own environme
 **Later:**
 
 - **After every apply of dolphin-labs' stack that changes the copy's task or its schedule,** run `family-dump-release.yml` by hand for the newest
-  release. The function takes over the changed setting, and puts back the image if the apply was planned before a release.
+  release. The function takes over the changed setting, and puts the right image back if the schedule was made anew or the apply was planned
+  before a release. If that is forgotten, the next release does it, and until then `family-prod-dump-strayed` tells: the function looks twice a day whether
+  the schedule still has what it was given.
 - **For a restore,** turn the schedule off. The function then answers `off` and connects to nothing. Turn it on afterwards, and run
   the workflow again.
 - **To stop it,** set `FAMILY_PROD_DUMP` to something else. The schedule goes on with the image it has. Leave `family_prod_dump_image_enabled` on: the
@@ -1794,7 +1796,7 @@ Each job has a role of its own, for that workflow on `main` in its own environme
 - **Don't rename `family-dump-release.yml`.** The function takes the workflow's run number for its order, and a renamed one starts at 1 again: it
   would answer `kept`, "a newer run was here", each time.
 
-**Cost:** under $0.10 a month: a few calls and a check of about a minute for each release, the notes and 30 days of log. The nightly copy
+**Cost:** about $0.50 a month: the alarm and its number ($0.40), and for cents a few calls and a check of about a minute for each release, the notes and 30 days of log. The nightly copy
 itself is dolphin-labs' and the backup account's.
 
 ### Family production's weekly test restore

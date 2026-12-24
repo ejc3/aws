@@ -52,3 +52,12 @@ variable "writer_role_arn" {
     error_message = "Turn on family_backup_storage_enabled first (runbook, step 6)."
   }
 }
+
+variable "alarm_topic_arn" {
+  type        = string
+  description = "Where the alarm goes: production's topic (modules/family-alerts)."
+  validation {
+    condition     = var.alarm_topic_arn != null
+    error_message = "Turn on family_prod_alerts_enabled first (runbook, step 1)."
+  }
+}

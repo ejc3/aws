@@ -299,3 +299,39 @@ resource "aws_lambda_function" "image" {
   }
   depends_on = [aws_iam_role_policy.image, aws_cloudwatch_log_group.image]
 }
+
+# ------------------------------------------------------------ does the schedule still have what it was given?
+resource "aws_cloudwatch_event_rule" "look" {
+  name                = "${local.function}-look"
+  description         = "Whether production's nightly copy still has the program it was given"
+  schedule_expression = "rate(12 hours)"
+}
+
+resource "aws_cloudwatch_event_target" "look" {
+  rule  = aws_cloudwatch_event_rule.look.name
+  arn   = aws_lambda_function.image.arn
+  input = jsonencode({ action = "look" })
+}
+
+resource "aws_lambda_permission" "look" {
+  statement_id  = "AllowLook"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.image.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.look.arn
+}
+
+resource "aws_cloudwatch_metric_alarm" "strayed" {
+  alarm_name          = "family-prod-dump-strayed"
+  alarm_description   = "Production's nightly copy has another task than the one it was given after the newest release, or nothing has looked for a day. Run family-dump-release.yml for the newest release (README.md, \"Family production's nightly copy: its image\"). It also fires when it is first switched on, until the first look."
+  namespace           = "Family/Backup"
+  metric_name         = "ScheduleStrayed"
+  dimensions          = { Schedule = local.name }
+  statistic           = "Maximum"
+  period              = 86400
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "breaching"
+  alarm_actions       = [var.alarm_topic_arn]
+}
