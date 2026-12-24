@@ -245,8 +245,12 @@ new copies among them, by a reviewed apply.
 
 It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
 
-**Don't switch it on, or have the service write, before the purge and the recovery key are here.** Until then only S3's
-own lifecycle rules would end a copy, and they have no deadline.
+Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days, and keeps the last
+whole daily set up to 20 days when no new one arrives. The watcher, every hour, looks with other code and another role
+whether that happens, and compares its own listing with S3's inventory. Their alarms go to the staging account's
+`family-alerts` topic (`family-staging-alerts.tf`), so `family_staging_alerts_enabled` has to be on first.
+
+**Don't switch it on, or have the service write, before the recovery key is here.**
 
 1. Apply with the variable set. The guard comes first, then the rest.
 2. Give the service the `family_key_copies` output, by a pull request in dolphin-labs.
@@ -254,6 +258,10 @@ own lifecycle rules would end a copy, and they have no deadline.
    administering role: `put-object` under `copies/`, `get-object`, `delete-object` with and without a version,
    `put-object-retention`, `put-object-legal-hold` and `put-bucket-replication`. A refusal counts only beside the same
    call being allowed where it should be: the service's first copy arrives.
+4. S3's first inventory takes up to 48 hours, and until it comes the watcher tells its numbers and then fails. When **all twelve alarms are
+   OK**, set `family_key_copies_stage_armed`. Not before: an alarm that is already on when it is armed tells nobody, since CloudWatch acts
+   only when one changes.
+5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
 
 ### Family identity mail
 

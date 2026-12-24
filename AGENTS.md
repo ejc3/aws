@@ -2676,7 +2676,8 @@ README "Family key copies" says what they are, the order and the checks after an
   `deletions/<due>/<state>/<target>/...`. `canary/` is the watcher's own. Nothing may be written anywhere else, because nothing would
   end it there.
 - **Whatever a restore needs has to be written again within 11 days,** the `serves` object too: the service writes a new one after
-  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped.
+  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped. One exception: a generation's
+  newest `serves`, which holds no key, stays as long as the generation has a whole set.
 - **A changed lock counts for new objects only.** An object keeps the lock it came with, and nobody can shorten that. So a
   longer lock by mistake breaks the 37-day promise for whatever was written under it: never raise it above 10 days without
   the design changing first.
@@ -2684,7 +2685,14 @@ README "Family key copies" says what they are, the order and the checks after an
   name theirs the same way. An account has one federation provider for an issuer, so staging uses the broker's.
 - **S3 can require a new name (`s3:if-none-match`), but not SHA-256 in particular:** there is no condition key for the
   checksum's kind. It only refuses a locked object without any checksum.
-- **Tests,** in `drift.yml`: `scripts/test-family-key-copies.py` decides each request against the rendered policies,
+- **`purge.py` and `watch.py` were written apart and share nothing.** Never let one import the other or a common file: a mistake in
+  a shared rule would be in both. A test runs one after the other over the same bucket and has them agree.
+- **The watcher looks for lifecycle at 28 days, not 24.** S3 rounds a rule's days up to the next midnight, for the object and again
+  for the version behind its marker, and comes some time later. So a 21-day rule that works ends a version when it is 23 to 24 days old
+  at the earliest.
+- **A manifest stands for a whole set.** Both functions go by its name alone, so the service writes none for a set in which a key
+  couldn't be opened yet.
+- **Tests,** in `drift.yml`: `modules/family-key-copies/tests/test_ending.py` runs both functions, `scripts/test-family-key-copies.py` decides each request against the rendered policies,
   offline, and `modules/family-key-copies/tests` holds mocked plans.
 
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
