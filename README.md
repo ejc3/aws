@@ -141,8 +141,9 @@ Two roles in the Family account do the everyday work on staging, so that `family
 reviewed Terraform applies (`family-stage-operator-roles.tf`). Only the owner's nextjs-ct container, and the host it runs
 on, can take them.
 
-- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, and the logs of the task
-  and of the release function. It changes nothing.
+- **`family-stage-read`** sees the `family/family` service, its tasks and rollouts, the image digests, the logs of the task
+  and of the release function, and CloudWatch's numbers and alarms in this account and Region (memory, CPU, the
+  database's load). It changes nothing.
 - **`family-stage-release`** also registers and deregisters task definitions of the family `family`, points that one service
   at one, and passes the task's own two roles. It reads no logs. **Whoever holds it decides what staging's task runs, so it
   reaches what that task can, indirectly: staging's secrets, its database and its mail.** IAM can't prevent that. Don't give
@@ -403,6 +404,30 @@ copy is the service's own. Asked again, it prints it again and makes nothing.
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
+
+### Family's server at the directory (staging)
+
+Family's staging API reaches the identity service, the directory, through Access with a service token of its own (`family-directory-access.tf`).
+
+1. Apply this repository. It makes the token, one Access application with its policy, and `family-stage/directory-access` (administration only).
+2. dolphin-labs' release and its apply of Family's stack make the container `constellation/nonprod/family-directory-access` and let the API read it. **The container
+   isn't made from a jumpbox,** as for the checking account above; only its value is.
+3. On the primary jumpbox, in the applied checkout: `scripts/family-directory-access.sh`. It puts both halves into that container and shows neither. It answers with the
+   container's name. Before step 1 or 2 it stores nothing and says so. It can be run again at any time.
+4. Only then dolphin-labs switches the directory on for the API, which reads the token when it starts. Its log then says whether it asks through Access or without.
+
+**The token lasts a year.** From 60 days before its end every plan here warns. Then raise its `duration` in `family-directory-access.tf` and apply: it lasts anew from that
+moment, and nothing has to be loaded again.
+
+**To give it a new secret,** after a leak say, in this order:
+
+1. On the token in `family-directory-access.tf`, set `client_secret_version` one higher (it begins at 1) and `previous_client_secret_expires_at`, both in one change: the provider
+   takes neither alone. After a leak the time is the present moment, so that the old secret ends with the apply. Without a leak it is a day ahead. Both lines stay in the
+   file afterwards. If the apply fails half way, apply again before going on.
+2. After a leak, "Revoke existing tokens" on this application in Cloudflare's dashboard. A session that began before lasts 15 minutes at most.
+3. Step 3 above.
+4. The API reads the token when it starts, so it is started again (dolphin-labs' release or apply). Until then it is without the directory, if the old secret has ended.
+   **A known limit:** before this is ever done to a production with people in it, the API has to read the token while it runs.
 
 ### Family staging MCP
 
@@ -1615,13 +1640,13 @@ production backup and recovery" and "Family key broker (A7)".
 | Step | What | Needs | Adds a month | Sum so far | The change |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Alerts of the production account (A6) | the accounts (A1) | $3.60 | $3.60 | written |
-| 2 | Alerts and a budget of the backup account (A6) | 1 | $3.60 | $7.20 | written, the budget is #1546 |
+| 2 | Alerts and a budget of the backup account (A6) | 1 | $3.60 | $7.20 | written |
 | 3 | The mail identity (A4) | 1 | $0.20 | $7.40 | written |
 | 4 | Amazon's approval to mail anybody (W5) | 3 | $0 | $7.40 | the request's text is written |
 | 5 | The release role and function (A2) | 1 | $1.50 | $8.90 | written |
 | 6 | The store for nightly dumps (A5) | 2 | $3.80 | $12.70 | written |
-| 7 | The database's own storage key | the accounts (A1) | $2 | $14.70 | #1541 |
-| 8 | Two tunnels, with no public address yet (A3) | the accounts (A1) | $0.80 | $15.50 | written, sync's own is #1544 |
+| 7 | The database's own storage key | the accounts (A1) | $2 | $14.70 | written |
+| 8 | Two tunnels, with no public address yet (A3) | the accounts (A1) | $0.80 | $15.50 | written |
 | 9 | The app's stack, its task stopped (O3) | 3, 7, 8 | $71.60 | $87.10 | written in dolphin-labs; its alarms are dolphin-labs-hq/dolphin-labs#8877 |
 | 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $87.10 | written |
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $91.10 | #1539 |
@@ -1667,12 +1692,14 @@ $5 a month for the whole account, isn't in it.
    done by hand too, such as a secret or step 9's apply. Afterwards, `scripts/family-announce.sh --clear`.
 5. **After:** do the step's check, and write the date and the result into the pull request. Then plan again: it must be empty.
 
-**Commands below run in the account that the step names,** as the role this repository applies with there
-(`FamilyAccountBootstrapRole`), from a jumpbox. Without taking on that role they reach the management account.
+**An `aws` command below runs in the account that the step names,** as the role this repository applies with there
+(`FamilyAccountBootstrapRole`), from a jumpbox. Without taking on that role it reaches the management account. **`terraform` always runs as the
+jumpbox itself,** step 12's two applies included: it takes on each account's role by itself, and the organization's rules are changed from the
+management account.
 
 ### 1. Alerts of the production account
 
-- **Switch:** `family_prod_alerts_enabled` (after #1565). No plan needs a private value.
+- **Switch:** `family_prod_alerts_enabled`. No plan needs a private value.
 - **The plan:** 45 to add. 29 are the topics, the two delivery functions and their own alarms (`module.family_prod_alerts`). 2 are the empty
   Telegram secret and the rule on who uses it. 14 are the check that ends old test databases (`module.family_prod_scratch_expiry`), which comes
   on with the alerts.
@@ -1707,7 +1734,7 @@ $5 a month for the whole account, isn't in it.
 The same in the backup account, with a Telegram secret and a confirmation mail of its own.
 
 - **Switch:** `family_backup_alerts_enabled`. Right after the apply, `scripts/family-alerts-secret.sh backup`.
-- **The plan:** 46 to add, all in the backup account: step 1's 45, and a budget of $10 a month (#1546) that mails the owner at 80% spent.
+- **The plan:** 46 to add, all in the backup account: step 1's 45, and a budget of $10 a month that mails the owner at 80% spent.
 - **Only the owner, how it works, what to expect:** as in step 1.
 - **Back:** until step 6 is on, the switch off. After that it stays on.
 
@@ -1781,10 +1808,10 @@ The database and its copy in the second Region get a key of their own, apart fro
 ([decided on 2026-12-02](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585#issuecomment-7348132612)). **It has to be there before the
 database is:** a database's key can't be changed afterwards.
 
-- **Switch:** `family_prod_database_key_enabled` (#1541).
+- **Switch:** `family_prod_database_key_enabled`.
 - **The plan:** 6 to add: the key, its replica in us-west-2, an alias for each, a rule on the production account and its attachment. The function
   `family-watch` changes in place, because it learns the rule's name.
-- **It works when** the checks in "Family production database key" (#1541) pass: both keys are enabled, and switching one off is refused. That the database
+- **It works when** the checks in "Family production database key" pass: both keys are enabled, and switching one off is refused. That the database
   service works with them shows in step 9, and in step 10 for the second Region, both before anybody's data is there.
 - **Only the owner:** the yes.
 - **Cost:** $2, and up to $4 more after two years, since each year's new key material is counted.
@@ -1796,7 +1823,7 @@ database is:** a database's key can't be changed afterwards.
 One for the API and one for the sync server, so that a release of the API doesn't interrupt anybody's live connection
 (dolphin-labs-hq/dolphin-labs#8006).
 
-- **Switch:** `family_production_tunnel_enabled` in `family-production-ingress.tf`, for both, with #1544 merged first. It is better to have both
+- **Switch:** `family_production_tunnel_enabled` in `family-production-ingress.tf`, for both. It is better to have both
   before the app's first start than to change the routes under it.
 - **First:** dolphin-labs-hq/dolphin-labs#8994 is on `main` there: with it the app's stack runs a connector for each tunnel. With only the first, nobody could sync.
   Then this switch, and only then step 9's plan, which looks both secrets up by name.
@@ -1825,7 +1852,7 @@ two runs: without the `production` block, which makes only the secrets' containe
 
 ### 10. The database's copy in the second Region
 
-- **Switch:** `family_regional_rds_backup_enabled`. It takes step 7's keys by itself (#1541). Without step 6 it does nothing.
+- **Switch:** `family_regional_rds_backup_enabled`. It takes step 7's keys by itself. Without step 6 it does nothing.
 - **The plan:** 1 to add. It fails unless the database is there, encrypted with step 7's key, in two zones and kept for 7 days.
 - **It works when** `aws rds describe-db-instance-automated-backups --region us-west-2` shows it as `replicating`, with a latest restorable
   time in the last hour, and a restore from it has worked. **Name the restored database `family-scratch-<date>`,** with no deletion protection
@@ -2062,18 +2089,14 @@ dump is gone about 29 days after they asked, and an alarm leaves about a week. A
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
-with `family_backup_alert_telegram_secret_arn`. Dump storage cannot be switched on without them. The same switch gives
+then `scripts/family-alerts-secret.sh backup`. Dump storage cannot be switched on without them. The same switch gives
 the account a monthly budget of $10, which mails the owner at 80% spent and when the month looks like going over it. With
 everything on but the dumps themselves, the account comes to about $8, so the mail at 80% then comes in ordinary months. The number is
 raised in review for that, and again when the copies of the encryption keys come to this account. Before anything real is
-stored, the owner confirms the email subscription, and each alarm is made to fire on purpose and seen to arrive.
+stored, the owner passes the link of Amazon's confirmation mail on without clicking it, the jumpbox confirms it, and each alarm is made to fire on purpose and seen to arrive.
 
-The database gets a storage key of its own, apart from the broker's
-([decided on 2026-12-02](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585#issuecomment-7348132612)).
-A5 creates neither the RDS storage keys nor the broker keys. After those keys are there
-("Family production: switching it on, in order", step 7) and O3 creates the encrypted Multi-AZ PostgreSQL instance,
-supply the approved production primary and Oregon recovery storage key ARNs in
-`family_rds_recovery_storage_keys`. Set `family_regional_rds_backup_enabled`
+The database has a storage key of its own, "Family production database key" below. A5 creates neither that key nor
+the broker's. After O3 creates the encrypted Multi-AZ PostgreSQL instance under it, set `family_regional_rds_backup_enabled`
 in the reviewed enablement change.
 The plan compares the configured primary ARN with the existing DB's storage key,
 verifies seven-day automated backups, and directs the copy to the recovery ARN.
@@ -2162,6 +2185,30 @@ and [AWS S3 Lifecycle timing](https://docs.aws.amazon.com/AmazonS3/latest/usergu
 describe the service constraints. The tests in this repository validate declared
 policy and configuration with synthetic inputs. They do not write or restore
 production data.
+
+### Family production database key
+
+`family-production-database-key.tf` makes the key that production's database is stored under, with a replica in us-west-2 for the
+database's copy there ([decided on 2026-12-02](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3585#issuecomment-7348132612): a key of its own, apart from the key
+broker's). It is off: `family_prod_database_key_enabled` is false.
+
+**It comes before the database.** RDS can't change the key of a database that is there. Two roles may let RDS use it, and nobody can
+read anything with it directly: `family-prod-terraform`, which makes the database, and the role this repository applies with, which
+starts the copy in us-west-2 and restores from it. Nobody can delete it or switch it off. The key's own policy and a rule on
+the production account both say so. Whoever could, could end the database and every copy of it.
+
+1. Set the switch in a reviewed change. The plan adds six things: the key, its replica, an alias for each, the rule and its attachment.
+   One changes in place, the function `family-watch`, which learns the rule's name. $2 a month, and up to $4 more after two years, since
+   each year's new key material is counted.
+2. `terraform output family_prod_database_key` has the two ARNs. As the role this repository applies with, `aws kms describe-key --key-id <ARN>`
+   says `Enabled` in each one's Region. In us-west-1, `aws kms disable-key --key-id <ARN>` is refused. From the management account,
+   `aws organizations list-policies-for-target` lists `family-prod-database-key-guard` for the production account.
+3. The first ARN is `production.kms_key_arn` of the app's production stack. The database's copy takes the second by itself.
+4. After the stack is applied, `aws rds describe-db-instances` names the first ARN as the database's `KmsKeyId`, before it holds anything. If
+   it names another key, the database is made again while that is still easy.
+5. While it is still empty, one snapshot is taken by the release role (`family-prod-api-ci`), as each release that changes the database does. The key's policy
+   doesn't name that role, because RDS should work with the grant it has. This shows it.
+6. The first copy in us-west-2 and the first restore from it show that the replica works. Nothing offline can.
 
 ## Access and trust boundaries
 
@@ -3238,8 +3285,8 @@ The MacBook also has one registered runner, `macbook-kidsports-1` in its `kidspo
 keepalive, test slots, coreaudiod check and microphone decision as the mini's VM from
 `scripts/mac-vm-setup.sh kidsports-ci --lan mac --simulator-slots` (over `ssh mac`, below). That is the only mode the script accepts
 for this VM: it reaches the VM through the MacBook's Tart with `TART_HOME=/Volumes/Scratch/.tart-kidsports`, and
-creates, restarts or registers nothing there. Add `mini` to a job's labels to require the mini. The Default runner group allows four private repositories, `dolphin-labs`,
-`dolphin-films`, `dolphin-maps` and `kid-sports-highlights`. A new repository needs access to the group before its labels can
+creates, restarts or registers nothing there. Add `mini` to a job's labels to require the mini. The Default runner group allows five private repositories, `dolphin-labs`,
+`dolphin-films`, `dolphin-maps`, `kid-sports-highlights` and `vail-ski-day`. A new repository needs access to the group before its labels can
 match. An organization runner administrator can grant access with
 `gh api -X PUT orgs/dolphin-labs-hq/actions/runner-groups/1/repositories/<repo-id>` and verify it with
 `gh api orgs/dolphin-labs-hq/actions/runner-groups/1/repositories --jq '.repositories[].full_name'`.
@@ -4337,10 +4384,10 @@ TestFlight uploads from nextjs-dev stay unavailable until it holds a key. Once, 
 
 Only administration, nextjs-dev's role, fcvm-metal-arm's instance (dev-server-role pinned by `ec2:SourceInstanceARN`,
 so fcvm-metal-x86 cannot), and the dedicated TestFlight upload roles can read it. Family and Costume use the
-workflow-specific roles described above. `dolphin-labs-testflight` and
-`kid-sports-highlights-testflight` each accept GitHub OIDC only from their own repository's
-`.github/workflows/testflight.yml` on `main`. The output `kid_sports_highlights_testflight` supplies that
-repository's three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has
+workflow-specific roles described above. `dolphin-labs-testflight`,
+`kid-sports-highlights-testflight` and `vail-ski-day-testflight` each accept GitHub OIDC only from their own repository's
+`.github/workflows/testflight.yml` on `main`. The outputs `kid_sports_highlights_testflight` and `vail_ski_day_testflight` supply those
+repositories' three Actions variables; the key value stays in Secrets Manager. Every account on nextjs-dev has
 sudo, so treat the key as readable by that whole box (accepted by the owner, 2026-10-17). Revoke it in App Store Connect
 and put a new one the same way to rotate.
 
@@ -4826,7 +4873,8 @@ hour ago. The owner agreed to it on 2026-12-23 (under $3 a month, with Family's 
 **In this order:**
 
 1. **Tell the owner first,** then apply. Nothing has to be there before it, and no private value is needed.
-2. **Right after the apply, on the jumpbox,** give the bot its two values. They are here already, in `family/telegram-bot` and `alerts/telegram`: in a chat with one person,
+2. **Right after the apply, on the jumpbox,** give the bot its two values. They come from `family/telegram-bot` and `alerts/telegram` in this account. **The first has to be filled once, by the owner:** the
+   token from the chat with @BotFather, put in on the jumpbox. And the owner presses Start in the chat with the bot, or it may not write. In a chat with one person,
    Telegram's number for it is the same for every bot. This puts both into the empty secret in Family's staging account, and shows neither:
 
    ```bash
