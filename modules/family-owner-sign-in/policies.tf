@@ -46,4 +46,32 @@ locals {
       { Sid = "NorThePasswordRules", Effect = "Deny", Action = ["iam:DeleteAccountPasswordPolicy", "iam:UpdateAccountPasswordPolicy"], Resource = "*" },
     ]
   })
+
+  # ---------------------------------------------------------------- the owner's way in, to set these up and to mend them
+  # In the backup account the administering role lets in the jumpboxes alone. So this is the owner's: with their administrator sign-in of the
+  # management account, on AWS's website, and no machine's. It sets the passwords and the keys of these users and nothing else, and while the
+  # rule is on it can't do that either. AWS makes the names under aws-reserved, so nobody makes another role with such a name.
+  mend_role = "${local.prefix}-mend"
+  mend_trust = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "TheOwnersAdministratorSignInAlone"
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::${var.management_account_id}:root" }
+      Action    = "sts:AssumeRole"
+      Condition = { ArnLike = { "aws:PrincipalArn" = [
+        "arn:aws:iam::${var.management_account_id}:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_*",
+        "arn:aws:iam::${var.management_account_id}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_AdministratorAccess_*",
+      ] } }
+    }]
+  })
+  mend_actions = ["iam:CreateLoginProfile", "iam:DeactivateMFADevice", "iam:DeleteLoginProfile", "iam:EnableMFADevice", "iam:ResyncMFADevice", "iam:UpdateLoginProfile"]
+  mend_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "PasswordsAndKeysOfTheseUsers", Effect = "Allow", Action = local.mend_actions, Resource = values(local.user_arns) },
+      { Sid = "LookAtThem", Effect = "Allow", Action = ["iam:Get*", "iam:List*"], Resource = "*" }, # the website lists all before it shows one
+      { Sid = "NothingElse", Effect = "Deny", NotAction = concat(local.mend_actions, ["iam:Get*", "iam:List*"]), Resource = "*" },
+    ]
+  })
 }

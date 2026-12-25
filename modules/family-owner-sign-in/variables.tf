@@ -62,3 +62,12 @@ variable "attach" {
   default     = false
   description = "True only in the change that puts the rule on, and false again in the next one. Without it a rule that isn't there stops the plan, whoever took it off."
 }
+
+variable "management_account_id" {
+  type        = string
+  description = "The management account, where the owner's administrator sign-in is."
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.management_account_id)) && var.management_account_id != var.account_id
+    error_message = "management_account_id must be a 12-digit AWS account id, and not this account's."
+  }
+}

@@ -57,7 +57,7 @@ def terraform(body, inputs, expression):
 
 def render():
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-owner-sign-in/policies.tf").read_text(), re.M | re.S)[1]
-    r = terraform(body, {"name": "family-stage", "account_id": ACCOUNT, "roles": ROLES, "keys": {"everyday": [], "spare": []}}, "jsonencode({ user = jsondecode(local.user_policy), rule = jsondecode(local.rule), size = length(local.rule) })")
+    r = terraform(body, {"name": "family-stage", "account_id": ACCOUNT, "management_account_id": "444455556666", "roles": ROLES, "keys": {"everyday": [], "spare": []}}, "jsonencode({ user = jsondecode(local.user_policy), rule = jsondecode(local.rule), mend_trust = jsondecode(local.mend_trust), mend = jsondecode(local.mend_policy), size = length(local.rule) })")
     # the account's basic limits, as they are once these users are named
     limits = re.search(r'resource "aws_organizations_policy" "guardrails" \{.*?content = (jsonencode\(.*?\n  \}\))', (ROOT / "modules/app-account/account.tf").read_text(), re.S)[1]
     inputs = {"person_users": ["family-stage-owner", "family-stage-owner-spare"], "global_actions": ["iam:*", "sts:*", "organizations:*"], "second_region_tables": None, "region": "us-west-1"}
@@ -98,6 +98,22 @@ class PolicyTests(unittest.TestCase):
         for action in ("UpdateAccountPasswordPolicy", "DeleteAccountPasswordPolicy"):
             self.assertEqual(decide(self.r["rule"], ADMIN, f"iam:{action}"), "Deny")
         self.assertLessEqual(self.r["size"], 5120)
+
+    def test_the_owner_alone_gets_in_to_set_and_mend_them_and_only_while_the_rule_is_off(self):
+        portal = "arn:aws:iam::444455556666:role/aws-reserved/sso.amazonaws.com/%sAWSReservedSSO_AdministratorAccess_0123456789abcdef"
+        root = "arn:aws:iam::444455556666:root"
+        for who, good in ((portal % "", True), (portal % "us-west-1/", True), (recovery.MANAGEMENT, False), ("arn:aws:iam::444455556666:role/AWSReservedSSO_AdministratorAccess_x", False),
+                          (portal.replace("Administrator", "ReadOnly") % "", False), (portal.replace("444455556666", "777788889999") % "", False)):
+            self.assertEqual(decide(self.r["mend_trust"], root, "sts:AssumeRole", extra={"aws:PrincipalArn": who}) == "Allow", good, who)
+        mend = f"arn:aws:iam::{ACCOUNT}:role/family-stage-owner-mend"
+        for user in (OWNER, SPARE):
+            for action in ("CreateLoginProfile", "UpdateLoginProfile", "EnableMFADevice", "DeactivateMFADevice"):
+                self.assertEqual(decide(self.r["mend"], mend, f"iam:{action}", resource=user), "Allow", action)
+                self.assertEqual(decide(self.r["rule"], mend, f"iam:{action}", resource=user), "Deny", action)
+            for action in ("CreateAccessKey", "PutUserPolicy", "AttachUserPolicy", "DeleteUser", "AddUserToGroup"):
+                self.assertEqual(decide(self.r["mend"], mend, f"iam:{action}", resource=user), "Deny", action)
+        for action, resource in (("iam:UpdateLoginProfile", f"arn:aws:iam::{ACCOUNT}:user/other"), ("iam:UpdateAssumeRolePolicy", TAKEN[0]), ("sts:AssumeRole", TAKEN[0]), ("s3:GetObject", "*")):
+            self.assertNotEqual(decide(self.r["mend"], mend, action, resource=resource), "Allow", action)
 
     def test_only_a_certified_hardware_key_is_ever_registered(self):
         registering = lambda **extra: decide(self.r["registration"], ADMIN, "iam:EnableMFADevice", resource=OWNER, extra=extra)

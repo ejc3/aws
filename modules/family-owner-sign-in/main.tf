@@ -23,6 +23,22 @@ resource "aws_iam_user" "owner" {
   }
 }
 
+resource "aws_iam_role" "mend" {
+  provider             = aws.there
+  name                 = local.mend_role
+  description          = "${var.name}: the owner sets the passwords and hardware keys of their own sign-in, and mends them (ejc3/aws modules/family-owner-sign-in)."
+  max_session_duration = 3600
+  assume_role_policy   = local.mend_trust
+  tags                 = { Purpose = local.prefix, Managed = "terraform" }
+}
+
+resource "aws_iam_role_policy" "mend" {
+  provider = aws.there
+  name     = "passwords-and-keys"
+  role     = aws_iam_role.mend.id
+  policy   = local.mend_policy
+}
+
 resource "aws_iam_user_policy" "owner" {
   for_each = local.names
   provider = aws.there

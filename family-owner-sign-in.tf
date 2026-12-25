@@ -6,7 +6,8 @@
 # 1. enabled: the user, which can do nothing yet, since it has neither a password nor a key; the daily look; and the roles of a restore let in
 #    that person and no longer a machine. So not in the middle of a restore. If the recovery key's rules are on, by the three applies of family-recovery-key.tf.
 #    From then on only a certified hardware key can be registered in that account: no passkey of a browser or a phone, and no app.
-# 2. THE OWNER, on AWS's website, with their administrator sign-in, on a device that no program drives: set the password, register the hardware keys. Nobody else does that.
+# 2. THE OWNER, on AWS's website, with their administrator sign-in, on a device that no program drives: choose the role family-stage-owner-mend in that account, set the password, register the
+#    hardware keys. Nobody else does that, and that role does nothing else.
 # 3. On the jumpbox: python3 scripts/family-owner-sign-in-look.py before "$(terraform output -json family_owner_sign_in | jq -c .stage)"
 #    It prints each key's SHA-256, for keys below, and refuses while a key is missing, or there is anything else: an access key, a virtual second factor, a right.
 # 4. THE OWNER signs in once with each key, on the device that is used later, and chooses each of the three roles, with made-up copies alone. Each key: one that was put there by
@@ -47,15 +48,16 @@ module "family_owner_sign_in_stage" {
     aws       = aws # the management account: the rule
     aws.there = aws.family
   }
-  name           = "family-stage"
-  account_id     = module.family_account.account_id
-  admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
-  roles          = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
-  keys           = each.value.keys
-  rule_on        = each.value.rule_on
-  attach         = each.value.attach
-  guardrails     = module.family_account.guardrails
-  depends_on     = [module.family_account, aws_organizations_organization.security] # the account's rule admits the user's name first
+  name                  = "family-stage"
+  account_id            = module.family_account.account_id
+  admin_role_arn        = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
+  management_account_id = data.aws_caller_identity.current.account_id
+  roles                 = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
+  keys                  = each.value.keys
+  rule_on               = each.value.rule_on
+  attach                = each.value.attach
+  guardrails            = module.family_account.guardrails
+  depends_on            = [module.family_account, aws_organizations_organization.security] # the account's rule admits the user's name first
 }
 
 resource "terraform_data" "family_owner_gate" {

@@ -18,11 +18,12 @@ mock_provider "aws" {
 }
 
 variables {
-  name           = "family-prod"
-  account_id     = "111122223333"
-  admin_role_arn = "arn:aws:iam::111122223333:role/ExampleBootstrapRole"
-  roles          = ["family-prod-recovery-operator", "family-prod-restore-person"]
-  guardrails     = { target = "ou-example", name = "example-guardrails", content = "OnlyACertifiedHardwareKey NoCodeFromAnApp NorIsOneMade DenyAccessKeys" }
+  name                  = "family-prod"
+  account_id            = "111122223333"
+  management_account_id = "444455556666"
+  admin_role_arn        = "arn:aws:iam::111122223333:role/ExampleBootstrapRole"
+  roles                 = ["family-prod-recovery-operator", "family-prod-restore-person"]
+  guardrails            = { target = "ou-example", name = "example-guardrails", content = "OnlyACertifiedHardwareKey NoCodeFromAnApp NorIsOneMade DenyAccessKeys" }
   keys = {
     everyday = ["1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222"]
     spare    = ["3333333333333333333333333333333333333333333333333333333333333333"]
