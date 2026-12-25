@@ -53,6 +53,10 @@ run "who_starts_cannot_say_what_runs" {
     error_message = "The person's role must not register a task definition or set the image."
   }
   assert {
+    condition     = strcontains(aws_iam_role_policy.person.policy, "ecs:ListTasks") && strcontains(aws_iam_role_policy.person.policy, "ecs:DescribeTaskDefinition")
+    error_message = "Whoever has to stop a task has to see which there are, and which image would run."
+  }
+  assert {
     condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthAge") && aws_iam_role.person.max_session_duration == 3600
     error_message = "The person's role needs a second factor within the hour, and lasts an hour."
   }
