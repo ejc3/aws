@@ -2131,8 +2131,8 @@ soon as step 3 is checked.
   release has signed in once (dolphin-labs-hq/dolphin-labs#7638), and going back has been tried once. Then: `gh variable set FAMILY_PROD_API_RELEASES --body on --repo dolphin-labs-hq/dolphin-labs`. From then on each staging release tries a production run, which ends "skipped" for as long as
   production is stopped (#7639, #10420).
 - **Only the owner:** the yes to the roles, and the yes to the beginning. After that, releases go out without one.
-- **Back:** leave the switch on, because its two tables refuse to be deleted. **To stop releases, first go back, then switch off.** If the last release is bad, take it back while the variable is `on`: `off` stops that way too. Then the
-  same command with `--body off`. Each run ends "skipped" from then on, nobody goes offline, and no later apply changes it. If somebody deletes the variable, the next apply brings it back with `off`. **Don't take an environment
+- **Back:** leave the switch on, because its two tables refuse to be deleted. **To stop releases, the same command with `--body off`.** Going back to an earlier release works with it off
+  as well, so the order doesn't matter: `gh workflow run family-deploy-api-prod.yml --ref main -f action=promote_previous --repo dolphin-labs-hq/dolphin-labs`. Each run ends "skipped" from then on, nobody goes offline, and no later apply changes it. If somebody deletes the variable, the next apply brings it back with `off`. **Don't take an environment
   away:** then every run goes red, staging's own included. The variable is no protection against somebody who means harm: that's the role in AWS.
 
 ### 6. The store for nightly dumps
