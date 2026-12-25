@@ -241,6 +241,16 @@ class SameAsStaging(unittest.TestCase):
                                          f"{file.name}:{number}")  # a check of what was given may name one, a function is told where it runs, and the look is told how many keys are meant
 
 
+class WhoSeesTheCode(unittest.TestCase):
+    def test_the_window_shows_it_only_where_the_owner_said_that_no_program_reaches_it(self):
+        """One setting decides, by itself: without clean_device the function is told "message", whatever else is set."""
+        root, module = (ROOT / "family-recovery-key.tf").read_text(), (ROOT / "modules/family-recovery-key/main.tf").read_text()
+        self.assertEqual(sorted(re.findall(r"^  code_in_window\s+= (.*)$", root, re.M)), ["local.family_owner_sign_in.prod.clean_device", "local.family_owner_sign_in.stage.clean_device"])
+        self.assertEqual(re.findall(r"^  code_to\s+= (.*)$", module, re.M), ['var.code_in_window && length(var.people) > 0 ? "person" : "message"'])
+        self.assertEqual(module.count("CODE_TO"), 1)
+        self.assertEqual(re.findall(r"^      clean_device\s+= (\w+)$", (ROOT / "family-owner-sign-in.tf").read_text(), re.M), ["false", "false"])
+
+
 class WhoReadsWhetherACopyWasOpened(unittest.TestCase):
     def test_one_workflow_on_main_in_one_environment_and_one_value(self):
         text = (ROOT / "family-recovery-key-ready.tf").read_text()

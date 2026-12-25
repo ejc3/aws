@@ -32,7 +32,7 @@ CLUSTER = f"arn:aws:ecs:{HERE}:cluster/example-restores"
 TOPIC = f"arn:aws:sns:{HERE}:example-restores"
 INPUTS = {
     "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "apply_role": "ExampleApply", "person_role": "example-person", "cluster": "example-restores",
-    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution",
+    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution", "buckets": ["example-records", "example-evidence"],
     "alarm": {"rules": ["example-used"], "topic": "example-restores", "publishers": ["example-approver", "example-handout"]},
 }
 
@@ -63,6 +63,15 @@ class Rules(unittest.TestCase):
     def test_it_only_refuses(self):
         self.assertEqual({s["Effect"] for s in self.rule["Statement"]}, {"Deny"})
         self.assertEqual(len({s["Sid"] for s in self.rule["Statement"]}), len(self.rule["Statement"]))
+
+    def test_the_rules_of_the_records_and_the_evidence_stay(self):
+        """When AWS deletes a record, and who may write one, is said once, when the bucket is made."""
+        for bucket in ("arn:aws:s3:::example-records", "arn:aws:s3:::example-evidence"):
+            for action in ("PutBucketPolicy", "DeleteBucketPolicy", "PutLifecycleConfiguration", "PutBucketObjectLockConfiguration", "PutBucketVersioning", "PutBucketPublicAccessBlock", "PutReplicationConfiguration", "DeleteBucket", "PutBucketAcl"):
+                self.only([], f"s3:{action}", bucket)
+            for action, resource in (("GetBucketPolicy", bucket), ("GetLifecycleConfiguration", bucket), ("ListBucket", bucket), ("PutObject", bucket + "/x"), ("GetObject", bucket + "/x")):
+                self.only(EVERYONE, f"s3:{action}", resource)  # that is the bucket's own to say
+        self.only(EVERYONE, "s3:PutBucketPolicy", "arn:aws:s3:::example-other")
 
     def test_a_machine_starts_the_rehearsals_task_alone_and_only_while_it_is_named(self):
         """For the days of a rehearsal, beside the owner's own sign-in. The rule is asked, so whatever the role's own policy says by then."""

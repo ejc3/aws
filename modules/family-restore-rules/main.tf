@@ -87,6 +87,15 @@ variable "starter" {
   }
 }
 
+variable "buckets" {
+  type        = list(string)
+  description = "The buckets with the records and the evidence of a restore. Their own rules stay as they were made: who may write and read, and when AWS deletes."
+  validation {
+    condition     = length(var.buckets) > 0 && alltrue([for bucket in var.buckets : can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", bucket))])
+    error_message = "At least one bucket, by its name alone."
+  }
+}
+
 variable "execution_role" {
   type        = string
   description = "The role with which AWS starts the tasks and fetches their images."
@@ -245,6 +254,12 @@ locals {
         Action    = local.role_changes
         Resource  = local.apply
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.apply } }
+      },
+      {
+        Sid      = "TheRecordsRulesStay"
+        Effect   = "Deny"
+        Action   = ["s3:DeleteBucket*", "s3:PutBucket*", "s3:PutLifecycleConfiguration", "s3:PutReplicationConfiguration", "s3:BypassGovernanceRetention"]
+        Resource = flatten([for bucket in var.buckets : ["arn:aws:s3:::${bucket}", "arn:aws:s3:::${bucket}/*"]])
       },
       {
         Sid      = "TheAlarmStays"

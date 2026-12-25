@@ -376,6 +376,34 @@ run "a_record_is_not_taken_away_and_the_pull_is_of_the_two_images_alone" {
   }
 }
 
+run "the_program_before_stays_startable_until_it_is_withdrawn" {
+  command = apply
+  assert {
+    condition     = aws_ecs_task_definition.restore["keys"].skip_destroy && !aws_ecs_task_definition.restore["database"].skip_destroy
+    error_message = "With a new image there must be no hour without a program that the owner accepted."
+  }
+  assert {
+    condition     = aws_ecr_repository.restore["keys"].image_tag_mutability == "IMMUTABLE" && !aws_ecr_repository.restore["keys"].force_delete
+    error_message = "Its image stays as well."
+  }
+}
+
+run "a_record_is_locked_for_a_year_and_gone_35_days_later" {
+  command = apply
+  assert {
+    condition = (
+      aws_s3_bucket_object_lock_configuration.records.rule[0].default_retention[0].days == 365 && aws_s3_bucket_object_lock_configuration.records.rule[0].default_retention[0].mode == "COMPLIANCE" &&
+      aws_s3_bucket_lifecycle_configuration.records.rule[0].expiration[0].days == 400 && aws_s3_bucket_lifecycle_configuration.records.rule[0].noncurrent_version_expiration[0].noncurrent_days == 1 &&
+      aws_s3_bucket_lifecycle_configuration.records.rule[1].expiration[0].expired_object_delete_marker && alltrue([for r in aws_s3_bucket_lifecycle_configuration.records.rule : r.status == "Enabled"])
+    )
+    error_message = "Never deleted before the lock ends, and nothing stays for good."
+  }
+  assert {
+    condition     = output.rule_inputs.buckets == ["example-restore-records", "family-stage-restore-evidence-111111111111"]
+    error_message = "The organization's rule keeps both buckets' own rules."
+  }
+}
+
 run "the_evidence_is_gone_after_14_days_and_each_writes_only_its_own_part" {
   command = apply
   assert {
