@@ -178,8 +178,8 @@ locals {
     {
       name                = "dolphin-redis-public-ip-by-design"
       order               = 9
-      description         = "ECS.2 on the Dolphin Redis (production and staging), rundown-collector and Costume Party staging services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
-      note                = "Dolphin Redis (prod and stage), rundown-collector and Costume staging: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
+      description         = "ECS.2 on the Dolphin Redis (production and staging), rundown-collector, Costume Party staging, and dolphin-landing services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
+      note                = "Dolphin Redis (prod and stage), rundown-collector, Costume staging, and dolphin-landing: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
       controls            = ["ECS.2"]
       resource_comparison = "EQUALS"
       resource_ids = [
@@ -187,6 +187,7 @@ locals {
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/redis-stage",
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/rundown-collector",
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-costume-stage",
+        "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-landing",
       ]
       resource_tags = []
     },
