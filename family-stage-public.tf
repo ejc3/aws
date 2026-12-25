@@ -75,9 +75,9 @@ resource "cloudflare_zero_trust_access_application" "family_stage_public_host" {
     { type = "public", uri = local.family_stage_public_hostname },
   ]
 
-  # The same as cloudflare_zero_trust_access_application.workers_stage. Declared here, never left out: an
-  # application with no policy attached lets every request through. That is wanted on one day alone: when production's
-  # website is opened to everybody (family-web-production.tf), and then it is said by a bypass policy, not by leaving none.
+  # The same as cloudflare_zero_trust_access_application.workers_stage while family_web_production_open is off; on, the
+  # pages' bypass policy (family-web-production.tf). Declared either way, never left out: an application with no policy
+  # attached lets every request through.
   policies = local.family_web_production_open ? [
     {
       id         = cloudflare_zero_trust_access_policy.family_stage_public_pages.id
@@ -100,8 +100,12 @@ resource "cloudflare_zero_trust_access_application" "family_stage_public_host" {
 
   lifecycle {
     precondition {
-      condition     = !local.family_web_production_open || local.family_web_production_named
-      error_message = "The login comes off only when the name leads to production's website (family_web_production_named)."
+      condition = !local.family_web_production_open || (
+        local.family_web_production_named &&
+        local.family_web_production_visitor_keys &&
+        local.family_production_public_enabled
+      )
+      error_message = "Open needs the name (named), the visitor keys, and family_production_public_enabled."
     }
   }
 }
@@ -128,7 +132,7 @@ resource "cloudflare_workers_custom_domain" "family_stage_public" {
   account_id = var.cloudflare_account_id
   zone_id    = var.dolphin_zone_id
   hostname   = local.family_stage_public_hostname
-  service    = local.family_web_production_named ? local.family_web_production_worker : cloudflare_workers_script.family_public_pages.script_name
+  service    = cloudflare_workers_script.family_public_pages.script_name
   depends_on = [
     cloudflare_zero_trust_access_application.family_stage_public_host,
     cloudflare_workers_script_subdomain.family_public_pages,

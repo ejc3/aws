@@ -74,8 +74,7 @@ class FamilyPublicPagesTests(unittest.TestCase):
         self.assertRegex(subdomain, r"\benabled\s*= false")
         self.assertRegex(subdomain, r"previews_enabled\s*= false")
         domain = block(TF, "cloudflare_workers_custom_domain", "family_stage_public")
-        self.assertIn("service    = local.family_web_production_named ? local.family_web_production_worker : "
-                      "cloudflare_workers_script.family_public_pages.script_name", domain)
+        self.assertIn("service    = cloudflare_workers_script.family_public_pages.script_name", domain)
         self.assertIn("cloudflare_workers_script_subdomain.family_public_pages,", domain)
         self.assertIn("cloudflare_zero_trust_access_application.family_stage_public_host,", domain)
         self.assertNotIn("cloudflare_zero_trust_access_application.family_stage_public_pages,", domain)
