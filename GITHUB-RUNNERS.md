@@ -838,6 +838,11 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   batches and needs no 32 vCPUs, which is the merge queue's tick. In `sq` it would stand in line with the very batch
   jobs it lands, oldest first (dolphin-labs #8165: up to 707 s). dolphin-labs asks for it through its
   `MERGE_QUEUE_TICK_SIZE` variable.
+  And `sa`, `s` behind everything else (`AGENT_SIZE`), for dolphin-labs alone: the suites its agents ask for with a label
+  on a pull request, instead of a box of their own (dolphin-labs #10528). At most 6 run at once (`AGENT_MAX_HOSTS`), and one
+  starts only while the budget is not throttled and at or over the mark at which throttling ends (`resume_fraction`: $144 of
+  the dolphin group's $480). A running one is never stopped. Those that wait do so by design, so `OldestQueuedSeconds`,
+  `WaitingWithRoomSeconds` and the alarms for a full pool leave them out; the log says why each waits.
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;
   in that mode the shared label shares no runner, cap or token. `ejc3/imagine` asks for
@@ -922,7 +927,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   throttled. `colton-games` is in no bucket and keeps its cap of 8.
   A repo may also set `max_vcpus`, a vCPU cap in every mode (no repo sets it now; a bucket's caps work the same way). A launch then waits when the
   vCPUs of the repo's hosts in use, plus those of its launches not listed yet, plus the vCPUs of the size the job asks for,
-  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64; `sq` and `sp` take `s`'s, `prod-l` `l`'s), next to
+  would pass it. The vCPUs per size come from one map, `runner_app_size_vcpus` (`s` 8, `m` 16, `l`/`lq`/`lp` 32, `xl` 64; `sq`, `sp` and `sa` take `s`'s, `prod-l` `l`'s), next to
   `runner_app_sizes` in `runner-app.tf`; a plan refuses an instance type whose vCPUs differ from its size's.
 
   The prices below are us-west-1's, the fallback once Ohio goes first; Ohio's were about 45% lower on 2026-12-12 (`c7i.2xlarge` $0.13/h,
@@ -931,7 +936,7 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 
   | Size | Instance types (tried in order) | vCPUs | Lifecycle & typical boot | Measured `us-west-1` spot (2026-12-07) |
   | --- | --- | ---: | --- | --- |
-  | `s` / `sq` / `sp` | `c7a/c7i/c8i/c6a/c6i.2xlarge` | 8 | 1 job/VM (`sq` the `lq` lane's light jobs, `sp` the queue's tick), ~35–55 s boot (prebuilt image), powers off on exit | $0.206–$0.215/h (~$0.0035/min) |
+  | `s` / `sq` / `sp` / `sa` | `c7a/c7i/c8i/c6a/c6i.2xlarge` | 8 | 1 job/VM (`sq` the `lq` lane's light jobs, `sp` the queue's tick, `sa` agents' suites, last in line), ~35–55 s boot (prebuilt image), powers off on exit | $0.206–$0.215/h (~$0.0035/min) |
   | `m` | `c7a/c7i/c8i/c6a/c6i.4xlarge` | 16 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $0.362–$0.389/h (~$0.0063/min) |
   | `l` / `lq` / `lp` | `c7a/c7i/c8i/c6a/c6i.8xlarge` | 32 | 1 job/VM (`lq` merge queue/main, `lp` priority deploys), ~35–55 s boot, powers off on exit | $0.832–$0.895/h (~$0.0144/min) |
   | `xl` | `c7a/c7i/c8i/c6a/c6i.16xlarge` | 64 | 1 job/VM, ~35–55 s boot (prebuilt image), powers off on exit | $1.188–$1.276/h (~$0.0205/min) |
