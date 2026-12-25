@@ -354,6 +354,21 @@ resource "aws_iam_role_policy" "person" {
           Action   = ["ecs:DescribeTasks", "ecs:ExecuteCommand", "ecs:StopTask"]
           Resource = [aws_ecs_cluster.restores.arn, "arn:aws:ecs:${local.here}:task/${var.name}-restores/*"]
         },
+        # Which tasks there are, to stop one that nobody knows, and which image would run. Reading alone.
+        {
+          Sid       = "SeeTheTasks"
+          Effect    = "Allow"
+          Action    = "ecs:ListTasks"
+          Resource  = "*"
+          Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.restores.arn }, StringEquals = { "aws:RequestedRegion" = var.region } }
+        },
+        {
+          Sid       = "SeeWhatWouldRun"
+          Effect    = "Allow"
+          Action    = "ecs:DescribeTaskDefinition"
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:RequestedRegion" = var.region } }
+        },
       ],
       [for name, role in merge({ for kind, f in local.tasks : title(kind) => "${local.role}${f}" }, { Execution = aws_iam_role.execution.arn }) : {
         Sid       = "PassTheRole${name}"
