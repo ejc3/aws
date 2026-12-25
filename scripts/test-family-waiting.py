@@ -122,7 +122,7 @@ class WaitingTests(unittest.TestCase):
 
     def test_a_case_is_told_with_how_many_and_the_day(self):
         for left, words in ((4, "Somebody has to decide by 3 February 2027 (UTC), for the most urgent one."), (0, "Somebody has to decide today, on 30 January 2027 (UTC)"),
-                            (-2, "The day by which somebody had to decide was 28 January 2027: please look now."), (None, "No last day is given for it, so please look today.")):
+                            (-2, "The day by which somebody had to decide was 28 January 2027: please look now."), (None, "No last day is given for it: it waits until somebody decides, so please look today.")):
             with self.subTest(left=left):
                 ((subject, message),), clean = run({**WELL, "EndingWaiting": 2, **({} if left is None else {"EndingDecideDays": left})})
                 self.assertTrue(clean)
