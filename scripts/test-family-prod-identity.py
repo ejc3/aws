@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""family-prod-identity.tf and scripts/family-identity-prod-key.sh: off unless switched on, a deploy token for one Worker, the
+sign-in before the address, two public paths, and a signing key stored once and never shown. Offline, with a stand-in for curl;
+it needs node. Run: python3 -S -B scripts/test-family-prod-identity.py"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+CODE = "\n".join(line for line in (ROOT / "family-prod-identity.tf").read_text().splitlines() if not line.lstrip().startswith("#"))
+SCRIPT = ROOT / "scripts/family-identity-prod-key.sh"
+
+ONE = "local.family_prod_identity_on"
+ADDRESS = "local.family_prod_identity_address"
+BOTH_ENVIRONMENTS = "var.family_prod_identity_enabled ? local.family_prod_identity_environments : toset([])"
+ADDRESS_ENVIRONMENTS = "local.family_prod_identity_address_environments"
+
+# every resource and data source, and what makes it none while its switch is off
+EXPECTED = {
+    ("resource", "cloudflare_worker", "family_prod_identity"): ("count", ONE),
+    ("data", "cloudflare_account_api_token_permission_groups_list", "family_prod_identity"): ("count", ONE),
+    ("resource", "cloudflare_account_token", "family_prod_identity_deploy"): ("count", ONE),
+    ("resource", "github_actions_environment_secret", "family_prod_identity_deploy_token"): ("count", ONE),
+    ("resource", "github_actions_environment_variable", "family_prod_identity_account_id"): ("for_each", BOTH_ENVIRONMENTS),
+    ("resource", "cloudflare_zero_trust_access_service_token", "family_prod_identity"): ("for_each", ADDRESS_ENVIRONMENTS),
+    ("resource", "cloudflare_zero_trust_access_policy", "family_prod_identity_token"): ("for_each", ADDRESS_ENVIRONMENTS),
+    ("resource", "cloudflare_zero_trust_access_application", "family_prod_identity_host"): ("count", ADDRESS),
+    ("resource", "cloudflare_workers_script_subdomain", "family_prod_identity"): ("count", ADDRESS),
+    ("resource", "cloudflare_workers_custom_domain", "family_prod_identity"): ("count", ADDRESS),
+    ("resource", "cloudflare_zero_trust_access_policy", "family_prod_identity_federation"): ("count", ADDRESS),
+    ("resource", "cloudflare_zero_trust_access_application", "family_prod_identity_federation"): ("count", ADDRESS),
+    ("resource", "github_actions_environment_secret", "family_prod_identity_access_client_id"): ("for_each", ADDRESS_ENVIRONMENTS),
+    ("resource", "github_actions_environment_secret", "family_prod_identity_access_client_secret"): ("for_each", ADDRESS_ENVIRONMENTS),
+    ("resource", "github_actions_environment_variable", "family_prod_identity_workers_subdomain"): ("count", ADDRESS),
+    ("resource", "github_actions_environment_variable", "family_prod_identity_routed"): ("for_each", ADDRESS_ENVIRONMENTS),
+}
+
+BLOCKS = {m.group(1, 2, 3): m.group(4) for m in re.finditer(r'^(resource|data) "(\w+)" "(\w+)" \{\n(.*?)^\}', CODE, re.M | re.S)}
+
+
+def block(kind, name, of="resource"):
+    return BLOCKS[(of, kind, name)]
+
+
+def variable(name):
+    return re.search(r'^variable "%s" \{\n(.*?)^\}' % name, CODE, re.M | re.S)[1]
+
+
+def depends(body):
+    found = re.search(r"depends_on\s+= \[(.*?)\]", body, re.S)
+    return [item.strip() for item in found[1].split(",") if item.strip()]
+
+
+class Switches(unittest.TestCase):
+    def test_both_are_off_and_the_second_needs_the_first(self):
+        for name in ("family_prod_identity_enabled", "family_prod_identity_address_enabled"):
+            self.assertRegex(variable(name), r"default\s+= false\n")
+        self.assertIn("!var.family_prod_identity_address_enabled || var.family_prod_identity_enabled", variable("family_prod_identity_address_enabled"))
+
+    def test_every_resource_and_data_source_is_none_while_off(self):
+        self.assertEqual(len(re.findall(r"^(?:resource|data|module|import|removed|moved|output|check|ephemeral|provider) ", CODE, re.M)), len(EXPECTED))
+        self.assertEqual(set(BLOCKS), set(EXPECTED))
+        for key, (how, by) in EXPECTED.items():
+            self.assertRegex(BLOCKS[key], r"\A  %s\s+= %s\n" % (how, re.escape(by)), key)
+        for line in (
+            "family_prod_identity_on      = var.family_prod_identity_enabled ? 1 : 0",
+            "family_prod_identity_address = var.family_prod_identity_address_enabled ? 1 : 0",
+            "family_prod_identity_address_environments = var.family_prod_identity_address_enabled ? local.family_prod_identity_environments : toset([])",
+        ):
+            self.assertIn(line, CODE)
+
+    def test_nothing_is_filled_in_and_a_missing_value_stops_the_plan(self):
+        first, second = "!var.family_prod_identity_enabled || ", "!var.family_prod_identity_address_enabled || "
+        for name, needed_by in (("account_id", first), ("zone_id", first), ("domain", first), ("editor_permission_group_id", first),
+                                ("access_policy_ids", second), ("workers_subdomain", second)):
+            body = variable("family_prod_identity_" + name)
+            self.assertRegex(body, r"default\s+= null\n", name)
+            self.assertRegex(body, r"condition\s+= %s.*var\.family_prod_identity_%s" % (re.escape(needed_by), name), name)
+            self.assertIn(f"Set family_prod_identity_{name}:", body)
+        self.assertIn("length(var.family_prod_identity_access_policy_ids) > 0", variable("family_prod_identity_access_policy_ids"))
+        self.assertIn("length(trimspace(id)) > 0", variable("family_prod_identity_access_policy_ids"))
+        self.assertNotRegex(CODE.replace("workers.dev", ""), r"[0-9a-f]{32}|[\w-]+\.(dev|com|net|org|app)\b|@")
+
+
+class WorkerAndToken(unittest.TestCase):
+    def test_the_worker_is_empty_with_no_url_and_stays(self):
+        worker = block("cloudflare_worker", "family_prod_identity")
+        self.assertIn('family_prod_identity_worker = "family-identity"', CODE)
+        self.assertRegex(worker, r"name\s+= local\.family_prod_identity_worker\n")
+        self.assertRegex(worker, r"subdomain = \{\n\s+enabled\s+= false\n\s+previews_enabled = false\n")
+        self.assertRegex(worker, r"prevent_destroy = true\n")
+        self.assertIn("ignore_changes  = [logpush, observability, subdomain, tags, tail_consumers]", worker)
+        self.assertNotRegex(CODE, r'"cloudflare_workers_(script|version|deployment|route|cron_trigger|secret)"')
+
+    def test_the_token_reaches_the_one_worker_with_one_permission(self):
+        token = block("cloudflare_account_token", "family_prod_identity_deploy")
+        self.assertEqual(len(re.findall('"cloudflare_account_token"', CODE)), 1)
+        self.assertEqual(len(re.findall(r"effect\s+=", token)), 1)
+        self.assertIn("permission_groups = [{ id = var.family_prod_identity_editor_permission_group_id }]\n", token)
+        resources = re.search(r"resources = jsonencode\(\{(.*?)\n    \}\)", token, re.S)[1]
+        self.assertEqual([line.strip() for line in resources.strip().splitlines()], [
+            '"com.cloudflare.api.account.${var.family_prod_identity_account_id}" = {',
+            '"com.cloudflare.edge.worker.script.${cloudflare_worker.family_prod_identity[0].id}" = "*"',
+            "}",
+        ])
+
+    def test_the_permission_group_is_checked_by_name(self):
+        token = block("cloudflare_account_token", "family_prod_identity_deploy")
+        self.assertIn("length(local.family_prod_identity_editor_group_names) == 1", token)
+        self.assertIn('!strcontains(lower(name), "read")', token)
+        self.assertIn("if g.id == var.family_prod_identity_editor_permission_group_id", CODE)
+        pattern = re.compile(re.search(r'can\(regex\("(.*?)", name\)\)', token)[1])
+        self.assertTrue(pattern.search("Individual Workers Example Write"))
+        for name in ("Individual Workers Metadata Read-Only", "Workers Scripts Write", "Account Settings Write", "Individual Workers Example Read"):
+            self.assertFalse(pattern.search(name), name)
+
+    def test_who_gets_the_token_and_the_account(self):
+        secret = block("github_actions_environment_secret", "family_prod_identity_deploy_token")
+        self.assertIn("family_prod[local.family_prod_identity_deploy_environment]", secret)
+        self.assertIn('family_prod_identity_deploy_environment = "family-identity-prod"\n', CODE)
+        self.assertIn('family_prod_identity_look_environment   = "family-identity-prod-look"\n', CODE)
+        self.assertRegex(secret, r'secret_name\s+= "FAMILY_IDENTITY_PROD_DEPLOY_TOKEN"')
+        self.assertEqual(CODE.count("cloudflare_account_token.family_prod_identity_deploy[0].value"), 1)
+        self.assertIn('"FAMILY_IDENTITY_PROD_ACCOUNT_ID"', block("github_actions_environment_variable", "family_prod_identity_account_id"))
+
+
+class Address(unittest.TestCase):
+    def test_the_sign_in_then_the_domain_then_the_two_paths(self):
+        domain = block("cloudflare_workers_custom_domain", "family_prod_identity")
+        self.assertEqual(depends(domain), ["cloudflare_zero_trust_access_application.family_prod_identity_host",
+                                           "cloudflare_workers_script_subdomain.family_prod_identity"])
+        self.assertEqual(depends(block("cloudflare_zero_trust_access_application", "family_prod_identity_federation")),
+                         ["cloudflare_workers_custom_domain.family_prod_identity"])
+        self.assertIn('family_prod_identity_hostname = try("family-identity.${var.family_prod_identity_domain}", null)', CODE)
+        for body in (domain, block("cloudflare_zero_trust_access_application", "family_prod_identity_host")):
+            self.assertRegex(body, r"prevent_destroy = true\n")
+        subdomain = block("cloudflare_workers_script_subdomain", "family_prod_identity")
+        self.assertRegex(subdomain, r"\n  enabled\s+= false\n  previews_enabled = false\n")
+
+    def test_the_host_admits_the_given_policies_and_two_different_tokens(self):
+        host = block("cloudflare_zero_trust_access_application", "family_prod_identity_host")
+        self.assertRegex(host, r"domain\s+= local\.family_prod_identity_hostname\n")
+        self.assertIn('destinations     = [{ type = "public", uri = local.family_prod_identity_hostname }]', host)
+        self.assertIn("var.family_prod_identity_access_policy_ids,\n", host)
+        self.assertIn("for environment in local.family_prod_identity_environments : cloudflare_zero_trust_access_policy.family_prod_identity_token[environment].id", host)
+        self.assertIn("family_prod_identity_environments       = toset([local.family_prod_identity_deploy_environment, local.family_prod_identity_look_environment])", CODE)
+        token = block("cloudflare_zero_trust_access_service_token", "family_prod_identity")
+        self.assertRegex(token, r"name\s+= each\.value\n")
+        self.assertIn("token_id = cloudflare_zero_trust_access_service_token.family_prod_identity[each.value].id",
+                      block("cloudflare_zero_trust_access_policy", "family_prod_identity_token"))
+        for suffix, value in (("client_id", "client_id"), ("client_secret", "client_secret")):
+            secret = block("github_actions_environment_secret", "family_prod_identity_access_" + suffix)
+            self.assertIn(f'"FAMILY_IDENTITY_PROD_ACCESS_{suffix.upper()}"', secret)
+            self.assertIn("family_prod[each.value].environment", secret)
+            self.assertIn(f"cloudflare_zero_trust_access_service_token.family_prod_identity[each.value].{value}\n", secret)
+
+    def test_only_the_two_documents_have_no_sign_in(self):
+        paths = re.search(r"family_prod_identity_public_paths = \[(.*?)\]", CODE, re.S)[1]
+        self.assertEqual(re.findall(r'"([^"]+)"', paths), ["aws-federation/.well-known/jwks.json", "aws-federation/.well-known/openid-configuration"])
+        self.assertEqual(len(re.findall(r'"bypass"', CODE)), 1)
+        self.assertEqual(len(re.findall(r"everyone", CODE)), 1)
+        self.assertEqual(CODE.count("cloudflare_zero_trust_access_policy.family_prod_identity_federation[0].id"), 1)
+        public = block("cloudflare_zero_trust_access_application", "family_prod_identity_federation")
+        self.assertIn('domain       = "${local.family_prod_identity_hostname}/${local.family_prod_identity_public_paths[0]}"', public)
+        self.assertIn('destinations = [for path in local.family_prod_identity_public_paths : { type = "public", uri = "${local.family_prod_identity_hostname}/${path}" }]', public)
+        # no wildcard in any name the sign-in covers or leaves out
+        for name in ("family_prod_identity_host", "family_prod_identity_federation"):
+            self.assertNotIn("*", block("cloudflare_zero_trust_access_application", name))
+
+    def test_the_jobs_hear_of_the_address_after_it_is_there(self):
+        routed = block("github_actions_environment_variable", "family_prod_identity_routed")
+        self.assertRegex(routed, r'variable_name = "FAMILY_IDENTITY_PROD_ROUTED"\n\s+value\s+= "yes"\n')
+        for needed in ("cloudflare_workers_custom_domain.family_prod_identity", "cloudflare_zero_trust_access_application.family_prod_identity_federation"):
+            self.assertIn(needed, depends(routed))
+        subdomain = block("github_actions_environment_variable", "family_prod_identity_workers_subdomain")
+        self.assertIn('"FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN"', subdomain)
+        self.assertIn("family_prod[local.family_prod_identity_look_environment]", subdomain)
+        self.assertIn("value         = var.family_prod_identity_workers_subdomain\n", subdomain)
+
+
+# Records what it was given, and answers from the test's file: a list of [exit status, body], one for each call.
+CURL = f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+here = Path(os.environ["STAND_IN"])
+n = len(list(here.glob("call-*")))
+(here / f"call-{{n}}").write_text(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": dict(os.environ)}}))
+status, body = json.loads((here / "answers").read_text())[n]
+sys.stdout.write(body)
+sys.exit(status)
+"""
+
+ACCOUNT, TOKEN = "a" * 32, "example-api-token"
+NAME = "AWS_FEDERATION_SIGNING_KEYS"
+URL = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/workers/scripts/family-identity/secrets"
+
+
+def ok(result):
+    return [0, json.dumps({"success": True, "errors": [], "result": result})]
+
+
+ABSENT = ok([{"name": "OTHER", "type": "secret_text"}])
+STORED = ok({"name": NAME, "type": "secret_text"})
+
+
+def settings(stdin):
+    """curl's config as the script writes it: `name = "value"` lines."""
+    found = {}
+    for line in stdin.splitlines():
+        name, value = re.fullmatch(r'([\w-]+) = "((?:[^"\\]|\\.)*)"', line).groups()
+        found.setdefault(name, []).append(re.sub(r"\\(.)", r"\1", value))
+    return found
+
+
+class KeyScript(unittest.TestCase):
+    def run_script(self, *answers, env=None, args=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "bin").mkdir()
+            (tmp / "cwd").mkdir()
+            (tmp / "bin/curl").write_text(CURL)
+            (tmp / "bin/curl").chmod(0o755)
+            (tmp / "answers").write_text(json.dumps(answers))
+            environment = {"PATH": f"{tmp / 'bin'}:{Path(shutil.which('node')).parent}:/usr/bin:/bin", "HOME": str(tmp / "cwd"),
+                           "TMPDIR": str(tmp / "cwd"), "STAND_IN": str(tmp), "CLOUDFLARE_API_TOKEN": TOKEN, "CLOUDFLARE_ACCOUNT_ID": ACCOUNT}
+            environment.update(env or {})
+            done = subprocess.run(["bash", "-x", str(SCRIPT), *args], cwd=tmp / "cwd", env=environment, capture_output=True, text=True, timeout=120)
+            calls = [json.loads((tmp / f"call-{n}").read_text()) for n in range(len(list(tmp.glob("call-*"))))]
+            self.assertEqual(list((tmp / "cwd").iterdir()), [], "the script wrote a file")
+            return done, calls
+
+    def sent(self, call):
+        return json.loads(settings(call["stdin"])["data-raw"][0])
+
+    def check_calls(self, calls):
+        for call in calls:
+            self.assertEqual(call["argv"], ["-q", "--proto", "=https", "--max-time", "30", "--silent", "--show-error", "--config", "-", URL])
+            self.assertEqual(settings(call["stdin"])["header"][0], f"Authorization: Bearer {TOKEN}")
+
+    def test_an_absent_secret_is_stored_and_the_key_is_nowhere_else(self):
+        done, calls = self.run_script(ABSENT, STORED)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.check_calls(calls)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(set(settings(calls[0]["stdin"])), {"header"})
+        self.assertEqual(settings(calls[1]["stdin"])["request"], ["PUT"])
+        self.assertIn("Content-Type: application/json", settings(calls[1]["stdin"])["header"])
+        body = self.sent(calls[1])
+        self.assertEqual((list(body), body["name"], body["type"]), (["name", "text", "type"], NAME, "secret_text"))
+        (key,) = json.loads(body["text"])
+        self.assertEqual(list(key), ["kid", "jwk"])
+        self.assertRegex(key["kid"], r"^family-prod-\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(list(key["jwk"]), ["kty", "crv", "x", "y", "d"])
+        self.assertEqual((key["jwk"]["kty"], key["jwk"]["crv"], len(key["jwk"]["d"])), ("EC", "P-256", 43))
+        private = key["jwk"]["d"]
+        for text in (done.stdout, done.stderr, *(json.dumps([c["argv"], c["env"]]) for c in calls), calls[0]["stdin"]):
+            self.assertNotIn(private, text)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr + json.dumps([c["argv"] for c in calls]))
+        # a new key each time
+        _, again = self.run_script(ABSENT, STORED)
+        self.assertNotEqual(json.loads(self.sent(again[1])["text"])[0]["jwk"]["d"], private)
+
+    def test_a_secret_that_is_there_is_left_alone(self):
+        done, calls = self.run_script(ok([{"name": NAME, "type": "secret_text"}]), STORED)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("already has", done.stderr)
+        self.assertEqual(len(calls), 1)
+
+    def test_it_refuses_when_it_cannot_tell(self):
+        for answer in ([7, ""], [28, ABSENT[1]], [0, ""], [0, "<html>"], [0, "null"], [0, json.dumps({"result": []})],
+                       [0, json.dumps({"success": False, "errors": [{"code": 10007, "message": "example"}], "result": []})],
+                       ok(None), ok({}), ok([{"type": "secret_text"}]), ok([None])):
+            done, calls = self.run_script(answer, STORED)
+            self.assertEqual(done.returncode, 1, answer)
+            self.assertIn("nothing was made", done.stderr, answer)
+            self.assertEqual(len(calls), 1, answer)
+
+    def test_a_put_that_is_not_plainly_done_is_not_called_done(self):
+        for answer in ([7, ""], [28, STORED[1]], [0, ""], [0, json.dumps({"success": False, "errors": [{"code": 10000}]})], ok([]), ok(None)):
+            done, _ = self.run_script(ABSENT, answer)
+            self.assertEqual(done.returncode, 1, answer)
+            self.assertIn("may or may not", done.stderr, answer)
+            self.assertNotIn("now has", done.stdout, answer)
+
+    def test_without_the_environment_or_with_an_argument_nothing_is_asked(self):
+        for env, args in (({"CLOUDFLARE_API_TOKEN": ""}, ()), ({"CLOUDFLARE_ACCOUNT_ID": ""}, ()), ({"CLOUDFLARE_ACCOUNT_ID": "../x"}, ()),
+                          ({"CLOUDFLARE_API_TOKEN": 'a"\nurl = "x'}, ()), ({}, ("anew",))):
+            done, calls = self.run_script(ABSENT, STORED, env=env, args=args)
+            self.assertNotEqual(done.returncode, 0, (env, args))
+            self.assertEqual(calls, [], (env, args))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2, buffer=True)
