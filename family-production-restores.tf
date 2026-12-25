@@ -1,6 +1,5 @@
 # Family production: the copies of the keys, the place where a restore runs, the recovery key and the owner's own sign-in for all of it, in the
-# backup account. So a restore works with the production account gone, and the main account too but for lifting a rule. The same modules as
-# staging's, which goes through every step first.
+# backup account, apart from the production account. The same modules as staging's, which goes through every step first.
 #
 # OFF. IN THIS ORDER, after steps 1 and 2 of README.md, "Family production: switching it on, in order", each with the owner's yes:
 # A. ONE CHANGE: the owner's sign-in (family-owner-sign-in.tf, prod.enabled), the place, the store and the recovery key (family-recovery-key.tf, prod.enabled).
