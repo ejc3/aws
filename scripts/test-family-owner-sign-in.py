@@ -417,6 +417,65 @@ class TheOwnersWindow(unittest.TestCase):
                 self.assertIn("OK" if good else "FAILED", ran.stdout)
         self.assertIn(line, (ROOT / "README.md").read_text())
 
+    DENIED = "An error occurred (AccessDenied) when calling the AssumeRole operation: User: x is not authorized to perform: sts:AssumeRole on resource: y %s"
+    RULE, OWN = "with an explicit deny in a service control policy", "with an explicit deny in an identity-based policy"
+
+    def tries(self, take=(254, None), open_=(254, None), role="family-prod-recovery-operator", env="production", says=True):
+        """What the owner sees of `refused`, and the calls that were made. Each answer: the exit status, and what AWS says as an error. Credentials come out whenever a call goes through."""
+        with tempfile.TemporaryDirectory(prefix="family-refused-") as tmp:
+            Path(tmp, "aws").write_text('''#!/bin/bash
+printf "%s " "$@" >> "$HERE/asked"; echo >> "$HERE/asked"
+case "$1 $2" in
+  "sts get-caller-identity") cat "$HERE/who"; exit "$(cat "$HERE/who.status")" ;;
+  "sts assume-role") w=take ;;
+  "kms decrypt") w=open ;;
+  *) echo "unexpected" >&2; exit 99 ;;
+esac
+s="$(cat "$HERE/$w.status")"; cat "$HERE/$w" >&2; [ "$s" = 0 ] && echo "SECRET-CREDENTIALS"; exit "$s"
+''')
+            Path(tmp, "aws").chmod(0o755)
+            Path(tmp, "who").write_text(f"arn:aws:sts::{ACCOUNT}:assumed-role/{role}/family-prod-owner\n")
+            Path(tmp, "who.status").write_text("0" if says else "255")
+            for name, (status, said) in (("take", take), ("open", open_)):
+                Path(tmp, name + ".status").write_text(str(status))
+                Path(tmp, name).write_text(self.DENIED % self.RULE if said is None else said)
+            before = set(os.listdir(tmp))
+            ran = subprocess.run(["bash", "-c", '. "$0"; refused "$@"; code=$?; set > "$HERE/variables"; exit $code', str(ROOT / "scripts/family-approve.sh"), *env.split()], capture_output=True, text=True, cwd=tmp,
+                                 env={**os.environ, "HERE": tmp, "PATH": f"{tmp}:{os.environ['PATH']}"}, timeout=30)
+            self.assertNotIn("SECRET-CREDENTIALS", ran.stdout + ran.stderr + Path(tmp, "variables").read_text())
+            self.assertEqual(set(os.listdir(tmp)) - before, {"asked", "variables"} if Path(tmp, "asked").exists() else {"variables"}, "no answer is kept in a file")
+            asked = Path(tmp, "asked")
+            return ran.returncode, ran.stdout, asked.read_text().splitlines() if asked.exists() else []
+
+    def test_each_of_the_three_roles_is_refused_both(self):
+        for role in ("recovery-operator", "recovery-key-end", "restore-person"):
+            code, seen, asked = self.tries(role=f"family-prod-{role}")
+            self.assertEqual((code, seen.count("refused by the organization's rule"), "ALL REFUSED for this role" in seen, "STOP" in seen), (0, 2, True, False), role)
+            self.assertIn("messages about refused tries may come to your phone", seen)
+            self.assertIn(f"arn:aws:iam::{ACCOUNT}:role/family-prod-key-copies-restore", asked[1])
+            self.assertIn("--dry-run --key-id alias/family-prod-recovery ", asked[2])
+            self.assertEqual(len(asked), 3, "nothing else is tried: no policy is written and no end asked for")
+        self.assertIn("role/family-stage-key-copies-restore", self.tries(role="family-stage-restore-person", env="stage")[2][1])
+
+    def test_a_refusal_by_the_roles_own_policy_is_told_as_no_more_than_that(self):
+        code, seen, _ = self.tries(take=(254, self.DENIED % self.OWN), open_=(254, self.DENIED % "because no identity-based policy allows the sts:AssumeRole action"))
+        self.assertEqual((code, seen.count("so it shows only that"), "organization's rule" in seen), (0, 2, False))
+
+    def test_what_goes_through_or_was_not_tried_stops_it(self):
+        ok, dry = (0, ""), (254, "An error occurred (DryRunOperationException) when calling the Decrypt operation: The request would have succeeded, but the DryRun option is set.")
+        for given, words in (({"take": ok}, "WENT THROUGH"), ({"open_": ok}, "WENT THROUGH"), ({"open_": dry}, "WENT THROUGH"), ({"open_": (254, "An error occurred (InvalidCiphertextException) when calling the Decrypt operation: ")}, "WENT THROUGH"),
+                             ({"take": (255, 'Could not connect to the endpoint URL: "https://sts.us-west-1.amazonaws.com/"')}, "NOT TRIED"), ({"open_": (254, "An error occurred (NotFoundException) when calling the Decrypt operation: Alias x is not found.")}, "NOT TRIED"),
+                             ({"open_": (254, "An error occurred (ThrottlingException) when calling the Decrypt operation: Rate exceeded")}, "NOT TRIED"), ({"take": (253, "Unable to locate credentials")}, "NOT TRIED"),
+                             ({"open_": (254, "")}, "NOT TRIED"), ({"take": (254, "An error occurred (ExpiredToken) when calling the AssumeRole operation: AccessDenied is not what this is")}, "NOT TRIED")):
+            code, seen, _ = self.tries(**given)
+            self.assertEqual((code, words in seen, "STOP." in seen, "ALL REFUSED" in seen), (1, True, True, False), given)
+
+    def test_in_any_other_role_nothing_is_tried(self):
+        for given in ({"role": "family-prod-recovery-approver"}, {"role": "family-stage-recovery-operator"}, {"role": "FamilyAccountBootstrapRole"}, {"says": False}, {"env": "prod"}, {"env": ""}, {"env": "production stage"}):
+            code, seen, asked = self.tries(**given)
+            self.assertEqual((code, "STOP: " in seen), (1, True), given)
+            self.assertFalse([line for line in asked if "get-caller-identity" not in line], given)
+
     def test_a_line_that_does_not_read_asks_nobody(self):
         for wrong in (self.LINE[:4], (*self.LINE, "more"), ("staging", *self.LINE[1:]), (self.LINE[0], "real", *self.LINE[2:]), (*self.LINE[:2], 'x","op":"accept', *self.LINE[3:]),
                       (*self.LINE[:3], "5, 6", self.TASK), (*self.LINE[:4], self.TASK + '"'), (*self.LINE[:4], "x\n" + self.TASK), (*self.LINE[:2], "r1\nr2", *self.LINE[3:])):

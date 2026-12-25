@@ -14,7 +14,11 @@
 #
 #   accept <environment> <runner or rehearsal> <the task definition's ARN with its revision> <sha256:...> <why, in quotes>
 #
-# There the checksum is all that he compares, since no code comes from the phone: so it's shown whole, in blocks of eight, as on the page.
+# And once the organization's rules are on, in each of the three roles of the owner's sign-in:
+#
+#   refused <stage or production>
+#
+# For `accept` the checksum is all that he compares, since no code comes from the phone: so it's shown whole, in blocks of eight, as on the page.
 #
 # It shows what would be done and does nothing until "yes" is typed. It holds no secret and changes nothing else. What it shows comes from the line that was typed, so it helps against slips.
 # Against a wrong line there is the message on the phone, which the approving function writes by itself.
@@ -87,4 +91,61 @@ approve() {
   printf '\nYou approve: %s\n  restore      %s\n  pair number  %s\n  its end      %s\n' "$what" "$restore" "$pair" "$(printf '%s' "$task" | tail -c 6)"
   _family_ask "$name" "{\"op\":\"approve\",\"task\":\"$task\",\"purpose\":\"$purpose\",\"restore\":\"$restore\",\"environment\":\"$env\",\"pair\":$pair}" approved &&
     echo "If no code is shown here, it is in the message to your phone."
+}
+
+# What AWS answered to one try, in a word of ours. Only a refusal of access counts as one. $1: the exit status. $2: what AWS said on the error channel.
+_family_answer() {
+  if [ "$1" -eq 0 ]; then echo "WENT THROUGH"; return; fi
+  case "$2" in
+    *"(AccessDenied"*) ;;
+    # a dry run that would have worked says so as an error
+    *"(DryRunOperation"* | *"(InvalidCiphertext"*) echo "WENT THROUGH"; return ;;
+    *) echo "NOT TRIED"; return ;;
+  esac
+  case "$2" in
+    *"service control policy"* | *"resource control policy"*) echo "refused by the organization's rule" ;;
+    *) echo "refused by the role's or the thing's own policy, so it shows only that" ;;
+  esac
+}
+
+# Two things that each of the owner's three roles must be refused. Neither changes anything if it isn't. What could change something is tried by the role this repository applies with, and not here (README, step 11a).
+refused() {
+  local env="$1" name account arn role made said status answer stop=no
+  case "$#$env" in
+    1stage) name=family-stage ;;
+    1production) name=family-prod ;;
+    *) echo "STOP: one word belongs on that line, stage or production. Nothing was tried."; return 1 ;;
+  esac
+  if ! arn="$(aws sts get-caller-identity --query Arn --output text 2> /dev/null)" || ! [[ "$arn" =~ ^arn:aws:sts::([0-9]{12}):assumed-role/([A-Za-z0-9_-]+)/ ]]; then
+    echo "STOP: AWS doesn't say which role this window has. Nothing was tried."
+    return 1
+  fi
+  account="${BASH_REMATCH[1]}" role="${BASH_REMATCH[2]}"
+  case "$role" in
+    "$name-recovery-operator" | "$name-recovery-key-end" | "$name-restore-person") ;;
+    *) echo "STOP: this window has the role $role, which is none of the three for $env. Nothing was tried."; return 1 ;;
+  esac
+  printf '\nThis window has the role %s.\nTwo things are tried now that it must not be able to do. Up to two messages about refused tries may come to your phone for each role: they are from this.\n\n' "$role"
+
+  # The answer would hold working credentials if this went through. So it goes nowhere: not on the screen, not into a variable, not into a file.
+  said="$(aws sts assume-role --role-arn "arn:aws:iam::$account:role/$name-key-copies-restore" --role-session-name refused --region us-west-1 2>&1 > /dev/null)"
+  status=$?
+  answer="$(_family_answer "$status" "$said")"
+  echo "  take the role that opens the copies:  $answer"
+  case "$answer" in refused*) ;; *) stop=yes ;; esac
+
+  # As long as something sealed to this key would be, and made up: AWS asks for the right before it looks at it. A dry run opens nothing in any case.
+  made="$(head -c 512 /dev/urandom | base64 | tr -d '\n')"
+  said="$(aws kms decrypt --dry-run --key-id "alias/$name-recovery" --encryption-algorithm RSAES_OAEP_SHA_256 --ciphertext-blob "$made" --region us-west-1 2>&1 > /dev/null)"
+  status=$?
+  answer="$(_family_answer "$status" "$said")"
+  echo "  open something with the key:          $answer"
+  case "$answer" in refused*) ;; *) stop=yes ;; esac
+
+  if [ "$stop" = yes ]; then
+    printf '\nSTOP. Please do nothing more, and send us this whole window.\n'
+    return 1
+  fi
+  printf '\nALL REFUSED for this role. '
+  echo "Each of the three has to say that, each in its own window: $name-recovery-operator, $name-recovery-key-end and $name-restore-person."
 }
