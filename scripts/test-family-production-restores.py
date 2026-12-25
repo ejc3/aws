@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PARTS = ("family-production-restores.tf", "family-recovery-key.tf", "family-owner-sign-in.tf", "family-restore-rules.tf")
+PARTS = ("family-production-restores.tf", "family-recovery-key.tf", "family-owner-sign-in.tf", "family-restore-rules.tf", "family-recovery-key-ready.tf")
 MODULES = ("family-key-copies", "family-restore-tasks", "family-recovery-key", "family-owner-sign-in", "family-restore-rules")
 BACKUP, MAIN = "111122223333", "444455556666"
 # what the rest of the repository gives them
@@ -29,6 +29,10 @@ terraform {{
 }}
 variable "aws_region" {{ default = "us-west-1" }}
 data "aws_caller_identity" "current" {{}}
+resource "aws_iam_openid_connect_provider" "family_github" {{
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
+}}
 resource "aws_organizations_organization" "security" {{}}
 resource "aws_sns_topic" "cost_alerts" {{ name = "example-alerts" }}
 module "family_account" {{ source = "./stand-ins/account" }}
@@ -159,7 +163,7 @@ class Together(unittest.TestCase):
     FIRST = {"copies": "true", "place": "true", "key__enabled": "true", "sign_in__enabled": "true"}
 
     COPIER = '{ issuer_url = "https://prod.example.com/aws-federation", audience = "sts.amazonaws.com", subject = "example:copier" }'
-    STAND_INS = {"aws_organizations_organization.security", "aws_sns_topic.cost_alerts"}
+    STAND_INS = {"aws_iam_openid_connect_provider.family_github", "aws_organizations_organization.security", "aws_sns_topic.cost_alerts"}
 
     def added(self, text):
         return set(re.findall(r"^\s+# (\S+) will be created$", text, re.M)) - self.STAND_INS
@@ -177,7 +181,8 @@ class Together(unittest.TestCase):
         self.assertTrue(good, says[-3000:])
         made = self.added(says)
         for one in ('module.family_key_copies_prod["prod"].aws_s3_bucket.copies', 'module.family_owner_sign_in_prod["prod"].aws_iam_user.owner["everyday"]', 'module.family_recovery_key_prod["prod"].aws_kms_key.recovery',
-                    'aws_iam_role.family_prod_restore_image["prod"]', "aws_iam_openid_connect_provider.family_backup_github[0]", 'github_actions_environment_variable.family_prod_restore_image["FAMILY_RESTORE_PRACTICE_KEY_ARN"]', 'aws_lambda_function.family_owner_look["prod"]'):
+                    'aws_iam_role.family_prod_restore_image["prod"]', "aws_iam_openid_connect_provider.family_backup_github[0]", 'aws_iam_role.family_recovery_key_ready_prod["prod"]', 'github_repository_environment_deployment_policy.family_identity_prod_look_main["prod"]',
+                    'github_actions_environment_variable.family_prod_restore_image["FAMILY_RESTORE_PRACTICE_KEY_ARN"]', 'aws_lambda_function.family_owner_look["prod"]'):
             self.assertIn(one, made)
         self.assertFalse([one for one in made if "copier" in one or "task_definition" in one or "policy_attachment.rule" in one], "no service writes, nothing can run, and no rule is on yet")
 
@@ -220,6 +225,20 @@ class Together(unittest.TestCase):
         self.assertTrue(good, says[-3000:])
         for before in (dict(rules__family_restores=starts % "false", **practised), practised, dict(rules__family_restores=starts % "true", key__rules_on="true")):
             self.assertFalse(self.plan(**self.FIRST, **before)[0], before)
+
+
+class WhoReadsWhetherACopyWasOpened(unittest.TestCase):
+    def test_one_workflow_on_main_in_one_environment_and_one_value(self):
+        text = (ROOT / "family-recovery-key-ready.tf").read_text()
+        for env, workflow, where, account in (("", "deploy-family-identity.yml", "cloudflare-deploy", "family"), ("_prod", "deploy-family-identity-prod.yml", "family-identity-prod-look", "family_backup")):
+            role = re.search(r'^resource "aws_iam_role" "family_recovery_key_ready%s" \{\n(.*?)^\}' % env, text, re.M | re.S)[1]
+            self.assertIn(f"provider             = aws.{account}\n", role)
+            for claim in (f':environment:{where}"', '"refs/heads/main"', f'/.github/workflows/{workflow}@refs/heads/main"', ':aud"              = "sts.amazonaws.com"'):
+                self.assertEqual(role.count(claim), 1, claim)
+            policy = re.search(r'^resource "aws_iam_role_policy" "family_recovery_key_ready%s" \{\n(.*?)^\}' % env, text, re.M | re.S)[1]
+            self.assertIn('Statement = [{ Effect = "Allow", Action = "ssm:GetParameter", Resource = each.value }]', policy)
+        self.assertIn("parameter/family/family-prod-recovery/ready", text)
+        self.assertNotRegex(text, "(?i)secret")  # that environment gets no deploy token from here
 
 
 if __name__ == "__main__":
