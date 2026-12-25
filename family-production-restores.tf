@@ -8,8 +8,8 @@
 #    THE STORE AND THE KEY STAY FOR GOOD.
 # B. The owner sets the password and registers the keys, and tries the three roles (family-owner-sign-in.tf, steps 2 to 4).
 # C. The image: built for production, its digest here. The owner accepts the program, which counts after 24 hours, and practises once on made-up copies.
-# D. The rules, first the one on who may start a restore (family-restore-rules.tf), then the key's two, then the one on the owner's sign-in. A copy locked by hand is opened a day later.
-# E. Once production's key service answers with its issuer's two documents: issuer and subject below. Then the service writes, and one of its own copies is opened. Then the alarms are armed.
+# D. The rules, first the one on who may start a restore (family-restore-rules.tf), then the key's two, then the one on the owner's sign-in. Then everything that has to be refused is tried on the real key (README, step 11a).
+# E. Once production's key service answers with its issuer's two documents: issuer and subject below. Then the service writes, and one of its own copies is opened, before anybody signs in. Then the alarms are armed.
 #    Once armed, the plan refuses to take the service's sign-in away: without it no copy is written. For a reviewed reason armed = false comes first, in a change of its own.
 #
 # Production's real households wait for all of it (family-recovery-key-ready.tf is staging's; production's release asks the same, in dolphin-labs).
@@ -160,4 +160,23 @@ resource "aws_iam_role_policy" "family_prod_restore_image" {
       },
     ]
   })
+}
+
+# What the build needs to know there. None of it is secret.
+resource "github_actions_environment_variable" "family_prod_restore_image" {
+  provider = github.dolphin_labs_ci
+  for_each = { for name, value in {
+    FAMILY_RESTORE_IMAGE_ROLE_ARN   = one(values(aws_iam_role.family_prod_restore_image)[*].arn)
+    FAMILY_RESTORE_PRACTICE_KEY_ARN = one([for key in module.family_recovery_key_prod : key.recovery_key.practice.arn])
+  } : name => value if local.family_production_restores.place && local.family_recovery_key.prod.enabled }
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.family_prod_restore_image["prod"].environment
+  variable_name = each.key
+  value         = each.value == null ? "none" : each.value
+  lifecycle {
+    precondition {
+      condition     = local.family_production_restores.copies
+      error_message = "The recovery key comes with the store for the copies: without it no key is made, and nothing else would say so."
+    }
+  }
 }

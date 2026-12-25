@@ -2228,16 +2228,23 @@ restores"). `family-production-restores.tf` has the settings and the order.
 | **A. What everything stands on** | in one change: `copies` and `place` in `family_production_restores`, `prod.enabled` in `family_owner_sign_in` and in `family_recovery_key` | the owner passes on the mail's link within two days, and the jumpbox confirms with it |
 | **B. The owner's sign-in** | `keys` (step 4 there) | the owner sets the password and registers two keys, and tries the three roles |
 | **C. The practice** | `image`, and `endpoints_until` before each run | the owner accepts the program, and a day later practises on made-up copies |
-| **D. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner opens a copy that was locked by hand, a day later |
-| **E. The service writes** | `family_production_copier`, once production's issuer answers. Then `armed` | the owner opens the first copy that the service locked |
+| **D. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner tries with each role what has to be refused (below) |
+| **E. The service writes** | `family_production_copier`, once production's issuer answers. Then `armed` | the owner opens the first copy that the service locked, with an image that knows the real key |
 
 - **Each part has the owner's own yes.** A to D don't need the key service, so they can come before step 11's.
-- **The plan of A:** 160 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
+- **The plan of A:** 162 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
   Family's accounts learn of the new parts. **Of E:** 3 to add, the service's sign-in and its one role with its policy.
+- **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
 - **Until E no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
 - **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it. The code goes by mail and to Telegram, and neither may be open on a machine
   that a program drives. Whether the owner has a device of their own for it, and the window shows the code instead (`clean_device`), is decided in B.
 - **The organization's rules on the backup account:** 8 of the 10 that AWS allows once D is through, the ones that stand before A included. So there's room for two more, and one of them is planned.
+- **D, once the rules are on, needs no image.** With the role this repository applies with, and with each of the owner's three: take the restore's role; `aws kms decrypt --dry-run` on a made-up piece sealed to
+  the real key's public half; change the key's policy; ask for the key's end without the 30 days. **Each has to be refused by an explicit deny,** which AWS's message names, and not only for want of a right. The
+  owner has to be told of each. If the message doesn't say it, it isn't shown. The result stands beside `rules on`, with its date. Staging opens a copy locked by hand here; production doesn't, since that needs an image for
+  one opening. If a module changes after staging proved it, staging comes first again.
+- **From E until the first opening nobody signs in,** the owner's own household neither. The newest set has to be opened whole.
+- **If that first opening fails:** nobody is affected. The service stops writing, its copies end by themselves after 11 days, and it's mended, or gets a new key, in a reviewed change. Nobody is let in before one was opened, however small it looks.
 - **Cost:** $12 from A on.
 - **Back:** the place and the owner's sign-in can go. The store and the recovery key stay: a locked copy can't be deleted before its day, and without the key nobody could open one.
 

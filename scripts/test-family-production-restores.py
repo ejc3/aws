@@ -160,18 +160,18 @@ class Together(unittest.TestCase):
         self.assertTrue(good, says[-3000:])
         made = self.added(says)
         for one in ('module.family_key_copies_prod["prod"].aws_s3_bucket.copies', 'module.family_owner_sign_in_prod["prod"].aws_iam_user.owner["everyday"]', 'module.family_recovery_key_prod["prod"].aws_kms_key.recovery',
-                    'aws_iam_role.family_prod_restore_image["prod"]', "aws_iam_openid_connect_provider.family_backup_github[0]", 'aws_lambda_function.family_owner_look["prod"]'):
+                    'aws_iam_role.family_prod_restore_image["prod"]', "aws_iam_openid_connect_provider.family_backup_github[0]", 'github_actions_environment_variable.family_prod_restore_image["FAMILY_RESTORE_PRACTICE_KEY_ARN"]', 'aws_lambda_function.family_owner_look["prod"]'):
             self.assertIn(one, made)
         self.assertFalse([one for one in made if "copier" in one or "task_definition" in one or "policy_attachment.rule" in one], "no service writes, nothing can run, and no rule is on yet")
 
     def test_no_part_comes_without_what_it_needs(self):
         for left_out in self.FIRST:
             if left_out == "key__enabled":
-                continue  # the copies and the place may stand without the key: nothing can be sealed or opened then
+                continue  # the store and the place may stand without the key: nothing can be sealed or opened then
             good, says = self.plan(**{name: value for name, value in self.FIRST.items() if name != left_out})
-            self.assertEqual(good, left_out == "copies", (left_out, says[-1500:]))
-            if good:  # without the store there is no key to make either
-                self.assertFalse([one for one in self.added(says) if "recovery_key_prod" in one])
+            self.assertFalse(good, left_out)
+            if left_out == "copies":
+                self.assertIn("The recovery key comes with the store", says)
         self.assertFalse(self.plan(alerts=False, **self.FIRST)[0], "the backup account's alerts come first")
 
     def test_the_service_comes_after_the_store_and_with_an_issuer_of_its_own(self):
