@@ -26,6 +26,7 @@ ALL = {**RULES, **KEY["restores"]["rules"]}
 PLACES = say.places("family-stage")
 APPROVAL = "0123456789abcdef" * 2
 SET = lambda first, g="g000001": f"copies/{g}/set/{first:012}-{first + 5:012}-{'a' * 32}"
+SESSION = "arn:aws:sts::111122223333:assumed-role/family-stage-key-copies-restore/restore-r_1"
 HOUR_LATER = NOW + timedelta(hours=1)
 LATER = NOW + timedelta(minutes=5)  # when an approved session began
 BY_A_RULE = lambdas.Failed("AccessDeniedException")
@@ -40,7 +41,7 @@ class Aws:
     def __init__(self):
         self.said, self.on, self.wrong, self.refusal, self.events, self.broken, self.entries = {}, dict(ALL), {}, BY_A_RULE, [], None, {"entries": 0}
         self.order, self.starts, self.runs, self.settings = [], BY_A_RULE_OF_IAM, BY_A_RULE, [{"name": "containerInsights", "value": "enabled"}]
-        self.objects, self.sets, self.broken_s3 = {}, set(), None
+        self.objects, self.over, self.sets, self.broken_s3 = {}, {}, set(), None
 
     # organizations
     def list_policies_for_target(self, TargetId, Filter, NextToken=None):
@@ -80,15 +81,18 @@ class Aws:
             raise self.runs
 
     # the bucket of the runs' records and the one of the copies
-    def get_object(self, Bucket, Key):
+    def get_object(self, Bucket, Key, VersionId):
         assert Bucket == "family-stage-restore-records-111122223333"
-        if self.broken_s3 or Key not in self.objects:
-            raise self.broken_s3 or lambdas.Failed("NoSuchKey")
-        return {"Body": io.BytesIO(self.objects[Key].encode())}
+        return {"Body": io.BytesIO({"first": self.objects, "second": self.over}[VersionId][Key].encode())}
 
-    def list_object_versions(self, Bucket, Prefix):
-        assert Bucket == "family-stage-key-copies-111122223333"
-        return {"Versions": [{"Key": one} for one in sorted(self.sets) if one.startswith(Prefix)], "DeleteMarkers": [{"Key": Prefix}]}
+    def list_object_versions(self, Bucket, Prefix, KeyMarker=None, VersionIdMarker=None):
+        if self.broken_s3:
+            raise self.broken_s3
+        if KeyMarker is None:  # the newest first, as AWS has it, and an object whose name only begins so
+            newest = [{"Key": Prefix, "VersionId": "second", "LastModified": HOUR_LATER}] if Prefix in self.over else []
+            return {"Versions": [{"Key": Prefix + "2", "VersionId": "x", "LastModified": NOW}, *newest], "DeleteMarkers": [{"Key": Prefix}], "IsTruncated": True, "NextKeyMarker": "k", "NextVersionIdMarker": "v"}
+        there = {"family-stage-key-copies-111122223333": self.sets, "family-stage-restore-records-111122223333": self.objects}[Bucket]
+        return {"Versions": [{"Key": Prefix, "VersionId": "first", "LastModified": NOW}] if Prefix in there else [], "IsTruncated": False}
 
     def read_whole(self, run, name, aws_too=True, /, **changed):
         """A run that opened this set whole, as the restore's program writes it down, and AWS's record of it."""
@@ -96,7 +100,8 @@ class Aws:
         self.objects[f"restore-reports/{run}/opening"] = json.dumps({"v": 1, "restore": run, "purpose": "trial", "approval": APPROVAL, "atMs": 1, "commit": "0" * 40, "opened": "whole", "set": name,
                                                                          "passedOver": 0, "why": [], **changed})
         if aws_too:
-            self.opened(NOW + timedelta(minutes=30))
+            session = {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}, "sourceIdentity": f"approval-{APPROVAL}", "attributes": {"creationDate": say.written(LATER)}}
+            self.opened(NOW + timedelta(minutes=30), userIdentity={"arn": SESSION.replace("r_1", run), "sessionContext": session})
 
     def kept(self):
         return json.loads(self.said[PLACES["set"]])
@@ -107,11 +112,11 @@ class Aws:
                                      **{name: getattr(given, name) for name in lambdas.standing() if name != "describe_job_definitions"})
 
     def lookup_events(self, LookupAttributes, StartTime, NextToken=None):
-        assert LookupAttributes == [{"AttributeKey": "EventName", "AttributeValue": "Decrypt"}]
+        assert LookupAttributes == [{"AttributeKey": "ResourceName", "AttributeValue": KEY["arn"]}]
         return {"Events": [{"CloudTrailEvent": json.dumps(e)} for e in self.events]} if NextToken else {"Events": [], "NextToken": "2"}
 
     def opened(self, at, **changed):
-        record = {"eventTime": say.written(at), "resources": [{"ARN": KEY["arn"]}], "userIdentity": {"sessionContext": {
+        record = {"eventName": "Decrypt", "eventTime": say.written(at), "resources": [{"ARN": KEY["arn"]}], "userIdentity": {"arn": SESSION, "sessionContext": {
             "sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}, "sourceIdentity": f"approval-{APPROVAL}", "attributes": {"creationDate": say.written(LATER)}}}}
         self.events.append({**record, **changed})
 
@@ -273,6 +278,31 @@ class SayTests(unittest.TestCase):
                 self.assertEqual(self.aws.kept()["sets"], {})
                 self.aws.run("rules", "on")
 
+    def test_the_first_version_of_what_a_run_wrote_counts(self):
+        """It is locked. One that somebody put over it, or a marker, changes nothing."""
+        place = "restore-reports/r_1/opening"
+        self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10))
+        whole = self.aws.objects[place]
+        self.aws.sets.add(SET(60))
+        for over in ({"opened": "none"}, {"set": SET(60)}, {"approval": "x"}):
+            self.aws.over[place] = json.dumps({**json.loads(whole), **over})
+            self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=HOUR_LATER)[0], 0)
+            self.assertEqual(self.aws.kept()["sets"], {"g000001": SET(10)})
+            self.assertEqual(self.aws.run("rules", "on", now=HOUR_LATER)[0], 0)
+            self.assertEqual(self.aws.kept()["sets"], {"g000001": SET(10)})
+            self.aws.run("rules", "on")
+        self.aws.objects[place], self.aws.over[place] = json.dumps({**json.loads(whole), "opened": "none"}), whole
+        self.unsaid("doesn't count: none", "opened", "#1234", "r_1", which="opened", now=HOUR_LATER)
+
+    def test_a_result_in_a_wrong_form_never_keeps_the_rules_from_being_said(self):
+        for text in ("x", "5", "null", "[]", '{"why": 5}', json.dumps({"v": 1, "restore": "r_1", "approval": APPROVAL, "opened": "whole", "purpose": "trial", "set": [1], "passedOver": 0, "why": []}),
+                     json.dumps({"v": 1, "restore": "r_1", "approval": APPROVAL, "opened": [], "purpose": {}, "why": [[]]})):
+            self.aws.objects["restore-reports/r_1/opening"] = text
+            self.aws.said[PLACES["set"]] = json.dumps({"v": 1, "at": "2027-01-05T11:00:00Z", "sets": {"g000001": SET(10)}, "restores": {"g000001": "r_1"}, "before": []})
+            self.assertEqual(self.aws.run("rules", "on")[0], 0, text)
+            self.assertEqual(self.aws.kept()["sets"], {}, text)
+
     def test_when_the_rules_go_on_again_what_was_really_opened_stays_kept(self):
         self.aws.run("rules", "on")
         self.aws.read_whole("r_1", SET(10))
@@ -291,7 +321,7 @@ class SayTests(unittest.TestCase):
         for changed, words in (({"opened": "older", "passedOver": 1, "why": ["wrong-hash"], "set": None}, "doesn't count: older (wrong-hash)"), ({"opened": "keys-missing"}, "doesn't count: keys-missing"),
                                ({"opened": "none", "why": ["does-not-open", "part-missing"]}, "doesn't count: none (does-not-open, part-missing)"), ({"opened": "older", "why": ["entry-does-not-open", "example-secret"]}, "older (entry-does-not-open)"),
                                ({"purpose": "practice"}, "it was practice"), ({"opened": "fine"}, "doesn't read"), ({"v": 2}, "doesn't read"), ({"restore": "r_2"}, "doesn't read"), ({"approval": None}, "doesn't read"),
-                               ({"approval": "x"}, "doesn't read"), ({"passedOver": 1}, "doesn't read"), ({"why": ["wrong-hash"]}, "doesn't read"), ({"set": "copies/x"}, "doesn't read"), ({"set": None}, "doesn't read")):
+                               ({"approval": "x"}, "doesn't read"), ({"passedOver": 1}, "doesn't read"), ({"why": ["wrong-hash"]}, "doesn't read"), ({"set": "copies/x"}, "doesn't read"), ({"set": None}, "doesn't read"), ({"why": 5}, "doesn't read"), ({"why": None}, "doesn't read"), ({"why": {}}, "doesn't read"), ({"why": [[1]]}, "doesn't read")):
             with self.subTest(changed=changed):
                 self.setUp()
                 self.aws.run("rules", "on")
@@ -304,7 +334,7 @@ class SayTests(unittest.TestCase):
                 self.assertEqual(self.aws.kept()["sets"], {})
         self.setUp()
         self.aws.run("rules", "on")
-        self.unsaid("NoSuchKey", "opened", "#1234", "r_9", which="opened", now=HOUR_LATER)  # no such run
+        self.unsaid("wrote nothing down", "opened", "#1234", "r_9", which="opened", now=HOUR_LATER)  # no such run
         self.aws.read_whole("r_1", SET(10))
         self.aws.sets.clear()
         self.unsaid("isn't among the copies", "opened", "#1234", "r_1", which="opened", now=HOUR_LATER)
@@ -313,14 +343,14 @@ class SayTests(unittest.TestCase):
             self.assertEqual(self.aws.run(*arguments)[0], 2, arguments)
 
     def test_what_is_no_opening_under_the_rules_is_not_said(self):
-        later, stranger = NOW + timedelta(minutes=30), {"sessionContext": {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/other"}, "sourceIdentity": f"approval-{APPROVAL}", "attributes": {"creationDate": say.written(LATER)}}}
+        later, stranger = NOW + timedelta(minutes=30), {"arn": SESSION, "sessionContext": {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/other"}, "sourceIdentity": f"approval-{APPROVAL}", "attributes": {"creationDate": say.written(LATER)}}}
         ours = {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}}
-        another = {"sessionContext": {**ours, "sourceIdentity": "approval-" + "9" * 32, "attributes": {"creationDate": say.written(LATER)}}}
-        nameless = {"sessionContext": {**ours, "attributes": {"creationDate": say.written(LATER)}}}
+        another = {"arn": SESSION, "sessionContext": {**ours, "sourceIdentity": "approval-" + "9" * 32, "attributes": {"creationDate": say.written(LATER)}}}
+        nameless = {"arn": SESSION, "sessionContext": {**ours, "attributes": {"creationDate": say.written(LATER)}}}
         # handed out while the rules were off, or nobody knows when: it doesn't show that anybody gets one under them
-        older, undated = ({"sessionContext": {**ours, "sourceIdentity": f"approval-{APPROVAL}", **more}} for more in ({"attributes": {"creationDate": say.written(NOW - timedelta(minutes=1))}}, {}))
+        older, undated = ({"arn": SESSION, "sessionContext": {**ours, "sourceIdentity": f"approval-{APPROVAL}", **more}} for more in ({"attributes": {"creationDate": say.written(NOW - timedelta(minutes=1))}}, {}))
         for at, changed in ((NOW - timedelta(minutes=1), {}), (NOW, {}), (later, {"errorCode": "AccessDenied"}), (later, {"resources": [{"ARN": KEY["arn"][:-1] + "0"}]}), (later, {"userIdentity": stranger}),
-                            (later, {"userIdentity": nameless}), (later, {"userIdentity": another}), (later, {"userIdentity": older}), (later, {"userIdentity": undated}), (NOW + timedelta(hours=2), {})):
+                            (later, {"userIdentity": nameless}), (later, {"userIdentity": another}), (later, {"userIdentity": {"arn": SESSION[:-1] + "2", "sessionContext": {**ours, "sourceIdentity": f"approval-{APPROVAL}", "attributes": {"creationDate": say.written(LATER)}}}}), (later, {"eventName": "GetPublicKey"}), (later, {"userIdentity": older}), (later, {"userIdentity": undated}), (NOW + timedelta(hours=2), {})):
             self.setUp()
             self.aws.run("rules", "on")
             self.aws.read_whole("r_1", SET(10), False)

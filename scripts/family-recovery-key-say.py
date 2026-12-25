@@ -164,16 +164,18 @@ def say_rules(clients, name, key, state, now):
     return f"said: the rules are {state}" + (f" since {at}. Every program has to be accepted anew" if state == "on" else ". Only practice is handed out")
 
 
-def openings(cloudtrail, name, key, since, approval):
-    """When the restore's role opened something with this key, by AWS's own records, in the session of this one approval and after `since`."""
+def openings(cloudtrail, name, key, since, approval, restore):
+    """When the restore's role opened something with this key, by AWS's own records, in the session of this one approval for this one restore, and after `since`.
+    Asked by the key, since anybody can fill the account's records with uses of other keys."""
     more = {}
     while True:
-        page = cloudtrail.lookup_events(LookupAttributes=[{"AttributeKey": "EventName", "AttributeValue": "Decrypt"}], StartTime=since, **more)
+        page = cloudtrail.lookup_events(LookupAttributes=[{"AttributeKey": "ResourceName", "AttributeValue": key["arn"]}], StartTime=since, **more)
         for event in page["Events"]:
             record = json.loads(event["CloudTrailEvent"])
-            session = (record.get("userIdentity") or {}).get("sessionContext") or {}
+            who = record.get("userIdentity") or {}
+            session = who.get("sessionContext") or {}
             issuer, attributes = session.get("sessionIssuer") or {}, session.get("attributes") or {}
-            if record.get("errorCode") is None and key["arn"] in [r.get("ARN") for r in record.get("resources") or []] and \
+            if record.get("eventName") == "Decrypt" and record.get("errorCode") is None and str(who.get("arn")).endswith(f":assumed-role/{name}-key-copies-restore/restore-{restore}") and key["arn"] in [r.get("ARN") for r in record.get("resources") or []] and \
                     issuer.get("arn") == f"arn:aws:iam::{key['account']}:role/{name}-key-copies-restore" and session.get("sourceIdentity") == f"approval-{approval}" and \
                     moment(attributes.get("creationDate")) > since:
                 yield moment(record["eventTime"])
@@ -182,26 +184,41 @@ def openings(cloudtrail, name, key, since, approval):
         more = {"NextToken": page["NextToken"]}
 
 
+def versions(s3, bucket, name):
+    """Every version of this one object. Markers aren't among them."""
+    found, more = [], {}
+    while True:
+        page = s3.list_object_versions(Bucket=bucket, Prefix=name, **more)
+        found += [one for one in page.get("Versions") or [] if one["Key"] == name]
+        if not page.get("IsTruncated"):
+            return found
+        more = {"KeyMarker": page["NextKeyMarker"], "VersionIdMarker": page["NextVersionIdMarker"]}
+
+
 def result(s3, name, key, restore):
     """What the restore's program wrote down of its reading (dolphin-labs services/identity/restore/runner): once, under a lock, in a fixed form. Only a reading that
     opened the newest set whole counts, so one that took an older set, or lacked a key, doesn't quiet anybody."""
-    body = s3.get_object(Bucket=f"{name}-restore-records-{key['account']}", Key=f"restore-reports/{restore}/opening")["Body"].read(10_000)
-    said = json.loads(body)
-    if not isinstance(said, dict) or said.get("v") != 1 or said.get("restore") != restore or said.get("opened") not in ("whole", "older", "keys-missing", "none") or \
+    place = {"Bucket": f"{name}-restore-records-{key['account']}", "Key": f"restore-reports/{restore}/opening"}
+    # The first version: that one is locked. Only the bucket's policy refuses a second one or a marker over it, and that could be changed while the rules were off.
+    held = versions(s3, place["Bucket"], place["Key"])
+    if not held:
+        raise No("the run wrote nothing down of its reading")
+    first = min(held, key=lambda one: one["LastModified"])
+    said = json.loads(s3.get_object(**place, VersionId=first["VersionId"])["Body"].read(10_000))
+    if not isinstance(said, dict) or not isinstance(said.get("why"), list) or said.get("v") != 1 or said.get("restore") != restore or said.get("opened") not in ("whole", "older", "keys-missing", "none") or \
             not re.fullmatch(r"[0-9a-f]{32}", str(said.get("approval"))):
         raise No("what the run wrote down of its reading doesn't read")
     if said["opened"] != "whole" or said.get("purpose") not in ("trial", "restore"):
-        why = ", ".join(one for one in said.get("why") or [] if one in WHY)
+        why = ", ".join(one for one in WHY if one in said["why"])
         raise No(f"this reading doesn't count: {said['opened']}{f' ({why})' if why else ''}{'' if said.get('purpose') in ('trial', 'restore') else ', and it was practice'}")
-    if not SET.fullmatch(str(said.get("set"))) or said.get("passedOver") != 0 or said.get("why") != []:
+    if not SET.fullmatch(str(said.get("set"))) or said.get("passedOver") != 0 or said["why"]:
         raise No("what the run wrote down of its reading doesn't read")
     return said
 
 
 def is_there(s3, name, key, manifest):
     """Whether the copies have this set, by its manifest, which is written last."""
-    found = s3.list_object_versions(Bucket=f"{name}-key-copies-{key['account']}", Prefix=manifest)
-    return any(one["Key"] == manifest for one in found.get("Versions") or [])
+    return bool(versions(s3, f"{name}-key-copies-{key['account']}", manifest))
 
 
 def backed(clients, name, key, manifest, restore, now):
@@ -209,13 +226,9 @@ def backed(clients, name, key, manifest, restore, now):
     try:
         said = result(clients["s3"], name, key, restore)
         return said["set"] == manifest and is_there(clients["s3"], name, key, manifest) and \
-            any(True for _ in openings(clients["cloudtrail"], name, key, now - 25 * DAY, said["approval"]))
-    except (No, ValueError):
+            any(True for _ in openings(clients["cloudtrail"], name, key, now - 25 * DAY, said["approval"], restore))
+    except (No, ValueError, TypeError, KeyError, AttributeError):  # whatever doesn't read backs nothing. If AWS doesn't answer, that is raised
         return False
-    except Exception as error:
-        if look.code_of(error) in ("NoSuchKey", "404"):
-            return False
-        raise
 
 
 def recorded(clients, name, key, now):
@@ -261,7 +274,7 @@ def say_opened(clients, name, key, where, now, restore):
     said = result(clients["s3"], name, key, restore)
     since = json.loads(clients["ssm"].get_parameter(Name=places(name)["rules"])["Parameter"]["Value"])["since"]
     began = moment(since)
-    opened = max((at for at in openings(clients["cloudtrail"], name, key, began, said["approval"]) if began < at <= now()), default=None)
+    opened = max((at for at in openings(clients["cloudtrail"], name, key, began, said["approval"], restore) if began < at <= now()), default=None)
     if opened is None:
         raise No(f"AWS has no record that this run's session, from after {since}, opened anything with this key. A record can take 15 minutes to appear")
     kept = keep(clients, name, key, said["set"], restore, now())  # first: if it fails, nothing was said yet
