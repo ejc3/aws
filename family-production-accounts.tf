@@ -109,13 +109,9 @@ locals {
   family_recovery_dump_actions = [
     "s3:CreateBucket",
     "s3:DeleteObjectVersion", # the dump purge's alone, by each bucket's own policy
-    "s3:GetBucketLocation",
-    "s3:GetBucketObjectLockConfiguration",
-    "s3:GetBucketOwnershipControls",
-    "s3:GetBucketPolicy",
-    "s3:GetBucketPublicAccessBlock",
-    "s3:GetBucketTagging",
-    "s3:GetBucketVersioning",
+    "s3:GetAccelerateConfiguration",
+    "s3:GetBucket*", # Terraform aws_s3_bucket refresh reads ACL, CORS, website, logging, request payment, etc.; stays under the 5,120-char SCP limit
+    "s3:GetReplicationConfiguration",
     "s3:GetEncryptionConfiguration",
     "s3:GetLifecycleConfiguration",
     "s3:GetObject",
@@ -200,8 +196,7 @@ module "family_prod_account" {
     peer_vpc_arn = data.aws_vpc.selected.arn
     actions      = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)
   }
-  email_sender = var.family_production_email_enabled ? merge(local.family_email_sender, {
-    manage_mail_from_dns     = false
+  email_sender = var.family_production_email_enabled ? merge(local.family_production_sender, {
     configuration_set        = module.family_production_email[0].configuration_set
     email_forwarding_enabled = false
   }) : null
