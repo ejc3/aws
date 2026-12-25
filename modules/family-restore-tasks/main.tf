@@ -73,6 +73,15 @@ variable "records_bucket" {
   description = "The name of the bucket that this module makes for the run records."
 }
 
+variable "list_writer_role_arn" {
+  type        = string
+  description = "The role of the task in Family's own account that writes Family's list for a restore into the evidence bucket (dolphin-labs apps/family/infra/zero/for-directory-restore.sql). It may write that one file and read nothing. The role may be missing still."
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/${var.name}-restore-list$", var.list_writer_role_arn))
+    error_message = "The role <name>-restore-list, of the same environment."
+  }
+}
+
 variable "alert_email" {
   type        = string
   description = "Where each use is told: the same place modules/family-recovery-key is given (local.browser_manager_owner), which its check compares. Confirmed by hand, with authentication needed to unsubscribe."
@@ -114,6 +123,7 @@ locals {
   # the task definitions by family, with and without a revision
   definitions = flatten([for f in values(local.tasks) : [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${f}${end}"]])
   records     = "arn:aws:s3:::${var.records_bucket}"
+  evidence    = "arn:aws:s3:::${aws_s3_bucket.evidence.bucket}"
   # each task's own records, and what its program is told that it restores
   records_of     = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "arn:aws:s3:::${var.rehearsal.records_bucket}" : local.records }
   environment_of = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "rehearsal" : local.environment }
@@ -197,6 +207,85 @@ resource "aws_s3_bucket_policy" "records" {
   })
 }
 
+# --- the evidence of a restore -----------------------------------------------------------------------------------
+# What a restore is decided by (dolphin-labs docs/family/KEY-RESTORE.md, "Evidence"): confidential, and of no use later. So not among the records, which
+# nobody can delete for a year. Here nothing is locked and no older version is kept, and AWS deletes each file about 14 days after it was made.
+#
+#   restore-evidence/<restore id>/for-gathering.json, evidence.json   the restore's task writes them
+#                                 family-list.json                    a task in Family's own account (var.list_writer_role_arn)
+#                                 stated.json                         the person who restores
+#
+# A file is written once. One that was wrong is written again as <name>-2.json, and so on to 9. Only the restore's task reads.
+resource "aws_s3_bucket" "evidence" {
+  bucket = "${var.name}-restore-evidence-${var.account_id}"
+}
+
+resource "aws_s3_bucket_public_access_block" "evidence" {
+  bucket                  = aws_s3_bucket.evidence.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "evidence" {
+  bucket = aws_s3_bucket.evidence.id
+  rule {
+    id     = "gone-after-14-days"
+    status = "Enabled"
+    filter {}
+    expiration {
+      days = 14
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "evidence" {
+  bucket = aws_s3_bucket.evidence.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OnlyOverTls"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [local.evidence, "${local.evidence}/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "NoFileIsWrittenOver"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${local.evidence}/*"
+        Condition = { Null = { "s3:if-none-match" = "true" } }
+      },
+      {
+        Sid       = "OnlyTheRestoresTaskReads"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource  = "${local.evidence}/*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = "${local.role}${local.tasks.keys}" } }
+      },
+      {
+        # By its name in a condition: as the principal itself it would have to exist already. In production it's another account's.
+        Sid       = "FamilysListIsWrittenByItsOwnTask"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::${split(":", var.list_writer_role_arn)[4]}:root" }
+        Action    = "s3:PutObject"
+        Resource  = ["${local.evidence}/restore-evidence/*/family-list.json", "${local.evidence}/restore-evidence/*/family-list-?.json"]
+        Condition = { ArnEquals = { "aws:PrincipalArn" = var.list_writer_role_arn } }
+      },
+    ]
+  })
+  depends_on = [aws_s3_bucket_public_access_block.evidence]
+}
+
 # --- what runs -------------------------------------------------------------------------------------------------
 
 resource "aws_iam_role" "task" {
@@ -244,6 +333,12 @@ resource "aws_iam_role_policy" "task" {
           Condition = { StringLike = { "s3:prefix" = "restore-reports/*" } }
         },
       ],
+      # the gathering is a command of the key restore's own task; the rehearsal keeps its evidence in its own records
+      [for statement in [
+        { Sid = "ReadTheEvidence", Effect = "Allow", Action = "s3:GetObject", Resource = "${local.evidence}/restore-evidence/*" },
+        { Sid = "WriteItsOwnPart", Effect = "Allow", Action = "s3:PutObject", Resource = ["${local.evidence}/restore-evidence/*/for-gathering.json", "${local.evidence}/restore-evidence/*/evidence.json"] },
+        { Sid = "ListTheEvidence", Effect = "Allow", Action = "s3:ListBucket", Resource = local.evidence, Condition = { StringLike = { "s3:prefix" = "restore-evidence/*" } } },
+      ] : statement if each.key == "keys"],
       [for statement in [{ Sid = "AskForTheSession", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.handout_function_arn }] : statement if contains(["keys", "rehearsal"], each.key)],
       # the replay reads which accounts and households were erased; nobody may change an entry
       [for statement in [{ Sid = "ReadTheErasureLedger", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"], Resource = "arn:aws:dynamodb:${local.here}:table/${var.erasure_table}" }] : statement if each.key == "database" && var.erasure_table != ""],
@@ -368,6 +463,13 @@ resource "aws_iam_role_policy" "person" {
           Action    = "ecs:DescribeTaskDefinition"
           Resource  = "*"
           Condition = { StringEquals = { "aws:RequestedRegion" = var.region } }
+        },
+        # What they say themselves about the loss, and why. They read none of the evidence.
+        {
+          Sid      = "StateWhatIsGone"
+          Effect   = "Allow"
+          Action   = "s3:PutObject"
+          Resource = ["${local.evidence}/restore-evidence/*/stated.json", "${local.evidence}/restore-evidence/*/stated-?.json"]
         },
       ],
       [for name, role in merge({ for kind, f in local.tasks : title(kind) => "${local.role}${f}" }, { Execution = aws_iam_role.execution.arn }) : {
@@ -513,6 +615,10 @@ output "roles" {
     { for role in [aws_iam_role.execution] : role.name => { trust = role.assume_role_policy, name = aws_iam_role_policy.execution.name, policy = aws_iam_role_policy.execution.policy, seconds = role.max_session_duration } },
     { for role in [aws_iam_role.person] : role.name => { trust = role.assume_role_policy, name = aws_iam_role_policy.person.name, policy = aws_iam_role_policy.person.policy, seconds = role.max_session_duration } },
   )
+}
+
+output "evidence_bucket" {
+  value = aws_s3_bucket.evidence.bucket
 }
 
 # The names that modules/family-restore-rules takes.

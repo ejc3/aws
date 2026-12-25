@@ -22,6 +22,7 @@ variables {
   person_principals    = ["arn:aws:iam::222222222222:user/example-person"]
   handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-handout"
   records_bucket       = "example-restore-records"
+  list_writer_role_arn = "arn:aws:iam::333333333333:role/family-stage-restore-list"
   availability_zone    = "us-west-1a"
   alert_email          = "owner@example.com"
 }
@@ -101,8 +102,9 @@ run "an_image_by_tag_is_refused" {
 run "outside_staging_a_role_may_not_take_the_persons" {
   command = plan
   variables {
-    name              = "family-prod"
-    person_principals = ["arn:aws:iam::222222222222:role/example-role"]
+    name                 = "family-prod"
+    list_writer_role_arn = "arn:aws:iam::333333333333:role/family-prod-restore-list"
+    person_principals    = ["arn:aws:iam::222222222222:role/example-role"]
   }
   expect_failures = [var.person_principals]
 }
@@ -245,8 +247,9 @@ run "a_rehearsal_has_a_task_of_its_own" {
 run "no_rehearsal_in_another_account" {
   command = plan
   variables {
-    name      = "family-prod"
-    rehearsal = { records_bucket = "family-prod-rehearsal-records-111111111111" }
+    name                 = "family-prod"
+    list_writer_role_arn = "arn:aws:iam::333333333333:role/family-prod-restore-list"
+    rehearsal            = { records_bucket = "family-prod-rehearsal-records-111111111111" }
   }
   expect_failures = [var.rehearsal]
 }
@@ -310,6 +313,40 @@ run "a_record_is_not_taken_away_and_the_pull_is_of_the_two_images_alone" {
     condition     = !strcontains(aws_iam_role_policy.execution.policy, "repository/*") && strcontains(aws_iam_role.execution.assume_role_policy, "aws:SourceAccount")
     error_message = "The pull is of the restore's own images, for this account's tasks."
   }
+}
+
+run "the_evidence_is_gone_after_14_days_and_each_writes_only_its_own_part" {
+  command = apply
+  assert {
+    condition     = aws_s3_bucket_lifecycle_configuration.evidence.rule[0].status == "Enabled" && aws_s3_bucket_lifecycle_configuration.evidence.rule[0].expiration[0].days == 14 && aws_s3_bucket.evidence.bucket == "family-stage-restore-evidence-111111111111"
+    error_message = "Every file goes, in a bucket of its own."
+  }
+  assert {
+    condition = { for role, policy in merge({ person = aws_iam_role_policy.person.policy }, { for kind, p in aws_iam_role_policy.task : kind => p.policy }) :
+      role => flatten([for s in jsondecode(policy).Statement : [for r in flatten([s.Resource]) : "${join(",", flatten([s.Action]))} ${replace(r, "arn:aws:s3:::family-stage-restore-evidence-111111111111", "")}" if strcontains(r, "restore-evidence")]])
+      } == {
+      person   = ["s3:PutObject /restore-evidence/*/stated.json", "s3:PutObject /restore-evidence/*/stated-?.json"]
+      keys     = ["s3:GetObject /restore-evidence/*", "s3:PutObject /restore-evidence/*/for-gathering.json", "s3:PutObject /restore-evidence/*/evidence.json", "s3:ListBucket "]
+      database = []
+    }
+    error_message = "The person states and reads nothing, the task gathers, the database's restore has none of it."
+  }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : [s.Effect, s.Principal, s.Action, s.Condition] if s.Sid != "OnlyOverTls"]) == jsonencode([
+      ["Deny", "*", "s3:PutObject", { Null = { "s3:if-none-match" = "true" } }],
+      ["Deny", "*", ["s3:GetObject", "s3:GetObjectVersion"], { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-keys" } }],
+      ["Allow", { AWS = "arn:aws:iam::333333333333:root" }, "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-list" } }],
+    ])
+    error_message = "Written once, read by one role, and from outside only Family's list."
+  }
+}
+
+run "familys_list_comes_from_the_same_environment" {
+  command = plan
+  variables {
+    list_writer_role_arn = "arn:aws:iam::333333333333:role/family-prod-restore-list"
+  }
+  expect_failures = [var.list_writer_role_arn]
 }
 
 run "each_right_is_as_narrow_as_aws_has_it" {
