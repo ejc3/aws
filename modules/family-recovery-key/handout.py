@@ -231,7 +231,8 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end)
     name_ = f"approval-{number}"
     role = settings["practice_role"] if purpose == "practice" else settings["role"]
-    session = clients.sts.assume_role(RoleArn=role, RoleSessionName=name_, SourceIdentity=name_,
+    # AWS's records then say which restore each use was for, and by which approval (scripts/family-recovery-key-say.py)
+    session = clients.sts.assume_role(RoleArn=role, RoleSessionName=f"restore-{approval['restore']['S']}", SourceIdentity=name_,
                                       DurationSeconds=SESSION, Policy=policy)["Credentials"]
     return {"status": "ok", "approval": number, "session": {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
                                         "SessionToken": session["SessionToken"], "Expiration": iso(end)}}

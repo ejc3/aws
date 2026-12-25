@@ -4,7 +4,7 @@ locals {
   prefix     = "${var.name}-key-copies"
   bucket     = "${local.prefix}-${var.account_id}"
   bucket_arn = "arn:aws:s3:::${local.bucket}"
-  issuer     = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
+  issuer     = var.federation == null ? "none" : split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
 
   # The names are the design's (dolphin-labs docs/family/KEY-COPIES.md, "Who may do what"). The restore's role comes with the
   # recovery key, and until then nobody reads a copy.
@@ -18,6 +18,9 @@ locals {
   log_stream   = "directory"
   log_arn      = "arn:aws:logs:${var.region}:${var.account_id}:log-group:${local.log_group}"
   metric_space = "Family/Copies"
+  # Which set was opened last, written by scripts/family-recovery-key-say.py after each opening. Until then it isn't there.
+  opened_name  = "/family/${var.name}-recovery/opened-set"
+  reads_opened = { Sid = "ReadWhichSetWasOpened", Effect = "Allow", Action = ["ssm:GetParameter"], Resource = ["arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.opened_name}"] }
 
   # S3's own list of the copies' names, for the watcher. It holds no copy.
   inventory_bucket = "${local.prefix}-inventory-${var.account_id}"
@@ -64,7 +67,7 @@ locals {
 
   # The service's own federation token, for this audience and the copier's subject, both by equality. The key broker's and
   # the lock tables' roles name another subject, so neither token takes the other's role.
-  copier_trust = jsonencode({
+  copier_trust = var.federation == null ? null : jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "FederationIssuerOnly"
@@ -121,12 +124,14 @@ locals {
     purge = [
       { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucketVersions"], Resource = [local.bucket_arn] },
       { Sid = "DeleteAVersion", Effect = "Allow", Action = ["s3:DeleteObjectVersion"], Resource = local.copy_paths },
+      local.reads_opened,
     ]
     watch = [
       { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucketVersions"], Resource = [local.bucket_arn] },
       { Sid = "ItsOwnObjectADay", Effect = "Allow", Action = ["s3:PutObject"], Resource = [local.canary_path] },
       { Sid = "ListTheInventory", Effect = "Allow", Action = ["s3:ListBucket"], Resource = [local.inventory_arn] },
       { Sid = "ReadTheInventory", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${local.inventory_arn}/*"] },
+      local.reads_opened,
     ]
   }
   function_role_policies = { for f, statements in local.function_policies : f => jsonencode({

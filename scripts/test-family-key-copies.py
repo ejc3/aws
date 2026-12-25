@@ -93,6 +93,15 @@ class KeyCopiesTests(unittest.TestCase):
     def guard(self, who, action, resource, extra=None):
         return decide(self.r["guard_policy"], who, action, resource=resource, extra=extra)
 
+    def test_before_the_service_can_sign_in_nobody_writes_and_nobody_makes_its_role(self):
+        """The store then stands without the role. Its name is held: whoever could make it, or let somebody into it, could write a copy."""
+        for who in [w for w in HERE if w != COPIER]:
+            for name in COPIES:
+                self.assertEqual(self.guard(who, "s3:PutObject", name, NEW), "Deny", who)
+            self.assertEqual(self.guard(who, "logs:PutLogEvents", STREAM), "Deny", who)
+            for action in ("CreateRole", "UpdateAssumeRolePolicy", "PutRolePolicy", "AttachRolePolicy", "PassRole"):
+                self.assertEqual(self.guard(who, f"iam:{action}", COPIER), "NoGrant" if who == ADMIN else "Deny", (who, action))
+
     def test_the_copier_writes_new_objects_a_line_and_its_numbers(self):
         mine = self.r["copier_policy"]
         for name in COPIES:
@@ -218,6 +227,16 @@ class KeyCopiesTests(unittest.TestCase):
                 self.assertEqual(decide(mine, WATCH, action, resource=name, extra=NEW), "NoGrant", action)
         for action in ("kms:Decrypt", "sts:AssumeRole", "cloudwatch:PutMetricData", "s3:PutBucketPolicy"):
             self.assertEqual(decide(mine, WATCH, action, resource="*"), "Deny", action)
+
+    def test_both_read_which_set_was_opened_and_neither_says_it(self):
+        there = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/"
+        for name, who in (("purge", PURGE), ("watch", WATCH)):
+            mine = self.r["functions"][name]
+            self.assertEqual(decide(mine, who, "ssm:GetParameter", resource=there + "opened-set"), "Allow")
+            for other in ("rules", "ready", "opened-set/x"):
+                self.assertEqual(decide(mine, who, "ssm:GetParameter", resource=there + other), "NoGrant")
+            for action in ("ssm:PutParameter", "ssm:DeleteParameter", "ssm:GetParameters", "ssm:GetParameterHistory"):
+                self.assertEqual(decide(mine, who, action, resource=there + "opened-set"), "Deny", action)
 
     def test_only_lambda_takes_their_roles_and_only_s3_writes_the_inventory(self):
         trust, lists = self.r["function_trust"], f"arn:aws:s3:::family-stage-key-copies-inventory-{ACCOUNT}/x"
