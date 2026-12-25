@@ -57,8 +57,9 @@ locals {
   }
   function = {
     approver = {
-      files    = { "approver.py" = file("${path.module}/approver.py") }
-      settings = local.settings
+      files = { "approver.py" = file("${path.module}/approver.py") }
+      # A person who approves on a device that no program reaches sees the code there, and nowhere else. A machine that asks doesn't get it: it goes to the owner.
+      settings = merge(local.settings, { CODE_TO = length(var.people) > 0 && !var.code_by_message ? "person" : "message" })
     }
     handout = {
       files = merge(

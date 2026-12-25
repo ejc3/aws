@@ -94,7 +94,7 @@ class HourlyTests(unittest.TestCase):
     def opened(self, at, **changed):
         return json.dumps({"v": 1, "environment": "stage", "account": "111122223333", "key": SETTINGS["key"], "opened": at, **changed})
 
-    def test_eight_days_without_an_opening_are_told_at_once_and_then_daily(self):
+    def test_fifteen_days_without_an_opening_are_told_at_once_and_then_daily(self):
         rules_on, opened = check.at("2027-01-05T10:00:00Z"), check.at("2027-01-07T09:00:00Z")
         for ready, begins in ((self.opened("2027-01-07T09:00:00Z"), opened), (Failed("ParameterNotFound"), rules_on), ('{"v": 1, "being": "looked at"}', rules_on), ("x", rules_on), ("[]", rules_on),
                               (self.opened("2027-01-07T09:00:00Z", key="x"), rules_on), (self.opened("2027-01-07T09:00:00Z", environment="production"), rules_on), (self.opened("2027-01-07T09:00:00Z", v=2), rules_on),
@@ -102,26 +102,26 @@ class HourlyTests(unittest.TestCase):
                               (self.opened(None), rules_on)):
             self.aws.ready = ready
             told = []
-            for hour in range(3, 24 * 11):  # each hour, as its schedule has it, once the statement is there
+            for hour in range(3, 24 * 18):  # each hour, as its schedule has it, once the statement is there
                 found = self.aws.look(now=begins + hour * 3600 + 600)[1]
                 told += [(hour, found)] if found else []
             with self.subTest(ready=str(ready)):
-                self.assertEqual(told, [(24 * days + more, [f"no copy of the keys was opened for {days} days"]) for days in (8, 9, 10) for more in (0, 1)])
+                self.assertEqual(told, [(24 * days + more, [f"no copy of the keys was opened for {days} days"]) for days in (15, 16, 17) for more in (0, 1)])
 
     def test_a_look_that_comes_late_misses_no_day(self):
         begins = check.at("2027-01-07T09:00:00Z")
         self.aws.ready = self.opened("2027-01-07T09:00:00Z")
         for offset in (0, 1799, 3590):  # when in the hour the opening was, and a schedule that is up to four minutes late
-            ages = [hour * 3600 + offset + (hour * 97) % 240 for hour in range(3, 24 * 10 - 1)]
+            ages = [hour * 3600 + offset + (hour * 97) % 240 for hour in range(3, 24 * 17 - 1)]
             days = [age // (24 * 3600) for age in ages if self.aws.look(now=begins + age)[1]]
-            self.assertTrue(all(days.count(day) in (2, 3) for day in (8, 9)) and set(days) == {8, 9}, (offset, days))  # so one look may fail
+            self.assertTrue(all(days.count(day) in (2, 3) for day in (15, 16)) and set(days) == {15, 16}, (offset, days))  # so one look may fail
 
     def test_a_statement_from_the_future_keeps_it_quiet_for_no_longer(self):
-        now = check.at("2027-01-13T10:00:05Z")  # eight days after the rules went on
+        now = check.at("2027-01-20T10:00:05Z")  # fifteen days after the rules went on
         self.aws.ready = self.opened("2027-01-13T10:00:30Z")  # clocks that are apart
         self.assertEqual(self.aws.look(now=now)[1], [])
         self.aws.ready = self.opened("2027-01-13T10:02:00Z")
-        self.found("no copy of the keys was opened for 8 days", now=now)
+        self.found("no copy of the keys was opened for 15 days", now=now)
 
     def test_openings_that_cannot_be_read_are_told_each_hour(self):
         self.aws.ready = Failed("AccessDeniedException")

@@ -21,7 +21,7 @@ DIGEST = "sha256:" + "0" * 64
 ROLE = "arn:aws:iam::111122223333:role/example-task"
 KEY = "arn:aws:kms:us-west-1:111122223333:key/00000000-0000-0000-0000-000000000000"
 PROGRAMS = {"runner": {"family": "example-restore-keys", "role": ROLE, "containers": ["restore"], "purposes": ["practice", "trial"]}}
-SETTINGS = {"environment": "stage", "approvals": "approvals", "uses": "uses", "cluster": "example-cluster", "programs": PROGRAMS,
+SETTINGS = {"environment": "stage", "code_to": "message", "approvals": "approvals", "uses": "uses", "cluster": "example-cluster", "programs": PROGRAMS,
             "role": "arn:aws:iam::111122223333:role/example-restore", "key": KEY, "rules": "/example/rules",
             "log_group": "/aws/lambda/example-recovery-handout", "kept_days": "365",
             "practice_role": "arn:aws:iam::111122223333:role/example-practice",

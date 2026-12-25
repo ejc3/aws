@@ -34,7 +34,7 @@ RESTORES = {f"family-stage-{role}": {"name": name, "seconds": seconds, "policy":
 GIVEN = json.dumps({"arn": KEY, "restores": {"rules": {"family-stage-restores": '{"Statement": [3]}'}, "roles": RESTORES}, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
 HERE = "us-west-1:111122223333"
 TOLD = {
-    "ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
+    "ENVIRONMENT": "stage", "CODE_TO": "message", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
     "RESTORE_ROLE": f"{ROLES}family-stage-key-copies-restore", "LOG_GROUP": "/aws/lambda/family-stage-recovery-handout", "KEPT_DAYS": "365", "CLUSTER": f"arn:aws:ecs:{HERE}:cluster/family-stage-restores",
     "PRACTICE_ROLE": f"{ROLES}family-stage-recovery-practice",
     "READY": "/family/family-stage-recovery/ready", "SECRET": "family-stage-recovery/telegram", "TOPIC": f"arn:aws:sns:{HERE}:family-stage-restore-uses", "PROGRAMS": "{}", "PLACE": "{}", "KEY": "example", "EXPECTED": "off"}

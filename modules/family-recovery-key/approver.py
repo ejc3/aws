@@ -220,12 +220,14 @@ def approve(event, settings, clients, now):
         f"This is approval {number} for this step.{replaces}\n"
         f"The program was last accepted {age} hours ago.\n"
         f"environment: {environment}\nrestore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
-        f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
+        + (f"CODE: {code}\n" if settings["code_to"] == "message" else "The code is shown in the window in which this was approved.\n") +
+        f"Use it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
     clients.dynamodb.put_item(TableName=settings["approvals"], Item={
         **key, "id": {"S": approval}, "number": {"N": str(number)}, "made": {"N": str(int(now))}, "purpose": {"S": purpose},
         "program": {"S": program}, "definition": {"S": definition}, "digest": {"S": digest}, "restore": {"S": restore},
         "environment": {"S": environment}, "pair": {"N": str(pair)}, "code": {"S": hashed(code, approval)}})
-    return {"sent": True}
+    # Only now, with the message on its way and the approval written down. It ties the approval to the restore's own window, where it's typed.
+    return {"sent": True, **({"code": code} if settings["code_to"] == "person" else {})}
 
 
 def answer(event, settings, clients, now, log=print):
@@ -250,7 +252,7 @@ def answer(event, settings, clients, now, log=print):
 
 def settings_of(env):
     return {"environment": env["ENVIRONMENT"], "approvals": env["APPROVALS"], "cluster": env["CLUSTER"],
-            "programs": json.loads(env["PROGRAMS"])}
+            "programs": json.loads(env["PROGRAMS"]), "code_to": env["CODE_TO"]}
 
 
 class Clients:

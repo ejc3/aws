@@ -173,3 +173,32 @@ run "an_alarm_topic_elsewhere_is_refused" {
   variables { alarm_topic_arn = "arn:aws:sns:us-east-1:111122223333:example-alerts" }
   expect_failures = [var.alarm_topic_arn]
 }
+
+run "a_machine_that_approves_is_not_shown_the_code" {
+  command = plan
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "message"
+    error_message = "It goes to the owner."
+  }
+}
+
+run "a_person_is_shown_it_unless_a_program_could_see_that_window" {
+  command = plan
+  variables { people = ["arn:aws:iam::111122223333:user/family-stage-owner"] }
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "person"
+    error_message = "In the window where it was approved."
+  }
+}
+
+run "and_by_message_when_that_was_asked_for" {
+  command = plan
+  variables {
+    people          = ["arn:aws:iam::111122223333:user/family-stage-owner"]
+    code_by_message = true
+  }
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "message"
+    error_message = "On a device that programs reach too."
+  }
+}

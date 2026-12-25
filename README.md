@@ -375,9 +375,9 @@ which reads staging's records from the moment this is on and tells the owner of 
    says that it was the service's copy. Stop the restore's task first: the check above runs again here. The script goes by what the run wrote down itself, once and locked,
    and by AWS's own record of that one approved session. **It counts only if the newest set was opened whole:** not if an older one was taken, a key was missing or nothing
    opened. Until that is said, the identity service's release lets nobody but listed accounts sign in.
-7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
+7. **From then on, open a copy every two weeks,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
    - **Each opening needs a restore's id of its own.** What a run wrote down can't be written over, so one that broke off needs a new id as well.
-   - **After 8 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 8 days begin anew when the
+   - **After 15 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 15 days begin anew when the
      rules go on again, so after a lift open a copy soon.
    - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. So when an opening fails, there are more than 10 days to repair it, not about 3. When the rules
      go on again, the script looks at that record anew, since others could write it meanwhile: a set stays named only if the run and AWS say that it was opened, and if it's there.

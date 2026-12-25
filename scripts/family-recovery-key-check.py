@@ -25,7 +25,7 @@ ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-
 RESTORES = ("restore-database", "restore-execution", "restore-keys", "restore-person")
 # What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
 SETTINGS = {
-    "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
+    "approver": {"APPROVALS", "CLUSTER", "CODE_TO", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
     "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "READY", "RULES", "USES"},
     "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEPT_DAYS", "KEY", "LOG_GROUP", "PLACE", "PRACTICE_ROLE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
     "phone": {"ENVIRONMENT", "SECRET", "TOPIC"},

@@ -136,3 +136,9 @@ variable "rehearsal" {
     error_message = "A rehearsal never runs in production's account."
   }
 }
+
+variable "code_by_message" {
+  type        = bool
+  default     = false
+  description = "With the owner's own sign-in (people): whether an approval's code goes by the message all the same. For a sign-in on a device that programs of ours reach too, where the window would show it to them."
+}
