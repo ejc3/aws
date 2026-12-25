@@ -2448,6 +2448,16 @@ Secrets Manager, and that change is made before step 1. Until then another accou
    Each of the two environments gets a service token of its own (`FAMILY_IDENTITY_PROD_ACCESS_CLIENT_ID` and `_SECRET`) and
    `FAMILY_IDENTITY_PROD_ROUTED=yes`.
 5. **The releaser releases again.**
+6. **Give it the app-token key and the key that signs copies,** on a jumpbox, in the applied checkout, before the releases of
+   the stages `keys` and `copies`: `scripts/family-identity-prod-secrets.sh`. It puts `APP_TOKEN_KEY` and
+   `COPIES_SIGNING_KEY` (`family-prod-copies-1`) into the Worker, and a spare copies-signing key (`family-prod-copies-2`),
+   for use only after a restore, into the AWS secret `family-production/identity-spare-keys`, which step 1 makes empty.
+   **Keep the three public halves that it prints:** the restore program needs them. It refuses if the Worker has either
+   secret, if the spare's secret has a value, if a release is queued or running, or if it can't tell. If it stops half
+   way, or says that a release ran meanwhile, start over, **only while nothing has been signed with these keys:** delete
+   whichever of the two secrets the Worker has, run
+   `aws secretsmanager delete-secret --region us-west-1 --secret-id family-production/identity-spare-keys --force-delete-without-recovery`
+   where that secret has a value, apply again, and run the script again.
 
 Each service token lasts a year, and the deploy token ends on the date in the file (every plan warns in its last 60 days). Replace one, or the deploy token, with `terraform apply -replace=...` (the file names the
 addresses).
@@ -2463,7 +2473,8 @@ switch off by itself makes the plan fail.
 - **The address** (before AWS trusts it), in one reviewed change: remove `prevent_destroy` from the host's application and the
   custom domain and turn the second switch off.
 - **The Worker, only before the service's stage `keys`** and after the address, in one reviewed change: remove its
-  `prevent_destroy` and turn the first switch off. The apply deletes the Worker with everything it holds.
+  `prevent_destroy` and that of the spare key's secret, and turn the first switch off. The apply deletes the Worker with
+  everything it holds, and the spare key.
 - **From stage `keys` on the Worker is never deleted.** Its storage is the directory of every account, household and wrapped
   key. To stop the service, a release shuts it.
 
