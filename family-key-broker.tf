@@ -35,9 +35,13 @@ locals {
       # The service has no person, app, device or model tokens yet. When K2 turns them on, this is their issuer.
       person_token_issuers = ["https://family-identity-stage.dolphin-labs.dev"]
     }
-    # Production's identity service is not chosen yet: no issuer, no subject. Null creates nothing below, changes no
-    # policy and adds nothing to the trail; an object like staging's, with its own values, switches all of it on.
-    prod = null
+    # What production's identity service signs with (dolphin-labs services/identity/wrangler.jsonc, env.production). Never changed again: AWS trusts exactly this.
+    prod = {
+      issuer_url           = "https://family-identity.dolphin-labs.dev/aws-federation"
+      audience             = "sts.amazonaws.com"
+      subject              = "family-identity:key-broker"
+      person_token_issuers = ["https://family-identity.dolphin-labs.dev"]
+    }
   }
   family_key_broker_prod_on = local.family_key_broker_federation.prod != null
 

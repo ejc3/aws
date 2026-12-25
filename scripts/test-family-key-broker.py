@@ -604,7 +604,13 @@ class WiringTests(unittest.TestCase):
         federation = WIRING[WIRING.index("  family_key_broker_federation = {"):]
         federation = federation[:federation.index("\n  }\n")]
         self.assertEqual(re.findall(r"(?m)^    (\w+) = ", federation), ["stage", "prod"])
-        self.assertRegex(federation, r"(?m)^    prod = null$")  # no issuer for production is chosen: it is off
+        # production's own, letter for letter as its identity service signs, and nothing of staging's
+        prod = re.search(r"(?m)^    prod = \{\n(.*?)^    \}", federation, re.S)[1]
+        self.assertEqual(dict(re.findall(r"^      (\w+)\s+= (.*)$", prod, re.M)), {
+            "issuer_url": '"https://family-identity.dolphin-labs.dev/aws-federation"', "audience": '"sts.amazonaws.com"', "subject": '"family-identity:key-broker"',
+            "person_token_issuers": '["https://family-identity.dolphin-labs.dev"]'})
+        copier = re.search(r"(?m)^  family_production_copier = \{ (.*) \}$", (ROOT / "family-production-restores.tf").read_text())[1]
+        self.assertEqual(copier, 'issuer_url = "https://family-identity.dolphin-labs.dev/aws-federation", audience = "sts.amazonaws.com", subject = "family-identity:copier"')
         # What the service signs with: dolphin-labs services/identity/wrangler.jsonc env.staging, changed in the same review.
         for line in ('issuer_url = "https://family-identity-stage.dolphin-labs.dev/aws-federation"',
                      'audience   = "sts.amazonaws.com"',
