@@ -100,10 +100,11 @@ class AccessTests(unittest.TestCase):
 class PeopleTests(unittest.TestCase):
     """The service's own addresses without the Access sign-in, each by itself. The owner agreed to it for staging, to some on 2026-12-23 and more on 2026-12-24."""
 
-    def test_the_six_for_signing_in_on_the_iphone_are_open_and_no_other(self):
+    def test_the_nine_for_the_iphone_are_open_and_no_other(self):
         lists = re.findall(r"family_identity_stage_people_paths = \[(.*?)\]", code(EVERYTHING), re.S)
         self.assertEqual([re.findall(r'"([^"]*)"', names) for names in lists], [["v1/app/" + name for name in (
-            "signin-code-ask", "signin-code-use", "signup", "refresh", "tokens", "signout")]])
+            "signin-code-ask", "signin-code-use", "signup", "refresh", "tokens", "signout",
+            "household-new", "household-family", "keys")]])
 
     def test_one_that_is_named_opens_itself_alone(self):
         policy = block(TF, POLICY, "family_identity_stage_people")

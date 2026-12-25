@@ -570,7 +570,7 @@ the Email Routing activity log says whether the message reached the Worker.
 
 `family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,
 `https://family-identity-stage.dolphin-labs.dev`. All of it is behind Access except the two documents AWS reads to verify
-the key broker's tokens, and the addresses that Family's iPhone app signs in with (`family_identity_stage_people_paths`).
+the key broker's tokens, and the addresses that Family's iPhone app signs in and starts a household with (`family_identity_stage_people_paths`).
 dolphin-labs deploys the Worker's code from `main`. On staging it lets in only made-up accounts, so it holds nobody's data.
 
 Do these on the primary jumpbox, once dolphin-labs' first `deploy-family-identity` run has made the Worker:
