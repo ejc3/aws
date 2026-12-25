@@ -2,7 +2,10 @@
 # Puts the addresses that may sign in to Family production's key service into the Worker `family-identity`, as the secret
 # SIGN_IN_NAMES: the addresses with one space between each. Run it on a jumpbox, in the applied checkout (README.md, "Family
 # production's key service"):
-#   family-identity-prod-names.sh
+#   family-identity-prod-names.sh          asks for the list and puts it
+#   family-identity-prod-names.sh forget   forgets this machine's record of the list (after a trial, or if your address changed)
+# This machine records how many addresses were put and a salted hash of yours, never an address. A list without yours is not put,
+# and before a list replaces one, both counts are shown and `yes` has to be typed.
 # It asks for the whole list on one line, separated by spaces, twice, without showing it. The list replaces the one that is there,
 # in lower case, which is how the service reads an address and mails it. Then each address that production's account has not
 # confirmed with Amazon is asked to confirm; no other identity there is touched. It uses the Worker's own deploy token, which it
@@ -13,9 +16,15 @@
 set -euo pipefail
 set +a
 
-[[ $# -eq 0 ]] || { echo "usage: scripts/family-identity-prod-names.sh" >&2; exit 2; }
+[[ $# -eq 0 || ( $# -eq 1 && $1 == forget ) ]] || { echo "usage: scripts/family-identity-prod-names.sh [forget]" >&2; exit 2; }
+record="$HOME/.local/state/family-identity-prod-names"
+if [[ ${1:-} == forget ]]; then
+  rm -f -- "$record"
+  echo "this machine's record of the list is forgotten; the list itself is as it was"
+  exit 0
+fi
 # A name that the caller had exported would hand its new value to every program below.
-unset first second addresses address count listed state stored seen began anyway_typed ACCOUNT ID SECRET TOKEN cf_token cf_account CLOUDFLARE_API_TOKEN
+unset first second own was salt mine addresses address count listed state stored seen began anyway_typed ACCOUNT ID SECRET TOKEN cf_token cf_account CLOUDFLARE_API_TOKEN
 stop() { echo "$1" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 held() { (cd "$here/.." && terraform output -raw "$1" </dev/null); }
@@ -177,10 +186,47 @@ count=$(printf '%s' "$first" | names check) || exit 1
 first=$(printf '%s' "$first" | names lower)
 echo "addresses: $count"
 
+# The person who types has to be on the list. The first household takes the only place, so theirs goes up alone first.
+hashed() {
+  node -e '
+    const { createHash } = require("node:crypto");
+    let input = "";
+    process.stdin.on("data", (d) => (input += d)).on("end", () => {
+      for (const a of input.split(" ").filter(Boolean)) console.log(createHash("sha256").update(process.argv[1] + a).digest("hex"));
+    });
+  ' -- "$1"
+}
+again_forget='if that was a trial, or your address has changed, run `scripts/family-identity-prod-names.sh forget` first'
+if [[ -e "$record" ]]; then
+  was="" salt="" mine=""
+  read -r was salt mine <"$record" || true
+  [[ $was =~ ^[0-9]+$ && $salt =~ ^[0-9a-f]{32}$ && $mine =~ ^[0-9a-f]{64}$ ]] || stop "this machine's record of the list can't be read: nothing was put; $again_forget"
+  hashes=$(printf '%s' "$first" | hashed "$salt") || stop "the list could not be compared with the record: nothing was put"
+  [[ $'\n'"$hashes"$'\n' == *$'\n'"$mine"$'\n'* ]] || stop "your own address is not on this list: nothing was put; $again_forget"
+  echo "on the list now: $was; after this: $count"
+  ask "Type yes to put it: "
+  [[ "$line" == yes ]] || stop "yes was not typed: nothing was put"
+else
+  if ((count == 1)); then
+    own=$first
+  else
+    ask "Your own address, the one you sign in with (not shown): "
+    own=$(printf '%s' "$line" | names lower)
+    [[ -n "$own" && "$own" != *" "* && " $first " == *" $own "* ]] || stop "your own address is not on this list: nothing was put"
+  fi
+  [[ $state == absent ]] || echo "on the list now: not recorded on this machine; after this: $count"
+  salt=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(16).toString("hex"))') && mine=$(printf '%s' "$own" | hashed "$salt") ||
+    stop "no record could be made: nothing was put"
+  unset own
+fi
+unset line hashes
+
 wait_for_quiet
 unsure="$WORKER may or may not have the new list. Run this again"
 stored=$(printf '%s' "$first" | names put | call) || stop "$unsure"
 printf '%s' "$stored" | answer put >/dev/null || stop "$unsure"
+(umask 077 && mkdir -p "${record%/*}" && printf '%s %s %s\n' "$count" "$salt" "$mine" >"$record") ||
+  echo "this machine could not record the list: the next run asks for your address again" >&2
 look "$began"
 after=$seen
 echo "$WORKER's $NAME was $done_word"

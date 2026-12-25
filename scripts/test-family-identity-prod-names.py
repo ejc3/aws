@@ -130,7 +130,7 @@ def at_a_terminal(command, lines, **how):
             shown.extend(part)
 
     try:
-        for mark, line in zip((b"(not shown): ", b"The same again: "), lines):
+        for mark, line in zip((b"(not shown): ", b"The same again: ", b"sign in with (not shown): "), lines):
             read_to(mark)
             end = time.monotonic() + 30
             while termios.tcgetattr(slave)[3] & termios.ECHO:
@@ -154,16 +154,22 @@ def at_a_terminal(command, lines, **how):
 
 
 class Names(unittest.TestCase):
-    def run_script(self, typed=(ANN, BEN), again=None, answers=(ABSENT, STORED), gh={}, identities={}, broken=(), env={}, args=(), stdin=None, terminal=False):
+    def run_script(self, typed=(ANN, BEN), again=None, answers=(ABSENT, STORED), gh={}, identities={}, broken=(), env={}, args=(), stdin=None, terminal=False, own=None, record=None):
         line = typed if isinstance(typed, str) else " ".join(typed)
+        if own is None:
+            own = line.split()[0] if line.split() else ""
         if stdin is None:
-            stdin = f"{line}\n{line if again is None else again}\n"
+            stdin = f"{line}\n{line if again is None else again}\n" + ("yes\n" if record else f"{own}\n")
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "bin").mkdir()
             (tmp / "cwd").mkdir()
             (tmp / "home/.aws").mkdir(parents=True)
             (tmp / "home/.aws/config").write_text("[default]\ncli_history = enabled\n")
+            kept = tmp / "home/.local/state/family-identity-prod-names"
+            if record:
+                kept.parent.mkdir(parents=True)
+                kept.write_text(record)
             (tmp / "bin/sleep").write_text(HEAD)
             (tmp / "bin/sleep").chmod(0o755)
             for tool, text in (("curl", CURL), ("terraform", TERRAFORM), ("gh", GH), ("aws", AWS)):
@@ -190,6 +196,10 @@ class Names(unittest.TestCase):
             done.gh = [read(f"gh-{n}") for n in range(len(list(tmp.glob("gh-*"))))]
             done.aws = [json.loads(x) for x in read("aws-log").splitlines()]
             done.identities = json.loads(read("identities"))
+            done.record = kept.read_text() if kept.exists() else None
+            if done.record:
+                for address in line.lower().split():
+                    self.assertNotIn(address, done.record.lower(), "an address in the record")
             done.sleeps = [argv for tool, argv, _ in map(json.loads, read("seen").splitlines()) if tool == "sleep"]
             self.assertEqual(read("history"), "", "the CLI kept what it was sent")
             self.assertEqual(list((tmp / "cwd").iterdir()), [], "the script wrote a file")
@@ -248,7 +258,7 @@ class Names(unittest.TestCase):
         self.assertIn("SIGN_IN_NAMES was replaced\n", done.out)
 
     def test_the_last_line_needs_no_newline(self):
-        done = self.run_script(stdin=f"{ANN} {BEN}\n{ANN} {BEN}")
+        done = self.run_script(stdin=f"{ANN} {BEN}\n{ANN} {BEN}\n{ANN}")
         self.assertEqual(done.returncode, 0, done.err)
 
     def test_two_entries_that_differ(self):
@@ -341,10 +351,10 @@ class Names(unittest.TestCase):
         silent = {"*": [1, ""]}
         line = f"{ANN} {BEN}"
         for word in ("", "yes", "PUT-ANYWAY", "put-anyway please"):
-            done = self.run_script(gh=silent, stdin=f"{word}\n{line}\n{line}\n")
+            done = self.run_script(gh=silent, stdin=f"{word}\n{line}\n{line}\n{ANN}\n")
             self.nothing_put(done, "put-anyway was not typed")
         for answer in ([1, ""], [0, ""], [0, "<html>"]):
-            done = self.run_script(gh={"*": answer}, stdin=f"put-anyway\n{line}\n{line}\n")
+            done = self.run_script(gh={"*": answer}, stdin=f"put-anyway\n{line}\n{line}\n{ANN}\n")
             self.assertEqual(done.returncode, 0, (answer, done.err))
             self.assertEqual(len(self.puts(done)), 1)
             self.assertEqual(done.err.count("To go on all the same, type put-anyway: ") + done.err.count("GitHub didn't say"), 1)
@@ -353,10 +363,10 @@ class Names(unittest.TestCase):
             self.assertIn("The list was put, but it may get lost: look that /health says named: 2, and run this again", done.out)
             self.assertNotIn("in place", done.out)
         # GitHub falls silent while the addresses are typed
-        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\nput-anyway\n")
+        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\n{ANN}\nput-anyway\n")
         self.assertEqual(done.returncode, 0, done.err)
         self.assertEqual(len(self.puts(done)), 1)
-        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\nno\n")
+        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\n{ANN}\nno\n")
         self.nothing_put(done, "put-anyway was not typed")
 
     def test_a_release_during_the_put_asks_for_another_run(self):
@@ -404,6 +414,34 @@ class Names(unittest.TestCase):
             self.assertEqual(len(self.puts(done)), 1)
             self.assertIn("The list is in place.\n", done.out)
             self.assertTrue(done.err.endswith("Amazon: 2 failed, run this again.\n"), done.err)
+
+    def test_a_list_without_the_typers_own_address_is_not_put(self):
+        for own in ("", CAT, f"{ANN} {BEN}", "@example.com"):
+            done = self.run_script(own=own)
+            self.nothing_put(done, "your own address is not on this list")
+            self.assertEqual((done.aws, done.record), ([], None), own)
+
+    def test_the_owner_alone_then_everybody(self):
+        first = self.run_script((ANN,))
+        self.assertEqual(first.returncode, 0, first.err)
+        self.assertNotIn("sign in with", first.err)
+        self.assertRegex(first.record, r"\A1 [0-9a-f]{32} [0-9a-f]{64}\n\Z")
+        second = self.run_script((ANN, BEN, CAT), record=first.record, answers=(THERE, STORED))
+        self.assertEqual(second.returncode, 0, second.err)
+        self.assertIn("on the list now: 1; after this: 3\n", second.out)
+        self.assertTrue(second.record.startswith("3 "))
+        # without his own, or without the yes, nothing goes up and the record stays
+        done = self.run_script((BEN, CAT), record=first.record, answers=(THERE, STORED))
+        self.nothing_put(done, "your own address is not on this list")
+        self.assertEqual((done.aws, done.record), ([], first.record))
+        for word in ("", "y", "no"):
+            done = self.run_script((ANN, BEN), record=first.record, answers=(THERE, STORED), stdin=f"{ANN} {BEN}\n{ANN} {BEN}\n{word}\n")
+            self.nothing_put(done, "yes was not typed")
+        self.nothing_put(self.run_script(record="garbage\n"), "can't be read")
+
+    def test_forget_drops_the_record_and_nothing_else(self):
+        done = self.run_script(record="1 " + "a" * 32 + " " + "b" * 64 + "\n", args=("forget",))
+        self.assertEqual((done.returncode, done.record, done.calls, done.aws), (0, None, [], []), done.err)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)

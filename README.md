@@ -2449,6 +2449,10 @@ applied checkout, once the first release has deployed code.
 - The list goes in first, then Amazon is asked. If it says `Amazon: N failed, run this again`, the list is in place; run it
   again for the confirmations.
 - **Afterwards compare:** within minutes the service's `/health` says `named: N`. N is the number you typed.
+- **The first time, type your own address alone,** and make your household; whoever on the list makes one first takes the only
+  place, for good. Only then run it again with everybody's. This machine records how many were put and a salted hash of yours:
+  a list without your address is not put, and before one replaces another both counts are shown and `yes` is asked for. With no
+  record it asks for your own address. After a trial, or if your address changed: `scripts/family-identity-prod-names.sh forget`.
 - **To change the list,** run it again and type the whole new one: it replaces the old one, and those not yet confirmed are
   asked again.
 - A running or queued release of the key service is waited for, up to 15 minutes. If GitHub doesn't answer, the script goes on
