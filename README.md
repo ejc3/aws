@@ -2279,7 +2279,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
   - **on the wrapping key** of the first Region wraps and unwraps root keys. The key that people are found by, and the replica, stay shut;
   - **the number comes from the owner's approval.** The hand-out gives it to one restore and for 24 hours. After that it answers `number`: go on with a new pair and the next number;
   - **a number from 900001 on is a try of the way:** its session reaches the tables and the key and opens no copy, and its messages say so. No real restore ever has such a number. The first one is made right after E, with
-    only made-up people in production, and it's also the first step of a real restore. The lock that it writes stays there: note its name;
+    only made-up people in production, and it's also the first step of a real restore. **It has to show three things, before any restore begins:** that an old lock is read with the two fields named, that the same read without them is refused, and that both kinds of use, of a table and of the key, were told by the backup account's record. If one of those messages doesn't come, silence would later look like "nobody did it". The lock that it writes stays there: note its name;
   - **the new pair is opened only after the session's end,** which the message names. A stopped task's credentials last until then;
   - each use is told with its approval's number, also from the production account, and a refused try at once. A number that the owner has never seen is the alarm.
 
