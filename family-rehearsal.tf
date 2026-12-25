@@ -52,6 +52,25 @@ variable "family_rehearsal_copier_shut" {
     try(timecmp(shut.until, shut.from) > 0 && timecmp(shut.until, timeadd(shut.from, "30m")) <= 0, false)])
     error_message = "Two times in UTC, the second after the first and at most half an hour later."
   }
+  validation {
+    # A slip in the day, the month or the year.
+    condition = var.family_rehearsal == null ? length(var.family_rehearsal_copier_shut) == 0 : alltrue([for shut in var.family_rehearsal_copier_shut :
+    try(timecmp(shut.from, "${var.family_rehearsal.from}T00:00:00Z") >= 0 && timecmp(shut.until, "${var.family_rehearsal.until}T00:00:00Z") <= 0, false)])
+    error_message = "Each time lies in the days of the rehearsal itself."
+  }
+  validation {
+    condition = length(var.family_rehearsal_copier_shut) <= 4 && alltrue([for i, shut in var.family_rehearsal_copier_shut :
+    i == 0 ? true : try(timecmp(shut.from, timeadd(var.family_rehearsal_copier_shut[i - 1].until, "1h")) >= 0, false)])
+    error_message = "Four at most, in their order, with an hour between two: half an hour each is meant, and not a day of them."
+  }
+}
+
+# One that has passed can't be refused, or every later plan would fail. So the plan says it.
+check "family_rehearsal_copier_shut_lies_ahead" {
+  assert {
+    condition     = length(var.family_rehearsal_copier_shut) == 0 || anytrue([for shut in var.family_rehearsal_copier_shut : timecmp(shut.from, plantimestamp()) > 0])
+    error_message = "All times at which the rehearsal's copier is shut have passed. If a try is still to come, its time is missing or wrong."
+  }
 }
 
 locals {

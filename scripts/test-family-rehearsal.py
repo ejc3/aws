@@ -82,6 +82,39 @@ def condition_holds(op, key, expected, request):
 broker.condition_holds = condition_holds
 
 
+class ShutTests(unittest.TestCase):
+    """The times at which the copier is shut, planned with the two variables alone: a slip there would only show on the day of the try."""
+
+    TRY = {"from": "2027-01-06T15:00:30Z", "until": "2027-01-06T15:10:30Z"}
+
+    def plan(self, shut, days=("2026-12-30", "2027-01-27")):
+        text = (ROOT / "family-rehearsal.tf").read_text()
+        parts = [re.search(r"^%s \{\n.*?^\}\n" % re.escape(head), text, re.M | re.S)[0] for head in ('variable "family_rehearsal"', 'variable "family_rehearsal_copier_shut"', 'check "family_rehearsal_copier_shut_lies_ahead"')]
+        given = {"family_rehearsal_copier_shut": shut, **({"family_rehearsal": dict(zip(("from", "until"), days))} if days else {})}
+        with tempfile.TemporaryDirectory(prefix="family-rehearsal-shut-") as tmp:
+            Path(tmp, "main.tf").write_text("\n".join(parts) + 'output "times" {\n  value = length(var.family_rehearsal_copier_shut)\n}\n')
+            Path(tmp, "given.tfvars.json").write_text(json.dumps(given))
+            ran = subprocess.run(["terraform", "plan", "-input=false", "-no-color", "-lock=false", "-var-file=given.tfvars.json"], cwd=tmp, capture_output=True, text=True, timeout=60)
+        return ran.returncode == 0, ran.stdout + ran.stderr
+
+    def test_a_slip_in_a_time_is_refused(self):
+        at = lambda day, begin="15:00:30", end="15:10:30": {"from": f"{day}T{begin}Z", "until": f"{day}T{end}Z"}
+        good, _ = self.plan([at("2027-01-02", end="15:05:30"), self.TRY, at("2027-01-07")])
+        self.assertTrue(good)
+        self.assertTrue(self.plan([])[0])
+        for shut, says in (([at("2027-01-06", "15:10:30", "15:00:30")], "Two times in UTC"), ([at("2027-01-06", end="16:10:30")], "Two times in UTC"), ([{**self.TRY, "from": "2027-01-06 15:00"}], "Two times in UTC"),
+                           ([at("2026-01-06")], "in the days of the rehearsal"), ([at("2027-02-06")], "in the days of the rehearsal"),
+                           ([self.TRY, self.TRY], "Four at most"), ([self.TRY, at("2027-01-06", "15:30:00", "15:59:00")], "Four at most"), ([at(f"2027-01-0{day}") for day in range(1, 6)], "Four at most")):
+            good, text = self.plan(shut)
+            self.assertEqual((good, says in " ".join(text.split())), (False, True), (shut, text[-800:]))
+        self.assertFalse(self.plan([self.TRY], days=None)[0], "without a rehearsal there is nothing to shut")
+
+    def test_times_that_have_all_passed_are_said_and_stop_no_later_plan(self):
+        good, text = self.plan([{"from": "2026-01-06T15:00:30Z", "until": "2026-01-06T15:10:30Z"}], days=("2026-01-01", "2026-01-28"))
+        self.assertTrue(good)
+        self.assertIn("have passed", " ".join(text.split()))
+
+
 class PolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
