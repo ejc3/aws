@@ -103,6 +103,7 @@ def check(aws):
     """What is not as it has to be. Empty: the rehearsal's roles reach their own things and nothing else."""
     found, iam = things(aws), aws("iam", REGIONS[0])
     roles = {arn.rsplit("/", 1)[1].removeprefix(OURS): arn for kind, arn, ours in found if kind == "role" and ours}
+    # A fourth would be more than a surplus: the directory's settings name family-stage-rehearsal-no-mail as the role that sends its mail, and none goes out because there is none.
     if set(roles) != {"key-broker", "key-locks", "copier"}:
         return [f"the rehearsal's roles are {sorted(roles)}, and not the three"]
     for kind, least in (("table", 2), ("key", 1), ("bucket", 1), ("role", 1)):
