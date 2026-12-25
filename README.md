@@ -2259,7 +2259,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
   5. **The alarms on each use of the key** come with A, so they're on from the first copy.
 
   The copies from before the rules end by themselves on day 11.
-- **The plan of A:** 165 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
+- **The plan of A:** 168 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
   Family's accounts learn of the new parts. **Of C:** 3 to add, the service's sign-in and its one role with its policy.
 - **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
 - **Until C no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
@@ -6561,6 +6561,18 @@ aws ecs stop-task --cluster family-stage-restores --task <task>
 
 **The first line of the first practice run: does a terminal attach?** The task runs without any Linux capability, and AWS puts the terminal's own
 program into it. If none attaches, stop there: nothing else is accepted before that.
+
+**A restore's evidence** goes into a bucket of its own, `<name>-restore-evidence-<account>`, under `restore-evidence/<restore id>/`. It is confidential, so
+nothing in it is locked, no older version is kept, and AWS deletes each file about 14 days after it was made. The records of the runs stay for a year in theirs.
+
+| File | Who writes it |
+| --- | --- |
+| `for-gathering.json`, `evidence.json` | the key restore's task |
+| `family-list.json` | the task `<name>-restore-list` in Family's own account, which isn't built yet. Nobody reaches the database with `psql` |
+| `stated.json` | the person who restores, in the role `<name>-restore-person` |
+
+Only the key restore's task reads them, not even the person. Each is written once, so every upload says `--if-none-match '*'`. A list or a statement that was wrong is written
+again as `family-list-2.json` or `stated-2.json`.
 
 The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
 message. An exact revision is named: whoever names none gets the newest.
