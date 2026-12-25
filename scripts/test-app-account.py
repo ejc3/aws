@@ -221,8 +221,8 @@ class ProductionAccountTests(unittest.TestCase):
 
     def test_family_backup_only_uses_the_named_production_and_backup_accounts(self):
         source = (ROOT / "family-production-backup.tf").read_text()
-        for flag in ("family_backup_storage_enabled", "family_backup_ledger_enabled", "family_regional_rds_backup_enabled"):
-            self.assertRegex(source, rf"\b{flag}\s*=\s*false\b")
+        for flag, value in (("family_backup_storage_enabled", "true"), ("family_backup_ledger_enabled", "false"), ("family_regional_rds_backup_enabled", "false")):
+            self.assertRegex(source, rf"\b{flag}\s*=\s*{value}\b")
         for account in ("prod", "backup"):
             provider = block(f'provider "aws" {{\n  alias  = "family_{account}_recovery"', source)
             self.assertRegex(provider, r"\bregion\s*=\s*local\.family_recovery_region\b")
@@ -379,12 +379,31 @@ class EmailTests(unittest.TestCase):
         self.assertIn("zone_id         = var.dolphin_zone_id", sender)
         self.assertRegex(sender, r'from_local_part = "[a-z0-9.+-]+"')
 
+    def test_production_shares_that_sender_until_a_domain_of_its_own_is_chosen(self):
+        mail = (ROOT / "family-production-email.tf").read_text()
+        self.assertRegex(block('variable "family_production_sender"', mail), r"\n  default\s+= null\n")
+        sender = block("family_production_sender = {", mail)
+        for field in ("domain", "zone_id"):
+            self.assertRegex(sender, rf"{field}\s+= try\(var\.family_production_sender\.{field}, local\.family_email_sender\.{field}\)")
+        # Neither below staging's domain nor above it, and only with its own zone.
+        variable = block('variable "family_production_sender"', mail)
+        self.assertIn('endswith(".${try(var.family_production_sender.domain, "")}", ".${local.family_email_sender.domain}")', variable)
+        self.assertIn('endswith(".${local.family_email_sender.domain}", ".${try(var.family_production_sender.domain, "")}")', variable)
+        self.assertIn('endswith(".${var.family_production_sender.domain}", ".${self.name}")', block('data "cloudflare_zone" "family_production_sender"', mail))
+        # Staging owns the return address's records of the shared domain, and nobody those of another one.
+        self.assertRegex(sender, r"manage_mail_from_dns\s+= var\.family_production_sender != null")
+        # The identity and its DMARC record are of the same domain.
+        self.assertIn("merge(local.family_production_sender, {", block('module "family_prod_account"', PRODUCTION))
+        module = block('module "family_production_email"', mail)
+        self.assertRegex(module, r"sender_domain\s+= local\.family_production_sender\.domain")
+        self.assertRegex(module, r"zone_id\s+= local\.family_production_sender\.zone_id")
+
 
 
 class ProductionIngressTests(unittest.TestCase):
-    def test_family_production_connector_defaults_off_and_uses_the_reviewed_route(self):
+    def test_family_production_connector_is_on_and_uses_the_reviewed_route(self):
         ingress = (ROOT / "family-production-ingress.tf").read_text()
-        self.assertRegex(ingress, r"family_production_tunnel_enabled\s+= false")
+        self.assertRegex(ingress, r"family_production_tunnel_enabled\s+= true")
         self.assertRegex(ingress, r'family_production_api_host\s+= "family-api\.dolphin-labs\.dev"')
         module = block('module "family_prod_account"', PRODUCTION)
         self.assertRegex(module, r"aws\.app\s+= aws\.family_prod")

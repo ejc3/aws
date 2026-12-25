@@ -245,8 +245,9 @@ new copies among them, by a reviewed apply.
 
 It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
 
-Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days, and keeps the last
-whole daily set up to 20 days when no new one arrives. The watcher, every hour, looks with other code and another role
+Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days. Two sets it keeps longer, up to 20 days: the last
+whole one when no new one arrives, and the last one that was opened, until a newer one was ("Family recovery key", step 7). If it can't read which that is, it ends
+nothing younger than 20 days and fails, which is an alarm. The watcher, every hour, looks with other code and another role
 whether that happens, and compares its own listing with S3's inventory. Their alarms go to the staging account's
 `family-alerts` topic (`family-staging-alerts.tf`), so `family_staging_alerts_enabled` has to be on first.
 
@@ -370,13 +371,17 @@ which reads staging's records from the moment this is on and tells the owner of 
    rules: the same request allowed where it should be and refused where it shouldn't, and the message that followed. KEY-COPIES.md, "Each refusal is
    proved", has the list. For the key's end, use a key made for the test, never this one.
 5. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs. Only now does it seal copies to it.
-6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234'`, with the pull request that
-   has the run's results.
-   Stop the restore's task first: the check above runs again here, and AWS's record stays. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
-   results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
-7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days. After
-   8 days without an opening that was said, the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. If saying it fails, say it again soon: until it's
-   said, the release's statement is gone too. The 8 days begin anew when the rules go on again, so after a lift open a copy soon.
+6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234' <the restore's id>`, with the pull request that
+   says that it was the service's copy. Stop the restore's task first: the check above runs again here. The script goes by what the run wrote down itself, once and locked,
+   and by AWS's own record of that one approved session. **It counts only if the newest set was opened whole:** not if an older one was taken, a key was missing or nothing
+   opened. Until that is said, the identity service's release lets nobody but listed accounts sign in.
+7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
+   - **Each opening needs a restore's id of its own.** What a run wrote down can't be written over, so one that broke off needs a new id as well.
+   - **After 8 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 8 days begin anew when the
+     rules go on again, so after a lift open a copy soon.
+   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. So when an opening fails, there are more than 10 days to repair it, not about 3. When the rules
+     go on again, the script looks at that record anew, since others could write it meanwhile: a set stays named only if the run and AWS say that it was opened, and if it's there.
+   - If saying it fails, say it again soon: until it's said, the release's statement is gone too.
 
 An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
@@ -807,6 +812,23 @@ it back. The first switch stays on once the Worker is bound to the KV namespace 
 `terraform apply -replace='random_password.lights_mcp_prod_service[0]'`, then load `lights-mcp` and `lights` with
 `scripts/workers-prod-secrets.sh`; agents get errors between the two.
 
+### Lights package tracking: one site at a time
+
+The 17TRACK key (`lights/tracking-api-key`) goes to one of Lights' two sites, never both: the service has one webhook, and one
+site's deletion would delete the other's parcels. `scripts/lights-tracking-site.txt` says which, `staging` or `production`.
+`scripts/workers-stage-secrets.sh lights` and `scripts/workers-prod-secrets.sh lights` read it, refuse to load if it says
+anything else, and give the key only to that site.
+
+Move tracking to production at the public launch, not before, in this order:
+
+1. Change `scripts/lights-tracking-site.txt` to `production` by pull request.
+2. Delete the name from staging, which no load does: `wrangler secret delete LIGHTS_TRACKING_API_KEY --name lights-stage`, with
+   the wrangler version, account id and token that `scripts/workers-stage-secrets.sh` uses.
+3. After the site's deploy has finished, run `scripts/workers-prod-secrets.sh lights`.
+4. In 17TRACK's dashboard, point the webhook at `https://lights.dolphin-labs.dev/api/v1/track/hook`.
+5. Check `/api/health` on both sites: tracking is on in production and off in staging.
+6. Send one test update from the dashboard and see that production receives it.
+
 ### Family production sign-in email
 
 A1 owns the `family-prod` account. A4 provisions its SES sending identity in
@@ -843,18 +865,26 @@ notification path is confirmed. Keep public email sign-in gated until the
 delivery checks pass.
 
 After those infrastructure checks, the owner approves the W5 request and monitored contact, confirms
-that recipients request their messages and SES handles bounces and
-complaints, and handles any SES review questions. The jumpbox submits the
+that people ask for the codes they get, that notices go only to people who have an account or had one until then, and that SES
+handles bounces and complaints, and handles any SES review questions. The jumpbox submits the
 production-access request for `family-prod` in `us-west-1`. Use the approved
-contact, `TRANSACTIONAL` mail type and the Family website.
-[Family website](https://family.dolphin-labs.dev/)
+contact, `TRANSACTIONAL` mail type and a page of the Family website that opens without a sign-in and says what Family is.
+On 2026-12-25 the first page and `/about/` asked for one; [the support page](https://family.dolphin-labs.dev/support/) and the
+privacy page didn't.
 
-Use this description in the request or its follow-up.
+Use this description in the request or its follow-up. **Before it goes out, compare it with what Family sends that day** and with the privacy page's
+list of mails: all three say the same. Whoever asks the jumpbox to send it does that, and says so in the issue that asks,
+with a look at whether any mail invites somebody by then: the description says that none does. The website and the privacy page stand under the domain that the owner chose, and both open without a sign-in.
 
-> Family sends an eight-digit sign-in code when a person requests one in
-> the app. We use email for these transactional codes only. We do not send
-> newsletters or marketing or import mailing lists. We expect a few thousand
-> codes per month at first. Requests are rate-limited per email and network
+> Family is an app for households: a shared calendar, chores and lists. It
+> sends an eight-digit code when a person asks to sign in, and when they
+> confirm a change to their own account. If many codes are asked for one
+> address, it may send a longer code instead and hold the others back. It may
+> also email people about their own account or household where it matters, for
+> example when somebody asks to delete it. All of these are plain text and
+> transactional. We send no newsletters or marketing, we email no
+> invitations, and we import no mailing lists. We expect a few thousand
+> messages per month at first. Requests are rate-limited per email and network
 > address. Amazon SES suppresses addresses with qualifying hard bounces or
 > complaints. We monitor account-level bounce and complaint rates and pause
 > sending to investigate when they exceed our limits. Our privacy policy is
@@ -2072,6 +2102,12 @@ The same in the backup account, with a Telegram secret and a confirmation mail o
   and three DKIM records. One change in place, the parameter `/infra/family-prod`, where the app's stack reads its settings.
 - **For staging:** its identity, its DKIM and its return address don't change. The new DMARC record is for the sender domain that both share.
   It only asks for reports.
+- **With a domain of its own for production's mail,** set `family_production_sender` (the domain and its zone) in the same pull request. That choice
+  is the owner's and comes before this step: Amazon's approval, Apple's list of senders and what mail providers know of a sender hang on it.
+  Then 16 are added: production also makes the MX and SPF records of its return address, and staging's domain gets nothing. The zone has to be one
+  that this stack's Cloudflare token may write; a zone in another Cloudflare account needs a provider of its own first. Two more things by hand: the reports'
+  mailbox has to accept reports about the new domain (`<domain>._report._dmarc.<the mailbox's domain>`, TXT `v=DMARC1`), and the new sender is
+  registered with Apple, or people who hide their address there get no mail.
 - **It works when** the checks in "Family production sign-in email" pass: DKIM verified, both suppression reasons set, the two alarms on step
   1's topic.
 - **Only the owner:** the yes.
@@ -2371,6 +2407,80 @@ sent to an agent or written in a message.
 | 14, or before staging's limit on new connections if that comes first | let Terraform's Cloudflare token set rate limits on this zone | 5 minutes |
 | 14 | go through the launch list and say go | 30 minutes |
 | 15, later | say yes to the bigger sync server, about $20 a month more | 2 minutes |
+
+## Family production's key service
+
+`family-prod-identity.tf` prepares the first production step of Family's identity service, the Worker `family-identity`
+(dolphin-labs-hq/dolphin-labs#8192). Both of its switches are off, and with them off a plan shows no change. dolphin-labs
+releases the Worker's code. **The owner says yes to each step before it is applied.** "The same for every step", under "Family
+production: switching it on, in order", holds here too.
+
+**Values,** in `terraform.tfvars` on both jumpboxes. None has a default, and a plan with a switch on and one missing stops
+and names it.
+
+| Variable | What | Needed from |
+| --- | --- | --- |
+| `family_prod_identity_account_id` | the Worker's Cloudflare account. **Only this repository's own** (`cloudflare_account_id`): see below | step 1 |
+| `family_prod_identity_zone_id`, `family_prod_identity_domain` | the zone of the address, and its domain | step 1 |
+| `family_prod_identity_editor_permission_group_id` | the id of the permission group to edit one Worker, from `GET /accounts/<id>/tokens/permission_groups`. Its name has to begin `Individual Workers` and end in `Write`, `Editor` or `Edit` | step 1 |
+| `family_prod_identity_access_policy_ids` | the Access policies that say who passes the sign-in at the address: the one that admits the family's own people, as on staging (`cc_games_allowed`). Never one that lets everybody by | step 4 |
+| `family_prod_identity_workers_subdomain` | the account's workers.dev subdomain | step 1 |
+
+**Which account.** This is written for the shared account. If production gets a Cloudflare account of its own, the deploy
+token and the list of permission groups move into that account's small stack (#1687), this file takes the finished token from
+Secrets Manager, and that change is made before step 1. Until then another account id stops the plan.
+
+**The order.**
+
+1. **Apply with `family_prod_identity_enabled`.** It makes the Worker, empty, with workers.dev and previews off, and its deploy
+   token. dolphin-labs' `family-identity-prod` environment gets `FAMILY_IDENTITY_PROD_DEPLOY_TOKEN`, and it and
+   `family-identity-prod-look` get `FAMILY_IDENTITY_PROD_ACCOUNT_ID`, the look environment also
+   `FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN`. **Then try what the token may not do,** with any other Worker of the account:
+   `scripts/family-identity-prod-key.sh refused <name>`, where `<name>` is another site's stage Worker that nobody is using
+   (not Family's: if the token did reach further, that Worker is what it would touch). Listing that Worker's secrets and changing its settings
+   both have to be refused. If either isn't, turn the switch off again and ask.
+2. **The releaser releases the service's `issuer` stage** from dolphin-labs. The Worker now has code.
+3. **Make the signing key,** on a jumpbox, in the applied checkout: `scripts/family-identity-prod-key.sh`. It uses the
+   deploy token from Terraform's state, so no token is made, seen or typed for it. It puts the key into the Worker's secret
+   `AWS_FEDERATION_SIGNING_KEYS` and nowhere else, and Cloudflare's API doesn't show it again. It refuses if the secret is
+   there, or if it can't tell. If it says the Worker may or may not have the key, run it again.
+4. **Apply with `family_prod_identity_address_enabled`.** It adds `https://family-identity.<domain>`: all of the host behind
+   the Access sign-in, but `/aws-federation/.well-known/jwks.json` and `/aws-federation/.well-known/openid-configuration`.
+   Each of the two environments gets a service token of its own (`FAMILY_IDENTITY_PROD_ACCESS_CLIENT_ID` and `_SECRET`) and
+   `FAMILY_IDENTITY_PROD_ROUTED=yes`.
+5. **The releaser releases again.**
+6. **Give it the app-token key and the key that signs copies,** on a jumpbox, in the applied checkout, before the releases of
+   the stages `keys` and `copies`: `scripts/family-identity-prod-secrets.sh`. It puts `APP_TOKEN_KEY` and
+   `COPIES_SIGNING_KEY` (`family-prod-copies-1`) into the Worker, and a spare copies-signing key (`family-prod-copies-2`),
+   for use only after a restore, into the AWS secret `family-production/identity-spare-keys`, which step 1 makes empty.
+   **Keep the three public halves that it prints:** the restore program needs them. It refuses if the Worker has either
+   secret, if the spare's secret has a value, if a release is queued or running, or if it can't tell. The AWS CLI that stores
+   the spare reads no configuration or credentials file, and the script stops if its credentials don't work that way. If it
+   stops half way, or says that a release ran meanwhile, start over: `scripts/family-identity-prod-secrets.sh start-over`.
+   It takes the two secrets out of the Worker after you type `start-over family-identity`, **only while nothing has been
+   signed with these keys,** and refuses once the stage `keys` is released (the live Worker has `AWS_KMS_` settings) or if it
+   can't tell. It doesn't delete the spare: where there is one, it says the command that does. Then apply again and run the
+   script again. The spare lies in the same account as the jumpbox; if that account is lost, a new key is made after a
+   restore and the restore program built anew.
+
+Each service token lasts a year, and the deploy token ends on the date in the file (every plan warns in its last 60 days). Replace one, or the deploy token, with `terraform apply -replace=...` (the file names the
+addresses).
+
+**What can't be undone.**
+
+- The Worker's name. Another name is another Worker, and the key does not move to it.
+- The address, once AWS trusts it: AWS knows the issuer by `https://family-identity.<domain>/aws-federation`.
+
+**Taking it back.** The Worker, the host's Access application and the custom domain have `prevent_destroy`, so turning a
+switch off by itself makes the plan fail.
+
+- **The address** (before AWS trusts it), in one reviewed change: remove `prevent_destroy` from the host's application and the
+  custom domain and turn the second switch off.
+- **The Worker, only before the service's stage `keys`** and after the address, in one reviewed change: remove its
+  `prevent_destroy` and that of the spare key's secret, and turn the first switch off. The apply deletes the Worker with
+  everything it holds, and the spare key.
+- **From stage `keys` on the Worker is never deleted.** Its storage is the directory of every account, household and wrapped
+  key. To stop the service, a release shuts it.
 
 ## Family production backup and recovery
 
@@ -5330,6 +5440,12 @@ aws secretsmanager put-secret-value --region us-west-1 --secret-id alerts/telegr
 
 Until the secret has a value, the function does nothing. Its own failures (`alert-telegram-errors`) still reach the
 email.
+
+### Family production's changes at Cloudflare
+
+`family-prod-change-watch.tf` tells the owner, by mail and Telegram, of changes to Family production at Cloudflare that
+are not a release. It is on (`family_prod_change_watch_enabled`). The file's header has what it watches, what to do at
+the first apply, and the drill to run on staging.
 
 ### Family staging's alarms
 
