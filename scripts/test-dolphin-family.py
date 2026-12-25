@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""dolphin-family.tf: the deploy token has exactly Workers Scripts Write, D1 Write and Account Settings Read, reaches
-only a main-only GitHub environment and administrators, and never a dev box; runner-app.tf serves the repository behind
-its own token gate, starting closed."""
+"""dolphin-family.tf: no deploy token, and nothing that holds or hands one out; the GitHub environment stays main-only;
+runner-app.tf serves the repository behind its own token gate, starting closed."""
 import re
 import unittest
 from pathlib import Path
@@ -22,29 +21,19 @@ def block(kind, name, text=TF):
     return m.group(1)
 
 
-class DeployTokenTests(unittest.TestCase):
-    def test_token_is_minted_with_exactly_the_three_permissions_on_the_account(self):
-        tok = block("cloudflare_account_token", "dolphin_family_deploy")
-        self.assertIn("provider   = cloudflare.token_minter", tok)
-        self.assertEqual(re.findall(r"\{ id = local\.([a-z0-9_]+) \}", tok), ["workers_scripts_write", "d1_write", "account_settings_read"])
-        self.assertIn('"com.cloudflare.api.account.${var.cloudflare_account_id}" = "*"', tok)
+class DeployEnvironmentTests(unittest.TestCase):
+    def test_no_deploy_token_and_nothing_that_holds_or_hands_one_out(self):
+        self.assertEqual(sorted(re.findall(r'^resource "([a-z0-9_]+)"', TF, re.M)),
+                         ["github_actions_environment_variable", "github_repository_environment",
+                          "github_repository_environment_deployment_policy"])
+        for path in ROOT.glob("*.tf"):
+            self.assertNotRegex(path.read_text(), r"dolphin_family_(deploy|cloudflare_token)|dolphin-family[-/]deploy", path.name)
 
-    def test_no_dev_box_can_read_the_deploy_token(self):
-        pol = block("aws_secretsmanager_secret_policy", "dolphin_family_deploy_token")
-        self.assertIn('"aws:PrincipalArn" = local.games_mp_admin_principals }', pol)
-        self.assertNotIn("dev_server", code(TF))
-        self.assertNotIn("nextjs_dev", code(TF))
-        self.assertNotRegex(code(TF), r'resource "aws_iam_')
-
-    def test_environment_admits_main_only_and_holds_the_token(self):
+    def test_environment_admits_main_only(self):
         env = block("github_repository_environment", "dolphin_family")
         self.assertIn("protected_branches     = false", env)
         self.assertIn("custom_branch_policies = true", env)
         self.assertIn('branch_pattern = "main"', block("github_repository_environment_deployment_policy", "dolphin_family_main"))
-        sec = block("github_actions_environment_secret", "dolphin_family_cloudflare_token")
-        self.assertIn('secret_name     = "CLOUDFLARE_API_TOKEN"', sec)
-        self.assertIn("cloudflare_account_token.dolphin_family_deploy.value", sec)
-        self.assertNotRegex(code(TF), r'resource "github_actions_secret"')  # never repository-wide
 
 
 class RunnerTests(unittest.TestCase):
