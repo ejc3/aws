@@ -13,7 +13,8 @@
 # 4. THE OWNER signs in once with each key, on the device that is used later, and chooses each of the three roles, with made-up copies alone. Each key: one that was put there by
 #    somebody else would show as one too many, or in place of one that doesn't work. Not in a private window, where security keys don't work. Mending is still easy now.
 # 5. keys, rule_on and attach together, and attach = false in the next change. Before that the daily look has been seen to reach the owner's phone. From then on nobody changes the user or the three roles, this repository included, and the plan refuses the rule without the keys.
-#    Not while a rehearsal is tried (family-rehearsal.tf), which changes one of the roles when it comes and when it goes: the plan refuses that as well.
+#    If a rehearsal is tried at that time (family-rehearsal.tf), rule_with_a_rehearsal = true with it. The rule keeps the roles as they are, and a rehearsal changes one of them when it comes and
+#    when it goes, not during a run. So it ends in three applies, as with the recovery key's rules: rule_on = false; then tried = false; then rule_on = true, with rule_with_a_rehearsal = false.
 # 6. THE OWNER signs in once more with EACH key, now that the rule is on, and with the password they set. From now on nobody can have changed either. If one doesn't let them in, the
 #    rule comes off and it begins anew. And the three roles once more: choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
 #    61 minutes after the sign-in a role can't be chosen any more.
@@ -53,6 +54,8 @@ locals {
       uncertified     = []
       rule_on         = false
       attach          = false # true in the change that sets rule_on, and false again in the next
+      # Whether a rehearsal is tried at the time the rule goes on. The rule keeps what it added, and a plan that changes only one of the two is refused.
+      rule_with_a_rehearsal = false
     }
   }
   # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
@@ -86,8 +89,8 @@ resource "terraform_data" "family_owner_gate" {
   for_each = { for env, owner in local.family_owner_looked : env => owner if owner.rule_on }
   lifecycle {
     precondition {
-      condition     = !contains(keys(local.family_rehearsal_tried), each.key)
-      error_message = "The rule on the owner's sign-in keeps the restores' roles as they are, and a rehearsal that is tried changes one when it comes and when it goes. So one of the two: rule_on = false, or tried = false first."
+      condition     = each.value.rule_with_a_rehearsal == contains(keys(local.family_rehearsal_tried), each.key)
+      error_message = "The rule on the owner's sign-in keeps the restores' roles as they are, and a rehearsal that is tried changes one when it comes and when it goes. So rule_with_a_rehearsal is as tried is, and a rehearsal comes or goes in three applies: rule_on = false, then tried, then rule_on = true again."
     }
   }
 }
