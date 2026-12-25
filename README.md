@@ -341,7 +341,7 @@ terraform output -json family_recovery_key | python3 scripts/family-recovery-key
 ```
 
 It says "on" only after its own look: both rules on the account as reviewed, and the one on who may start a restore too (`family-restore-rules.tf`, which is therefore on first),
-the check above clear, two harmless changes refused by AWS before that check and after it, and no entry in
+the check above clear, three changes that change nothing refused by AWS before that check and after it, and no entry in
 the two tables that no function wrote or that is later than now. It counts from that moment, so each program is accepted anew afterwards. Whenever the
 rules go on or off, the apply itself makes both statements unreadable, so none is ever left over. If anything can't be seen, nothing is said, and
 nothing real is handed out. An alarm tells every hour of a missing or wrong statement, and another one of rules that are off.
@@ -2511,7 +2511,7 @@ through only what is named, and nothing of the container service is.
 4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with `family-<env>-recovery-approver` and
    `-handout` as `publishers`, and `family_restore_records` with the buckets of the copies and of the records. The security
    trail then keeps each read and write there.
-5. Run the check of the recovery key again, and each time the rule goes back on. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
+5. Run the check of the recovery key again, and each time the rule goes back on. It compares the restores' four roles with the reviewed ones. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
    that somebody made while the rule was off, and which would go on.
 6. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
    exact revision.
