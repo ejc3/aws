@@ -9,7 +9,7 @@ import types
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from made_up import Account, NOW  # noqa: E402
+from made_up import Account, approver, NOW  # noqa: E402
 import phone  # noqa: E402
 
 TOPIC = "arn:aws:sns:us-west-1:111122223333:family-stage-restore-uses"
@@ -30,6 +30,15 @@ class PhoneTests(unittest.TestCase):
         account.ask(account.approve())
         account.ask("ABCDEFGW")
         return account.messages
+
+    def test_every_first_line_of_the_two_functions_is_known(self):
+        """Another one would reach the phone as "something came that can't be read here", without the code."""
+        for purpose in approver.PURPOSES:
+            begins = approver.headline(purpose, {"environment": "stage"})
+            message = f"{begins}: approve this only if every line matches the screen.\nCODE: ABCD2345"
+            self.assertEqual(self.told(message), message, purpose)
+            self.assertIn("came too late", self.told(message, now=NOW + 3600))
+        self.assertNotIn("ABCD2345", self.told("Family recovery key (stage), something else: x\nCODE: ABCD2345"))
 
     def test_what_the_two_functions_say_goes_on_as_it_is_and_is_never_logged(self):
         said = self.messages()
