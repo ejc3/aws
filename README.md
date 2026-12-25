@@ -445,10 +445,11 @@ role can then be taken from an administration machine as well, until a time that
 
 1. A reviewed change sets `by_hand = { until = "<UTC, to the minute>", in = "#<its own number>" }` for the environment in `family-recovery-key.tf`. Apply it at most two hours before that time: earlier or later it opens nothing.
    **The plan shows two changes in place,** both on `family-<env>-key-copies-restore`: who may take it, and what it may do. Anything else stops it. Announce it first (`scripts/family-announce.sh`).
-2. On an administration machine, with the management account's role: `aws sts assume-role --role-arn <that role> --role-session-name by-hand --duration-seconds 3600`. Only this name is let in. The session stays in that
+2. On an administration machine, with the management account's role: `aws sts assume-role --role-arn <that role> --role-session-name by-hand --duration-seconds 3600`, **less than an hour before that time.** Only this name is let in. The session stays in that
    window's environment and goes to no other machine and into no file. Then the program that reads one copy (dolphin-labs `services/identity/restore/open-once.ts`).
 3. **The owner is told twice,** within minutes: that the role was taken, and that the key was used. If a message doesn't come, that's a fault to mend before anybody real is let in.
-4. **It ends by itself:** from that time on nobody can take the role so, and a session that is still open can do nothing any more. The next apply takes the way in out.
+4. **It ends by itself:** from that time on nobody can take the role so, and a session that is still open can do nothing any more. The next apply takes the way in out. **See it once:** right after that time run the program again in the same
+   window. AWS has to refuse it at the listing. Then `unset` the credentials. **To end it sooner,** a reviewed change sets the time to one that has just passed. Never take the setting out before the time: the refusal goes with it, and an open session would go on.
 5. An hour after that time or later, a second change sets `by_hand = null`. Then look, and write down with the date: `scripts/family-recovery-key-check.py` finds both texts to be the reviewed ones and no grant on the key; step 2
    once more is refused; and the trail of the key's uses since it was made shows the uses of step 2 and no other. **If anything differs:** a new key, before anybody real is let in.
 
