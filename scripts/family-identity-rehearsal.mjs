@@ -17,8 +17,8 @@ const ISSUER = "https://family-identity-rehearsal.dolphin-labs.dev/aws-federatio
 const ACCOUNT = "12ea67fb7ced068de03f35c22688e436";
 const OWN = "family-rehearsal/identity";
 const FILL = "family-rehearsal/fill";
-/** So many restores are tried, and each needs a signing key that was never used. */
-export const RESTORES = 3;
+/** Each restore needs a signing key that was never used. Four or five are planned with their repeats, and `make` draws only once. */
+export const RESTORES = 8;
 
 // The CLI opens /dev/stdin by name, which Linux allows on a pipe and not on the socket Node gives a child: `cat` makes the pipe.
 const cli = (args, { input = "", env = {} } = {}) =>

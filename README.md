@@ -664,7 +664,7 @@ there, so it stands filled for 8 days before a restore is tried.
 5. The workflow runs again: the two documents answer, everything else is behind Access. It also compares the public halves with staging's.
 6. `family-rehearsal.tf`, as it says there: AWS reads the two documents when it makes the provider.
 
-**During a restore:** `node scripts/family-identity-rehearsal.mjs next 1` (2 and 3 for the later ones), beside the deploy that closes the directory. Each restore
+**During a restore:** `node scripts/family-identity-rehearsal.mjs next 1` (2 to 8 for the later ones), beside the deploy that closes the directory. Each restore
 has a signing key of its own that lay ready, since a used one is never used again.
 
 **The end, in this order:** AWS's sign-in goes first (`family-rehearsal.tf`, "no-sign-in"), so that whoever gets hold of the address could sign in nowhere. Then
