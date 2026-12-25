@@ -418,8 +418,31 @@ one call, `ses:SendEmail`, from the one address that Family's API sends from tod
 takes the role with the federation token it already has for its key and its locks, so there is no credential to place.
 
 1. Apply it any time after the key broker. It adds a role and its policy, and changes nothing that exists.
-2. Give the service the `family_identity_mail` output: `AWS_MAIL_ROLE_ARN`, `AWS_MAIL_REGION` and `MAIL_FROM` in
+2. Give the service the `family_identity_mail` output: `AWS_MAIL_ROLE_ARN`, `AWS_MAIL_REGION`, `MAIL_FROM` and `AWS_MAIL_SET` in
    `services/identity/wrangler.jsonc`, by a pull request in dolphin-labs. Until then it sends nothing.
+
+**It mails Family's test inbox and nobody else** (`family-stage-test-inbox.tf`), and only with the configuration set `family-stage-identity`.
+Each plan asks AWS's policy simulator: that inbox yes; a stranger, both together, nobody stated and another set no. An alarm tells of the
+first complaint and of two bounces in an hour.
+
+**The set's sending is made off, and no apply turns it on or off.** Only the role `family-stage-identity-mail-switch` does, for the owner's
+session on the dev box. With `ACCOUNT` as the Family staging account's id:
+
+```bash
+switch() {  # on, off or nothing: how it stands
+  creds=$(aws sts assume-role --role-arn "arn:aws:iam::${ACCOUNT}:role/family-stage-identity-mail-switch" --role-session-name mail-switch \
+    --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text) || return 1
+  ( read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN <<<"$creds"
+    export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION=us-west-1
+    case "$1" in
+      on) aws sesv2 put-configuration-set-sending-options --configuration-set-name family-stage-identity --sending-enabled ;;
+      off) aws sesv2 put-configuration-set-sending-options --configuration-set-name family-stage-identity --no-sending-enabled ;;
+    esac
+    aws sesv2 get-configuration-set --configuration-set-name family-stage-identity --query SendingOptions.SendingEnabled )
+}
+```
+
+Off, SES refuses each of these mails within seconds, codes to sign in with included. What the service owes waits there, up to 14 days.
 
 ### Family web staging
 

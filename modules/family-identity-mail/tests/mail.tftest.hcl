@@ -55,6 +55,48 @@ run "with_a_configuration_set_a_right_on_both_and_still_one_address" {
   }
 }
 
+run "to_one_domain_alone_and_with_the_set" {
+  command = plan
+  variables {
+    configuration_set_arn = "arn:aws:ses:us-west-1:111122223333:configuration-set/example"
+    only_to               = "test.example.com"
+  }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.mail.policy).Statement == jsondecode(jsonencode([
+      {
+        Sid      = "SendFromTheOneAddress", Effect = "Allow", Action = "ses:SendEmail"
+        Resource = ["arn:aws:ses:us-west-1:111122223333:identity/mail.example.com", "arn:aws:ses:us-west-1:111122223333:configuration-set/example"]
+        Condition = {
+          StringEquals              = { "ses:FromAddress" = "sign-in@mail.example.com" }
+          "ForAllValues:StringLike" = { "ses:Recipients" = "*@test.example.com" }
+          Null                      = { "ses:Recipients" = "false" }
+        }
+      },
+      { Sid = "NothingElse", Effect = "Deny", NotAction = "ses:SendEmail", Resource = "*" },
+      {
+        Sid       = "NobodyElse", Effect = "Deny", Action = "ses:SendEmail", Resource = "*"
+        Condition = { "ForAnyValue:StringNotLike" = { "ses:Recipients" = "*@test.example.com" } }
+      },
+    ]))
+    error_message = "Only to that domain, never without a recipient, and anybody else is refused expressly."
+  }
+}
+
+run "one_domain_needs_the_set" {
+  command = plan
+  variables { only_to = "test.example.com" }
+  expect_failures = [var.only_to]
+}
+
+run "any_domain_is_refused" {
+  command = plan
+  variables {
+    configuration_set_arn = "arn:aws:ses:us-west-1:111122223333:configuration-set/example"
+    only_to               = "*.example.com"
+  }
+  expect_failures = [var.only_to]
+}
+
 run "any_configuration_set_is_refused" {
   command = plan
   variables { configuration_set_arn = "arn:aws:ses:us-west-1:111122223333:configuration-set/*" }
