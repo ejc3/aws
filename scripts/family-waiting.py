@@ -3,7 +3,7 @@
 CloudWatch's alarms speak once when they begin. A case that waits for a person needs more than that, so this looks every hour and tells the owner,
 by the way of Family's other outside alarms (mail and Telegram):
   - once a day, as long as anything is on: how many cases wait, by which day somebody has to decide, and which alarms are still on;
-  - within the hour, when there are more cases than at the last look, or more that were asked for again, when the day has come nearer than was told, or when a number says something new or stops coming: the job has
+  - within the hour, when there are more cases than at the last look, or more that were asked for again, when the last day by which somebody has to decide is two days away, when the day has come nearer than was told, or when a number says something new or stops coming: the job has
     stopped, something is overdue, or the directory's mails don't go out.
 What was told stands in one parameter. A run that fails is made up for by the next, and a parameter that can't be read means told again,
 in every run until it can be, and never kept quiet. A number that stops twice in a day is told once.
@@ -63,6 +63,7 @@ ALWAYS = {
 LINE = "line"  # when the newest line with numbers came
 LASTING = (GONE,)  # of a day ago at most, and it isn't there while the mails are off
 STREAM = "directory"
+LAST_DAYS = 2  # so many days before the last one it calls anew, whatever was told before
 STILL = 24 * 3600  # seconds without a run of the job to its end
 RECENT = datetime.timedelta(minutes=15)
 DAY = datetime.timedelta(days=1)
@@ -145,6 +146,8 @@ def of_the_numbers(found, now, job):
         counts["cases"] = cases = math.ceil(fresh[WAITING][1])
         if cases > 0:
             lines["cases"] = f"{cases} {'case waits' if cases == 1 else 'cases wait'} for a person. {by_when(day, now)}"
+            if day is not None and day <= now.astimezone(UTC).date() + datetime.timedelta(days=LAST_DAYS):
+                lines["last days"] = f"The last day for that is {'over' if day < now.astimezone(UTC).date() else 'near'}. A deletion that waits for a word needs one before then: please don't leave it."
             if day is None:
                 lines["no day"] = ""  # nothing to add to that line, but new if a day was there before
     if AGAIN in fresh:

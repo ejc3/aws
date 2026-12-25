@@ -172,6 +172,18 @@ class WaitingTests(unittest.TestCase):
     def test_how_many_locks_are_wrong_is_said(self):
         self.assertIn("3 of them aren't as they should be in the two tables", run({**WELL, "LocksWrong": 3})[0][0][1])
 
+    def test_two_days_before_the_last_one_it_calls_anew(self):
+        memory, came = Memory(), []
+        last = (DAILY + hours(24 * 5)).date()
+        for hour in range(24 * 6):
+            now = DAILY + hours(hour)
+            sent = run({**WELL, "EndingWaiting": 1, "EndingDecideDays": (last - now.date()).days}, now=now, memory=memory)[0]
+            came += [(hour, "The last day for that is near" in sent[0][1], "is over" in sent[0][1])] if sent else []
+        near = min(hour for hour in range(24 * 6) if (last - (DAILY + hours(hour)).date()).days == 2)
+        self.assertEqual(came, sorted([(24 * day, 24 * day >= near, False) for day in range(6)] + [(near, True, False)]))
+        self.assertIn("The last day for that is over", run({**WELL, "EndingWaiting": 1, "EndingDecideDays": -1})[0][0][1])
+        self.assertNotIn("The last day for that", run({**WELL, "EndingWaiting": 0, "EndingDecideDays": 1}, event={"test": True})[0][0][1])
+
     def test_a_run_that_fails_is_made_up_for(self):
         for wrong in ({"sends": False}, {}):
             memory, values = told(DAILY - hours(24), cases=2, about=["cases"]), {**WELL, "EndingWaiting": 2}
