@@ -193,6 +193,7 @@ class Together(unittest.TestCase):
             'join("; ", module.family_recovery_key_prod["prod"].recovery_key.loosened) == "a machine approves and starts a restore; a trial doesn\'t wait a day; the commit of an accepted program is only stated"',
             'module.family_recovery_key_prod["prod"].recovery_key.code_to == "message" && module.family_recovery_key_prod["prod"].recovery_key.shows_code == "no" && module.family_recovery_key_prod["prod"].recovery_key.trial_waits == "0"',
             "length(output.made.people) == 0",
+            'output.family_key_copies_prod.bucket == "family-prod-key-copies-%s" && output.family_key_copies_prod.log_group == "/family/family-prod-key-copies" && output.family_key_copies_prod.role_arn == null' % BACKUP,
         ), sign_in__code_mailbox="true", **self.TEST_PHASE)
         self.assertTrue(good, says[-3000:])
         self.assertFalse([one for one in self.added(says) if "owner_sign_in" in one or "family_owner_look" in one or "copier" in one or "task_definition" in one or "policy_attachment.rule" in one])
