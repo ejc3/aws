@@ -28,6 +28,7 @@ WAITING, DAYS, RAN, MAILS = "EndingWaiting", "EndingDecideDays", "EndingRunSecon
 BROKEN, STOPPED, LATE, GONE = "EndingBroken", "EndingStopped", "EndingLate", "EndingUnreachedGone"
 HELD, MAILS_LATE = "MailsNoContact", "MailsLate"
 LACKING, WRONG = "LocksLacking", "LocksWrong"
+ASKED, WOULD = "EndingAsked", "EndingWould"  # in place of all the job's own, as long as it is off: what it would carry out one day, and what of that is due
 # What else calls for a person: from which value on, and what is said then.
 OTHERS = {
     BROKEN: (1, "Something that was promised to be deleted wasn't deleted in time. A person has to look why."),
@@ -67,7 +68,7 @@ def numbers_of(message):
     """The numbers in one line, by the names that are known here, or None if it doesn't say how the job and the mails stand."""
     try:
         given = json.loads(message)["ending"]
-        return {name: given[name] for name in (DAYS, *OTHERS, WAITING, RAN, MAILS)
+        return {name: given[name] for name in (DAYS, *OTHERS, WAITING, RAN, MAILS, ASKED, WOULD)
                 if type(given.get(name)) in (int, float) and abs(given[name]) < 1e9 and (given[name] >= 0 or name == DAYS)}
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
@@ -118,7 +119,12 @@ def of_the_numbers(found, now, job):
         lines["no line"] = "The directory hasn't said for 15 minutes how its deletions and its mails stand. How many cases wait isn't known, and that doesn't mean none."
     else:
         runs = any(name in fresh for name in OF_THE_JOB)
-        if job or runs:
+        if ASKED in fresh and not runs:
+            if job:
+                lines["job off"] = "The job that carries out deletions is switched off, and it has to run there."
+            if max(fresh[ASKED][1], fresh.get(WOULD, (None, 0))[1]) > 0:
+                lines["asked while off"] = f"{math.ceil(fresh[ASKED][1])} deletions or leavings were asked for while the job that carries them out is off. Already due: {math.ceil(fresh.get(WOULD, (None, 0))[1])}."
+        elif job or runs:
             lines.update({f"no {name}": says for name, says in OF_THE_JOB.items() if name not in fresh})
         if runs and not job:  # or it could be switched off later by mistake, and nobody would hear it
             lines["not expected"] = "The job that carries out deletions runs there, and the setting that expects it is still off (job in family-outside-waiting.tf)."

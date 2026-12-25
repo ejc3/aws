@@ -235,6 +235,21 @@ class WaitingTests(unittest.TestCase):
         self.assertIn("The job that carries out deletions runs there, and the setting that expects it is still off", said)
         self.assertNotIn("isn't known", said)
 
+    def test_what_was_asked_for_while_the_job_is_off(self):
+        """Two numbers in place of the job's own, as dolphin-labs writes them from January 7 on."""
+        off = lambda asked, would, **more: {**MAILS, **LOCKS, "EndingAsked": asked, "EndingWould": would, **more}
+        quiet = ({**SITE, "job": False},)
+        self.assertEqual(run(off(0, 0), sites=quiet), ([], True))
+        said = run(off(2, 1), sites=quiet)[0][0][1]
+        self.assertIn("2 deletions or leavings were asked for while the job that carries them out is off. Already due: 1.", said)
+        self.assertNotIn("isn't known", said)
+        said = run(off(0, 0))[0][0][1]  # where it has to run
+        self.assertIn("The job that carries out deletions is switched off, and it has to run there.", said)
+        self.assertNotIn("isn't known", said)
+        # the job's own numbers beside them: it runs, so they count
+        self.assertIn("still runs isn't known", run(off(0, 0, EndingWaiting=0), sites=quiet)[0][0][1])
+        self.assertEqual(run({**WELL, "example": 5, "EndingExample": 1})[0], [], "a name that nobody knows here changes nothing")
+
     def test_a_fault_that_was_said_and_then_nothing_is_still_told(self):
         for since in (WELL, {k: v for k, v in WELL.items() if k not in MAILS} | {"MailsOn": 0}):  # also if the mails went off since
             said = run({**since, "EndingUnreachedGone": (1, 13 * 60)})[0][0][1]
