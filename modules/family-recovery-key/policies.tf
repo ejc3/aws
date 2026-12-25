@@ -214,12 +214,29 @@ locals {
   rehearsal_actions = var.rehearsal == null ? [] : ["dynamodb:GetItem", "dynamodb:PutItem", "kms:Encrypt", "logs:FilterLogEvents", "logs:GetLogEvents"]
   rehearsal_keys    = var.rehearsal == null ? [] : [var.rehearsal.sealing_key, var.rehearsal.wrapping_key]
   rehearsal_bucket  = "arn:aws:s3:::${try(var.rehearsal.bucket, "")}"
-  rehearsal_allows = [for statement in [
+  rehearsal_allows_for = { for names in ["lr*", "lr@PAIR@_*"] : names => [for statement in [
     { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.rehearsal_bucket },
     { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.rehearsal_bucket}/copies/*" },
     { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${try(var.rehearsal.log_group, "")}:*" },
     { Effect = "Allow", Action = "kms:Decrypt", Resource = try(var.rehearsal.sealing_key, "") },
-    { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = try(var.rehearsal.lock_tables, []) },
+    # As a real restore will be held to it: the approved new pair's own locks whole, whose names begin with lr and its number, and of every other lock only whether it was wiped. A condition on the names or the fields is also true
+    # of a request that has none, so each says beside it that there have to be some; and a request that names no field gets the whole row, which AWS calls ALL_ATTRIBUTES in Select.
+    {
+      Effect    = "Allow"
+      Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      Resource  = try(var.rehearsal.lock_tables, [])
+      Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = names }, Null = { "dynamodb:LeadingKeys" = "false" } }
+    },
+    {
+      Effect   = "Allow"
+      Action   = "dynamodb:GetItem"
+      Resource = try(var.rehearsal.lock_tables, [])
+      Condition = {
+        StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        Null                        = { "dynamodb:Attributes" = "false" }
+      }
+    },
     {
       Effect   = "Allow"
       Action   = ["kms:Decrypt", "kms:Encrypt"]
@@ -227,10 +244,10 @@ locals {
       # as modules/family-key-broker has it for the service itself: root keys only, and nothing else said with them
       Condition = { StringLike = { "kms:EncryptionContext:dolphin-identity" = "root/*" }, "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = ["dolphin-identity"] } }
     },
-  ] : statement if var.rehearsal != null]
+  ] : statement if var.rehearsal != null] }
   practice_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(local.practice_allows, local.rehearsal_allows, [{ Effect = "Deny", NotAction = concat(local.practice_actions, local.rehearsal_actions), Resource = "*" }],
+    Statement = concat(local.practice_allows, local.rehearsal_allows_for["lr*"], [{ Effect = "Deny", NotAction = concat(local.practice_actions, local.rehearsal_actions), Resource = "*" }],
       [for statement in [
         { Effect = "Deny", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], NotResource = try(var.rehearsal.lock_tables, []) },
         { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], NotResource = concat([local.practice_key_arn], local.rehearsal_keys) },
@@ -255,7 +272,7 @@ locals {
 
   # What one hand-out carries, by the approval's purpose: less than the role may, only from the restores' own network, and until
   # @END@, which the function puts in. AWS takes at most 2,048 characters. A purpose without a file here gets no session.
-  # For a whole restore it also puts in @PAIR@, the new pair's number from the approval, so that no lock of another pair can be written. "way" isn't a purpose: it's what "restore" gets for a number from 900001 on, which is
+  # For a whole restore and a rehearsal it also puts in @PAIR@, the new pair's number from the approval, so that no lock of another pair can be written. "way" isn't a purpose: it's what "restore" gets for a number from 900001 on, which is
   # a try of the way to the tables and the wrapping key, and opens no copy.
   session_ends = [
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = "@END@" } } },
@@ -272,7 +289,7 @@ locals {
     restore = jsonencode({ Version = "2012-10-17", Statement = concat(local.trial_allows, local.serves_allows, local.session_ends) })
     way     = jsonencode({ Version = "2012-10-17", Statement = concat(local.serves_allows, local.session_ends) })
     }, var.rehearsal == null ? {} : {
-    rehearsal = jsonencode({ Version = "2012-10-17", Statement = concat(local.rehearsal_allows, local.session_ends) })
+    rehearsal = jsonencode({ Version = "2012-10-17", Statement = concat(local.rehearsal_allows_for["lr@PAIR@_*"], local.session_ends) })
     }, {
     practice = jsonencode({ Version = "2012-10-17", Statement = concat(local.practice_allows, local.session_ends) })
     trial    = jsonencode({ Version = "2012-10-17", Statement = concat(local.trial_allows, local.session_ends) })

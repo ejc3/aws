@@ -127,6 +127,26 @@ def condition_holds(op, key, expected, request):
         return actual is None or actual not in as_list(expected)
     if op == "ArnNotEquals":
         return actual is None or not any(fnmatchcase(actual, e) for e in as_list(expected))
+    if op == "ForAllValues:StringLike":
+        return all(any(fnmatchcase(have, want) for want in as_list(expected)) for have in actual or [])
+    if op == "ForAnyValue:StringNotLike":  # false when the request has no such key
+        return any(not any(fnmatchcase(have, want) for want in as_list(expected)) for have in actual or [])
+    if op == "Null":
+        return (key not in request) == (str(expected).lower() == "true")
+    if op == "ForAllValues:StringEquals":
+        return all(v in as_list(expected) for v in (actual or []))
+    if op == "StringEquals":
+        return actual is not None and actual in as_list(expected)
+    if op == "ArnEquals":  # IAM treats ArnEquals as ArnLike: * and ? are wildcards
+        return actual is not None and any(fnmatchcase(actual, e) for e in as_list(expected))
+    if op == "Bool":
+        return actual is not None and str(actual).lower() in [str(e).lower() for e in as_list(expected)]
+    if op == "StringEqualsIfExists":
+        return actual is None or actual in as_list(expected)
+    if op == "StringNotEquals":
+        return actual is None or actual not in as_list(expected)
+    if op == "ArnNotEquals":
+        return actual is None or not any(fnmatchcase(actual, e) for e in as_list(expected))
     raise AssertionError(f"unmodelled operator {op}")
 
 

@@ -6540,7 +6540,7 @@ stands for 28 days at most, and nothing in it lasts. The order for on and off is
 - **The try itself** needs the place for restores and the recovery key. `tried = true` adds a task of its own, `family-stage-restore-rehearsal`,
   its records, and what its sessions may: open this directory's copies, and write its locks and wrapped keys. That task gets no session for
   anything else, and no other task gets one for this. An approval says `purpose: rehearsal` and `environment: rehearsal`.
-  Its image goes into `rehearsal_image` (`family-restore-tasks.tf`). **First thing after `endpoints_until`:** one read of the us-west-2 table
+  Its container is called `rehearsal`, so an attach says `--container rehearsal`. Its image goes into `rehearsal_image` (`family-restore-tasks.tf`). **First thing after `endpoints_until`:** one read of the us-west-2 table
   from inside the task. Nobody has seen yet that the session's rule on the network holds for an endpoint to another Region.
 - **From its last day on** the owner gets a message daily that names what is still there. It deletes nothing.
 - **Cost:** about $3 for four weeks. A budget tells at $5 and at $10, some hours late, and stops nothing.
@@ -6583,7 +6583,7 @@ A practice run, from the administration machine in the person's role (made-up co
 # once: made-up copies under the practice key (dolphin-labs services/identity/test/restore-practice-copies.mjs), synced to its bucket
 aws ecs run-task --cluster family-stage-restores --task-definition family-stage-restore-keys:<revision> --launch-type FARGATE \
   --enable-execute-command --network-configuration 'awsvpcConfiguration={subnets=[<subnet>],securityGroups=[<group>],assignPublicIp=ENABLED}'
-aws ecs execute-command --cluster family-stage-restores --task <task> --interactive \
+aws ecs execute-command --cluster family-stage-restores --task <task> --container restore --interactive \
   --command '/nodejs/bin/node /app/restore/runner/main.ts attach'
 aws ecs stop-task --cluster family-stage-restores --task <task>
 ```
@@ -6615,5 +6615,6 @@ Until the owner has a sign-in of their own, the person's role in staging is take
 
 **Once the owner has it,** a machine starts nothing there any more. For the days of a rehearsal `machine_starts_a_rehearsal` (`family-restore-tasks.tf`) lets the administration
 machine start and attach to the rehearsal's task alone, in the role `family-stage-restore-starter`. Each attach names the container: `--container rehearsal`. With the restores' rule on,
-its `starter` in `family_restores` comes and goes in the same change. The approvals stay the owner's.
+its `starter` in `family_restores` comes and goes in the same change. The approvals stay the owner's. That role can't stop a
+task: if one hangs, the person stops it, with `aws ecs stop-task` as above.
 
