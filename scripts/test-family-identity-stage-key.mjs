@@ -195,16 +195,14 @@ test("no further key is made before the deployed service knows it, or while a de
 const ACCOUNT = /^(parent|other)-([a-z0-9]{32})@family-smoke\.invalid ([23456789ABCDEFGHJKMNPQRSTVWXYZ]{16})$/;
 const FEDERATION = { AWS_FEDERATION_SIGNING_KEYS: "example" };
 /** The CLI over one container and people/addresses: what it was asked, and what the container was given. */
-const over = (held, agents = ok()) => {
+const over = (held) => {
   const calls = [];
   const run = (args, input) => {
     calls.push([args, input]);
-    if (args.includes(AGENTS)) return agents;
     return { "get-secret-value": current(JSON.stringify(held)), "put-secret-value": ok("example-version-2\n") }[args[0]] ?? ok();
   };
-  const put = (where) => calls.find(([args]) => args[0] === "put-secret-value" && args.includes(where));
-  const stored = () => JSON.parse(put(CONTAINER)[1]);
-  return { run, calls, put, stored, shown: () => JSON.stringify(calls.map(([args]) => args)) };
+  const stored = () => JSON.parse(calls.find(([args]) => args[0] === "put-secret-value")[1]);
+  return { run, calls, stored, shown: () => JSON.stringify(calls.map(([args]) => args)) };
 };
 
 test("the checks' accounts are two, random, with no part in common, and shown nowhere", async () => {
@@ -244,30 +242,27 @@ test("new codes keep the two addresses, whose accounts they are, and replace not
 
 const SHOWN = /^(review\+([a-z0-9]{32}))@family-mail\.dolphin-labs\.dev \1-second@family-mail\.dolphin-labs\.dev$/;
 
-test("the two shown addresses are drawn, go to the service and to our agents, and are shown nowhere", async () => {
+test("the two shown addresses are drawn, and are shown nowhere", async () => {
   for (const [again, held] of [[false, FEDERATION], [true, { ...FEDERATION, REVIEW_ADDRESS: "typed@example.com typed+second@example.com" }]]) {
     const aws = over(held);
     const said = await add("review", aws.run, NOW, again);
     const { REVIEW_ADDRESS: now, ...rest } = aws.stored();
     assert.deepEqual(rest, FEDERATION);
     const [, , drawn] = SHOWN.exec(now);
-    const [first, second] = now.split(" ");
-    assert.deepEqual(JSON.parse(aws.put(AGENTS)[1]), { first, second });
-    // our agents get them last: never two that the service's container doesn't have
-    const at = (what) => aws.calls.findIndex(([args]) => what(args));
-    assert.ok(at((args) => args[0] === "update-secret-version-stage") < at((args) => args.includes(AGENTS)));
     for (const secret of [drawn, "typed"]) assert.equal((said + aws.shown()).includes(secret), false);
+    assert.match(said, /Next: node scripts\/family-identity-stage-key.mjs load$/);
+    // our agents get them from `load`, once the Worker has them
+    assert.equal(aws.calls.some(([args]) => args.includes(AGENTS)), false);
   }
   assert.equal(new Set(Array.from({ length: 50 }, () => SHOWN.exec(shownAddresses())[2])).size, 50);
 });
 
-test("asked again it makes nothing and gives our agents what the service has; one that was typed is no such thing", async () => {
+test("asked again it makes nothing; one that was typed is no such thing", async () => {
   const now = shownAddresses();
   const [first, second] = now.split(" ");
   const same = over({ ...FEDERATION, REVIEW_ADDRESS: now });
   assert.match(await add("review", same.run, NOW), /already has the two shown addresses; nothing was made$/);
-  assert.equal(same.put(CONTAINER), undefined);
-  assert.deepEqual(JSON.parse(same.put(AGENTS)[1]), { first, second });
+  assert.deepEqual(same.calls.map(([args]) => args[0]), ["get-secret-value"]);
   for (const typed of ["typed@example.com typed+second@example.com", first, `${second} ${first}`, `${first} ${shownAddresses().split(" ")[1]}`]) {
     const aws = over({ ...FEDERATION, REVIEW_ADDRESS: typed });
     const why = await add("review", aws.run, NOW).then(assert.fail, (e) => e.message);
@@ -277,15 +272,45 @@ test("asked again it makes nothing and gives our agents what the service has; on
   }
 });
 
-test("if our agents can't be given them, it says so, and asked again it goes on from there", async () => {
-  const aws = over(FEDERATION, failed("AccessDeniedException"));
-  const why = await add("review", aws.run, NOW).then(assert.fail, (e) => e.message);
-  assert.match(why, /family-identity-review doesn't have them yet. Run `review` again, without `anew`: AccessDenied/);
-  const held = aws.stored();
-  assert.equal(why.includes(held.REVIEW_ADDRESS.slice(7, 39)), false);
-  const then = over(held);
-  await add("review", then.run, NOW);
-  assert.equal(JSON.parse(then.put(AGENTS)[1]).first, held.REVIEW_ADDRESS.split(" ")[0]);
+test("a load gives our agents the shown addresses once the Worker has them, and says so if it can't", () => {
+  const now = shownAddresses();
+  const [first, second] = now.split(" ");
+  const value = (v) => ok(`${typeof v === "string" ? v : JSON.stringify(v)}\n`);
+  const asked = (held, put = ok()) => {
+    const calls = [];
+    return { calls, secrets: (args, input) => (calls.push([args, input]), args[0] === "get-secret-value" ? held : put) };
+  };
+  const good = asked(value({ ...FEDERATION, REVIEW_ADDRESS: now }));
+  const h = hub();
+  assert.match(load(() => (assert.equal(good.calls.length, 0), h.run(0)()), h.ask, Date.now, good.secrets), /^loaded/);
+  const [args, input] = good.calls[1];
+  assert.ok(args.includes(AGENTS) && args.includes("file:///dev/stdin"));
+  assert.deepEqual(JSON.parse(input), { first, second });
+  assert.equal(JSON.stringify(good.calls.map(([a]) => a)).includes(first.slice(7, 39)), false);
+  // where there are none yet, there is nothing to give
+  const none = asked(value(FEDERATION));
+  assert.match(load(hub().run(0), hub().ask, Date.now, none.secrets), /^loaded/);
+  assert.equal(none.calls.length, 1);
+  // nor after a load that failed, or that a deploy may have undone
+  for (const [status, more] of [[1, {}], [0, { moved: "12345\n" }], [0, { before: { queued: 1 } }]]) {
+    const never = asked(value({ ...FEDERATION, REVIEW_ADDRESS: now }));
+    const at = hub(more);
+    assert.throws(() => load(at.run(status), at.ask, Date.now, never.secrets));
+    assert.equal(never.calls.length, 0);
+  }
+  for (const [held, put, why] of [
+    [failed("AccessDeniedException"), ok(), /AccessDenied/],
+    [value(`not json ${first}`), ok(), /could not be read as JSON/],
+    [value({ ...FEDERATION, REVIEW_ADDRESS: `${first} typed@example.com` }), ok(), /wasn't made here/],
+    [value({ ...FEDERATION, REVIEW_ADDRESS: now }), failed("ThrottlingException"), /Throttling/],
+  ]) {
+    const bad = asked(held, put);
+    const at = hub();
+    assert.throws(
+      () => load(at.run(0), at.ask, Date.now, bad.secrets),
+      (e) => why.test(e.message) && /the Worker has the new values, but .*family-identity-review may not.*Run this again/.test(e.message) && !/@|typed/.test(e.message),
+    );
+  }
 });
 
 /** GitHub, with runs in these states before the load and after it, and how many moved since. */
@@ -335,7 +360,7 @@ test("a deploy that moves on while it is asked for is not missed", () => {
 test("a load says that it may be lost if a deploy ran before it or moved meanwhile", () => {
   const at = Date.parse("2026-01-02T03:04:05.678Z");
   const good = hub();
-  assert.match(load(good.run(0), good.ask, () => at), /^loaded/);
+  assert.match(load(good.run(0), good.ask, () => at, () => ok(JSON.stringify(FEDERATION))), /^loaded/);
   // everything that moved from a minute before it on
   assert.ok(good.asked.some((a) => a.includes('.updated_at >= "2026-01-02T03:03:05Z"')));
   // in whichever state it is, also one that was started again and stands far down the list

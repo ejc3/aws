@@ -101,7 +101,8 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_host"
 }
 
 # The two made-up addresses whose code the service shows, for our own agents: whoever may already pass its Access sign-in with the agents'
-# token (workers-stage.tf), and nobody else. `node scripts/family-identity-stage-key.mjs review` draws them and writes them here.
+# token (workers-stage.tf), and nobody else. scripts/family-identity-stage-key.mjs draws them (`review`), and writes them here once the
+# Worker has them (`load`).
 resource "aws_secretsmanager_secret" "family_identity_stage_review" {
   name        = "workers-stage-agents/family-identity-review"
   description = "The two made-up addresses that our agents sign in with at Family's staging identity service (first, second)"

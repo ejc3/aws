@@ -3,8 +3,8 @@
 //   node scripts/family-identity-stage-key.mjs app-token    beside it, the key it signs people's app tokens with
 //   node scripts/family-identity-stage-key.mjs copies       beside it, the key it signs the copies of Family's keys with
 //   node scripts/family-identity-stage-key.mjs checks       beside it, the two accounts that a release's checks sign in as
-//   node scripts/family-identity-stage-key.mjs review       beside it, two addresses whose code is shown, for a made-up household of two, and a copy for our own agents
-//   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it
+//   node scripts/family-identity-stage-key.mjs review       beside it, two addresses whose code is shown, for a made-up household of two
+//   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it; then our agents the two shown addresses
 // `checks` and `review` take `anew` after them: new codes for the same two accounts, or two new addresses.
 // Run it on the primary jumpbox, after the apply that makes the container (family-identity-stage.tf has the
 // order). The first key signs one thing, the broker's tokens to AWS STS (family-key-broker.tf). The second signs what tells
@@ -82,18 +82,12 @@ const ours = (v) => {
 };
 
 /**
- * Two addresses of one mailbox of ours, whose code the service shows to whoever asks (dolphin-labs services/identity/src/stage-codes.ts).
- * So they are drawn here, and nobody types or picks them.
+ * Two addresses at a name of ours, whose code the service shows to whoever asks (dolphin-labs services/identity/src/stage-codes.ts). So they
+ * are drawn here, and nobody types or picks them. No mail comes in at that name, and none is needed to sign in.
  */
 export function shownAddresses() {
   const one = `review+${drawn(32, "abcdefghijklmnopqrstuvwxyz0123456789")}@family-mail.dolphin-labs.dev`;
   return `${one} ${one.replace("@", "-second@")}`;
-}
-
-/** Gives our agents the two that the service has. */
-function tell(run, held) {
-  const put = run(["put-secret-value", "--region", "us-west-1", "--secret-id", AGENTS, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify(ours(held)));
-  if (put.status !== 0) throw new Error(`the service's container has the two addresses, and ${AGENTS} doesn't have them yet. Run \`review\` again, without \`anew\`: ${put.stderr.trim()}`);
 }
 
 /** The label of a value that is not the current one yet. */
@@ -104,8 +98,8 @@ export const ADDED = {
   "app-token": { name: "APP_TOKEN_KEY", what: "an app-token key" },
   copies: { name: "COPIES_SIGNING_KEY", what: "a key that signs the copies", shown: true },
   checks: { name: "CHECK_ACCOUNTS", what: "the checks' accounts", anew: (_run, old) => checkAccounts(old) },
-  // `right`: whether what is held was made here; `then`: what follows, also where it is held already
-  review: { name: "REVIEW_ADDRESS", what: "the two shown addresses", anew: () => shownAddresses(), right: ours, then: tell },
+  // `right`: whether what is held was made here
+  review: { name: "REVIEW_ADDRESS", what: "the two shown addresses", anew: () => shownAddresses(), right: ours },
 };
 
 const REPO = "repos/dolphin-labs-hq/dolphin-labs";
@@ -146,11 +140,28 @@ export function tooEarly(name, ask = gh) {
 const LOADER = "scripts/workers-stage-secrets.sh";
 const loader = () => spawnSync(LOADER, ["family-identity"], { cwd: new URL("..", import.meta.url), stdio: "inherit" });
 
+/** Gives our agents the two shown addresses, if the container has any. */
+function tell(run) {
+  const got = run(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
+  let two;
+  try {
+    if (got.status === 0) two = JSON.parse(got.stdout).REVIEW_ADDRESS;
+  } catch {
+    return `${CONTAINER} could not be read as JSON`; // without what was read
+  }
+  if (got.status !== 0) return got.stderr.trim();
+  if (two === undefined) return null;
+  if (!ours(two)) return "REVIEW_ADDRESS wasn't made here";
+  const put = run(["put-secret-value", "--region", "us-west-1", "--secret-id", AGENTS, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify(ours(two)));
+  return put.status === 0 ? null : put.stderr.trim();
+}
+
 /**
  * Loads the container into the Worker. A deploy that uploads meanwhile can lose the new values, and the Worker's list of names would not
- * show it, since an old value has the same name. So none may be running before, and none may have moved since.
+ * show it, since an old value has the same name. So none may be running before, and none may have moved since. Our agents get the shown
+ * addresses last, so never two that the Worker doesn't have yet.
  */
-export function load(run = loader, ask = gh, now = Date.now) {
+export function load(run = loader, ask = gh, now = Date.now, secrets = aws) {
   const why = deploying(ask);
   if (why) throw new Error(`${why}; nothing was loaded`);
   // GitHub's clock and this one may differ
@@ -160,6 +171,8 @@ export function load(run = loader, ask = gh, now = Date.now) {
   const moved = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=100`, "--paginate", "--jq", `.workflow_runs[] | select(.updated_at >= "${began}") | .id`]);
   if (moved.status !== 0 || moved.stdout.trim() !== "" || deploying(ask))
     throw new Error(`a ${DEPLOY} run moved meanwhile, or GitHub didn't say whether one did, so the new values may be lost. Once it has ended, run this again`);
+  const untold = tell(secrets);
+  if (untold) throw new Error(`the Worker has the new values, but ${AGENTS} may not have the shown addresses. Run this again: ${untold}`);
   return "loaded, and no deploy came in between";
 }
 
@@ -170,7 +183,7 @@ export function load(run = loader, ask = gh, now = Date.now) {
  * Secrets Manager checks and does in one step: of two runs at once, for two keys or one, the later is refused and loses nobody's key.
  */
 export async function add(which, run = aws, early = tooEarly, again = false) {
-  const { name, what, shown, anew, right, then } = ADDED[which];
+  const { name, what, shown, anew, right } = ADDED[which];
   if (again && !anew) throw new Error(`${what} is not replaced here; nothing was made`);
   const why = early(name);
   if (why) throw new Error(`${why}; nothing was made`);
@@ -189,10 +202,7 @@ export async function add(which, run = aws, early = tooEarly, again = false) {
   const half = (key) => (shown ? `\nIts public half: ${publicHalf(key)}` : "");
   const there = Object.hasOwn(held, name);
   if (there && !again && right && !right(held[name])) throw new Error(`${CONTAINER} has a ${name} that wasn't made here: run \`${which} anew\`, then \`load\`; nothing was made`);
-  if (there && !again) {
-    then?.(run, held[name]);
-    return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
-  }
+  if (there && !again) return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
   if (!there && again) throw new Error(`${CONTAINER} has no value to replace: run this without \`anew\`; nothing was made`);
   const key = anew ? anew(run, held[name]) : newSeedKey();
   const put = run(
@@ -203,7 +213,6 @@ export async function add(which, run = aws, early = tooEarly, again = false) {
   const current = run(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", put.stdout.trim(), "--remove-from-version-id", read]);
   if (current.status !== 0)
     throw new Error(`the key is not in use, since the container could not be changed, or was changed by somebody else meanwhile. Run this again: ${current.stderr.trim()}`);
-  then?.(run, key);
   return `${CONTAINER}: ${what} ${again ? "is stored anew" : "is stored beside what was there"}. Next: node scripts/family-identity-stage-key.mjs load${half(key)}`;
 }
 
