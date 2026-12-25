@@ -176,3 +176,9 @@ variable "person_users" {
     error_message = "Full names, without a path or a wildcard."
   }
 }
+
+variable "person_keys_of_any_level" {
+  type        = bool
+  default     = false
+  description = "For the hour in which a hardware key is registered that AWS knows no FIDO level for yet (a quite new model or firmware). Then a passkey that a browser keeps would be taken as well. A code from an app never is."
+}

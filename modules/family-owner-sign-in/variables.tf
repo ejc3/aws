@@ -52,8 +52,8 @@ variable "guardrails" {
   type        = object({ target = string, name = string, content = string })
   description = "The basic limits on the account's unit (modules/app-account, output guardrails). From the moment the users are there they let in certified hardware keys alone."
   validation {
-    condition     = alltrue([for sid in ["OnlyACertifiedHardwareKey", "NoCodeFromAnApp", "NorIsOneMade", "DenyAccessKeys"] : strcontains(var.guardrails.content, sid)])
-    error_message = "The account's limits have to name these users first (person_users), and with that refuse everything but a certified hardware key."
+    condition     = alltrue([for sid in ["NoCodeFromAnApp", "NorIsOneMade", "DenyAccessKeys"] : strcontains(var.guardrails.content, sid)])
+    error_message = "The account's limits have to name these users first (person_users), and with that refuse every second factor but a security key."
   }
 }
 
@@ -78,5 +78,15 @@ variable "how_many" {
   validation {
     condition     = toset(keys(var.how_many)) == toset(keys(var.keys)) && alltrue([for number in values(var.how_many) : contains([1, 2], number)])
     error_message = "One or two for each sign-in that there is."
+  }
+}
+
+variable "uncertified" {
+  type        = list(string)
+  default     = []
+  description = "Of the keys above, those that AWS knew no FIDO level for when they were registered, by the same SHA-256. The owner has them in the hand and their maker names the level; for any other key the check and the daily look say that it has none."
+  validation {
+    condition     = length(setsubtract(var.uncertified, flatten(values(var.keys)))) == 0
+    error_message = "Only keys that are in keys."
   }
 }

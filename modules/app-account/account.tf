@@ -92,10 +92,10 @@ resource "aws_organizations_policy" "guardrails" {
           Action      = ["iam:CreateUser", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
           NotResource = [for name in var.person_users : "arn:aws:iam::*:user/${name}"]
         },
-        # What is registered for one of them has to be a hardware key with a certificate of the FIDO Alliance, of level 2 at least: level 1 is given to an
-        # authenticator that is only software as well (Windows Hello's, by the Alliance's list of December 2026). AWS asks that list at that moment. A
-        # passkey that a browser or a phone keeps and copies has none, nor has a code from an app, and afterwards they couldn't be told from a key. A
-        # negated condition is true as well when the request says nothing of it.
+        # What is registered for one of them has to be a security key with a FIDO certificate of level 2 at least. "Pure Rich OS software implementations of
+        # Authenticators" don't meet level 2, by the Alliance's page on it (fidoalliance.org, "Authenticator Level 2"), and level 1 doesn't say that. AWS asks the
+        # Alliance's list once, at the registration. A passkey that a browser keeps has no certificate, nor has a code from an app, and afterwards they
+        # couldn't be told from a key. A negated condition is true as well when the request says nothing of it, or AWS knows no level.
         {
           Sid       = "OnlyACertifiedHardwareKey"
           Effect    = "Deny"
@@ -106,7 +106,7 @@ resource "aws_organizations_policy" "guardrails" {
         { Sid = "NoCodeFromAnApp", Effect = "Deny", Action = "iam:EnableMFADevice", Resource = "*", Condition = { Null = { "iam:RegisterSecurityKey" = "true" } } },
         { Sid = "NorIsOneMade", Effect = "Deny", Action = "iam:CreateVirtualMFADevice", Resource = "*" },
         { Sid = "NoOtherCredentialForAProgram", Effect = "Deny", Action = ["iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey", "iam:UploadSigningCertificate"], Resource = "*" },
-      ] : s if length(var.person_users) > 0], [
+      ] : s if length(var.person_users) > 0 && !(s.Sid == "OnlyACertifiedHardwareKey" && var.person_keys_of_any_level)], [
       {
         # aws:RequestedRegion is the endpoint, not where a bucket goes.
         Sid      = "DenyBucketsOutsideTheAppsRegion"
