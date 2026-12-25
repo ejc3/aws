@@ -445,8 +445,8 @@ resource "aws_ssm_association" "firecracker_dev_host_kernel" {
 }
 
 locals {
-  # fcvm-metal-arm's public address. Allowlists of the box use this list.
-  firecracker_dev_public_ips = [for e in aws_eip.firecracker_dev_next : e.public_ip]
+  # fcvm-metal-arm's active public address. Allowlists of the box use this list.
+  firecracker_dev_public_ips = local.fcvm_arm_active_public_ips
 }
 
 # Output the instance ID and connection command

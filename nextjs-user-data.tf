@@ -112,6 +112,9 @@ locals {
     connor = [
       "no-agent-forwarding ${local.nextjs_owner_phone_ssh_key}",
     ]
+    colin = [
+      "no-agent-forwarding ${local.nextjs_owner_phone_ssh_key}",
+    ]
     skevh = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEdvVbYeu8+3tHPYk/A/67qa5yoTaagVSaW+iQQncUVA stevekrutzler@Steves-iMac.local",
       # Odo, Steve's Muse agent. Installed by hand on skevh on 2026-09-15 and declared here

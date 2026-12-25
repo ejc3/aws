@@ -414,8 +414,8 @@ class SecurityHubAutomation(unittest.TestCase):
                 if "0.0.0.0/0" in ingress or "::/0" in ingress:
                     ports = (attr(ingress, "from_port"), attr(ingress, "to_port"), attr(ingress, "protocol"))
                     allowed = {("22", "22", '"tcp"'), ("2022", "2022", '"tcp"')}
-                    if path == "nextjs-dev.tf":  # Connor's container's Eternal Terminal (local.nextjs_ct_et_ports)
-                        allowed.add(("2023", "2023", '"tcp"'))
+                    if path == "nextjs-dev.tf":  # Member containers' Eternal Terminal ports (local.nextjs_ct_et_ports)
+                        allowed.update({("2023", "2023", '"tcp"'), ("2024", "2024", '"tcp"'), ("2025", "2025", '"tcp"')})
                     self.assertIn(ports, allowed, (path, ingress))
             # A rule added from outside the resource would escape the check above: there must be none. Root groups are
             # referenced from root files, the module's group from the module's own files.

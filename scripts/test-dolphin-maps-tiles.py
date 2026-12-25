@@ -83,7 +83,7 @@ class DevBoundaryTests(unittest.TestCase):
                       statements[1])
         self.assertNotIn("ec2:SourceInstanceARN", policy)  # Secrets Manager rejects this EC2-specific key.
         userids = (ROOT / "browser-run.tf").read_text()
-        self.assertRegex(userids, r'browser_run_arm_userids\s*= \[for instance in aws_instance\.firecracker_dev : '
+        self.assertRegex(userids, r'browser_run_arm_userids\s*= \[for instance in aws_instance\.firecracker_dev_ohio : '
                                   r'"\$\{aws_iam_role\.dev_server\.unique_id\}:\$\{instance\.id\}"\]')
 
 

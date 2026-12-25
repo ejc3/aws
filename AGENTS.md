@@ -448,6 +448,41 @@ keeps its `/etc/exports.d/io-box.exports` equal to the security group's client l
 pins to lift when each move is wired up:
 `runner-bootstrap.tf` (RequestedRegion us-west-1) and `dev-ebs.tf` (west-1/west-2 only).
 
+### Moving a persistent Spot dev box across regions (lessons from 2026-12-24 `fcvm-metal-arm` -> Ohio)
+
+`fcvm-metal-arm` moved from `us-west-1` to `us-east-2` (`ohio-dev.tf`, `#1612`, `#1618`, `#1623`). Follow this
+checklist for any future persistent-Spot cross-region move so the source and destination never split-brain:
+
+1. **Never assume an interrupted persistent Spot box stayed stopped.** AWS automatically restarts a persistent Spot
+   instance (`instance_interruption_behavior = "stop"`) as soon as capacity returns, and `aws_ami_from_instance` reboots
+   a running source. Check live EC2 state before snapshotting and again before cutting over.
+2. **Keep agent services stopped on the destination until the final quiesced sync.** A cloned root disk carries
+   enabled boot units (`fcvm-claude-rc.service`, `codex-rc@ubuntu.service`, `agent-session-sync@ubuntu.service`,
+   `remote-claw-claude-browser.service`, `cron.service`, plus user units `browser-manager*`, `antigravity-cli-daemon`,
+   `vex-watch-crawl.timer`, `dm2504-validation.timer`). If the destination boots while the source is still running,
+   both boxes run duplicate Remote Control sessions, tunnels, and crons and diverge immediately. Stop those units on the
+   new box immediately on first boot (or mask them in `cloud-config` until cutover).
+3. **Quiesced cutover order (zero lost work):**
+   - Stop all agent, `tmux`, tunnel, timer, and `cron` units on **both** boxes (use bracketed `pkill -f '[c]laude-...'`
+     so an SSH command does not kill itself).
+   - Run a quiesced `rsync -a --delete` of `/home/ubuntu/` from source -> destination over private VPC peering using
+     `~/.ssh/dev_hop`, excluding `/.ssh/`, `/.cache/`, `/.config/claude-master/`, and `*.sock`.
+   - Issue an explicit `aws ec2 stop-instances` on the source box and `wait instance-stopped` (an explicit user stop on
+     a persistent Spot instance does **not** auto-restart, unlike a Spot interruption).
+   - Only after the source is `stopped`, start the canonical systemd/user units on the destination and verify `tmux ls`,
+     STS `AssumeRole`, Secrets Manager (`cloudflare-browser-run`), and `claude-master-cert-renew` dry-run.
+4. **Watch IAM inline policy headroom and cross-region wiring:**
+   - `aws_iam_role_policy.dev_server` sits near AWS's 10,240-byte inline cap: switch
+     `dev_server_ipv6_network_interface_arns` to select the active ARM ENI instead of concatenating both regions.
+   - Any new regional CloudWatch alarm (`dev_server_status_ohio`) must be added to **both** the regional EventBridge
+     relay rule AND the `us-west-1` receiving `watchdog_alarms` rule (`watchdog-alarms.tf`).
+   - Use `[for ip in local.fcvm_arm_active_public_ips : "${ip}/32"]` in SG allowlists (`runner-vpc.tf`, `ohio.tf`) so
+     disabling either region never indexes an empty `[0]` list.
+   - Verify cross-region `claw-master-cert-renew` deploys only the three client SSM documents to the new region (never
+     `claude-master-cert-sign`, which stays on the `us-west-1` server).
+   - Complete and verify at least one on-demand AWS Backup in the destination vault before retiring the source instance
+     or deleting the temporary move AMIs.
+
 ### File Structure
 
 ```
@@ -1633,7 +1668,7 @@ Available if a task needs them; neither needs a key on disk.
   and `dolphin-labs-news-x`, their journal bucket `dolphin-labs-news-<Dolphin account id>`, their secrets
   (`dolphin-labs/news`, `dolphin-labs/monid`, the provider keys), the deploy role for `deploy-news.yml` and the alarms on
   `dolphin-alerts` are dolphin-aws `news.tf`. A `lambda`, `logs` or `s3` call with this account's credentials finds no news
-  function at all: an agent on nextjs-dev reaches them as `dolphin-terraform` (the owner's container only), from a jumpbox
+  function at all: an agent on nextjs-dev reads their logs as `dolphin-read` (the owner's container only), from a jumpbox
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
@@ -1725,6 +1760,11 @@ Available if a task needs them; neither needs a key on disk.
   nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
   member container is refused. Fetch it at use time as `TELEGRAM_BOT_TOKEN`, and pass it to `curl` on stdin (`curl -K -`),
   never in a URL on a command line. Terraform owns only the container and its policy.
+- **Lights' Apple key** (dolphin-labs `docs/lights/LIGHTS.md`, "Show health"). `lights/apple-key` in us-west-1, JSON
+  `APPLE_KEY_ID`, `APPLE_TEAM_ID` and `APPLE_PRIVATE_KEY` (a .p8's text, for Apple Push Notifications service and Sign in
+  with Apple). The owner's nextjs-ct container session `ct-ejc3` may put it, never read it; only administration reads it
+  (`lights-apple-key.tf`). `scripts/workers-stage-secrets.sh lights` and `scripts/workers-prod-secrets.sh lights` load it as
+  the Worker's four `APNS_` names, and load without it while it has no value.
 - **Lights package tracking** (constellation `docs/LIGHTS.md`, a bought box's delivery date). `lights/tracking-api-key` in
   us-west-1, a plain string: the 17TRACK Tracking API key, which also verifies 17TRACK's webhooks (their `sign` header is
   the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
@@ -1985,8 +2025,10 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   provider `aws.dolphin` through OrganizationAccountAccessRole); dolphin-aws must never manage either.
 - **Applied from nextjs-dev and fcvm-metal-arm only, never CI.** Role `dolphin-terraform` in the Dolphin account
   (AdministratorAccess there, one-hour sessions) trusts exactly `nextjs-dev-role`, which has one inline policy
-  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on two of dolphin-aws's that only read: `dolphin-ci-controller-read`
-  (the CI controller's logs and code) and `dolphin-ci-profiles-read` (CI's job profiles). Use those to look, never the apply role; and dev-server-role pinned to fcvm-arm's
+  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on dolphin-aws's three readers, which are for
+  looking, where the apply role is not: `dolphin-ci-controller-read` (the CI controller's log), `dolphin-read` (the logs
+  of dolphin-labs' functions, services and jobs, and what else its `dolphin-read.tf` names) and `dolphin-ci-profiles-read`
+  (CI's job profiles, its `ci-profiles.tf`), and dev-server-role pinned to fcvm-arm's
   instance (`ec2:SourceInstanceARN`; fcvm-x86 shares the role and cannot), granted in `assume-constellation-terraform`
   because dev-server-role has no room for another policy (owner, 2026-10-22). dolphin-aws's provider and backend both `assume_role` it from the instance role, so
   there is no login step; `scripts/apply.sh` there plans and applies origin/main from a throwaway worktree. GitHub holds no

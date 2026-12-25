@@ -4,7 +4,7 @@ locals {
   admin_per_app_destinations = merge(
     var.enable_jumpbox ? { jumpbox = aws_eip.jumpbox[0].public_ip } : {},
     var.enable_jumpbox_2 ? { jumpbox2 = aws_eip.jumpbox_2[0].public_ip } : {},
-    var.enable_firecracker_instance ? { arm = aws_eip.firecracker_dev_next[0].public_ip } : {},
+    (var.enable_firecracker_ohio_instance || var.enable_firecracker_instance) ? { arm = local.fcvm_arm_active_public_ip } : {},
     var.enable_x86_dev_instance ? { x86 = aws_eip.x86_dev[0].public_ip } : {},
     var.enable_nextjs_dev ? { nextjs = aws_eip.nextjs_dev[0].public_ip } : {},
   )

@@ -1,0 +1,237 @@
+# Mocked plans: nothing is called in AWS.
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111111111111:role/mock" }
+  }
+  mock_resource "aws_ecs_cluster" {
+    defaults = { arn = "arn:aws:ecs:us-west-1:111111111111:cluster/family-stage-restores" }
+  }
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:us-west-1:111111111111:family-stage-restore-uses" }
+  }
+}
+
+variables {
+  name                 = "family-stage"
+  account_id           = "111111111111"
+  region               = "us-west-1"
+  images               = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", database = "r.example/db@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+  person_principal     = "arn:aws:iam::222222222222:user/example-person"
+  handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-handout"
+  records_bucket       = "example-restore-records"
+  availability_zone    = "us-west-1a"
+  alert_email          = "owner@example.com"
+}
+
+run "no_task_writes_a_log" {
+  command = apply
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.restore : !strcontains(d.container_definitions, "logConfiguration")])
+    error_message = "A restore task must have no log."
+  }
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.restore : jsondecode(d.container_definitions)[0].environment == [{ name = "RESTORE_ENVIRONMENT", value = "staging" }]])
+    error_message = "The one setting the program reads, and no other."
+  }
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.restore : strcontains(d.container_definitions, "\"name\":\"core\"")])
+    error_message = "A restore task must not be able to write a core file."
+  }
+  assert {
+    condition     = aws_ecs_cluster.restores.configuration[0].execute_command_configuration[0].logging == "NONE"
+    error_message = "A session must not be recorded."
+  }
+}
+
+run "who_starts_cannot_say_what_runs" {
+  command = apply
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.person.policy, "RegisterTaskDefinition") && !strcontains(aws_iam_role_policy.person.policy, "PutParameter")
+    error_message = "The person's role must not register a task definition or set the image."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent")
+    error_message = "The person's role needs a second factor."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    error_message = "The person's role is taken in its own Region."
+  }
+}
+
+run "a_task_reaches_only_its_record_and_the_approval" {
+  command = apply
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.task["database"].policy, "lambda:InvokeFunction") && strcontains(aws_iam_role_policy.task["keys"].policy, "lambda:InvokeFunction")
+    error_message = "Only the key runner asks for the recovery key."
+  }
+  assert {
+    condition     = alltrue([for p in aws_iam_role_policy.task : !strcontains(p.policy, "s3:DeleteObject") && !strcontains(p.policy, "kms:")])
+    error_message = "No task may delete from the record or use a key of its own."
+  }
+}
+
+run "no_weekly_test_rights_unless_asked" {
+  command = apply
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.person.policy, "family-weekly-restore")
+    error_message = "Only the backup account's person role starts the weekly test."
+  }
+}
+
+run "an_image_by_tag_is_refused" {
+  command = plan
+  variables {
+    images = { keys = "r.example/keys:latest", database = "r.example/db:latest" }
+  }
+  expect_failures = [var.images]
+}
+
+run "outside_staging_a_role_may_not_take_the_persons" {
+  command = plan
+  variables {
+    name             = "family-prod"
+    person_principal = "arn:aws:iam::222222222222:role/example-role"
+  }
+  expect_failures = [var.person_principal]
+}
+
+run "in_staging_the_administration_role_may_until_the_owner_has_a_sign_in" {
+  command = apply
+  variables {
+    person_principal = "arn:aws:iam::222222222222:role/example-role"
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    error_message = "A machine's role shows no second factor, and takes the role in its Region only."
+  }
+}
+
+run "before_an_image_is_built_there_is_a_place_to_push_it_and_nothing_to_run" {
+  command = apply
+  variables {
+    images = {}
+  }
+  assert {
+    condition     = length(aws_ecs_task_definition.restore) == 0 && length(aws_ecr_repository.restore) == 2
+    error_message = "The repositories stand first."
+  }
+  assert {
+    condition     = alltrue([for r in aws_ecr_repository.restore : r.image_tag_mutability == "IMMUTABLE"])
+    error_message = "A tag can't be moved."
+  }
+}
+
+run "the_database_restore_reads_the_ledger_and_changes_nothing" {
+  command = apply
+  variables {
+    erasure_table = "example-erasure"
+    weekly_test   = true
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.task["database"].policy, "dynamodb:GetItem") && !strcontains(aws_iam_role_policy.task["keys"].policy, "dynamodb:")
+    error_message = "Only the database's restore reads the erasure ledger."
+  }
+  assert {
+    condition     = alltrue([for verb in ["PutItem", "UpdateItem", "DeleteItem"] : !strcontains(aws_iam_role_policy.task["database"].policy, verb)])
+    error_message = "The erasure ledger is only read."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.person.policy, "family-weekly-restore")
+    error_message = "The backup account's person role starts the weekly test."
+  }
+}
+
+run "nothing_charged_by_the_hour_until_a_run" {
+  command = apply
+  assert {
+    condition     = length(aws_vpc_endpoint.private) == 0 && aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway"
+    error_message = "Only the free endpoint stands by itself."
+  }
+}
+
+run "before_a_run_keys_the_log_sts_and_the_hand_out_are_reached_inside" {
+  command = apply
+  variables {
+    endpoints_on = true
+  }
+  assert {
+    condition     = toset(keys(aws_vpc_endpoint.private)) == toset(["kms", "logs", "sts", "lambda"])
+    error_message = "The session works from this network alone."
+  }
+}
+
+run "the_approving_function_is_not_the_tasks" {
+  command = plan
+  variables {
+    handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-approver"
+  }
+  expect_failures = [var.handout_function_arn]
+}
+
+run "only_the_four_rules_publish_to_the_owner" {
+  command = apply
+  assert {
+    condition = [for s in jsondecode(aws_sns_topic_policy.uses.policy).Statement : [s.Principal, s.Action, s.Resource, s.Condition] if s.Effect == "Allow"] == [
+      [{ Service = "events.amazonaws.com" }, "sns:Publish", aws_sns_topic.uses.arn, { ArnEquals = { "aws:SourceArn" = [for r in aws_cloudwatch_event_rule.told : r.arn] } }]
+    ] && length(aws_cloudwatch_event_rule.told) == 4
+    error_message = "A rule of anybody's own must not reach the owner."
+  }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_sns_topic_policy.uses.policy).Statement : [s.Principal, s.Action, s.Resource, s.Condition] if s.Effect == "Deny"]) == jsonencode([
+      ["*", "sns:Publish", aws_sns_topic.uses.arn, {
+        ArnNotEquals = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/family-stage-recovery-approver", "arn:aws:iam::111111111111:role/family-stage-recovery-handout"] }
+        BoolIfExists = { "aws:PrincipalIsAWSService" = "false" }
+      }]
+    ])
+    error_message = "Nobody else writes to the owner, whatever their own policy says: only the recovery key's two functions."
+  }
+  assert {
+    condition = { for name, r in aws_cloudwatch_event_rule.told : name => [jsondecode(r.event_pattern).source, jsondecode(r.event_pattern).account, r.state] } == {
+      for name, source in { attached = "aws.ecs", registered = "aws.ecs", started = "aws.ecs", taken = "aws.sts" } : name => [[source], ["111111111111"], "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"]
+    }
+    error_message = "Only what AWS itself recorded in this account is told."
+  }
+  assert {
+    condition     = output.rule_inputs.alarm.publishers == ["family-stage-recovery-approver", "family-stage-recovery-handout"]
+    error_message = "The organization rule is given the same two."
+  }
+  assert {
+    condition     = output.rule_inputs.alarm.policy == aws_sns_topic_policy.uses.policy && output.rule_inputs.alarm.subscriptions == 1
+    error_message = "What is compared is what is applied."
+  }
+}
+
+run "a_record_is_not_taken_away_and_the_pull_is_of_the_two_images_alone" {
+  command = apply
+  assert {
+    condition     = alltrue([for verb in ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutLifecycleConfiguration"] : strcontains(aws_s3_bucket_policy.records.policy, verb)])
+    error_message = "A line of the record is neither deleted nor expired."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.execution.policy, "repository/*") && strcontains(aws_iam_role.execution.assume_role_policy, "aws:SourceAccount")
+    error_message = "The pull is of the restore's own images, for this account's tasks."
+  }
+}
+
+run "each_right_is_as_narrow_as_aws_has_it" {
+  command = apply
+  variables {
+    weekly_test = true
+  }
+  assert {
+    condition = alltrue(flatten([for p in concat([aws_iam_role_policy.person, aws_iam_role_policy.execution], values(aws_iam_role_policy.task)) : [
+      for s in jsondecode(p.policy).Statement : try(s.Condition.StringEquals["aws:RequestedRegion"], "") == "us-west-1" if s.Resource == "*"
+    ]])) && length(flatten([for p in concat([aws_iam_role_policy.execution], values(aws_iam_role_policy.task)) : [for s in jsondecode(p.policy).Statement : s.Sid == null if s.Resource == "*" && can(s.Sid)]])) == 2
+    error_message = "What can't be limited to a resource is limited to the one Region."
+  }
+  assert {
+    condition = jsonencode(sort([for s in jsondecode(aws_iam_role_policy.person.policy).Statement : s.Resource if s.Action == "iam:PassRole"])) == jsonencode(sort([
+      aws_iam_role.execution.arn, "arn:aws:iam::111111111111:role/family-stage-restore-database", "arn:aws:iam::111111111111:role/family-stage-restore-keys",
+      "arn:aws:iam::111111111111:role/family-weekly-restore", "arn:aws:iam::111111111111:role/family-weekly-restore-execution",
+      ])) && alltrue([for s in jsondecode(aws_iam_role_policy.person.policy).Statement :
+      s.Condition.StringEquals["iam:PassedToService"] == "ecs-tasks.amazonaws.com" if s.Action == "iam:PassRole"
+    ])
+    error_message = "One role a statement, each to a task alone."
+  }
+}
