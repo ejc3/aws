@@ -54,12 +54,20 @@ locals {
     # It sends numbers for alarms too, and is refused: their name says nothing of the environment, so they would count as staging's.
     copier = jsonencode({
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         { Sid = "NewObjectsOnly", Effect = "Allow", Action = "s3:PutObject", Resource = local.copy_paths, Condition = { Null = { "s3:if-none-match" = "false" } } },
         { Sid = "TheMinutesLine", Effect = "Allow", Action = "logs:PutLogEvents", Resource = local.log_arn },
         { Sid = "NothingElse", Effect = "Deny", NotAction = ["logs:PutLogEvents", "s3:PutObject"], Resource = "*" },
         { Sid = "NowhereElse", Effect = "Deny", Action = ["logs:PutLogEvents", "s3:PutObject"], NotResource = concat(local.copy_paths, [local.log_arn]) },
-      ]
+        # The copies and the minute's line stop together and to the second, also for a session that the service has already. The times stand here long before, so nothing has to be done in that minute, and it
+        # opens again by itself.
+        ], [for i, shut in var.copier_shut : {
+          Sid       = "Shut${i}"
+          Effect    = "Deny"
+          Action    = "*"
+          Resource  = "*"
+          Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = shut.from }, DateLessThan = { "aws:CurrentTime" = shut.until } }
+      }])
     })
   }
 

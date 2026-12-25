@@ -54,11 +54,12 @@ OBJECT_CALLS = ("s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:Delet
 BUCKET_CALLS = ("s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketVersioning", "s3:PutReplicationConfiguration")
 
 
-def render():
+def render(shut=()):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-rehearsal/policies.tf").read_text(), re.M | re.S)[1]
     inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "regions": {"first": "us-west-1", "second": "us-west-2"},
               "federation": {"issuer_url": f"https://{HOST}/aws-federation", "audience": "sts.amazonaws.com",
-                             "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}}}
+                             "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}},
+              "copier_shut": list(shut)}
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     expression = ("jsonencode({ trust = { for k, p in local.trust_policies : k => jsondecode(p) }, roles = { for k, p in local.role_policies : k => jsondecode(p) }, "
                   "keys = { for k, p in local.key_policies : k => jsondecode(p) }, tables = [for p in local.table_policies : jsondecode(p)], bucket = jsondecode(local.bucket_policy) })\n")
@@ -68,12 +69,39 @@ def render():
     return json.loads(json.loads(out.stdout.strip()))
 
 
+known = broker.condition_holds
+
+
+def condition_holds(op, key, expected, request):
+    if op in ("DateGreaterThanEquals", "DateLessThan"):  # all written the same way, to the second, in UTC
+        have = request.get(key)
+        return have is not None and (have >= expected if op == "DateGreaterThanEquals" else have < expected)
+    return known(op, key, expected, request)
+
+
+broker.condition_holds = condition_holds
+
+
 class PolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.r = render()
         cls.stage = {"broker": broker.render(replica=False), "locks": locks.render(), "copies": copies.render()}
         cls.role = {BROKER: cls.r["roles"]["key-broker"], LOCKS: cls.r["roles"]["key-locks"], COPIER: cls.r["roles"]["copier"]}
+
+    def test_the_copies_and_the_minutes_line_stop_together_to_the_second_and_begin_again(self):
+        shut = [{"from": "2027-01-02T16:00:00Z", "until": "2027-01-02T16:05:00Z"}, {"from": "2027-01-06T15:20:00Z", "until": "2027-01-06T15:50:00Z"}]
+        with_it = render(shut)
+        policy, before = with_it["roles"]["copier"], self.r["roles"]["copier"]
+        log = next(s["Resource"] for s in before["Statement"] if s["Sid"] == "TheMinutesLine")
+        path = next(s["Resource"] for s in before["Statement"] if s["Sid"] == "NewObjectsOnly")
+        log, path = (one if isinstance(one, str) else one[0] for one in (log, path))
+        for at, there in (("2027-01-02T15:59:59Z", "Allow"), ("2027-01-02T16:00:00Z", "Deny"), ("2027-01-02T16:04:59Z", "Deny"), ("2027-01-02T16:05:00Z", "Allow"),
+                          ("2027-01-06T15:19:59Z", "Allow"), ("2027-01-06T15:20:00Z", "Deny"), ("2027-01-06T15:49:59Z", "Deny"), ("2027-01-06T15:50:00Z", "Allow")):
+            self.assertEqual(decide(policy, COPIER, "logs:PutLogEvents", resource=log.replace("*", "x"), extra={"aws:CurrentTime": at}), there, at)
+            self.assertEqual(decide(policy, COPIER, "s3:PutObject", resource=path.replace("*", "x"), extra={"aws:CurrentTime": at, "s3:if-none-match": "*"}), there, at)
+        self.assertEqual({k: v for k, v in with_it["roles"].items() if k != "copier"}, {k: v for k, v in self.r["roles"].items() if k != "copier"})  # its keys and locks go on
+        self.assertEqual(policy["Statement"][:len(before["Statement"])], before["Statement"])
 
     def key(self, name, who, action, context=None, **extra):
         return decide(self.r["keys"][name], who, action, context=context, extra=extra)

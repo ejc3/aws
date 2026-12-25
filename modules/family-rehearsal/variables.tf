@@ -39,3 +39,14 @@ variable "sign_in" {
   default     = true
   description = "Whether the directory can sign in: its provider and its three roles. False first when the rehearsal ends, before its address goes."
 }
+
+variable "copier_shut" {
+  type        = list(object({ from = string, until = string }))
+  default     = []
+  description = "From when until when the directory can write neither a copy nor its minute's line, in UTC (2027-01-06T15:20:00Z), for half an hour at most each time: the moment of the loss in a try, to the second."
+  validation {
+    condition = alltrue([for shut in var.copier_shut : alltrue([for at in [shut.from, shut.until] : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", at))]) &&
+    try(timecmp(shut.until, shut.from) > 0 && timecmp(shut.until, timeadd(shut.from, "30m")) <= 0, false)])
+    error_message = "Two times in UTC, the second after the first and at most half an hour later."
+  }
+}

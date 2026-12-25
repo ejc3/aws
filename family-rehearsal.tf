@@ -8,6 +8,8 @@
 # ON: first the directory's address answers with its issuer's two documents, which IAM reads when it makes the provider. Then
 #   family_rehearsal = { from = "<that day>", until = "<at most 28 days later>" }
 # and after the apply, before the directory's next deploy: scripts/family-rehearsal-check.py, with AWS's own simulator.
+# THE LOSS IN A TRY: family_rehearsal_copier_shut = [{ from = "2027-01-06T15:20:00Z", until = "2027-01-06T15:50:00Z" }], applied at least half an hour before. From that second on the directory can write neither
+#   a copy nor its minute's line, and it can again by itself after the other. A list, so that a practice and the try can stand there together.
 # OFF, in this order, each a change of its own:
 #   1. aws = "no-sign-in": the provider and the three roles go, so that nobody can sign in by that address any more
 #   2. the Worker, and then its address (dolphin-labs and its access here). There the environment comes out of the deploy's check too,
@@ -41,6 +43,17 @@ variable "family_rehearsal" {
   }
 }
 
+variable "family_rehearsal_copier_shut" {
+  type        = list(object({ from = string, until = string }))
+  default     = []
+  description = "From when until when the directory can write neither a copy nor its minute's line, in UTC (2027-01-06T15:20:00Z), for half an hour at most each time: the moment of the loss in a try, to the second. Set it at least half an hour before."
+  validation {
+    condition = alltrue([for shut in var.family_rehearsal_copier_shut : alltrue([for at in [shut.from, shut.until] : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", at))]) &&
+    try(timecmp(shut.until, shut.from) > 0 && timecmp(shut.until, timeadd(shut.from, "30m")) <= 0, false)])
+    error_message = "Two times in UTC, the second after the first and at most half an hour later."
+  }
+}
+
 locals {
   family_rehearsal_host = "family-identity-rehearsal.dolphin-labs.dev"
   # Named here and not read from the module: the account's rule on Regions admits the table before it is made, and until it's gone.
@@ -60,6 +73,7 @@ module "family_rehearsal" {
   regions        = { first = var.aws_region, second = local.family_recovery_region }
   admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
   sign_in        = each.value.aws == "all"
+  copier_shut    = var.family_rehearsal_copier_shut
   # dolphin-labs services/identity/wrangler.jsonc, env.rehearsal: the same values, changed in both places in one review.
   federation = {
     issuer_url = "https://${local.family_rehearsal_host}/aws-federation"
