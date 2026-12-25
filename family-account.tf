@@ -49,8 +49,9 @@ module "family_account" {
   organization_root_id = aws_organizations_organization.security.roots[0].id
   region               = var.aws_region
   global_actions       = local.dolphin_region_scp_global_actions
-  # The second copy of the locks on the identity service's keys (family-key-locks.tf), and nothing else there.
-  second_region_tables = { region = local.family_recovery_region, names = ["family-stage-key-locks"] }
+  # The second copy of the locks on the identity service's keys (family-key-locks.tf), and nothing else there but, while there is a
+  # rehearsal, its own second table (family-rehearsal.tf).
+  second_region_tables = { region = local.family_recovery_region, names = concat(["family-stage-key-locks"], local.family_rehearsal_tables) }
   appliers = {
     pinned_role_arn      = aws_iam_role.dev_server.arn
     applier_instance_arn = local.constellation_applier_instance_arn
