@@ -448,7 +448,7 @@ class RehearsalTests(unittest.TestCase):
     def setUpClass(cls):
         cls.off, cls.on = render(), render({"bucket": cls.BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-rehearsal-copies", "lock_tables": cls.TABLES, "wrapping_key": cls.WRAPS, "sealing_key": cls.SEALS,
                                           "runner": {"family": "family-stage-restore-rehearsal", "role": "family-stage-restore-rehearsal", "containers": ["rehearsal"]}})
-        cls.session = json.loads(cls.on["sessions"]["rehearsal"].replace("@END@", "2027-01-05T13:00:00Z"))
+        cls.session = json.loads(cls.on["sessions"]["rehearsal"].replace("@END@", "2027-01-05T13:00:00Z").replace("@PAIR@", "2"))
         cls.there = {"aws:SourceVpc": RESTORES["vpc"], "aws:CurrentTime": "2027-01-05T12:59:59Z"}
 
     def both(self, action, resource, context=None, **extra):
@@ -482,6 +482,9 @@ class RehearsalTests(unittest.TestCase):
             for given in ({}, {"dynamodb:Select": "ALL_ATTRIBUTES"}, {"dynamodb:Attributes": ["id"], "dynamodb:Select": "ALL_ATTRIBUTES"}, {**named, "dynamodb:Attributes": ["id", "lock"]}):
                 self.assertEqual(self.both("dynamodb:GetItem", table, **old, **given), ("NoGrant", "NoGrant"), given)
             self.assertEqual(self.both("dynamodb:PutItem", table, **old, **named), ("NoGrant", "NoGrant"))
+            for action in ("dynamodb:GetItem", "dynamodb:PutItem"):  # the second try: what the first one made is in use by then
+                for other in ("lr3_x", "lr1_x", "lr20_x", "lr_x"):
+                    self.assertEqual(self.both(action, table, **{"dynamodb:LeadingKeys": [other]})[1], "NoGrant", other)
             for action in ("dynamodb:GetItem", "dynamodb:PutItem"):
                 self.assertEqual(self.both(action, table), ("NoGrant", "NoGrant"), "a request that names no lock")
 
@@ -517,8 +520,8 @@ class RehearsalTests(unittest.TestCase):
 
     def test_the_session_ends_and_works_only_from_the_restores_network(self):
         text = self.on["sessions"]["rehearsal"]
-        self.assertEqual(text.count("@END@"), 1)
-        self.assertLessEqual(len(text.replace("@END@", "2027-01-05T13:00:00Z")), 2048)
+        self.assertEqual((text.count("@END@"), text.count("@PAIR@")), (1, 1))
+        self.assertLessEqual(len(text.replace("@END@", "2027-01-05T13:00:00Z").replace("@PAIR@", "999999")), 2048)
         for wrong in ({"aws:SourceVpc": "vpc-other"}, {"aws:SourceVpc": None}, {"aws:CurrentTime": "2027-01-05T13:00:00Z"}):
             for action, resource, context in (("dynamodb:PutItem", self.TABLES[0], None), ("dynamodb:PutItem", self.TABLES[1], None), ("kms:Encrypt", self.WRAPS, self.ROOT_KEY), ("kms:Decrypt", self.SEALS, None)):
                 self.assertEqual(self.both(action, resource, context, **wrong)[1], "Deny", (action, wrong))

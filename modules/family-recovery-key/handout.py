@@ -25,7 +25,7 @@ LASTS = approver.LASTS
 # a task older than this gets no first session
 OLDEST = 4 * 3600
 POLICY_MAX = 2048
-END = "@END@"
+END, PAIR = "@END@", "@PAIR@"
 # among the headers the task signs: the SHA-256 of what it asks for, so that nobody can put another code to its question
 REQUEST_HEADER = "x-family-restore-request"
 # the signature's headers and ours: nothing else is taken, and ours are under the signature
@@ -125,9 +125,17 @@ def looked_at(clients, settings, task, approval, name, program):
         raise Refused(f"the task's definition is not the reviewed program's: {wrong}")
 
 
-def policy_for(purpose, end, folder):
+def number_of(approval):
+    """The new pair's number, as the owner approved it: digits and nothing else, since it goes into the session's policy."""
+    said = approval["pair"]["N"]
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", said) or int(said) < 2:
+        raise Refused("the new pair's number does not read")
+    return said
+
+
+def policy_for(purpose, end, folder, pair):
     try:
-        text = (folder / f"session-{purpose}.json").read_text().replace(END, iso(end))
+        text = (folder / f"session-{purpose}.json").read_text().replace(END, iso(end)).replace(PAIR, pair)
     except OSError:
         raise Refused("there is no session policy for this purpose") from None
     if len(text) > POLICY_MAX:
@@ -220,7 +228,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
             raise Refused("the task is too old for a first session: start a new one")
 
     end = int(now) + SESSION
-    policy = policy_for(purpose, end, folder)
+    policy = policy_for(purpose, end, folder, number_of(approval))
     # the last thing before the message and the write: the rules are on now, not only when the statement was written
     if purpose not in approver.MADE_UP and check.rules_hold(clients.logs, {
             "LOG_GROUP": settings["log_group"], "KEPT_DAYS": settings["kept_days"]}) is not True:
