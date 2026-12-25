@@ -47,9 +47,15 @@ class Staging(production.Together):
         (cls.here / "stand-ins/broker/main.tf").write_text(BROKER)
         for name in PARTS:
             text = (ROOT / name).read_text()
+            # production's part has a test of its own, and is off in this one whatever stands there
+            for setting in {"family-production-restores.tf": ("copies", "place", "armed"), "family-recovery-key.tf": ("enabled {8,}",)}.get(name, ()):
+                text, n = re.subn(r"(?m)^(    (?:  )?%s\s+= )true\b" % setting, r"\1false", text)
             if not stands and name in ON:
                 text, n = re.subn(ON[name] + "false", lambda m: m[0][:-5] + "true", text, count=1)
                 assert n == 1, name
+            if name == "family-production-restores.tf":
+                text, n = re.subn(r"(?m)^(  family_production_copier = ).*$", r"\1null", text)
+                assert n == 1
             (cls.here / name).write_text(text)
         (cls.here / "rest.tf").write_text(rest())
 
