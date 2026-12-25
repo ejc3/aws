@@ -34,7 +34,7 @@ OTHERS = {
     GONE: (1, "An account was deleted although no mail had reached its owner and nobody had decided."),
     HELD: (1, "Mails are being held back because the address that a person reads is missing."),
     MAILS_LATE: (1, "The directory's mails don't go out: one has been due for more than an hour. Whoever asked for a deletion may not know of it, and the days to stop it run."),
-    LACKING: (1, "One of the two tables with the locks on Family's keys is gone or nearly empty. Everything still opens by the other one, but it has to be filled again: somebody has to start that (README, \"Family key locks\")."),
+    LACKING: (1, "One of the two tables with the locks on Family's keys has lost most of them. Everything still opens by the other one, but it has to be filled again: somebody has to start that (README, \"Family key locks\")."),
     WRONG: (1, "The two tables with the locks on Family's keys don't agree, or nobody has compared them for two days. A person has to look; the key service's log says where."),
 }
 # There as long as the job is on, and as long as the mails are, so one that is missing is a fault. EndingDecideDays is missing if no case has a day.
