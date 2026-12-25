@@ -195,6 +195,7 @@ import os, sys
 from pathlib import Path
 where = sys.argv[sys.argv.index("--secret-id") + 1]
 open(Path(os.environ["HERE"]) / "asked", "a").write(where + "\\n")
+if where != "workers-stage/family-identity" and "STATES" in os.environ: open(Path(os.environ["HERE"]) / "handed", "w").write("on")
 if where == "workers-stage/family/terraform" and os.environ["HELD"]: print(os.environ["HELD"])
 elif where == "cloudflare-workers-deploy-token": print("example-deploy-token")
 elif where == "workers-stage/family-identity" and os.environ.get("DIRECTORY") == "DENIED": sys.exit("An error occurred (AccessDeniedException)")
@@ -210,10 +211,11 @@ else: sys.exit("An error occurred (ResourceNotFoundException)")
             for name in ("aws", "npx"):
                 (here / name).chmod(0o700)
             env = {"HERE": tmp, "HOME": tmp, "PATH": f"{tmp}:{os.environ['PATH']}", "HELD": held if isinstance(held, str) else json.dumps(held),
-                   "DIRECTORY": directory if isinstance(directory, str) else json.dumps(directory)}
+                   "DIRECTORY": directory if isinstance(directory, str) else json.dumps(directory), "STATES": "exported"}
             r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=env, timeout=60)
             self.assertFalse(any(half[:10] in r.stdout + r.stderr for half in (*HALVES.values(), *KEYS)), "a half or a key was shown")
             self.assertNotIn(KEYS[0], (here / "args").read_text() if (here / "args").exists() else "")
+            self.assertFalse((here / "handed").exists(), "what the directory's container holds was handed on, by a name the caller exported")
             given = json.loads((here / "worker").read_text()) if (here / "worker").exists() else None
             self.assertEqual(r.returncode == 0, given is not None, r.stderr)
             if given is not None:

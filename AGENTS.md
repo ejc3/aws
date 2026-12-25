@@ -2483,7 +2483,7 @@ README "Family staging's visitor key" has the order. Rules:
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
   staging's Family. The third is what a restore knows the service's own copies by. All exist in the container and the Worker only, but for `VISITOR_KEYS`:
   Family's website signs with the same key (`FAMILY_DIRECTORY_VISITOR_KEY` in its Worker). Whoever holds it can state any address as a visitor's, and so get around
-  the limits for a network; it signs nobody in.
+  the limits for a network or use up somebody else's; it signs nobody in.
 - **`CHECK_ACCOUNTS` and `REVIEW_ADDRESS` are for staging alone:** codes that never change, and two addresses whose code is shown. Production never gets either. Only the
   key script writes them, and draws both: nobody types or picks an address or a code. Neither is ever put in a file, a pull request, a log or a chat: whoever knows a
   shown address can sign in with it. Our agents read the two shown addresses from `workers-stage-agents/family-identity-review`, with the same readers as

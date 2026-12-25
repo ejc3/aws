@@ -96,7 +96,8 @@ else
 fi
 # The key by which Family's website states its visitors to the directory of sign-ins: that service's container is its one record
 # (`node scripts/family-identity-stage-key.mjs visitors`), so both have the same. While it has none the website is loaded without it; any
-# other failure refuses the whole load.
+# other failure refuses the whole load. Unset first: a caller's exported one would hand the whole container to every command from here on.
+unset STATES
 STATES=""
 if [[ "$SITE" == family ]]; then
   STATES=$(read_container workers-stage/family-identity 2>"$ERR") || {

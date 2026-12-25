@@ -619,9 +619,8 @@ It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 `app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
 copy is the service's own. Asked again, it prints it again and makes nothing.
 
-**The key by which Family's website tells the directory who its visitor is.** The website's Worker asks for all its visitors from one address, so without this key the
-directory counts them as one network, together with anybody else's Worker. With it each is counted alone (dolphin-labs `services/identity/src/visitor.ts`). Nobody
-types or sees it.
+**The key by which Family's website tells the directory who its visitor is.** The website's Worker states each visitor's address to the directory, signed with this key,
+so that the limits count each network alone (dolphin-labs `services/identity/src/visitor.ts`). Nobody types or sees it.
 
 ```bash
 node scripts/family-identity-stage-key.mjs visitors &&
@@ -629,8 +628,10 @@ node scripts/family-identity-stage-key.mjs visitors &&
   scripts/workers-stage-secrets.sh family
 ```
 
-- **The directory comes first,** and then the website, not while one of the two is being deployed. Whichever has the key alone, sign-in goes on as before, with one
-  limit for all visitors.
+- **The directory comes first,** and then the website, not while one of the two is being deployed or the website is being taken back. Whichever has the key alone,
+  sign-in goes on as before.
+- **The website only once its last release has proved itself.** A changed secret is a deployment of its own at Cloudflare, and `family-web-back` goes back to no
+  version from before one.
 - **It is there** when the directory's `/health` says `visitors: on`, and the website's `/api/health/signed` says `"directory":"accepted"`. `unset`: the website has
   no key. `refused`: the directory has another one or none, which only the wrong order brings about.
 - **To take it back,** the website first: `npx --yes wrangler@4.147.0 secret delete FAMILY_DIRECTORY_VISITOR_KEY --name family-stage`. That is enough, until
