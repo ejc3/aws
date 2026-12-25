@@ -2,34 +2,36 @@
 #
 # WHY: a CloudWatch alarm speaks once when it begins. Such a case has a day by which somebody has to decide, so once isn't enough.
 #
-# WHAT: scripts/family-waiting.py every hour, for each environment that family-outside-identity.tf asks and that has waits_live. From 16:00 UTC on (8 or 9 in
+# WHAT: scripts/family-waiting.py every hour, for each environment whose line it reads (`line`). From 16:00 UTC on (8 or 9 in
 # the morning in California) its next good run sends one message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other
-# hour it sends one only if there are more cases, the day has come nearer, or a number says something new or stopped coming. What was told is in one parameter. What can't be read is said and never counts as none.
+# hour it sends one only if there are more cases, the day has come nearer, or a number says something new or stopped coming: a job that has stopped, something overdue, mails that don't go out. What was told is in one parameter. What can't be read is said and never counts as none.
 #
 # WHERE THE COUNT AND THE DAY COME FROM: not from the directory's health page, which in production answers everybody. The directory writes them into the line that
-# it sends each minute to a log in the account of its key copies, which are therefore on first (family-key-copies.tf). `numbers` says that they are in it. The function
+# it sends each minute to a log in the account of its key copies, which are therefore on first (family-key-copies.tf). The function
 # reads that one log with a role there that can do nothing else. A line that stops coming, or that has no numbers, is told and never counts as none.
 #
 # COST, list prices: $0.20 a month for its own alarm, for all environments together, and cents for calls and logs. The numbers cost nothing, since they aren't CloudWatch's own.
 
 locals {
-  family_waiting_numbers = {
-    stage = false # the ending job is named there, its version writes EndingWaiting into the line, and the key copies are on
-    prod  = false
+  # Each environment in two steps. line: the directory's version there writes how its deletions and its mails stand into its minute's line, and the key copies are on.
+  # job: the job that carries out deletions is on there, so from then on "off" is a fault. Before real people can delete anything.
+  family_waiting_reads_of = {
+    stage = { line = false, job = false }
+    prod  = { line = false, job = false }
   }
-  family_waiting_sites = { for env, one in local.family_outside_identity_on : env => {
-    name    = one.says
-    numbers = local.family_waiting_numbers[env]
-    role    = local.family_waiting_numbers[env] ? local.family_waiting_roles[env] : null
-    log     = local.family_waiting_logs[env]
-    alarms = concat(
+  family_waiting_sites = { for env, one in local.family_waiting_reads_of : env => {
+    name = local.family_outside_identity[env].says
+    job  = one.job
+    role = local.family_waiting_roles[env]
+    log  = local.family_waiting_logs[env]
+    # the outside watcher's, once it asks this directory
+    alarms = !contains(keys(local.family_outside_identity_on), env) ? [] : concat(
       [aws_cloudwatch_metric_alarm.family_outside_identity[env].alarm_name, aws_cloudwatch_metric_alarm.family_outside_identity_certificate[env].alarm_name],
       [for key, alarm in local.family_outside_identity_word_alarms : aws_cloudwatch_metric_alarm.family_outside_identity_words[key].alarm_name if alarm.env == env],
     )
-  } if one.waits_live }
-  family_waiting = length(local.family_waiting_sites) > 0 ? 1 : 0
-  # Not without the function that reads them.
-  family_waiting_reads_there = { for env in ["stage", "prod"] : env => local.family_waiting_numbers[env] && contains(keys(local.family_waiting_sites), env) ? 1 : 0 }
+  } if one.line }
+  family_waiting             = length(local.family_waiting_sites) > 0 ? 1 : 0
+  family_waiting_reads_there = { for env, one in local.family_waiting_reads_of : env => one.line ? 1 : 0 }
 
   family_waiting_role = "family-waiting-numbers"
   # as modules/family-key-copies names them
@@ -64,15 +66,15 @@ locals {
 
 check "family_waiting_has_its_line" {
   assert {
-    condition     = !local.family_waiting_numbers.stage || var.family_key_copies_stage_enabled
-    error_message = "family_waiting_numbers is on for staging, and the copies of its keys are off: there is no log to read (family-key-copies.tf)."
+    condition     = !local.family_waiting_reads_of.stage.line || var.family_key_copies_stage_enabled
+    error_message = "The daily look is on for staging, and the copies of its keys are off: there is no log to read (family-key-copies.tf)."
   }
 }
 
-check "family_waiting_has_its_site" {
+check "family_waiting_reads_before_it_expects" {
   assert {
-    condition     = alltrue([for env, on in local.family_waiting_numbers : !on || contains(keys(local.family_waiting_sites), env)])
-    error_message = "family_waiting_numbers is on for an environment that the outside watcher doesn't ask yet, or whose waits_live is off: nothing would read the numbers (family-outside-identity.tf)."
+    condition     = alltrue([for one in values(local.family_waiting_reads_of) : one.line || !one.job])
+    error_message = "job is on for an environment whose line isn't read (line): nobody would hear that the job is off."
   }
 }
 
@@ -136,7 +138,7 @@ resource "aws_iam_role_policy" "family_waiting" {
         Effect   = "Allow"
         Action   = "sts:AssumeRole"
         Resource = local.family_waiting_roles[env]
-    } if site.numbers])
+    }])
   })
 }
 

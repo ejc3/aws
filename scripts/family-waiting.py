@@ -3,7 +3,8 @@
 CloudWatch's alarms speak once when they begin. A case that waits for a person needs more than that, so this looks every hour and tells the owner,
 by the way of Family's other outside alarms (mail and Telegram):
   - once a day, as long as anything is on: how many cases wait, by which day somebody has to decide, and which alarms are still on;
-  - within the hour, when there are more cases than at the last look, when the day has come nearer than was told, or when a number says something new or stops coming.
+  - within the hour, when there are more cases than at the last look, when the day has come nearer than was told, or when a number says something new or stops coming: the job has
+    stopped, something is overdue, or the directory's mails don't go out.
 What was told stands in one parameter. A run that fails is made up for by the next, and a parameter that can't be read means told again,
 in every run until it can be, and never kept quiet. A number that stops twice in a day is told once.
 If all is well it sends nothing. An alarm of its own tells when this stops looking.
@@ -21,22 +22,32 @@ import math
 import os
 
 UTC = datetime.timezone.utc
-WAITING, DAYS, RAN, PROMISE = "EndingWaiting", "EndingDecideDays", "EndingRunSeconds", "EndingPromiseDays"
-BROKEN = "EndingBroken"
+WAITING, DAYS, RAN, MAILS = "EndingWaiting", "EndingDecideDays", "EndingRunSeconds", "MailsOn"
+BROKEN, STOPPED, LATE, GONE = "EndingBroken", "EndingStopped", "EndingLate", "EndingUnreachedGone"
+HELD, MAILS_LATE = "MailsNoContact", "MailsLate"
 # What else calls for a person: from which value on, and what is said then.
 OTHERS = {
     BROKEN: (1, "Something that was promised to be deleted wasn't deleted in time. A person has to look why."),
-    "EndingUnreachedGone": (1, "An account was deleted although no mail had reached its owner and nobody had decided."),
-    "MailsNoContact": (1, "Mails are being held back because the address that a person reads is missing."),
+    STOPPED: (1, "The job that carries out deletions has stopped by itself. A person has to look before it goes on."),
+    LATE: (1, "Something has been due for deletion for more than a day, and nobody's word is missing."),
+    GONE: (1, "An account was deleted although no mail had reached its owner and nobody had decided."),
+    HELD: (1, "Mails are being held back because the address that a person reads is missing."),
+    MAILS_LATE: (1, "The directory's mails don't go out: one has been due for more than an hour. Whoever asked for a deletion may not know of it, and the days to stop it run."),
 }
-# There as long as the job is on, so one that is missing is a fault. EndingDecideDays is missing if no case has a day, EndingPromiseDays if no deletion is late, and the last two of OTHERS if there
-# is nothing to say or the mails are off: of those the last word of a day counts, however old.
-ALWAYS = {
-    WAITING: "How many cases wait for a person isn't known: the directory has said no number for 15 minutes. That doesn't mean none.",
+# There as long as the job is on, and as long as the mails are, so one that is missing is a fault. EndingDecideDays is missing if no case has a day.
+OF_THE_JOB = {
+    WAITING: "How many cases wait for a person isn't known. That doesn't mean none.",
     RAN: "Whether the job that carries out deletions still runs isn't known.",
     BROKEN: "Whether everything was deleted that was promised isn't known.",
+    STOPPED: "Whether the job that carries out deletions has stopped isn't known.",
+    LATE: "Whether something is overdue for deletion isn't known.",
 }
-LASTING = ("EndingUnreachedGone", "MailsNoContact")
+OF_THE_MAILS = {
+    HELD: "Whether mails are being held back isn't known.",
+    MAILS_LATE: "Whether the directory's mails go out isn't known.",
+}
+LINE = "line"  # when the newest line with numbers came
+LASTING = (GONE,)  # of a day ago at most, and it isn't there while the mails are off
 STREAM = "directory"
 STILL = 24 * 3600  # seconds without a run of the job to its end
 RECENT = datetime.timedelta(minutes=15)
@@ -44,18 +55,18 @@ DAY = datetime.timedelta(days=1)
 
 
 def numbers_of(message):
-    """The numbers in one line, by the names that are known here. A line without them, or one that doesn't read, has none."""
+    """The numbers in one line, by the names that are known here, or None if it doesn't say how the job and the mails stand."""
     try:
         given = json.loads(message)["ending"]
-        return {name: given[name] for name in (WAITING, DAYS, RAN, PROMISE, *OTHERS)
-                if type(given.get(name)) in (int, float) and abs(given[name]) < 1e9 and (given[name] >= 0 or name in (DAYS, PROMISE))}
+        return {name: given[name] for name in (DAYS, *OTHERS, WAITING, RAN, MAILS)
+                if type(given.get(name)) in (int, float) and abs(given[name]) < 1e9 and (given[name] >= 0 or name == DAYS)}
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return {}
+        return None
 
 
 def numbers(logs, group, now):
-    """The newest value of each number in the last day, with the time at which CloudWatch took the line in: the other time is the writer's own. Of
-    the numbers that say how it is now, only what the newest line with numbers has counts: a day that it doesn't have is gone."""
+    """What the newest line with numbers says, with the time at which CloudWatch took the line in: the other time is the writer's own. What that line
+    doesn't have is gone, but for the numbers that say what happened in the last day (LASTING)."""
     lines, more = [], {}  # the oldest first, as AWS gives them
     while True:
         page = logs.get_log_events(logGroupName=group, logStreamName=STREAM, startTime=int((now - DAY).timestamp() * 1000), startFromHead=False, **more)
@@ -65,10 +76,12 @@ def numbers(logs, group, now):
         more = {"nextToken": page["nextBackwardToken"]}
     found = {}
     for one in reversed(sorted(lines, key=lambda one: (one["ingestionTime"], one["timestamp"]))):
-        at, given, newest = one["ingestionTime"], numbers_of(one["message"]), not found
-        for name, value in given.items():
+        given, newest = numbers_of(one["message"]), not found
+        if given is None:
+            continue
+        for name, value in {LINE: 0, **given}.items():
             if name not in found and (newest or name in LASTING):
-                found[name] = (datetime.datetime.fromtimestamp(at / 1000, UTC), value)
+                found[name] = (datetime.datetime.fromtimestamp(one["ingestionTime"] / 1000, UTC), value)
     return found
 
 
@@ -87,11 +100,20 @@ def by_when(day, now):
     return f"Somebody has to decide {'today, on' if day == today else 'by'} {said} (UTC), for the most urgent one."
 
 
-def of_the_numbers(found, now):
-    """What the directory's numbers say: a line for the owner by what it is about, how many cases wait, and by which day."""
+def of_the_numbers(found, now, job):
+    """What the directory's numbers say: a line for the owner by what it is about, how many cases wait, and by which day. `job`: the job that carries out
+    deletions has to be on there, so that "off" is a fault as well."""
     fresh = {name: one for name, one in found.items() if now - one[0] <= RECENT}
-    lines = {f"no {name}": says for name, says in ALWAYS.items() if name not in fresh}
-    cases, day = None, decide_by(fresh)
+    lines, cases, day = {}, None, decide_by(fresh)
+    if LINE not in fresh:
+        lines["no line"] = "The directory hasn't said for 15 minutes how its deletions and its mails stand. How many cases wait isn't known, and that doesn't mean none."
+    else:
+        if job or any(name in fresh for name in OF_THE_JOB):
+            lines.update({f"no {name}": says for name, says in OF_THE_JOB.items() if name not in fresh})
+        if MAILS not in fresh:
+            lines[f"no {MAILS}"] = "Whether the directory's mails are switched on isn't known."
+        elif fresh[MAILS][1] > 0:
+            lines.update({f"no {name}": says for name, says in OF_THE_MAILS.items() if name not in fresh})
     if WAITING in fresh:
         cases = math.ceil(fresh[WAITING][1])
         if cases > 0:
@@ -100,9 +122,6 @@ def of_the_numbers(found, now):
                 lines["no day"] = ""  # nothing to add to that line, but new if a day was there before
     if RAN in fresh and fresh[RAN][1] > STILL:
         lines["still"] = "The job that carries out deletions hasn't run to its end for more than a day."
-    if PROMISE in fresh and fresh[PROMISE][1] <= 1:
-        over = fresh[PROMISE][1] < 0
-        lines["promise over" if over else "promise"] = "A deletion may not have been carried out, and the time in which a person can still confirm it is " + ("over." if over else "running out.")
     for name, (from_, says) in OTHERS.items():
         if name in found and found[name][1] >= from_:
             at = found[name][0].astimezone(UTC)
@@ -127,13 +146,12 @@ def of_the_alarms(cloudwatch, names):
 def look(site, here, there, now):
     """For one environment: what the numbers say, how many cases, by which day, what the alarms say, and whether everything could be read."""
     lines, cases, day, alarms, read = {}, None, None, [], True
-    if site["numbers"]:
-        try:
-            lines, cases, day = of_the_numbers(numbers(there(site), site["log"], now), now)
-        except Exception as error:  # the message says so, and the daily one again
-            print(json.dumps({"waiting": "the numbers can't be read", "site": site["name"], "error": type(error).__name__}))
-            read = False
-            lines = {"unread": "The directory's numbers can't be read, so whether a case waits for a person isn't known."}
+    try:
+        lines, cases, day = of_the_numbers(numbers(there(site), site["log"], now), now, site["job"])
+    except Exception as error:  # the message says so, and the daily one again
+        print(json.dumps({"waiting": "the numbers can't be read", "site": site["name"], "error": type(error).__name__}))
+        read = False
+        lines = {"unread": "The directory's numbers can't be read, so whether a case waits for a person isn't known."}
     try:
         alarms = of_the_alarms(here, site["alarms"])
     except Exception as error:
@@ -184,9 +202,8 @@ def run(event, sites, daily_at, now, here, there, send, memory):
         print(json.dumps({"waiting": "looked", "site": name, "lines": len(said), "daily": daily}))
         tell = bool(said) and daily or is_new(told, lines, cases, day)
         if test or tell:
-            well = "Nothing waits for a person." if site["numbers"] else "No alarm is on. How many cases wait isn't read here yet."
             send(f"{'TEST: ' if test else ''}Family {name}: {'something needs a person' if said else 'nothing needs a person'}",
-                 "\n".join([*(["This is a test of the daily message. What follows is what is there now."] if test else []), *(said or [well]),
+                 "\n".join([*(["This is a test of the daily message. What follows is what is there now."] if test else []), *(said or ["Nothing waits for a person."]),
                             *(["This comes every day until it's settled."] if said else [])]))
         if test:  # and the real one still comes
             continue

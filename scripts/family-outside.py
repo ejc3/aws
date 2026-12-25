@@ -14,8 +14,7 @@ Every connection that gets as far as a checked certificate adds CertificateDays,
 The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
 alone (a redirect is never followed) and are never logged. It is healthy at 200; at 503 the log says which words are not
 ok. Its answer also says what else is wrong there though it answers: Unwell, 0, 1 or 2, and Because in the log says what (unwell()).
-And whether a case waits for a person, or the job that carries out deletions stands still (endingWaits,
-ending): EndingWaits, 0, 1 or 2.
+How its deletions stand isn't on that page's business here: family-waiting reads it from the directory's log.
 
 It signs in nowhere else. A run that fails altogether writes no metric, and the alarms count a missing minute as a failed one.
 """
@@ -85,30 +84,15 @@ def sweep(said):
 
 def unwell(said, expected):
     """What else is wrong by the directory's own word, though it answers; these are rare and share one number, and the log says which it is.
-    Deleted people's fingerprints outlasted their day (index), the birth dates aren't open, so what needs one is refused (dates), or a household
+    Deleted people's fingerprints outlasted their day (index), the birth dates aren't open, so what needs one is refused (dates), either of them says a word nobody knows or none, or a household
     whose access was ended is still open at Family (householdClosing). `expected`: Family's key is set, so that has to be said, and be ok.
     The number: 0 none, 1 one of the first two, 2 the household, with or without the others, so that none of them can hide it."""
-    wrong = [f"index={said['index']}"] if said.get("index") in ("late", "failed") else []
-    if said.get("dates") in ("waiting", "failed"):
-        wrong.append(f"dates={said['dates']}")
+    wrong = [f"{word}={str(said.get(word))[:20]}" for word, good in (("index", ("ok", "off")), ("dates", ("ok",))) if said.get(word) not in good]
     closing = said.get("householdClosing")
     open_ = closing != "ok" if expected else closing not in (None, "ok", "off")  # a word nobody knows is a fault
     if open_:
         wrong.append(f"householdClosing={str(closing)[:20]}")
     return 2 if open_ else int(bool(wrong)), wrong
-
-
-def waits(said, live, off_is_wrong):
-    """The metric for a case that waits for a person, and for the job that carries out deletions: 0 all well, 1 something waits, 2 the job stands
-    still or nobody can tell. `live`: the version that says endingWaits is there, so an answer without it is a fault. `off_is_wrong`: from when
-    real people can delete something, so the job has to be on."""
-    word, job = said.get("endingWaits"), said.get("ending")
-    if "endingWaits" not in said and not live:
-        return {}
-    known = {"off": 2 if off_is_wrong else 0, "ok": 0, "long": 1, "stopped": 2}
-    state = known.get(word, 2) if isinstance(word, str) else 2
-    # the job's own word: off, ok, waiting and overdue are fine, late and failed aren't, and neither is one that nobody knows
-    return {"EndingWaits": state if job in (None, "off", "ok", "waiting", "overdue") else 2}
 
 
 _headers = {}
@@ -162,7 +146,7 @@ def handler(event, context=None):
                 found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
             if target.get("promises") and not wrong:
                 state, because = unwell(said, target.get("closing", False))
-                found.update(Unwell=state, **waits(said, target.get("waits_live", False), target.get("off_is_wrong", False)))
+                found["Unwell"] = state
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
             # An error about a header would quote it, and the token is one.
             wrong = f"{type(error).__name__}: {error}" if not target.get("access") else type(error).__name__

@@ -225,26 +225,13 @@ class FamilyOutside(unittest.TestCase):
         Answers.given["/healthz"] = (200, b'{"family":"on","databaseRules":"ok","sweep":"ok"}')
         return self.run_it(targets=({**API, "rules": True},))[0]
 
-    def identity(self, status=200, expected=False, live=False, off_is_wrong=False, **words):
+    def identity(self, status=200, expected=False, **words):
         said = {"directory": "ok", "wrapping": "ok", "locks": "ok", "finding": "off", "index": "off", "dates": "ok", **words}
         Answers.given["/health"] = (status, json.dumps(said).encode())
         target = {**API, "site": "identity-staging", "service": "identity", "path": "/health", "says": {}, "promises": True, "closing": expected,
-                  "waits_live": live, "off_is_wrong": off_is_wrong, "access": "/example/access"}
+                  "access": "/example/access"}
         with mock.patch.dict(outside._headers, {"/example/access": (outside.time.monotonic(), {"CF-Access-Client-Secret": "example-secret"})}):
             return self.run_it(targets=(target,))[0]
-
-    def test_a_case_that_waits_for_a_person(self):
-        waits = lambda **how: self.identity(**how).get("EndingWaits")
-        for word, value in (("off", 0), ("ok", 0), ("long", 1), ("stopped", 2), ("a word nobody knows", 2), (None, 2), (["ok"], 2)):
-            for live in (False, True):
-                self.assertEqual(waits(live=live, endingWaits=word), value, word)
-        self.assertIsNone(waits())  # from before the word
-        self.assertEqual(waits(live=True), 2)  # it has to say it, and doesn't
-        self.assertEqual(waits(live=True, off_is_wrong=True, endingWaits="off"), 2)
-        self.assertEqual(waits(off_is_wrong=True, endingWaits="ok"), 0)
-        for job, value in (("off", 0), ("ok", 0), ("waiting", 0), ("overdue", 0), ("late", 2), ("failed", 2), ("a word nobody knows", 2)):
-            self.assertEqual(waits(endingWaits="ok", ending=job), value, job)
-        self.assertNotIn("EndingWaits", self.identity(503, endingWaits="ok"))  # no answer is no all-clear
 
     def test_the_token_comes_from_the_store_and_is_read_again(self):
         asked = []
@@ -299,6 +286,7 @@ class FamilyOutside(unittest.TestCase):
 
     def test_three_rare_faults_share_a_number_and_the_log_says_which(self):
         for words, state, because in (({"index": "late"}, 1, "index=late"), ({"index": "failed"}, 1, "index=failed"), ({"dates": "waiting"}, 1, "dates=waiting"), ({"dates": "failed"}, 1, "dates=failed"),
+                                      ({"index": "a word nobody knows"}, 1, "index=a word nobody knows"), ({"dates": "off"}, 1, "dates=off"), ({"index": None, "dates": None}, 1, "index=None, dates=None"),
                                       ({"householdClosing": "late"}, 2, "householdClosing=late"), ({"householdClosing": "failed"}, 2, "householdClosing=failed"),
                                       ({"householdClosing": "a word nobody knows"}, 2, "householdClosing=a word nobody knows"),
                                       ({"index": "late", "householdClosing": "late"}, 2, "index=late, householdClosing=late")):
@@ -311,7 +299,7 @@ class FamilyOutside(unittest.TestCase):
     def test_the_alarms_on_what_the_directory_says(self):
         tf = (ROOT / "family-outside-identity.tf").read_text()
         self.assertEqual(re.findall(r'^    ([\w-]+)\s+= \{ metric = "(\w+)", minutes = (\d+), from = (\d)', tf, re.M), [
-            ("unwell", "Unwell", "3", "1"), ("household-open", "Unwell", "3", "2"), ("case-waits", "EndingWaits", "2", "1"), ("job-stopped", "EndingWaits", "2", "2")])
+            ("unwell", "Unwell", "3", "1"), ("household-open", "Unwell", "3", "2")])
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "family_outside_identity_words" \{.*?\n\}', tf, re.S).group(0)
         for setting in (r"metric_name\s+= each\.value\.metric", r"evaluation_periods\s+= each\.value\.minutes", r"period\s+= 60", r"threshold\s+= each\.value\.from", r'statistic\s+= "Maximum"',
                         r'comparison_operator\s+= "GreaterThanOrEqualToThreshold"', r'treat_missing_data\s+= "ignore"', r"ok_actions\s+= \[aws_sns_topic\.cost_alerts\.arn\]",
@@ -327,7 +315,7 @@ class FamilyOutside(unittest.TestCase):
 
     def test_the_identity_alarms_watch_what_is_published(self):
         tf = (ROOT / "family-outside-identity.tf").read_text()
-        metrics = {m["Name"] for told in self.identity(householdClosing="ok", endingWaits="ok")["_aws"]["CloudWatchMetrics"] for m in told["Metrics"]}
+        metrics = {m["Name"] for told in self.identity(householdClosing="ok")["_aws"]["CloudWatchMetrics"] for m in told["Metrics"]}
         self.assertEqual(metrics, set(re.findall(r'metric(?:_name)?\s+= "(\w+)"', tf)))
         self.assertNotIn("family_outside_asks_here", SECOND)  # the token stays in the first region
 

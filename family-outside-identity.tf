@@ -5,19 +5,16 @@
 #   - not answering: no healthy answer (200) for 5 minutes, over either.
 #   - unwell: deleted people's fingerprints have outlasted their day, or the birth dates aren't open, 3 readings in a row. One message, also if the other one follows while it is on.
 #   - household open: a person's access was ended and Family has not closed the household, 3 readings in a row. The same number, and an alarm of its own, so that nothing hides it.
-#   - case waits: something waits for a person, who has to decide by a day (endingWaits: long), or the next one.
-#   - job stopped: the job that carries out deletions stands still, or nobody can tell (stopped, a word nobody knows, or none once waits_live).
-# The last two come again every day, with how many wait and by which day: family-outside-waiting.tf.
+# How its deletions and its mails stand is told by family-outside-waiting.tf, which reads it from the directory's log and not from this page.
 #
-# OFF, each environment for itself. In order: enabled; closing_expected once Family's key is on the service; waits_live once the version that says
-# endingWaits is live there; off_is_wrong before real people can delete anything there.
+# OFF, each environment for itself. In order: enabled; closing_expected once Family's key is on the service.
 #
 # STAGING'S health address is behind Cloudflare Access. The watcher has a service token of its own, which opens that hostname, all of it, and no other (the
 # policy is on the application in family-identity-stage.tf). It is in the parameter store, not in the functions' settings; whoever may
 # read every parameter of this account can read it, and Terraform's state has it too. PRODUCTION'S answers everybody and needs none.
 #
-# COST, list prices, a month for each environment once on: $2.20. Five numbers $1.50 (Answered counts twice), and six alarms $0.70, one of which reads two numbers.
-# family-outside-waiting.tf adds $0.20 for all of them together. The certificate has one alarm, at 14 days, since the daily message repeats it once waits_live is on.
+# COST, list prices, a month for each environment once on: $1.70. Four numbers $1.20 (Answered counts twice), and four alarms $0.50, one of which reads two numbers.
+# family-outside-waiting.tf adds $0.20 for all of them together. The certificate has one alarm, at 14 days, since the daily message repeats it.
 
 locals {
   family_outside_identity = {
@@ -28,8 +25,6 @@ locals {
       host             = local.family_identity_stage_hostname
       behind_access    = true
       closing_expected = false
-      waits_live       = false
-      off_is_wrong     = false
     }
     prod = {
       enabled          = false
@@ -38,15 +33,13 @@ locals {
       host             = null # none is chosen yet
       behind_access    = false
       closing_expected = false
-      waits_live       = false
-      off_is_wrong     = false
     }
   }
   family_outside_identity_on     = { for env, one in local.family_outside_identity : env => one if one.enabled }
   family_outside_identity_access = { for env, one in local.family_outside_identity_on : env => one if one.behind_access }
   family_outside_identity_asks = [for env, one in local.family_outside_identity_on : merge({
     site    = one.site, service = "identity", host = one.host, path = "/health", status = 200, says = {}, promises = true,
-    closing = one.closing_expected, waits_live = one.waits_live, off_is_wrong = one.off_is_wrong,
+    closing = one.closing_expected,
   }, one.behind_access ? { access = aws_ssm_parameter.family_outside_identity[env].name } : {})]
   # What the first watcher's functions ask: Family, as both regions do, and the directory.
   family_outside_asks_here = jsonencode(concat(jsondecode(local.family_outside_asks), local.family_outside_identity_asks))
@@ -55,8 +48,6 @@ locals {
   family_outside_identity_words = {
     unwell         = { metric = "Unwell", minutes = 3, from = 1, says = "answers, and says that something is wrong, or more than one thing. GET /health says what: index (a deleted person's fingerprints have outlasted their day), dates (the birth dates aren't open, and what needs one is refused) or householdClosing (which has an alarm of its own)." }
     household-open = { metric = "Unwell", minutes = 3, from = 2, says = "ended a person's access and Family has not closed the household, or it cannot tell. The keys go out again after an hour: look now. The Worker's log names the household." }
-    case-waits     = { metric = "EndingWaits", minutes = 2, from = 1, says = "has something that waits for a person, who has to decide by a day, or its job that carries out deletions stands still. A message each day says how many and until when. The Worker's log says what." }
-    job-stopped    = { metric = "EndingWaits", minutes = 2, from = 2, says = "says that its job that carries out deletions stands still, or doesn't say how it is. Nothing that is due is deleted meanwhile. The Worker's log says why." }
   }
   family_outside_identity_word_alarms = { for pair in setproduct(keys(local.family_outside_identity_on), keys(local.family_outside_identity_words)) :
   "${pair[0]}-${pair[1]}" => merge(local.family_outside_identity_words[pair[1]], { env = pair[0], name = pair[1] }) }

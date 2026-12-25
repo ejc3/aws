@@ -5407,30 +5407,30 @@ It also speaks when a replication slot is left unread for 15 minutes (`family-st
 
 **The key directory** (`family-outside-identity.tf`, off, each environment for itself). The same two functions ask its `/health`. `family-identity-staging-not-answering`: no healthy
 answer for 5 minutes, over IPv4 or IPv6. `-unwell`: it answers and says that something is wrong, and
-`/health` says what: `index`, `dates` or `householdClosing`; a second one that comes while it is on starts no new message. `-household-open`: somebody's access was ended and Family has not closed the household. `-case-waits`:
-something waits for a person. `-job-stopped`: the job that carries out deletions stands still, or nobody can tell. And its certificate, under 14 days
-(once: only the daily message repeats it, from step 3 on).
+`/health` says what: `index`, `dates` or `householdClosing`; a second one that comes while it is on starts no new message. `-household-open`: somebody's access was ended and Family has not closed the household.
+And its certificate, under 14 days (once: only the daily message repeats it).
 Staging's is behind Access, with a service token that lasts a year: `terraform apply -replace='cloudflare_zero_trust_access_service_token.family_outside_identity["stage"]'` renews it.
 
 **A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). From 16:00 UTC on, the next good run of the function `family-waiting` sends one
 message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if there are more cases, the day has come nearer,
-or a number says something new or stopped coming. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
+or a number says something new or stopped coming. So within the hour: the job that carries out deletions has stopped, something is overdue, or the directory's mails don't go out. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
 If what was told can't be read or kept, the message comes with every run until it can be.
 
 Switching it on, each step a reviewed change of the locals in those two files, and each with the owner's yes:
 
 1. **`enabled`.** `-not-answering` may send one ALARM and one recovery, before the first results arrive.
 2. **`closing_expected`** once Family's key is set on the service.
-3. **`waits_live`** once the version that says `endingWaits` is live there: from then on an answer without it is a fault. This makes `family-waiting`. Run it by hand right after the apply, or
+3. **`line`** (`family_waiting_reads_of`), once the key copies are on there and the directory's version is live that writes `MailsOn` and the rest into its minute's line. This makes `family-waiting`,
+   and the function may read that one log and nothing else there. It doesn't need steps 1 and 2. Run it by hand right after the apply, or
    `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram (the first run on schedule then shows that it can remember: `family-waiting-silent` stays OK):
    `aws lambda invoke --region us-west-1 --function-name family-waiting --cli-binary-format raw-in-base64-out --payload '{"test": true}' /dev/stdout`
-4. **`family_waiting_numbers`** once the key copies are on there and the directory's job is named, so that the line it writes each minute has the numbers. The function may read that one log and nothing else there. Then run the test again: it has to end without an error.
-5. **`off_is_wrong`** before real people can delete anything there.
+   Then tell dolphin-labs: the directory's release lets nobody ask for a deletion before this has rung there.
+4. **`job`** once the job that carries out deletions is on there: from then on "off" is a fault. Before real people can delete anything.
 
 **Two weeks after switching on,** compare the bill with the list prices. All of it is in this account, among other sites' numbers, so compare the days before and after in Cost Explorer: service `AmazonCloudWatch`,
-this account, the quantities of `USW1-CW:MetricMonitorUsage` (5 more a month) and `USW1-CW:AlarmMonitorUsage` (9 more). $2.50 a month is expected at most.
+this account, the quantities of `USW1-CW:MetricMonitorUsage` (4 more a month) and `USW1-CW:AlarmMonitorUsage` (7 more). $2 a month is expected at most.
 
-**The directory's job that carries out deletions isn't switched on for a real household before steps 1 to 4 are applied there and that test message has reached the owner.**
+**The directory's job that carries out deletions isn't switched on for a real household before these steps are applied there and that test message has reached the owner.**
 
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
