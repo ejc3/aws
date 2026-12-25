@@ -10,6 +10,7 @@
 # C. The image: built for production, its digest here. The owner accepts the program, which counts after 24 hours, and practises once on made-up copies.
 # D. The rules, first the one on who may start a restore (family-restore-rules.tf), then the key's two, then the one on the owner's sign-in. A copy locked by hand is opened a day later.
 # E. Once production's key service answers with its issuer's two documents: issuer and subject below. Then the service writes, and one of its own copies is opened. Then the alarms are armed.
+#    Once armed, the plan refuses to take the service's sign-in away: without it no copy is written. For a reviewed reason armed = false comes first, in a change of its own.
 #
 # Production's real households wait for all of it (family-recovery-key-ready.tf is staging's; production's release asks the same, in dolphin-labs).
 locals {

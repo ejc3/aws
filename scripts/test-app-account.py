@@ -263,7 +263,7 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertRegex(block('module "family_prod_account"', PRODUCTION), r'monthly_budget_usd\s+= 150')
         # the backup account's comes with its alerts, and with a recipient
         backup = block('module "family_backup_account"', PRODUCTION)
-        self.assertRegex(backup, r'monthly_budget_usd\s+= var\.family_backup_alerts_enabled \? 10 : null\n')
+        self.assertRegex(backup, r'monthly_budget_usd\s+= var\.family_backup_alerts_enabled \? 10 \+ \(local\.family_production_restores\.copies \? 20 : 0\) : null\n')
         self.assertRegex(backup, r'budget_email\s+= local\.browser_manager_owner\n')
         self.assertIn('to   = aws_budgets_budget.monthly[0]', ACCOUNT)
 

@@ -2234,8 +2234,10 @@ restores"). `family-production-restores.tf` has the settings and the order.
 - **Each part has the owner's own yes.** A to D don't need the key service, so they can come before step 11's.
 - **The plan of A:** 160 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
   Family's accounts learn of the new parts. **Of E:** 3 to add, the service's sign-in and its one role with its policy.
-- **Until E nobody can write a copy,** the role that applies included.
-- **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it.
+- **Until E no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
+- **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it. The code goes by mail and to Telegram, and neither may be open on a machine
+  that a program drives. Whether the owner has a device of their own for it, and the window shows the code instead (`clean_device`), is decided in B.
+- **The organization's rules on the backup account:** 8 of the 10 that AWS allows once D is through, the ones that stand before A included. So there's room for two more, and one of them is planned.
 - **Cost:** $12 from A on.
 - **Back:** the place and the owner's sign-in can go. The store and the recovery key stay: a locked copy can't be deleted before its day, and without the key nobody could open one.
 

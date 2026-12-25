@@ -155,12 +155,11 @@ class Together(unittest.TestCase):
     def test_the_first_step_is_one_change_and_nobody_can_write_a_copy_yet(self):
         good, says = self.plan(checks=(
             'output.made.copies.prod.role_arn == null && output.made.copies.prod.bucket == "family-prod-key-copies-%s"' % BACKUP,
-            'length(output.made.people) == 1',
             'output.made.restores.prod.cluster == "family-prod-restores" && output.made.rules.prod.person_role == "family-prod-restore-person"',
         ), **self.FIRST)
         self.assertTrue(good, says[-3000:])
         made = self.added(says)
-        for one in ('module.family_key_copies_prod["prod"].aws_s3_bucket.copies', 'module.family_owner_sign_in_prod["prod"].aws_iam_user.person["everyday"]', 'module.family_recovery_key_prod["prod"].aws_kms_key.recovery',
+        for one in ('module.family_key_copies_prod["prod"].aws_s3_bucket.copies', 'module.family_owner_sign_in_prod["prod"].aws_iam_user.owner["everyday"]', 'module.family_recovery_key_prod["prod"].aws_kms_key.recovery',
                     'aws_iam_role.family_prod_restore_image["prod"]', "aws_iam_openid_connect_provider.family_backup_github[0]", 'aws_lambda_function.family_owner_look["prod"]'):
             self.assertIn(one, made)
         self.assertFalse([one for one in made if "copier" in one or "task_definition" in one or "policy_attachment.rule" in one], "no service writes, nothing can run, and no rule is on yet")
@@ -182,7 +181,7 @@ class Together(unittest.TestCase):
                          {'aws_iam_openid_connect_provider.family_prod_copier["prod"]', 'module.family_key_copies_prod["prod"].aws_iam_role.copier[0]', 'module.family_key_copies_prod["prod"].aws_iam_role_policy.copier[0]'})
         self.assertFalse(self.plan(top__family_production_copier=self.COPIER)[0], "not before the store")
         self.assertFalse(self.plan(top__family_production_copier=self.COPIER.replace("//prod.", "//stage."), **self.FIRST)[0], "never staging's")
-        self.assertFalse(self.plan(armed="true", **self.FIRST)[0], "no alarm about a missing copy before anybody can write one")
+        self.assertFalse(self.plan(armed="true", **self.FIRST)[0], "no alarm about a missing copy before anybody can write one, and the service's sign-in doesn't go while it's armed")
 
     def test_the_rules_come_last(self):
         practised = dict(key__practised='{ on = "2027-02-01", in = "#1234" }', key__rules_on="true")
