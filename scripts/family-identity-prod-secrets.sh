@@ -50,7 +50,7 @@ config() {
   CLOUDFLARE_API_TOKEN=$token node -e '
     const [what, name] = process.argv.slice(1);
     const quoted = (v) => `"${v.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
-    const lines = [`header = ${quoted(`Authorization: Bearer ${process.env.CLOUDFLARE_API_TOKEN}`)}`];
+    const lines = [`header = ${quoted("Authorization: Bearer " + process.env.CLOUDFLARE_API_TOKEN)}`];
     if (what === "delete") lines.push(`request = "DELETE"`);
     if (what === "put") {
       const text = require("node:fs").readFileSync(0, "utf8");
