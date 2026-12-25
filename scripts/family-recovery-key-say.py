@@ -100,7 +100,9 @@ def starts_hold(iam, ecs, name, key):
     if held != reviewed:  # said here, since a change that went through must not wipe it away before the check sees it
         raise No(f"something was put in while the rules were off: {role}: its sessions may be longer or shorter than reviewed")
     found, = ecs.describe_clusters(clusters=[cluster], include=["SETTINGS"])["clusters"]
-    settings = found.get("settings") or [{"name": "containerInsights", "value": "disabled"}]  # AWS's own when there are none
+    settings = found.get("settings")
+    if not settings:  # one that is made up could change something if it went through
+        raise No("the settings of the restores' cluster can't be read")
     return refused(iam.update_role, RoleName=role, MaxSessionDuration=held) and refused(ecs.update_cluster_settings, cluster=cluster, settings=settings)
 
 
