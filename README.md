@@ -2303,13 +2303,12 @@ restores"). `family-production-restores.tf` has the settings and the order.
 | | What | Before it |
 | --- | --- | --- |
 | 1 | **The store, the key and the place:** `copies`, `place` and `prod.enabled` in `family_recovery_key`, in one change. Not the owner's sign-in. An administration machine approves and starts | step 1's alarms have arrived |
-| 2 | **A practice** with made-up copies, in the practice bucket and with the practice key alone ("Family recovery key", "To practise by hand"). Its programs restore them whole | nothing of anybody's is anywhere yet |
-| 3 | **The key service signs in and writes:** `family_production_copier`, with the keys that lock the data (step 11) | 2 went well, and its issuer answers |
-| 4 | **One copy that the service wrote, opened by hand** ("Family recovery key"), and closed again | everybody in the key service is made up |
-| 5 | **The owner's household** | one copy was opened and read, the message about the key's use has arrived, and `scripts/family-copies-look.py` says `GOOD.` |
-| 6 | **Within ten days of 5: the way with the code.** A practice of the hand-out, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
+| 2 | **The key service signs in and writes:** `family_production_copier`, with the keys that lock the data (step 11) | its issuer answers |
+| 3 | **One copy that the service wrote, opened by hand** ("Family recovery key"), and closed again. That's the one trial | everybody in the key service is made up |
+| 4 | **The owner's household** | one copy was opened and read, the message about the key's use has arrived, and `scripts/family-copies-look.py` says `GOOD.` |
+| 5 | **Within ten days of 4: the way with the code.** A practice of the hand-out, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
 
-**The plan of 1:** 153 to add. Four changes: the backup account's budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in Family's accounts learn of the new parts. **Of 3:** 3 to add, beside step 11's.
+**The plan of 1:** 153 to add. Four changes: the backup account's budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in Family's accounts learn of the new parts. **Of 2:** 3 to add, beside step 11's.
 
 **Before anybody else's household:** everything below, with `family-test-phase.tf` back to the design. `scripts/family-recovery-key-say.py` writes what is still loose into the statement that production's release reads.
 
