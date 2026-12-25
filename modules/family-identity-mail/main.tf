@@ -100,7 +100,12 @@ locals {
         Sid      = "SendFromTheOneAddress"
         Effect   = "Allow"
         Action   = "ses:SendEmail"
-        Resource = compact([var.sender.identity_arn, var.configuration_set_arn])
+        # In Amazon's sandbox SES also asks for the right on the recipient's own verified identity. Nothing is sent FROM it: the address below.
+        Resource = compact([
+          var.sender.identity_arn,
+          var.configuration_set_arn,
+          var.only_to == null ? null : "${split("identity/", var.sender.identity_arn)[0]}identity/${var.only_to}",
+        ])
         # `ForAllValues` alone also holds where no recipient is stated, so `Null` stands beside it.
         Condition = merge(
           { StringEquals = { "ses:FromAddress" = var.sender.from } },

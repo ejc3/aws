@@ -65,7 +65,11 @@ run "to_one_domain_alone_and_with_the_set" {
     condition = jsondecode(aws_iam_role_policy.mail.policy).Statement == jsondecode(jsonencode([
       {
         Sid      = "SendFromTheOneAddress", Effect = "Allow", Action = "ses:SendEmail"
-        Resource = ["arn:aws:ses:us-west-1:111122223333:identity/mail.example.com", "arn:aws:ses:us-west-1:111122223333:configuration-set/example"]
+        Resource = [
+          "arn:aws:ses:us-west-1:111122223333:identity/mail.example.com",
+          "arn:aws:ses:us-west-1:111122223333:configuration-set/example",
+          "arn:aws:ses:us-west-1:111122223333:identity/test.example.com",
+        ]
         Condition = {
           StringEquals              = { "ses:FromAddress" = "sign-in@mail.example.com" }
           "ForAllValues:StringLike" = { "ses:Recipients" = "*@test.example.com" }

@@ -111,6 +111,7 @@ data "aws_iam_principal_policy_simulation" "family_identity_mail" {
   resource_arns = [
     module.family_account.pointer.email.identity_arn,
     each.value.own_set ? aws_sesv2_configuration_set.family_identity_stage["stage"].arn : aws_sesv2_configuration_set.family_staging[0].arn,
+    aws_sesv2_email_identity.family_stage_test_inbox_recipient.arn,
   ]
 
   context {
