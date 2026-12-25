@@ -14,6 +14,7 @@ output "expected" {
     }
     # who takes each of the roles, and with what: the look compares it with their trust
     roles = var.roles
+    mend  = { role = local.mend_role, trust = local.mend_trust, policy = local.mend_policy }
   }
 }
 
