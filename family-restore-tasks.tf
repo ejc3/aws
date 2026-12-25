@@ -37,7 +37,7 @@ module "family_restore_stage" {
   image == null ? null : "${module.family_account.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com/family-stage-restore-${kind}@${image}" }
   endpoints_until = each.value.endpoints_until
   rehearsal       = contains(keys(local.family_rehearsal_tried), each.key) ? { records_bucket = "family-stage-rehearsal-records-${module.family_account.account_id}" } : null
-  starter         = each.value.machine_starts_a_rehearsal == null ? null : merge(each.value.machine_starts_a_rehearsal, { principal = local.family_production_appliers.pinned_role_arn })
+  starter         = each.value.machine_starts_a_rehearsal == null ? null : { principal = local.family_production_appliers.pinned_role_arn, from = each.value.machine_starts_a_rehearsal.from, until = each.value.machine_starts_a_rehearsal.until }
   # until the owner has a sign-in of their own, staging's restores are started from the administration machine
   person_principals    = local.family_owner_people[each.key] != [] ? local.family_owner_people[each.key] : [local.family_production_appliers.pinned_role_arn]
   handout_function_arn = "arn:aws:lambda:${var.aws_region}:${module.family_account.account_id}:function:family-stage-recovery-handout"
