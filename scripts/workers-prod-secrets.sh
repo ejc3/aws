@@ -24,6 +24,9 @@
 # switches (SYNC_CONFIG_SECRET: dolphin-labs #9449) from dolphin-labs/sync-config (dolphin-sync-config.tf here), which no
 # function holds. Load just those bindings after the site deploys; Wrangler keeps all other bindings.
 #
+# lights-mcp (Worker lights-mcp-prod, lights-mcp-prod.tf) is Terraform's alone: workers-prod/lights-mcp/terraform and nothing
+# out of band. The load refuses it without every name the Worker's sign-in and site need, and with any other.
+#
 # Production values only ever go to `<SITE>-prod`; staging has its own containers and loader (workers-stage-secrets.sh).
 set -euo pipefail
 { set +x; } 2>/dev/null
@@ -62,6 +65,7 @@ case "$SITE" in
     # shared browserbase/credentials in this account (as workers-stage-secrets.sh lights does for staging).
     OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY BROWSERBASE_PROJECT_ID"
     ;;
+  lights-mcp) OUT_OF_BAND_NAMES="" ;; # every value is Terraform's
   *) echo "no production Worker secrets are defined for $SITE (workers-prod-secrets.tf)" >&2; exit 2 ;;
 esac
 
@@ -122,6 +126,8 @@ except (ValueError, TypeError, KeyError):
     sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
 ') || exit 1
   unset browserbase
+elif [[ -z "$OUT_OF_BAND_NAMES" ]]; then
+  OUT_OF_BAND="" # none is defined, so none is read
 else
   OUT_OF_BAND=$(read_container "workers-prod/$SITE") || exit 1
 fi
@@ -180,6 +186,8 @@ merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
     if label == "MANAGED" and not os.environ["MANAGED_CONTAINER"]:
         continue
+    if label == "OUT_OF_BAND" and not os.environ["OUT_OF_BAND_NAMES"]:
+        continue
     try:
         d = json.loads(os.environ[label])
     except ValueError:
@@ -207,6 +215,12 @@ elif sys.argv[1] == "lights":
     # rest only once it can verify it, which needs the team and the audience of the host application. ACCESS_AUD joins
     # the container at step 2, so the loader runs then, and never loads a Worker that cannot check the token.
     required = {"ACCESS_TEAM_DOMAIN", "ACCESS_AUD"}
+elif sys.argv[1] == "lights-mcp":
+    # Every name is written by Terraform (lights-mcp-prod.tf). Without LIGHTS_SITE the Worker answers 503.
+    required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
+                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE", "LIGHTS_SERVICE_SECRET"}
+    if set(merged) - required:
+        sys.exit("workers-prod/lights-mcp/terraform holds names the Worker does not read: " + ", ".join(sorted(set(merged) - required)))
 if required:
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
@@ -236,7 +250,8 @@ if musickit:
         sys.exit("dolphin-maps/musickit: MUSICKIT_KEY_ID and MUSICKIT_TEAM_ID are 10-character Apple ids")
     if "-----BEGIN PRIVATE KEY-----" not in d["MUSICKIT_PRIVATE_KEY"]:
         sys.exit("dolphin-maps/musickit: MUSICKIT_PRIVATE_KEY is not the PEM text of the .p8")
-source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and workers-prod/lights/terraform"}.get(sys.argv[1], "workers-prod/" + sys.argv[1])
+source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and workers-prod/lights/terraform",
+          "lights-mcp": "workers-prod/lights-mcp/terraform"}.get(sys.argv[1], "workers-prod/" + sys.argv[1])
 print("%s: loading %d names into %s: %s" % (source, len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
