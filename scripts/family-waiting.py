@@ -27,7 +27,7 @@ UTC = datetime.timezone.utc
 WAITING, DAYS, RAN, MAILS = "EndingWaiting", "EndingDecideDays", "EndingRunSeconds", "MailsOn"
 BROKEN, STOPPED, LATE, GONE = "EndingBroken", "EndingStopped", "EndingLate", "EndingUnreachedGone"
 HELD, MAILS_LATE = "MailsNoContact", "MailsLate"
-LACKING, WRONG = "LocksLacking", "LocksWrong"
+LACKING, WRONG, BACK = "LocksLacking", "LocksWrong", "LocksBack"
 AGAIN = "EndingAgain"  # asked for once more, after one of us had held it until it was called off. Back to 0 once one of us has said that they looked, or it's over. From dolphin-labs' release of 13 January 2027 on
 ASKED, WOULD = "EndingAsked", "EndingWould"  # in place of all the job's own, as long as it is off: what it would carry out one day, and what of that is due
 # What else calls for a person: from which value on, and what is said then.
@@ -38,6 +38,7 @@ OTHERS = {
     GONE: (1, "An account was deleted although no mail had reached its owner and nobody had decided."),
     HELD: (1, "Mails are being held back because the address that a person reads is missing."),
     MAILS_LATE: (1, "The directory's mails don't go out: one has been due for more than an hour. Whoever asked for a deletion may not know of it, and the days to stop it run."),
+    BACK: (1, "A deleted key's lock is back in a lock table ({} in all). What was deleted could be opened. Please look now: dolphin-labs docs/family/KEY-COPIES.md, \"A lock that came back\"."),
     LACKING: (1, "One of the two tables with the locks on Family's keys has lost most of them. Everything still opens by the other one, but it has to be filled again: somebody has to start that (README, \"Family key locks\")."),
     WRONG: (1, "Something is wrong with the locks on Family's keys: {} of them aren't as they should be in the two tables, or nobody has compared them for two days. A person has to look; the key service's log says where."),
 }
@@ -56,6 +57,7 @@ OF_THE_MAILS = {
 ALWAYS = {
     LACKING: "Whether both tables with the locks on Family's keys are whole isn't known.",
     WRONG: "Whether the two tables with the locks on Family's keys agree isn't known.",
+    BACK: "Whether a deleted key's lock is back in a lock table isn't known.",
 }
 LINE = "line"  # when the newest line with numbers came
 LASTING = (GONE,)  # of a day ago at most, and it isn't there while the mails are off

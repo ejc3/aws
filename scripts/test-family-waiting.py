@@ -29,7 +29,7 @@ DAILY = datetime.datetime(2027, 1, 30, 16, 5, tzinfo=UTC)
 OTHER_HOUR = DAILY.replace(hour=3)
 SITE = {"name": "staging", "job": True, "role": "example-role", "log": "/example/log", "alarms": ["x-not-answering", "x-unwell"]}
 MAILS = {"MailsOn": 1, "MailsNoContact": 0, "MailsLate": 0}
-LOCKS = {"LocksLacking": 0, "LocksWrong": 0}
+LOCKS = {"LocksLacking": 0, "LocksWrong": 0, "LocksBack": 0}
 WELL = {**LOCKS, "EndingWaiting": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "EndingStopped": 0, "EndingLate": 0, "EndingUnreachedGone": 0, **MAILS}
 UNKNOWN = "How many cases wait isn't known, and that doesn't mean none."
 
@@ -161,6 +161,13 @@ class WaitingTests(unittest.TestCase):
         self.assertIn("carried out by itself, seven days after it was made at the earliest", said)
         self.assertIn("hold.mjs seen <what> <id>", said)
 
+    def test_a_lock_that_came_back_calls_with_words_of_its_own(self):
+        said = run({**WELL, "LocksWrong": 1, "LocksBack": 1})[0][0][1]
+        self.assertIn("A deleted key's lock is back in a lock table (1 in all). What was deleted could be opened.", said)
+        self.assertIn("1 of them aren't as they should be", said)  # it counts there as well
+        self.assertEqual(run({**WELL, "LocksBack": 2}, now=DAILY + hours(3), memory=told())[0][0][1].count("(2 in all)"), 1, "at once, and not only with the daily message")
+        self.assertIn("is back in a lock table isn't known", run({k: v for k, v in WELL.items() if k != "LocksBack"})[0][0][1])
+
     def test_how_many_locks_are_wrong_is_said(self):
         self.assertIn("3 of them aren't as they should be in the two tables", run({**WELL, "LocksWrong": 3})[0][0][1])
 
@@ -232,7 +239,7 @@ class WaitingTests(unittest.TestCase):
     def test_a_missing_number_is_never_none(self):
         for gone, words in (("EndingWaiting", "How many cases wait for a person isn't known"), ("EndingRunSeconds", "still runs isn't known"), ("EndingBroken", "that was promised isn't known"),
                             ("EndingStopped", "has stopped isn't known"), ("EndingLate", "overdue for deletion isn't known"), ("MailsLate", "mails go out isn't known"), ("MailsNoContact", "held back isn't known"),
-                            ("MailsOn", "are switched on isn't known"), ("EndingUnreachedGone", "without its owner hearing of it isn't known"), ("LocksLacking", "are whole isn't known"), ("LocksWrong", "agree isn't known")):
+                            ("MailsOn", "are switched on isn't known"), ("EndingUnreachedGone", "without its owner hearing of it isn't known"), ("LocksLacking", "are whole isn't known"), ("LocksBack", "is back in a lock table isn't known"), ("LocksWrong", "agree isn't known")):
             for given in ({}, {gone: (0, 16)}, {gone: (0, 600)}):  # it never came, stopped just now, or long ago
                 for job in (True, False):  # also before the job is expected: some of its numbers without the others are a fault
                     with self.subTest(gone=gone, given=given, job=job):
@@ -308,14 +315,14 @@ class WaitingTests(unittest.TestCase):
                 self.assertNotIn("deletion", sent[0][1])
 
     def test_the_line_as_the_directory_writes_it(self):
-        """Three lines that dolphin-labs' own test printed on 2026-12-25: all well, a mail that is late, and both switched off. The two numbers on the locks come with a later release, and are put in here."""
+        """Three lines that dolphin-labs' own test printed on 2026-12-25: all well, a mail that is late, and both switched off. The three numbers on the locks come with a later release, and are put in here."""
         well, late, off = (
             '{"at":1798194819517,"g":1,"n":29,"confirmed":29,"waiting":0,"since":null,"setOwed":false,"ending":{"EndingRunSeconds":0,"EndingBroken":0,"EndingStopped":0,"EndingLate":0,"EndingWaiting":0,"EndingUnreachedCases":0,"EndingUnreachedGone":0,"MailsOn":1,"MailsNoContact":0,"MailsLate":0}}',
             '{"at":1798194819542,"g":1,"n":30,"confirmed":29,"waiting":1,"since":1798194819530,"setOwed":false,"ending":{"EndingRunSeconds":0,"EndingBroken":0,"EndingStopped":0,"EndingLate":0,"EndingWaiting":0,"EndingUnreachedCases":0,"EndingUnreachedGone":0,"MailsOn":1,"MailsNoContact":0,"MailsLate":1}}',
             '{"at":1798194818412,"g":1,"n":58,"confirmed":58,"waiting":0,"since":null,"setOwed":false,"ending":{"MailsOn":0}}')
-        for number in ("LocksLacking", "LocksWrong"):  # until that release a line without them is a fault: `line` waits for it
+        for number in ("LocksLacking", "LocksWrong", "LocksBack"):  # until that release a line without them is a fault: `line` waits for it
             self.assertIn("isn't known", run(there=Log(lines=[(1, well)]))[0][0][1])
-        well, late, off = (one.replace('"ending":{', '"ending":{"LocksLacking":0,"LocksWrong":0,') for one in (well, late, off))
+        well, late, off = (one.replace('"ending":{', '"ending":{"LocksLacking":0,"LocksWrong":0,"LocksBack":0,') for one in (well, late, off))
         self.assertEqual(run(there=Log(lines=[(1, well)])), ([], True))
         self.assertEqual(run(there=Log(lines=[(1, off)]), sites=({**SITE, "job": False},)), ([], True))
         self.assertIn("isn't known", run(there=Log(lines=[(1, off)]))[0][0][1])
