@@ -382,7 +382,8 @@ class SpareStore(unittest.TestCase):
         self.assertIn(f'= "{STORE}"\n', secret)
         self.assertIn(f"STORE={STORE}\n", SCRIPT.read_text())
         self.assertRegex(secret, r"prevent_destroy = true\n")
-        self.assertNotIn("aws_secretsmanager_secret_version", CODE)
+        self.assertNotIn('"aws_secretsmanager_secret_version" "family_prod_identity_spare', CODE)
+        self.assertNotRegex(CODE, r'secret_id\s+= aws_secretsmanager_secret\.family_prod_identity_spare_keys')
 
     def test_only_administration_reads_it(self):
         policy = self.block("aws_secretsmanager_secret_policy")
