@@ -70,7 +70,7 @@ class Aws:
             raise self.starts
 
     def update_cluster_settings(self, cluster, settings):
-        assert (cluster, settings) == ("family-stage-restores", self.settings or [{"name": "containerInsights", "value": "disabled"}])
+        assert (cluster, settings) == ("family-stage-restores", self.settings)
         self.order.append("tried")
         if self.runs:
             raise self.runs
@@ -176,9 +176,11 @@ class SayTests(unittest.TestCase):
             self.unsaid("family-stage-restore-keys: its sessions may be longer", "rules", "on", beside=longer)
             self.assertNotIn("tried", self.aws.order)
 
-    def test_a_cluster_without_settings_is_tried_with_aws_own(self):
+    def test_a_cluster_whose_settings_do_not_show_is_not_tried(self):
         for self.aws.settings in (None, []):
-            self.assertEqual(self.aws.run("rules", "on")[0], 0)
+            self.aws.order.clear()
+            self.unsaid("cluster can't be read", "rules", "on")
+            self.assertNotIn("tried", self.aws.order)
 
     def test_an_output_that_lacks_a_role_is_not_enough(self):
         roles = {k: v for k, v in KEY["restores"]["roles"].items() if "person" not in k}
