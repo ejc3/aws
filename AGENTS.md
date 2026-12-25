@@ -2719,6 +2719,10 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 
 README "Family key locks" says what they are for, the order to apply them in and the checks after.
 
+**Once the tables are there, and after each change of their rules,** on the jumpbox: `python3 scripts/family-lock-tables-refuse.py family-stage <the role that this repository applies with there>`, and
+`family-prod` for production. It tries for real, in both Regions, to keep a table's history, back it up, make a table of its earlier state or of a backup, export it and fill it from a file. Each has to be refused.
+In production the owner gets a message about the tries, so announce them first (`family-watch-accounts`). A backup through the service AWS Backup isn't among them: the rule refuses that too, by its text, and it hasn't been tried.
+
 - **A table's settings are fixed when it is made, and so is the role's trust.** The guard lists the few calls allowed on a
   table and refuses every other to everyone, `UpdateTable` and `UpdateContinuousBackups` among them. A plan that changes a table's stream, recovery, protection, class or billing plans cleanly and fails when
   applied. Setting a `point_in_time_recovery` block at all, even to off, may be such a call.

@@ -128,6 +128,9 @@ jobs:
       - name: "Family's accounts: what is done inside them reaches the owner, and no copy of their mail can be turned on (AWS is a stand-in, rendered policies)"
         run: python3 -S -B scripts/test-family-watch-accounts.py
 
+      - name: "Family key locks: the tries to copy a table or put it back, and what counts as refused (AWS is a stand-in)"
+        run: python3 -S -B scripts/test-family-lock-tables-refuse.py
+
       - name: "Family key locks: who may read, write, list or keep a lock (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-locks.py
 
