@@ -130,7 +130,7 @@ def at_a_terminal(command, lines, **how):
             shown.extend(part)
 
     try:
-        for mark, line in zip((b"(not shown): ", b"The same again: ", b"sign in with (not shown): "), lines):
+        for mark, line in zip((b"(not shown): ", b"The same again: ", b"sign in with (not shown): ", b"Type yes to put it: "), lines):
             read_to(mark)
             end = time.monotonic() + 30
             while termios.tcgetattr(slave)[3] & termios.ECHO:
@@ -159,7 +159,7 @@ class Names(unittest.TestCase):
         if own is None:
             own = line.split()[0] if line.split() else ""
         if stdin is None:
-            stdin = f"{line}\n{line if again is None else again}\n" + ("yes\n" if record else f"{own}\n")
+            stdin = f"{line}\n{line if again is None else again}\n" + ("yes\n" if record else f"{own}\n" + ("yes\n" if answers[0] == ABSENT else ""))
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "bin").mkdir()
@@ -258,7 +258,7 @@ class Names(unittest.TestCase):
         self.assertIn("SIGN_IN_NAMES was replaced\n", done.out)
 
     def test_the_last_line_needs_no_newline(self):
-        done = self.run_script(stdin=f"{ANN} {BEN}\n{ANN} {BEN}\n{ANN}")
+        done = self.run_script(stdin=f"{ANN} {BEN}\n{ANN} {BEN}\n{ANN}\nyes")
         self.assertEqual(done.returncode, 0, done.err)
 
     def test_two_entries_that_differ(self):
@@ -351,10 +351,10 @@ class Names(unittest.TestCase):
         silent = {"*": [1, ""]}
         line = f"{ANN} {BEN}"
         for word in ("", "yes", "PUT-ANYWAY", "put-anyway please"):
-            done = self.run_script(gh=silent, stdin=f"{word}\n{line}\n{line}\n{ANN}\n")
+            done = self.run_script(gh=silent, stdin=f"{word}\n{line}\n{line}\n{ANN}\nyes\n")
             self.nothing_put(done, "put-anyway was not typed")
         for answer in ([1, ""], [0, ""], [0, "<html>"]):
-            done = self.run_script(gh={"*": answer}, stdin=f"put-anyway\n{line}\n{line}\n{ANN}\n")
+            done = self.run_script(gh={"*": answer}, stdin=f"put-anyway\n{line}\n{line}\n{ANN}\nyes\n")
             self.assertEqual(done.returncode, 0, (answer, done.err))
             self.assertEqual(len(self.puts(done)), 1)
             self.assertEqual(done.err.count("To go on all the same, type put-anyway: ") + done.err.count("GitHub didn't say"), 1)
@@ -363,10 +363,10 @@ class Names(unittest.TestCase):
             self.assertIn("The list was put, but it may get lost: look that /health says named: 2, and run this again", done.out)
             self.assertNotIn("in place", done.out)
         # GitHub falls silent while the addresses are typed
-        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\n{ANN}\nput-anyway\n")
+        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\n{ANN}\nyes\nput-anyway\n")
         self.assertEqual(done.returncode, 0, done.err)
         self.assertEqual(len(self.puts(done)), 1)
-        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\n{ANN}\nno\n")
+        done = self.run_script(gh={str(n): [1, ""] for n in range(5, 10)}, stdin=f"{line}\n{line}\n{ANN}\nyes\nno\n")
         self.nothing_put(done, "put-anyway was not typed")
 
     def test_a_release_during_the_put_asks_for_another_run(self):
@@ -438,6 +438,15 @@ class Names(unittest.TestCase):
             done = self.run_script((ANN, BEN), record=first.record, answers=(THERE, STORED), stdin=f"{ANN} {BEN}\n{ANN} {BEN}\n{word}\n")
             self.nothing_put(done, "yes was not typed")
         self.nothing_put(self.run_script(record="garbage\n"), "can't be read")
+
+    def test_several_addresses_over_no_list_ask_for_a_yes(self):
+        line = f"{ANN} {BEN}"
+        for word in ("", "y", "no"):
+            done = self.run_script(stdin=f"{line}\n{line}\n{ANN}\n{word}\n")
+            self.nothing_put(done, "yes was not typed")
+            self.assertEqual((done.aws, done.record), ([], None))
+        self.assertIn("takes the only place, for good", done.out)
+        self.assertNotIn("the only place", self.run_script((ANN,)).out)
 
     def test_forget_drops_the_record_and_nothing_else(self):
         done = self.run_script(record="1 " + "a" * 32 + " " + "b" * 64 + "\n", args=("forget",))

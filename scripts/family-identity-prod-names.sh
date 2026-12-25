@@ -214,7 +214,13 @@ else
     own=$(printf '%s' "$line" | names lower)
     [[ -n "$own" && "$own" != *" "* && " $first " == *" $own "* ]] || stop "your own address is not on this list: nothing was put"
   fi
-  [[ $state == absent ]] || echo "on the list now: not recorded on this machine; after this: $count"
+  if [[ $state != absent ]]; then
+    echo "on the list now: not recorded on this machine; after this: $count"
+  elif ((count > 1)); then
+    echo "Whoever on this list makes a household first takes the only place, for good."
+    ask "Type yes to put it: "
+    [[ "$line" == yes ]] || stop "yes was not typed: nothing was put"
+  fi
   salt=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(16).toString("hex"))') && mine=$(printf '%s' "$own" | hashed "$salt") ||
     stop "no record could be made: nothing was put"
   unset own
