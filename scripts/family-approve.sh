@@ -1,9 +1,10 @@
 # shellcheck shell=bash
 # The owner's window for approving one run of a restore of Family (README, "Family recovery key"; modules/family-recovery-key/approver.py).
 #
-# In the command window of the role family-<env>-recovery-operator, once in each window. The commit and the checksum come from the jumpbox's page:
+# In the command window of the role family-<env>-recovery-operator, once in each window. The commit and the checksum come from the jumpbox's page. The window compares, and runs nothing if the
+# checksum doesn't fit: the commit alone proves nothing, since GitHub serves a fork's commits under this address as well.
 #
-#   curl -fsSo approve.sh https://raw.githubusercontent.com/ejc3/aws/<commit>/scripts/family-approve.sh; sha256sum approve.sh; . ./approve.sh
+#   curl -fsSo approve.sh https://raw.githubusercontent.com/ejc3/aws/<commit>/scripts/family-approve.sh && echo "<checksum>  approve.sh" | sha256sum -c - && . ./approve.sh
 #
 # Then one line for each approval:
 #
@@ -12,6 +13,8 @@
 # or, once for each new version of the restore's program:
 #
 #   accept <environment> <runner or rehearsal> <the task definition's ARN with its revision> <sha256:...> <why, in quotes>
+#
+# There the checksum is all that he compares, since no code comes from the phone: so it's shown whole, in blocks of eight, as on the page.
 #
 # It shows what would be done and does nothing until "yes" is typed. It holds no secret and changes nothing else. What it shows comes from the line that was typed, so it helps against slips.
 # Against a wrong line there is the message on the phone, which the approving function writes by itself.
@@ -57,7 +60,9 @@ accept() {
     echo "STOP: the environment, the definition, the checksum or the reason doesn't read. Nothing was accepted."
     return 1
   fi
-  printf '\nYou accept: %s\n  version        %s\n  checksum ends  %s\n  why            %s\n' "$what" "${definition##*:}" "$(printf '%s' "$digest" | tail -c 6)" "$why"
+  printf '\nYou accept: %s\n  version   %s\n  why       %s\n  checksum  %s\n            %s\n' "$what" "${definition##*:}" "$why" \
+    "$(printf '%s' "${digest:7:32}" | sed 's/.\{8\}/& /g')" "$(printf '%s' "${digest:39:32}" | sed 's/.\{8\}/& /g')"
+  echo "Every block has to be the one on the page, not only the last."
   _family_ask "$name" "{\"op\":\"accept\",\"program\":\"$program\",\"definition\":\"$definition\",\"digest\":\"$digest\",\"why\":\"$why\"}" accepted
 }
 

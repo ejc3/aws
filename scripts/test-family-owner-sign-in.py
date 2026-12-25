@@ -8,6 +8,7 @@ Run from the repo root:  python3 -S -B scripts/test-family-owner-sign-in.py
 """
 import contextlib
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import io
 import json
@@ -400,7 +401,7 @@ class TheOwnersWindow(unittest.TestCase):
         definition, digest = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task-definition/family-prod-restore-keys:7", "sha256:" + "0123456789abcdef" * 4
         line = ("production", "runner", definition, digest, "ejc3/aws#1 the one that knows the real key")
         seen, asked = self.window(line, does="accept", answers=json.dumps({"done": "accepted"}))
-        for words in ("You accept: the program that restores Family's keys, in production\n", "version        7\n", "checksum ends  abcdef\n", "GOOD. It was accepted.\n"):
+        for words in ("You accept: the program that restores Family's keys, in production\n", "version   7\n", "checksum  01234567 89abcdef 01234567 89abcdef \n            01234567 89abcdef 01234567 89abcdef \n", "GOOD. It was accepted.\n"):
             self.assertIn(words, seen)
         self.assertEqual(json.loads(asked[asked.index("--payload") + 1]), {"op": "accept", "program": "runner", "definition": definition, "digest": digest, "why": line[4]})
         self.assertIsNone(self.window(line, "no", does="accept")[1])
@@ -408,6 +409,18 @@ class TheOwnersWindow(unittest.TestCase):
             seen, asked = self.window(wrong, does="accept")
             self.assertIn("STOP:", seen, wrong)
             self.assertIsNone(asked, wrong)
+
+    def test_the_line_that_fetches_it_runs_nothing_if_the_checksum_does_not_fit(self):
+        script = (ROOT / "scripts/family-approve.sh").read_text()
+        line, = re.findall(r"^#   curl \S+ approve\.sh \S+ (&& echo .*)$", script, re.M)
+        for good in (True, False):
+            with tempfile.TemporaryDirectory(prefix="family-approve-") as tmp:
+                Path(tmp, "approve.sh").write_text(script)
+                checksum = hashlib.sha256((script if good else script + "\n").encode()).hexdigest()
+                ran = subprocess.run(["bash", "-c", "true " + line.replace("<checksum>", checksum) + " && type approve"], capture_output=True, text=True, cwd=tmp)
+                self.assertEqual((ran.returncode == 0, "approve is a function" in ran.stdout), (good, good), ran.stderr)
+                self.assertIn("OK" if good else "FAILED", ran.stdout)
+        self.assertIn(line, (ROOT / "README.md").read_text())
 
     def test_a_line_that_does_not_read_asks_nobody(self):
         for wrong in (self.LINE[:4], (*self.LINE, "more"), ("staging", *self.LINE[1:]), (self.LINE[0], "real", *self.LINE[2:]), (*self.LINE[:2], 'x","op":"accept', *self.LINE[3:]),
