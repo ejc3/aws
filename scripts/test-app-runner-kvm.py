@@ -147,7 +147,7 @@ class KvmLaunchAndIsolationTests(KvmEnvCleanup):
             with contextlib.redirect_stdout(out):
                 outcome, _ = mod.ensure_runner(DOLPHIN, cfg, networks, "REPO-TOKEN", "42", mod.KVM_SIZE, [])
         self.assertEqual(outcome, "launched", out.getvalue())
-        self.assertEqual(tried, ["c7gd.metal", "m7gd.metal"])
+        self.assertEqual(tried, ["c7gd.metal", "c7gd.metal", "m7gd.metal"], "both Ohio zones, then the next type")
         (kw,) = ec2s[R.OHIO].launched
         self.assertEqual(kw["InstanceType"], "m7gd.metal")
         self.assertEqual(kw["ImageId"], "ami-kvm-ohio")
@@ -177,7 +177,7 @@ class KvmLaunchAndIsolationTests(KvmEnvCleanup):
             outcome, _ = mod.ensure_runner(DOLPHIN, repos[DOLPHIN], networks, "REPO-TOKEN", "43", mod.KVM_SIZE, [])
         self.assertEqual(outcome, "launched", out.getvalue())
         ohio_types = [kw["InstanceType"] for kw in ec2s[R.OHIO].attempts]
-        self.assertEqual(ohio_types, ["c7gd.metal", "m7gd.metal", "r7gd.metal"] * 2)
+        self.assertEqual(ohio_types, [t for t in ("c7gd.metal", "m7gd.metal", "r7gd.metal") for _ in range(2)])
         (kw,) = ec2s[R.WEST].launched
         self.assertEqual(kw["InstanceType"], "c7gd.metal")
         self.assertEqual(kw["ImageId"], f"ami-canonical-arm64-{R.WEST}")

@@ -50,11 +50,48 @@ variable "operator_role_arn" {
 
 variable "rules_on" {
   type        = bool
-  description = "Whether the two organization rules are on the account. Not before a copy was opened, and off after that only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."
+  description = "Whether the two organization rules are on the account. Not before the hand-out was practised, and off after that only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."
 }
 
-variable "opened_key" {
+variable "practised" {
+  type        = bool
+  description = "Whether the hand-out was tried in AWS on made-up copies, each refusal included. The rules wait for it, and from then on the hourly look misses them when they are off."
+}
+
+variable "alarm_topic_arn" {
   type        = string
-  default     = null
-  description = "The id of the key with which a copy was opened in AWS, before the rules go on. A record of another key, or from before there was one, puts no rule on."
+  description = "Where the alarms go: the family-alerts topic of this account and Region (modules/family-alerts). There is no key without one."
+  validation {
+    condition     = can(regex("^arn:aws:sns:${var.region}:${var.account_id}:[A-Za-z0-9_-]+$", var.alarm_topic_arn))
+    error_message = "The recovery key needs an alarm topic in its own account and Region."
+  }
+}
+
+variable "owner_mail" {
+  type        = string
+  sensitive   = true
+  description = "The address that the restores' topic writes to (alert_email of modules/family-restore-tasks). The check compares it with who is really subscribed, by its SHA-256."
+  validation {
+    condition     = can(regex("^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$", var.owner_mail))
+    error_message = "owner_mail must be one address."
+  }
+}
+
+variable "restores" {
+  type = object({
+    cluster         = string
+    vpc             = string
+    subnets         = list(string)
+    security_groups = list(string)
+    topic           = string
+    runner          = object({ family = string, role = string, containers = list(string) })
+  })
+  description = "Where a restore runs, by name (modules/family-restore-tasks): its cluster and network, the topic that tells the owner of each use, and the one task whose role may ask for a session."
+  validation {
+    condition = var.restores == null ? true : ( # null only while the key is off: the root refuses to switch it on then
+      alltrue([for name in [var.restores.cluster, var.restores.topic, var.restores.runner.family, var.restores.runner.role] : can(regex("^${var.name}-restore[a-z-]*$", name))]) &&
+      can(regex("^vpc-[0-9a-f]+$", var.restores.vpc)) && length(var.restores.subnets) > 0 && length(var.restores.security_groups) > 0 && length(var.restores.runner.containers) > 0
+    )
+    error_message = "restores must name this environment's own cluster, topic and task, with their network."
+  }
 }

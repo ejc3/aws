@@ -229,7 +229,7 @@ resource "aws_iam_role_policy" "dev_server_macbook_ssh" {
       Action   = "secretsmanager:GetSecretValue"
       Resource = [aws_secretsmanager_secret.macbook_ssh_tunnel.arn, aws_secretsmanager_secret.macbook_ssh_access.arn]
       # dev_server is fcvm-x86's role too: only credentials issued to fcvm-arm's own instance may read these.
-      Condition = { StringEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
     }]
   })
 }

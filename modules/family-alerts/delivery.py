@@ -21,7 +21,18 @@ KEY_COPIES = {
     "purge-silent": "Old copies of the encryption keys are not being deleted",
     "watch-silent": "Nobody can tell whether old copies of the encryption keys are being deleted",
 }
+# What a person approves before the copies can be opened, and whether the rules around it hold (modules/family-recovery-key).
+RECOVERY_KEY = {
+    "approver-refused": "A request to approve the use of the recovery key was refused, or failed",
+    "handout-refused": "A request to use the recovery key was refused, or failed",
+    "phone-failed": "A message about a restore did not reach the owner's phone. The mail has it",
+    "phone-held-back": "A message about a restore is held back on its way to the owner's phone. The mail has it",
+    "check-off": "The rules around the recovery key are off",
+    "check-found": "Something around the recovery key is wrong or can't be told, or no copy was opened for 8 days or more",
+    "check-silent": "Nobody has checked the rules around the recovery key for 3 hours",
+}
 CATEGORIES = {
+    **{f"family-{environment}-recovery-{name}": words for environment in ("stage", "prod") for name, words in RECOVERY_KEY.items()},
     **{f"family-{environment}-key-copies-{name}": words for environment in ("stage", "prod") for name, words in KEY_COPIES.items()},
     "family-prod-ses-bounce-rate": "Email bounce rate",
     "family-prod-ses-complaint-rate": "Email complaint rate",
@@ -32,6 +43,7 @@ CATEGORIES = {
         ("task-stopped", "A server task stopped"),
         ("memory", "A server is over 60 percent of its memory"),
         ("memory-sync", "The sync server is over 60 percent of its memory"),
+        ("sync-connections", "The sync server is near the point for the next size: about 30 households are connected at once"),
         ("cpu", "The database has been over 80 percent busy for 15 minutes"),
         ("storage", "The database has under 4 GB of disk left. When the disk is full, nothing can be saved"),
         ("connections", "The database has nearly as many connections open as it allows"),
@@ -59,6 +71,9 @@ CATEGORIES = {
        for region in ("us-west-1", "us-west-2")},
     "family-scratch-expiry-failing": "The check for old test copies of the database is failing",
     "family-backup-dump-purge-failed": "Old database dumps are not being deleted",
+    "family-backup-weekly-restore-overdue": "No database dump has passed its weekly test restore for 8 days",
+    "family-backup-weekly-restore-programs": "The weekly test restore uses another program than the dump, twice running",
+    "family-prod-dump-strayed": "The nightly database dump is not as it was last set up, or nobody is checking that",
     "family-alerts-telegram-errors": "Telegram delivery failures",
     "family-alerts-telegram-dropped": "Telegram delivery expired",
     "family-alerts-ingress-notifications-failed": "Alarm routing failures",

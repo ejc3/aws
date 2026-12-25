@@ -34,6 +34,22 @@ locals {
     "aws-federation/.well-known/jwks.json",
     "aws-federation/.well-known/openid-configuration",
   ]
+  # The service's own addresses that answer without the Access sign-in, since a phone can't sign in there:
+  # people sign in at the service itself. Each is named here by itself, in a reviewed change, once dolphin-labs has it open and tested
+  # behind the sign-in and its refusals are seen there. None yet. The owner agreed to it for staging only, one address at a time, on 2026-12-23
+  # and 2026-12-24. Production and any other address are a new question to the owner. An address that is not on the second list is refused.
+  # Access matches a path and what is under it, so each is one of the app's own, with nothing beneath it.
+  family_identity_stage_people_paths = []
+  # What the owner's yes covers. Those who look after Family read this list before the first is named above. A longer one needs the owner's
+  # word first. What each does, who may call it and what it refuses: dolphin-labs-hq/dolphin-labs#7664, issuecomment-7999809552.
+  family_identity_stage_agreed_paths = [for name in concat(
+    # 2026-12-23: signing in, and one's own account
+    ["signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens"],
+    # 2026-12-24: the ways to sign in that wait, and where one is signed in
+    ["change-list", "change-stop", "sign-in-list", "sign-in-name", "sign-in-end", "sign-in-others-end"],
+    # 2026-12-24: an encrypted household for one person, and its keys
+    ["household-new", "household-family", "household-read", "keys"],
+  ) : "v1/app/${name}"]
 }
 
 # The deploy's check token, admitted to this hostname alone. It is not Family staging's (family-stage-check.tf), which only
@@ -82,6 +98,22 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_host"
     # Without it the hostname would fall to the previews' wildcard application, whose policy is another list of people.
     prevent_destroy = true
   }
+}
+
+# The two made-up addresses whose code the service shows, for our own agents: whoever may already pass its Access sign-in with the agents'
+# token (workers-stage.tf), and nobody else. scripts/family-identity-stage-key.mjs draws them (`review`), and writes them here once the
+# Worker has them (`load`).
+resource "aws_secretsmanager_secret" "family_identity_stage_review" {
+  name        = "workers-stage-agents/family-identity-review"
+  description = "The two made-up addresses that our agents sign in with at Family's staging identity service (first, second)"
+  tags        = { Name = "workers-stage-agents/family-identity-review", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "family_identity_stage_review" {
+  secret_arn = aws_secretsmanager_secret.family_identity_stage_review.arn
+  # the same readers as the token's, word for word
+  policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy,
+  aws_secretsmanager_secret.stage_workers_agent_access.arn, aws_secretsmanager_secret.family_identity_stage_review.arn)
 }
 
 # The Worker's own URLs, workers.dev and previews, held off: Access covers the hostname above and not those. dolphin-labs'
@@ -141,6 +173,43 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_feder
   ]
   # The rest of the host is behind Access before any of it is not.
   depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
+}
+
+# The service's own addresses for people's apps, one application each (local.family_identity_stage_people_paths).
+resource "cloudflare_zero_trust_access_policy" "family_identity_stage_people" {
+  count      = length(local.family_identity_stage_people_paths) > 0 ? 1 : 0
+  account_id = var.cloudflare_account_id
+  name       = "Family staging identity: people's apps (public)"
+  decision   = "bypass"
+  include = [{
+    everyone = {}
+  }]
+}
+
+resource "cloudflare_zero_trust_access_application" "family_identity_stage_people" {
+  for_each   = toset(local.family_identity_stage_people_paths)
+  account_id = var.cloudflare_account_id
+  name       = "Family staging identity: /${each.value} (public)"
+  type       = "self_hosted"
+  domain     = "${local.family_identity_stage_hostname}/${each.value}"
+  destinations = [
+    { type = "public", uri = "${local.family_identity_stage_hostname}/${each.value}" },
+  ]
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.family_identity_stage_people[0].id, precedence = 1 },
+  ]
+  # The rest of the host is behind Access before any of it is not.
+  depends_on = [cloudflare_workers_custom_domain.family_identity_stage]
+
+  lifecycle {
+    # The addresses that dolphin-labs keeps for the app, each for one thing, with nothing beneath it (services/identity
+    # src/routes.ts, APP; the six of the second list come there with pull requests of their own). It holds there that none is the beginning of
+    # another. Only what the owner was asked may be named: signing in, one's own account, and a household for one person with its keys.
+    precondition {
+      condition     = contains(local.family_identity_stage_agreed_paths, each.value)
+      error_message = "Only an address that the owner has agreed to may be named here (family_identity_stage_agreed_paths)."
+    }
+  }
 }
 
 # dolphin-labs' main-only `cloudflare-deploy` environment (dolphin-labs-ci-logs.tf). The address is set last: it is what

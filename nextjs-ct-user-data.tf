@@ -26,7 +26,7 @@
 # and opened in the security group (nextjs-dev.tf, one ingress per port). ejc3 kept nextjs-dev's 2022; Connor's account was
 # added on the owner's request (2026-12-12), when Prompt's ET login there failed because his container had no etterminal.
 locals {
-  nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }
+  nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023, colin = 2024, colton = 2025 }
 }
 
 locals {
@@ -285,15 +285,21 @@ locals {
   nextjs_ct_terraform = { version = "1.10.3", sha256 = "b92d8245c67d4f7193245bc9d534048a63520302b6edb3c7764277b00c96ed31" }
 
   nextjs_ct_config = {
-    role_arn      = local.nextjs_dev_role_arn
-    serving       = local.nextjs_ct_serving
-    zones         = local.nextjs_zone_tunnel
-    ssh_hostnames = local.dolphin_tunnel_id == null ? {} : { (local.dolphin_domain) = "ssh.${local.dolphin_domain}" }
+    role_arn = local.nextjs_dev_role_arn
+    serving  = local.nextjs_ct_serving
+    zones    = local.nextjs_zone_tunnel
+    ssh_hostnames = merge(
+      { (local.nextjs_domain) = "ssh.${local.nextjs_domain}" },
+      local.dolphin_tunnel_id == null ? {} : { (local.dolphin_domain) = "ssh.${local.dolphin_domain}" },
+    )
     pinned_routes = { for h, r in local.nextjs_pinned_routes : h => r if contains(keys(local.nextjs_zone_tunnel), r.zone) }
     opencode_web  = local.opencode_web
     route_access = {
       (local.opencode_web.hostname) = {
         required = true, teamName = "ejc3", audTag = [cloudflare_zero_trust_access_application.opencode_web.aud]
+      }
+      ("ssh.${local.nextjs_domain}") = {
+        required = true, teamName = "ejc3", audTag = [cloudflare_zero_trust_access_application.cc_games_ssh.aud]
       }
     }
     session_policy      = local.nextjs_ct_session_policy

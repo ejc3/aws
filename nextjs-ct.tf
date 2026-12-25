@@ -32,11 +32,12 @@ variable "nextjs_ct_volume_size" {
   # nextjs-dev's root held 347 GB on 2026-10-18 (its homes, 400 GB volume at 90%). This box holds
   # the same homes plus one container root per person (a few GB each), with room to grow.
   # 2000 from 2026-12-05 at the owner's request: the 1100 GB root held 968 GB (91%), up from 347 GB on 2026-10-18,
-  # about 90 GB a week. Growing it is online; nextjs-storage.tf's association re-runs on the new size and grows the
-  # partition and the filesystem. It cannot be shrunk.
+  # about 90 GB a week. 3000 from 2026-12-24 at the owner's request (#1619): root reached 97% (69 GiB free) while
+  # active renders and container sessions were running; nvme0n1 is already GPT. Growing it is online;
+  # nextjs-storage.tf's association re-runs on the new size and grows the partition and the filesystem. It cannot be shrunk.
   description = "Root volume GB for the containerized nextjs box: the homes and every container root."
   type        = number
-  default     = 2000
+  default     = 3000
 }
 
 resource "aws_instance" "nextjs_ct" {

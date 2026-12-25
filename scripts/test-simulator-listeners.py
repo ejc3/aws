@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """simulator-listeners.sh with a fake gh: each managed label (ios-simulator, ios-pool, ios-fast, ios-audio) on exactly the
-runners its MANAGED entry names (#1364)."""
+runners its MANAGED entry names (#1364), and given only to a Mac that passed mac-ready.yml's check for it (#1468)."""
 
 import re
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -14,14 +15,22 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("simulator-listeners.sh")
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 args = sys.argv[1:]
 assert args[0] == "api"
+CHECK = "repos/dolphin-labs-hq/dolphin-labs/actions/workflows/mac-ready.yml"
+refused = os.environ.get("REFUSED")
+if refused and any(a.startswith(refused) for a in args):
+    sys.exit("HTTP 403")
 runners = json.loads(os.environ["FAKE_RUNNERS"])
 if "--paginate" in args:
     assert args[2] == "orgs/dolphin-labs-hq/actions/runners?per_page=100"
     for r in runners:
         print(f"{r['id']}\t{r['name']}\t{','.join(l.lower() for l in r['labels'])}")
+elif args[1].startswith(CHECK + "/runs?"):
+    # The script's own filter over what GitHub would answer, newest first.
+    assert args[1] == CHECK + "/runs?branch=main&event=workflow_dispatch&per_page=100"
+    sys.exit(subprocess.run(["jq", "-r", args[3]], input=os.environ["FAKE_CHECKS"], text=True).returncode)
 else:
     print(" ".join(args[1:]), file=open(os.environ["CALLS"], "a"))
 '''
@@ -31,8 +40,23 @@ def runner(id, name, *labels):
     return {"id": id, "name": name, "labels": ["self-hosted", "macOS", *labels]}
 
 
+def check(name, label, conclusion="success", hours=1, status="completed"):
+    at = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return {"display_title": f"mac ready {name} {label}", "status": status, "conclusion": conclusion,
+            "created_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "html_url": f"https://example.com/{name}/{label}"}
+
+
+def add(id, label):
+    return f"-X POST orgs/dolphin-labs-hq/actions/runners/{id}/labels -f labels[]={label} --silent"
+
+
+def start(name, label):
+    return ("-X POST repos/dolphin-labs-hq/dolphin-labs/actions/workflows/mac-ready.yml/dispatches -f ref=main "
+            f"-f inputs[runner]={name} -f inputs[label]={label} --silent")
+
+
 class SimulatorListeners(unittest.TestCase):
-    def run_script(self, runners, *args):
+    def run_script(self, runners, *args, checks=(), refused=""):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp, "bin")
             bin_dir.mkdir()
@@ -41,6 +65,7 @@ class SimulatorListeners(unittest.TestCase):
             gh.chmod(0o755)
             calls = Path(tmp, "calls")
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_RUNNERS=json.dumps(runners),
+                       FAKE_CHECKS=json.dumps({"workflow_runs": list(checks)}), REFUSED=refused,
                        CALLS=str(calls))
             result = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True)
             return result, calls.read_text().splitlines() if calls.exists() else []
@@ -70,7 +95,8 @@ class SimulatorListeners(unittest.TestCase):
         runners = [dict(r) for r in self.RIGHT]
         runners[2] = runner(318, "macbook-kidsports-1", "macbook")
         runners[3] = runner(940, "macrun-unit-06", "macrun-unit-06", "bare-metal")
-        result, calls = self.run_script(runners)
+        result, calls = self.run_script(runners, checks=[check("macbook-kidsports-1", "ios-simulator")] + [
+            check("macrun-unit-06", label) for label in ("ios-simulator", "ios-pool", "ios-fast", "ios-audio")])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             "-X POST orgs/dolphin-labs-hq/actions/runners/318/labels -f labels[]=ios-simulator --silent",
@@ -98,6 +124,78 @@ class SimulatorListeners(unittest.TestCase):
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/702/labels/ios-fast --silent",
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/331/labels/ios-audio --silent",
         ])
+
+    def without(self, *labels, own=("macrun-unit-06",)):
+        """RIGHT, but macrun-unit-06 lacks these labels."""
+        rest = [l for l in ("ios-pool", "ios-simulator", "ios-fast", "ios-audio") if l not in labels]
+        return [runner(940, "macrun-unit-06", *own, *rest) if r["name"] == "macrun-unit-06" else r for r in self.RIGHT]
+
+    def test_a_mac_never_checked_is_checked_and_gets_no_label_yet(self):
+        result, calls = self.run_script(self.without("ios-simulator", "ios-fast"))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(calls, [start("macrun-unit-06", "ios-simulator"), start("macrun-unit-06", "ios-fast")])
+        self.assertIn("run this again", result.stderr)
+
+    def test_the_check_asks_for_the_mac_by_its_own_name_which_it_gets_once(self):
+        _, calls = self.run_script(self.without("ios-simulator", "ios-fast", own=()))
+        self.assertEqual(calls, [add(940, "macrun-unit-06"), start("macrun-unit-06", "ios-simulator"),
+                                 start("macrun-unit-06", "ios-fast")])
+
+    def test_only_a_recent_pass_for_that_mac_and_that_label_counts(self):
+        ours = ("macrun-unit-06", "ios-simulator")
+        for why, checks in {
+            "another label's": [check("macrun-unit-06", "ios-pool")],
+            "another Mac's": [check("macrun-unit-17", "ios-simulator"), check("macrun-unit-061", "ios-simulator")],
+            "a day old": [check(*ours, hours=25)],
+            "a failure after it": [check(*ours, "failure"), check(*ours, hours=2)],
+            "cancelled": [check(*ours, "cancelled")],
+        }.items():
+            result, calls = self.run_script(self.without("ios-simulator"), checks=checks)
+            self.assertEqual((result.returncode, calls), (3, [start(*ours)]), why)
+        self.assertIn("ended in cancelled: https://example.com/macrun-unit-06/ios-simulator", result.stdout)
+
+    def test_a_pass_after_a_failure_gives_the_label(self):
+        ours = ("macrun-unit-06", "ios-simulator")
+        result, calls = self.run_script(self.without("ios-simulator"), checks=[check(*ours), check(*ours, "failure", 2)])
+        self.assertEqual((result.returncode, calls), (0, [add(940, "ios-simulator")]))
+
+    def test_a_check_still_going_is_not_started_twice(self):
+        for status in ("queued", "in_progress"):
+            result, calls = self.run_script(self.without("ios-simulator"), checks=[
+                check("macrun-unit-06", "ios-simulator", None, status=status)])
+            self.assertEqual((result.returncode, calls), (3, []))
+            self.assertIn("its check has not ended: https://example.com/", result.stdout)
+
+    def test_a_mac_registered_again_while_its_check_waits_gets_its_own_name_back(self):
+        # The waiting check asks for the Mac by that label: without it, it never finds the Mac, and no other is started.
+        for status in ("queued", "in_progress"):
+            waits = [check("macrun-unit-06", label, None, status=status) for label in ("ios-simulator", "ios-fast")]
+            result, calls = self.run_script(self.without("ios-simulator", "ios-fast", own=()), checks=waits)
+            self.assertEqual((result.returncode, calls), (3, [add(940, "macrun-unit-06")]), status)
+            self.assertIn("its check has not ended: https://example.com/", result.stdout)
+
+    def test_a_wrong_label_goes_at_once_while_another_waits(self):
+        runners = self.without("ios-simulator")
+        runners[1] = runner(703, "mini-3", "ios-simulator", "ios-fast", "ios-pool")
+        result, calls = self.run_script(runners)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("-X DELETE orgs/dolphin-labs-hq/actions/runners/703/labels/ios-pool --silent", calls)
+
+    def test_when_github_refuses_the_list_or_the_start_no_label_is_given(self):
+        for refused in ("repos/dolphin-labs-hq/dolphin-labs/actions/workflows/mac-ready.yml/runs",
+                        "repos/dolphin-labs-hq/dolphin-labs/actions/workflows/mac-ready.yml/dispatches"):
+            result, calls = self.run_script(self.without("ios-simulator"), refused=refused)
+            self.assertEqual((result.returncode, calls), (1, []), refused)
+            self.assertIn("no label was given", result.stderr)
+
+    def test_a_check_that_cannot_be_started_does_not_keep_a_wrong_label_on(self):
+        # The wrong label is a later one in the list than the one that waits for a check.
+        runners = self.without("ios-simulator")
+        runners[1] = runner(703, "mini-3", "ios-simulator", "ios-fast", "ios-pool")
+        for refused in ("actions/workflows/mac-ready.yml/runs", "actions/workflows/mac-ready.yml/dispatches"):
+            result, calls = self.run_script(runners, refused="repos/dolphin-labs-hq/dolphin-labs/" + refused)
+            self.assertEqual((result.returncode, calls),
+                             (1, ["-X DELETE orgs/dolphin-labs-hq/actions/runners/703/labels/ios-pool --silent"]), refused)
 
     def test_it_never_touches_a_label_it_does_not_manage(self):
         runners = [dict(r) for r in self.RIGHT]
@@ -148,18 +246,20 @@ class SimulatorListeners(unittest.TestCase):
 
     def test_a_dry_run_says_and_does_not_change(self):
         result, calls = self.run_script([runner(717, "mini-4"), runner(703, "mini-3"), runner(318, "macbook-kidsports-1"),
-                                         runner(940, "macrun-unit-06"), runner(941, "macrun-unit-17"), runner(801, "air-1")], "--dry-run")
-        self.assertEqual(result.returncode, 0, result.stderr)
+                                         runner(940, "macrun-unit-06"), runner(941, "macrun-unit-17"), runner(801, "air-1")], "--dry-run", checks=[
+            check(name, label) for name in ("mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "air-1")
+            for label in ("ios-simulator", "ios-pool", "ios-fast", "ios-audio")])
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(calls, [])
         self.assertIn("mini-4: add ios-simulator", result.stdout)
         self.assertIn("mini-3: add ios-fast", result.stdout)
         self.assertIn("macbook-kidsports-1: add ios-simulator", result.stdout)
         self.assertNotIn("macbook-kidsports-1: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-06: add ios-pool", result.stdout)
-        self.assertIn("macrun-unit-17: add ios-pool", result.stdout)
+        self.assertIn("macrun-unit-17: no ios-pool yet, check it first", result.stdout)
         self.assertIn("air-1: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-06: add ios-audio", result.stdout)
-        self.assertIn("macrun-unit-17: add ios-audio", result.stdout)
+        self.assertIn("macrun-unit-17: no ios-audio yet, check it first", result.stdout)
 
     def test_anything_else_is_refused(self):
         result, _ = self.run_script([], "--now")

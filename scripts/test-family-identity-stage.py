@@ -36,13 +36,19 @@ class AccessTests(unittest.TestCase):
                          ["aws-federation/.well-known/jwks.json", "aws-federation/.well-known/openid-configuration"])
         app = block(TF, ACCESS, "family_identity_stage_federation")
         self.assertIn('domain     = "${local.family_identity_stage_hostname}/${local.family_identity_stage_public_paths[0]}"', app)
-        self.assertIn('for path in local.family_identity_stage_public_paths : { type = "public", uri = "${local.family_identity_stage_hostname}/${path}" }', app)
+        # the whole of it, so that nothing can stand beside the two
+        self.assertIn("""  destinations = [
+    for path in local.family_identity_stage_public_paths : { type = "public", uri = "${local.family_identity_stage_hostname}/${path}" }
+  ]
+""", app)
+        self.assertEqual(re.findall(r"^  (\w+)", app, re.M), ["account_id", "name", "type", "domain", "destinations", "policies", "depends_on"])
         self.assertNotIn("*", app)
         self.assertEqual(policies(app), [("family_identity_stage_federation", "1")])
         bypass = block(TF, POLICY, "family_identity_stage_federation")
         self.assertIn('decision   = "bypass"', bypass)
         self.assertIn("everyone = {}", bypass)
-        self.assertEqual(len(re.findall(r'decision\s*= "bypass"', code(TF))), 1)
+        # the other is for the addresses named one by one, below
+        self.assertEqual(len(re.findall(r'decision\s*= "bypass"', code(TF))), 2)
         self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_federation.id"), 1)
 
     def test_the_whole_host_is_protected_and_before_it_is_routed(self):
@@ -76,17 +82,69 @@ class AccessTests(unittest.TestCase):
     def test_no_other_access_application_in_the_stack_names_this_host(self):
         apps = re.findall(r'^resource "%s" "(\w+)" \{\n(.*?)^\}' % ACCESS, code(EVERYTHING), re.M | re.S)
         naming = [name for name, body in apps if "family_identity_stage_hostname" in body or "family-identity-stage" in body]
-        self.assertEqual(sorted(naming), ["family_directory_server", "family_identity_stage_federation", "family_identity_stage_host"])
+        self.assertEqual(sorted(naming), ["family_directory_server", "family_directory_site", "family_identity_stage_federation",
+                                          "family_identity_stage_host", "family_identity_stage_people"])
 
     def test_the_check_token_opens_this_hostname_alone(self):
         policy = block(TF, POLICY, "family_identity_stage_check")
         self.assertIn('decision         = "non_identity"', policy)
         self.assertEqual(re.findall(r"token_id = (\S+)", policy), [TOKEN + ".id"])
         self.assertEqual(code(EVERYTHING).count(TOKEN + ".id"), 1)
-        # on the host, and on the application for a few of its own paths (family-directory-access.tf)
-        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_check.id"), 2)
-        for file, name in (("family-identity-stage.tf", "family_identity_stage_host"), ("family-directory-access.tf", "family_directory_server")):
+        # on the host, and on those for a few of its own paths (family-directory-access.tf, family-directory-site.tf)
+        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_check.id"), 3)
+        for file, name in (("family-identity-stage.tf", "family_identity_stage_host"), ("family-directory-access.tf", "family_directory_server"),
+                           ("family-directory-site.tf", "family_directory_site")):
             self.assertIn(("family_identity_stage_check", "4"), policies(block((ROOT / file).read_text(), ACCESS, name)))
+
+
+class PeopleTests(unittest.TestCase):
+    """The service's own addresses without the Access sign-in, each by itself. The owner agreed to it for staging, to some on 2026-12-23 and more on 2026-12-24."""
+
+    def test_none_is_open_yet(self):
+        self.assertEqual(re.findall(r"family_identity_stage_people_paths = (.*)", code(EVERYTHING)), ["[]"])
+
+    def test_one_that_is_named_opens_itself_alone(self):
+        policy = block(TF, POLICY, "family_identity_stage_people")
+        app = block(TF, ACCESS, "family_identity_stage_people")
+        self.assertIn("count      = length(local.family_identity_stage_people_paths) > 0 ? 1 : 0", policy)
+        self.assertIn('decision   = "bypass"', policy)
+        self.assertIn("for_each   = toset(local.family_identity_stage_people_paths)", app)
+        self.assertEqual(re.findall(r'(?:uri|domain)\s*= "([^"]*)"', app), ["${local.family_identity_stage_hostname}/${each.value}"] * 2)
+        self.assertEqual(re.findall(r"^  (\w+)", app, re.M), ["for_each", "account_id", "name", "type", "domain", "destinations", "policies", "depends_on", "lifecycle"])
+        self.assertEqual(code(EVERYTHING).count(POLICY + ".family_identity_stage_people[0].id"), 1)
+        self.assertEqual(code(EVERYTHING).count("family_identity_stage_people_paths"), 3)
+
+    def test_only_what_the_owner_agreed_to_may_be_named(self):
+        app = block(TF, ACCESS, "family_identity_stage_people")
+        self.assertRegex(app, r"precondition \{\n\s+condition     = contains\(local\.family_identity_stage_agreed_paths, each\.value\)\n")
+        agreed = re.search(r'family_identity_stage_agreed_paths = \[for name in concat\(\n(.*?)\n  \) : "v1/app/\$\{name\}"\]', TF, re.S).group(1)
+        lists = re.findall(r'^    # (\S+): .*\n    \[(.*)\],$', agreed, re.M)
+        self.assertEqual(len(agreed.splitlines()), 2 * len(lists), "every list has its date above it, and there is nothing else")
+        said = [(day, re.findall(r'"([^"]*)"', names)) for day, names in lists]
+        self.assertEqual(said, [
+            ("2026-12-23", ["signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens"]),
+            ("2026-12-24", ["change-list", "change-stop", "sign-in-list", "sign-in-name", "sign-in-end", "sign-in-others-end"]),
+            ("2026-12-24", ["household-new", "household-family", "household-read", "keys"]),
+        ])
+        names = [name for _, more in said for name in more]
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            self.assertRegex(name, r"\A[a-z]+(-[a-z]+)*\Z")
+            self.assertEqual([other for other in names if other.startswith(name)], [name], "none is the beginning of another")
+
+
+class ShownAddressTests(unittest.TestCase):
+    def test_our_agents_read_the_shown_addresses_with_exactly_the_readers_of_their_token(self):
+        self.assertIn('name        = "workers-stage-agents/family-identity-review"', block(TF, "aws_secretsmanager_secret", "family_identity_stage_review"))
+        policy = " ".join(block(TF, "aws_secretsmanager_secret_policy", "family_identity_stage_review").split())
+        token, here = "aws_secretsmanager_secret.stage_workers_agent_access.arn", "aws_secretsmanager_secret.family_identity_stage_review.arn"
+        self.assertTrue(policy.endswith(f"policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy, {token}, {here})"))
+        # so the token's names its secret by that alone, in every statement, and denies everybody else
+        source = block(STAGE, "aws_secretsmanager_secret_policy", "stage_workers_agent_access")
+        self.assertEqual(re.findall(r"Resource\s*= (\S+)", source), [token] * 3)
+        self.assertEqual(re.findall(r'Effect\s*= "(\w+)"', source), ["Allow", "Allow", "Deny"])
+        # its value is the script's alone: none in Terraform's state
+        self.assertNotIn("aws_secretsmanager_secret_version", code(TF))
 
 
 class GitHubTests(unittest.TestCase):

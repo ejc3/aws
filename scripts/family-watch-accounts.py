@@ -51,7 +51,8 @@ READERS = json.loads(os.environ.get("MAIL_READERS", "{}") or "{}")  # {"producti
 MAIL_REGION = os.environ.get("MAIL_REGION", "")
 HEARTBEAT = os.environ.get("HEARTBEAT", "")  # the name of the role without rights, in both accounts
 TABLE = os.environ.get("TABLE", "")
-# What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "roles": {"restore": "<role>", ...}, "prefixes": ["<what the names of all that belongs to it begin with>"]}}
+# What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "roles": {"restore": "<role>", ...}, "prefixes": ["<what the names of all that belongs to it begin with>"],
+#   "callers": {"<function>": ["<role that calls it>"]}, "tables": ["<role that uses the tables>"], "look": {"roles", "log", "days"}}}
 KEY_COPIES = json.loads(os.environ.get("KEY_COPIES", "{}") or "{}")
 NARROW = json.loads(os.environ.get("NARROW", "[]") or "[]")  # accounts of which only that is told
 QUIET, HOUR, KEPT = 15 * 60, 3600, 14 * 86400
@@ -225,7 +226,7 @@ def guarded(record, account):
 
 def key_copies(record, account):
     """What this record has to do with the copies of Family's encryption keys: "key", "use" of it, "role" (taking on one that matters),
-    "change" of what guards or ends them, or None."""
+    "change" of what guards or ends them, "asked" (somebody else's call of what approves and hands out, or a look into its tables), or None."""
     ours = KEY_COPIES.get(account)
     if not ours:
         return None
@@ -234,15 +235,37 @@ def key_copies(record, account):
     if service == "kms":
         if ours["key"].rsplit("/", 1)[-1] not in names or name.startswith(KEY_LOOKS):
             return None
-        return "key" if name in KEY_WORDS and name != "Decrypt" or not str(record.get("readOnly")).lower() == "true" else "use"
+        if name == "Decrypt":  # whatever else the record says or leaves out
+            return "use"
+        return "key" if name in KEY_WORDS or not str(record.get("readOnly")).lower() == "true" else "use"
     if not guarded(record, account):
         return None
     if service == "sts":
         return "role" if names & set(ours["roles"].values()) else None
     if service == "logs" and name == "CreateLogStream":  # each function does it, every time AWS starts it afresh
         return None
+    refused = any(word in str(record.get("errorCode") or "") for word in watch.REFUSED)
+    if record.get("eventCategory") == "Data":
+        return None if by_its_own(record, account, ours) and not refused else "asked"
+    look, asked = ours.get("look") or {}, record.get("requestParameters") or {}
+    if service == "logs" and name == "PutRetentionPolicy" and look and here(record, account) in look["roles"] and \
+            (refused or (asked.get("logGroupName"), asked.get("retentionInDays")) == (look["log"], look["days"])):
+        return None  # the hourly look, or a hand-out's own: the rules refuse it, or it changes nothing. If it goes through and shouldn't, its own alarm says so
     reading = str(record.get("readOnly")).lower() == "true" or record.get("readOnly") is None and name.startswith(READS)
     return None if reading else "change"
+
+
+def here(record, account):
+    """The name of the role in that account that asked, or None."""
+    role = issuer(record.get("userIdentity") or {})
+    return role.get("userName") if ACCOUNTS.get(str(role.get("accountId"))) == account else None
+
+
+def by_its_own(record, account, ours):
+    """Whether a function was called by the role that calls it, or a table used by a function."""
+    if str(record.get("eventSource")).startswith("lambda."):
+        return any(here(record, account) in roles for function, roles in (ours.get("callers") or {}).items() if function in names_in(record))
+    return here(record, account) in (ours.get("tables") or [])
 
 
 def approved(identity, account):
@@ -340,6 +363,8 @@ def done(record, account):
     if about == "role":
         kinds = {role: kind for kind, role in KEY_COPIES[account]["roles"].items()}
         return "take on", "took on", f"the role {KEY_ROLES[kinds[sorted(names_in(record) & set(kinds))[0]]]}"
+    if about == "asked":
+        return "use", "used", f"what approves the opening of the copies of Family's encryption keys: {short(guarded(record, account)[0])} ({name})"
     if about == "change" and service != "iam":
         return "change", "changed", f"what keeps the copies of Family's encryption keys: {short(guarded(record, account)[0])} ({re.sub(r'20[0-9]{6}(v[0-9])?$', '', name)})"
     if service == "sts" and name == "AssumeRoot":
@@ -411,11 +436,14 @@ def describe(record, account, found):
         root, rest = False, rest + " as the root user"  # anybody can try that
     row = {"at": watch.when(record["eventTime"]).isoformat(), "who": actor(record, account), "what": f"{past} {rest}", "call": call,
            "rank": -1 if grave else 1 if root else 2 if found["error"] else 0, "targets": []}
+    # What may stand as one row with a count: never two of another rank, and nothing that a caller can name, such as its source identity,
+    # makes a use look like a try.
+    alike = lambda kind, *more: digest(json.dumps([kind, row["rank"], caller(identity), call, *more]))
     if found["error"]:
         row.update(what=f"tried to {base} {rest}, and " + ("AWS refused it" if found["refused"] else "it didn't work"),
-                   same=digest(f"{caller(identity)} {call} {found['refused']}"), targets=target(record))
+                   same=alike("try", found["refused"]), targets=target(record))
     elif found.get("about") == "use":  # a restore opens hundreds of objects: one line with a count, a minute and a caller
-        row["same"] = digest(f"{caller(identity)} {call} {(identity.get('sessionContext') or {}).get('sourceIdentity')}")
+        row["same"] = alike("use", approved(identity, account), (identity.get("sessionContext") or {}).get("sourceIdentity"))
     if found["apply"]:
         row["session"] = digest(identity.get("accessKeyId"))
     return row

@@ -86,6 +86,9 @@ PROD_SIZE = 'prod-l'
 # priority (dolphin-labs #5569). Launched for in `lq`'s turn (PRIORITY_ORDER). Derived from `s` here, as PROD_SIZE is
 # from `l`, so the Lambda environment (4 KB, nearly full) does not carry another copy of the size's type list.
 SMALL_PRIORITY_SIZE = 'sq'
+# And `s` with `lp`'s rank: for a job that has to go before the batches and needs no 32 vCPUs. The merge queue's tick is
+# that job: half of its two minutes are GitHub calls, one after the other.
+SMALL_FIRST_SIZE = 'sp'
 # Cross-Lambda mutex key in CLAIMS_TABLE for the single production lane: prevents a delivery
 # (github-app-runner) and a reconcile/tick (github-app-runner-reconcile) from launching two
 # production hosts concurrently for two different queued production jobs (#1258).
@@ -386,10 +389,11 @@ def config():
     for repo, cfg in repos.items():
         for key, value in shared.items():
             cfg.setdefault(key, value)
-        if 's' in cfg.get('sizes', {}) and SMALL_PRIORITY_SIZE not in cfg['sizes']:
-            # New dicts: REPO_SHARED's maps are one object shared by every repo.
-            cfg['sizes'] = {**cfg['sizes'], SMALL_PRIORITY_SIZE: cfg['sizes']['s']}
-            cfg['vcpus'] = {**cfg['vcpus'], SMALL_PRIORITY_SIZE: cfg['vcpus']['s']}
+        for small in (SMALL_PRIORITY_SIZE, SMALL_FIRST_SIZE):
+            if 's' in cfg.get('sizes', {}) and small not in cfg['sizes']:
+                # New dicts: REPO_SHARED's maps are one object shared by every repo.
+                cfg['sizes'] = {**cfg['sizes'], small: cfg['sizes']['s']}
+                cfg['vcpus'] = {**cfg['vcpus'], small: cfg['vcpus']['s']}
         if group_id and repo in members:
             cfg['org_group'] = group_id
             cfg['org_members'] = members
@@ -725,10 +729,11 @@ def host_vcpus(instance, cfg):
 #
 #   * Refill: daily_usd / 86400 per second, the level capped at capacity_days x daily_usd.
 #   * Drain: what the group's hosts cost over the same interval, at VCPU_HOUR_USD per vCPU-hour plus HOST_HOUR_USD per
-#     host-hour (its disk and public IPv4). A host still live is charged from the later of the last update and its
-#     launch; a host launched since the last update and gone already is charged from its launch to now; a host that was
-#     live at the last update and is gone now is charged the whole interval, through the burn rate stored then
-#     (rate_usd_h). Over, not under: a host that ended mid-interval is charged to its end.
+#     host-hour (its disk and public IPv4), or at its region's own two prices where REGION_COST has them. A host still
+#     live is charged from the later of the last update and its launch; a host launched since the last update and gone
+#     already is charged from its launch to now; a host that was live at the last update and is gone now is charged the
+#     whole interval, through the burn rate stored then (rate_usd_h). Over, not under: a host that ended mid-interval is
+#     charged to its end.
 #   * The level never goes below zero. The 7-day spend (`spend`, hourly sums of the drain over the last 168 hours) is
 #     kept with it, for its alarm.
 #   * Mode: burst (the group's burst ceilings, per repo) or throttled (each repo's throttled_max hosts, and the group's
@@ -745,6 +750,9 @@ def host_vcpus(instance, cfg):
 BUDGET_TABLE = os.environ.get('BUDGET_TABLE', '')
 VCPU_HOUR_USD = float(os.environ.get('VCPU_HOUR_USD') or 0)
 HOST_HOUR_USD = float(os.environ.get('HOST_HOUR_USD') or 0)
+# {region: [dollars per vCPU-hour, dollars per host-hour]}: the regions cheaper than the two prices above, which are the
+# dearest region's and hold for every other host (runner-app.tf runner_cost).
+REGION_COST = json.loads(os.environ.get('REGION_COST') or '{}')
 BUCKET_WRITE_ATTEMPTS = 3
 SPEND_WINDOW_HOURS = 7 * 24
 
@@ -785,11 +793,14 @@ def capacity_usd(g):
 
 
 def host_rate(instance, cfg):
-    """Dollars an hour one host costs at the stated constants."""
-    return host_vcpus(instance, cfg) * VCPU_HOUR_USD + HOST_HOUR_USD
+    """Dollars an hour one host costs at the stated constants of the region it runs in."""
+    region = ((instance.get('Placement') or {}).get('AvailabilityZone') or '')[:-1]   # us-east-2a: us-east-2
+    vcpu_hour, host_hour = REGION_COST.get(region, (VCPU_HOUR_USD, HOST_HOUR_USD))
+    return host_vcpus(instance, cfg) * vcpu_hour + host_hour
 
 
 def size_rate(cfg, size):
+    """The same for a host not launched yet: its region is not known, so the dearest region's price, as pending_rate()."""
     return size_vcpus(cfg, size) * VCPU_HOUR_USD + HOST_HOUR_USD
 
 
@@ -1094,11 +1105,12 @@ def runs_oldest_first(repo, status, pat, budget, after=None, complete=None):
 # releases, so they should not wait behind PR runs. A runner registers with its own size's label,
 # so an `lq` host takes only `lq` jobs. A separate label is the only way to hold a host for a job class: a host
 # launched for one job goes to whichever queued job with its labels GitHub picks (dolphin-labs #3749).
-PRIORITY_SIZES = frozenset({'lq', 'lp', SMALL_PRIORITY_SIZE})
+PRIORITY_SIZES = frozenset({'lq', 'lp', SMALL_PRIORITY_SIZE, SMALL_FIRST_SIZE})
 # Their order among themselves: `lp` (dolphin-labs' data refresh validations and production releases, which go
 # ahead of even a batch: a stale feed and an unshipped fix are felt by fans now) before `lq`; the rest after.
-# `sq` is the same lane as `lq` on a smaller host, so it shares `lq`'s place (oldest first between them).
-PRIORITY_ORDER = {'lp': 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1}
+# `sq` is the same lane as `lq` on a smaller host, so it shares `lq`'s place (oldest first between them), as `sp` shares
+# `lp`'s.
+PRIORITY_ORDER = {'lp': 0, SMALL_FIRST_SIZE: 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1}
 
 
 def queued_production(repo, cfg, pat, budget):
@@ -1630,8 +1642,11 @@ def remember_refused(refused, instance_type, az):
 
 
 def launch(repo, cfg, subnets, size, job_id, token, nonce):
-    """One spot VM for `size`, trying each region, subnet and instance type in order, the pools that refused capacity
+    """One spot VM for `size`, trying each region, instance type and subnet in order, the pools that refused capacity
     in the last REFUSED_POOL_SECONDS last.
+
+    A type is tried in every zone of the region before the next type is: in Ohio, from 2026-12-13 to 12-24, AWS
+    reclaimed 0.3% of c7a.2xlarge hosts mid-job and 4% of the c7i.2xlarge ones a full c7a zone used to send us to.
 
     Regions in the order of `subnets` (config()'s networks, local.runner_app_regions): every pool of the primary region
     before any of the next region's, each region with its own image (runner_images: a region without a usable one is
@@ -1652,8 +1667,8 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     refused = refused_pools()
     image_in = runner_images(repo, cfg, regions, arch='arm64' if kvm else 'x86_64',
                              image_name=KVM_IMAGE if kvm else None)
-    pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for subnet in n['subnets']
-             for t in cfg['sizes'][size]]
+    pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for t in cfg['sizes'][size]
+             for subnet in n['subnets']]
     # Stable: the refused pools keep their order among themselves, and so do the others; a refused pool goes behind
     # every other region's pools too, so a region whose pools just refused sends the next launch to the next region.
     pools.sort(key=lambda p: f"{p[3]}@{p[2]['availability_zone']}" in refused)

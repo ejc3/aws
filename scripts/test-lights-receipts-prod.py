@@ -95,9 +95,9 @@ class ShapeTests(unittest.TestCase):
 
 
 class SwitchTests(unittest.TestCase):
-    def test_the_parser_is_made_and_nothing_is_routed_yet(self):
+    def test_the_parser_is_made_and_the_mail_is_routed(self):
         self.assertRegex(PROD, r"(?m)^  lights_prod_receipts_enabled = true$")
-        self.assertRegex(PROD, r"(?m)^  lights_prod_receipts_routed  = false$")
+        self.assertRegex(PROD, r"(?m)^  lights_prod_receipts_routed  = true$")
         self.assertEqual(len(re.findall(r"(?m)^  lights_prod_receipts_(?:enabled|routed)\s*=", EVERYTHING)), 2)
 
     def test_the_rule_and_the_settings_need_both_switches(self):
