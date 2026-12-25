@@ -49,6 +49,9 @@ locals {
       # Said by the owner: they use it only on a device that no program of ours reaches. Then the approving window shows the code. Otherwise the code goes by mail and
       # to Telegram, and neither may be open on a machine that a program drives.
       clean_device = false
+      # Without such a device: true sends the code only to a mailbox that is opened on the owner's own phone and nowhere else. Its address is `family_restore_codes` in the people's secret (people.tf), never here.
+      # Telegram and that mailbox tell of everything, and Telegram without the code. Set before the rules go on, since they refuse another address afterwards.
+      code_mailbox = false
       # How many hardware keys each sign-in has. The check and the daily look want exactly that. A stolen key: one less here until the new one is there.
       how_many = { everyday = 1 }
       keys     = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
@@ -64,6 +67,7 @@ locals {
     prod = {
       enabled               = false
       clean_device          = false
+      code_mailbox          = false
       how_many              = { everyday = 2 }
       keys                  = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
       any_level_until       = null              # "2027-01-08T20:00:00Z"
@@ -73,6 +77,8 @@ locals {
       rule_with_a_rehearsal = false # there is none in production
     }
   }
+  # Where a restore's messages go by mail, the code with them.
+  family_restore_mail = { for env, owner in local.family_owner_sign_in : env => owner.code_mailbox ? nonsensitive(try(local.people.family_restore_codes, "")) : local.browser_manager_owner }
   # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
   family_owner_people = {
     stage = try(module.family_owner_sign_in_stage["stage"].people, [])
@@ -103,6 +109,16 @@ module "family_owner_sign_in_stage" {
   any_level_until       = each.value.any_level_until
   guardrails            = module.family_account.guardrails
   depends_on            = [module.family_account, aws_organizations_organization.security] # the account's rule admits the user's name first
+}
+
+resource "terraform_data" "family_owner_code_mailbox" {
+  for_each = { for env, owner in local.family_owner_looked : env => owner if owner.code_mailbox }
+  lifecycle {
+    precondition {
+      condition     = can(regex("^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$", local.family_restore_mail[each.key])) && lower(local.family_restore_mail[each.key]) != lower(local.browser_manager_owner)
+      error_message = "code_mailbox needs family_restore_codes in the people's secret: one address, and not the owner's usual one, which is open on their computer."
+    }
+  }
 }
 
 resource "terraform_data" "family_owner_gate" {

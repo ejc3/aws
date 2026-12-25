@@ -82,7 +82,7 @@ module "family_restore_prod" {
   family_account_id    = module.family_prod_account.account_id
   erasure_table        = local.family_erasure_ledger_name
   weekly_test          = local.family_weekly_restore_enabled
-  alert_email          = local.browser_manager_owner
+  alert_email          = local.family_restore_mail.prod
   depends_on           = [module.family_backup_account]
 }
 

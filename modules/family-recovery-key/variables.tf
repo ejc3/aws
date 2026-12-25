@@ -150,3 +150,18 @@ variable "code_in_window" {
     error_message = "Only a person is ever shown the code. A machine that approves isn't."
   }
 }
+
+variable "code_only_by_mail" {
+  type        = bool
+  default     = false
+  description = "Without a device of the owner's own for a restore: the code goes only to owner_mail, which is then a mailbox opened on their own phone and nowhere else, and Telegram gets the message without it."
+  validation {
+    # by itself: the people aren't known yet when they come in the same plan, and nothing would be refused then
+    condition     = !(var.code_only_by_mail && var.code_in_window)
+    error_message = "One way at a time: the window on a device of the owner's own, or the mailbox on their phone."
+  }
+  validation {
+    condition     = !var.code_only_by_mail || length(var.people) > 0
+    error_message = "Only for a person who approves."
+  }
+}

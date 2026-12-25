@@ -410,6 +410,16 @@ call '{"op": "approve", "task": "<the task's ARN>", "purpose": "trial", "restore
 The owner gets a message with the same lines. The code is in it, or in the window where they approved. If they match the restore's screen, type the code there within 15 minutes. A wrong
 code spends the approval: make another, and only the newest one counts. For practice the purpose is `practice`. `"op": "withdraw"` takes an accepted program back for good.
 
+**Who sees the code** is said for each environment in `family-owner-sign-in.tf`, before the rules go on:
+
+| Setting | The code is shown | When |
+| --- | --- | --- |
+| neither (default) | in the owner's usual mail and in Telegram | staging, where everything is made up |
+| `clean_device = true` | in the window in which it was approved | the owner has a device that no program of ours reaches |
+| `code_mailbox = true` | in one mailbox alone, opened on the owner's own phone and nowhere else | without such a device. Its address is `family_restore_codes` in the people's secret. It gets all messages of the restores in place of the usual mail; Telegram gets them without the code |
+
+A plan with both is refused, and so is a mailbox that is the owner's usual one.
+
 **In the owner's own window** (`family-owner-sign-in.tf`) nobody sends them a program to paste. They fetch `scripts/family-approve.sh` from `main` with the line below, whose commit and
 checksum stand on the jumpbox's page. The window compares the checksum and runs nothing if it doesn't fit. Then they type one line for each step, `accept ...` or `approve ...`. It shows in words what would be done, waits for `yes`, and sends that one request. What they compare is the same whoever sent the line, so what
 counts against a wrong one is the message on the phone: the approving function writes it by itself, and it says first whether something real is opened.

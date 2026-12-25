@@ -48,7 +48,9 @@ locals {
     containers                             = runner.containers
     purposes                               = ["rehearsal"]
   } if runner != null })
-  code_to = var.code_in_window && length(var.people) > 0 ? "person" : "message"
+  # Whether Telegram gets the code as well. "no": it's in the mail alone, whose address is then one that only the owner's own phone opens.
+  shows_code = var.code_only_by_mail ? "no" : "yes"
+  code_to    = var.code_in_window && length(var.people) > 0 ? "person" : "message"
   settings = {
     ENVIRONMENT = { family-stage = "stage", family-prod = "production" }[var.name]
     APPROVALS   = aws_dynamodb_table.table["approvals"].name
@@ -80,7 +82,7 @@ locals {
     }
     phone = {
       files    = { "phone.py" = file("${path.module}/phone.py") }
-      settings = { ENVIRONMENT = local.settings.ENVIRONMENT, TOPIC = local.topic_arn, SECRET = local.secret_name }
+      settings = { ENVIRONMENT = local.settings.ENVIRONMENT, TOPIC = local.topic_arn, SECRET = local.secret_name, SHOWS_CODE = local.shows_code }
     }
     check = {
       files = { "check.py" = file("${path.module}/check.py") }

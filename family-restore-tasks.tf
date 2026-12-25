@@ -43,7 +43,7 @@ module "family_restore_stage" {
   handout_function_arn = "arn:aws:lambda:${var.aws_region}:${module.family_account.account_id}:function:family-stage-recovery-handout"
   records_bucket       = "family-stage-restore-records-${module.family_account.account_id}"
   family_account_id    = module.family_account.account_id
-  alert_email          = local.browser_manager_owner
+  alert_email          = local.family_restore_mail.stage
 
   depends_on = [module.family_account]
 }

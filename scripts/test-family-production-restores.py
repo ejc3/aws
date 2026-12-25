@@ -65,6 +65,7 @@ locals {{
   family_weekly_restore_enabled  = false
   family_erasure_ledger_name     = "family-backup-erasure"
   browser_manager_owner          = "owner@example.com"
+  people                         = {{ family_restore_codes = "codes@example.com" }}
   dolphin_labs_ci_repository     = "dolphin-labs"
   family_key_broker_federation   = {{ stage = {{ issuer_url = "https://stage.example.com/aws-federation" }} }}
   family_production_appliers     = {{ bootstrap_role_name = "FamilyAccountBootstrapRole", pinned_role_arn = "arn:aws:iam::{MAIN}:role/example-jumpbox" }}
@@ -123,7 +124,7 @@ class Together(unittest.TestCase):
         assert ran.returncode == 0, ran.stderr[-3000:]
 
     @classmethod
-    def set(cls, alerts=True, **changes):
+    def set(cls, alerts=True, people=None, **changes):
         """The files as they stand, with some of production's settings changed: {"place": "true"}, and "sign_in.enabled" or "key.enabled" for the other two."""
         texts = {name: (ROOT / name).read_text() for name in PARTS}
         for setting, value in changes.items():
@@ -136,11 +137,12 @@ class Together(unittest.TestCase):
             texts[file] = texts[file][:start] + rest
         for name, text in texts.items():
             (cls.here / name).write_text(text)
-        (cls.here / "rest.tf").write_text(REST if alerts else REST.replace("alerts                         = true", "alerts                         = false"))
+        text = REST if alerts else REST.replace("alerts                         = true", "alerts                         = false")
+        (cls.here / "rest.tf").write_text(text if people is None else text.replace('{ family_restore_codes = "codes@example.com" }', people))
 
-    def plan(self, checks=(), alerts=True, **changes):
+    def plan(self, checks=(), alerts=True, people=None, **changes):
         """What Terraform says, and whether it went through. It stops at the plan."""
-        self.set(alerts, **changes)
+        self.set(alerts, people, **changes)
         (self.here / "tests/none.tftest.hcl").write_text(MOCK + 'run "it" {\n  command = plan\n' + "".join('  assert {\n    condition = %s\n    error_message = "no"\n  }\n' % c for c in checks) + "}\n")
         ran = subprocess.run(["terraform", "test", "-no-color", "-verbose"], cwd=self.here, capture_output=True, text=True, timeout=170)
         return ran.returncode == 0, ran.stdout + ran.stderr
@@ -192,6 +194,21 @@ class Together(unittest.TestCase):
         self.assertFalse(self.plan(top__family_production_copier=self.COPIER)[0], "not before the store")
         self.assertFalse(self.plan(top__family_production_copier=self.COPIER.replace("//prod.", "//stage."), **self.FIRST)[0], "never staging's")
         self.assertFalse(self.plan(armed="true", **self.FIRST)[0], "no alarm about a missing copy before anybody can write one, and the service's sign-in doesn't go while it's armed")
+
+    def test_the_code_goes_to_one_mailbox_alone_or_nothing_is_planned(self):
+        asks = ('module.family_restore_prod["prod"].rule_inputs.alarm.subscriptions == 1',)
+        good, says = self.plan(asks, sign_in__code_mailbox="true", **self.FIRST)
+        self.assertTrue(good, says[-3000:])
+        subscribed = re.search(r'# module\.family_restore_prod\["prod"\]\.aws_sns_topic_subscription\.owner will be created\n(.*?)\n    }', says, re.S)[1]
+        self.assertRegex(subscribed, r'endpoint +(\+ |= )*"codes@example\.com"')
+        self.assertRegex(says, r'"?SHOWS_CODE"? += "no"')
+        usual = self.plan(**self.FIRST)[1]
+        self.assertRegex(re.search(r'# module\.family_restore_prod\["prod"\]\.aws_sns_topic_subscription\.owner will be created\n(.*?)\n    }', usual, re.S)[1], r'endpoint +(\+ |= )*"owner@example\.com"')
+        self.assertRegex(usual, r'"?SHOWS_CODE"? += "yes"')
+        self.assertFalse(self.plan(sign_in__code_mailbox="true", sign_in__clean_device="true", **self.FIRST)[0], "one way at a time")
+        for people, words in (("{}", "one address"), ('{ family_restore_codes = "Owner@example.com" }', "not the owner's usual one")):
+            good, says = self.plan(sign_in__code_mailbox="true", people=people, **self.FIRST)
+            self.assertFalse(good, people)
 
     def test_the_rules_come_last(self):
         practised = dict(key__practised='{ on = "2027-02-01", in = "#1234" }', key__rules_on="true")

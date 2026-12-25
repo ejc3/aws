@@ -98,7 +98,8 @@ module "family_recovery_key_stage" {
   practised         = local.family_recovery_key.stage.practised != null
   restores          = local.family_recovery_key_restores.stage
   rehearsal         = contains(keys(local.family_rehearsal_tried), each.key) ? merge(module.family_rehearsal[each.key].restored, { runner = module.family_restore_stage[each.key].rehearsal_runner }) : null
-  owner_mail        = local.browser_manager_owner # as the alarms'
+  owner_mail        = local.family_restore_mail.stage # as the restores' topic
+  code_only_by_mail = local.family_owner_sign_in.stage.code_mailbox
   alarm_topic_arn   = one(module.family_staging_alerts[*].ingress_topic_arn)
   depends_on        = [module.family_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
 }
@@ -121,7 +122,8 @@ module "family_recovery_key_prod" {
   rules_on          = local.family_recovery_key.prod.rules_on
   practised         = local.family_recovery_key.prod.practised != null
   restores          = local.family_recovery_key_restores.prod
-  owner_mail        = local.browser_manager_owner # as the alarms'
+  owner_mail        = local.family_restore_mail.prod # as the restores' topic
+  code_only_by_mail = local.family_owner_sign_in.prod.code_mailbox
   alarm_topic_arn   = one(module.family_backup_alerts[*].ingress_topic_arn)
   depends_on        = [module.family_backup_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
 }
