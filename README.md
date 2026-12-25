@@ -6571,7 +6571,7 @@ nothing in it is locked, no older version is kept, and AWS deletes each file abo
 | `family-list.json` | the task `<name>-restore-list` in Family's own account, which isn't built yet. Nobody reaches the database with `psql` |
 | `family-removed.json`, a second evidence file of Family's | the task `<name>-restore-removed` there, not built yet either |
 | `stated.json` | the person who restores, in the role `<name>-restore-person` |
-| `for-the-owner/<restore id>/to-tell.txt` and `replay.txt` | the tasks `<name>-restore-to-tell` and `-replay` there, not built yet |
+| `for-the-owner/<restore id>/to-tell.txt`, `replay.txt` and `hand-over.txt` | the tasks `<name>-restore-to-tell`, `-replay` and `-hand-over` there, not built yet |
 
 Only the key restore's task reads the evidence, not even the person; what lies under `for-the-owner/` only the person reads. The bucket refuses every other writer, the role this repository applies with included, and nobody deletes a file by hand. Each is written once, so every upload says `--if-none-match '*'`. One that was wrong, or a run that broke off, is written
 again as `family-list-2.json`, `evidence-2.json` and so on.

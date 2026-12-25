@@ -332,28 +332,30 @@ run "the_evidence_is_gone_after_14_days_and_each_writes_only_its_own_part" {
   assert {
     condition = jsonencode([for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : [s.Effect, s.Principal, s.Action, try(s.Condition, null)] if s.Sid != "OnlyOverTls"]) == jsonencode([
       ["Deny", "*", "s3:PutObject", { Null = { "s3:if-none-match" = "true" } }],
-      ["Deny", "*", "s3:PutObject", { ArnNotEquals = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/family-stage-restore-keys", "arn:aws:iam::111111111111:role/family-stage-restore-person", "arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
+      ["Deny", "*", "s3:PutObject", { ArnNotEquals = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/family-stage-restore-keys", "arn:aws:iam::111111111111:role/family-stage-restore-person", "arn:aws:iam::333333333333:role/family-stage-restore-hand-over", "arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
       ["Deny", "*", ["s3:DeleteObject", "s3:DeleteObjectVersion"], null],
       ["Deny", "*", ["s3:GetObject", "s3:GetObjectVersion"], { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-keys" } }],
       ["Deny", "*", ["s3:GetObject", "s3:GetObjectVersion"], { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-person" } }],
-      ["Allow", { AWS = "arn:aws:iam::333333333333:root" }, "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = ["arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
+      ["Allow", { AWS = "arn:aws:iam::333333333333:root" }, "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = ["arn:aws:iam::333333333333:role/family-stage-restore-hand-over", "arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-keys" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-person" } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-hand-over" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-list" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-removed" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-replay" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-to-tell" } }],
     ])
-    error_message = "Written once, by six roles alone, each part read by one, and deleted by nobody."
+    error_message = "Written once, by seven roles alone, each part read by one, and deleted by nobody."
   }
   assert {
     condition = { for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : reverse(split("/", s.Condition.ArnEquals["aws:PrincipalArn"]))[0] => [for r in s.NotResource : trimprefix(r, "arn:aws:s3:::family-stage-restore-evidence-111111111111/")] if can(s.NotResource) && s.Action == "s3:PutObject" } == {
-      family-stage-restore-keys    = ["restore-evidence/*/for-gathering.json", "restore-evidence/*/evidence.json", "restore-evidence/*/for-gathering-?.json", "restore-evidence/*/evidence-?.json"]
-      family-stage-restore-person  = ["restore-evidence/*/stated.json", "restore-evidence/*/stated-?.json"]
-      family-stage-restore-list    = ["restore-evidence/*/family-list.json", "restore-evidence/*/family-list-?.json"]
-      family-stage-restore-removed = ["restore-evidence/*/family-removed.json", "restore-evidence/*/family-removed-?.json"]
-      family-stage-restore-to-tell = ["for-the-owner/*/to-tell.txt", "for-the-owner/*/to-tell-?.txt"]
-      family-stage-restore-replay  = ["for-the-owner/*/replay.txt", "for-the-owner/*/replay-?.txt"]
+      family-stage-restore-keys      = ["restore-evidence/*/for-gathering.json", "restore-evidence/*/evidence.json", "restore-evidence/*/for-gathering-?.json", "restore-evidence/*/evidence-?.json"]
+      family-stage-restore-person    = ["restore-evidence/*/stated.json", "restore-evidence/*/stated-?.json"]
+      family-stage-restore-list      = ["restore-evidence/*/family-list.json", "restore-evidence/*/family-list-?.json"]
+      family-stage-restore-removed   = ["restore-evidence/*/family-removed.json", "restore-evidence/*/family-removed-?.json"]
+      family-stage-restore-to-tell   = ["for-the-owner/*/to-tell.txt", "for-the-owner/*/to-tell-?.txt"]
+      family-stage-restore-replay    = ["for-the-owner/*/replay.txt", "for-the-owner/*/replay-?.txt"]
+      family-stage-restore-hand-over = ["for-the-owner/*/hand-over.txt", "for-the-owner/*/hand-over-?.txt"]
     }
     error_message = "Each writes its own files alone, whatever its own policy says."
   }

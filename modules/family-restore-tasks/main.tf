@@ -75,7 +75,7 @@ variable "records_bucket" {
 
 variable "family_account_id" {
   type        = string
-  description = "The account that Family itself runs in: staging's own, and in production another one than the restores'. Four tasks there, <name>-restore-list, -removed, -to-tell and -replay, each write one file about a restore (see the evidence below), and read nothing here. The roles may be missing still."
+  description = "The account that Family itself runs in: staging's own, and in production another one than the restores'. Five tasks there, <name>-restore-list, -removed, -to-tell, -replay and -hand-over, each write one file about a restore (see the evidence below), and read nothing here. The roles may be missing still."
   validation {
     condition     = can(regex("^[0-9]{12}$", var.family_account_id))
     error_message = "A 12-digit AWS account id."
@@ -216,7 +216,7 @@ resource "aws_s3_bucket_policy" "records" {
 #                                 family-removed.json                 another one there (<name>-restore-removed): a second evidence file of Family's
 #                                 stated.json                         the person who restores
 #
-#   for-the-owner/<restore id>/to-tell.txt, replay.txt                two more tasks there (<name>-restore-to-tell, -replay): what the owner alone reads
+#   for-the-owner/<restore id>/to-tell.txt, replay.txt, hand-over.txt three more tasks there (<name>-restore-to-tell, -replay, -hand-over): what the owner alone reads
 #
 # A file is written once. One that was wrong is written again as <name>-2, and so on to 9. The evidence is read by the restore's task alone, and what is for the owner by
 # the person who restores alone, in the role that takes a second factor. The bucket itself refuses everybody else, the role this repository applies with included, and
@@ -225,10 +225,11 @@ locals {
   evidence_files = "arn:aws:s3:::${var.name}-restore-evidence-${var.account_id}/restore-evidence/*"
   owner_files    = "arn:aws:s3:::${var.name}-restore-evidence-${var.account_id}/for-the-owner/*"
   evidence_family = { for task, file in {
-    list    = [local.evidence_files, "family-list", "json"]
-    removed = [local.evidence_files, "family-removed", "json"]
-    to-tell = [local.owner_files, "to-tell", "txt"]
-    replay  = [local.owner_files, "replay", "txt"]
+    list      = [local.evidence_files, "family-list", "json"]
+    removed   = [local.evidence_files, "family-removed", "json"]
+    to-tell   = [local.owner_files, "to-tell", "txt"]
+    replay    = [local.owner_files, "replay", "txt"]
+    hand-over = [local.owner_files, "hand-over", "txt"]
   } : "arn:aws:iam::${var.family_account_id}:role/${var.name}-restore-${task}" => file }
   evidence_of = merge({
     "${local.role}${local.tasks.keys}"        = [for file in ["for-gathering", "evidence", "for-gathering-?", "evidence-?"] : "${local.evidence_files}/${file}.json"]
