@@ -5,12 +5,13 @@
 # TWO SWITCHES, both off. With both off, this file makes and reads nothing.
 #   family_prod_identity_enabled          the Worker `family-identity`, empty: no code, settings, bindings or routes, workers.dev and
 #                                         previews off. A deploy token for that one Worker. Both, with the account id, go to
-#                                         dolphin-labs' environments.
+#                                         dolphin-labs' environments. And the empty secret for the spare key that signs copies.
 #   family_prod_identity_address_enabled  its address, https://family-identity.<domain>. Apply it only after the first release has
 #                                         deployed code. All of the host is behind the Access sign-in but the two documents AWS reads:
 #                                         /aws-federation/.well-known/jwks.json and /aws-federation/.well-known/openid-configuration.
 #
-# The signing key is made by scripts/family-identity-prod-key.sh, never by Terraform.
+# The signing key is made by scripts/family-identity-prod-key.sh, and the app-token and copies keys by
+# scripts/family-identity-prod-secrets.sh, never by Terraform.
 # Written for the account this repository's Cloudflare providers mint in (ejc3/aws#1687 for another).
 
 variable "family_prod_identity_enabled" {
@@ -227,6 +228,36 @@ resource "github_actions_environment_variable" "family_prod_identity_workers_sub
   variable_name = "FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN"
   value         = var.family_prod_identity_workers_subdomain
   depends_on    = [github_repository_environment_deployment_policy.family_prod_main]
+}
+
+# ============================================================ the spare key that signs copies
+
+# Empty here. scripts/family-identity-prod-secrets.sh puts the value: a key that goes into the Worker only after a restore.
+resource "aws_secretsmanager_secret" "family_prod_identity_spare_keys" {
+  count       = local.family_prod_identity_on
+  name        = "family-production/identity-spare-keys"
+  description = "Spare copies-signing key of Family production's identity service, used only after a restore. Written by scripts/family-identity-prod-secrets.sh."
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_secretsmanager_secret_policy" "family_prod_identity_spare_keys" {
+  count               = local.family_prod_identity_on
+  secret_arn          = aws_secretsmanager_secret.family_prod_identity_spare_keys[0].arn
+  block_public_policy = true
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationReads"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+      Resource  = aws_secretsmanager_secret.family_prod_identity_spare_keys[0].arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+    }]
+  })
 }
 
 # ============================================================ the address

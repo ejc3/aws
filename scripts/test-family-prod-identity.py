@@ -41,6 +41,8 @@ EXPECTED = {
     ("resource", "github_actions_environment_variable", "family_prod_identity_workers_subdomain"): ("count", ONE),
     ("data", "cloudflare_zero_trust_access_policy", "family_prod_identity_given"): ("for_each", "var.family_prod_identity_address_enabled ? toset(var.family_prod_identity_access_policy_ids) : toset([])"),
     ("resource", "github_actions_environment_variable", "family_prod_identity_routed"): ("for_each", ADDRESS_ENVIRONMENTS),
+    ("resource", "aws_secretsmanager_secret", "family_prod_identity_spare_keys"): ("count", ONE),
+    ("resource", "aws_secretsmanager_secret_policy", "family_prod_identity_spare_keys"): ("count", ONE),
 }
 
 BLOCKS = {m.group(1, 2, 3): m.group(4) for m in re.finditer(r'^(resource|data) "(\w+)" "(\w+)" \{\n(.*?)^\}', CODE, re.M | re.S)}
