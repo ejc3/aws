@@ -2421,7 +2421,8 @@ Secrets Manager, and that change is made before step 1. Until then another accou
    token. dolphin-labs' `family-identity-prod` environment gets `FAMILY_IDENTITY_PROD_DEPLOY_TOKEN`, and it and
    `family-identity-prod-look` get `FAMILY_IDENTITY_PROD_ACCOUNT_ID`, the look environment also
    `FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN`. **Then try what the token may not do,** with any other Worker of the account:
-   `scripts/family-identity-prod-key.sh refused family-identity-stage`. Listing that Worker's secrets and changing its settings
+   `scripts/family-identity-prod-key.sh refused <name>`, where `<name>` is another site's stage Worker that nobody is using
+   (not Family's: if the token did reach further, that Worker is what it would touch). Listing that Worker's secrets and changing its settings
    both have to be refused. If either isn't, turn the switch off again and ask.
 2. **The releaser releases the service's `issuer` stage** from dolphin-labs. The Worker now has code.
 3. **Make the signing key,** on a jumpbox, in the applied checkout: `scripts/family-identity-prod-key.sh`. It uses the
