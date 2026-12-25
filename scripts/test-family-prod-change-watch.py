@@ -221,15 +221,26 @@ def page(entries, cursor=None):
     return {"success": True, "result": entries, "result_info": {"cursor": cursor} if cursor else {}}
 
 
+class Taken(Exception):
+    response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+
+
 class Table:
     def __init__(self):
-        self.items = set()
+        self.items = {}
 
     def get_item(self, Key, **_):
-        return {"Item": {}} if Key["id"]["S"] in self.items else {}
+        item = self.items.get(Key["id"]["S"])
+        return {} if item is None else {"Item": item}
 
-    def put_item(self, Item, **_):
-        self.items.add(Item["id"]["S"])
+    def put_item(self, Item, ConditionExpression=None, ExpressionAttributeValues=None, **_):
+        old = self.items.get(Item["id"]["S"])
+        if ConditionExpression is not None:
+            assert ConditionExpression == "attribute_not_exists(id) OR held < :now"
+            now = int(ExpressionAttributeValues[":now"]["N"])
+            if old is not None and not ("held" in old and int(old["held"]["N"]) < now):
+                raise Taken()
+        self.items[Item["id"]["S"]] = Item
 
 
 class Run(unittest.TestCase):
@@ -241,7 +252,7 @@ class Run(unittest.TestCase):
     def setUp(self):
         self.table = Table()
 
-    def run_it(self, *bodies, run="recent", env=None, mail_down=False, telegram_down=False):
+    def run_it(self, *bodies, run="recent", env=None, mail_down=False, telegram_down=False, mail_sends=None, during_mail=None):
         opener, seen = pages(*bodies)
         telegram_opener, telegrams = pages(OSError("https://example.com/bot1:synthetic") if telegram_down else {})
         secrets, cloudwatch, sns = mock.Mock(), mock.Mock(), mock.Mock()
@@ -249,6 +260,10 @@ class Run(unittest.TestCase):
         secrets.get_secret_value.side_effect = lambda SecretId: {"SecretString": values[SecretId]}
         if mail_down:
             sns.publish.side_effect = OSError("down")
+        if mail_sends is not None:
+            sns.publish.side_effect = [None] * mail_sends + [OSError("down")] * 99
+        if during_mail:
+            sns.publish.side_effect = lambda **_: during_mail()
         now = datetime(2026, 1, 1, 12, 30, tzinfo=timezone.utc)
         with mock.patch.dict(os.environ, {**self.ENV, **(env or {})}), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
@@ -318,11 +333,62 @@ class Run(unittest.TestCase):
         self.assertIn("- 1 x a zone: DNS, routes, rules, certificates, scripts, mail or settings: DNS record update, by a token", daily.mail[0])
         self.assertEqual(self.run_it(page(other), run="daily").mail, [])
 
-    def test_the_daily_run_leaves_the_last_hour_to_the_other(self):
-        young = entry(id="young")
-        young["action"]["time"] = "2026-01-01T12:20:00Z"
-        self.assertEqual(self.run_it(page([young]), run="daily").mail, [])
-        self.assertEqual(len(self.run_it(page([young])).mail), 1)
+    def test_a_burst_goes_out_whole_in_several_messages(self):
+        burst = [entry(id=f"b{n}") for n in range(45)]
+        ran = self.run_it(page(burst))
+        for sent in (ran.mail, ran.telegram):
+            self.assertEqual([m.count("\n- ") for m in sent], [20, 20, 5])
+            self.assertTrue(all(len(m) <= 4096 for m in sent))
+        longest = {**entry("POST", uri=f"/zones/{ZONE}/settings/x"), "action": {"type": "delete", "result": "no",
+                   "time": "2026-01-01T12:00:00Z"}, "actor": {}}
+        self.assertLessEqual(len(watch.message([(longest, watch.ZONE)] * watch.LINES)), 4096)
+        self.assertEqual(self.run_it(page(burst)).mail, [])
+
+    def test_what_no_message_carried_is_not_marked_and_goes_next_run(self):
+        burst = [entry(id=f"b{n}") for n in range(45)]
+        ran = self.run_it(page(burst), mail_sends=1)
+        self.assertIsInstance(ran.result, RuntimeError)
+        told = [key for key, item in self.table.items.items() if key.startswith("mail#") and "held" not in item]
+        self.assertEqual(sorted(told), sorted(f"mail#b{n}" for n in range(20)))
+        again = self.run_it(page(burst))
+        self.assertEqual([m.count("\n- ") for m in again.mail], [20, 5])
+        self.assertEqual(again.telegram, [])
+
+    def test_nothing_is_marked_told_while_its_message_is_on_its_way(self):
+        # A run that dies here must leave the entry to another.
+        seen = []
+        self.run_it(page([entry()]), during_mail=lambda: seen.append(dict(self.table.items["mail#1"])))
+        self.assertIn("held", seen[0])
+        self.assertNotIn("held", self.table.items["mail#1"])
+
+    def test_two_runs_side_by_side_send_an_entry_once(self):
+        # An hour old to the second: in the 5-minute run's window and in the daily one's.
+        edge = entry(id="edge")
+        edge["action"]["time"] = "2026-01-01T11:30:00Z"
+        other = []
+        first = self.run_it(page([edge]), during_mail=lambda: other.append(self.run_it(page([edge]), run="daily")))
+        self.assertEqual(len(other), 1)
+        self.assertEqual(len(first.mail) + len(other[0].mail), 1)
+        self.assertEqual(len(first.telegram) + len(other[0].telegram), 1)
+
+    def test_an_entry_at_the_hours_edge_that_only_the_daily_run_sees_is_told(self):
+        for age in ("12:29:00", "11:31:00", "11:30:00", "11:29:00"):
+            late = entry(id=age)
+            late["action"]["time"] = f"2026-01-01T{age}Z"
+            ran = self.run_it(page([late]), run="daily")
+            self.assertEqual((len(ran.mail), len(ran.telegram)), (1, 1), age)
+
+    def test_a_run_that_died_holding_an_entry_leaves_it_to_a_later_one(self):
+        def at(seconds):
+            return watch.Told(self.table, "told", datetime.fromtimestamp(1000 + seconds, timezone.utc))
+        self.assertTrue(at(0).take("mail", entry()))
+        self.assertFalse(at(300).take("mail", entry()))
+        self.assertEqual(len(at(300).new("mail", [(entry(), "x")])), 1)
+        self.assertTrue(at(watch.HELD_SECONDS + 1).take("mail", entry()))
+        at(0).add("mail", [(entry(), "x")])
+        self.assertFalse(at(10 ** 6).take("mail", entry()))
+        self.assertGreater(watch.HELD_SECONDS, int(re.search(r"timeout\s+= (\d+)", TF)[1]))
+        self.assertLessEqual(watch.HELD_SECONDS, 600, "a later run of the same hour has to get it")
 
     def test_a_quiet_window_is_a_zero_that_was_looked_at(self):
         ran = self.run_it(page([]))

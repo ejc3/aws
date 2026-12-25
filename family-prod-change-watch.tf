@@ -26,7 +26,8 @@
 #
 # HOW: two functions in the main account, one for the last hour every 5 minutes and one for the last 48 hours once a day.
 # Each entry is told once: mail to the function's own topic (to the address of production's other alarms), Telegram with
-# alerts/telegram; what was told is kept in a table. Who and what: their logs, /aws/lambda/family-prod-change-watch and
+# alerts/telegram; what was told is kept in a table, and a run takes an entry there before it sends it. A message has at
+# most 20 changes, and what is over goes in more messages. Who and what: their logs, /aws/lambda/family-prod-change-watch and
 # -daily, change_outside_release. Four alarms stand behind them:
 #   family-prod-cloudflare-changed       something was to be told at once. To the topic of this file only, and no OK.
 #   family-prod-cloudflare-watch-blind   the 5-minute run read nothing whole for 15 minutes. Missing data breaches. It may

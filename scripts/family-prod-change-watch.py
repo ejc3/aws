@@ -7,7 +7,8 @@ EVERY_WRITE, to anything). A write is any method but GET, HEAD and OPTIONS. A re
 counts too, except by ADMIN_TOKEN_ID. The only writes left out are a release's own calls on its own Worker
 (RELEASE_CALLS), made by the token RELEASE_TOKENS names for that Worker, known by its immutable id.
 
-Each entry it counts is told once, and what was told is kept in the table STATE_TABLE:
+Each entry it counts is told once, and what was told is kept in the table STATE_TABLE. A run takes an entry there before it
+sends it, so that two runs side by side do not both send it, and marks it told only once a message that carries it has gone:
   - at once, by mail and by Telegram, each sent here, so that one failing leaves the other;
   - but a change in the zone or in Access that shows it is not production's (not_productions) goes in one mail a day,
     by number and kind.
@@ -33,6 +34,9 @@ READ_METHODS = ("GET", "HEAD", "OPTIONS")
 USER_AGENT = "family-prod-change-watch"
 RUNS = {"recent": {"minutes": 60, "pages": 20}, "daily": {"minutes": 48 * 60, "pages": 200}}
 KEEP_SECONDS = 7 * 86400
+# How long a run holds an entry that it is sending: longer than a function may run.
+HELD_SECONDS = 360
+# Changes in one message: few enough that no message is cut. What is over goes in more messages.
 LINES = 20
 
 # What is watched besides the Workers in WORKERS, by the part of /accounts/<id>/<part>/... that a write names.
@@ -290,9 +294,8 @@ def line(entry, area):
 
 
 def message(found):
-    more = [f"- and {len(found) - LINES} more"] if len(found) > LINES else []
     return "\n".join([f"Family production: {len(found)} change(s) at Cloudflare outside a release",
-                      *(line(e, area) for e, area in found[:LINES]), *more])
+                      *(line(e, area) for e, area in found)])
 
 
 def digest(found):
@@ -301,28 +304,45 @@ def digest(found):
                       *(f"- {n} x {what}" for what, n in sorted(kinds.items()))])
 
 
-def older(entry, than):
-    """Whether the entry's time is before `than`, or cannot be read."""
-    try:
-        return datetime.fromisoformat(str(field(entry, "action", "time")).replace("Z", "+00:00")) < than
-    except (TypeError, ValueError):
-        return True
-
-
 class Told:
-    """What has been told, one item for each channel and entry."""
+    """What has been told or is being told, one item for each way of telling and entry. An item with `held` is not told:
+    a run holds it until then."""
 
     def __init__(self, db, table, now):
-        self.db, self.table, self.now = db, table, now
+        self.db, self.table, self.now = db, table, int(now.timestamp())
 
-    def new(self, channel, found):
-        return [(e, a) for e, a in found if "Item" not in self.db.get_item(
-            TableName=self.table, Key={"id": {"S": f"{channel}#{entry_id(e)}"}}, ConsistentRead=True)]
+    def key(self, way, entry):
+        return {"S": f"{way}#{entry_id(entry)}"}
 
-    def add(self, channel, found):
+    def put(self, way, entry, held=None, **more):
+        item = {"id": self.key(way, entry), "expires": {"N": str(self.now + KEEP_SECONDS)}}
+        if held is not None:
+            item["held"] = {"N": str(held)}
+        self.db.put_item(TableName=self.table, Item=item, **more)
+
+    def new(self, way, found):
+        items = ((e, a, self.db.get_item(TableName=self.table, Key={"id": self.key(way, e)}, ConsistentRead=True).get("Item"))
+                 for e, a in found)
+        return [(e, a) for e, a, item in items if item is None or "held" in item]
+
+    def take(self, way, entry):
+        """Whether this run may send the entry now."""
+        try:
+            self.put(way, entry, held=self.now + HELD_SECONDS, ConditionExpression="attribute_not_exists(id) OR held < :now",
+                     ExpressionAttributeValues={":now": {"N": str(self.now)}})
+        except Exception as error:  # noqa: BLE001
+            if getattr(error, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
+        return True
+
+    def give_back(self, way, found):
         for e, _ in found:
-            self.db.put_item(TableName=self.table, Item={"id": {"S": f"{channel}#{entry_id(e)}"},
-                                                         "expires": {"N": str(int(self.now.timestamp()) + KEEP_SECONDS)}})
+            self.put(way, e, held=0)
+
+    def add(self, way, found):
+        for e, _ in found:
+            self.put(way, e)
 
 
 def telegram(text, secrets, secret_id, opener):
@@ -331,7 +351,7 @@ def telegram(text, secrets, secret_id, opener):
     if not re.fullmatch(r"\d+:[A-Za-z0-9_-]+", token) or not re.fullmatch(r"-?\d+", chat):
         raise RuntimeError("the Telegram secret is not whole")
     request = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", method="POST",
-                                     data=json.dumps({"chat_id": chat, "text": text[:4000]}).encode(),
+                                     data=json.dumps({"chat_id": chat, "text": text}).encode(),
                                      headers={"Content-Type": "application/json"})
     try:
         with opener(request, timeout=TIMEOUT) as response:
@@ -358,23 +378,22 @@ def watch(run, secrets, cloudwatch, db, sns, now=None, opener=urllib.request.url
     prod["hosts"] = {h.lower() for h in prod["hosts"]}
     others = [(e, a) for e, a in found if not_productions(e, a, prod)]
     at_once = [(e, a) for e, a in found if not not_productions(e, a, prod)]
-    if run == "daily":
-        # What is younger is the 5-minute run's, so that the two do not tell it side by side.
-        at_once = [(e, a) for e, a in at_once if older(e, now - timedelta(minutes=RUNS["recent"]["minutes"]))]
 
     told = Told(db, env["STATE_TABLE"], now)
     def mail(subject, text):
         sns.publish(TopicArn=env["TOPIC_ARN"], Subject=subject, Message=text)
 
-    # Each way of telling: the name it is remembered by, what it has to say, and how it sends it.
+    # Each way of telling: the name it is remembered by, what it has to say, how many go in one message (the day's mail is
+    # by number and kind, and has them all), and how it sends them.
     ways = [
-        ("mail", at_once, lambda some: mail("Family production changed outside a release", message(some))),
-        ("telegram", at_once, lambda some: telegram(message(some), secrets, env["TELEGRAM_SECRET"], telegram_opener)),
+        ("mail", at_once, LINES, lambda some: mail("Family production changed outside a release", message(some))),
+        ("telegram", at_once, LINES, lambda some: telegram(message(some), secrets, env["TELEGRAM_SECRET"], telegram_opener)),
     ]
     if run == "daily":
-        ways.append(("daily", others, lambda some: mail("Family production: the day's other changes", digest(some))))
-    ways = [(name, told.new(name, some), send) for name, some, send in ways]
-    for entry, area in {entry_id(e): (e, a) for _, some, _ in ways for e, a in some}.values():
+        ways.append(("daily", others, max(len(others), 1),
+                     lambda some: mail("Family production: the day's other changes", digest(some))))
+    ways = [(name, told.new(name, some), size, send) for name, some, size, send in ways]
+    for entry, area in {entry_id(e): (e, a) for _, some, _, _ in ways for e, a in some}.values():
         actor = {k: field(entry, "actor", k) for k in ("type", "context", "token_name", "token_id", "email")}
         print(json.dumps({"change_outside_release": {
             "area": area, "id": entry_id(entry), "time": field(entry, "action", "time"),
@@ -386,17 +405,23 @@ def watch(run, secrets, cloudwatch, db, sns, now=None, opener=urllib.request.url
             {"MetricName": name, "Value": value, "Unit": "Count"} for name, value in metrics])
 
     # A daily run tells what came late; the alarm has had the rest.
-    changes = len({entry_id(e) for name, some, _ in ways if name != "daily" for e, _ in some}) if run == "daily" else len(at_once)
+    changes = len({entry_id(e) for name, some, _, _ in ways if name != "daily" for e, _ in some}) if run == "daily" else len(at_once)
     put(("Changes", changes), ("Looked" if run == "recent" else "DailyLooked", 1))
 
     failed = []
-    for name, some, send in ways:
-        if not some:
-            continue
+    for name, some, size, send in ways:
         try:
-            send(some)
-            told.add(name, some)
-        except Exception as error:  # noqa: BLE001 - the other ways are still tried
+            for start in range(0, len(some), size):
+                batch = [(e, a) for e, a in some[start:start + size] if told.take(name, e)]
+                if not batch:
+                    continue
+                try:
+                    send(batch)
+                except Exception:
+                    told.give_back(name, batch)
+                    raise
+                told.add(name, batch)
+        except Exception as error:  # noqa: BLE001 - the other ways are still tried; what was not sent goes another run
             print(json.dumps({"not_sent": name, "error": type(error).__name__}))
             failed.append(name)
     if failed:
