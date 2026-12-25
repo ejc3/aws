@@ -399,8 +399,8 @@ class WatchTests(unittest.TestCase):
         order, b = [], self.healthy()
         s3 = mock.Mock(list_object_versions=b.list_object_versions, list_objects_v2=lambda **_: {"IsTruncated": False})
         s3.put_object.side_effect = lambda **_: order.append("object")
-        boto3 = mock.Mock(client=lambda _: s3)
-        with mock.patch.dict(sys.modules, boto3=boto3), mock.patch.dict("os.environ", BUCKET="copies", INVENTORY_BUCKET="inventory", ENVIRONMENT="family-stage"), \
+        boto3 = mock.Mock(client=lambda which: s3 if which == "s3" else Record())
+        with mock.patch.dict(sys.modules, boto3=boto3), mock.patch.dict("os.environ", BUCKET="copies", INVENTORY_BUCKET="inventory", ENVIRONMENT="family-stage", OPENED=OPENED), \
                 mock.patch.object(watch, "report", lambda *_: order.append("told")), self.assertRaises(watch.CannotTell):
             watch.handler({}, None)
         self.assertEqual(order, ["told", "object"])
@@ -461,6 +461,171 @@ class TimelineTests(unittest.TestCase):
                 run(b)
                 self.assertLess(day, 37)
             self.assertLessEqual(day, last_day)
+
+
+OPENED = "/family/family-stage-recovery/opened-set"
+
+
+class Record:
+    """The parameter that says which set was opened. said: its text, an error, or nothing."""
+
+    def __init__(self, said=None):
+        self.said = Refused("ParameterNotFound") if said is None else said
+
+    def get_parameter(self, Name):
+        assert Name == OPENED
+        if isinstance(self.said, Exception):
+            raise self.said
+        return {"Parameter": {"Value": self.said if isinstance(self.said, str) else json.dumps(self.said)}}
+
+    def opened(self, name, at):
+        before = self.said["sets"] if isinstance(self.said, dict) else {}
+        self.said = {"v": 1, "at": f"{at:%Y-%m-%dT%H:%M:%SZ}", "sets": {**before, name.split("/")[1]: name}, "before": before}
+
+
+def manifests(bucket):
+    """The names of the whole sets, the oldest first."""
+    return [name for name, _, marker in sorted(bucket.objects.values(), key=lambda one: one[1]) if "/set/" in name and not marker]
+
+
+class OpenedTests(unittest.TestCase):
+    """The set that somebody opened last stays until a newer one was opened, for at most 20 days."""
+
+    def purged(self, bucket, record):
+        with mock.patch("builtins.print"):
+            return purge.purge(bucket, "b", bucket.now, purge.opened_sets(record, OPENED, bucket.now))
+
+    def overdue(self, bucket, record):
+        return watch.overdue(watch.listing(bucket, "b"), bucket.now, watch.named_sets(record, OPENED, bucket.now))
+
+    def daily(self, bucket, day):
+        bucket.whole_set(day * 10, day * 10 + 5, timedelta(0))
+        bucket.entry(day * 10 + 5, day * 10 + 10, timedelta(0))
+
+    def test_it_stays_with_what_goes_on_from_it_though_new_sets_come(self):
+        b, record = Bucket(), Record()
+        for day in range(30, 0, -1):
+            b.whole_set(1000 - day * 10, 1005 - day * 10, days(day))
+            b.entry(1000 - day * 10, 1008 - day * 10, days(day) - hours(1))
+        opened = next(name for name in manifests(b) if f"/set/{1000 - 15 * 10:012}-" in name)
+        record.opened(opened, b.now)
+        self.purged(b, record)
+        left = manifests(b)
+        self.assertEqual(left[0], opened)
+        self.assertEqual(len(left), 1 + 11 - 0)  # it, and those of eleven days
+        self.assertEqual(self.overdue(b, record), 0)
+        entries = [name for name in b.names() if "/entry/" in name]
+        self.assertEqual(len(entries), 15)  # each since that set, and none from before it
+
+    def test_a_record_that_is_no_good_changes_nothing(self):
+        """Missing, wrong, from a time still to come, or naming a set that isn't there: all ends as if nobody had opened one."""
+        def store():
+            b = Bucket()
+            for day in (25, 19, 15, 12, 3, 1):
+                b.whole_set(1000 - day * 10, 1005 - day * 10, days(day))
+                b.entry(1000 - day * 10, 1008 - day * 10, days(day) - hours(1))
+            return b
+        plain = store()
+        run(plain)
+        old = next(name for name in manifests(store()) if f"{1000 - 150:012}-" in name)
+        good = {"v": 1, "at": "2026-12-30T11:00:00Z", "sets": {G1: old}, "before": {}}
+        b = store()
+        self.purged(b, Record(good))
+        self.assertGreater(len(b.names()), len(plain.names()))  # it is a good one that keeps it
+        there = "copies/" + G1 + "/set/" + "9" * 12 + "-" + "9" * 12 + "-" + "a" * 32
+        for wrong in (None, "x", "[]", "null", "{}", {**good, "v": 2}, {**good, "at": "2026-12-30T12:02:00Z"}, {**good, "at": "2099-01-01T00:00:00Z"}, {**good, "at": "yesterday"}, {**good, "at": None}, {**good, "at": 5},
+                      {"v": 1, "sets": {G1: old}}, {**good, "sets": {G1: there}}, {**good, "sets": {G2: old}}, {**good, "sets": {G1: old + "x"}}, {**good, "sets": {G1: "copies/"}}, {**good, "sets": {G1: None}},
+                      {**good, "sets": {G1: [old]}}, {**good, "sets": [old]}, {**good, "sets": None}, {k: v for k, v in good.items() if k != "sets"}):
+            with self.subTest(record=wrong):
+                b = store()
+                self.purged(b, Record(wrong))
+                self.assertEqual(b.names(), plain.names())
+                self.assertEqual(self.overdue(b, Record(wrong)), 0)
+
+    def test_none_stays_past_twenty_days_whatever_the_record_says(self):
+        for said in ("good", "unreadable"):
+            b, record = Bucket(), Record()
+            b.whole_set(100, 105, timedelta(0))
+            opened, first = manifests(b)[0], set(b.objects)
+            for quarter in range(1, 4 * 25):
+                b.now += hours(6)
+                if quarter % 4 == 0:
+                    self.daily(b, 100 + quarter)
+                record.opened(opened, b.now)  # said anew each time, and it's no newer for that
+                if said == "unreadable":
+                    record.said = Refused("ThrottlingException")
+                    with self.assertRaisesRegex(RuntimeError, "could not be read"):
+                        self.purged(b, record)
+                else:
+                    self.purged(b, record)
+                there = bool(first & set(b.objects))
+                self.assertEqual(there, quarter <= 4 * 20, (said, quarter / 4))
+
+    def test_the_watcher_counts_one_that_should_have_gone_after_twenty_days(self):
+        for age, count in ((days(21), 0), (days(21) + hours(1), 4)):  # nobody purges here, and a purge has a day
+            b, record = Bucket(), Record()
+            b.whole_set(100, 105, age)
+            b.entry(105, 110, days(18))  # it goes on from that set, and has to go with it
+            b.whole_set(900, 905, hours(1))
+            record.opened(manifests(b)[0], b.now - days(9))
+            self.assertEqual(self.overdue(b, record), count, age)
+
+    def test_a_record_that_cannot_be_read_ends_nothing_that_may_be_it(self):
+        b = Bucket()
+        for day in (22, 21, 19, 12, 1):
+            b.whole_set(1000 - day * 10, 1005 - day * 10, days(day))
+        with self.assertRaisesRegex(RuntimeError, "could not be read"):
+            self.purged(b, Record(Refused("AccessDeniedException")))
+        self.assertEqual(len(manifests(b)), 3)
+        with self.assertRaisesRegex(watch.CannotTell, "could not be read"):
+            watch.named_sets(Record(Refused("AccessDeniedException")), OPENED, b.now)
+        numbers, problems = watch.watch(mock.Mock(list_object_versions=b.list_object_versions, list_objects_v2=lambda **_: {"IsTruncated": False}), "b", "i", b.now,
+                                        lambda: watch.named_sets(Record(Refused("AccessDeniedException")), OPENED, b.now))
+        self.assertTrue(any("which set was opened last" in one for one in problems))
+        self.assertIn("OverdueCopies", numbers)
+
+    def test_with_an_opening_each_week_all_ends_on_the_eleventh_day_and_the_watcher_agrees(self):
+        """Hour by hour: the purge four times a day, the watcher each hour. In one week of them the opening fails, or two do."""
+        for failed in ((), (3,), (3, 4), (2, 5)):
+            b, record, oldest = Bucket(datetime(2026, 12, 1, tzinfo=timezone.utc)), Record(), []
+            for hour in range(24 * 7 * 8):
+                b.now += hours(1)
+                if hour % 24 == 0:
+                    self.daily(b, 100 + hour // 24)
+                week, rest = divmod(hour, 24 * 7)
+                if rest == 30 and week not in failed and manifests(b):
+                    record.opened(manifests(b)[-1], b.now)
+                if hour % 6 == 2:
+                    self.purged(b, record)
+                if hour % 6 == 2 or hour % 5 == 0:
+                    self.assertEqual(self.overdue(b, record), 0, (failed, hour))
+                    oldest.append(max((b.now - date for _, date, _ in b.objects.values()), default=timedelta(0)))
+            self.assertLessEqual(max(oldest), days(11) + hours(6) if not failed else days(20) + hours(6), failed)
+
+    def test_the_promises_of_37_and_44_days_hold_with_it(self):
+        """A key that is destroyed on day 7 or on day 14 of the asking: the last copy with it, in the worst case, which is that no opening works again."""
+        for destroyed, promise in ((7, 37), (14, 44)):
+            b, record = Bucket(datetime(2026, 12, 7, tzinfo=timezone.utc)), Record()
+            b.whole_set(1, 9, timedelta(0))
+            holding = set(b.objects) | {b.entry(9, 10, timedelta(0))}
+            record.opened(manifests(b)[0], b.now)
+            day = destroyed
+            while holding & set(b.objects):
+                b.now += hours(6)
+                day += 0.25
+                if day == int(day):
+                    self.daily(b, int(day) * 10)
+                self.purged(b, record)
+                self.assertLess(day, promise)
+            self.assertLessEqual(day, destroyed + 21)
+            self.assertGreater(day, destroyed + 19)  # it was kept, so this is the worst case and not an ordinary one
+
+    def test_what_the_script_writes_is_what_they_read(self):
+        root = Path(__file__).resolve().parents[3]
+        said = (root / "scripts/family-recovery-key-say.py").read_text()
+        self.assertIn('json.dumps({"v": 1, "at": written(now), "sets": {**before, generation: manifest}, "before": before})', said)
+        self.assertIn('place, generation = f"/family/{name}-recovery/opened-set"', said)
+        self.assertIn('opened_name  = "/family/${var.name}-recovery/opened-set"', re.sub(r"opened_name +=", "opened_name  =", (root / "modules/family-key-copies/policies.tf").read_text()))
 
 
 if __name__ == "__main__":

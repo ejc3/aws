@@ -59,7 +59,7 @@ resource "aws_lambda_function" "function" {
   source_code_hash = data.archive_file.function[each.key].output_base64sha256
   tags             = local.tags
   environment {
-    variables = merge({ BUCKET = local.bucket }, each.value.environment)
+    variables = merge({ BUCKET = local.bucket, OPENED = local.opened_name }, each.value.environment)
   }
   depends_on = [aws_cloudwatch_log_group.function, aws_iam_role_policy.function]
 }

@@ -209,6 +209,37 @@ class SayTests(unittest.TestCase):
         self.assertEqual(self.aws.read("opened"), {"v": 1, "environment": "stage", "account": "111122223333", "key": KEY["arn"], "opened": "2027-01-05T12:30:00Z",
                                                    "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z"})
 
+    def test_the_set_that_was_opened_is_named_for_what_deletes_the_copies(self):
+        place = "/family/family-stage-recovery/opened-set"
+        manifest = lambda first, g="g000001": f"copies/{g}/set/{first:012}-{first + 5:012}-{'a' * 32}"
+        self.aws.run("rules", "on")
+        self.aws.opened(NOW + timedelta(minutes=30))
+        later = NOW + timedelta(hours=1)
+        self.assertIn("none is kept longer", self.aws.run("opened", "#1234", now=later)[1])
+        self.assertNotIn(place, self.aws.said)
+        kept = {}
+        for name, before in ((manifest(10), {}), (manifest(20), {"g000001": manifest(10)}), (manifest(5, "g000002"), {"g000001": manifest(20)})):
+            code, said = self.aws.run("opened", "#1234", name, now=later)
+            self.assertEqual(code, 0, said)
+            kept[name.split("/")[1]] = name
+            self.assertEqual(json.loads(self.aws.said[place]), {"v": 1, "at": "2027-01-05T13:00:00Z", "sets": kept, "before": before})
+        for older in (manifest(20), manifest(10)):  # said twice, or late
+            was = self.aws.said[place]
+            self.assertIn("as new or newer", self.aws.run("opened", "#1234", older, now=later)[1])
+            self.assertEqual(self.aws.said[place], was)
+        for odd in ("x", "[]", '{"sets": 5}', '{"sets": {"g000001": "x"}}', '{"sets": {"g000002": "%s"}}' % manifest(99)):  # one that doesn't read is made anew
+            self.aws.said[place] = odd
+            self.assertEqual(self.aws.run("opened", "#1234", manifest(30), now=later)[0], 0)
+            self.assertEqual(json.loads(self.aws.said[place])["sets"], {"g000001": manifest(30)}, odd)
+        self.assertEqual(json.loads(self.aws.said[PLACES["opened"]])["opened"], "2027-01-05T12:30:00Z")
+        # nothing is named without AWS's record of an opening, nor for a question that doesn't read
+        self.setUp()
+        self.aws.run("rules", "on")
+        self.unsaid("no record that a session from after", "opened", "#1234", manifest(10), which="opened", now=later)
+        self.assertNotIn(place, self.aws.said)
+        for arguments in (("opened", "#1234", "copies/x"), ("opened", "#1234", manifest(10) + "x"), ("rules", "on", manifest(10)), ("opened", "#1234", manifest(10), "x")):
+            self.assertEqual(self.aws.run(*arguments)[0], 2, arguments)
+
     def test_what_is_no_opening_under_the_rules_is_not_said(self):
         later, stranger = NOW + timedelta(minutes=30), {"sessionContext": {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/other"}, "sourceIdentity": "approval-0123", "attributes": {"creationDate": say.written(LATER)}}}
         ours = {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}}

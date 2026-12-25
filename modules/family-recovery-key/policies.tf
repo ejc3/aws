@@ -29,6 +29,8 @@ locals {
   # That the key opened something under them, for the release checks of the identity service (family-recovery-key-ready.tf).
   ready_name = "/family/${local.prefix}/ready"
   ready_arn  = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.ready_name}"
+  # Which set was opened last: modules/family-key-copies keeps that one longer.
+  opened_arn = "arn:aws:ssm:${var.region}:${var.account_id}:parameter/family/${local.prefix}/opened-set"
 
   # The bot's token and the owner's chat, for what the restores' topic is told. Apart from the one of Family's other alarms, which the
   # role that applies may change at any time.
@@ -493,7 +495,7 @@ locals {
         Sid       = "OnlyTheApplySaysHowThingsStand"
         Effect    = "Deny"
         Action    = ["ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:PutParameter", "ssm:UnlabelParameterVersion"]
-        Resource  = [local.rules_arn, local.ready_arn]
+        Resource  = [local.rules_arn, local.ready_arn, local.opened_arn]
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
       {

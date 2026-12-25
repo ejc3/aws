@@ -245,8 +245,9 @@ new copies among them, by a reviewed apply.
 
 It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
 
-Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days, and keeps the last
-whole daily set up to 20 days when no new one arrives. The watcher, every hour, looks with other code and another role
+Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days. Two sets it keeps longer, up to 20 days: the last
+whole one when no new one arrives, and the last one that somebody has opened, until a newer one was ("Family recovery key", step 7). If it can't read which that is, it ends
+nothing younger than 20 days and fails, which is an alarm. The watcher, every hour, looks with other code and another role
 whether that happens, and compares its own listing with S3's inventory. Their alarms go to the staging account's
 `family-alerts` topic (`family-staging-alerts.tf`), so `family_staging_alerts_enabled` has to be on first.
 
@@ -377,6 +378,8 @@ which reads staging's records from the moment this is on and tells the owner of 
 7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days. After
    8 days without an opening that was said, the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. If saying it fails, say it again soon: until it's
    said, the release's statement is gone too. The 8 days begin anew when the rules go on again, so after a lift open a copy soon.
+   **With the name of the set,** `… opened '#1234' copies/g000001/set/<name>`, the newest one that was opened whole by the run's results, that set is kept until a newer one was opened,
+   for at most 20 days. So when an opening fails, there are about 12 days to repair it, and not 3.
 
 An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and

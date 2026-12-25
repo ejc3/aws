@@ -3,7 +3,7 @@
 
   terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage rules on
   terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage rules off
-  terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage opened '#1234'
+  terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage opened '#1234' copies/g000001/set/<the set's name>
 
 rules    since when the two organization rules hold, or that they are off. The function that hands out a session goes by it. "on" is said
          only if both are on the account as reviewed, and the one on who starts a restore too, scripts/family-recovery-key-check.py finds nothing, AWS refuses this
@@ -11,7 +11,7 @@ rules    since when the two organization rules hold, or that they are off. The f
          accepted anew afterwards.
 opened   that this key opened something under those rules, for an approved run whose session began after they were on: AWS's own record says
          so. It doesn't say what was opened. That it was a copy which the service itself had sealed stands in the results of that run, in the
-         pull request '#1234'. The release checks of Family's identity service (dolphin-labs) let nobody but listed accounts sign in without this.
+         pull request '#1234'. With the name of the newest set that was opened whole, from those results, that set is kept until a newer one was opened, for at most 20 days. The release checks of Family's identity service (dolphin-labs) let nobody but listed accounts sign in without this.
 
 On an administration machine, with the management account's role. Whenever the rules go on or off, Terraform makes both unreadable. So does this,
 first, and writes one again only after every look: if anything can't be seen, there is none, and both readers then refuse. README, "Family recovery
@@ -27,6 +27,8 @@ import sys
 HERE = Path(__file__).resolve().parent
 REGION = "us-west-1"
 ENVIRONMENT = {"family-stage": "stage", "family-prod": "production"}
+# the manifest of a whole set, as modules/family-key-copies has it
+SET = re.compile(r"copies/g[0-9]{6}/set/[0-9]{12}-[0-9]{12}-[0-9a-f]{32}")
 UNREADABLE = json.dumps({"v": 1, "being": "looked at"})
 
 
@@ -174,7 +176,24 @@ def openings(cloudtrail, name, key, since):
         more = {"NextToken": page["NextToken"]}
 
 
-def say_opened(clients, name, key, where, now):
+def keep(ssm, name, manifest, now):
+    """Which set was opened, for what deletes the copies (modules/family-key-copies/purge.py) and the watcher. The last of each generation, and those before."""
+    place, generation = f"/family/{name}-recovery/opened-set", manifest.split("/")[1]
+    try:
+        before = json.loads(ssm.get_parameter(Name=place)["Parameter"]["Value"])["sets"]
+        before = {g: one for g, one in before.items() if SET.fullmatch(one) and one.split("/")[1] == g}
+    except Exception as error:
+        if look.code_of(error) not in (None, "ParameterNotFound"):
+            raise
+        before = {}
+    number = lambda one: one.split("/")[3].split("-")[0]  # of one length, so they compare as text
+    if generation in before and number(before[generation]) >= number(manifest):
+        return " A set as new or newer is kept already"
+    put(ssm, place, json.dumps({"v": 1, "at": written(now), "sets": {**before, generation: manifest}, "before": before}))
+    return f" It is kept until a newer one was opened, for at most 20 days: {manifest}"
+
+
+def say_opened(clients, name, key, where, now, manifest=None):
     put(clients["ssm"], places(name)["opened"], UNREADABLE)
     settings = {"RULES": places(name)["rules"], "ENVIRONMENT": ENVIRONMENT[name], "ACCOUNT": key["account"], "KEY": key["arn"]}
     state, wrong = look.statement(clients["ssm"], settings, now().timestamp())
@@ -189,7 +208,9 @@ def say_opened(clients, name, key, where, now):
     put(clients["ssm"], places(name)["opened"], json.dumps({
         "v": 1, "environment": ENVIRONMENT[name], "account": key["account"], "key": key["arn"], "opened": written(opened), "opened_in": f"ejc3/aws{where}",
         "rules_since": since, "written_at": written(now())}))
-    return f"said: the key opened something under the rules on {written(opened)}"
+    if manifest is None:
+        return f"said: the key opened something under the rules on {written(opened)}. Which set it was isn't said, so none is kept longer for it"
+    return f"said: the key opened something under the rules on {written(opened)}." + keep(clients["ssm"], name, manifest, now())
 
 
 def real(key):
@@ -203,8 +224,9 @@ def real(key):
 
 
 def main(arguments, text, connect=real, now=lambda: datetime.now(timezone.utc)):
-    fits = len(arguments) == 3 and arguments[0] in ENVIRONMENT and (
-        arguments[1] == "rules" and arguments[2] in ("on", "off") or arguments[1] == "opened" and re.fullmatch(r"#\d{4,}", arguments[2]))
+    fits = len(arguments) in (3, 4) and arguments[0] in ENVIRONMENT and (
+        arguments[1] == "rules" and arguments[2] in ("on", "off") and len(arguments) == 3 or
+        arguments[1] == "opened" and re.fullmatch(r"#\d{4,}", arguments[2]) and (len(arguments) == 3 or SET.fullmatch(arguments[3])))
     try:
         key = json.loads(text)["stage" if arguments[0] == "family-stage" else "production"] if fits else None
         whole = bool(key and all(key[part] for part in ("account", "admin_role", "arn", "code", "restores", "roles"))) and len(key["rules"]) == 2
@@ -213,9 +235,9 @@ def main(arguments, text, connect=real, now=lambda: datetime.now(timezone.utc)):
     if not whole:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
-    name, what, how = arguments
+    name, what, how, *manifest = arguments
     try:
-        print((say_rules if what == "rules" else say_opened)(connect(key), name, key, how, now))
+        print((say_rules if what == "rules" else say_opened)(connect(key), name, key, how, now, *manifest))
     except Exception as error:
         print(f"NOT SAID: {error}. Until this has run to its end, nothing is handed out and nobody but listed accounts can sign in.", file=sys.stderr)
         return 1
