@@ -49,7 +49,7 @@ class PublicTests(unittest.TestCase):
         rule = block("cloudflare_ruleset", "family_production_sign_in_limit")
         self.assertEqual(rule.count("expression"), 1)
         expression = re.search(r'expression\s+= "(.*)"\n', rule)[1].replace('\\"', '"')
-        self.assertEqual(expression, '(starts_with(http.request.uri.path, "/family/v1/native/"))')
+        self.assertEqual(expression, '(starts_with(http.request.uri.path, "/family/v1/native/")) or (starts_with(http.request.uri.path, "/api/session/"))')
         for setting in ("period              = 10\n", "requests_per_period = 60\n", "mitigation_timeout  = 10\n", '"ip.src", "cf.colo.id"', 'action      = "block"'):
             self.assertIn(setting, rule)
         # the website's own sign-in calls, which the API serves only with the Worker's signature (dolphin-labs): the tunnel carries them, and

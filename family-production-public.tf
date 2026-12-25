@@ -16,6 +16,8 @@
 # Free plan has ONE such rule for a zone, by path alone, over 10 s. So it is this zone's rule for all its projects: the next that needs
 # one adds its path to the expression. Only Family has these paths. Its staging has them too, and gets the same limit.
 #
+# THE WEBSITE's own sign-in calls, /api/session/, share the rule: one count for each address over both.
+#
 # THE WEBSITE signs people in through its Worker, which calls these paths for all its visitors, so they can share one count. Staging's does from
 # the day of the switch, which is plenty for a test site. Production's gets a path of its own, served only with the
 # Worker's signature, before its sign-in opens (README).
@@ -96,7 +98,7 @@ resource "cloudflare_ruleset" "family_production_sign_in_limit" {
     {
       ref         = "family_sign_in_per_address"
       description = "Family's sign-in calls: at most 60 requests per address in 10 s"
-      expression  = "(starts_with(http.request.uri.path, \"/family/v1/native/\"))"
+      expression  = "(starts_with(http.request.uri.path, \"/family/v1/native/\")) or (starts_with(http.request.uri.path, \"/api/session/\"))"
       action      = "block"
       ratelimit = {
         characteristics     = ["ip.src", "cf.colo.id"]
