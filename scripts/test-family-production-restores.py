@@ -128,8 +128,8 @@ class Together(unittest.TestCase):
     def set(cls, alerts=True, people=None, stands=False, **changes):
         """The files as they stand, with some of production's settings changed: {"place": "true"}, and "sign_in.enabled" or "key.enabled" for the other two."""
         texts = {name: (ROOT / name).read_text() for name in PARTS}
-        # Staging's key is on, and its store and place aren't in this plan.
-        texts[PARTS[1]], n = re.subn(r"(?m)^(      enabled   = )true\b", r"\1false", texts[PARTS[1]])
+        # Whatever staging's key is, its store and place aren't in this plan.
+        texts[PARTS[1]], n = re.subn(r"(?m)^(      enabled   = )(?:true|false)\b", r"\1false", texts[PARTS[1]])
         assert n == 1
         for setting, off in {} if stands else {"copies": "false", "place": "false", "armed": "false", "key__enabled": "false", "key__practised": "null", "key__rules_on": "false", "top__family_production_copier": "null"}.items():
             changes.setdefault(setting, off)  # each step is tried from off, whatever is on by now

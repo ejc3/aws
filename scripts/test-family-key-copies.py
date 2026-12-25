@@ -306,9 +306,9 @@ class KeyCopiesTests(unittest.TestCase):
         for who in EVERYONE:
             self.assertEqual(decide(copier, who, "sts:AssumeRole"), "NoGrant", who)
 
-    def test_staging_is_on_its_alarms_wait_and_nothing_of_productions_is_named(self):
+    def test_staging_is_off_by_default_and_nothing_of_productions_is_named(self):
         wiring = (ROOT / "family-key-copies.tf").read_text()
-        self.assertRegex(wiring, r'variable "family_key_copies_stage_enabled" \{\s+type\s+= bool\s+default\s+= true')
+        self.assertRegex(wiring, r'variable "family_key_copies_stage_enabled" \{\s+type\s+= bool\s+default\s+= false')
         self.assertRegex(wiring, r'variable "family_key_copies_stage_armed" \{\s+type\s+= bool\s+default\s+= false')
         self.assertIn("if var.family_key_copies_stage_enabled }", wiring)
         code = "\n".join(line for line in wiring.splitlines() if not line.lstrip().startswith("#"))
