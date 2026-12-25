@@ -1,7 +1,7 @@
 # Family production: the copies of the keys, the place where a restore runs, the recovery key and the owner's own sign-in for all of it, in the
 # backup account, apart from the production account. The same modules as staging's, which goes through every step first.
 #
-# IN THE TEST PHASE (family-test-phase.tf; the owner's household alone, from 2026-12-31) the order is README.md's, step 11a, "The test phase": A without the owner's sign-in, C, then a practice, the rules and
+# IN THE TEST PHASE (family-test-phase.tf; the owner's household alone) the order is README.md's, step 11a, "The test phase": A without the owner's sign-in, C, then a practice, the rules and
 # one copy opened with a code, or by hand. B and the last rule come before the first other household. What follows is the whole order.
 #
 # OFF. IN THIS ORDER, after steps 1 and 2 of README.md, "Family production: switching it on, in order", each with the owner's yes:
