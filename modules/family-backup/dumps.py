@@ -24,6 +24,9 @@ UNFINISHED = timedelta(days=3)
 # From one night to the next a database keeps at least this much of its rows. What it ends by itself is far less than the rest.
 KEPT = 0.7
 # No household is without these. Others may well be empty one day: a list that was the only one, an undo that has ended.
+# An alarm sends a message only when its state changes. So the finding is reported in one look of the four a day and withdrawn in the next: the alarm
+# rings every day for as long as it's true. The look is the first one after the nightly dump, which is made at half past three in Los Angeles.
+TOLD_AT = range(12, 18)
 NEVER_EMPTY = ("households", "members", "logins", "household_people", "household_fences", "household_epochs", "boards")
 
 
@@ -118,15 +121,18 @@ def watch(buckets, now, report, accepted=None):
         made = newest(found)
         if made:  # with none there is nothing to say, and the alarm takes silence for a missing dump
             report(bucket, "NewestDumpHours", round((now - made).total_seconds() / 3600, 1))
-        if place == 0 and len(names := finished([v for v in found if accepted is None or v["LastModified"] >= accepted])) > 1:
+        names = finished([v for v in found if accepted is None or v["LastModified"] >= accepted])
+        if place == 0 and (len(names) > 1 or accepted is not None and accepted > now):
             try:
+                if accepted is not None and accepted > now:  # it would leave nothing to compare, and nobody would know
+                    raise ValueError("the accepted time is in the future")
                 new, *old = (json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read()) for key in names)
                 why = sorted({kind for one in old for kind in hollow(new, one)})
             except Exception as error:  # what can't be compared is no good copy either
                 why = [f"not compared ({type(error).__name__})"]
             if why:
-                print(f"{names[0]}: {', '.join(why)}")
-            report(bucket, "HollowDump", len(why))
+                print(f"The newest dump: {', '.join(why)}")
+            report(bucket, "HollowDump", len(why) if now.hour in TOLD_AT else 0)
         report(bucket, "Looked", 1)
     if problems:
         raise RuntimeError("; ".join(sorted(problems)))

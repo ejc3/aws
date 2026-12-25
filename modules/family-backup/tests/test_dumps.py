@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import dumps  # noqa: E402 - load the Lambda module from its deployment directory
 
-NOW = datetime(2026, 1, 31, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 31, 13, tzinfo=timezone.utc)  # in the look that tells
 LOCK = timedelta(days=21)
 
 
@@ -64,11 +64,11 @@ class S3:
         del self.kept[VersionId]
 
 
-def reports(run, *buckets):
+def reports(run, *buckets, now=NOW):
     """What `run` reported, and what it raised."""
     said, raised = [], None
     try:
-        run([(b, b.name) for b in buckets], NOW, lambda *what: said.append(what))
+        run([(b, b.name) for b in buckets], now, lambda *what: said.append(what))
     except RuntimeError as error:
         raised = str(error)
     return said, raised
@@ -144,7 +144,7 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(hollow({**good, "rows": {**rows, "events": 70}}, order=order), 0)  # what ends by itself
             self.assertEqual(hollow({**good, "rows": {**rows, "events": 10}}, order=order), 1)
             self.assertEqual(hollow({**good, "rows": {**rows, "households": 1}}, order=order), 1)
-            self.assertEqual(hollow({**good, "rows": {"households": 2, "events": 98}}, order=order), 1)
+            self.assertEqual(hollow({**good, "rows": {"households": 2, "members": 98}}, order=order), 1)
             self.assertEqual(hollow({**good, "ledger": {"last": 3, "lineage": "l"}}, order=order), 1)
             self.assertEqual(hollow({**good, "ledger": {"last": 9, "lineage": "other"}}, order=order), 1)
             self.assertEqual(hollow({**good, "ledger": None}, order=order), 1)
@@ -162,9 +162,25 @@ class WatchTests(unittest.TestCase):
         for accepted, says in ((None, 1), (NOW - timedelta(days=3), 1), (NOW - timedelta(days=2.5), 0)):
             said, _ = reports(lambda *args: dumps.watch(*args, accepted=accepted), bucket)
             self.assertEqual([value for _, name, value in said if name == "HollowDump"], [says], accepted)
+        # Told once a day, and withdrawn in the other looks, or the alarm would ring once and never again.
+        by_look = [dict((name, value) for _, name, value in reports(dumps.watch, bucket, now=NOW.replace(hour=1) + timedelta(hours=6 * look))[0]) for look in range(8)]
+        self.assertEqual([look["HollowDump"] for look in by_look], [0, 0, 1, 0] * 2)
+        # A mistyped time that is still to come would leave nothing to compare: that is a finding too.
+        said, _ = reports(lambda *args: dumps.watch(*args, accepted=NOW + timedelta(days=300)), bucket)
+        self.assertEqual([value for _, name, value in said if name == "HollowDump"], [1])
         # One alone has nothing to be compared with.
         said, _ = reports(dumps.watch, S3("one", {"a.dump": 1, "a.json": 1}))
         self.assertNotIn("HollowDump", [name for _, name, _ in said])
+
+    def test_each_alarm_of_the_dumps_reaches_the_owner_in_words(self):
+        sys.path.insert(0, str(HERE.parent / "family-alerts"))
+        import delivery
+
+        names = re.findall(r'alarm_name\s*= "([^"]+)"', (HERE / "expiry.tf").read_text())
+        self.assertGreater(len(names), 4)
+        for name in names:
+            for region in ("us-west-1", "us-west-2"):
+                self.assertIn(name.replace("${each.key}", region), delivery.CATEGORIES)
 
     def test_a_bucket_it_cannot_list_does_not_hide_the_other_and_is_not_called_looked_at(self):
         bad, good = S3("bad", {}, listed=False), S3("good", {"a": 25})

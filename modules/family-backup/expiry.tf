@@ -231,7 +231,7 @@ resource "aws_cloudwatch_metric_alarm" "dump_missing" {
 # A whole copy of an emptied database, or of another one. It would pass every check of its own while the good ones end after 21 days.
 resource "aws_cloudwatch_metric_alarm" "dump_hollow" {
   alarm_name          = "family-backup-dump-hollow"
-  alarm_description   = "The newest dump of Family's database has far fewer rows than one that is still kept, a household or a table fewer, a table that is empty now, or another ledger, or they can't be compared. The log of family-backup-dump-watch says which. The older dumps are kept for 21 days from their upload: find out before they end. It goes on until dumps_accepted_from says that the new level is right."
+  alarm_description   = "The newest dump of Family's database has far fewer rows than one that is still kept, a household or a table fewer, a table that is empty now, or another ledger, or they can't be compared. The log of family-backup-dump-watch says which. The older dumps are kept for 21 days from their upload: find out before they end. It rings once a day until dumps_accepted_from says that the new level is right."
   namespace           = "Family/Backup"
   metric_name         = "HollowDump"
   dimensions          = { Bucket = local.dump_primary_bucket }

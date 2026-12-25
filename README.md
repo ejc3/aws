@@ -2455,7 +2455,7 @@ only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days 
 **A whole copy of nothing.** `family-backup-dump-hollow` compares the newest dump with every one that is still kept. It fires when the newest has less than 70 percent
 of the rows of any of them, a household or a table fewer, no row left in a table that no household is without, or another erasure ledger, when the
 ledger's number went back, or when they can't be compared. Which it was stands in the log of `family-backup-dump-watch`. The good dumps are kept for 21
-days from their upload, so there is that long to find out. It goes on through every further night. If the smaller database is right, such as after a restore,
+days from their upload, so there is that long to find out. It rings once a day, about five hours after the nightly dump, for as long as it's true. If the smaller database is right, such as after a restore,
 `family_backup_dumps_accepted_from` names the upload time from which dumps count.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
@@ -2545,7 +2545,8 @@ Record these results before public traffic:
    it return to OK before the next: `aws cloudwatch set-alarm-state` shows that each one
    reaches the owner on both channels. With a synthetic dump past its lock still there, take away
    the purge's permission to delete, and see `dump-purge-failed`. Switch off the watcher's schedule,
-   and see both `dump-unwatched`. For
+   and see both `dump-unwatched`. For `dump-hollow`, set `family_backup_dumps_accepted_from` to a day in the future, which is a finding of its own, see it ring
+   on two days running, and set it back. For
    `dump-overdue`, run a test copy of the watcher alone with `OVERDUE` set to one hour, over a
    synthetic dump two hours old whose lock still holds, and see a count above 0 for each
    bucket before the alarm. Also check that an administrator's copy of a dump, inside the
