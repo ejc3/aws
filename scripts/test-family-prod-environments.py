@@ -29,9 +29,10 @@ class Environments(unittest.TestCase):
         self.assertEqual(module.count('resource "github_repository_environment" '), 1)  # family-prod isn't made twice
         self.assertEqual(module.count('resource "github_repository_environment_deployment_policy" '), 1)
 
-    def test_a_stop_by_hand_outlives_the_next_apply(self):
+    def test_it_begins_off_and_no_apply_overrules_whoever_switches_it(self):
         made = re.search(r'^resource "github_actions_variable" "releases" \{\n(.*?)^\}', (ROOT / "modules/family-api-release/main.tf").read_text(), re.M | re.S)[1]
         self.assertIn("ignore_changes = [value]", made)
+        self.assertRegex(made, r'value\s+= "off"\n')
 
     def test_one_that_looks_never_gets_a_deploy_token(self):
         for block in re.findall(r'^resource "github_actions_environment_secret" "[^"]+" \{\n.*?^\}', EVERYTHING, re.M | re.S):

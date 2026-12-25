@@ -58,8 +58,8 @@ run "production_assumption_requires_exact_main_workflow_and_environment" {
   }
 
   assert {
-    condition     = github_actions_variable.releases.variable_name == "FAMILY_PROD_API_RELEASES" && github_actions_variable.releases.value == "on"
-    error_message = "The switch that dolphin-labs' release reads comes with the roles."
+    condition     = github_actions_variable.releases.variable_name == "FAMILY_PROD_API_RELEASES" && github_actions_variable.releases.value == "off"
+    error_message = "The switch that dolphin-labs' release reads comes with the roles, and nothing is released by that."
   }
 }
 

@@ -37,12 +37,12 @@ locals {
 # Main's merge queue and CI gate releases. AWS independently checks the branch and exact workflow before issuing credentials. The environment itself is there before
 # (family-prod-environments.tf, for main alone), and is given to this module so that nothing here comes earlier.
 
-# Whether production's API is released at all: dolphin-labs' release runs only while this says `on`. Made once, with the roles. Afterwards its value is left alone, so that somebody who stops the releases
-# by hand isn't overruled by the next apply. Stop them by `off`, and never by deleting it: the next apply would make it anew, with `on`.
+# Whether production's API is released at all: dolphin-labs' release runs only while this says `on`. Made with the roles, and it says `off`: that releases begin is a
+# step of its own, by hand, on the day it's meant. Afterwards its value is left alone, so no apply overrules whoever switches it. If somebody deletes it, it comes back with `off`.
 resource "github_actions_variable" "releases" {
   repository    = local.repository
   variable_name = "FAMILY_PROD_API_RELEASES"
-  value         = "on"
+  value         = "off"
   depends_on    = [aws_iam_role_policy.deploy]
   lifecycle {
     ignore_changes = [value]
