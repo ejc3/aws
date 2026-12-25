@@ -73,6 +73,7 @@ class HandOutTests(unittest.TestCase):
             self.assertEqual((statement["Sid"], statement["Names"]), (name, f"lr{pair}_*"))
             for message in self.account.messages[-2:]:  # the approval's and the use's
                 self.assertEqual(", A TRY OF THE WAY that opens no copy: " in message, name == "way")
+            self.assertEqual("REAL" in self.account.messages[-2], name != "way")  # the approval's
         self.assertEqual(self.whole(2, restore="r_first")["status"], "ok", "a try takes no number from a real restore")
         self.assertNotIn("try", self.account.ask(self.account.approve(restore="r_other")))
 
@@ -124,7 +125,7 @@ class HandOutTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.account.approve()  # refused
         said = "\n---\n".join(self.account.messages)
-        for words in ("was accepted", "approve this only", "REFUSED", "WRONG CODE", "spent", "ended", "being handed out", "withdrawn",
+        for words in ("was accepted", "Approve this only", "REFUSED", "WRONG CODE", "spent", "ended", "being handed out", "withdrawn",
                       "was refused"):
             self.assertIn(words, said)
         for message in self.account.messages:
@@ -174,7 +175,7 @@ class HandOutTests(unittest.TestCase):
         settings = self.rehearse()
         code = self.account.approve(purpose="rehearsal", environment="rehearsal")
         self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
-        self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: approve this"))
+        self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: MADE-UP data, nothing real is opened.\nIf nobody has asked you"))
         got = self.account.ask(code, purpose="rehearsal", settings=settings)
         self.assertEqual(got["status"], "ok")
         asked, = self.account.assumed
@@ -187,7 +188,7 @@ class HandOutTests(unittest.TestCase):
         self.assertEqual([one[0] for one in self.account.dynamodb.items["uses"] if one[0].startswith("restore#")], ["restore#rehearsal#rehearsal#r_example"])
 
     def test_a_message_begins_by_saying_when_nothing_real_is_opened(self):
-        for purpose, words in (("practice", "Family recovery key (stage), PRACTICE with made-up copies: approve"), ("trial", "Family recovery key (stage): approve")):
+        for purpose, words in (("practice", "Family recovery key (stage), PRACTICE with made-up copies: MADE-UP data"), ("trial", "Family recovery key (stage): a REAL copy")):
             self.account.approve(purpose=purpose)
             self.assertTrue(self.account.messages[-1].startswith(words), purpose)
 

@@ -21,6 +21,10 @@ import uuid
 # The made-up ones open made-up things only, by a role of their own (handout.py). "rehearsal" is a whole restore of a made-up key service, and writes there.
 MADE_UP = ("practice", "rehearsal")
 PURPOSES = (*MADE_UP, "trial", "restore")
+# The first thing that the owner reads on the phone. It's written here and nowhere else, so that no program that sends them a command can say otherwise.
+OPENS = {"practice": "MADE-UP data, nothing real is opened.", "rehearsal": "MADE-UP data, nothing real is opened.",
+         "trial": "a REAL copy of the keys to Family's data is opened.", "restore": "a REAL restore of Family, with everybody's data."}
+OPENS_IN_A_TRY = "no copy is opened. It tries the way to the lock tables and the key, with a number that no restore gets."
 WHY = re.compile(r"[^\r\n]{1,200}")
 # No I, L, O, 0 or 1; the last of eight is a check of the other seven, so that a slip of the finger doesn't spend an approval.
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -220,10 +224,13 @@ def approve(event, settings, clients, now):
     before = clients.dynamodb.get_item(TableName=settings["approvals"], Key=key, ConsistentRead=True).get("Item")
     number = int(before["number"]["N"]) + 1 if before else 1
     replaces = f" It replaces approval {number - 1}: that code no longer counts." if before else ""
+    opens = OPENS_IN_A_TRY if purpose == "restore" and pair >= TRIES else OPENS[purpose]
     clients.publish(
-        f"{headline(purpose, settings, pair)}: approve this only if every line matches the screen.\n"
+        f"{headline(purpose, settings, pair)}: {opens}\n"
         + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
            if age < WAIT // 3600 and purpose not in MADE_UP else "") +
+        "If nobody has asked you to do this just now, give the code to nobody, and tell us.\n"
+        "Approve this only if every line matches the screen.\n"
         f"This is approval {number} for this step.{replaces}\n"
         f"approval: {approval[:8]}\n"
         f"The program was last accepted {age} hours ago.\n"

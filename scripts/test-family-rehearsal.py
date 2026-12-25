@@ -301,8 +301,14 @@ class TriedTests(unittest.TestCase):
             self.assertNotEqual(self.key(self.on, "wrap", self.RESTORER, action, context={"dolphin-identity": "app/7/1/family"}), "Allow")
         self.assertEqual(self.key(self.on, "find", self.RESTORER, "kms:GenerateMac", **MAC), "Deny")
         for policy, table in zip(self.on["tables"], TABLES):
+            ask = lambda action, lock, **extra: decide(policy, self.RESTORER, f"dynamodb:{action}", resource=table, extra={"dynamodb:LeadingKeys": [lock], **extra})
             for action in ("GetItem", "PutItem"):
-                self.assertEqual(decide(policy, self.RESTORER, f"dynamodb:{action}", resource=table), "NoGrant")  # not refused
+                self.assertEqual(ask(action, "lr2_x", **{"dynamodb:Select": "ALL_ATTRIBUTES"}), "NoGrant")  # not refused
+            named = {"dynamodb:Attributes": ["id", "wipedAt"], "dynamodb:Select": "SPECIFIC_ATTRIBUTES"}
+            self.assertEqual(ask("GetItem", "l_x", **named), "NoGrant")
+            for given in ({}, {"dynamodb:Select": "ALL_ATTRIBUTES"}, {"dynamodb:Attributes": ["id"], "dynamodb:Select": "ALL_ATTRIBUTES"}, {**named, "dynamodb:Attributes": ["id", "lock"]}):
+                self.assertEqual(ask("GetItem", "l_x", **given), "Deny", given)
+            self.assertEqual(ask("PutItem", "l_x"), "Deny")
             self.assertEqual(decide(policy, READER, "dynamodb:GetItem", resource=table), "Deny")  # the reading role gets no whole row now either
             for action in ("Scan", "DeleteItem", "UpdateItem"):
                 self.assertEqual(decide(policy, self.RESTORER, f"dynamodb:{action}", resource=table), "Deny")
