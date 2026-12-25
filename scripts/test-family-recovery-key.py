@@ -822,11 +822,13 @@ class Hold(unittest.TestCase):
             self.assertRegex(text, r'(?m)^locals \{\n  family_recovery_key_restores = \{ stage = try\(module\.family_restore_stage\["stage"\]\.restores, null\), prod = try\(module\.family_restore_prod\["prod"\]\.restores, null\) \}\n\}$')
             places = "locals {\n  family_recovery_key_restores = { stage = null }\n}\n"  # as it is while there is no such place, and production's isn't in this plan
             # the rule on who may start a restore, as family-restore-rules.tf has it: not there, off, or on
-            starts = lambda what: "locals {\n  family_restores = { %s }\n  family_rehearsal_tried = {}\n}\n" % what
+            starts = lambda what: "locals {\n  family_restores = { %s }\n  family_rehearsal_tried = {}\n  family_owner_sign_in = { stage = { enabled = false, code_mailbox = false } }\n}\n" % what
             places += starts("")
             somewhere, open_caller = places.replace("null", '{ cluster = "x" }'), "raise Refused('not decided yet')"
             ruled, unruled = (somewhere.replace(starts(""), starts("stage = { rules_on = %s }" % on)) for on in ("true", "false"))
+            hour = {"until": "2026-12-29T20:00:00Z", "in": "#1236"}
             for source, caller, place, settings, fine in (
+                    ("", "", somewhere, dict(enabled=True, by_hand=hour), True), ("", "", ruled, {**rules, "by_hand": hour}, False), ("", "", somewhere, dict(by_hand=hour), False),
                     ("sts.assume_role()", open_caller, places, {}, True), ("sts.assume_role()", "", somewhere, dict(enabled=True), False),
                     ("", open_caller, somewhere, dict(enabled=True), False), ("", "", places, dict(enabled=True), False), ("", "", somewhere, dict(enabled=True), True),
                     ("", "", somewhere, dict(rules_on=True), False), ("", "", somewhere, dict(enabled=True, rules_on=True), False), ("", "", ruled, rules, True), ("", "", unruled, rules, False), ("", "", somewhere, rules, False),
