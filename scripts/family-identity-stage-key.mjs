@@ -5,8 +5,9 @@
 //   node scripts/family-identity-stage-key.mjs checks       beside it, the two accounts that a release's checks sign in as
 //   node scripts/family-identity-stage-key.mjs review       beside it, two addresses whose code is shown, for a made-up household of two
 //   node scripts/family-identity-stage-key.mjs visitors     beside it, the key by which Family's website states who its visitor is
-//   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it; then our agents the two shown addresses
-// `checks` and `review` take `anew` after them: new codes for the same two accounts, or two new addresses.
+//   node scripts/family-identity-stage-key.mjs tests        beside it, ten addresses whose code is really mailed, to Family's test inbox
+//   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it; then our agents the shown addresses and the tests'
+// `checks`, `review` and `tests` take `anew` after them: new codes for the same two accounts, or new addresses.
 // Run it on the primary jumpbox, after the apply that makes the container (family-identity-stage.tf has the
 // order). The first key signs one thing, the broker's tokens to AWS STS (family-key-broker.tf). The second signs what tells
 // Family's API who is asking, once dolphin-labs opens routes there. The third shows whoever restores that a copy is the
@@ -91,6 +92,24 @@ export function shownAddresses() {
   return `${one} ${one.replace("@", "-second@")}`;
 }
 
+/** Where they read the tests' addresses. */
+export const TESTS = "workers-stage-agents/family-identity-tests";
+const TEN = 10;
+const tenOurs = (v) => {
+  const all = typeof v === "string" ? v.split(" ") : [];
+  const good = all.length === TEN && new Set(all).size === TEN && all.every((a) => /^check\+[a-z0-9]{32}@family-test\.dolphin-labs\.dev$/.test(a));
+  return good ? { addresses: all } : null;
+};
+/** Ten addresses of a rehearsal, each drawn by itself: whoever knows one knows none of the others. Their codes are mailed and never shown. */
+export const testAddresses = () =>
+  Array.from({ length: TEN }, () => `check+${drawn(32, "abcdefghijklmnopqrstuvwxyz0123456789")}@family-test.dolphin-labs.dev`).join(" ");
+
+/** What our agents are told once the Worker has it: the name in the container, the secret, and the value they get. */
+const TOLD = [
+  { name: "REVIEW_ADDRESS", to: AGENTS, value: ours },
+  { name: "TEST_ADDRESSES", to: TESTS, value: tenOurs },
+];
+
 /** The label of a value that is not the current one yet. */
 const NEXT = "FAMILY_IDENTITY_NEXT";
 
@@ -103,6 +122,7 @@ export const ADDED = {
   checks: { name: "CHECK_ACCOUNTS", what: "the checks' accounts", anew: (_run, old) => checkAccounts(old) },
   // `right`: whether what is held was made here
   review: { name: "REVIEW_ADDRESS", what: "the two shown addresses", anew: () => shownAddresses(), right: ours },
+  tests: { name: "TEST_ADDRESSES", what: "the tests' ten addresses", anew: () => testAddresses(), right: tenOurs },
 };
 
 const REPO = "repos/dolphin-labs-hq/dolphin-labs";
@@ -149,18 +169,21 @@ function held(run) {
   if (got.status !== 0) return { why: got.stderr.trim() };
   try {
     const [version, value] = JSON.parse(got.stdout);
-    return { version, two: JSON.parse(value).REVIEW_ADDRESS };
+    return { version, holds: JSON.parse(value) };
   } catch {
     return { why: `${CONTAINER} could not be read as JSON` }; // without what was read
   }
 }
 
-/** Gives our agents the two shown addresses, if there are any. */
-function tell(run, two) {
-  if (two === undefined) return null;
-  if (!ours(two)) return "REVIEW_ADDRESS wasn't made here";
-  const put = run(["put-secret-value", "--region", "us-west-1", "--secret-id", AGENTS, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify(ours(two)));
-  return put.status === 0 ? null : put.stderr.trim();
+/** Gives our agents the addresses that they use, each only if there are any. Which secret may be without them, and why, or null. */
+function tell(run, holds) {
+  for (const { name, to, value } of TOLD) {
+    if (holds[name] === undefined) continue;
+    if (!value(holds[name])) return `${to} may not have the addresses. Run this again: ${name} wasn't made here`;
+    const put = run(["put-secret-value", "--region", "us-west-1", "--secret-id", to, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify(value(holds[name])));
+    if (put.status !== 0) return `${to} may not have the addresses. Run this again: ${put.stderr.trim()}`;
+  }
+  return null;
 }
 
 /**
@@ -182,8 +205,8 @@ export function load(run = loader, ask = gh, now = Date.now, secrets = aws) {
     throw new Error(`a ${DEPLOY} run moved meanwhile, or GitHub didn't say whether one did, so the new values may be lost. Once it has ended, run this again`);
   const after = held(secrets);
   if (after.why || after.version !== before.version) throw new Error(`${CONTAINER} was changed meanwhile, or could not be read again, so the Worker may have either value. Run this again${after.why ? `: ${after.why}` : ""}`);
-  const untold = tell(secrets, after.two);
-  if (untold) throw new Error(`the Worker has the new values, but ${AGENTS} may not have the shown addresses. Run this again: ${untold}`);
+  const untold = tell(secrets, after.holds);
+  if (untold) throw new Error(`the Worker has the new values, but ${untold}`);
   return "loaded, and no deploy came in between";
 }
 
@@ -231,7 +254,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const [, , which, anew, more] = process.argv;
     const fits = which === undefined || (which === "load" && anew === undefined) || (Object.hasOwn(ADDED, which) && (anew === undefined || (anew === "anew" && ADDED[which].anew)));
-    if (!fits || more !== undefined) throw new Error("usage: family-identity-stage-key.mjs [app-token | copies | visitors | checks [anew] | review [anew] | load]");
+    if (!fits || more !== undefined) throw new Error("usage: family-identity-stage-key.mjs [app-token | copies | visitors | checks [anew] | review [anew] | tests [anew] | load]");
     console.log(await (which === undefined ? make() : which === "load" ? load() : add(which, aws, tooEarly, anew === "anew")));
   } catch (error) {
     console.error(error.message);

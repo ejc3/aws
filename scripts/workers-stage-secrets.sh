@@ -266,6 +266,7 @@ if sys.argv[1] == "family-identity":
         "VISITOR_KEYS": ("visitors", r"[0-9a-f]{64}(,[0-9a-f]{64})?", "one key or two of 64 hex digits"),
         "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
         "REVIEW_ADDRESS": ("review", review, "two addresses drawn by the script"),
+        "TEST_ADDRESSES": ("tests", " ".join([r"check\+[a-z0-9]{32}@family-test\.dolphin-labs\.dev"] * 10), "ten addresses drawn by the script"),
     }
     if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
         sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % ", ".join(added))

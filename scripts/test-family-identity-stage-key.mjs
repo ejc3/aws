@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ADDED, add, AGENTS, checkAccounts, CONTAINER, load, make, newSeedKey, newValue, publicHalf, shownAddresses, tooEarly } from "./family-identity-stage-key.mjs";
+import { ADDED, add, AGENTS, checkAccounts, CONTAINER, load, make, newSeedKey, newValue, publicHalf, shownAddresses, testAddresses, TESTS, tooEarly } from "./family-identity-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const NOW = () => null;
@@ -148,8 +148,8 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
   for (const which of Object.keys(ADDED)) {
     const there = newSeedKey();
     for (const [answer, outcome] of [
-      // the shown addresses are looked at first: below
-      ...(which === "review" ? [] : [[current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/]]),
+      // the drawn addresses are looked at first: below
+      ...(ADDED[which].right ? [] : [[current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/]]),
       [current(JSON.stringify({ OTHER: secret })), /does not hold the federation key/],
       [current(`not json ${secret}`), /does not hold the federation key/],
       [current("null"), /does not hold the federation key/],
@@ -221,6 +221,32 @@ test("the key that the website states its visitors with is 32 random bytes in he
   assert.match(await add("visitors", there.run, NOW), /already has the key .* nothing was made$/);
   await assert.rejects(add("visitors", there.run, NOW, true), /is not replaced here/);
   assert.equal(there.calls.some(([args]) => args[0] === "put-secret-value"), false);
+});
+
+test("a rehearsal's addresses are ten, each drawn by itself, shown nowhere, and our agents get them only once the Worker has them", async () => {
+  const aws = over(FEDERATION);
+  const said = await add("tests", aws.run, NOW);
+  const { TEST_ADDRESSES: ten, ...rest } = aws.stored();
+  assert.deepEqual(rest, FEDERATION);
+  const all = ten.split(" ");
+  assert.deepEqual([all.length, new Set(all.map((a) => a.slice(6, 38))).size], [10, 10]);
+  for (const a of all) {
+    assert.match(a, /^check\+[a-z0-9]{32}@family-test\.dolphin-labs\.dev$/);
+    assert.equal((said + aws.shown()).includes(a.slice(6, 38)), false);
+  }
+  assert.equal(aws.calls.some(([args]) => args.includes(TESTS)), false);
+  // one that somebody typed, one too few, or one twice are not ours
+  for (const bad of [`${all.slice(1).join(" ")} typed@example.com`, all.slice(1).join(" "), [...all.slice(1), all[1]].join(" ")])
+    await assert.rejects(add("tests", over({ ...FEDERATION, TEST_ADDRESSES: bad }).run, NOW), /has a TEST_ADDRESSES that wasn't made here/);
+  assert.match(await add("tests", over({ ...FEDERATION, TEST_ADDRESSES: ten }).run, NOW), /already has the tests' ten addresses; nothing was made$/);
+
+  const loading = over({ ...FEDERATION, REVIEW_ADDRESS: shownAddresses(), TEST_ADDRESSES: ten });
+  const quiet = (args) => ok(args.includes("--paginate") ? "" : "0\n");
+  assert.match(load(() => ({ status: 0 }), quiet, Date.now, loading.run), /^loaded/);
+  const given = loading.calls.filter(([args]) => args[0] === "put-secret-value").map(([args, input]) => [args[args.indexOf("--secret-id") + 1], JSON.parse(input)]);
+  assert.deepEqual(given.map(([to]) => to), [AGENTS, TESTS]);
+  assert.deepEqual(given[1][1], { addresses: all });
+  assert.equal(loading.shown().includes(all[0].slice(6, 38)), false);
 });
 
 test("the checks' accounts are two, random, with no part in common, and shown nowhere", async () => {

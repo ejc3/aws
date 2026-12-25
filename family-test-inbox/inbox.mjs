@@ -8,6 +8,11 @@
 // gives the kept messages to that address, newest first, and deletes them. Every other request, and every wrong
 // token, gets the same empty 404.
 //
+// On a host of its own (READ_HOST), all of it behind Cloudflare Access with our agents' token alone, a second way in: POST /message
+// {"to": "<address>"} gives and deletes the same, for addresses of the drawn form alone (scripts/family-identity-stage-key.mjs), never
+// for the deletion check's. The Worker checks Access's own token there, so a hole in Access opens nothing. Neither host takes the
+// other's token. No address is ever in a URL there.
+//
 // OPEN is not "yes": nothing is kept and everything is 404.
 
 const DAY = 86_400
@@ -57,6 +62,27 @@ const bytes = (text) =>
   Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
 const part = (text) => JSON.parse(new TextDecoder().decode(bytes(text)))
 
+/** Whether `address` is one that was drawn for a rehearsal: 32 random letters and digits, which nobody guesses. */
+export const wasDrawn = (address, env) =>
+  ours(address, env) && /^[^+]+\+[a-z0-9]{32}(-second)?@/.test(address)
+
+/** What Access's token must say: for this one application, of a service token and not of a person. */
+export function accessHolds(claims, env, nowS) {
+  return (
+    claims.iss === env.ACCESS_TEAM &&
+    Array.isArray(claims.aud) &&
+    claims.aud.length === 1 &&
+    claims.aud[0] === env.ACCESS_AUD &&
+    claims.type === 'app' &&
+    typeof claims.common_name === 'string' &&
+    claims.common_name.length > 0 &&
+    claims.email === undefined &&
+    typeof claims.exp === 'number' &&
+    claims.exp > nowS &&
+    (claims.nbf === undefined || claims.nbf <= nowS + 60)
+  )
+}
+
 /** What a token must say. Each line is one refusal (scripts/test-family-test-inbox.mjs). */
 export function claimsHold(claims, env, nowS) {
   return (
@@ -74,22 +100,28 @@ export function claimsHold(claims, env, nowS) {
 }
 
 /**
- * GitHub's signing key of that id. Cloudflare's cache holds GitHub's answer for five minutes, so nothing is kept or
+ * The signing key of that id. Cloudflare's cache holds the issuer's answer for five minutes, so nothing is kept or
  * shared between requests here: a fetch belongs to the request that began it, and one whose caller hangs up never ends.
  */
-async function keyOf(kid, get) {
-  const reply = await get(JWKS, { cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 300, '400-599': 0 } } })
+async function keyOf(jwks, kid, get) {
+  const reply = await get(jwks, { cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 300, '400-599': 0 } } })
   return reply.ok ? (await reply.json()).keys.find((k) => k.kid === kid) : undefined
 }
 
-export async function allowed(token, env, get = fetch, now = Date.now()) {
+/** GitHub's token of the one workflow. */
+export const allowed = (token, env, get, now) => signed(token, JWKS, claimsHold, env, get, now)
+/** Access's token for the readable host. */
+export const accessed = (token, env, get, now) =>
+  signed(token, `${env.ACCESS_TEAM}/cdn-cgi/access/certs`, accessHolds, env, get, now)
+
+async function signed(token, jwks, holds, env, get = fetch, now = Date.now()) {
   try {
     const [head, body, signature, more] = token.split('.')
     if (!signature || more !== undefined) return false
     const { alg, kid } = part(head)
     // The claims first: a stranger's token never makes the Worker fetch anything.
-    if (alg !== 'RS256' || !claimsHold(part(body), env, Math.floor(now / 1000))) return false
-    const jwk = await keyOf(kid, get)
+    if (alg !== 'RS256' || !holds(part(body), env, Math.floor(now / 1000))) return false
+    const jwk = await keyOf(jwks, kid, get)
     if (!jwk) return false
     const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
     const key = await crypto.subtle.importKey('jwk', jwk, algorithm, false, ['verify'])
@@ -120,23 +152,43 @@ export default {
     await env.MAIL.put(key, raw, { expirationTtl: DAY })
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, _context, get = fetch) {
     const url = new URL(request.url)
+    if (env.READ_HOST && url.hostname === env.READ_HOST) return readable(request, url, env, get)
     const token = /^Bearer ([^ ]+)$/.exec(request.headers.get('authorization') ?? '')?.[1]
     if (env.OPEN !== 'yes' || request.method !== 'GET' || url.pathname !== '/message' || !token)
       return nothing()
-    if (!(await allowed(token, env))) return nothing()
+    if (!(await allowed(token, env, get))) return nothing()
     const to = (url.searchParams.get('to') ?? '').toLowerCase()
-    if (!ours(to, env)) return nothing()
-    const { keys: found } = await env.MAIL.list({ prefix: `${to}/` })
-    const messages = []
-    for (const { name } of found.reverse()) {
-      const raw = await env.MAIL.get(name)
-      // Listed and not yet readable (KV takes a moment): left for the next ask.
-      if (raw === null) continue
-      messages.push({ id: name.slice(to.length + 1), raw })
-      await env.MAIL.delete(name)
-    }
-    return Response.json({ messages }, { headers: { 'cache-control': 'no-store' } })
+    return ours(to, env) ? handOver(to, env) : nothing()
   },
+}
+
+/** The readable host's one request. */
+async function readable(request, url, env, get) {
+  const token = request.headers.get('cf-access-jwt-assertion')
+  if (env.OPEN !== 'yes' || request.method !== 'POST' || url.pathname !== '/message' || url.search || !token) return nothing()
+  if (!(await accessed(token, env, get))) return nothing()
+  const text = await request.text()
+  let to
+  try {
+    to = text.length <= 300 ? JSON.parse(text).to : undefined
+  } catch {
+    return nothing()
+  }
+  return typeof to === 'string' && wasDrawn(to, env) ? handOver(to, env) : nothing()
+}
+
+/** What is kept for that address, newest first, and gone from here with that. */
+async function handOver(to, env) {
+  const { keys: found } = await env.MAIL.list({ prefix: `${to}/` })
+  const messages = []
+  for (const { name } of found.reverse()) {
+    const raw = await env.MAIL.get(name)
+    // Listed and not yet readable (KV takes a moment): left for the next ask.
+    if (raw === null) continue
+    messages.push({ id: name.slice(to.length + 1), raw })
+    await env.MAIL.delete(name)
+  }
+  return Response.json({ messages }, { headers: { 'cache-control': 'no-store' } })
 }

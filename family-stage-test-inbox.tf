@@ -26,11 +26,18 @@ variable "family_stage_test_inbox_enabled" {
   description = "Family staging's test inbox. False: the Worker keeps nothing and answers 404 to everybody, and no mail reaches it."
 }
 
+variable "family_stage_test_inbox_readable" {
+  type        = bool
+  default     = true
+  description = "A second host, behind Access, at which our agents' token reads the rehearsal's drawn addresses (ejc3/aws#1647). False: there is no such host."
+}
+
 locals {
   family_stage_test_inbox = {
     domain      = "family-test.${local.dolphin_labs_domain}"
     local_part  = "check"
     hostname    = "family-test-inbox.${local.dolphin_labs_domain}"
+    read_host   = "family-test-inbox-read.${local.dolphin_labs_domain}"
     worker      = "family-test-inbox"
     environment = "family-stage-test-inbox"
     sender      = "${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"
@@ -65,6 +72,10 @@ resource "cloudflare_workers_script" "family_stage_test_inbox" {
       REPOSITORY_ID = "1330391842"
       WORKFLOW      = ".github/workflows/family-deletion-check.yml"
       ENVIRONMENT   = local.family_stage_test_inbox.environment
+      # The readable host, and whose token it takes. Without the host all three are empty, and then no request gets that far.
+      READ_HOST   = var.family_stage_test_inbox_readable ? local.family_stage_test_inbox.read_host : ""
+      ACCESS_TEAM = var.family_stage_test_inbox_readable ? "https://ejc3.cloudflareaccess.com" : ""
+      ACCESS_AUD  = one(cloudflare_zero_trust_access_application.family_stage_test_inbox_read[*].aud) == null ? "" : cloudflare_zero_trust_access_application.family_stage_test_inbox_read[0].aud
     } : { name = name, type = "plain_text", text = text }],
   )
 }
@@ -115,6 +126,36 @@ resource "cloudflare_zero_trust_access_application" "family_stage_test_inbox_pub
 
   # Only once the name is the Worker's own: until then the *.dolphin-labs.dev record answers it, and must stay gated.
   depends_on = [cloudflare_workers_custom_domain.family_stage_test_inbox]
+}
+
+# THE READABLE HOST (ejc3/aws#1647): for a rehearsal our agents read what the identity service mailed to its drawn addresses. All of it is
+# behind Access with their token alone, no person's sign-in, and the Worker checks Access's signature, audience and issuer itself. The host
+# above doesn't get this way in, and this one doesn't take GitHub's.
+resource "cloudflare_zero_trust_access_application" "family_stage_test_inbox_read" {
+  count            = var.family_stage_test_inbox_readable ? 1 : 0
+  account_id       = var.cloudflare_account_id
+  name             = "Family staging test inbox, for the agents"
+  type             = "self_hosted"
+  domain           = local.family_stage_test_inbox.read_host
+  session_duration = "24h"
+
+  destinations = [
+    { type = "public", uri = local.family_stage_test_inbox.read_host },
+  ]
+
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.workers_stage_agents.id, precedence = 1 },
+  ]
+}
+
+resource "cloudflare_workers_custom_domain" "family_stage_test_inbox_read" {
+  count      = var.family_stage_test_inbox_readable ? 1 : 0
+  account_id = var.cloudflare_account_id
+  zone_id    = var.dolphin_zone_id
+  hostname   = local.family_stage_test_inbox.read_host
+  service    = cloudflare_workers_script.family_stage_test_inbox.script_name
+  # Behind its own sign-in before it is routed.
+  depends_on = [cloudflare_zero_trust_access_application.family_stage_test_inbox_read]
 }
 
 # The one address. Needs the step by hand above.
