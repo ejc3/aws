@@ -18,7 +18,7 @@
 
 variable "family_production_test_inbox_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Family production's test inbox, for the trial with made-up people. Needs family_production_email_enabled, and Email Routing on its subdomain."
 
   validation {
