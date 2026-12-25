@@ -9,8 +9,15 @@
 // token, gets the same empty 404.
 //
 // OPEN is not "yes": nothing is kept and everything is 404.
+//
+// Production's (family-production-test-inbox.tf) is a second Worker of this file with settings and a store of its own, for the
+// made-up people of the trial before the first household. READER is "access": it keeps the code alone and nothing else of the
+// message, for ten minutes, and GET /code?to=<address> gives it, once, to the one pass whose id is PASS, behind Cloudflare
+// Access. It checks Access's own token itself, so without Access in front of it nobody gets anything.
 
 const DAY = 86_400
+// As long as a code is good.
+const CODE_S = 600
 const MOST_BYTES = 100_000
 export const ISSUER = 'https://token.actions.githubusercontent.com'
 const JWKS = `${ISSUER}/.well-known/jwks`
@@ -53,6 +60,27 @@ export function whyNot(raw, sender) {
   return judged === domain ? null : 'dmarc-domain'
 }
 
+/**
+ * The one code in a message, as the key service writes it: eight digits, or four times four letters and digits. Null for none or for
+ * two different ones: then nobody can say which it is.
+ */
+export function codeIn(raw) {
+  const gap = /\r?\n\r?\n/.exec(raw)
+  if (!gap) return null
+  let text = raw.slice(gap.index + gap[0].length)
+  if (/^content-transfer-encoding[ \t]*:[ \t]*base64/im.test(raw.slice(0, gap.index)))
+    try {
+      text = atob(text.replace(/\s+/g, ''))
+    } catch {
+      return null
+    }
+  // quoted-printable breaks a long line with "=" at its end
+  const found = new Set(
+    text.replace(/=\r?\n/g, '').match(/\b(?:\d{8}|[2-9A-HJKMNP-TV-Z]{4}(?:-[2-9A-HJKMNP-TV-Z]{4}){3})\b/g) ?? [],
+  )
+  return found.size === 1 ? [...found][0] : null
+}
+
 const bytes = (text) =>
   Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
 const part = (text) => JSON.parse(new TextDecoder().decode(bytes(text)))
@@ -73,12 +101,27 @@ export function claimsHold(claims, env, nowS) {
   )
 }
 
+/** What Access's token must say: from our team, for this application, and by that one pass. A person's has no common_name. */
+export function passHolds(claims, env, nowS) {
+  return (
+    claims.iss === env.TEAM &&
+    Array.isArray(claims.aud) &&
+    claims.aud.length === 1 &&
+    claims.aud[0] === env.AUDIENCE &&
+    !!env.PASS &&
+    claims.common_name === env.PASS &&
+    typeof claims.exp === 'number' &&
+    claims.exp > nowS &&
+    (claims.nbf === undefined || claims.nbf <= nowS + 60)
+  )
+}
+
 /**
- * GitHub's signing key of that id. Cloudflare's cache holds GitHub's answer for five minutes, so nothing is kept or
+ * The signing key of that id, from `jwks`. Cloudflare's cache holds the answer for five minutes, so nothing is kept or
  * shared between requests here: a fetch belongs to the request that began it, and one whose caller hangs up never ends.
  */
-async function keyOf(kid, get) {
-  const reply = await get(JWKS, { cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 300, '400-599': 0 } } })
+async function keyOf(kid, get, jwks) {
+  const reply = await get(jwks, { cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 300, '400-599': 0 } } })
   return reply.ok ? (await reply.json()).keys.find((k) => k.kid === kid) : undefined
 }
 
@@ -87,9 +130,11 @@ export async function allowed(token, env, get = fetch, now = Date.now()) {
     const [head, body, signature, more] = token.split('.')
     if (!signature || more !== undefined) return false
     const { alg, kid } = part(head)
+    const access = env.READER === 'access'
     // The claims first: a stranger's token never makes the Worker fetch anything.
-    if (alg !== 'RS256' || !claimsHold(part(body), env, Math.floor(now / 1000))) return false
-    const jwk = await keyOf(kid, get)
+    const hold = access ? passHolds : claimsHold
+    if (alg !== 'RS256' || !hold(part(body), env, Math.floor(now / 1000))) return false
+    const jwk = await keyOf(kid, get, access ? `${env.TEAM}/cdn-cgi/access/certs` : JWKS)
     if (!jwk) return false
     const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
     const key = await crypto.subtle.importKey('jwk', jwk, algorithm, false, ['verify'])
@@ -117,13 +162,20 @@ export default {
     if (why) return drop(why)
     // Zero-padded milliseconds: keys sort by when they came.
     const key = `${to}/${String(Date.now()).padStart(15, '0')}-${crypto.randomUUID()}`
-    await env.MAIL.put(key, raw, { expirationTtl: DAY })
+    if (env.READER !== 'access') return void (await env.MAIL.put(key, raw, { expirationTtl: DAY }))
+    const code = codeIn(raw)
+    if (!code) return drop('no-code')
+    await env.MAIL.put(key, code, { expirationTtl: CODE_S })
   },
 
   async fetch(request, env) {
     const url = new URL(request.url)
-    const token = /^Bearer ([^ ]+)$/.exec(request.headers.get('authorization') ?? '')?.[1]
-    if (env.OPEN !== 'yes' || request.method !== 'GET' || url.pathname !== '/message' || !token)
+    const access = env.READER === 'access'
+    const token = access
+      ? request.headers.get('cf-access-jwt-assertion')
+      : /^Bearer ([^ ]+)$/.exec(request.headers.get('authorization') ?? '')?.[1]
+    const path = access ? '/code' : '/message'
+    if (env.OPEN !== 'yes' || request.method !== 'GET' || url.pathname !== path || !token)
       return nothing()
     if (!(await allowed(token, env))) return nothing()
     const to = (url.searchParams.get('to') ?? '').toLowerCase()
@@ -134,9 +186,10 @@ export default {
       const raw = await env.MAIL.get(name)
       // Listed and not yet readable (KV takes a moment): left for the next ask.
       if (raw === null) continue
-      messages.push({ id: name.slice(to.length + 1), raw })
+      // An id begins with when it came, in milliseconds.
+      messages.push({ id: name.slice(to.length + 1), ...(access ? { code: raw } : { raw }) })
       await env.MAIL.delete(name)
     }
-    return Response.json({ messages }, { headers: { 'cache-control': 'no-store' } })
+    return Response.json(access ? { codes: messages } : { messages }, { headers: { 'cache-control': 'no-store' } })
   },
 }

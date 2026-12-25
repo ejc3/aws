@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import worker, { allowed, claimsHold, ISSUER, ours, whyNot } from '../family-test-inbox/inbox.mjs'
+import worker, { allowed, claimsHold, codeIn, ISSUER, ours, passHolds, whyNot } from '../family-test-inbox/inbox.mjs'
 
 const env = () => {
   const kept = new Map()
@@ -175,6 +175,152 @@ describe('who is given it', () => {
     } finally {
       globalThis.fetch = real
     }
+  })
+})
+
+// Production's, for the trial with made-up people (family-production-test-inbox.tf): the same Worker with other settings.
+const TEAM = 'https://team.example.com'
+const PASS_ID = 'a1b2.access'
+const prod = () => {
+  const { REPOSITORY, REPOSITORY_ID, WORKFLOW, ENVIRONMENT, ...e } = env()
+  return { ...e, DOMAIN: 'family-smoke.example.com', READER: 'access', TEAM, AUDIENCE: 'aud-1', PASS: PASS_ID }
+}
+const TO = 'check+alice@family-smoke.example.com'
+const passClaims = () => ({
+  iss: TEAM,
+  aud: ['aud-1'],
+  common_name: PASS_ID,
+  exp: Math.floor(Date.now() / 1000) + 300,
+})
+const pass = async (changed = {}, options) => {
+  // without GitHub's claims: only what is said here
+  const none = Object.fromEntries(Object.keys(claims()).map((k) => [k, undefined]))
+  return token({ ...none, ...passClaims(), ...changed }, options)
+}
+
+describe('production’s: the code alone', () => {
+  it('finds the one code of a message, however it is encoded', () => {
+    const with_ = (text, head = '') => `From: a@b\r\nX-Id: 87654321\r\n${head}\r\n${text}`
+    assert.equal(codeIn(with_('Your code is 12345678.\n\nIt works once, for 10 minutes.')), '12345678')
+    assert.equal(codeIn(with_('use this:\r\n\r\nAB2C-D3EF-4GHJ-KMNP\r\n')), 'AB2C-D3EF-4GHJ-KMNP')
+    assert.equal(codeIn(with_('Your code is 1234=\r\n5678.', 'Content-Transfer-Encoding: quoted-printable\r\n')), '12345678')
+    const encoded = btoa('Your code is 12345678.').replace(/(.{10})/g, '$1\r\n')
+    assert.equal(codeIn(with_(encoded, 'Content-Transfer-Encoding: base64\r\n')), '12345678')
+    // the same one twice is one; two are none, and so is a longer number
+    assert.equal(codeIn(with_('12345678 12345678')), '12345678')
+    for (const no of ['12345678 and 87654321', 'nothing', '123456789', '1234567'])
+      assert.equal(codeIn(with_(no)), null, no)
+    assert.equal(codeIn('no header end 12345678'), null)
+    assert.equal(codeIn(with_('%%%', 'Content-Transfer-Encoding: base64\r\n')), null)
+  })
+
+  it('keeps that and nothing else of the message, for ten minutes, and logs no word of it', async () => {
+    const said = []
+    const real = console.log
+    console.log = (...a) => said.push(a.join(' '))
+    try {
+      const e = prod()
+      await arrive(e, mail(), TO)
+      assert.deepEqual([...e.kept.values()], [{ v: '12345678', o: { expirationTtl: 600 } }])
+      await arrive(e, mail().replace('12345678', 'none'), TO)
+      await arrive(e, mail({ from: 'somebody@example.org' }), TO)
+      // staging's people, and anybody else at the domain
+      await arrive(e, mail(), 'check+alice@family-test.example.com')
+      await arrive(e, mail(), 'alice@family-smoke.example.com')
+      await arrive({ ...e, OPEN: undefined }, mail(), TO)
+      assert.equal(e.kept.size, 1)
+      assert.equal(said.length, 5)
+      for (const line of said) assert.doesNotMatch(line, /\d{8}|@|alice/)
+    } finally {
+      console.log = real
+    }
+  })
+
+  it('gives it once, to its own pass behind Access, and tells everybody else nothing', async () => {
+    const e = prod()
+    await arrive(e, mail(), TO)
+    const asked = []
+    const real = globalThis.fetch
+    globalThis.fetch = async (url) => (asked.push(url), get())
+    try {
+      const ask = async (jwt, path = `/code?to=${encodeURIComponent(TO)}`, on = e, init = {}) =>
+        worker.fetch(new Request(`https://inbox.example.com${path}`, { ...init, headers: { ...jwt } }), on)
+      const by = (t) => ({ 'cf-access-jwt-assertion': t })
+      for (const wrong of [
+        {},
+        { authorization: `Bearer ${await token()}` },
+        by(await token()),
+        by('nonsense'),
+        by(await pass({}, { key: stranger.privateKey })),
+        by(await pass({ iss: 'https://other.example.com' })),
+        by(await pass({ aud: ['aud-2'] })),
+        by(await pass({ aud: ['aud-1', 'aud-2'] })),
+        by(await pass({ aud: 'aud-1' })),
+        // staging's pass, and a person
+        by(await pass({ common_name: 'c3d4.access' })),
+        by(await pass({ common_name: undefined, email: 'somebody@example.com' })),
+        by(await pass({ exp: Math.floor(Date.now() / 1000) - 1 })),
+        by(await pass({ exp: undefined })),
+      ]) {
+        const reply = await ask(wrong)
+        assert.deepEqual([reply.status, await reply.text()], [404, ''])
+      }
+      const good = by(await pass())
+      assert.equal((await ask(good, `/message?to=${encodeURIComponent(TO)}`)).status, 404)
+      assert.equal((await ask(good, undefined, { ...e, OPEN: 'no' })).status, 404)
+      assert.equal((await ask(good, undefined, { ...e, PASS: undefined })).status, 404)
+      assert.equal((await ask(good, undefined, e, { method: 'POST' })).status, 404)
+      assert.equal(e.kept.size, 1)
+      const given = await (await ask(good)).json()
+      assert.deepEqual(given.codes.map((c) => c.code), ['12345678'])
+      assert.deepEqual(Object.keys(given.codes[0]).sort(), ['code', 'id'])
+      assert.deepEqual(await (await ask(good)).json(), { codes: [] })
+      assert.ok(asked.length && asked.every((url) => url === `${TEAM}/cdn-cgi/access/certs`))
+      // and it opens nothing at staging's
+      const stage = env()
+      await arrive(stage, mail())
+      for (const path of ['/message', '/code'])
+        assert.equal((await ask(good, `${path}?to=check%2Balice-x1%40family-test.example.com`, stage)).status, 404)
+      assert.equal(stage.kept.size, 1)
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+
+  it('asks no pass that was never named', () => {
+    const now = Math.floor(Date.now() / 1000)
+    assert.equal(passHolds(passClaims(), prod(), now), true)
+    assert.equal(passHolds({ ...passClaims(), common_name: undefined }, { ...prod(), PASS: undefined }, now), false)
+    assert.equal(passHolds({ ...passClaims(), common_name: '' }, { ...prod(), PASS: '' }, now), false)
+  })
+})
+
+describe('where production’s is', () => {
+  const tf = readFileSync(new URL('../family-production-test-inbox.tf', import.meta.url), 'utf8')
+    .split('\n')
+    .map((line) => line.split('#')[0])
+    .join('\n')
+  const resources = [...tf.matchAll(/^resource "(\w+)" "(\w+)" \{\n((?:(?!^\}).*\n)*)/gm)]
+
+  it('is off, and then nothing of it exists', () => {
+    assert.match(tf, /variable "family_production_test_inbox_enabled" \{\n\s*type\s*=\s*bool\n\s*default\s*=\s*false\n/)
+    assert.ok(resources.length >= 14)
+    for (const [, type, name, body] of resources)
+      assert.match(body, /^\s*count\s*=\s*(3 \* )?local\.family_production_test_inbox_count$/m, `${type}.${name}`)
+  })
+
+  it('holds in production’s account a recipient’s verification alone, and lets nothing send from the domain', () => {
+    const there = resources.filter(([, , , body]) => /provider\s*=\s*aws\.family_prod\b/.test(body)).map((m) => m[1])
+    assert.deepEqual(there, ['aws_sesv2_email_identity', 'aws_sesv2_email_identity_policy'])
+    assert.doesNotMatch(tf, /aws_iam_|aws_s3_|aws_lambda_/)
+    assert.match(tf, /Effect\s*=\s*"Deny"/)
+    assert.match(tf, /StringNotLike = \{ "ses:FromAddress" = "\*@\$\{local\.family_production_sender\.domain\}" \}/)
+  })
+
+  it('has one policy in front of it, for its own pass alone, and no bypass', () => {
+    assert.equal(resources.filter(([, type]) => type === 'cloudflare_zero_trust_access_policy').length, 1)
+    assert.match(tf, /decision\s*=\s*"non_identity"/)
+    assert.doesNotMatch(tf, /bypass|everyone|workers_stage_agents\b/)
   })
 })
 
