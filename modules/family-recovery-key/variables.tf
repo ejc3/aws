@@ -48,6 +48,16 @@ variable "operator_role_arn" {
   }
 }
 
+variable "people" {
+  type        = list(string)
+  default     = []
+  description = "The owner's own sign-ins, by their ARNs (modules/family-owner-sign-in). Then they alone take the roles that approve a restore and ask for the key's end. Empty: a machine of the management account does, on staging only."
+  validation {
+    condition     = alltrue([for person in var.people : can(regex("^arn:aws:iam::${var.account_id}:user/${var.name}-owner(-spare)?$", person))])
+    error_message = "Only the owner's sign-ins of this account, by the names of modules/family-owner-sign-in."
+  }
+}
+
 variable "rules_on" {
   type        = bool
   description = "Whether the two organization rules are on the account. Not before the hand-out was practised, and off after that only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."
@@ -93,5 +103,46 @@ variable "restores" {
       can(regex("^vpc-[0-9a-f]+$", var.restores.vpc)) && length(var.restores.subnets) > 0 && length(var.restores.security_groups) > 0 && length(var.restores.runner.containers) > 0
     )
     error_message = "restores must name this environment's own cluster, topic and task, with their network."
+  }
+}
+
+variable "rehearsal" {
+  type = object({
+    bucket       = string
+    log_group    = string
+    lock_tables  = list(string)
+    sealing_key  = string
+    wrapping_key = string
+    runner       = object({ family = string, role = string, containers = list(string) })
+  })
+  default     = null
+  description = "A key service of its own on which a whole restore is tried (modules/family-rehearsal), and the one task that does. Null: there is none, and nobody may write a lock."
+  validation {
+    # By their names: nothing of an environment that people use is ever given here. A key's ARN has no name, so the role's policy goes by its alias (policies.tf).
+    condition = var.rehearsal == null ? true : (
+      var.rehearsal.bucket == "${var.name}-rehearsal-copies-${var.account_id}" && var.rehearsal.log_group == "/family/${var.name}-rehearsal-copies" &&
+      length(var.rehearsal.lock_tables) == 2 && length(distinct(var.rehearsal.lock_tables)) == 2 &&
+      alltrue([for table in var.rehearsal.lock_tables : can(regex("^arn:aws:dynamodb:[a-z]{2}-[a-z]+-[0-9]:${var.account_id}:table/${var.name}-rehearsal-key-locks$", table))]) &&
+      var.rehearsal.runner.family == "${var.name}-restore-rehearsal" && var.rehearsal.runner.role == "${var.name}-restore-rehearsal"
+    )
+    error_message = "The bucket, the log, the two lock tables and the task of this environment's rehearsal, each by the name that says so."
+  }
+  validation {
+    condition     = var.rehearsal == null ? true : alltrue([for key in [var.rehearsal.sealing_key, var.rehearsal.wrapping_key] : can(regex("^arn:aws:kms:${var.region}:${var.account_id}:key/(mrk-)?[0-9a-f-]+$", key))]) && var.rehearsal.sealing_key != var.rehearsal.wrapping_key
+    error_message = "The rehearsal's two keys, by their ARNs in this account and Region."
+  }
+  validation {
+    condition     = var.rehearsal == null || !endswith(var.name, "-prod")
+    error_message = "A rehearsal never runs in production's account."
+  }
+}
+
+variable "code_in_window" {
+  type        = bool
+  default     = false
+  description = "Whether the person who approves (people) is shown the code in the window where they approved. True says: that window is on a device that no program of ours reaches. Otherwise the code goes by the message, which means by mail and to Telegram: then neither may be open on a machine that a program drives."
+  validation {
+    condition     = !var.code_in_window || length(var.people) > 0
+    error_message = "Only a person is ever shown the code. A machine that approves isn't."
   }
 }

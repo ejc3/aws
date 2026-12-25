@@ -19,6 +19,34 @@ class ApproverTests(unittest.TestCase):
         self.assertEqual(len(self.approvals()), before)
         self.assertIn("refused", self.account.messages[-1])
 
+    def test_a_person_gets_the_code_in_the_window_and_nobody_by_message(self):
+        event = {"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2}
+        self.account.accept()
+        lines = []
+        got = approver.answer(event, {**SETTINGS, "code_to": "person"}, self.account, NOW, lines.append)
+        self.assertRegex(got["code"], r"^\w{8}$")
+        self.assertNotIn(got["code"], "".join(self.account.messages) + "".join(lines))
+        self.assertIn("The code is shown in the window", self.account.messages[-1])
+        self.assertEqual(self.account.ask(got["code"])["status"], "ok")  # and it's the one that counts
+        # with a machine that asks it's as before
+        self.assertEqual(self.account.owner(event), {"sent": True})
+        self.assertIn("CODE: ", self.account.messages[-1])
+
+    def test_without_the_message_there_is_no_code_and_no_approval(self):
+        event = {"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2}
+        self.account.accept()
+        self.account.silent = True
+        with self.assertRaises(Exception):
+            approver.answer(event, {**SETTINGS, "code_to": "person"}, self.account, NOW, lambda _line: None)
+        self.assertFalse([one for one, _ in self.account.dynamodb.items["approvals"] if one.startswith("task#")])
+
+    def test_a_definition_that_keeps_a_right_of_the_system_is_refused(self):
+        container = self.account.definition["containerDefinitions"][0]
+        for given, good in (({"drop": ["ALL"], "add": []}, True), ({"drop": ["ALL"], "add": ["SYS_PTRACE"]}, False), ({"drop": ["CHOWN"]}, False), (None, False)):
+            container["linuxParameters"] = {"initProcessEnabled": True, **({"capabilities": given} if given else {})}
+            said = approver.definition_is(self.account.definition, "runner", SETTINGS, DIGEST, None)
+            self.assertEqual(said, None if good else "its container's linuxParameters is not the expected one", given)
+
     def test_an_approval_is_for_one_task_and_its_code_is_only_in_the_message(self):
         self.account.accept()
         answered = self.account.owner({"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2})

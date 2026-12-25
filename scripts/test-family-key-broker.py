@@ -104,6 +104,8 @@ def condition_holds(op, key, expected, request):
     actual = request.get(key)
     if op == "StringLike":
         return actual is not None and any(fnmatchcase(actual, p) for p in as_list(expected))
+    if op == "ForAllValues:StringNotLike":  # true as well when the request has no such key, as in IAM
+        return not any(fnmatchcase(have, want) for have in actual or [] for want in as_list(expected))
     if op == "ForAllValues:StringEquals":
         return all(v in as_list(expected) for v in (actual or []))
     if op == "StringEquals":

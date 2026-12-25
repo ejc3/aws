@@ -375,15 +375,15 @@ which reads staging's records from the moment this is on and tells the owner of 
    says that it was the service's copy. Stop the restore's task first: the check above runs again here. The script goes by what the run wrote down itself, once and locked,
    and by AWS's own record of that one approved session. **It counts only if the newest set was opened whole:** not if an older one was taken, a key was missing or nothing
    opened. Until that is said, the identity service's release lets nobody but listed accounts sign in.
-7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
+7. **From then on, open a copy every two weeks,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
    - **Each opening needs a restore's id of its own.** What a run wrote down can't be written over, so one that broke off needs a new id as well.
-   - **After 8 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 8 days begin anew when the
+   - **After 15 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 15 days begin anew when the
      rules go on again, so after a lift open a copy soon.
-   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. So when an opening fails, there are more than 10 days to repair it, not about 3. When the rules
+   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. **A copy could not be opened: at most 5 days are left to repair it,** and about 4 after the first reminder, since those 20 days count from the set's own date. When the rules
      go on again, the script looks at that record anew, since others could write it meanwhile: a set stays named only if the run and AWS say that it was opened, and if it's there.
    - If saying it fails, say it again soon: until it's said, the release's statement is gone too.
 
-An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
+An approval's message goes two ways that share nothing but the topic, with its code unless the approving window shows that (`clean_device`, family-owner-sign-in.tf): by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
 never the look of a message:** the bot is the one of Family's other alarms, so whoever has its token can write as it. The chat has to be the owner's alone.
 
@@ -407,7 +407,7 @@ Then start the restore. When it asks for an approval, it shows the task, the res
 call '{"op": "approve", "task": "<the task's ARN>", "purpose": "trial", "restore": "<the restore's id>", "environment": "stage", "pair": 2}'
 ```
 
-The owner gets a message with the same lines and a code. If they match the restore's screen, type the code there within 15 minutes. A wrong
+The owner gets a message with the same lines. The code is in it, or in the window where they approved. If they match the restore's screen, type the code there within 15 minutes. A wrong
 code spends the approval: make another, and only the newest one counts. For practice the purpose is `practice`. `"op": "withdraw"` takes an accepted program back for good.
 
 **To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
@@ -6447,6 +6447,36 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 persistent-Spot recovery procedure, and live-system safety notes that an automation agent
 must read before changing the repository.
 
+## Family rehearsal: a whole restore, tried on made-up households
+
+`family-rehearsal.tf` holds the AWS side of a key directory of its own beside staging's (dolphin-labs-hq/dolphin-labs
+`docs/family/KEY-RESTORE.md`): a sign-in, three keys, two lock tables, a store for copies with its log, and three roles. It is off, it
+stands for 28 days at most, and nothing in it lasts. The order for on and off is at the top of the file.
+
+- **After the apply that switches it on,** before the directory's next deploy, on the jumpbox:
+  `python3 scripts/family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"`. AWS's own simulator has to say that
+  the three roles reach nothing else in the account. It changes nothing.
+- **The try itself** needs the place for restores and the recovery key. `tried = true` adds a task of its own, `family-stage-restore-rehearsal`,
+  its records, and what its sessions may: open this directory's copies, and write its locks and wrapped keys. That task gets no session for
+  anything else, and no other task gets one for this. An approval says `purpose: rehearsal` and `environment: rehearsal`.
+  Its image goes into `rehearsal_image` (`family-restore-tasks.tf`). **First thing after `endpoints_until`:** one read of the us-west-2 table
+  from inside the task. Nobody has seen yet that the session's rule on the network holds for an endpoint to another Region.
+- **From its last day on** the owner gets a message daily that names what is still there. It deletes nothing.
+- **Cost:** about $3 for four weeks. A budget tells at $5 and at $10, some hours late, and stops nothing.
+
+## Family: the owner's own sign-in for restores
+
+`family-owner-sign-in.tf` holds a sign-in that is the owner's alone: a plain user in the account that runs the restores, with hardware keys, which
+can choose the three roles for a person and do nothing else. **Off.** The order for on, and for mending it, is at the top of the file.
+
+- **Nobody but the owner** sets its password or registers a key, on AWS's website, on a device that no program drives. Terraform makes neither.
+- **Before the rule goes on:** `scripts/family-owner-sign-in-look.py before …` refuses while a key is missing or anything else is there. The same after a mend.
+- **How a step goes:** sign in with a key, choose the role ("Switch Role") within the hour, then open the command window (CloudShell). First line:
+  `aws sts get-caller-identity` shows the role. Approving and starting never in the same window. Delete the window's environment before a run and
+  after it, and sign out.
+- **Once a day** a look from the management account tells the owner what isn't as it was made. A program with administrator rights there could silence that look.
+- **Not seen yet:** that the command window works as the chosen role, that a role can't be chosen after 61 minutes, and that the terminal to a restore opens from it.
+
 ## Family restores: where one runs
 
 `family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
@@ -6461,7 +6491,10 @@ In order, each a reviewed change of the locals in that file, applied by the jump
 2. After the recovery key is applied: `practice_key = true`, which gives the build the practice key's ARN. Then run the workflow `family-restore-image` in dolphin-labs on `main` (its own page says what it needs), and put the digest it
    reports in `image`. A task definition then exists, and the recovery key's `family_recovery_key_restores` can take this
    module's output `restores`.
-3. `endpoints_on = true` before a run and `false` after: four private endpoints in one zone.
+3. `endpoints_until` before a run: a time in UTC, at most 24 hours away. Four private endpoints in one zone stand until then, and five with a
+   rehearsal. **AWS's scheduler deletes them itself at that time,** whatever became of the run, and the next apply finds them gone.
+   Before the first run see it happen once: a time half an hour away, and after it
+   `aws ec2 describe-vpc-endpoints --filters Name=vpc-endpoint-type,Values=Interface` names none. The task itself is stopped by hand, or by its own end.
 
 A practice run, from the administration machine in the person's role (made-up copies only; the image can do nothing else):
 
@@ -6474,11 +6507,14 @@ aws ecs execute-command --cluster family-stage-restores --task <task> --interact
 aws ecs stop-task --cluster family-stage-restores --task <task>
 ```
 
+**The first line of the first practice run: does a terminal attach?** The task runs without any Linux capability, and AWS puts the terminal's own
+program into it. If none attaches, stop there: nothing else is accepted before that.
+
 The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
 message. An exact revision is named: whoever names none gets the newest.
 
 Cost, list prices: nothing while off. Enabled: the bucket and repositories, cents; a run, a few cents of compute. With the
-endpoints on, about $0.04 an hour (about $29 if left on for a month).
+endpoints there, about $0.04 an hour, $0.06 with a rehearsal, for a day at most.
 
 Until the owner has a sign-in of their own, the person's role in staging is taken from the administration machine.
 

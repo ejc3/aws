@@ -1,17 +1,19 @@
 # What the identity service pins: the key's ARN and its public half. Neither opens anything.
 output "recovery_key" {
   value = {
-    arn            = aws_kms_key.recovery.arn
-    public_key_pem = data.aws_kms_public_key.recovery.public_key_pem
-    algorithm      = "RSAES_OAEP_SHA_256"
-    operator_role  = local.role_arns.operator
-    key_end_role   = local.role_arns.key_end
-    approver       = local.function_arn.approver
-    handout        = local.function_arn.handout # what a restore's task may call (modules/family-restore-tasks)
-    account        = var.account_id
-    practice       = { arn = aws_kms_key.practice.arn, public_key_pem = data.aws_kms_public_key.practice.public_key_pem, bucket = local.practice_bucket }
-    mail_sha256    = nonsensitive(sha256(lower(var.owner_mail)))
-    runner         = var.restores.runner.role # the restore's task: who is asking is told by its role's sessions, so nobody else may take it
+    arn              = aws_kms_key.recovery.arn
+    public_key_pem   = data.aws_kms_public_key.recovery.public_key_pem
+    algorithm        = "RSAES_OAEP_SHA_256"
+    operator_role    = local.role_arns.operator
+    key_end_role     = local.role_arns.key_end
+    approver         = local.function_arn.approver
+    handout          = local.function_arn.handout # what a restore's task may call (modules/family-restore-tasks)
+    account          = var.account_id
+    practice         = { arn = aws_kms_key.practice.arn, public_key_pem = data.aws_kms_public_key.practice.public_key_pem, bucket = local.practice_bucket }
+    mail_sha256      = nonsensitive(sha256(lower(var.owner_mail)))
+    runner           = var.restores.runner.role # the restore's task: who is asking is told by its role's sessions, so nobody else may take it
+    code_to          = local.code_to            # whether the approving function shows the code to whoever approves
+    rehearsal_runner = try(var.rehearsal.runner.role, null)
     # each role as reviewed: who may take it and what it may, for the check after the rules go on
     roles      = { for kind, policy in local.role_policies : local.roles[kind] => { trust = contains(local.functions, kind) ? local.function_trust : local.trusts[kind].by, policy = policy } }
     admin_role = var.admin_role_arn
@@ -31,7 +33,7 @@ output "watched" {
     key   = aws_kms_key.recovery.arn
     roles = { restore = local.roles.restore, operator = local.roles.operator, key_end = local.roles.key_end } # taking one is told
     # Who uses the two functions and the two tables in the ordinary course. Anybody else, and every refused try, is told.
-    callers = { (local.roles.approver) = [local.roles.operator], (local.roles.handout) = [var.restores.runner.role] }
+    callers = { (local.roles.approver) = [local.roles.operator], (local.roles.handout) = compact([var.restores.runner.role, try(var.rehearsal.runner.role, null)]) }
     tables  = [for f in local.readers : local.roles[f]]
     # The hourly look and each hand-out ask for this one change, which the rules refuse on purpose.
     look = { roles = [local.roles.check, local.roles.handout], log = "/aws/lambda/${local.roles.handout}", days = local.log_days }

@@ -171,7 +171,7 @@ class LockTableTests(unittest.TestCase):
         self.assertEqual(listed[1], "var.aws_region, local.family_recovery_region")
         self.assertEqual(listed[2], f"arn:aws:dynamodb:${{r}}:${{module.family_account.account_id}}:table/{name}")
         self.assertIn("regions        = { first = var.aws_region, second = local.family_recovery_region }", wiring)
-        self.assertIn(f'second_region_tables = {{ region = local.family_recovery_region, names = ["{name}"] }}', account)
+        self.assertIn(f'second_region_tables = {{ region = local.family_recovery_region, names = concat(["{name}"], local.family_rehearsal_tables) }}', account)
         self.assertIn("equals = local.family_key_lock_tables", trail)
         # the trail's key takes this account's events, or they are never delivered
         encryption = re.search(r'"kms:EncryptionContext:aws:cloudtrail:arn" = \[(.*?)\]\) :', trail, re.S)[1]

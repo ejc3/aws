@@ -35,13 +35,20 @@ locals {
     operator = local.operator_policy
     key_end  = local.key_end_policy
   }
-  # The one program that asks, as both functions compare it. "restore" joins the purposes with the rights that a real restore needs.
-  programs = { runner = {
-    family     = var.restores.runner.family
-    role       = local.runner_role_arn
-    containers = var.restores.runner.containers
-    purposes   = keys(local.sessions)
-  } }
+  # The program that asks, as both functions compare it, and while there is a rehearsal its own beside it. Neither gets a session for what the other
+  # does. "restore" joins the first one's purposes with the rights that a real restore needs.
+  programs = merge({ runner = {
+    family                                 = var.restores.runner.family
+    role                                   = local.runner_role_arn
+    containers                             = var.restores.runner.containers
+    purposes                               = [for purpose in keys(local.sessions) : purpose if purpose != "rehearsal"]
+    } }, { for name, runner in { rehearsal = try(var.rehearsal.runner, null) } : name => {
+    family                                 = runner.family
+    role                                   = local.rehearsal_role_arn
+    containers                             = runner.containers
+    purposes                               = ["rehearsal"]
+  } if runner != null })
+  code_to = var.code_in_window && length(var.people) > 0 ? "person" : "message"
   settings = {
     ENVIRONMENT = { family-stage = "stage", family-prod = "production" }[var.name]
     APPROVALS   = aws_dynamodb_table.table["approvals"].name
@@ -51,8 +58,9 @@ locals {
   }
   function = {
     approver = {
-      files    = { "approver.py" = file("${path.module}/approver.py") }
-      settings = local.settings
+      files = { "approver.py" = file("${path.module}/approver.py") }
+      # A person who approves on a device that no program reaches sees the code there, and nowhere else. Only when that was said: by itself it goes to the owner's mail and phone.
+      settings = merge(local.settings, { CODE_TO = local.code_to })
     }
     handout = {
       files = merge(
