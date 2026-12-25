@@ -776,7 +776,7 @@ variable "boot_race_enabled" {
 
 locals {
   boot_race_fargate_enabled = false
-  boot_race_driver_enabled  = var.boot_race_enabled && var.enable_firecracker_instance
+  boot_race_driver_enabled  = var.boot_race_enabled && local.fcvm_arm_enabled
   boot_race_task_arn        = "${local.boot_race_ecs_arn}:task/boot-race/*"
 }
 
