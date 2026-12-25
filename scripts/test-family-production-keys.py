@@ -146,7 +146,7 @@ output "every_rule" {
             if name == "family-key-locks.tf":
                 text = re.sub(r'(?ms)^module "family_key_locks_stage" \{\n.*?^\}\n', "", text).replace('try(module.family_key_locks_stage["stage"].locks, null)', "null")
             if name == "family-recovery-key.tf":  # staging's store and place aren't in this plan
-                text, n = re.subn(r"(?m)^(      enabled   = )true\b", r"\1false", text)
+                text, n = re.subn(r"(?m)^(      enabled   = )(?:true|false)\b", r"\1false", text)
                 assert n == 1
             (cls.here / name).write_text(text)
         (cls.here / "rest.tf").write_text(rest())
