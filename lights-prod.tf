@@ -102,6 +102,8 @@ locals {
     local.lights_prod_domain ? { ACCESS_AUD = cloudflare_zero_trust_access_application.lights_prod[0].aud } : {},
     # Receipts by email: production's own parser and address (lights-receipts-prod.tf).
     local.lights_prod_receipts_env,
+    # The agent server: the secret it shares with the site, and its address once it has one (lights-mcp-prod.tf).
+    local.lights_mcp_prod_site_secrets,
   )
 }
 
