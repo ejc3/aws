@@ -16,6 +16,10 @@ locals {
       image           = null  # "sha256:..."
       rehearsal_image = null  # the same, of the image built for the rehearsal
       endpoints_until = null  # "2027-01-08T20:00:00Z"
+      # Once the owner's own sign-in is on: for the days of a rehearsal the administration machine may start and attach to the rehearsal's task, and to no other.
+      # { from = "2027-01-20T12:00:00Z", until = "2027-01-23T00:00:00Z" }. It ends by itself, and the next plan takes the role away. What it starts gets nothing until the owner approves.
+      # With the restores' rule on, family_restores (family-restore-rules.tf) is applied in the same change.
+      machine_starts_a_rehearsal = null
     }
   }
 }
@@ -33,6 +37,7 @@ module "family_restore_stage" {
   image == null ? null : "${module.family_account.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com/family-stage-restore-${kind}@${image}" }
   endpoints_until = each.value.endpoints_until
   rehearsal       = contains(keys(local.family_rehearsal_tried), each.key) ? { records_bucket = "family-stage-rehearsal-records-${module.family_account.account_id}" } : null
+  starter         = each.value.machine_starts_a_rehearsal == null ? null : merge(each.value.machine_starts_a_rehearsal, { principal = local.family_production_appliers.pinned_role_arn })
   # until the owner has a sign-in of their own, staging's restores are started from the administration machine
   person_principals    = local.family_owner_people[each.key] != [] ? local.family_owner_people[each.key] : [local.family_production_appliers.pinned_role_arn]
   handout_function_arn = "arn:aws:lambda:${var.aws_region}:${module.family_account.account_id}:function:family-stage-recovery-handout"

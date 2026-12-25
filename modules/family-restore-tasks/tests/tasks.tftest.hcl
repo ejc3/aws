@@ -242,6 +242,69 @@ run "a_rehearsal_has_a_task_of_its_own" {
   }
 }
 
+run "a_machine_starts_the_rehearsals_task_alone_and_for_days" {
+  command = apply
+  variables {
+    images    = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", rehearsal = "r.example/own@sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-20T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_iam_role_policy.starter[0].policy).Statement : [s.Effect, s.Action, s.Resource] if s.Action != "ecs:DescribeTasks"]) == jsonencode([
+      ["Allow", "ecs:RunTask", [for end in ["", ":*"] : "arn:aws:ecs:us-west-1:111111111111:task-definition/family-stage-restore-rehearsal${end}"]],
+      ["Allow", "ecs:ExecuteCommand", [aws_ecs_cluster.restores.arn, "arn:aws:ecs:us-west-1:111111111111:task/family-stage-restores/*"]],
+      ["Allow", "iam:PassRole", ["arn:aws:iam::111111111111:role/family-stage-restore-rehearsal", aws_iam_role.execution.arn]],
+      ["Deny", "*", "*"],
+    ])
+    error_message = "That one task, its container and its two roles, and nothing afterwards."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.starter[0].assume_role_policy).Statement[0].Condition.DateLessThan["aws:CurrentTime"] == "2099-01-23T00:00:00Z" &&
+      jsondecode(aws_ecs_task_definition.restore["rehearsal"].container_definitions)[0].name == "rehearsal" && jsondecode(aws_ecs_task_definition.restore["keys"].container_definitions)[0].name == "restore" &&
+      output.rehearsal_runner.containers == ["rehearsal"] && jsonencode(output.rule_inputs.starter) == jsonencode({ container = "rehearsal", role = "family-stage-restore-starter", task = "family-stage-restore-rehearsal" })
+    )
+    error_message = "It ends by itself, and the rehearsal's container is the only one of that name."
+  }
+  assert {
+    condition     = contains(jsondecode(aws_cloudwatch_event_rule.told["taken"].event_pattern).detail.requestParameters.roleArn, "arn:aws:iam::111111111111:role/family-stage-restore-starter")
+    error_message = "The owner is told when it's taken, as with their own."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent") && !strcontains(aws_iam_role.person.assume_role_policy, "example-role")
+    error_message = "The person's own role stays the person's."
+  }
+}
+
+run "the_machines_role_is_gone_once_its_time_has_passed" {
+  command = apply
+  variables {
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2020-01-20T12:00:00Z", until = "2020-01-23T00:00:00Z" }
+  }
+  assert {
+    condition     = length(aws_iam_role.starter) == 0 && output.rule_inputs.starter == null
+    error_message = "The next plan takes it away."
+  }
+}
+
+run "no_machine_without_a_rehearsal" {
+  command = plan
+  variables {
+    starter = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-20T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  expect_failures = [var.starter]
+}
+
+run "nor_for_longer_than_five_days" {
+  command = plan
+  variables {
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-01T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  expect_failures = [var.starter]
+}
+
 run "no_rehearsal_in_another_account" {
   command = plan
   variables {

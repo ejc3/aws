@@ -6523,3 +6523,7 @@ endpoints there, about $0.04 an hour, $0.06 with a rehearsal, for a day at most.
 
 Until the owner has a sign-in of their own, the person's role in staging is taken from the administration machine.
 
+**Once the owner has it,** a machine starts nothing there any more. For the days of a rehearsal `machine_starts_a_rehearsal` (`family-restore-tasks.tf`) lets the administration
+machine start and attach to the rehearsal's task alone, in the role `family-stage-restore-starter`. Each attach names the container: `--container rehearsal`. With the restores' rule on,
+its `starter` in `family_restores` comes and goes in the same change. The approvals stay the owner's.
+
