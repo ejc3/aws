@@ -67,7 +67,7 @@ locals {
     prod = {
       enabled               = false
       clean_device          = false
-      code_mailbox          = true # the owner, 2026-12-25: open on their own phone alone. In the test phase too, when a machine approves
+      code_mailbox          = false # true before the rules go on, in the test phase too: a machine approves then, and the plan refuses the rules without it
       how_many              = { everyday = 2 }
       keys                  = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
       any_level_until       = null              # "2027-01-08T20:00:00Z"

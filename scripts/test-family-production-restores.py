@@ -128,6 +128,9 @@ class Together(unittest.TestCase):
     def set(cls, alerts=True, people=None, **changes):
         """The files as they stand, with some of production's settings changed: {"place": "true"}, and "sign_in.enabled" or "key.enabled" for the other two."""
         texts = {name: (ROOT / name).read_text() for name in PARTS}
+        # Staging's key is on, and its store and place aren't in this plan.
+        texts[PARTS[1]], n = re.subn(r"(?m)^(      enabled   = )true\b", r"\1false", texts[PARTS[1]])
+        assert n == 1
         for setting, value in changes.items():
             where, name = setting.split("__") if "__" in setting else ("restores", setting)
             file, head = {"restores": (PARTS[0], r"^  family_production_restores = \{\n"), "key": (PARTS[1], r"^    prod = \{\n"), "sign_in": (PARTS[2], r"^    prod = \{\n"),
@@ -184,13 +187,24 @@ class Together(unittest.TestCase):
             'join("; ", module.family_recovery_key_prod["prod"].recovery_key.loosened) == "a machine approves and starts a restore; a trial doesn\'t wait a day; the commit of an accepted program is only stated"',
             'module.family_recovery_key_prod["prod"].recovery_key.code_to == "message" && module.family_recovery_key_prod["prod"].recovery_key.shows_code == "no" && module.family_recovery_key_prod["prod"].recovery_key.trial_waits == "0"',
             "length(output.made.people) == 0",
-        ), **self.TEST_PHASE)
+        ), sign_in__code_mailbox="true", **self.TEST_PHASE)
         self.assertTrue(good, says[-3000:])
         self.assertFalse([one for one in self.added(says) if "owner_sign_in" in one or "family_owner_look" in one or "copier" in one or "task_definition" in one or "policy_attachment.rule" in one])
         self.assertRegex(re.search(r'# module\.family_restore_prod\["prod"\]\.aws_sns_topic_subscription\.owner will be created\n(.*?)\n    }', says, re.S)[1], r'endpoint +(\+ |= )*"codes@example\.com"')
         for people in ("{}", '{ family_restore_codes = "Owner@example.com" }'):
-            self.assertFalse(self.plan(people=people, **self.TEST_PHASE)[0], people)  # nobody would get a code, or the wrong device
+            self.assertFalse(self.plan(people=people, sign_in__code_mailbox="true", **self.TEST_PHASE)[0], people)  # nobody would get a code, or the wrong device
         self.assertFalse(self.plan(test__machine_sees_codes="true", **self.TEST_PHASE)[0], "never in production")
+
+    def test_the_first_apply_needs_no_mailbox_and_the_rules_do(self):
+        good, says = self.plan(people="{}", **self.TEST_PHASE)
+        self.assertTrue(good, says[-3000:])
+        rules = dict(key__practised='{ on = "2027-01-05", in = "#1234" }', key__rules_on="true", rules__family_restores=(
+            '{ prod = merge(module.family_restore_prod["prod"].rule_inputs, { account_id = "%s", region = "us-west-1", apply_role = "FamilyAccountBootstrapRole", rules_on = true }) }' % BACKUP))
+        good, says = self.plan(**self.TEST_PHASE, **rules)
+        self.assertFalse(good)
+        self.assertIn("waits for a code that no program sees", " ".join(says.split()))
+        good, says = self.plan(sign_in__code_mailbox="true", **self.TEST_PHASE, **rules)
+        self.assertTrue(good, says[-3000:])
 
     def test_afterwards_the_plan_is_refused_without_the_owners_sign_in(self):
         self.assertFalse(self.plan(**self.TEST_PHASE, **self.DESIGN)[0])

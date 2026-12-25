@@ -2301,11 +2301,11 @@ restores"). `family-production-restores.tf` has the settings and the order.
 
 | | What | Before it |
 | --- | --- | --- |
-| 1 | **The store, the key and the place:** `copies`, `place` and `prod.enabled` in `family_recovery_key`, in one change. Not the owner's sign-in. An administration machine approves and starts | step 1's alarms have arrived; the mailbox for the codes stands in the people's secret (`family_restore_codes`) |
+| 1 | **The store, the key and the place:** `copies`, `place` and `prod.enabled` in `family_recovery_key`, in one change. Not the owner's sign-in. An administration machine approves and starts | step 1's alarms have arrived |
 | 2 | **The key service writes:** `family_production_copier` | its issuer answers |
-| 3 | **A practice** with made-up copies, then the rules, then one copy that the service wrote, with a code from the owner's phone | the image |
-| 3, otherwise | **One copy opened by hand** ("Family recovery key"), and closed again. Then the practice and the rules by 10 January | everybody in it is made up |
-| 4 | **The owner's household** | one copy was opened and read, and the message about the key's use has arrived |
+| 3 | **One copy opened by hand** ("Family recovery key"), and closed again. Or, if the image is there by then, step 5 first | everybody in it is made up |
+| 4 | **The owner's household** | one copy was opened and read, the message about the key's use has arrived, and `scripts/family-copies-look.py` says `GOOD.` |
+| 5 | **By 10 January: a practice** with made-up copies, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
 
 **Before anybody else's household:** everything below, with `family-test-phase.tf` back to the design. `scripts/family-recovery-key-say.py` writes what is still loose into the statement that production's release reads.
 

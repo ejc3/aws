@@ -434,7 +434,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(set(environments), {"stage", "prod"})
         for env, keys in (("stage", 1), ("prod", 2)):  # production's everyday sign-in has two from the start
             settings = {name: value.split(" #")[0].strip() for name, value in re.findall(r"^ {6}(\w+)\s+= (.*)$", environments[env], re.M)}
-            self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "code_mailbox": "true" if env == "prod" else "false", "how_many": "{ everyday = %d }" % keys, "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false", "rule_with_a_rehearsal": "false"})
+            self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "code_mailbox": "false", "how_many": "{ everyday = %d }" % keys, "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false", "rule_with_a_rehearsal": "false"})
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
         backup = (ROOT / "family-production-accounts.tf").read_text().split('module "family_backup_account" {')[1].split("\n}\n")[0]
         self.assertIn('local.family_owner_sign_in.prod.enabled ? [for who in keys(local.family_owner_sign_in.prod.keys) : who == "everyday" ? "family-prod-owner" : "family-prod-owner-${who}"] : []', backup)

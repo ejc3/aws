@@ -76,6 +76,10 @@ resource "terraform_data" "family_recovery_key_gate" {
       error_message = "Not before the rule on who may start a restore is on (family-restore-rules.tf): without it anybody in the account could start one right after the check."
     }
     precondition {
+      condition     = !each.value.rules_on || each.key == "stage" || local.family_owner_sign_in[each.key].enabled || local.family_owner_sign_in[each.key].code_mailbox
+      error_message = "In production a real copy waits for a code that no program sees: either the owner's own sign-in, or code_mailbox (family-owner-sign-in.tf)."
+    }
+    precondition {
       condition     = each.value.by_hand == null || (each.value.enabled && !each.value.rules_on && can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$", each.value.by_hand.until)) && can(regex("^#[0-9]{4,}$", each.value.by_hand.in)))
       error_message = "A copy is opened by hand only while the rules are off, until a time in UTC, by a pull request that is named (README.md, \"Family recovery key\")."
     }
