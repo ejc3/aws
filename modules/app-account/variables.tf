@@ -177,8 +177,13 @@ variable "person_users" {
   }
 }
 
-variable "person_keys_of_any_level" {
-  type        = bool
-  default     = false
-  description = "For the hour in which a hardware key is registered that AWS knows no FIDO level for yet (a quite new model or firmware). Then a passkey that a browser keeps would be taken as well. A code from an app never is."
+variable "person_keys_of_any_level_until" {
+  type        = string
+  default     = null
+  description = "Only to register a hardware key that AWS knows no FIDO level for yet (a quite new model or firmware): until when a key of any level is taken, in UTC (2027-01-08T20:00:00Z), 24 hours ahead at most. Until then a passkey that a browser keeps would be taken as well. A code from an app never is."
+  validation {
+    condition = var.person_keys_of_any_level_until == null ? true : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", var.person_keys_of_any_level_until)) && try(
+    timecmp(var.person_keys_of_any_level_until, timeadd(plantimestamp(), "24h")) <= 0, false)
+    error_message = "A time in UTC, at most 24 hours from now."
+  }
 }

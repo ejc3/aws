@@ -52,8 +52,8 @@ variable "guardrails" {
   type        = object({ target = string, name = string, content = string })
   description = "The basic limits on the account's unit (modules/app-account, output guardrails). From the moment the users are there they let in certified hardware keys alone."
   validation {
-    condition     = alltrue([for sid in ["NoCodeFromAnApp", "NorIsOneMade", "DenyAccessKeys"] : strcontains(var.guardrails.content, sid)])
-    error_message = "The account's limits have to name these users first (person_users), and with that refuse every second factor but a security key."
+    condition     = alltrue([for sid in ["OnlyACertifiedHardwareKey", "NoCodeFromAnApp", "NorIsOneMade", "DenyAccessKeys"] : strcontains(var.guardrails.content, sid)])
+    error_message = "The account's limits have to name these users first (person_users), and with that refuse every second factor but a certified security key."
   }
 }
 
@@ -89,4 +89,10 @@ variable "uncertified" {
     condition     = length(setsubtract(var.uncertified, flatten(values(var.keys)))) == 0
     error_message = "Only keys that are in keys."
   }
+}
+
+variable "any_level_until" {
+  type        = string
+  default     = null
+  description = "Until when the account takes a key of any level (modules/app-account, person_keys_of_any_level_until). The last rule waits until this is empty."
 }

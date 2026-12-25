@@ -13,8 +13,9 @@ output "expected" {
       (aws_organizations_policy.rule.name) = { target = var.account_id, content = local.rule }
     }
     # who takes each of the roles, and with what: the look compares it with their trust
-    roles = var.roles
-    mend  = { role = local.mend_role, trust = local.mend_trust, policy = local.mend_policy }
+    roles           = var.roles
+    any_level_until = var.any_level_until
+    mend            = { role = local.mend_role, trust = local.mend_trust, policy = local.mend_policy }
   }
 }
 
