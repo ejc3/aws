@@ -33,7 +33,7 @@ locals {
     }
     # In the backup account (family-production-restores.tf). There only the owner's own sign-in approves, once the test phase is over (family-test-phase.tf).
     prod = {
-      enabled                = false
+      enabled                = true # without the owner's own sign-in: family-test-phase.tf
       practised              = null
       rules_on               = false
       rules_with_a_rehearsal = false

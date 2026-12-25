@@ -20,8 +20,8 @@
 # Production's real households wait for all of it (family-recovery-key-ready.tf is staging's; production's release asks the same, in dolphin-labs).
 locals {
   family_production_restores = {
-    copies          = false # A. The store for the copies of the keys. For good.
-    place           = false # A. The cluster, its network, the roles, the record and the store for the image
+    copies          = true  # A. The store for the copies of the keys. For good.
+    place           = true  # A. The cluster, its network, the roles, the record and the store for the image
     image           = null  # D. and F. "sha256:..."
     endpoints_until = null  # before a run: "2027-01-08T20:00:00Z", 24 hours ahead at most
     armed           = false # F. once a copy was opened, and S3's first list is there
