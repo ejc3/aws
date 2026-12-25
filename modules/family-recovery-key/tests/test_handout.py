@@ -30,6 +30,57 @@ class HandOutTests(unittest.TestCase):
         self.assertIn('"2027-01-05T13:00:00Z"', asked["Policy"])
         self.assertIn("being handed out", self.account.messages[-1])
 
+    def whole(self, pair=3, restore="r_one", now=NOW, task=TASK):
+        """A whole restore, approved and asked for."""
+        self.account.tasks[task]["startedAt"] = datetime.fromtimestamp(now - 600, timezone.utc)
+        return self.account.ask(self.account.approve(purpose="restore", pair=pair, restore=restore, now=now, task=task), purpose="restore", now=now, task=task)
+
+    def test_a_whole_restore_gets_the_one_pair_that_was_approved(self):
+        self.assertEqual(self.whole(3)["status"], "ok")
+        policy = json.loads(self.account.assumed[-1]["Policy"])
+        self.assertEqual((policy["Statement"][0]["Sid"], policy["Statement"][0]["Names"]), ("restore", "lr3_*"))
+        self.assertIn("new pair: 3\n", self.account.messages[-1])
+        self.assertIn("Open the new pair only after that time", self.account.messages[-1])
+        self.assertNotIn("TRY", self.account.messages[-1])
+
+    def test_a_number_is_given_to_one_restore_and_for_a_day(self):
+        self.assertEqual(self.whole(3)["status"], "ok")
+        self.assertEqual(self.whole(3, now=NOW + 23 * 3600)["status"], "ok")  # the same restore goes on
+        for how in ({"restore": "r_two", "now": NOW + 2 * 3600}, {"restore": "r_two", "now": NOW + 40 * 86400}, {"now": NOW + 24 * 3600}, {"now": NOW + 40 * 86400}):
+            before = len(self.account.assumed)
+            self.assertEqual(self.whole(3, **how)["status"], "number", how)
+            self.assertEqual(len(self.account.assumed), before)
+            self.assertIn("the new pair's number is no good any more", self.account.messages[-1])
+        self.assertEqual(self.whole(4, restore="r_two", now=NOW + 30 * 3600)["status"], "ok")
+        # a trial opens single copies, and takes no number from anybody
+        self.assertEqual(self.account.ask(self.account.approve(pair=3, restore="r_three"))["status"], "ok")
+        self.assertEqual({key[0] for key in self.account.dynamodb.items["uses"] if key[0].startswith("pair#")}, {"pair#stage#3", "pair#stage#4"})
+
+    def test_two_restores_at_once_never_get_one_number(self):
+        code, other = self.account.approve(purpose="restore", pair=3, restore="r_one"), self.account.approve(purpose="restore", pair=3, restore="r_two", task=OTHER)
+        real, given = self.account.dynamodb.get_item, []
+        # both have looked before either writes
+        self.account.dynamodb.get_item = lambda **asked: {} if asked["Key"].get("id", {}).get("S", "").startswith("pair#") else real(**asked)
+        for code, task in ((code, TASK), (other, OTHER)):
+            given.append(self.account.ask(code, purpose="restore", task=task)["status"])
+        self.assertEqual(given, ["ok", "refused"])
+
+    def test_a_try_of_the_way_opens_no_copy_and_says_so(self):
+        for pair, name in ((900001, "way"), (999999, "way"), (900000, "restore")):
+            self.assertEqual(self.whole(pair, restore=f"r_{pair}")["status"], "ok")
+            statement = json.loads(self.account.assumed[-1]["Policy"])["Statement"][0]
+            self.assertEqual((statement["Sid"], statement["Names"]), (name, f"lr{pair}_*"))
+            for message in self.account.messages[-2:]:  # the approval's and the use's
+                self.assertEqual(", A TRY OF THE WAY that opens no copy: " in message, name == "way")
+        self.assertEqual(self.whole(2, restore="r_first")["status"], "ok", "a try takes no number from a real restore")
+
+    def test_a_number_that_does_not_read_goes_into_no_policy(self):
+        for wrong in ("0", "1", "03", "3_*", "3\",\"*", "1000000", "-3", "3.0", ""):
+            code = self.account.approve(purpose="restore", pair=3)
+            next(i for i in self.account.dynamodb.items["approvals"].values() if i["about"]["S"].startswith("task#"))["pair"] = {"N": wrong}
+            self.refused(self.account.ask(code, purpose="restore"), "refused")
+            self.assertIn("the new pair's number does not read", self.account.messages[-1])
+
     def test_without_an_approval_it_is_refused(self):
         self.refused(self.account.ask("ABCDEFGW"), "none")
 

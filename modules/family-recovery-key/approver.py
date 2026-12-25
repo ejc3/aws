@@ -72,8 +72,14 @@ def image_about(program, definition, digest):
     return f"image#{program}#{definition}#{digest}"
 
 
-def headline(purpose, settings):
+# A whole restore whose new pair has such a number is a try of the way to the lock tables and the wrapping key: its session opens no copy (handout.py), and no real restore ever has one.
+TRIES = 900001
+
+
+def headline(purpose, settings, pair=None):
     """How a message begins. A phone shows only this, and a real restore's must never look like one of the many practice ones."""
+    if purpose == "restore" and pair is not None and pair >= TRIES:
+        return f"Family recovery key ({settings['environment']}), A TRY OF THE WAY that opens no copy"
     return f"Family recovery key ({settings['environment']})" + {"practice": ", PRACTICE with made-up copies", "rehearsal": ", REHEARSAL with made-up households"}.get(purpose, "")
 
 
@@ -214,7 +220,7 @@ def approve(event, settings, clients, now):
     number = int(before["number"]["N"]) + 1 if before else 1
     replaces = f" It replaces approval {number - 1}: that code no longer counts." if before else ""
     clients.publish(
-        f"{headline(purpose, settings)}: approve this only if every line matches the screen.\n"
+        f"{headline(purpose, settings, pair)}: approve this only if every line matches the screen.\n"
         + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
            if age < WAIT // 3600 and purpose not in MADE_UP else "") +
         f"This is approval {number} for this step.{replaces}\n"

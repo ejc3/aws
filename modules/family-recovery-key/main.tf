@@ -36,12 +36,12 @@ locals {
     key_end  = local.key_end_policy
   }
   # The program that asks, as both functions compare it, and while there is a rehearsal its own beside it. Neither gets a session for what the other
-  # does. "restore" joins the first one's purposes with the rights that a real restore needs.
+  # does. "restore" is among the first one's purposes once there are the rights that a real restore needs (var.serves).
   programs = merge({ runner = {
     family                                 = var.restores.runner.family
     role                                   = local.runner_role_arn
     containers                             = var.restores.runner.containers
-    purposes                               = [for purpose in keys(local.sessions) : purpose if purpose != "rehearsal"]
+    purposes                               = [for purpose in keys(local.sessions) : purpose if !contains(["rehearsal", "way"], purpose)]
     } }, { for name, runner in { rehearsal = try(var.rehearsal.runner, null) } : name => {
     family                                 = runner.family
     role                                   = local.rehearsal_role_arn

@@ -14,7 +14,7 @@ import urllib.request
 
 TOKEN, CHAT = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{1,128}"), re.compile(r"[1-9][0-9]{0,23}")  # a chat with one person, never a group
 LASTS = 15 * 60  # seconds in which an approval has to be used (approver.py)
-MADE_UP = ("", ", PRACTICE with made-up copies", ", REHEARSAL with made-up households")
+MADE_UP = ("", ", PRACTICE with made-up copies", ", REHEARSAL with made-up households", ", A TRY OF THE WAY that opens no copy")
 CALLS = {
     "RunTask": "started a restore", "StartTask": "started a restore", "ExecuteCommand": "attached to a restore",
     "RegisterTaskDefinition": "registered what a restore runs", "AssumeRole": "took the role that starts a restore",

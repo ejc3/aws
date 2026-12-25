@@ -150,3 +150,16 @@ variable "code_in_window" {
     error_message = "Only a person is ever shown the code. A machine that approves isn't."
   }
 }
+
+variable "serves" {
+  type        = object({ wrapping_key = string, lock_tables = list(string) })
+  default     = null
+  description = "What a whole restore has to reach in the account of the key service: the key that wraps its root keys, in this Region, and its two lock tables. Null: a restore for real is refused, and only single copies are opened (trial)."
+  validation {
+    condition = var.serves == null ? true : (
+      can(regex("^arn:aws:kms:${var.region}:[0-9]{12}:key/mrk-[0-9a-f]+$", var.serves.wrapping_key)) && length(var.serves.lock_tables) == 2 && length(distinct(var.serves.lock_tables)) == 2 &&
+      alltrue([for table in var.serves.lock_tables : can(regex("^arn:aws:dynamodb:[a-z]{2}-[a-z]+-[0-9]:${split(":", var.serves.wrapping_key)[4]}:table/${var.name}-key-locks$", table))])
+    )
+    error_message = "This environment's own two lock tables and its wrapping key in this Region, all in one account."
+  }
+}

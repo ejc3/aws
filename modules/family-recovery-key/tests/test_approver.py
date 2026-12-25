@@ -74,7 +74,7 @@ class ApproverTests(unittest.TestCase):
         self.account.accept()
         event = {"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2}
         for change, why in [({"task": TASK[:-4]}, "task is missing"), ({"task": OTHER[:-1] + "c"}, "not running"),
-                            ({"purpose": "drill"}, "trial or restore"), ({"purpose": "restore"}, "not approved for this purpose"),
+                            ({"purpose": "drill"}, "trial or restore"), ({"purpose": "rehearsal"}, "not approved for this purpose"),
                             ({"environment": "production"}, "this is stage"), ({"pair": 1}, "pair"), ({"restore": "a b"}, "restore")]:
             self.refused({**event, **change}, why)
         for given in ({"cpu": "4096"}, {"notKnownYet": "x"}, {"containerOverrides": [{"name": "restore", "environment": ["x"]}]}):

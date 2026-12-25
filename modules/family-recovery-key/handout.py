@@ -5,7 +5,9 @@ For "trial" and "restore" it goes on only while the organization's rules are on:
 been refused one harmless change. "practice" and "rehearsal" take another role, which can open nothing real.
 
 A restore's task calls it: {"purpose": "trial", "code": "ABCDEFGH", "caller": {...}}
-It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, wrong, refused.
+It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, number, wrong, refused.
+
+A whole restore ("restore") can read and write only the locks of the one new pair that was approved: its number goes into the session. Each number is given to one restore, and for a day.
 """
 
 from datetime import datetime, timezone
@@ -25,7 +27,9 @@ LASTS = approver.LASTS
 # a task older than this gets no first session
 OLDEST = 4 * 3600
 POLICY_MAX = 2048
-END = "@END@"
+END, PAIR = "@END@", "@PAIR@"
+# how long a new pair's number is good for, from its first session: what the restore made has to be opened within a day, and from then on its locks are in use
+NUMBER_LASTS = 24 * 3600
 # among the headers the task signs: the SHA-256 of what it asks for, so that nobody can put another code to its question
 REQUEST_HEADER = "x-family-restore-request"
 # the signature's headers and ours: nothing else is taken, and ours are under the signature
@@ -125,9 +129,18 @@ def looked_at(clients, settings, task, approval, name, program):
         raise Refused(f"the task's definition is not the reviewed program's: {wrong}")
 
 
-def policy_for(purpose, end, folder):
+def number_of(approval):
+    """The new pair's number, as the owner approved it: digits and nothing else, since it goes into the session's policy."""
+    said = approval["pair"]["N"]
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", said) or int(said) < 2:
+        raise Refused("the new pair's number does not read")
+    return said
+
+
+def policy_for(purpose, end, folder, pair):
+    file = "way" if purpose == "restore" and int(pair) >= approver.TRIES else purpose
     try:
-        text = (folder / f"session-{purpose}.json").read_text().replace(END, iso(end))
+        text = (folder / f"session-{file}.json").read_text().replace(END, iso(end)).replace(PAIR, pair)
     except OSError:
         raise Refused("there is no session policy for this purpose") from None
     if len(text) > POLICY_MAX:
@@ -182,6 +195,12 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     name, program = program_of(settings, task["taskDefinitionArn"], purpose)
     if approval["program"]["S"] != name or approval["environment"]["S"] != approver.environment_of(name, settings):
         raise Refused("the approval is for another program or environment")
+    # Before the code is looked at, so that nothing is spent on a number that is no good any more. The program says it in these words: take a new number.
+    pair, given = number_of(approval), None
+    if purpose == "restore":
+        given = used(clients, settings, f"pair#{approval['environment']['S']}#{pair}")
+        if given and (given["restore"]["S"] != approval["restore"]["S"] or now - int(given["at"]["N"]) >= NUMBER_LASTS):
+            raise Answer("number", number)
     looked_at(clients, settings, task, approval, name, program)
 
     about = approver.image_about(name, approval["definition"]["S"], approval["digest"]["S"])
@@ -220,15 +239,16 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
             raise Refused("the task is too old for a first session: start a new one")
 
     end = int(now) + SESSION
-    policy = policy_for(purpose, end, folder)
+    policy = policy_for(purpose, end, folder, pair)
     # the last thing before the message and the write: the rules are on now, not only when the statement was written
     if purpose not in approver.MADE_UP and check.rules_hold(clients.logs, {
             "LOG_GROUP": settings["log_group"], "KEPT_DAYS": settings["kept_days"]}) is not True:
         raise Refused("the organization's rules do not hold: the change they refuse went through")
     # told before anything is written: a use that nobody hears of doesn't happen
-    clients.publish(f"{approver.headline(purpose, settings)}: the session is being handed out.\n"
-                    f"environment: {approval['environment']['S']}\nrestore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
-    write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end)
+    clients.publish(f"{approver.headline(purpose, settings, int(pair))}: the session is being handed out.\n"
+                    f"environment: {approval['environment']['S']}\nrestore: {approval['restore']['S']}\nnew pair: {pair}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}"
+                    + ("\nOpen the new pair only after that time: until then this session can still write its locks." if purpose == "restore" else ""))
+    write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end, given if purpose == "restore" else None)
     name_ = f"approval-{number}"
     role = settings["practice_role"] if purpose in approver.MADE_UP else settings["role"]
     # AWS's records then say which restore each use was for, and by which approval (scripts/family-recovery-key-say.py)
@@ -238,8 +258,8 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
                                         "SessionToken": session["SessionToken"], "Expiration": iso(end)}}
 
 
-def write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end):
-    """In one step: the approval is still the one read, the program still accepted, and no line of "uses" has changed."""
+def write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end, given):
+    """In one step: the approval is still the one read, the program still accepted, and no line of "uses" has changed. `given`: the line that says to which restore the pair's number went."""
     count = int(before["count"]["N"]) if before else 0
     line = {"id": {"S": restore}, "task": {"S": arn}, "approval": {"S": number},
             "first": before["first"] if before else {"N": str(int(now))}, "ends": {"N": str(end)}, "count": {"N": str(count + 1)}}
@@ -249,8 +269,16 @@ def write(clients, settings, approval, about, accepted, number, arn, restore, be
     def there(key, expression, **more):
         return {"ConditionCheck": {"TableName": settings["approvals"], "Key": key, "ConditionExpression": expression, **more}}
 
+    pair = f"pair#{approval['environment']['S']}#{approval['pair']['N']}"
+    pairs = [] if approval["purpose"]["S"] != "restore" else [
+        {"ConditionCheck": {"TableName": settings["uses"], "Key": {"id": {"S": pair}}, "ConditionExpression": "#r = :r", "ExpressionAttributeNames": {"#r": "restore"},
+                            "ExpressionAttributeValues": {":r": approval["restore"]}}} if given else
+        {"Put": {"TableName": settings["uses"], "ConditionExpression": "attribute_not_exists(id)", "Item": {
+            "id": {"S": pair}, "at": {"N": str(int(now))}, "restore": approval["restore"], "task": {"S": arn}}}}]
+
     try:
         clients.dynamodb.transact_write_items(TransactItems=[
+            *pairs,
             there({"about": approval["about"], "entry": approval["entry"]}, "#i = :i", ExpressionAttributeNames={"#i": "id"},
                   ExpressionAttributeValues={":i": approval["id"]}),
             {"Put": {"TableName": settings["uses"], "ConditionExpression": "attribute_not_exists(id)", "Item": {
@@ -275,6 +303,9 @@ def answer(event, function_arn, settings, clients, now, caller_task, folder, log
         # a try with an approval that can't be used any more is told; waiting for one that isn't made yet is not
         if said.status in ("spent", "ended"):
             clients.publish(f"Family recovery key ({settings['environment']}): a request for the session found its approval {said.status}.")
+        if said.status == "number":
+            clients.publish(f"Family recovery key ({settings['environment']}): a request for the session was refused, since the new pair's number is no good any more: it was given to another restore, "
+                            "or more than a day ago. Go on with a new pair and the next number.")
         return {"status": said.status, **({"approval": said.approval} if said.approval else {})}
     except Refused as no:
         log(json.dumps({"refused": str(no)}))

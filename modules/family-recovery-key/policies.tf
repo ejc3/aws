@@ -174,18 +174,29 @@ locals {
     }]
   })
 
-  # Reads the copies and the minute's lines, and opens what is sealed. It writes nothing, and has nothing outside this account:
-  # what a real restore needs besides comes with the restore (KEY-COPIES.md, step 5).
-  restore_actions = ["kms:Decrypt", "logs:FilterLogEvents", "logs:GetLogEvents", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
+  # Reads the copies and the minute's lines, and opens what is sealed. Without var.serves it writes nothing and has nothing outside this account. With it, a whole restore may also write the new pair's own
+  # locks, see of every other lock whether it was wiped, and wrap and unwrap root keys: in the account of the service, whose own policies say the same (modules/family-key-locks and -key-broker, `restore`).
+  # A condition on the names or the fields is also true of a request that has none, so each says beside it that there have to be some.
+  serves_context = { StringLike = { "kms:EncryptionContext:dolphin-identity" = "root/*" }, "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = ["dolphin-identity"] } }
+  serves_wrap    = [for key in var.serves[*].wrapping_key : { Effect = "Allow", Action = ["kms:Decrypt", "kms:Encrypt"], Resource = key, Condition = local.serves_context }]
+  serves_locks = { for names in ["lr*", "lr@PAIR@_*"] : names => [for tables in var.serves[*].lock_tables :
+  { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = tables, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = names }, Null = { "dynamodb:LeadingKeys" = "false" } } }] }
+  serves_wiped = [for tables in var.serves[*].lock_tables :
+  { Effect = "Allow", Action = "dynamodb:GetItem", Resource = tables, Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }, Null = { "dynamodb:Attributes" = "false" } } }]
+  restore_actions = concat(local.trial_actions, var.serves == null ? [] : ["dynamodb:GetItem", "dynamodb:PutItem", "kms:Encrypt"])
+  trial_actions   = ["kms:Decrypt", "logs:FilterLogEvents", "logs:GetLogEvents", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
   restore_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
       { Sid = "ReadThem", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
       { Sid = "OpenThem", Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
       { Sid = "ReadTheMinutes", Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.restore_actions, Resource = "*" },
-    ]
+      ], local.serves_locks["lr*"], local.serves_wiped, local.serves_wrap, [for statement in [
+        { Sid = "NoOtherTable", Effect = "Deny", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], NotResource = try(var.serves.lock_tables, []) },
+        { Sid = "NoOtherKey", Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], NotResource = [local.key_arn, try(var.serves.wrapping_key, "")] },
+    ] : statement if var.serves != null])
   })
 
   practice_bucket     = "${local.prefix}-practice-${var.account_id}"
@@ -244,23 +255,27 @@ locals {
 
   # What one hand-out carries, by the approval's purpose: less than the role may, only from the restores' own network, and until
   # @END@, which the function puts in. AWS takes at most 2,048 characters. A purpose without a file here gets no session.
+  # For a whole restore it also puts in @PAIR@, the new pair's number from the approval, so that no lock of another pair can be written. "way" isn't a purpose: it's what "restore" gets for a number from 900001 on, which is
+  # a try of the way to the tables and the wrapping key, and opens no copy.
   session_ends = [
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = "@END@" } } },
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { StringNotEquals = { "aws:SourceVpc" = var.restores.vpc } } },
   ]
-  sessions = merge(var.rehearsal == null ? {} : {
+  trial_allows = [
+    { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
+    { Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
+    { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
+  ]
+  serves_allows = concat(local.serves_locks["lr@PAIR@_*"], local.serves_wiped, local.serves_wrap)
+  sessions = merge(var.serves == null ? {} : {
+    restore = jsonencode({ Version = "2012-10-17", Statement = concat(local.trial_allows, local.serves_allows, local.session_ends) })
+    way     = jsonencode({ Version = "2012-10-17", Statement = concat(local.serves_allows, local.session_ends) })
+    }, var.rehearsal == null ? {} : {
     rehearsal = jsonencode({ Version = "2012-10-17", Statement = concat(local.rehearsal_allows, local.session_ends) })
     }, {
     practice = jsonencode({ Version = "2012-10-17", Statement = concat(local.practice_allows, local.session_ends) })
-    trial = jsonencode({
-      Version = "2012-10-17"
-      Statement = concat([
-        { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
-        { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
-        { Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
-        { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
-      ], local.session_ends)
-    })
+    trial    = jsonencode({ Version = "2012-10-17", Statement = concat(local.trial_allows, local.session_ends) })
   })
 
   function_trust = jsonencode({
