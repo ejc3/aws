@@ -125,7 +125,7 @@ class StandingDriver(unittest.TestCase):
 
     def test_driver_reaper_and_cap_are_on_by_default(self):
         self.assertIn("default = true", block('variable "boot_race_enabled"'))
-        self.assertRegex(TF, r"boot_race_driver_enabled\s*= var\.boot_race_enabled && var\.enable_firecracker_instance")
+        self.assertRegex(TF, r"boot_race_driver_enabled\s*= var\.boot_race_enabled && local\.fcvm_arm_enabled")
         self.assertIn("value = local.boot_race_driver_enabled ?", block('output "boot_race"'))
         for header in ('resource "aws_iam_role" "boot_race_driver"',
                        'resource "aws_iam_role_policy" "boot_race_driver"',
