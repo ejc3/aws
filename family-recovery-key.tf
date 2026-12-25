@@ -84,6 +84,7 @@ module "family_recovery_key_stage" {
   admin_role_arn    = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
   copies            = { bucket = each.value.copies.bucket, log_group = each.value.copies.log_group }
   operator_role_arn = local.family_production_appliers.pinned_role_arn
+  people            = local.family_owner_people.stage
   rules_on          = local.family_recovery_key.stage.rules_on
   practised         = local.family_recovery_key.stage.practised != null
   restores          = local.family_recovery_key_restores.stage

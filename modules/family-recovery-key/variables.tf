@@ -48,6 +48,16 @@ variable "operator_role_arn" {
   }
 }
 
+variable "people" {
+  type        = list(string)
+  default     = []
+  description = "The owner's own sign-ins, by their ARNs (modules/family-owner-sign-in). Then they alone take the roles that approve a restore and ask for the key's end. Empty: a machine of the management account does, on staging only."
+  validation {
+    condition     = alltrue([for person in var.people : can(regex("^arn:aws:iam::${var.account_id}:user/${var.name}-owner(-spare)?$", person))])
+    error_message = "Only the owner's sign-ins of this account, by the names of modules/family-owner-sign-in."
+  }
+}
+
 variable "rules_on" {
   type        = bool
   description = "Whether the two organization rules are on the account. Not before the hand-out was practised, and off after that only while a reviewed change of what they protect is applied: each way tells the owner (family-watch.tf)."

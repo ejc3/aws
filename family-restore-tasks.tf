@@ -34,7 +34,7 @@ module "family_restore_stage" {
   endpoints_until = each.value.endpoints_until
   rehearsal       = contains(keys(local.family_rehearsal_tried), each.key) ? { records_bucket = "family-stage-rehearsal-records-${module.family_account.account_id}" } : null
   # until the owner has a sign-in of their own, staging's restores are started from the administration machine
-  person_principal     = local.family_production_appliers.pinned_role_arn
+  person_principals    = local.family_owner_people[each.key] != [] ? local.family_owner_people[each.key] : [local.family_production_appliers.pinned_role_arn]
   handout_function_arn = "arn:aws:lambda:${var.aws_region}:${module.family_account.account_id}:function:family-stage-recovery-handout"
   records_bucket       = "family-stage-restore-records-${module.family_account.account_id}"
   alert_email          = local.browser_manager_owner

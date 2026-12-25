@@ -166,3 +166,13 @@ variable "email_sender" {
     error_message = "email_sender.from_local_part is a plain local part (lowercase letters, digits, . + -)."
   }
 }
+
+variable "person_users" {
+  type        = list(string)
+  default     = []
+  description = "IAM users that may exist here after all, by name: a person's own sign-in with hardware keys (modules/family-owner-sign-in). Never with an access key."
+  validation {
+    condition     = alltrue([for name in var.person_users : can(regex("^[a-z][a-z0-9-]{2,63}$", name))])
+    error_message = "Full names, without a path or a wildcard."
+  }
+}

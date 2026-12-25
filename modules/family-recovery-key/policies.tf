@@ -359,7 +359,18 @@ locals {
 
   # Two roles for a person, taken only with credentials that a machine of the management account was given for that role. No
   # machine is named: a rebuilt one would then need this trust changed, which the rules refuse, just when a restore is needed.
-  person_trust = jsonencode({
+  # With the owner's own sign-in (modules/family-owner-sign-in) no machine takes them: only that person, who signed in with a hardware key within the hour.
+  # Plain Bool, since a request that says nothing of a second factor is one without.
+  person_trust = jsonencode(length(var.people) > 0 ? {
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyTheOwnerWithAKeyWithinTheHour"
+      Effect    = "Allow"
+      Principal = { AWS = var.people }
+      Action    = "sts:AssumeRole"
+      Condition = { Bool = { "aws:MultiFactorAuthPresent" = "true" }, NumericLessThan = { "aws:MultiFactorAuthAge" = "3600" } }
+    }]
+    } : {
     Version = "2012-10-17"
     Statement = [{
       Sid       = "OnlyTheAdministrationMachines"
@@ -369,20 +380,24 @@ locals {
       Condition = { ArnLike = { "ec2:SourceInstanceARN" = "arn:aws:ec2:*:${split(":", var.operator_role_arn)[4]}:instance/*" } }
     }]
   })
+  # The browser's command window, which AWS opens as the chosen role: by name, and only while a person signs in. Its two transfers of files are refused, against a slip.
+  shell_actions = length(var.people) == 0 ? [] : ["cloudshell:CreateEnvironment", "cloudshell:CreateSession", "cloudshell:DeleteEnvironment", "cloudshell:DescribeEnvironments",
+  "cloudshell:GetEnvironmentStatus", "cloudshell:PutCredentials", "cloudshell:StartEnvironment", "cloudshell:StopEnvironment"]
+  shell_allows = length(var.people) == 0 ? [] : [{ Sid = "TheCommandWindow", Effect = "Allow", Action = local.shell_actions, Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.region } } }]
   operator_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Sid = "ApproveARestore", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = local.function_arn.approver },
-      { Sid = "NothingElse", Effect = "Deny", NotAction = "lambda:InvokeFunction", Resource = "*" },
-    ]
+      { Sid = "NothingElse", Effect = "Deny", NotAction = concat(["lambda:InvokeFunction"], local.shell_actions), Resource = "*" },
+    ], local.shell_allows)
   })
   key_end_actions = ["kms:CancelKeyDeletion", "kms:EnableKey", "kms:ScheduleKeyDeletion"]
   key_end_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Sid = "AskForTheKeysEndOrCallItOff", Effect = "Allow", Action = local.key_end_actions, Resource = local.key_arn },
-      { Sid = "NothingElse", Effect = "Deny", NotAction = local.key_end_actions, Resource = "*" },
-    ]
+      { Sid = "NothingElse", Effect = "Deny", NotAction = concat(local.key_end_actions, local.shell_actions), Resource = "*" },
+    ], local.shell_allows)
   })
 
   # Only its one function writes a table.

@@ -1,0 +1,49 @@
+variable "name" {
+  type = string
+  validation {
+    condition     = can(regex("^family-(stage|prod)$", var.name))
+    error_message = "name must be family-stage or family-prod."
+  }
+}
+
+variable "account_id" {
+  type        = string
+  description = "The account that runs the restores: Family's staging account for staging, the backup account for production."
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.account_id))
+    error_message = "account_id must be a 12-digit AWS account id."
+  }
+}
+
+variable "admin_role_arn" {
+  type        = string
+  description = "The role that aws.there applies as."
+}
+
+variable "roles" {
+  type        = list(string)
+  description = "The roles that the owner chooses after signing in, by name: approving, starting, and asking for the key's end. Nothing else is theirs."
+  validation {
+    condition     = length(var.roles) > 0 && alltrue([for role in var.roles : can(regex("^${var.name}-(recovery-(operator|key-end)|restore-person)$", role))])
+    error_message = "Only the roles of this environment's restores that are for a person."
+  }
+}
+
+variable "keys" {
+  type        = map(list(string))
+  description = "Each sign-in's hardware keys as they were registered: the SHA-256 of each key's ARN, which scripts/family-owner-sign-in-look.py prints. Empty until the owner has registered them."
+  validation {
+    condition     = contains(keys(var.keys), "everyday") && alltrue([for who in keys(var.keys) : contains(["everyday", "spare"], who)]) && (var.name == "family-stage" || contains(keys(var.keys), "spare"))
+    error_message = "The everyday sign-in, and outside staging the spare one too."
+  }
+  validation {
+    condition     = alltrue([for key in flatten(values(var.keys)) : can(regex("^[0-9a-f]{64}$", key))]) && length(distinct(flatten(values(var.keys)))) == length(flatten(values(var.keys)))
+    error_message = "Each key once, by the SHA-256 of its ARN."
+  }
+}
+
+variable "rule_on" {
+  type        = bool
+  default     = false
+  description = "Whether the organization's rule keeps everybody from changing these sign-ins. Not before the owner has set the passwords and registered the keys, since it refuses that too."
+}

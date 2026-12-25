@@ -19,7 +19,7 @@ variables {
   account_id           = "111111111111"
   region               = "us-west-1"
   images               = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", database = "r.example/db@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
-  person_principal     = "arn:aws:iam::222222222222:user/example-person"
+  person_principals    = ["arn:aws:iam::222222222222:user/example-person"]
   handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-handout"
   records_bucket       = "example-restore-records"
   availability_zone    = "us-west-1a"
@@ -94,15 +94,15 @@ run "outside_staging_a_role_may_not_take_the_persons" {
   command = plan
   variables {
     name             = "family-prod"
-    person_principal = "arn:aws:iam::222222222222:role/example-role"
+    person_principals = ["arn:aws:iam::222222222222:role/example-role"]
   }
-  expect_failures = [var.person_principal]
+  expect_failures = [var.person_principals]
 }
 
 run "in_staging_the_administration_role_may_until_the_owner_has_a_sign_in" {
   command = apply
   variables {
-    person_principal = "arn:aws:iam::222222222222:role/example-role"
+    person_principals = ["arn:aws:iam::222222222222:role/example-role"]
   }
   assert {
     condition     = !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")

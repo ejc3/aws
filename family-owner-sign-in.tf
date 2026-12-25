@@ -1,0 +1,185 @@
+# The owner's own sign-in for the steps of a restore that are theirs alone: approving one, starting one, and asking for the end of the key that
+# opens the copies (modules/family-owner-sign-in). Staging's first, to try the way with one user. Production's will be the same in the backup
+# account, with a second user whose key is put away.
+#
+# OFF. IN THIS ORDER, each a reviewed change of the block below:
+# 1. enabled: the user, which can do nothing yet, since it has neither a password nor a key; the daily look; and the roles of a restore let in
+#    that person and no longer a machine. So not in the middle of a restore. If the recovery key's rules are on, by the three applies of family-recovery-key.tf.
+# 2. THE OWNER, on AWS's website, with their administrator sign-in: set the password, register the hardware keys. Nobody else does that.
+# 3. On the jumpbox: python3 scripts/family-owner-sign-in-look.py before "$(terraform output -json family_owner_sign_in | jq -c .stage)"
+#    It prints each key's SHA-256, for keys below, and refuses while a key is missing, or there is anything else: an access key, a virtual second factor, a right.
+# 4. keys and rule_on together. From then on nobody changes the user, this repository included, and the plan refuses the rule without the keys.
+# 5. Try it once, on made-up copies: sign in, choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
+#    61 minutes after the sign-in a role can't be chosen any more.
+#
+# TO MEND IT, when it is broken: rule_on = false (the owner is told, and daily until it's on again), then 1 to 4 anew for that user. A user made
+# anew under the same name isn't let in by the roles until they are applied again: AWS ties them to the very user. Try this once on staging, and write down how long it took.
+#
+# COST: nothing for the user and the rule. The look: two alarms, $0.20 a month.
+locals {
+  family_owner_sign_in = {
+    stage = {
+      enabled = false
+      keys    = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
+      rule_on = false
+    }
+  }
+  # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
+  family_owner_people = { stage = try(module.family_owner_sign_in_stage["stage"].people, []) }
+  family_owner_looked = { for env, owner in local.family_owner_sign_in : env => owner if owner.enabled }
+}
+
+module "family_owner_sign_in_stage" {
+  for_each = { for env, owner in local.family_owner_looked : env => owner if env == "stage" }
+  source   = "./modules/family-owner-sign-in"
+  providers = {
+    aws       = aws # the management account: the rule
+    aws.there = aws.family
+  }
+  name           = "family-stage"
+  account_id     = module.family_account.account_id
+  admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
+  roles          = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
+  keys           = each.value.keys
+  rule_on        = each.value.rule_on
+  depends_on     = [module.family_account, aws_organizations_organization.security] # the account's rule admits the user's name first
+}
+
+output "family_owner_sign_in" {
+  description = "What scripts/family-owner-sign-in-look.py compares with what is there (no credentials)."
+  value       = { stage = try(module.family_owner_sign_in_stage["stage"].expected, null) }
+}
+
+# ------------------------------------------------------------------------------------------ the daily look, from outside that account
+data "archive_file" "family_owner_look" {
+  type        = "zip"
+  output_path = "${path.module}/.terraform/family-owner-sign-in-look.zip"
+  source {
+    filename = "index.py"
+    content  = file("${path.module}/scripts/family-owner-sign-in-look.py")
+  }
+}
+
+resource "aws_iam_role" "family_owner_look" {
+  for_each = local.family_owner_looked
+  name     = "family-owner-sign-in-look-${each.key}"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+}
+
+resource "aws_iam_role_policy" "family_owner_look" {
+  for_each = local.family_owner_looked
+  name     = "look-and-tell"
+  role     = aws_iam_role.family_owner_look[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = "sts:AssumeRole", Resource = aws_iam_role.family_owner_look_there[each.key].arn },
+      { Effect = "Allow", Action = ["organizations:DescribePolicy", "organizations:ListPoliciesForTarget"], Resource = "*" },
+      { Effect = "Allow", Action = "sns:Publish", Resource = aws_sns_topic.cost_alerts.arn },
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.family_owner_look[each.key].arn}:*" },
+    ]
+  })
+}
+
+# In the account of the restores: it reads what these users have, and nothing else.
+resource "aws_iam_role" "family_owner_look_there" {
+  provider = aws.family
+  for_each = local.family_owner_looked
+  name     = "family-${each.key}-owner-look"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { AWS = aws_iam_role.family_owner_look[each.key].arn }, Action = "sts:AssumeRole" }]
+  })
+}
+
+resource "aws_iam_role_policy" "family_owner_look_there" {
+  provider = aws.family
+  for_each = local.family_owner_looked
+  name     = "read-the-owners-sign-in"
+  role     = aws_iam_role.family_owner_look_there[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "iam:GetLoginProfile", "iam:GetUser", "iam:GetUserPolicy", "iam:ListAccessKeys", "iam:ListAttachedUserPolicies", "iam:ListGroupsForUser", "iam:ListMFADevices",
+          "iam:ListServiceSpecificCredentials", "iam:ListSigningCertificates", "iam:ListSSHPublicKeys", "iam:ListUserPolicies",
+        ]
+        Resource = "arn:aws:iam::${module.family_owner_sign_in_stage[each.key].expected.account}:user/family-${each.key}-owner*"
+      },
+      { Effect = "Allow", Action = "iam:ListVirtualMFADevices", Resource = "*" },
+    ]
+  })
+}
+
+resource "aws_cloudwatch_log_group" "family_owner_look" {
+  for_each          = local.family_owner_looked
+  name              = "/aws/lambda/family-owner-sign-in-look-${each.key}"
+  retention_in_days = 30
+}
+
+resource "aws_lambda_function" "family_owner_look" {
+  for_each         = local.family_owner_looked
+  function_name    = "family-owner-sign-in-look-${each.key}"
+  role             = aws_iam_role.family_owner_look[each.key].arn
+  handler          = "index.handler"
+  runtime          = "python3.12"
+  architectures    = ["arm64"]
+  timeout          = 60
+  memory_size      = 128
+  filename         = data.archive_file.family_owner_look.output_path
+  source_code_hash = data.archive_file.family_owner_look.output_base64sha256
+  environment {
+    variables = {
+      EXPECTED = jsonencode(module.family_owner_sign_in_stage[each.key].expected)
+      READER   = aws_iam_role.family_owner_look_there[each.key].arn
+      TOPIC    = aws_sns_topic.cost_alerts.arn
+      WHERE    = { stage = "Family's staging" }[each.key]
+    }
+  }
+  depends_on = [aws_iam_role_policy.family_owner_look, aws_iam_role_policy.family_owner_look_there]
+}
+
+resource "aws_cloudwatch_event_rule" "family_owner_look" {
+  for_each            = local.family_owner_looked
+  name                = "family-owner-sign-in-look-${each.key}"
+  description         = "Once a day: is the owner's own sign-in for restores as it was made, and does the rule keep it so?"
+  schedule_expression = "cron(30 16 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "family_owner_look" {
+  for_each = local.family_owner_looked
+  rule     = aws_cloudwatch_event_rule.family_owner_look[each.key].name
+  arn      = aws_lambda_function.family_owner_look[each.key].arn
+}
+
+resource "aws_lambda_permission" "family_owner_look" {
+  for_each      = local.family_owner_looked
+  statement_id  = "AllowEventBridge"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.family_owner_look[each.key].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.family_owner_look[each.key].arn
+}
+
+# A look that fails, or that isn't there, would say "all is well" by its silence.
+resource "aws_cloudwatch_metric_alarm" "family_owner_look" {
+  for_each = { for pair in setproduct(keys(local.family_owner_looked), ["failed", "stopped"]) : "${pair[0]}-${pair[1]}" => { env = pair[0], kind = pair[1] } }
+
+  alarm_name          = "family-owner-sign-in-look-${each.key}"
+  alarm_description   = "The daily look at the owner's own sign-in for restores ${each.value.kind == "failed" ? "failed. Its log says why" : "hasn't run for two days"}: /aws/lambda/family-owner-sign-in-look-${each.value.env} (family-owner-sign-in.tf)."
+  namespace           = "AWS/Lambda"
+  metric_name         = each.value.kind == "failed" ? "Errors" : "Invocations"
+  dimensions          = { FunctionName = aws_lambda_function.family_owner_look[each.value.env].function_name }
+  statistic           = "Sum"
+  period              = each.value.kind == "failed" ? 3600 : 86400
+  evaluation_periods  = each.value.kind == "failed" ? 1 : 2
+  comparison_operator = each.value.kind == "failed" ? "GreaterThanOrEqualToThreshold" : "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = each.value.kind == "failed" ? "notBreaching" : "breaching"
+  alarm_actions       = [aws_sns_topic.cost_alerts.arn]
+}

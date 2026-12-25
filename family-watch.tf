@@ -48,6 +48,7 @@ locals {
     [for restores in module.family_restore_rules : restores.organization_policies],
 
     [for recovery in module.family_recovery_key_stage : recovery.organization_policies],
+    [for owner in module.family_owner_sign_in_stage : owner.organization_policies],
     [{ for policy in concat([aws_organizations_policy.family_snapshots_stay, aws_organizations_policy.family_backup_takes_no_snapshot,
       aws_organizations_policy.family_prod_mail_settings, aws_organizations_policy.family_mail_keeps_no_copy],
     aws_organizations_policy.family_backup_ledger) : policy.id => policy.name }],

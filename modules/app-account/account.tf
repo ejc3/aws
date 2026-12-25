@@ -71,12 +71,28 @@ resource "aws_organizations_policy" "guardrails" {
         Action   = "organizations:LeaveOrganization"
         Resource = "*"
       },
-      {
-        Sid      = "DenyIamUsersAndKeys"
-        Effect   = "Deny"
-        Action   = ["iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
-        Resource = "*"
-      },
+      ], [for s in [
+        {
+          Sid      = "DenyIamUsersAndKeys"
+          Effect   = "Deny"
+          Action   = ["iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
+          Resource = "*"
+        },
+        ] : s if length(var.person_users) == 0], [for s in [
+        # The one exception: users with a password for a person's own sign-in, by their full names. No access key, for them either.
+        {
+          Sid      = "DenyAccessKeys"
+          Effect   = "Deny"
+          Action   = "iam:CreateAccessKey"
+          Resource = "*"
+        },
+        {
+          Sid         = "DenyIamUsersButThese"
+          Effect      = "Deny"
+          Action      = ["iam:CreateUser", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
+          NotResource = [for name in var.person_users : "arn:aws:iam::*:user/${name}"]
+        },
+      ] : s if length(var.person_users) > 0], [
       {
         # aws:RequestedRegion is the endpoint, not where a bucket goes.
         Sid      = "DenyBucketsOutsideTheAppsRegion"

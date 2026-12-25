@@ -46,16 +46,16 @@ variable "images" {
   }
 }
 
-variable "person_principal" {
-  type        = string
-  description = "The owner's own sign-in (an IAM user), which alone may take the role that starts a restore, with a second factor. In staging, until that sign-in exists, the administration machine's role."
+variable "person_principals" {
+  type        = list(string)
+  description = "Who alone may take the role that starts a restore: the owner's own sign-ins (modules/family-owner-sign-in), with a hardware key. In staging, until there is one, the administration machine's role."
   validation {
-    condition     = can(regex("^arn:aws:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", var.person_principal))
-    error_message = "An IAM user's or a role's ARN."
+    condition     = length(var.person_principals) > 0 && alltrue([for one in var.person_principals : can(regex("^arn:aws:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", one))])
+    error_message = "IAM users' ARNs, or a role's."
   }
   validation {
-    condition     = var.name == "family-stage" || can(regex(":user/", var.person_principal))
-    error_message = "Outside staging a person's IAM user: no role, so that no program can take it."
+    condition     = alltrue([for one in var.person_principals : can(regex(":user/", one))]) || (var.name == "family-stage" && length(var.person_principals) == 1)
+    error_message = "Outside staging persons' IAM users: no role, so that no program can take it. On staging one role or the persons, never both."
   }
 }
 
@@ -109,6 +109,8 @@ locals {
   here  = "${var.region}:${var.account_id}"
   tasks = merge({ keys = "${var.name}-restore-keys", database = "${var.name}-restore-database" }, { for name in ["rehearsal"] : name => "${var.name}-restore-rehearsal" if var.rehearsal != null })
   role  = "arn:aws:iam::${var.account_id}:role/"
+  # Whether persons sign in for it, and no machine.
+  by_people = alltrue([for one in var.person_principals : can(regex(":user/", one))])
   # the task definitions by family, with and without a revision
   definitions = flatten([for f in values(local.tasks) : [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${f}${end}"]])
   records     = "arn:aws:s3:::${var.records_bucket}"
@@ -315,17 +317,17 @@ resource "aws_ecs_task_definition" "restore" {
 
 resource "aws_iam_role" "person" {
   name                 = "${var.name}-restore-person"
-  max_session_duration = 14400
+  max_session_duration = local.by_people ? 3600 : 14400
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { AWS = var.person_principal }
+      Principal = { AWS = var.person_principals }
       Action    = "sts:AssumeRole"
       # a person's sign-in shows a second factor; a machine's role has none to show (staging only, above)
       Condition = merge(
         { StringEquals = { "aws:RequestedRegion" = var.region } },
-        can(regex(":user/", var.person_principal)) ? { Bool = { "aws:MultiFactorAuthPresent" = "true" } } : {},
+        { for operator, key in { Bool = { "aws:MultiFactorAuthPresent" = "true" }, NumericLessThan = { "aws:MultiFactorAuthAge" = "3600" } } : operator => key if local.by_people },
       )
     }]
   })
@@ -359,6 +361,15 @@ resource "aws_iam_role_policy" "person" {
         Resource  = role
         Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
       }],
+      # the browser's command window, as modules/family-recovery-key has it for the other two roles that are a person's
+      [for statement in [{
+        Sid    = "TheCommandWindow"
+        Effect = "Allow"
+        Action = ["cloudshell:CreateEnvironment", "cloudshell:CreateSession", "cloudshell:DeleteEnvironment", "cloudshell:DescribeEnvironments",
+        "cloudshell:GetEnvironmentStatus", "cloudshell:PutCredentials", "cloudshell:StartEnvironment", "cloudshell:StopEnvironment"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = var.region } }
+      }] : statement if local.by_people],
       [for statement in [
         {
           Sid       = "StartTheWeeklyTest"
