@@ -139,6 +139,8 @@ jobs:
         run: python3 -S -B scripts/test-family-stage-check-account.py
       - name: "Family staging's alarms: on, and the Telegram secret put together without anybody seeing it (family-staging-alerts.tf)"
         run: python3 -S -B scripts/test-family-staging-alerts.py
+      - name: "Family production's two server keys: each made once in production's account and never shown (scripts/family-prod-keys.mjs)"
+        run: node --test scripts/test-family-prod-keys.mjs
       - name: "Family production's alarms: no plan needs a private value, and the bot's secret is filled without anybody seeing it (scripts/family-alerts-secret.sh)"
         run: python3 -S -B scripts/test-family-alerts-secret.py
       - name: "Family production changed at Cloudflare outside a release is told: off by default, only a release's own calls left out, a run that could not look is an alarm (family-prod-change-watch.tf)"
