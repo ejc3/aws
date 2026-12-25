@@ -2270,7 +2270,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
   5. **The alarms on each use of the key** come with A, so they're on from the first copy.
 
   The copies from before the rules end by themselves on day 11.
-- **The plan of A:** 167 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
+- **The plan of A:** 165 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
   Family's accounts learn of the new parts. **Of C:** 3 to add, the service's sign-in and its one role with its policy.
 - **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
 - **C2 lets a whole restore into the production account,** and only as far as it has to go. The restore's one role, in a session that an approval made, from the restores' own network:

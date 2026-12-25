@@ -54,15 +54,11 @@ resource "github_actions_environment_variable" "family_recovery_key_ready" {
 }
 
 # Production's, for its own release (deploy-family-identity-prod.yml), in the backup account, where its recovery key is. It reads it in the environment that has no deploy token, which is there
-# before (family-identity-prod-environments.tf). The role comes with the key, so it's off until then.
+# before (family-prod-environments.tf). The role comes with the key, so it's off until then.
 locals {
   family_recovery_key_ready_prod = {
     for env, key in module.family_recovery_key_prod : env => "arn:aws:ssm:${local.family_primary_region}:${module.family_backup_account.account_id}:parameter/family/family-prod-recovery/ready"
   }
-}
-
-locals {
-  family_identity_prod_look = one([for kind, made in github_repository_environment.family_identity_prod : made.environment if kind == "look"])
 }
 
 resource "aws_iam_role" "family_recovery_key_ready_prod" {
@@ -104,13 +100,7 @@ resource "github_actions_environment_variable" "family_recovery_key_ready_prod" 
   provider      = github.dolphin_labs_ci
   for_each      = local.family_recovery_key_ready_prod
   repository    = local.dolphin_labs_ci_repository
-  environment   = coalesce(local.family_identity_prod_look, "none")
+  environment   = github_repository_environment.family_prod["family-identity-prod-look"].environment
   variable_name = "FAMILY_RECOVERY_STATEMENT_ROLE_ARN"
   value         = aws_iam_role.family_recovery_key_ready_prod[each.key].arn
-  lifecycle {
-    precondition {
-      condition     = local.family_identity_prod_environments
-      error_message = "Production's release has its environments first (family-identity-prod-environments.tf)."
-    }
-  }
 }

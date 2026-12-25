@@ -195,8 +195,8 @@ jobs:
           terraform -chdir=modules/family-recovery-key init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-recovery-key test -no-color
 
-      - name: "Family identity, production: two environments for main alone, and no deploy token where it is only looked at (offline)"
-        run: python3 -S -B scripts/test-family-identity-prod-environments.py
+      - name: "Family production's GitHub environments: main alone, empty, and no deploy token where it is only looked at (offline)"
+        run: python3 -S -B scripts/test-family-prod-environments.py
 
       - name: "Family identity mail: one call from one address, mocked plans (no credentials)"
         run: |
