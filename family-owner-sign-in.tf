@@ -62,14 +62,15 @@ locals {
     }
     # Two keys for the everyday sign-in. The spare one comes before the first household that isn't the owner's own: spare = 1, spare = [], by the steps for mending.
     prod = {
-      enabled         = false
-      clean_device    = false
-      how_many        = { everyday = 2 }
-      keys            = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
-      any_level_until = null              # "2027-01-08T20:00:00Z"
-      uncertified     = []
-      rule_on         = false
-      attach          = false # true in the change that sets rule_on, and false again in the next
+      enabled               = false
+      clean_device          = false
+      how_many              = { everyday = 2 }
+      keys                  = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
+      any_level_until       = null              # "2027-01-08T20:00:00Z"
+      uncertified           = []
+      rule_on               = false
+      attach                = false # true in the change that sets rule_on, and false again in the next
+      rule_with_a_rehearsal = false # there is none in production
     }
   }
   # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
