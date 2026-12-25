@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import worker, { allowed, claimsHold, codeIn, ISSUER, ours, passHolds, whyNot } from '../family-test-inbox/inbox.mjs'
+import worker, { accessed, accessHolds, allowed, claimsHold, codeIn, ISSUER, ours, passHolds, wasDrawn, whyNot } from '../family-test-inbox/inbox.mjs'
 
 const env = () => {
   const kept = new Map()
@@ -290,6 +290,28 @@ describe('production’s: the code alone', () => {
     }
   })
 
+  it('answers as before beside the readable host, which it does not have', async () => {
+    const e = prod()
+    const real = globalThis.fetch
+    globalThis.fetch = get
+    try {
+      // the two audiences' forms, at production's host and at one of the readable host's name
+      for (const [aud, host] of [['aud-1', 'inbox.example.com'], [['aud-1'], 'inbox.example.com'], ['aud-1', 'read.example.com']]) {
+        await arrive(e, mail(), TO)
+        const headers = { 'cf-access-jwt-assertion': await pass({ aud }) }
+        const post = new Request(`https://${host}/message`, { method: 'POST', headers, body: JSON.stringify({ to: TO }) })
+        assert.equal((await worker.fetch(post, e)).status, 404)
+        const reply = await worker.fetch(new Request(`https://${host}/code?to=${encodeURIComponent(TO)}`, { headers }), e)
+        assert.equal(reply.headers.get('cache-control'), 'no-store')
+        assert.deepEqual((await reply.json()).codes.map((c) => c.code), ['12345678'])
+      }
+    } finally {
+      globalThis.fetch = real
+    }
+    const tf = readFileSync(new URL('../family-production-test-inbox.tf', import.meta.url), 'utf8')
+    assert.doesNotMatch(tf, /READ_HOST|ACCESS_TEAM|ACCESS_AUD/)
+  })
+
   it('asks no pass that was never named', () => {
     const now = Math.floor(Date.now() / 1000)
     assert.equal(passHolds(passClaims(), prod(), now), true)
@@ -326,6 +348,104 @@ describe('where production’s is', () => {
     assert.equal(resources.filter(([, type]) => type === 'cloudflare_zero_trust_access_policy').length, 1)
     assert.match(tf, /decision\s*=\s*"non_identity"/)
     assert.doesNotMatch(tf, /bypass|everyone|workers_stage_agents\b/)
+  })
+})
+
+describe('the readable host', () => {
+  const READ = { READ_HOST: 'read.example.com', ACCESS_TEAM: 'https://team.example.com', ACCESS_AUD: 'a'.repeat(64) }
+  const on = () => ({ ...env(), ...READ })
+  const drawn = `check+${'ab12'.repeat(8)}@family-test.example.com`
+  const now = () => Math.floor(Date.now() / 1000)
+  // as Access writes a service token's: the application as a text
+  const says = () => ({ iss: READ.ACCESS_TEAM, aud: READ.ACCESS_AUD, type: 'app', common_name: 'example.access', sub: '', exp: now() + 300 })
+  // `claims()` underneath would leave GitHub's in it
+  const access = async (changed = {}, key = github.privateKey) => {
+    const text = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ ...says(), ...changed })}`
+    const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(text))
+    return `${text}.${Buffer.from(signature).toString('base64url')}`
+  }
+  const ask = (e, headers, { host = READ.READ_HOST, path = '/message', method = 'POST', body = { to: drawn } } = {}) =>
+    worker.fetch(
+      new Request(`https://${host}${path}`, { method, headers, ...(method === 'POST' && { body: typeof body === 'string' ? body : JSON.stringify(body) }) }),
+      e, undefined, get)
+
+  it('gives a drawn address’s mail to the agents’ token, once', async () => {
+    const e = on()
+    await arrive(e, mail(), drawn)
+    const headers = { 'cf-access-jwt-assertion': await access() }
+    const { messages } = await (await ask(e, headers)).json()
+    assert.match(messages[0].raw, /code is 12345678/)
+    assert.equal(e.kept.size, 0)
+  })
+
+  it('takes the audience as a list of one too, and none where no application is named', async () => {
+    assert.equal(await accessed(await access({ aud: [READ.ACCESS_AUD] }), on(), get), true)
+    assert.equal(accessHolds({ ...says(), aud: undefined }, { ...on(), ACCESS_AUD: undefined }, now()), false)
+  })
+
+  it('asks Access itself for its keys', async () => {
+    let from
+    await accessed(await access(), on(), async (url) => ((from = url), Response.json(jwks)))
+    assert.equal(from, 'https://team.example.com/cdn-cgi/access/certs')
+  })
+
+  for (const [what, changed] of Object.entries({
+    issuer: { iss: 'https://other.example.com' },
+    audience: { aud: 'b'.repeat(64) },
+    'audience in a list': { aud: ['b'.repeat(64)] },
+    'second audience': { aud: [READ.ACCESS_AUD, 'b'.repeat(64)] },
+    'missing audience': { aud: undefined },
+    'person’s token': { common_name: undefined, email: 'somebody@example.com' },
+    'person’s address beside it': { email: 'somebody@example.com' },
+    'kind of token': { type: 'org' },
+    expiry: { exp: now() - 1 },
+    'missing expiry': { exp: undefined },
+    'token of tomorrow': { nbf: now() + 86_400 },
+  }))
+    it(`refuses a wrong ${what}`, async () => {
+      assert.equal(accessHolds({ ...says(), ...changed }, on(), now()), false)
+      assert.equal(await accessed(await access(changed), on(), get), false)
+    })
+
+  it('is empty for everybody else, and neither host takes the other’s way in', async () => {
+    const e = on()
+    await arrive(e, mail(), drawn)
+    await arrive(e, mail(), 'check+alice-x1@family-test.example.com')
+    const good = { 'cf-access-jwt-assertion': await access() }
+    const githubs = { authorization: `Bearer ${await token()}` }
+    for (const reply of [
+      await ask(e, {}),
+      await ask(e, githubs),
+      await ask(e, { 'cf-access-jwt-assertion': await token() }),
+      await ask(e, { 'cf-access-jwt-assertion': await access({}, stranger.privateKey) }),
+      await ask(e, good, { method: 'GET', path: `/message?to=${encodeURIComponent(drawn)}` }),
+      await ask(e, good, { path: '/message?x=1' }),
+      await ask(e, good, { path: '/' }),
+      // the deletion check's, one that wasn't drawn, and none
+      await ask(e, good, { body: { to: 'check+alice-x1@family-test.example.com' } }),
+      await ask(e, good, { body: { to: 'check@family-test.example.com' } }),
+      await ask(e, good, { body: { to: `${drawn}/` } }),
+      await ask(e, good, { body: {} }),
+      await ask(e, good, { body: 'null' }),
+      await ask(e, good, { body: 'no json' }),
+      await ask(e, good, { body: { to: drawn, more: 'x'.repeat(400) } }),
+      await ask({ ...e, OPEN: 'no' }, good),
+      // the other host doesn't get this way in, also where there is no readable one
+      await ask(e, good, { host: 'inbox.example.com' }),
+      await ask({ ...e, READ_HOST: '' }, good),
+    ]) {
+      assert.equal(reply.status, 404)
+      assert.equal(await reply.text(), '')
+    }
+    assert.equal(e.kept.size, 2)
+    assert.equal(wasDrawn(drawn.replace('@', '-second@'), e), true)
+  })
+
+  it('is behind Access before it is routed, for the agents’ token alone', () => {
+    const tf = readFileSync(new URL('../family-stage-test-inbox.tf', import.meta.url), 'utf8')
+    const block = (kind) => new RegExp(`^resource "${kind}" "family_stage_test_inbox_read" \\{\\n(.*?)^\\}`, 'ms').exec(tf)[1]
+    assert.deepEqual(block('cloudflare_zero_trust_access_application').match(/policy\.\w+\.id/g), ['policy.workers_stage_agents.id'])
+    assert.match(block('cloudflare_workers_custom_domain'), /depends_on = \[cloudflare_zero_trust_access_application\.family_stage_test_inbox_read\]/)
   })
 })
 
