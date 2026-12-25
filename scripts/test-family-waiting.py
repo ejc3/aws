@@ -30,7 +30,7 @@ OTHER_HOUR = DAILY.replace(hour=3)
 SITE = {"name": "staging", "job": True, "role": "example-role", "log": "/example/log", "alarms": ["x-not-answering", "x-unwell"]}
 MAILS = {"MailsOn": 1, "MailsNoContact": 0, "MailsLate": 0}
 LOCKS = {"LocksLacking": 0, "LocksWrong": 0, "LocksBack": 0}
-WELL = {**LOCKS, "EndingWaiting": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "EndingStopped": 0, "EndingLate": 0, "EndingUnreachedGone": 0, **MAILS}
+WELL = {**LOCKS, "EndingWaiting": 0, "EndingAgain": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "EndingStopped": 0, "EndingLate": 0, "EndingUnreachedGone": 0, **MAILS}
 UNKNOWN = "How many cases wait isn't known, and that doesn't mean none."
 
 
@@ -153,10 +153,11 @@ class WaitingTests(unittest.TestCase):
         # another one after the first was settled, on the same day; and one that stays is told once until the next day
         memory = Memory()
         self.assertEqual([bool(run({**WELL, "EndingAgain": again}, now=DAILY + hours(hour), memory=memory)[0]) for hour, again in ((1, 1), (2, 1), (3, 0), (4, 1), (5, 1))], [True, False, False, True, False])
-        self.assertEqual(run(memory=Memory()), ([], True), "before the directory says it, its absence is no fault")
-        # a number that is missing for a while doesn't count as none
-        memory = Memory()
-        self.assertEqual([bool(run({**WELL, **given}, now=DAILY + hours(hour), memory=memory)[0]) for hour, given in ((1, {"EndingAgain": 1}), (2, {}), (3, {"EndingAgain": 1}))], [True, False, False])
+        # a number that is missing for a while doesn't count as none: that it isn't known is told, and the same one again isn't news
+        memory, gone = Memory(), {k: v for k, v in WELL.items() if k != "EndingAgain"}
+        said = [run(given, now=DAILY + hours(hour), memory=memory)[0] for hour, given in ((1, {**WELL, "EndingAgain": 1}), (2, gone), (3, {**WELL, "EndingAgain": 1}))]
+        self.assertEqual([bool(one) for one in said], [True, True, False])
+        self.assertIn("was asked for again isn't known", said[1][0][1])
         said = run({**WELL, "EndingAgain": 1})[0][0][1]
         self.assertIn("carried out by itself, seven days after it was made at the earliest", said)
         self.assertIn("hold.mjs seen <what> <id>", said)
@@ -315,14 +316,14 @@ class WaitingTests(unittest.TestCase):
                 self.assertNotIn("deletion", sent[0][1])
 
     def test_the_line_as_the_directory_writes_it(self):
-        """Three lines that dolphin-labs' own test printed on 2026-12-25: all well, a mail that is late, and both switched off. The three numbers on the locks come with a later release, and are put in here."""
+        """Three lines that dolphin-labs' own test printed on 2026-12-25: all well, a mail that is late, and both switched off. The three numbers on the locks and EndingAgain come with a later release, and are put in here."""
         well, late, off = (
             '{"at":1798194819517,"g":1,"n":29,"confirmed":29,"waiting":0,"since":null,"setOwed":false,"ending":{"EndingRunSeconds":0,"EndingBroken":0,"EndingStopped":0,"EndingLate":0,"EndingWaiting":0,"EndingUnreachedCases":0,"EndingUnreachedGone":0,"MailsOn":1,"MailsNoContact":0,"MailsLate":0}}',
             '{"at":1798194819542,"g":1,"n":30,"confirmed":29,"waiting":1,"since":1798194819530,"setOwed":false,"ending":{"EndingRunSeconds":0,"EndingBroken":0,"EndingStopped":0,"EndingLate":0,"EndingWaiting":0,"EndingUnreachedCases":0,"EndingUnreachedGone":0,"MailsOn":1,"MailsNoContact":0,"MailsLate":1}}',
             '{"at":1798194818412,"g":1,"n":58,"confirmed":58,"waiting":0,"since":null,"setOwed":false,"ending":{"MailsOn":0}}')
         for number in ("LocksLacking", "LocksWrong", "LocksBack"):  # until that release a line without them is a fault: `line` waits for it
             self.assertIn("isn't known", run(there=Log(lines=[(1, well)]))[0][0][1])
-        well, late, off = (one.replace('"ending":{', '"ending":{"LocksLacking":0,"LocksWrong":0,"LocksBack":0,') for one in (well, late, off))
+        well, late, off = (one.replace('"ending":{', '"ending":{"LocksLacking":0,"LocksWrong":0,"LocksBack":0,').replace('"EndingWaiting":', '"EndingAgain":0,"EndingWaiting":') for one in (well, late, off))
         self.assertEqual(run(there=Log(lines=[(1, well)])), ([], True))
         self.assertEqual(run(there=Log(lines=[(1, off)]), sites=({**SITE, "job": False},)), ([], True))
         self.assertIn("isn't known", run(there=Log(lines=[(1, off)]))[0][0][1])

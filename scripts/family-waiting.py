@@ -28,7 +28,7 @@ WAITING, DAYS, RAN, MAILS = "EndingWaiting", "EndingDecideDays", "EndingRunSecon
 BROKEN, STOPPED, LATE, GONE = "EndingBroken", "EndingStopped", "EndingLate", "EndingUnreachedGone"
 HELD, MAILS_LATE = "MailsNoContact", "MailsLate"
 LACKING, WRONG, BACK = "LocksLacking", "LocksWrong", "LocksBack"
-AGAIN = "EndingAgain"  # asked for once more, after one of us had held it until it was called off. Back to 0 once one of us has said that they looked, or it's over. From dolphin-labs' release of 13 January 2027 on
+AGAIN = "EndingAgain"  # asked for once more, after one of us had held it until it was called off. Back to 0 once one of us has said that they looked, or it's over.
 ASKED, WOULD = "EndingAsked", "EndingWould"  # in place of all the job's own, as long as it is off: what it would carry out one day, and what of that is due
 # What else calls for a person: from which value on, and what is said then.
 OTHERS = {
@@ -45,6 +45,7 @@ OTHERS = {
 # There as long as the job is on, and as long as the mails are, so one that is missing is a fault. EndingDecideDays is missing if no case has a day.
 OF_THE_JOB = {
     WAITING: "How many cases wait for a person isn't known. That doesn't mean none.",
+    AGAIN: "Whether something that one of us had held was asked for again isn't known.",
     RAN: "Whether the job that carries out deletions still runs isn't known.",
     BROKEN: "Whether everything was deleted that was promised isn't known.",
     STOPPED: "Whether the job that carries out deletions has stopped isn't known.",
