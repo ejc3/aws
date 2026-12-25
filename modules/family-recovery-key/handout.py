@@ -226,7 +226,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
             "LOG_GROUP": settings["log_group"], "KEPT_DAYS": settings["kept_days"]}) is not True:
         raise Refused("the organization's rules do not hold: the change they refuse went through")
     # told before anything is written: a use that nobody hears of doesn't happen
-    clients.publish(f"Family recovery key ({settings['environment']}): the session is being handed out.\n"
+    clients.publish(f"{approver.headline(approval['environment']['S'], settings)}: the session is being handed out.\n"
                     f"environment: {approval['environment']['S']}\nrestore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
     write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end)
     name_ = f"approval-{number}"

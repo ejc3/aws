@@ -6477,6 +6477,9 @@ aws ecs execute-command --cluster family-stage-restores --task <task> --interact
 aws ecs stop-task --cluster family-stage-restores --task <task>
 ```
 
+**The first line of the first practice run: does a terminal attach?** The task runs without any Linux capability, and AWS puts the terminal's own
+program into it. If none attaches, stop there: nothing else is accepted before that.
+
 The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
 message. An exact revision is named: whoever names none gets the newest.
 

@@ -9,7 +9,9 @@
 #   family_rehearsal = { from = "<that day>", until = "<at most 28 days later>" }
 # and after the apply, before the directory's next deploy: scripts/family-rehearsal-check.py, with AWS's own simulator.
 # THE TRY: tried = true, once the place for restores and the recovery key are there (family-restore-tasks.tf, family-recovery-key.tf). It adds the rehearsal's own
-#   task, its records and what its sessions may. The owner gets a message for it, since the role that opens made-up things may do more from then on.
+#   task, its records and what its sessions may. Best while the recovery key's rules are off: with them on, both tried = true and tried = false take the three applies
+#   of family-recovery-key.tf, and a plan without them is refused. After it, scripts/family-rehearsal-check.py once more.
+#   The owner gets a message for it, since the role that opens made-up things may do more from then on.
 # OFF, in this order, each a change of its own:
 #   1. aws = "no-sign-in": the provider and the three roles go, so that nobody can sign in by that address any more
 #   2. the Worker, and then its address (dolphin-labs and its access here). There the environment comes out of the deploy's check too,

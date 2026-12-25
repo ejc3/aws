@@ -164,9 +164,11 @@ run "before_a_run_keys_the_log_sts_and_the_hand_out_are_reached_inside" {
   }
   assert {
     condition = (
-      aws_scheduler_schedule.endpoints_end[0].schedule_expression == "at(${trimsuffix(var.endpoints_until, "Z")})" &&
-      aws_scheduler_schedule.endpoints_end[0].target[0].arn == "arn:aws:scheduler:::aws-sdk:ec2:deleteVpcEndpoints" &&
-      toset(jsondecode(aws_scheduler_schedule.endpoints_end[0].target[0].input).VpcEndpointIds) == toset([for e in aws_vpc_endpoint.private : e.id]) &&
+      aws_scheduler_schedule.endpoints_end["end"].schedule_expression == "at(${trimsuffix(var.endpoints_until, "Z")})" &&
+      aws_scheduler_schedule.endpoints_end["again"].schedule_expression == "at(${trimsuffix(timeadd(var.endpoints_until, "30m"), "Z")})" &&
+      aws_scheduler_schedule.endpoints_end["again"].target[0].input == aws_scheduler_schedule.endpoints_end["end"].target[0].input &&
+      aws_scheduler_schedule.endpoints_end["end"].target[0].arn == "arn:aws:scheduler:::aws-sdk:ec2:deleteVpcEndpoints" &&
+      toset(jsondecode(aws_scheduler_schedule.endpoints_end["end"].target[0].input).VpcEndpointIds) == toset([for e in aws_vpc_endpoint.private : e.id]) &&
       jsondecode(aws_iam_role_policy.endpoints_end[0].policy).Statement[0].Action == "ec2:DeleteVpcEndpoints" && length(jsondecode(aws_iam_role_policy.endpoints_end[0].policy).Statement[0].Resource) == 4
     )
     error_message = "AWS deletes each of them at that time, and may delete nothing else."
@@ -215,7 +217,7 @@ run "a_rehearsal_has_a_task_of_its_own" {
     error_message = "Neither task reaches the other's records."
   }
   assert {
-    condition     = length(jsondecode(aws_scheduler_schedule.endpoints_end[0].target[0].input).VpcEndpointIds) == 5 && aws_vpc_endpoint.second_table[0].service_region == "us-west-2" && aws_vpc_endpoint.tables[0].vpc_endpoint_type == "Gateway"
+    condition     = length(jsondecode(aws_scheduler_schedule.endpoints_end["end"].target[0].input).VpcEndpointIds) == 5 && aws_vpc_endpoint.second_table[0].service_region == "us-west-2" && aws_vpc_endpoint.tables[0].vpc_endpoint_type == "Gateway"
     error_message = "The way to the second table ends with the others."
   }
   assert {

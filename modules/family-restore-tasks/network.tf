@@ -182,11 +182,12 @@ resource "aws_iam_role_policy" "endpoints_end" {
   })
 }
 
+# Twice, half an hour apart: AWS says "done" also when it could not delete one of them, and only lists it. The second time finds nothing, which harms nothing.
 resource "aws_scheduler_schedule" "endpoints_end" {
-  count                        = local.endpoints_on ? 1 : 0
-  name                         = "${var.name}-restore-endpoints-end"
+  for_each                     = local.endpoints_on ? { end = "0m", again = "30m" } : {}
+  name                         = "${var.name}-restore-endpoints-${each.key}"
   description                  = "Deletes the restores' private endpoints, which are charged by the hour."
-  schedule_expression          = "at(${trimsuffix(var.endpoints_until, "Z")})"
+  schedule_expression          = "at(${trimsuffix(timeadd(var.endpoints_until, each.value), "Z")})"
   schedule_expression_timezone = "UTC"
   flexible_time_window {
     mode = "OFF"

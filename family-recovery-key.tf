@@ -24,7 +24,9 @@ locals {
       enabled   = false
       practised = null # { on = "2027-01-05", in = "#1234" }
       rules_on  = false
-      lifted    = null # "#1234", only while the rules are off for a reviewed change
+      # Whether a rehearsal is tried (family-rehearsal.tf, tried) at the time the rules go on. What it adds is under the rules then, and a plan that changes only one of the two is refused.
+      rules_with_a_rehearsal = false
+      lifted                 = null # "#1234", only while the rules are off for a reviewed change
     }
   }
 }
@@ -48,6 +50,10 @@ resource "terraform_data" "family_recovery_key_gate" {
     precondition {
       condition     = !each.value.enabled || local.family_recovery_key_restores[each.key] != null
       error_message = "Not before there is a place where a restore runs (modules/family-restore-tasks)."
+    }
+    precondition {
+      condition     = !each.value.rules_on || each.value.rules_with_a_rehearsal == contains(keys(local.family_rehearsal_tried), each.key)
+      error_message = "While the rules are on, nothing of a rehearsal comes or goes in the recovery key: the rules refuse it, in the middle of the apply. Three applies, as above: rules off, then tried, then rules on with rules_with_a_rehearsal."
     }
     precondition {
       condition     = !each.value.rules_on || (each.value.enabled && each.value.practised != null)

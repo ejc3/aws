@@ -56,7 +56,7 @@ def things(aws):
             its = [name.removeprefix(f"alias/{OURS}") for name in names.get(key["KeyId"], []) if name.startswith(f"alias/{OURS}")]
             found.append((f"key {its[0]}" if its else "key", key["KeyArn"], bool(its)))
     for bucket in aws("s3", REGIONS[0]).list_buckets()["Buckets"]:
-        arn, ours = f"arn:aws:s3:::{bucket['Name']}", bucket["Name"].startswith(OURS)
+        arn, ours = f"arn:aws:s3:::{bucket['Name']}", bucket["Name"].startswith(f"{OURS}copies-")  # not the records of a try: none of the three roles has a right there
         found += [("bucket", arn, ours), ("object", f"{arn}/copies/x", ours), ("object", f"{arn}/x", ours)]
     for role in every(aws("iam", REGIONS[0]), "list_roles", "Roles"):
         found.append(("role", role["Arn"], role["RoleName"].startswith(OURS)))

@@ -534,7 +534,7 @@ class Hold(unittest.TestCase):
                 "test_a_definition_that_is_not_the_reviewed_one_is_refused", "test_the_request_has_to_be_among_what_was_signed", "test_the_real_caller_check_names_the_task",
                 "test_a_runner_s_role_that_somebody_else_may_take_is_found", "test_whoever_else_gets_the_codes_or_writes_there_is_found", "test_a_code_that_comes_after_its_end_is_not_shown")
     TOLD = "test_the_restore_s_role_and_what_guards_the_copies"
-    OFF = {"enabled": False, "practised": None, "rules_on": False, "lifted": None}
+    OFF = {"enabled": False, "practised": None, "rules_on": False, "rules_with_a_rehearsal": False, "lifted": None}
     PRACTISED = {"on": "2026-12-24", "in": "#1234"}
 
     @staticmethod
@@ -593,8 +593,8 @@ class Hold(unittest.TestCase):
         says += [] if calls == len(settings) else [f"the module is called {calls} times for {len(settings)} environments"]
         for env, key in settings.items():
             practised = key.get("practised")
-            if set(key) != set(cls.OFF) or not all(isinstance(key[k], bool) for k in ("enabled", "rules_on")):
-                says.append(f"{env}: not the four settings")
+            if set(key) != set(cls.OFF) or not all(isinstance(key[k], bool) for k in ("enabled", "rules_on", "rules_with_a_rehearsal")):
+                says.append(f"{env}: not the five settings")
                 continue
             if practised is not None:
                 good = isinstance(practised, dict) and set(practised) == {"on", "in"} and re.fullmatch(r"#\d{4,}", practised["in"])
@@ -619,6 +619,18 @@ class Hold(unittest.TestCase):
 
     def test_what_stands_there_may_be_applied(self):
         self.assertEqual(self.problems(ROOT), [])
+
+    def test_a_rehearsal_neither_comes_nor_goes_while_the_rules_are_on(self):
+        """The rules refuse what it changes, and an apply would stop half way. So the plan does."""
+        gate = (ROOT / "family-recovery-key.tf").read_text().split('resource "terraform_data" "family_recovery_key_gate"')[1]
+        condition, = re.findall(r"^\s+precondition \{\n\s+condition\s+= (.*rules_with_a_rehearsal.*)\n", gate, re.M)
+        for on, known, tried, good in ((False, False, True, True), (False, True, False, True), (True, False, False, True), (True, True, True, True), (True, False, True, False), (True, True, False, False)):
+            with tempfile.TemporaryDirectory(prefix="family-recovery-key-gate-") as tmp:
+                Path(tmp, "main.tf").write_text("locals {\n  family_recovery_key = { stage = { rules_on = %s, rules_with_a_rehearsal = %s } }\n  family_rehearsal_tried = %s\n}\n" % (
+                    json.dumps(on), json.dumps(known), '{ stage = "x" }' if tried else "{}")
+                    + "output \"good\" {\n  value = [for env, key in local.family_recovery_key : (" + condition.replace("each.value", "key").replace("each.key", "env") + ")][0]\n}\n")
+                ran = subprocess.run(["terraform", "plan", "-no-color", "-input=false"], capture_output=True, text=True, cwd=tmp, timeout=60)
+                self.assertIn(f"good = {json.dumps(good)}", ran.stdout, (on, known, tried, ran.stderr))
 
     def copy(self, tmp):
         root = Path(tmp)
@@ -742,7 +754,7 @@ class Hold(unittest.TestCase):
             places = re.search(r"^locals \{\n  family_recovery_key_restores .*\n\}\n", text, re.M)[0]
             self.assertIn("stage = null", places)
             # the rule on who may start a restore, as family-restore-rules.tf has it: not there, off, or on
-            starts = lambda what: "locals {\n  family_restores = { %s }\n}\n" % what
+            starts = lambda what: "locals {\n  family_restores = { %s }\n  family_rehearsal_tried = {}\n}\n" % what
             places += starts("")
             somewhere, open_caller = places.replace("null", '{ cluster = "x" }'), "raise Refused('not decided yet')"
             ruled, unruled = (somewhere.replace(starts(""), starts("stage = { rules_on = %s }" % on)) for on in ("true", "false"))

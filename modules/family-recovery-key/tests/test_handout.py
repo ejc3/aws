@@ -118,6 +118,7 @@ class HandOutTests(unittest.TestCase):
         settings = self.rehearse()
         code = self.account.approve(purpose="rehearsal", environment="rehearsal")
         self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
+        self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: approve this"))
         got = self.account.ask(code, purpose="rehearsal", settings=settings)
         self.assertEqual(got["status"], "ok")
         asked, = self.account.assumed
@@ -125,6 +126,7 @@ class HandOutTests(unittest.TestCase):
         self.assertIn("rehearsal", asked["Policy"])
         self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
         self.assertIn("\npurpose: rehearsal\n", self.account.messages[-1])
+        self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: the session"))
         self.assertEqual([one[0] for one in self.account.dynamodb.items["uses"] if one[0].startswith("restore#")], ["restore#rehearsal#rehearsal#r_example"])
 
     def test_the_rehearsals_task_gets_nothing_else(self):

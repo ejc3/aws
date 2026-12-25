@@ -386,6 +386,13 @@ class SimulatorTests(unittest.TestCase):
         account.second = Refusal("ThrottlingException")
         self.assertRaises(Refusal, self.check, account)
 
+    def test_the_records_of_a_try_are_not_theirs(self):
+        account, records = Account(self.roles), f"family-stage-rehearsal-records-{ACCOUNT}"
+        account.list_buckets = lambda: {"Buckets": [{"Name": one} for one in (BUCKET.rsplit(":", 1)[1], copies.BUCKET.rsplit(":", 1)[1], records)]}
+        self.assertEqual(self.check(account), [])
+        account.also = {("s3:PutObject", f"arn:aws:s3:::{records}/x")}
+        self.assertEqual(len([one for one in self.check(account) if records in one]), 3)
+
     def test_a_simulator_that_refuses_everything_proves_nothing(self):
         nothing = {name: {"Statement": []} for name in self.roles}
         self.assertEqual(len(self.check(Account(nothing))), 3)
