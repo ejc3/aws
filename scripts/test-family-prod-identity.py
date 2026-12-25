@@ -73,7 +73,6 @@ def depends(body):
 
 class Switches(unittest.TestCase):
     def test_all_are_off_and_each_needs_the_one_before(self):
-        self.assertRegex(variable("family_prod_identity_app_paths"), r"default\s+= \[\]\n")
         self.assertIn("!var.family_prod_identity_callers_enabled || var.family_prod_identity_address_enabled", variable("family_prod_identity_callers_enabled"))
         self.assertIn("length(var.family_prod_identity_app_paths) == 0 || var.family_prod_identity_address_enabled", variable("family_prod_identity_app_paths"))
         for name in ("family_prod_identity_enabled", "family_prod_identity_address_enabled", "family_prod_identity_callers_enabled"):
@@ -266,8 +265,14 @@ class AppPaths(unittest.TestCase):
     def test_only_what_the_owner_agreed_to_for_production_is_opened(self):
         app = block("cloudflare_zero_trust_access_application", "family_prod_identity_app")
         self.assertRegex(app, r"precondition \{\s+condition\s+= contains\(local\.family_prod_identity_agreed_paths, each\.value\)\n")
-        # empty until his yes: whoever fills it changes this line too
-        self.assertRegex(CODE, r"\n  family_prod_identity_agreed_paths = \[\]\n")
+        names = lambda text: [name.removeprefix("v1/app/") for name in re.findall(r'"([^"]+)"', text)]
+        start = "signin-nonce signin-code-ask signin-code-use signup refresh signout me tokens household-new household-family household-read keys".split()
+        self.assertEqual(names(re.search(r"default = \[\n(.*?)\n  \]\n", variable("family_prod_identity_app_paths"), re.S)[1]), start)
+        agreed = names(re.search(r"\n  family_prod_identity_agreed_paths = \[\n(.*?)\n  \]\n", CODE, re.S)[1])
+        self.assertEqual(agreed[:12], start)
+        self.assertEqual(len(set(agreed)), 31)
+        # what stays shut, whatever else opens
+        self.assertFalse({"signin-provider", "person-role", "notices", "invite-approve"} & set(agreed))
         self.assertNotIn("*", app)
 
 

@@ -2,7 +2,7 @@
 # `family-identity`, the token its releases deploy with, and later its address. dolphin-labs releases the Worker's code; this file
 # holds none. The GitHub environments are family-prod-environments.tf's. README.md, "Family production's key service", has the order.
 #
-# THREE SWITCHES and one list, all off. With all off, this file makes and reads nothing.
+# THREE SWITCHES and one list.
 #   family_prod_identity_enabled          the Worker `family-identity`, empty: no code, settings, bindings or routes, workers.dev and
 #                                         previews off. A deploy token for that one Worker. Both, with the account id, go to
 #                                         dolphin-labs' environments. And the empty secret for the spare key that signs copies.
@@ -14,7 +14,7 @@
 #                                         scripts/family-prod-directory-access.sh puts the server's into Family's production account,
 #                                         in constellation/prod/family-directory-access (Family's stack makes it), and the website's
 #                                         into its Worker, family-web.
-#   family_prod_identity_app_paths        the addresses under /v1/app/ that answer with no sign-in, for the phone app. Empty.
+#   family_prod_identity_app_paths        the addresses under /v1/app/ that answer with no sign-in, for the phone app and the website.
 #
 # The signing key is made by scripts/family-identity-prod-key.sh, and the app-token and copies keys by
 # scripts/family-identity-prod-secrets.sh, never by Terraform.
@@ -83,8 +83,12 @@ variable "family_prod_identity_callers_enabled" {
 }
 
 variable "family_prod_identity_app_paths" {
-  type        = list(string)
-  default     = []
+  type = list(string)
+  default = [
+    "v1/app/signin-nonce", "v1/app/signin-code-ask", "v1/app/signin-code-use", "v1/app/signup", "v1/app/refresh",
+    "v1/app/signout", "v1/app/me", "v1/app/tokens", "v1/app/household-new", "v1/app/household-family", "v1/app/household-read",
+    "v1/app/keys",
+  ]
   description = "Addresses of the identity service that answer with no sign-in, each under v1/app/ and named by itself (v1/app/example-name). Needs family_prod_identity_address_enabled."
   validation {
     condition     = alltrue([for path in var.family_prod_identity_app_paths : can(regex("^v1/app/[A-Za-z0-9_-]+$", path))])
@@ -153,9 +157,21 @@ locals {
     website = { token = "family-prod-website-directory", record = "workers-prod/family-web/terraform" }
   }
   family_prod_identity_callers_on = { for name, caller in local.family_prod_identity_callers : name => caller if var.family_prod_identity_callers_enabled }
-  # What the owner's yes covers for production: family_prod_identity_app_paths names nothing that is not here. None yet: his yes of
-  # 2026-12-23 and 2026-12-24 was for staging. Fill it in a reviewed change, with the day of his yes for these addresses.
-  family_prod_identity_agreed_paths = []
+  # What the owner's second yes to Family's production covers (dolphin-labs docs/family/PRODUCTION-YES.md, "The key service's addresses"; the
+  # yes itself is recorded on #1717). family_prod_identity_app_paths names nothing that is not here.
+  family_prod_identity_agreed_paths = [
+    # Open from the start: signing in, one's account, the household and its keys.
+    "v1/app/signin-nonce", "v1/app/signin-code-ask", "v1/app/signin-code-use", "v1/app/signup", "v1/app/refresh",
+    "v1/app/signout", "v1/app/me", "v1/app/tokens", "v1/app/household-new", "v1/app/household-family", "v1/app/household-read",
+    "v1/app/keys",
+    # Only once letting somebody in and taking somebody out have been tried on staging. person-remove comes with the others, never after them.
+    "v1/app/invite-send", "v1/app/invite-list", "v1/app/invite-accept", "v1/app/invite-let-in", "v1/app/invite-decline",
+    "v1/app/invite-cancel", "v1/app/household-leave", "v1/app/person-remove",
+    # Only with the screens' part. fresh-code-ask and stepup only once taking a parent out works.
+    "v1/app/screen-challenge", "v1/app/screen-start", "v1/app/screen-wait", "v1/app/screen-token", "v1/app/screen-end",
+    "v1/app/screen-claim", "v1/app/screen-confirm", "v1/app/screen-cancel", "v1/app/screen-unpair", "v1/app/fresh-code-ask",
+    "v1/app/stepup",
+  ]
 
   # The secret in Family's production account that the API server reads. Family's stack makes it, empty.
   family_prod_identity_server_secret = "constellation/prod/family-directory-access"
