@@ -376,6 +376,7 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
         ["us-west-1", "family-backup-dumps-444455556666-us-west-1"],
         ["us-west-2", "family-backup-dumps-444455556666-us-west-2"],
       ] &&
+      !contains(keys(aws_lambda_function.dump_expiry["watch"].environment[0].variables), "ACCEPTED_FROM") &&
       aws_lambda_function.dump_expiry["purge"].environment[0].variables.BUCKETS == aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS &&
       toset([for a in values(aws_cloudwatch_metric_alarm.dump_overdue) : a.dimensions.Bucket]) == toset([
         "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",

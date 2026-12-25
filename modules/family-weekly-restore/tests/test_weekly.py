@@ -31,6 +31,10 @@ ENDED = {
 }
 
 
+# As the program printed it, inside its image (dolphin-labs, apps/family/scripts/dump-image-test.sh).
+SAID = '{"family":"weekly-restore","ok":true,"tables":70,"rows":4,"households":1,"encrypted":0,"ageHours":0,"by":"f298ffb43e12","dumpBy":"f298ffb43e12"}'
+
+
 class Metrics:
     def __init__(self, *points):
         self.points = [{"Timestamp": NOW - timedelta(hours=h), "Sum": s} for h, s in points]
@@ -44,7 +48,7 @@ class Log:
     """The task's log, a page for each line: (hours ago, what the program said of the two)."""
 
     def __init__(self, *runs):
-        self.lines = [{"timestamp": int((NOW - timedelta(hours=h)).timestamp() * 1000), "message": json.dumps({"family": "weekly-restore", "ok": True, **({"programs": p} if p else {})})}
+        self.lines = [{"timestamp": int((NOW - timedelta(hours=h)).timestamp() * 1000), "message": SAID.replace('"dumpBy":"f298ffb43e12"', '"dumpBy":"0123456789ab"') if p == "differ" else SAID if p else SAID.replace(',"dumpBy":"f298ffb43e12"', "")}
                       for h, p in runs]
 
     def filter_log_events(self, logGroupName, filterPattern, startTime, nextToken="0"):

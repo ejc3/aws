@@ -119,7 +119,10 @@ resource "aws_lambda_function" "dump_expiry" {
   timeout          = each.value.timeout
   environment {
     # In this order: the first is the one that the nightly job writes to.
-    variables = { BUCKETS = jsonencode([for region in [var.primary_region, var.recovery_region] : [region, local.dump_buckets[region]]]) }
+    variables = merge(
+      { BUCKETS = jsonencode([for region in [var.primary_region, var.recovery_region] : [region, local.dump_buckets[region]]]) },
+      each.key == "watch" && var.dumps_accepted_from != null ? { ACCEPTED_FROM = var.dumps_accepted_from } : {},
+    )
   }
   depends_on = [aws_cloudwatch_log_group.dump_expiry, aws_iam_role_policy.dump_expiry]
 }
@@ -191,6 +194,16 @@ resource "aws_cloudwatch_metric_alarm" "dump_unwatched" {
   }
 }
 
+variable "dumps_accepted_from" {
+  type        = string
+  default     = null
+  description = "After family-backup-dump-hollow, once a person has found that the smaller database is right: the upload time from which dumps are compared (2027-01-31T12:00:00Z). Earlier ones no longer count."
+  validation {
+    condition     = var.dumps_accepted_from == null ? true : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", var.dumps_accepted_from))
+    error_message = "A time looks like 2027-01-31T12:00:00Z."
+  }
+}
+
 variable "dumps_expected" {
   type        = bool
   default     = false
@@ -215,10 +228,10 @@ resource "aws_cloudwatch_metric_alarm" "dump_missing" {
   alarm_actions       = [var.alarm_topic_arn]
 }
 
-# A whole copy of an emptied database, or of another one. It would pass every check of its own and push the good ones out in 21 days.
+# A whole copy of an emptied database, or of another one. It would pass every check of its own while the good ones end after 21 days.
 resource "aws_cloudwatch_metric_alarm" "dump_hollow" {
   alarm_name          = "family-backup-dump-hollow"
-  alarm_description   = "The newest dump of Family's database has far fewer rows than the one before, a household or a table fewer, or another ledger, or the two can't be compared. The log of family-backup-dump-watch says which. The older dumps are kept for 21 days from their upload: find out before they end. After a restore it is expected once."
+  alarm_description   = "The newest dump of Family's database has far fewer rows than one that is still kept, a household or a table fewer, a table that is empty now, or another ledger, or they can't be compared. The log of family-backup-dump-watch says which. The older dumps are kept for 21 days from their upload: find out before they end. It goes on until dumps_accepted_from says that the new level is right."
   namespace           = "Family/Backup"
   metric_name         = "HollowDump"
   dimensions          = { Bucket = local.dump_primary_bucket }

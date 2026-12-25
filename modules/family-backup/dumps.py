@@ -6,7 +6,7 @@ version by its id once its 21-day lock is over. `watch` is another function, wit
 list, and read the manifests: it counts those past their date. An alarm fires on one overdue dump, whichever of the two saw it, and
 another on the watcher's silence. It also says how old the newest finished dump is, so that a night without one is
 noticed here, where nothing that is wrong in the production account can hide it. And it compares the newest manifest with
-the one before: a whole copy of an emptied database, or of another one, is a good copy of nothing. A manifest has counts and
+every one that is still kept, so that a second bad night doesn't make the first one normal: a whole copy of an emptied database, or of another one, is a good copy of nothing. A manifest has counts and
 no row of anybody's; the dumps themselves are closed to it.
 """
 
@@ -23,6 +23,8 @@ OVERDUE = timedelta(days=22)
 UNFINISHED = timedelta(days=3)
 # From one night to the next a database keeps at least this much of its rows. What it ends by itself is far less than the rest.
 KEPT = 0.7
+# No household is without these. Others may well be empty one day: a list that was the only one, an undo that has ended.
+NEVER_EMPTY = ("households", "members", "logins", "household_people", "household_fences", "household_epochs", "boards")
 
 
 def versions(s3, bucket, prefix):
@@ -52,7 +54,7 @@ def finished(found):
 
 
 def hollow(new, old):
-    """What makes a dump look like one of an emptied database, or of another one, next to the dump before it. Kinds, never values.
+    """What makes a dump look like one of an emptied database, or of another one, next to an earlier one. Kinds, never values.
 
     The ledger's number may stay the same, as nothing may have been deleted since, but it never goes back."""
     why = []
@@ -61,6 +63,8 @@ def hollow(new, old):
         why.append("many rows fewer")
     if rows.get("households", 0) < before.get("households", 0):
         why.append("a household fewer")
+    if any(before.get(table) and not rows.get(table) for table in NEVER_EMPTY):
+        why.append("a table emptied")
     if set(before) - set(rows):
         why.append("a table fewer")
     now, then = new.get("ledger") or {}, old.get("ledger") or {}
@@ -96,9 +100,10 @@ def purge(buckets, now, report=lambda *_: None):
     return {"deleted": deleted}
 
 
-def watch(buckets, now, report):
+def watch(buckets, now, report, accepted=None):
     """Reports of each bucket what is past its date, the age of the newest finished dump, and that it looked. Of the first bucket, which
-    the other is a copy of, also whether the newest dump looks like one of an emptied database."""
+    the other is a copy of, also whether the newest dump looks like one of an emptied database, next to each that was uploaded
+    since `accepted`: until a person says that the new level is right, or the last good dump has ended."""
     problems = []
     for place, (s3, bucket) in enumerate(buckets):
         try:
@@ -113,10 +118,10 @@ def watch(buckets, now, report):
         made = newest(found)
         if made:  # with none there is nothing to say, and the alarm takes silence for a missing dump
             report(bucket, "NewestDumpHours", round((now - made).total_seconds() / 3600, 1))
-        if place == 0 and len(names := finished(found)) > 1:
+        if place == 0 and len(names := finished([v for v in found if accepted is None or v["LastModified"] >= accepted])) > 1:
             try:
-                new, old = (json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read()) for key in names[:2])
-                why = hollow(new, old)
+                new, *old = (json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read()) for key in names)
+                why = sorted({kind for one in old for kind in hollow(new, one)})
             except Exception as error:  # what can't be compared is no good copy either
                 why = [f"not compared ({type(error).__name__})"]
             if why:
@@ -151,4 +156,5 @@ def purge_handler(event, context):
 
 def watch_handler(event, context):
     now = datetime.now(timezone.utc)
-    watch(_buckets(), now, _report(now))
+    accepted = os.environ.get("ACCEPTED_FROM")
+    watch(_buckets(), now, _report(now), datetime.fromisoformat(accepted.replace("Z", "+00:00")) if accepted else None)

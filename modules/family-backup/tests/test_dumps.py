@@ -149,6 +149,19 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(hollow({**good, "ledger": {"last": 9, "lineage": "other"}}, order=order), 1)
             self.assertEqual(hollow({**good, "ledger": None}, order=order), 1)
             self.assertEqual(hollow({"no": "rows"}, order=order), 1)  # it can't be compared
+        # A table that no household is without, empty; and one that may well be.
+        many = {"rows": {**rows, "boards": 1, "lists": 1}, "ledger": good["ledger"]}
+        self.assertEqual(hollow({**many, "rows": {**many["rows"], "boards": 0}}, many), 1)
+        self.assertEqual(hollow({**many, "rows": {**many["rows"], "lists": 0}}, many), 0)
+        # A second bad night is no better for the first: it's compared with all that are kept, until somebody accepts the new level.
+        small = {**good, "rows": {**rows, "events": 10}}
+        nights = {"a": good, "b": small, "c": small}
+        names = {f"{n}{j}": f"dumps/{n}.{'json' if j else 'dump'}" for n in nights for j in ("", "j")}
+        ages = {f"{n}{j}": 3 - i for i, n in enumerate(nights) for j in ("", "j")}
+        bucket = S3("one", ages, elsewhere=names, manifests={f"dumps/{n}.json": m for n, m in nights.items()})
+        for accepted, says in ((None, 1), (NOW - timedelta(days=3), 1), (NOW - timedelta(days=2.5), 0)):
+            said, _ = reports(lambda *args: dumps.watch(*args, accepted=accepted), bucket)
+            self.assertEqual([value for _, name, value in said if name == "HollowDump"], [says], accepted)
         # One alone has nothing to be compared with.
         said, _ = reports(dumps.watch, S3("one", {"a.dump": 1, "a.json": 1}))
         self.assertNotIn("HollowDump", [name for _, name, _ in said])

@@ -2452,10 +2452,11 @@ when no run of the purge was clean for a day. A deleted row can be in a dump mad
 dump is gone about 29 days after they asked, and an alarm leaves about a week. An upload that never finished is no version, and
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
 
-**A whole copy of nothing.** `family-backup-dump-hollow` fires when the newest dump has less than 70 percent of the rows of the one before, a household or a
-table fewer, or another erasure ledger, when the ledger's number went back, or when the two can't be compared. Which it was stands in the log of
-`family-backup-dump-watch`. The good dumps are kept for 21 days from their upload, so there is that long to find out. After a restore of
-the database it's expected once.
+**A whole copy of nothing.** `family-backup-dump-hollow` compares the newest dump with every one that is still kept. It fires when the newest has less than 70 percent
+of the rows of any of them, a household or a table fewer, no row left in a table that no household is without, or another erasure ledger, when the
+ledger's number went back, or when they can't be compared. Which it was stands in the log of `family-backup-dump-watch`. The good dumps are kept for 21
+days from their upload, so there is that long to find out. It goes on through every further night. If the smaller database is right, such as after a restore,
+`family_backup_dumps_accepted_from` names the upload time from which dumps count.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
 then `scripts/family-alerts-secret.sh backup`. Dump storage cannot be switched on without them. The same switch gives
