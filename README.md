@@ -2438,6 +2438,14 @@ Secrets Manager, and that change is made before step 1. Until then another accou
 Each service token lasts a year, and the deploy token ends on the date in the file (every plan warns in its last 60 days). Replace one, or the deploy token, with `terraform apply -replace=...` (the file names the
 addresses).
 
+**Who may sign in** is a list of addresses that the owner types: `scripts/family-identity-prod-names.sh`, on a jumpbox, in the
+applied checkout, once the first release has deployed code. It asks for the whole list on one line, separated by spaces, twice,
+and shows neither. It takes up to 20 addresses. Each one that production's account has not confirmed with Amazon gets Amazon's
+confirmation mail, and the script says how many are confirmed and how many were asked for. Then the list goes into the Worker's
+secret `SIGN_IN_NAMES`. To change the list, run it again and type the whole new one: it replaces the old one, and those not yet
+confirmed are asked again. The change takes effect within minutes, and the service's `/health` then says `named: N`. The script
+refuses while a release of the key service is running or queued; if it says to run it again, do so.
+
 **What can't be undone.**
 
 - The Worker's name. Another name is another Worker, and the key does not move to it.

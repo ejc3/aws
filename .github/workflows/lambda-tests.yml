@@ -145,6 +145,8 @@ jobs:
         run: python3 -S -B scripts/test-family-prod-change-watch.py
       - name: "Family production's key service: off by default, a deploy token for one Worker, the sign-in before the address, a signing key stored once and never shown (family-prod-identity.tf)"
         run: python3 -S -B scripts/test-family-prod-identity.py
+      - name: "Family production's sign-in addresses: typed twice and never shown, each confirmed with Amazon, then into the Worker's secret (scripts/family-identity-prod-names.sh)"
+        run: python3 -S -B scripts/test-family-identity-prod-names.py
       - name: "Family staging identity: all of its hostname behind Access but the two federation documents AWS reads, and a signing key made once and never shown (family-identity-stage.tf)"
         run: |
           python3 -S -B scripts/test-family-identity-stage.py
