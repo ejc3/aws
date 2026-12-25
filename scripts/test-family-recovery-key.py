@@ -612,7 +612,8 @@ class Hold(unittest.TestCase):
             Path(tmp, "main.tf").write_text(block)
             out = subprocess.run(["terraform", "console", "-no-color"], input="jsonencode(local.family_recovery_key)\n", capture_output=True, text=True, cwd=tmp, timeout=60)
         # anything that isn't written out there, such as a variable or a file, is no answer
-        return json.loads(json.loads(out.stdout.strip())) if out.returncode == 0 and "(known after" not in out.stdout else None
+        # The value is the first line. Once, on a machine with much to do, another line came after it.
+        return json.loads(json.loads(out.stdout.strip().splitlines()[0])) if out.returncode == 0 and "(known after" not in out.stdout else None
 
     @classmethod
     def problems(cls, root):

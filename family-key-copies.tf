@@ -7,12 +7,12 @@
 # backup account, as a second call with its names, once production's identity service has an issuer. That account then needs
 # a federation provider of its own; staging uses the key broker's, since an account has one provider for an issuer.
 #
-# ON for staging by family_key_copies_stage_enabled, and never off again: a locked copy stays its 10 days, and the bucket, the
+# OFF until family_key_copies_stage_enabled is true, and never off again after that: a locked copy stays its 10 days, and the bucket, the
 # log and the guard refuse deletion.
 
 variable "family_key_copies_stage_enabled" {
   type        = bool
-  default     = true # the owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13. About $6.50 a month for all of staging's key copies
+  default     = false # about $6.50 a month for all of staging's key copies, once on
   description = "Create the bucket, log and role for the copies of Family staging's keys."
 }
 
