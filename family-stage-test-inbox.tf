@@ -56,8 +56,8 @@ resource "cloudflare_workers_script" "family_stage_test_inbox" {
   observability = {
     enabled            = true
     head_sampling_rate = 1
-    logs               = { enabled = true, head_sampling_rate = 1, invocation_logs = false }
-    traces             = { enabled = false }
+    logs               = { enabled = true, head_sampling_rate = 1, invocation_logs = false, persist = true }
+    traces             = { enabled = false, head_sampling_rate = 1, persist = true }
   }
 
   bindings = concat(
