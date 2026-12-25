@@ -25,6 +25,12 @@ variable "admin_role_arn" {
   description = "The role that both providers apply as. Nobody else administers anything here."
 }
 
+variable "reader_role_arn" {
+  type        = string
+  default     = null
+  description = "A role that may ask both lock tables whether a row is there and when it was wiped, never for the lock in it. Its own policy has to allow it too."
+}
+
 variable "federation" {
   type        = object({ issuer_url = string, audience = string, subjects = object({ broker = string, copier = string }) })
   description = "The rehearsal directory's own issuer, and the two subjects that it signs for."

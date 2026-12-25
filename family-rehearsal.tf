@@ -87,12 +87,13 @@ module "family_rehearsal" {
     aws.first  = aws.family
     aws.second = aws.family_second
   }
-  name           = "family-stage"
-  account_id     = module.family_account.account_id
-  regions        = { first = var.aws_region, second = local.family_recovery_region }
-  admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
-  sign_in        = each.value.aws == "all"
-  copier_shut    = var.family_rehearsal_copier_shut
+  name            = "family-stage"
+  account_id      = module.family_account.account_id
+  regions         = { first = var.aws_region, second = local.family_recovery_region }
+  admin_role_arn  = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
+  sign_in         = each.value.aws == "all"
+  reader_role_arn = aws_iam_role.family_stage_read.arn
+  copier_shut     = var.family_rehearsal_copier_shut
   # dolphin-labs services/identity/wrangler.jsonc, env.rehearsal: the same values, changed in both places in one review.
   federation = {
     issuer_url = "https://${local.family_rehearsal_host}/aws-federation"
@@ -102,8 +103,9 @@ module "family_rehearsal" {
   depends_on = [module.family_account] # the rule on Regions admits the second table first
 }
 
-# While the rehearsal is there: the reading role of the owner's own machine (family-stage-operator-roles.tf) may read its minute's lines, which have numbers and no name. In a try somebody has to see within a quarter of an
-# hour which line was the last. Of staging's own copies it may read nothing.
+# While the rehearsal is there, the reading role of the owner's own machine (family-stage-operator-roles.tf) may read two things of it, and nothing of staging's own copies or locks:
+#   - the minute's lines, which have numbers and no name. In a try somebody has to see within a quarter of an hour which line was the last;
+#   - whether a lock's row is there and when it was wiped. The tables' own policy keeps the lock itself from it.
 resource "aws_iam_role_policy" "family_rehearsal_minutes" {
   provider = aws.family
   for_each = module.family_rehearsal
@@ -111,11 +113,18 @@ resource "aws_iam_role_policy" "family_rehearsal_minutes" {
   role     = aws_iam_role.family_stage_read.name
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["logs:FilterLogEvents", "logs:GetLogEvents"]
-      Resource = "arn:aws:logs:${var.aws_region}:${module.family_account.account_id}:log-group:${each.value.rehearsal.log_group}:*"
-    }]
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:FilterLogEvents", "logs:GetLogEvents"]
+        Resource = "arn:aws:logs:${var.aws_region}:${module.family_account.account_id}:log-group:${each.value.rehearsal.log_group}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "dynamodb:GetItem"
+        Resource = [for region in split(",", each.value.rehearsal.AWS_LOCKS_REGIONS) : "arn:aws:dynamodb:${region}:${module.family_account.account_id}:table/${each.value.rehearsal.AWS_LOCKS_TABLE}"]
+      },
+    ]
   })
 }
 

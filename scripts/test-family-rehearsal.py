@@ -39,6 +39,7 @@ PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/{HOST}/aws-federation"
 KEYS = {k: f"arn:aws:kms:us-west-1:{ACCOUNT}:key/{v}" for k, v in {"wrap": "mrk-" + "a" * 32, "find": "mrk-" + "b" * 32, "seal": "cccccccc-0000-4000-8000-cccccccccccc"}.items()}
 BROKER, LOCKS, COPIER = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-rehearsal-{r}" for r in ("key-broker", "key-locks", "copier"))
 MINE = [BROKER, LOCKS, COPIER]
+READER = f"arn:aws:iam::{ACCOUNT}:role/family-stage-read"  # the owner's machine
 TABLES = [f"arn:aws:dynamodb:{r}:{ACCOUNT}:table/family-stage-rehearsal-key-locks" for r in ("us-west-1", "us-west-2")]
 BUCKET = f"arn:aws:s3:::family-stage-rehearsal-copies-{ACCOUNT}"
 OBJECTS = [f"{BUCKET}/copies/g000001/set/x", f"{BUCKET}/deletions/20270105T101500Z/asked/group.g1/x"]
@@ -56,7 +57,7 @@ BUCKET_CALLS = ("s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketPolicy", 
 
 def render(shut=()):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-rehearsal/policies.tf").read_text(), re.M | re.S)[1]
-    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "regions": {"first": "us-west-1", "second": "us-west-2"},
+    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "reader_role_arn": READER, "regions": {"first": "us-west-1", "second": "us-west-2"},
               "federation": {"issuer_url": f"https://{HOST}/aws-federation", "audience": "sts.amazonaws.com",
                              "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}},
               "copier_shut": list(shut)}
@@ -76,6 +77,10 @@ def condition_holds(op, key, expected, request):
     if op in ("DateGreaterThanEquals", "DateLessThan"):  # all written the same way, to the second, in UTC
         have = request.get(key)
         return have is not None and (have >= expected if op == "DateGreaterThanEquals" else have < expected)
+    if op == "Null":
+        return (key not in request) == (expected == "true")
+    if op == "ForAnyValue:StringNotEquals":
+        return any(value not in expected for value in request.get(key, []))
     return known(op, key, expected, request)
 
 
@@ -121,7 +126,9 @@ class ReadingTests(unittest.TestCase):
         rule = re.search(r'^resource "aws_iam_role_policy" "family_rehearsal_minutes" \{\n(.*?)^\}', text, re.M | re.S)[1]
         self.assertIn("for_each = module.family_rehearsal\n", rule)
         self.assertIn("role     = aws_iam_role.family_stage_read.name\n", rule)
-        self.assertEqual(re.findall(r'"(\w+:\w+)"', rule), ["logs:FilterLogEvents", "logs:GetLogEvents"])
+        self.assertEqual(re.findall(r'"(\w+:\w+)"', rule), ["logs:FilterLogEvents", "logs:GetLogEvents", "dynamodb:GetItem"])
+        self.assertIn("table/${each.value.rehearsal.AWS_LOCKS_TABLE}", rule)
+        self.assertRegex(text, r"reader_role_arn\s+= aws_iam_role.family_stage_read.arn\n")
         self.assertEqual(re.findall(r"log-group:(.*?):\*", rule), ["${each.value.rehearsal.log_group}"])
         self.assertIn('log_group  = "/family/${local.prefix}-copies"', (ROOT / "modules/family-rehearsal/policies.tf").read_text())
 
@@ -215,6 +222,19 @@ class PolicyTests(unittest.TestCase):
                     for resource in resources:
                         self.assertEqual(self.bucket(who, one, resource), "NoGrant" if who in (ADMIN, COPIER) else "Deny", (who, one))
 
+    def test_the_reader_sees_whether_a_row_is_there_and_never_the_lock(self):
+        for policy, table in zip(self.r["tables"], TABLES):
+            ask = lambda who, action="dynamodb:GetItem", **extra: decide(policy, who, action, resource=table, extra=extra)
+            for names in (["id"], ["wipedAt"], ["id", "wipedAt"]):
+                self.assertEqual(ask(READER, **{"dynamodb:Attributes": names}), "NoGrant", names)  # not stopped: its own policy allows it
+                for who in EVERYONE:
+                    self.assertEqual(ask(who, **{"dynamodb:Attributes": names}), "NoGrant" if who == LOCKS else "Deny", who)
+            for names in (["lock"], ["id", "lock"], ["id", "wipedAt", "lock"]):
+                self.assertEqual(ask(READER, **{"dynamodb:Attributes": names}), "Deny", names)
+            self.assertEqual(ask(READER), "Deny", "a request that names nothing gets the whole row")
+            for action in ITEMS[1:]:
+                self.assertEqual(ask(READER, f"dynamodb:{action}", **{"dynamodb:Attributes": ["id"]}), "Deny", action)
+
     def test_staging_s_own_roles_have_no_right_to_them_either(self):
         for who, policy in ((copies.LOCKS, self.stage["locks"]["role_policy"]), (copies.COPIER, self.stage["copies"]["copier_policy"])):
             for action, resource in (("dynamodb:PutItem", TABLES[0]), ("dynamodb:GetItem", TABLES[1]), ("s3:PutObject", OBJECTS[0]), ("logs:PutLogEvents", STREAM)):
@@ -245,7 +265,7 @@ class WiringTests(unittest.TestCase):
         self.assertRegex(text, r'variable "family_rehearsal" \{\n\s+type .*\n\s+default\s+= null\n')
         self.assertIn('family_rehearsal_tables = var.family_rehearsal == null ? [] : ["family-stage-rehearsal-key-locks"]', text)
         self.assertIn('names = concat(["family-stage-key-locks"], local.family_rehearsal_tables)', account)
-        self.assertEqual(len(re.findall(r'for_each\s+= (?:local\.family_rehearsal_there|\{ for k, v in local\.family_rehearsal_there : k => v if v\.aws != "none" \})\n', text)),
+        self.assertEqual(len(re.findall(r'for_each\s+= (?:local\.family_rehearsal_there|module\.family_rehearsal|\{ for k, v in local\.family_rehearsal_there : k => v if v\.aws != "none" \})\n', text)),
                          len(re.findall(r'^(?:resource|module) "', text, re.M)))
         self.assertIn('values = [format("user:Purpose$%s", "family-stage-rehearsal")]', text)
 

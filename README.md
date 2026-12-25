@@ -6430,6 +6430,9 @@ stands for 28 days at most, and nothing in it lasts. The order for on and off is
 - **After the apply that switches it on,** before the directory's next deploy, on the jumpbox:
   `python3 scripts/family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"`. AWS's own simulator has to say that
   the three roles reach nothing else in the account. It changes nothing.
+- **While it is there,** the role `family-stage-read` may read its minute's lines (log group `/family/family-stage-rehearsal-copies`) and ask
+  both lock tables whether a row is there and when it was wiped. Each such request names what it wants
+  (`--projection-expression 'id, wipedAt'`): one that names nothing, or the lock itself, is refused by the tables.
 - **From its last day on** the owner gets a message daily that names what is still there. It deletes nothing.
 - **Cost:** about $3 for four weeks. A budget tells at $5 and at $10, some hours late, and stops nothing.
 

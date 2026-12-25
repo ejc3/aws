@@ -132,9 +132,37 @@ locals {
         Sid       = "NoLockToAnyoneElse"
         Effect    = "Deny"
         Principal = "*"
-        Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], var.reader_role_arn == null ? [] : [var.reader_role_arn]) } }
+      },
+      {
+        Sid       = "NoLockFromAnyoneElse"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:PutItem"
         Resource  = arn
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.key-locks } }
+      },
+      {
+        # The reader sees whether a row is there and when it was wiped, never the lock in it: it has to name what it asks for, and may name only these two.
+        Sid       = "AReaderNamesWhatItAsksFor"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.key-locks }, Null = { "dynamodb:Attributes" = "true" } }
+      },
+      {
+        Sid       = "AndNeverTheLock"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = {
+          ArnNotEquals                  = { "aws:PrincipalArn" = local.role_arns.key-locks }
+          "ForAnyValue:StringNotEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        }
       },
       {
         Sid       = "OneItemAtATimeAndNoHistory"
