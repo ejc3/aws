@@ -841,7 +841,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   And `sa`, `s` behind everything else (`AGENT_SIZE`), for dolphin-labs alone: the suites its agents ask for with a label
   on a pull request, instead of a box of their own (dolphin-labs #10528). At most 6 run at once (`AGENT_MAX_HOSTS`), and one
   starts only while the budget is not throttled and at or over the mark at which throttling ends (`resume_fraction`: $144 of
-  the dolphin group's $480). A running one is never stopped. Those that wait do so by design, so `OldestQueuedSeconds`,
+  the dolphin group's $480). GitHub's event only puts it on the list; the sweep launches it, once no other job is left
+  short of a machine. A running one is never stopped. Those that wait do so by design, so `OldestQueuedSeconds`,
   `WaitingWithRoomSeconds` and the alarms for a full pool leave them out; the log says why each waits.
   `dolphin-films` (a downstream of `dolphin-labs`), `dolphin-maps` and `dolphin-family` use the `dolphin` label too.
   With the Dolphin organization pool disabled, runners register per repo and hosts are counted by their `Repo` tag;

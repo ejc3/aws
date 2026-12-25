@@ -2794,15 +2794,54 @@ class OpenJobsTests(unittest.TestCase):
         self.assertEqual(self.queued(app, 7)["outcome"], "cap")
         self.assertEqual(self.jobs(app)["7"]["sent"], {"S": "0"})
 
-    def test_an_agents_job_that_waits_stays_on_the_list_and_rings_no_alarm(self):
+    AGENTS = ("self-hosted", "dolphin", "sa")
+
+    def test_an_agents_job_goes_on_the_list_and_only_the_sweep_launches_it(self):
+        app, ec2 = self.app()
+        self.assertEqual(self.queued(app, 7, self.AGENTS)["outcome"], "in line")
+        self.queued(app, 7, self.AGENTS)   # the event came twice
+        self.assertEqual((ec2.launched, self.jobs(app)["7"]["sent"]), ([], {"S": "0"}))
+        self.assertEqual(self.sweep(app)[0], ["7"])
+
+    def test_an_agents_job_waits_while_any_other_job_is_short_of_a_machine(self):
+        app, ec2 = self.app(max_hosts=1)
+        self.entry(app, 1, size="lq", again=self.T0 + 25)   # refused a moment ago: it may not be tried yet
+        self.entry(app, 7, size="sa", age=900)
+        self.assertEqual(self.sweep(app)[0][:1], [], "the one place is kept for it")
+        app, ec2 = self.app(max_hosts=2)
+        self.entry(app, 1, size="lq", again=self.T0 + 25)
+        self.entry(app, 7, size="sa", age=900)
+        self.assertEqual(self.sweep(app)[0][:1], ["7"], "with room for both it goes")
+        app, ec2 = self.app(max_hosts=20)
+        repos = app.config()[0]
+        repos[DOLPHIN]["max_vcpus"] = 24                     # room for an `sa` and not for the `lq`
+        large, agents = self.entry(app, 1, size="lq"), self.entry(app, 7, size="sa", age=900)
+        self.assertEqual(app.with_room(repos, app.read_open(repos), [], [large, agents]), [], "a large one is not overtaken")
+
+    def test_a_machine_taken_by_another_job_is_never_replaced_for_an_agents_job_first(self):
+        app, ec2 = self.app(max_hosts=2)
+        self.host(ec2, "i-1", 7, size="sa")
+        self.entry(app, 7, size="sa", tries=1, sent=self.T0 - 120)
+        self.entry(app, 1, size="lq", again=self.T0 + 25)
+        self.started(app, 8, "i-1")
+        self.assertEqual(ec2.launched, [], "the sweep sees to both, in their order")
+
+    def test_an_agents_job_that_waits_for_long_rings_no_alarm(self):
+        """Six run for a while, and the seventh has waited three quarters of an hour."""
         app, ec2 = self.app(max_hosts=20)
         for n in range(1, 7):
-            self.host(ec2, f"i-{n}", n, size="sa")
-        self.assertEqual(self.queued(app, 7, ("self-hosted", "dolphin", "sa"))["outcome"], "agent cap")
-        self.assertEqual(self.jobs(app)["7"]["sent"], {"S": "0"}, "it takes no room from others while it waits")
-        app.fake_cloudwatch.metrics.clear()
+            self.host(ec2, f"i-{n}", n, age_min=30, size="sa")
+        self.entry(app, 7, size="sa", age=2700, tries=2)
         self.assertEqual(self.sweep(app)[0], [])
         self.assertEqual(self.metric(app, "WaitingWithRoomSeconds"), [0])
+        self.assertEqual(self.metric(app, "PollerQueuedUnlaunched"), [0])
+        app.fake_cloudwatch.metrics.clear()
+        app.handler({"reconcile": True}, None)
+        self.assertEqual(self.metric(app, "OldestQueuedSeconds"), [0])
+        self.entry(app, 8, size="s", age=2700)
+        app.fake_cloudwatch.metrics.clear()
+        app.handler({"reconcile": True}, None)
+        self.assertGreaterEqual(self.metric(app, "OldestQueuedSeconds")[0], 2700, "any other job still counts")
 
     def test_the_events_may_come_in_the_wrong_order_or_twice(self):
         app, ec2 = self.app()
@@ -5353,6 +5392,28 @@ class AgentLaneTests(unittest.TestCase):
         ec2.instances += aged(DOLPHIN, ["sa"] * 5, 5)
         self.assertTrue(app.claim(DOLPHIN, "106", 8, agent=True))
         self.assertEqual(self.ensure(app, repos, 107)[0], "agent cap")
+
+    def test_one_that_waits_does_not_hold_the_reconciles_cursor(self):
+        app, ec2, repos = self.app()
+        kept = []
+        app.save_scan_cursor = lambda repo, cursor: kept.append(cursor)
+        for size, held in (("sa", False), ("s", True)):
+            scanned = {"read": {}, "ages": {"1": 9000.0}, "runs": {"1": ("queued", (1, 1))}, "done": {"queued": [(1, 1), (2, 2)], "in_progress": []},
+                       "ended": {"queued": False, "in_progress": True}}
+            result = {}
+            app.record_scan(DOLPHIN, repos[DOLPHIN], scanned, [("1", size)], {"1": "agent cap" if size == "sa" else "cap"}, [], frozenset(), result)
+            self.assertEqual(kept[-1].get("queued") == (2, 2) if kept else False, not held, size)
+            self.assertEqual(result["oldest_queued_s"], 9000 if held else 0, size)
+            kept.clear()
+
+    def test_asking_never_throttles_the_others(self):
+        app, ec2, repos = self.app(level=100.0)
+        seen = []
+        real = app.update_bucket
+        app.update_bucket = lambda group, repos, listed, extra=0.0, at=None: seen.append(extra) or real(group, repos, listed, extra, at=at)
+        self.ensure(app, repos, 1), self.ensure(app, repos, 2, "s")
+        self.assertEqual(seen[0], 0.0)
+        self.assertGreater(seen[1], 0.0)
 
     def test_it_starts_only_from_the_mark_and_never_while_throttled(self):
         for level, throttled, starts in ((self.MARK - 1, False, False), (self.MARK + 1, False, True)):

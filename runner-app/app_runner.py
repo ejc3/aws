@@ -92,7 +92,8 @@ SMALL_FIRST_SIZE = 'sp'
 # And `s` behind everything else, for dolphin-labs alone: the suites its agents ask for with a label on a pull request
 # (dolphin-labs #10528). They must never hold up a landing or spend what the batches need, so at most AGENT_MAX_HOSTS run
 # at once, and one starts only while the budget is not throttled and at or over the mark at which throttling ends
-# (resume_fraction: $144 of the dolphin group's $480). Those that wait do so by design: no alarm counts them.
+# (resume_fraction: $144 of the dolphin group's $480). GitHub's event only puts one on the list: the sweep (or the tick)
+# launches it, once no other job is left short of a machine. Those that wait do so by design: no alarm counts them.
 AGENT_SIZE = 'sa'
 AGENT_MAX_HOSTS = 6
 # Cross-Lambda mutex key in CLAIMS_TABLE for the single production lane: prevents a delivery
@@ -2217,7 +2218,8 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
         ids = {i['InstanceId'] for i in group_listed}
         try:
             state = update_bucket(budget, repos, group_listed + [i for i in live if i['InstanceId'] not in ids],
-                                  size_rate(cfg, size) + pending_rate(budget, repos, claims, group_listed + live), at=listed_at)
+                                  # An agents' job never changes the mode the others get, not even by asking.
+                                  (0.0 if size == AGENT_SIZE else size_rate(cfg, size)) + pending_rate(budget, repos, claims, group_listed + live), at=listed_at)
         except BucketBusy as conflict:
             print(f'{repo}: {conflict}; job {job_id} waits for the next round')
             return 'deferred', None, None
@@ -2671,7 +2673,9 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     (next_cursor); one that failed or raised does not, so a job no pool can ever serve cannot stop the scan for good.
     The cursor write is skipped once the repo's turn is over (save_scan_cursor), and the next round then re-reads from
     where this one started."""
-    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'agent cap', 'deferred', 'host taken')})
+    # An agents' job may wait for hours by design: it holds nothing up.
+    agents = {job for job, size in jobs if size == AGENT_SIZE}
+    cursor = next_cursor(scanned, {job for job, _ in jobs if job not in agents and outcome_of.get(job) in (None, 'cap', 'kvm cap', 'agent cap', 'deferred', 'host taken')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
     save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
@@ -2682,7 +2686,6 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     # finished it, which ensure_runner found 'not queued' in GitHub's own record.
     covered = {tag(i, 'JobId') for i in live if i['InstanceId'] not in busy}
     result['label'] = cfg['label']
-    agents = {job for job, size in jobs if size == AGENT_SIZE}
     result['oldest_queued_s'] = int(max([age for job, age in scanned['ages'].items()
                                          if job not in covered and job not in agents and outcome_of.get(job) != 'not queued'], default=0))
     at_cap = 'cap' in outcome_of.values()
@@ -3198,6 +3201,10 @@ def handle(event, context):
         if action == 'retry':
             job = event['job']
             return deliver_open(repo, cfg, subnets, job, frozenset(event['busy']))
+        if size == AGENT_SIZE:   # never from its event, which knows nothing of the jobs before it
+            if listening():
+                save_entry(new_entry(repo, job['id'], size, (event.get('delivery') or {}).get('received_at')), new=True)
+            return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': 'in line'}
         if listening():
             # Its wait starts when the front got the event: an approval may have held it for days after `created_at`, and
             # this delivery may have waited in Lambda's queue.
@@ -3864,15 +3871,32 @@ def with_room(repos, book, hosts, jobs, later=()):
         return room, full, budget_holds
 
     fits = []
-    for e in jobs:
-        room, _, budget_holds = room_for(e, used)
-        if room:
-            for counter in (used,) if e['failures'] else (used, real):
-                count(counter, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
-            fits.append(e)
-        elif budget_holds:
-            group, age = repos[e['repo']]['budget_group'], (e['born'], int(e['id']))
-            blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
+
+    def fill(entries):
+        for e in entries:
+            room, _, budget_holds = room_for(e, used)
+            if room:
+                for counter in (used,) if e['failures'] else (used, real):
+                    count(counter, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
+                fits.append(e)
+            elif budget_holds:
+                group, age = repos[e['repo']]['budget_group'], (e['born'], int(e['id']))
+                blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
+
+    def others_served():
+        """Whether every other job that is short of a machine has room, one that may not be tried yet included. That room is
+        then taken, so an agents' job gets what is left."""
+        for e in [*jobs, *later]:
+            if e['size'] not in LANES and not any(e is f for f in fits):
+                if not room_for(e, used)[0]:
+                    return False
+                count(used, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
+        return True
+
+    fill(e for e in jobs if e['size'] != AGENT_SIZE)
+    agents = [e for e in jobs if e['size'] == AGENT_SIZE]
+    if agents and others_served():
+        fill(agents)
     sent = {id(e) for e in fits}
     for e in [e for e in [*jobs, *later] if id(e) not in sent]:
         room, full, _ = room_for(e, real)
@@ -3930,7 +3954,7 @@ def job_started(repos, subnets, repo, job):
     if not note_taken(book, [h for h in hosts if h['InstanceId'] == host]):   # its own, or this event came before
         return {'repo': repo, 'job': job['id'], 'started': host}
     print(f"{repo}: job {job['id']} started on {host}, launched for another job")
-    jobs = [e for e in short_of_hosts(repos, book, hosts) if ready(e, book, hosts)]
+    jobs = [e for e in short_of_hosts(repos, book, hosts) if ready(e, book, hosts) and e['size'] != AGENT_SIZE]
     for entry in with_room(repos, book, hosts, jobs)[:1]:
         entry['sent'] = int(now().timestamp())
         save_entry(entry)
@@ -3949,7 +3973,7 @@ def confirm_open(repos, book, calls):
         if held:
             owners.add((held['repo']['S'], held['job']['S']))
     old = sorted((e for key, e in book['jobs'].items() if t - e['seen'] >= (FAILED_SECONDS if key in owners else CONFIRM_SECONDS)),
-                 key=lambda e: ((e['repo'], e['id']) not in owners, max(e['seen'], e['asked'])))
+                 key=lambda e: ((e['repo'], e['id']) not in owners, e['size'] == AGENT_SIZE, max(e['seen'], e['asked'])))
     tokens = {}
     for repo in sorted({e['repo'] for e in old}):
         try:
@@ -4047,7 +4071,7 @@ def publish_open(repos, book, short, sent, calls):
     # More than one try lately that ended without a launch (every pool refused, it raised, it ran out of time at the decision
     # lock, the budget's bucket was busy, no token), or more than one machine that found no job. Not a job that only waits for room.
     unlaunched = [e for e in book['jobs'].values() if (e['failures'] > 1 and t - e['failed'] < CONFIRM_SECONDS) or (
-        e['tries'] > 1 and e in short and t - last_full(book, e['repo'], repos[e['repo']], e['size']) >= 90)]
+        e['tries'] > 1 and e in short and e['size'] != AGENT_SIZE and t - last_full(book, e['repo'], repos[e['repo']], e['size']) >= 90)]
     data = [{'MetricName': 'PollerTicks', 'Value': 1, 'Unit': 'Count'}]
     for label in sorted({cfg['label'] for cfg in repos.values()}):
         seconds, job = waits.get(label, (0, ''))
@@ -4207,7 +4231,7 @@ def reconcile_open(repo, cfg, pat, result):
         e['sent'] = 0
     waits = [(t - e['created'], e['size'], t - last_full(book, repo, cfg, e['size']) < 150) for e in short_of_hosts(repos, book, hosts) if e['repo'] == repo]
     result['label'] = cfg['label']
-    result['oldest_queued_s'] = int(max([s for s, _, _ in waits], default=0))
+    result['oldest_queued_s'] = int(max([s for s, size, _ in waits if size != AGENT_SIZE], default=0))
     result['oldest_uncapped_lq_s'] = int(max([s for s, size, full in waits if size == 'lq' and not full], default=0))
     reruns = reconcile_reruns(repo, cfg)
     if reruns:
