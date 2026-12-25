@@ -40,10 +40,25 @@ variable "alarm_topic_arn" {
 
 variable "release_environment" {
   type        = string
-  description = "The GitHub environment of the workflow that brings the program here (modules/family-dump-image)."
+  default     = null
+  description = "The GitHub environment of the workflow that brings the program here (modules/family-dump-image). Null while it is brought by hand (`program`)."
+}
+
+variable "program" {
+  type = object({
+    repository_arn = string
+    repository_url = string
+    digest         = string
+  })
+  default     = null
+  description = "While no workflow brings it: the image that production's own copy is made with, by its digest, pulled from production's repository. dolphin-labs' stack lets this account do that (apps/family/infra/modules/app/dump.tf)."
   validation {
-    condition     = var.release_environment != null
-    error_message = "Turn on family_prod_dump_image_enabled first: the program comes from there."
+    condition     = (var.program == null) != (var.release_environment == null)
+    error_message = "One of the two brings the program: `program`, or `release_environment` once family_prod_dump_image_enabled is on."
+  }
+  validation {
+    condition     = var.program == null ? true : can(regex("^sha256:[0-9a-f]{64}$", var.program.digest))
+    error_message = "program.digest is sha256: and 64 hex digits, never a tag: it is what publish-dump-image.sh printed."
   }
 }
 
@@ -53,15 +68,5 @@ variable "disk_gib" {
   validation {
     condition     = var.disk_gib == floor(var.disk_gib) && var.disk_gib >= 21 && var.disk_gib <= 200
     error_message = "Fargate gives a task from 21 to 200 GiB, in whole ones."
-  }
-}
-
-variable "empty_until" {
-  type        = string
-  default     = null
-  description = "Until this day (YYYY-MM-DD) a copy without any household may pass: before the first household there is nothing in it. The program ignores a day more than 90 days ahead."
-  validation {
-    condition     = var.empty_until == null ? true : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}$", var.empty_until)) && can(timeadd("${var.empty_until}T00:00:00Z", "0h"))
-    error_message = "A day, as YYYY-MM-DD, or null."
   }
 }
