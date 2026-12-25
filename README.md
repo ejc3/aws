@@ -812,6 +812,23 @@ it back. The first switch stays on once the Worker is bound to the KV namespace 
 `terraform apply -replace='random_password.lights_mcp_prod_service[0]'`, then load `lights-mcp` and `lights` with
 `scripts/workers-prod-secrets.sh`; agents get errors between the two.
 
+### Lights package tracking: one site at a time
+
+The 17TRACK key (`lights/tracking-api-key`) goes to one of Lights' two sites, never both: the service has one webhook, and one
+site's deletion would delete the other's parcels. `scripts/lights-tracking-site.txt` says which, `staging` or `production`.
+`scripts/workers-stage-secrets.sh lights` and `scripts/workers-prod-secrets.sh lights` read it, refuse to load if it says
+anything else, and give the key only to that site.
+
+Move tracking to production at the public launch, not before, in this order:
+
+1. Change `scripts/lights-tracking-site.txt` to `production` by pull request.
+2. Delete the name from staging, which no load does: `wrangler secret delete LIGHTS_TRACKING_API_KEY --name lights-stage`, with
+   the wrangler version, account id and token that `scripts/workers-stage-secrets.sh` uses.
+3. After the site's deploy has finished, run `scripts/workers-prod-secrets.sh lights`.
+4. In 17TRACK's dashboard, point the webhook at `https://lights.dolphin-labs.dev/api/v1/track/hook`.
+5. Check `/api/health` on both sites: tracking is on in production and off in staging.
+6. Send one test update from the dashboard and see that production receives it.
+
 ### Family production sign-in email
 
 A1 owns the `family-prod` account. A4 provisions its SES sending identity in
