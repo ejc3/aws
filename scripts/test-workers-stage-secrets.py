@@ -8,6 +8,7 @@ container, workers-stage/dolphin-labs/terraform (dolphin-labs-stage-fantasy.tf),
 hostname-level Access application's aud."""
 import json
 import os
+import shutil
 import re
 import stat
 import subprocess
@@ -165,6 +166,13 @@ class LoaderTests(unittest.TestCase):
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
         self.log, self.stdin, self.env = self.tmp / "npx.log", self.tmp / "npx.stdin", self.tmp / "npx.env"
         self.aws_log = self.tmp / "aws.log"
+        # The loader reads the site file beside itself: run a copy, so these tests say which site holds tracking.
+        scripts = self.tmp / "scripts"
+        scripts.mkdir()
+        for name in (SCRIPT.name, "lights-apple-key.py"):
+            shutil.copy(SCRIPT.parent / name, scripts / name)
+        self.script, self.site_file = scripts / SCRIPT.name, scripts / "lights-tracking-site.txt"
+        self.site_file.write_text("staging\n")
 
     MANAGED = {"MODERATION_AWS_ACCESS_KEY_ID": "AKIAFAKEMODERATION01", "MODERATION_AWS_SECRET_ACCESS_KEY": "moderation-secret-0123",
                "MODERATION_AWS_REGION": "us-west-1", "MODERATION_TEXT_REGION": "us-west-2"}
@@ -185,7 +193,7 @@ class LoaderTests(unittest.TestCase):
                 env[name] = value
             else:
                 env.pop(name, None)
-        r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60)
+        r = subprocess.run(["bash", str(self.script), *args], capture_output=True, text=True, env=env, timeout=60)
         return r, r.stdout + r.stderr
 
     def test_it_loads_exactly_the_container_into_the_matching_worker(self):
@@ -593,8 +601,55 @@ class LoaderTests(unittest.TestCase):
         managed = {**self.LIGHTS, "LIGHTS_TRACKING_API_KEY": "from-terraform-0123"}
         r, out = self.run_loader("lights", managed_json=json.dumps(managed), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING="test-tracking-key-0123456789")
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("LIGHTS_TRACKING_API_KEY is in both", out)
+        self.assertIn("LIGHTS_TRACKING_API_KEY is in a container", out)
         self.assertFalse(self.log.exists())
+
+    def load_lights(self, managed=None, **extra):
+        self.log.unlink(missing_ok=True)
+        self.aws_log.unlink(missing_ok=True)
+        return self.run_loader("lights", managed_json=json.dumps(managed or self.LIGHTS),
+                               FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), **extra)
+
+    def test_a_site_file_that_names_neither_site_refuses_the_load(self):
+        for text in ("", "both\n", "Staging\n", " staging\n", "staging production\n", "staging\r\n", None):
+            with self.subTest(text=text):
+                if text is None:
+                    self.site_file.unlink()
+                else:
+                    self.site_file.write_bytes(text.encode())
+                r, out = self.load_lights(FAKE_TRACKING="test-tracking-key-0123456789")
+                self.assertEqual(r.returncode, 2, out)
+                self.assertIn("must say exactly staging or production", out)
+                self.assertFalse(self.aws_log.exists(), "nothing is read")
+                self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_when_production_holds_tracking_staging_never_reads_the_key(self):
+        self.site_file.write_text("production\n")
+        r, out = self.load_lights(FAKE_TRACKING="test-tracking-key-0123456789")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertFalse([c for c in self.aws_calls() if "tracking" in c])
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.LIGHTS, **self.BROWSERBASE})
+
+    def test_the_site_without_tracking_says_how_to_delete_the_name(self):
+        line = "wrangler secret delete LIGHTS_TRACKING_API_KEY --name lights-stage"
+        r, out = self.load_lights()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertNotIn("secret delete", out)
+        self.site_file.write_text("production\n")
+        r, out = self.load_lights()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(len([l for l in out.splitlines() if line in l]), 1, out)
+        self.assertNotIn("delete", self.log.read_text(), "the loader never deletes a name itself")
+
+    def test_the_site_without_tracking_refuses_the_name_from_a_container(self):
+        self.site_file.write_text("production\n")
+        r, out = self.load_lights(managed={**self.LIGHTS, "LIGHTS_TRACKING_API_KEY": "from-terraform-0123"})
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("LIGHTS_TRACKING_API_KEY is in a container", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_the_committed_site_file_names_one_site(self):
+        self.assertIn((SCRIPT.parent / "lights-tracking-site.txt").read_text(), ("staging\n", "production\n"))
 
 if __name__ == "__main__":
     unittest.main(buffer=True)
