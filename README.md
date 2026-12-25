@@ -2152,12 +2152,12 @@ soon as step 3 is checked.
 
 - **Switch:** `family_backup_storage_enabled`, with `family_backup_ledger_enabled` and `family_regional_rds_backup_enabled` still
   off. It needs step 2.
-- **The plan:** 42 to add: two buckets with a 21-day lock, a key with its replica, the copying between them, the purge, the watcher and
-  five alarms in the backup account, and in production one role for the job that writes.
+- **The plan:** 43 to add: two buckets with a 21-day lock, a key with its replica, the copying between them, the purge, the watcher and
+  six alarms in the backup account, and in production one role for the job that writes.
 - **It works when** the applying role sees both buckets with their lock, the key and the copying as declared, and the first messages have ended.
   Whether the job's role can write, and is refused the rest, shows only from its task: that is in step 13. Don't widen the role's trust
   to try it sooner.
-- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#8880, on in step 13. The alarm for a night without a dump
+- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#10546, on in step 13. The alarm for a night without a dump
   (#1538) comes on with the job's schedule: `family_backup_dumps_expected`, in that same step.
 - **Expect** up to three messages that nothing has looked yet. They end with the first runs, within 6 hours.
 - **Only the owner:** the yes.
