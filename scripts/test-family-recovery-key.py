@@ -681,12 +681,18 @@ class Hold(unittest.TestCase):
                 ran = subprocess.run(["terraform", "plan", "-no-color", "-input=false"], capture_output=True, text=True, cwd=tmp, timeout=60)
                 self.assertIn(f"good = {json.dumps(good)}", ran.stdout, (on, known, tried, ran.stderr))
 
+    def while_off(self):
+        """The file with the key off, from which each step is tried. What stands there today is asked by test_what_stands_there_may_be_applied."""
+        text, n = re.subn(r"(?m)^      enabled   = (?:true|false)\b.*$", "      enabled   = false", (ROOT / "family-recovery-key.tf").read_text())
+        self.assertEqual(n, 1)
+        return text
+
     def copy(self, tmp):
         root = Path(tmp)
         (root / "scripts").mkdir()
         shutil.copytree(ROOT / "modules/family-recovery-key", root / "modules/family-recovery-key", ignore=shutil.ignore_patterns(".terraform*"))
         shutil.copytree(ROOT / ".github/workflows", root / ".github/workflows")
-        shutil.copy(ROOT / "family-recovery-key.tf", root)
+        (root / "family-recovery-key.tf").write_text(self.while_off())
         for script in ("check", "say"):  # which the module's tests load
             shutil.copy(ROOT / f"scripts/family-recovery-key-{script}.py", root / "scripts")
         return root
@@ -707,8 +713,7 @@ class Hold(unittest.TestCase):
 
     def set(self, root, **settings):
         """The block with other values, as somebody would write them."""
-        file = root / "family-recovery-key.tf"
-        text = (ROOT / "family-recovery-key.tf").read_text()
+        file, text = root / "family-recovery-key.tf", self.while_off()
         for name, value in settings.items():
             text, n = re.subn(r"^(      %s\s+= )(?:true|false|null|\{.*\}|\"#\d+\")(.*)$" % name, lambda m: m[1] + (value if isinstance(value, str) else re.sub(r'"(\w+)": ', r"\1 = ", json.dumps(value))) + m[2], text, count=1, flags=re.M)
             self.assertEqual(n, 1, name)
@@ -814,10 +819,8 @@ class Hold(unittest.TestCase):
             here = root / "plan"
             (here / "modules/family-recovery-key").mkdir(parents=True)
             rules = dict(enabled=True, rules_on=True, practised=self.PRACTISED)
-            places = re.search(r"^locals \{\n  family_recovery_key_restores .*\n\}\n", text, re.M)[0]
-            self.assertIn("stage = null", places)
-            places = re.sub(r", prod = try\(module.*\) \}", " }", places)  # production's has no place in this plan
-            self.assertNotIn("module.", places)
+            self.assertRegex(text, r'(?m)^locals \{\n  family_recovery_key_restores = \{ stage = try\(module\.family_restore_stage\["stage"\]\.restores, null\), prod = try\(module\.family_restore_prod\["prod"\]\.restores, null\) \}\n\}$')
+            places = "locals {\n  family_recovery_key_restores = { stage = null }\n}\n"  # as it is while there is no such place, and production's isn't in this plan
             # the rule on who may start a restore, as family-restore-rules.tf has it: not there, off, or on
             starts = lambda what: "locals {\n  family_restores = { %s }\n  family_rehearsal_tried = {}\n}\n" % what
             places += starts("")

@@ -243,7 +243,7 @@ there is no replica, no backup and no legal hold, and nobody lengthens a copy's 
 everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
 new copies among them, by a reviewed apply.
 
-It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
+It is on for staging (`family_key_copies_stage_enabled`), and it is not switched off again. The owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13. Production has none yet.
 
 Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days. Two sets it keeps longer, up to 20 days: the last
 whole one when no new one arrives, and the last one that was opened, until a newer one was ("Family recovery key", step 7). If it can't read which that is, it ends
@@ -263,6 +263,8 @@ whether that happens, and compares its own listing with S3's inventory. Their al
    OK**, set `family_key_copies_stage_armed`. Not before: an alarm that is already on when it is armed tells nobody, since CloudWatch acts
    only when one changes.
 5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
+   **Until they are armed, and right before anybody new is let in, look by hand:** `python3 scripts/family-copies-look.py family-prod --role <admin_role of the output family_recovery_key>`. It prints the age of the
+   newest whole set and the number of the last change in the copies. Change something in a made-up household, and some minutes later run it again with `--after <that number>`. It has to end with `GOOD.`
 6. On the 12th day, see that the first copies are gone. Until then nothing shows that S3 lets the purge delete a version: each one is
    still locked. If it doesn't, the alarm "Old copies of the encryption keys are not being deleted" comes within a day.
 
@@ -288,7 +290,8 @@ way round: it spends the approval first.)
 **Practice** has a role, a key and a bucket of its own (`family-<env>-recovery-practice`), with made-up copies. It has no right to anything real, so it
 is handed out while the rules are off as well.
 
-It is off: in `family-recovery-key.tf`, `enabled` and `rules_on` are false. Once on, it stays: without this key the copies can't be opened.
+It is on for staging, and its two rules are still off: `enabled` and `rules_on` in `family-recovery-key.tf`. The owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13. It stays: without this key the copies can't be opened.
+Production has none yet.
 
 **What an administrator can't do any more, once the rules are on.** "Administrator" is anybody in the account that holds the copies: its
 root user, its apply role, and the role this repository applies with.
@@ -351,10 +354,9 @@ nothing real is handed out. An alarm tells every hour of a missing or wrong stat
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
-**It can't be switched on yet.** The plan refuses `enabled` until there is a place where a restore runs (`modules/family-restore-tasks`), named in
+**What holds a step too early.** The plan refuses `enabled` without a place where a restore runs (`modules/family-restore-tasks`), named in
 `family_recovery_key_restores`. `scripts/test-family-recovery-key.py` holds the rest: with `enabled` it fails if one refusal isn't proved, in the functions'
-tests and on the rules, or if the owner isn't told of each use. Switching it on also needs the owner's own yes. The plan's own look at the functions' code only catches an old one; that test is the hold.
-The switches are locals, so no value can be given by hand past either.
+tests and on the rules, or if the owner isn't told of each use. The switches are locals, so no value can be given by hand past either.
 
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
@@ -6600,7 +6602,7 @@ can choose the three roles for a person and do nothing else. **Off.** The order 
 
 ## Family restores: where one runs
 
-`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
+`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **For staging step 1 is on, and nothing can run yet.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
 Staging's first; production's will be the same in the backup account under `family-prod`.
 
 In order, each a reviewed change of the locals in that file, applied by the jumpbox:

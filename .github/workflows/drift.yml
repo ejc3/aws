@@ -158,7 +158,9 @@ jobs:
           terraform -chdir=modules/family-database-key test -no-color
 
       - name: "Family key copies: who may write, read, delete or keep a copy (rendered policies, offline)"
-        run: python3 -S -B scripts/test-family-key-copies.py
+        run: |
+          python3 -S -B scripts/test-family-key-copies.py
+          python3 -S -B scripts/test-family-copies-look.py
 
       - name: "Family key copies: the purge ends each one on time, and the watcher sees it when it doesn't"
         run: python3 -S -B modules/family-key-copies/tests/test_ending.py
