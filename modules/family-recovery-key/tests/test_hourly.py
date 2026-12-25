@@ -118,9 +118,9 @@ class HourlyTests(unittest.TestCase):
 
     def test_a_statement_from_the_future_keeps_it_quiet_for_no_longer(self):
         now = check.at("2027-01-20T10:00:05Z")  # fifteen days after the rules went on
-        self.aws.ready = self.opened("2027-01-13T10:00:30Z")  # clocks that are apart
+        self.aws.ready = self.opened("2027-01-20T10:00:30Z")  # clocks that are apart
         self.assertEqual(self.aws.look(now=now)[1], [])
-        self.aws.ready = self.opened("2027-01-13T10:02:00Z")
+        self.aws.ready = self.opened("2027-01-20T10:02:00Z")
         self.found("no copy of the keys was opened for 15 days", now=now)
 
     def test_openings_that_cannot_be_read_are_told_each_hour(self):

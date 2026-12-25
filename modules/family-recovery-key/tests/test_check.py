@@ -389,7 +389,8 @@ class CheckTests(unittest.TestCase):
             ("shared", re.search(r"\n  settings = \{(.*?)\n  \}", main, re.S)[1]), ("handout", re.search(r"settings = merge\(local\.settings, \{(.*?)\n      \}\)", main, re.S)[1]),
             ("phone", re.search(r'"phone\.py".*?settings\s+= (\{.*?\})', main, re.S)[1].replace("{", "\n ").replace(", ", "\n ")),
             ("check", re.search(r'"check\.py".*?settings = \{(.*?)\n      \}', main, re.S)[1]))}
-        self.assertEqual({"approver": given["shared"], "handout": given["shared"] | given["handout"], "check": given["check"], "phone": given["phone"]}, check.SETTINGS)
+        self.assertIn("settings = merge(local.settings, { CODE_TO = length(var.people) > 0 && !var.code_by_message", main)
+        self.assertEqual({"approver": given["shared"] | {"CODE_TO"}, "handout": given["shared"] | given["handout"], "check": given["check"], "phone": given["phone"]}, check.SETTINGS)
         self.assertIn('name     = "all-it-may"', main)
         self.assertEqual(len(re.findall(r"^    \w+\s+= local\.\w+_policy$", main, re.M)), len(check.ROLES))
         for line in ('handler          = "${each.key}.handler"', 'runtime          = "python3.13"', "log_days = 365", 'architectures    = ["arm64"]', "memory_size      = 256", "timeout          = 60 "):
