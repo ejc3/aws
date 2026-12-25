@@ -31,7 +31,7 @@ A_TASKS = {"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"
 # the restores' own roles, as modules/family-restore-tasks says them
 RESTORES = {f"family-stage-{role}": {"name": name, "seconds": seconds, "policy": json.dumps({"may": role}), "trust": json.dumps({"Statement": [A_TASKS]} if role == "restore-keys" else {"by": role})}
             for role, name, seconds in (("restore-keys", "restore", 3600), ("restore-database", "restore", 3600), ("restore-execution", "pull", 3600), ("restore-person", "start-and-attach", 14400))}
-GIVEN = json.dumps({"arn": KEY, "restores": {"rules": {"family-stage-restores": '{"Statement": [3]}'}, "roles": RESTORES}, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
+GIVEN = json.dumps({"arn": KEY, "code_to": "message", "restores": {"rules": {"family-stage-restores": '{"Statement": [3]}'}, "roles": RESTORES}, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
 HERE = "us-west-1:111122223333"
 TOLD = {
     "ENVIRONMENT": "stage", "CODE_TO": "message", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
@@ -383,13 +383,22 @@ class CheckTests(unittest.TestCase):
             code, said = run(aws(of="family-stage-recovery-phone", get_policy={"Policy": json.dumps({"Statement": policy})}))
             self.assertIn("phone: somebody besides its schedule or its topic", said)
 
+    def test_a_code_that_goes_to_whoever_approves_is_found(self):
+        """As somebody would set it to approve and open without the owner."""
+        other = held("family-stage-recovery-approver", Environment={"Variables": {**{one: TOLD[one] for one in check.SETTINGS["approver"]}, "CODE_TO": "person"}})
+        plain = aws()
+        code, said = run(aws(of="family-stage-recovery-approver", get_function_configuration=other))
+        self.assertEqual(code, 1, said)
+        self.assertIn("approver:", said)
+        self.assertIsNone(check.reviewed(json.dumps({**json.loads(GIVEN), "code_to": "x"}), "family-stage"))
+
     def test_the_settings_are_the_modules(self):
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
         given = {name: set(re.findall(r"^ +([A-Z_]+)\s+= ", part, re.M)) for name, part in (
             ("shared", re.search(r"\n  settings = \{(.*?)\n  \}", main, re.S)[1]), ("handout", re.search(r"settings = merge\(local\.settings, \{\n(.*?)\n      \}\)", main, re.S)[1]),
             ("phone", re.search(r'"phone\.py".*?settings\s+= (\{.*?\})', main, re.S)[1].replace("{", "\n ").replace(", ", "\n ")),
             ("check", re.search(r'"check\.py".*?settings = \{(.*?)\n      \}', main, re.S)[1]))}
-        self.assertIn("settings = merge(local.settings, { CODE_TO = length(var.people) > 0 && !var.code_by_message", main)
+        self.assertIn("settings = merge(local.settings, { CODE_TO = local.code_to", main)
         self.assertEqual({"approver": given["shared"] | {"CODE_TO"}, "handout": given["shared"] | given["handout"], "check": given["check"], "phone": given["phone"]}, check.SETTINGS)
         self.assertIn('name     = "all-it-may"', main)
         self.assertEqual(len(re.findall(r"^    \w+\s+= local\.\w+_policy$", main, re.M)), len(check.ROLES))

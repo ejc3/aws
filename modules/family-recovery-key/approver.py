@@ -6,8 +6,8 @@ The owner calls it, signed in as themselves:
   {"op": "withdraw", ...the first three}
   {"op": "approve",  "task": "<task ARN>", "purpose": "trial", "restore": "<id>", "environment": "stage", "pair": 2}
 
-Each sends its message first: if that isn't taken, nothing is written. An approval's message carries a code that the answer to
-the command doesn't.
+Each sends its message first: if that isn't taken, nothing is written. An approval has a code. The message carries it and the answer to the
+command doesn't, or, for a person on a device that no program reaches, the other way round (CODE_TO).
 """
 
 from datetime import datetime, timezone

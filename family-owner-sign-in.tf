@@ -39,6 +39,9 @@ locals {
   family_owner_sign_in = {
     stage = {
       enabled = false
+      # Said by the owner: they use it only on a device that no program of ours reaches. Then the approving window shows the code. Otherwise the code goes by mail and
+      # to Telegram, and neither may be open on a machine that a program drives.
+      clean_device = false
       # How many hardware keys each sign-in has. The check and the daily look want exactly that. A stolen key: one less here until the new one is there.
       how_many = { everyday = 1 }
       keys     = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3

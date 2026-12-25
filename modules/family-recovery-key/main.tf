@@ -48,6 +48,7 @@ locals {
     containers                             = runner.containers
     purposes                               = ["rehearsal"]
   } if runner != null })
+  code_to = var.code_in_window && length(var.people) > 0 ? "person" : "message"
   settings = {
     ENVIRONMENT = { family-stage = "stage", family-prod = "production" }[var.name]
     APPROVALS   = aws_dynamodb_table.table["approvals"].name
@@ -58,8 +59,8 @@ locals {
   function = {
     approver = {
       files = { "approver.py" = file("${path.module}/approver.py") }
-      # A person who approves on a device that no program reaches sees the code there, and nowhere else. A machine that asks doesn't get it: it goes to the owner.
-      settings = merge(local.settings, { CODE_TO = length(var.people) > 0 && !var.code_by_message ? "person" : "message" })
+      # A person who approves on a device that no program reaches sees the code there, and nowhere else. Only when that was said: by itself it goes to the owner's mail and phone.
+      settings = merge(local.settings, { CODE_TO = local.code_to })
     }
     handout = {
       files = merge(

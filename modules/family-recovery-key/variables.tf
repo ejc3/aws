@@ -137,8 +137,12 @@ variable "rehearsal" {
   }
 }
 
-variable "code_by_message" {
+variable "code_in_window" {
   type        = bool
   default     = false
-  description = "With the owner's own sign-in (people): whether an approval's code goes by the message all the same. For a sign-in on a device that programs of ours reach too, where the window would show it to them."
+  description = "Whether the person who approves (people) is shown the code in the window where they approved. True says: that window is on a device that no program of ours reaches. Otherwise the code goes by the message, which means by mail and to Telegram: then neither may be open on a machine that a program drives."
+  validation {
+    condition     = !var.code_in_window || length(var.people) > 0
+    error_message = "Only a person is ever shown the code. A machine that approves isn't."
+  }
 }

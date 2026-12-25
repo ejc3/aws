@@ -174,31 +174,29 @@ run "an_alarm_topic_elsewhere_is_refused" {
   expect_failures = [var.alarm_topic_arn]
 }
 
-run "a_machine_that_approves_is_not_shown_the_code" {
-  command = plan
-  assert {
-    condition     = local.function.approver.settings.CODE_TO == "message"
-    error_message = "It goes to the owner."
-  }
-}
-
-run "a_person_is_shown_it_unless_a_program_could_see_that_window" {
+run "the_code_goes_by_message_unless_a_clean_device_was_said" {
   command = plan
   variables { people = ["arn:aws:iam::111122223333:user/family-stage-owner"] }
   assert {
-    condition     = local.function.approver.settings.CODE_TO == "person"
-    error_message = "In the window where it was approved."
+    condition     = local.function.approver.settings.CODE_TO == "message"
+    error_message = "A person alone isn't enough: a program may see that window."
   }
 }
 
-run "and_by_message_when_that_was_asked_for" {
+run "then_the_window_shows_it" {
   command = plan
   variables {
-    people          = ["arn:aws:iam::111122223333:user/family-stage-owner"]
-    code_by_message = true
+    people         = ["arn:aws:iam::111122223333:user/family-stage-owner"]
+    code_in_window = true
   }
   assert {
-    condition     = local.function.approver.settings.CODE_TO == "message"
-    error_message = "On a device that programs reach too."
+    condition     = local.function.approver.settings.CODE_TO == "person" && output.recovery_key.code_to == "person"
+    error_message = "And the check is told so."
   }
+}
+
+run "never_to_a_machine" {
+  command = plan
+  variables { code_in_window = true }
+  expect_failures = [var.code_in_window]
 }

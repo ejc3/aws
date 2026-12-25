@@ -12,6 +12,7 @@ output "recovery_key" {
     practice         = { arn = aws_kms_key.practice.arn, public_key_pem = data.aws_kms_public_key.practice.public_key_pem, bucket = local.practice_bucket }
     mail_sha256      = nonsensitive(sha256(lower(var.owner_mail)))
     runner           = var.restores.runner.role # the restore's task: who is asking is told by its role's sessions, so nobody else may take it
+    code_to          = local.code_to            # whether the approving function shows the code to whoever approves
     rehearsal_runner = try(var.rehearsal.runner.role, null)
     # each role as reviewed: who may take it and what it may, for the check after the rules go on
     roles      = { for kind, policy in local.role_policies : local.roles[kind] => { trust = contains(local.functions, kind) ? local.function_trust : local.trusts[kind].by, policy = policy } }

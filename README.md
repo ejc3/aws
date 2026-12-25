@@ -379,11 +379,11 @@ which reads staging's records from the moment this is on and tells the owner of 
    - **Each opening needs a restore's id of its own.** What a run wrote down can't be written over, so one that broke off needs a new id as well.
    - **After 15 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 15 days begin anew when the
      rules go on again, so after a lift open a copy soon.
-   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. So when an opening fails, there are more than 10 days to repair it, not about 3. When the rules
+   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. **A copy could not be opened: at most 5 days are left to repair it,** and about 4 after the first reminder, since those 20 days count from the set's own date. When the rules
      go on again, the script looks at that record anew, since others could write it meanwhile: a set stays named only if the run and AWS say that it was opened, and if it's there.
    - If saying it fails, say it again soon: until it's said, the release's statement is gone too.
 
-An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
+An approval's message goes two ways that share nothing but the topic, with its code unless the approving window shows that (`clean_device`, family-owner-sign-in.tf): by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
 never the look of a message:** the bot is the one of Family's other alarms, so whoever has its token can write as it. The chat has to be the owner's alone.
 
@@ -407,7 +407,7 @@ Then start the restore. When it asks for an approval, it shows the task, the res
 call '{"op": "approve", "task": "<the task's ARN>", "purpose": "trial", "restore": "<the restore's id>", "environment": "stage", "pair": 2}'
 ```
 
-The owner gets a message with the same lines and a code. If they match the restore's screen, type the code there within 15 minutes. A wrong
+The owner gets a message with the same lines. The code is in it, or in the window where they approved. If they match the restore's screen, type the code there within 15 minutes. A wrong
 code spends the approval: make another, and only the newest one counts. For practice the purpose is `practice`. `"op": "withdraw"` takes an accepted program back for good.
 
 **To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an

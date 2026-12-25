@@ -24,7 +24,7 @@ import os
 SLACK = 60  # seconds that two of AWS's clocks may be apart
 HOUR = 3600
 DAY = 24 * HOUR
-OPENED_EVERY = 15 * DAY  # a copy is opened every two weeks, and this is a day more. The one opened last is kept for 20 days, so 5 are left to repair
+OPENED_EVERY = 15 * DAY  # a copy is opened every two weeks, and this is a day more. The one opened last is kept for 20 days, counted from its own date, so 4 are left at most
 
 
 def at(text):

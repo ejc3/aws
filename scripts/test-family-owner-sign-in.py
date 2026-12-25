@@ -318,7 +318,7 @@ class LookTests(unittest.TestCase):
 class WiringTests(unittest.TestCase):
     def test_it_is_off_and_the_account_admits_only_these_names(self):
         text, account = (ROOT / "family-owner-sign-in.tf").read_text(), (ROOT / "family-account.tf").read_text()
-        self.assertRegex(text, r"stage = \{\n\s+enabled\s+= false\n\s+#.*\n\s+how_many\s+= \{ everyday = 1 \}\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+#.*\n\s+any_level\s+= false\n\s+uncertified = \[\]\n\s+rule_on\s+= false\n\s+attach\s+= false")
+        self.assertRegex(text, r"stage = \{\n\s+enabled\s+= false\n\s+#.*\n\s+#.*\n\s+clean_device = false\n\s+#.*\n\s+how_many\s+= \{ everyday = 1 \}\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+#.*\n\s+any_level\s+= false\n\s+uncertified = \[\]\n\s+rule_on\s+= false\n\s+attach\s+= false")
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
 
     def test_what_tells_the_owner_knows_the_name(self):
