@@ -11,8 +11,12 @@ And whether a replication slot is left unread (replicationSlots): SlotUnread, 1 
 And the API's word on visitor addresses (visitorAddress): VisitorAddressBad, 1 unless it is on or off.
 Every connection that gets as far as a checked certificate adds CertificateDays, the whole days it has left.
 
-It reads two public addresses, signs in nowhere and holds no secret. A run that fails altogether writes no metric, and
-the alarms count a missing minute as a failed one.
+The identity service's /health is behind Cloudflare Access: its target carries the token's headers, which go to that host
+alone (a redirect is never followed) and are never logged. It is healthy at 200; at 503 the log says which words are not
+ok. Its answer also says what else is wrong there though it answers: Unwell, 0, 1 or 2, and Because in the log says what (unwell()).
+How its deletions stand isn't on that page's business here: family-waiting reads it from the directory's log.
+
+It signs in nowhere else. A run that fails altogether writes no metric, and the alarms count a missing minute as a failed one.
 """
 
 import http.client
@@ -25,6 +29,7 @@ import time
 
 PATIENCE = 8  # seconds for each step; a phone's person has given up long before
 KINDS = {"IPv4": socket.AF_INET, "IPv6": socket.AF_INET6}
+HEALTH_WORDS = ("directory", "wrapping", "locks", "finding", "index", "dates", "clock")  # the identity service's /health
 
 
 def ask(target, network, found):
@@ -42,15 +47,18 @@ def ask(target, network, found):
             found["CertificateDays"] = int((ends - time.time()) // 86400)
             connection = http.client.HTTPConnection(target["host"])
             connection.sock = secure
-            connection.request("GET", target["path"], headers={"User-Agent": "uptime-check", "Connection": "close"})
+            connection.request("GET", target["path"], headers={"User-Agent": "uptime-check", "Connection": "close",
+                                                              **target.get("headers", {})})
             answer = connection.getresponse()
             body = answer.read(65536)
-    if answer.status != target["status"]:
-        return f"status {answer.status}, not {target['status']}", {}
     try:
         said = json.loads(body)
     except ValueError:
         said = None
+    if answer.status != target["status"]:
+        words = said if target.get("promises") and isinstance(said, dict) else {}
+        unwell = ", ".join(f"{key}={str(words[key])[:20]}" for key in HEALTH_WORDS if words.get(key, "ok") not in ("ok", "off", "waiting"))
+        return f"status {answer.status}, not {target['status']}" + (f" ({unwell})" if unwell else ""), {}
     if not isinstance(said, dict):
         return "the answer is not JSON", {}
     wrong = [key for key, value in target["says"].items() if said.get(key) != value]
@@ -74,6 +82,41 @@ def sweep(said):
     return {} if state == "starting" else {"SweepLate": int(state != "ok")}
 
 
+def unwell(said, expected):
+    """What else is wrong by the directory's own word, though it answers; these are rare and share one number, and the log says which it is.
+    Deleted people's fingerprints outlasted their day (index), the birth dates aren't open, so what needs one is refused (dates), either of them says a word nobody knows or none, or a household
+    whose access was ended is still open at Family (householdClosing). `expected`: Family's key is set, so that has to be said, and be ok.
+    The number: 0 none, 1 one of the first two, 2 the household, with or without the others, so that none of them can hide it."""
+    wrong = [f"{word}={str(said.get(word))[:20]}" for word, good in (("index", ("ok", "off")), ("dates", ("ok",))) if said.get(word) not in good]
+    closing = said.get("householdClosing")
+    open_ = closing != "ok" if expected else closing not in (None, "ok", "off")  # a word nobody knows is a fault
+    if open_:
+        wrong.append(f"householdClosing={str(closing)[:20]}")
+    return 2 if open_ else int(bool(wrong)), wrong
+
+
+_headers = {}
+
+
+def access(name):
+    """The Access token's two headers. In the parameter store, not in this function's settings, and read again after ten minutes, so that a
+    renewed one is taken. Over the address that has IPv6 as well: one of the two functions has no other way out."""
+    at, held = _headers.get(name, (None, None))
+    if at is not None and time.monotonic() - at <= 600:
+        return held
+    try:
+        import boto3
+        from botocore.config import Config
+
+        store = boto3.client("ssm", config=Config(use_dualstack_endpoint=True, connect_timeout=PATIENCE, read_timeout=PATIENCE, retries={"total_max_attempts": 2}))
+        held = json.loads(store.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"])
+        _headers[name] = (time.monotonic(), held)
+    except Exception:
+        if held is None:
+            raise  # and one that is held may still be good
+    return held
+
+
 def slots(said):
     """The metric for a replication slot nobody reads (replicationSlots: ok, unused or unknown)."""
     if "replicationSlots" not in said:  # not every API that is live says it yet (dolphin-labs #8861)
@@ -92,13 +135,21 @@ def visitors(said):
 def handler(event, context=None):
     network = os.environ["NETWORK"]
     for target in json.loads(os.environ["TARGETS"]):
-        found = {}
+        found, because = {}, []
         try:
+            if target.get("access"):
+                target["headers"] = access(target["access"])
             wrong, said = ask(target, network, found)
+            if wrong and target.get("access") and wrong.startswith(("status 302", "status 401", "status 403")):
+                _headers.pop(target["access"], None)  # perhaps it was renewed: the next minute reads it again
             if not wrong and target.get("rules"):
                 found.update(**rules(said), **sweep(said), **slots(said), **visitors(said))
+            if target.get("promises") and not wrong:
+                state, because = unwell(said, target.get("closing", False))
+                found["Unwell"] = state
         except Exception as error:  # refused, timed out, no address, a bad certificate: all "it does not answer"
-            wrong = f"{type(error).__name__}: {error}"
+            # An error about a header would quote it, and the token is one.
+            wrong = f"{type(error).__name__}: {error}" if not target.get("access") else type(error).__name__
         print(json.dumps({
             "_aws": {
                 "Timestamp": int(time.time() * 1000),
@@ -118,4 +169,5 @@ def handler(event, context=None):
             "Answered": 0 if wrong else 1,
             **found,
             **({"Wrong": wrong} if wrong else {}),
+            **({"Because": ", ".join(because)} if because else {}),
         }))

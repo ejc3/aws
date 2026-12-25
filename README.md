@@ -5445,8 +5445,47 @@ It also speaks when the API reports its deletion sweep late, or says nothing it 
 When the API says `visitorAddress` is neither on nor off for 10 minutes, `family-staging-visitor-address` says so (an
 API without the word counts for neither; its first reading may send one recovery).
 
+It also speaks when a replication slot is left unread for 15 minutes (`family-staging-slot-unread`, once the API says the word).
+
+**The key directory** (`family-outside-identity.tf`, off, each environment for itself). The same two functions ask its `/health`. `family-identity-staging-not-answering`: no healthy
+answer for 5 minutes, over IPv4 or IPv6. `-unwell`: it answers and says that something is wrong, and
+`/health` says what: `index`, `dates` or `householdClosing`; a second one that comes while it is on starts no new message. `-household-open`: somebody's access was ended and Family has not closed the household.
+And its certificate, under 14 days (once: only the daily message repeats it).
+Staging's is behind Access, with a service token that lasts a year: `terraform apply -replace='cloudflare_zero_trust_access_service_token.family_outside_identity["stage"]'` renews it.
+
+**A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). From 16:00 UTC on, the next good run of the function `family-waiting` sends one
+message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if there are more cases, the day has come nearer,
+or a number says something new or stopped coming. So within the hour: a deleted key's lock is back, something that one of us had held was asked for again, the job that carries out deletions has stopped, something is overdue, the directory's mails don't go out, or one of the two lock tables is lacking. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
+If what was told can't be read or kept, the message comes with every run until it can be.
+
+Switching it on, each step a reviewed change of the locals in those two files, and each with the owner's yes:
+
+1. **`enabled`.** `-not-answering` may send one ALARM and one recovery, before the first results arrive.
+2. **`closing_expected`** once Family's key is set on the service.
+3. **`line`** (`family_waiting_reads_of`), once the key copies are on there and the directory's version is live that writes `MailsOn` and the rest into its minute's line. This makes `family-waiting`,
+   and the function may read that one log and nothing else there. It doesn't need steps 1 and 2. Run it by hand right after the apply, or
+   `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram (the first run on schedule then shows that it can remember: `family-waiting-silent` stays OK):
+   `aws lambda invoke --region us-west-1 --function-name family-waiting --cli-binary-format raw-in-base64-out --payload '{"test": true}' /dev/stdout`
+   **Before this, look at that environment's own line once:** it has to have `LocksLacking`, `LocksWrong` and `LocksBack`, and with mails on `MailsNoContact` and `MailsLate`, or each day says that they aren't known.
+   Then tell dolphin-labs: the directory's release lets nobody ask for a deletion before this has rung there.
+   **What can't be made to happen yet is shown with a line of its own,** as the directory writes it: `--payload '{"test": true, "site": "staging", "line": "<that line>"}'`. It goes the whole way but for the log, into which only the
+   directory can write. Each test message asks for the answer "It came, at ...", and every message says when it was sent.
+4. **`job`** once the job that carries out deletions is on there: from then on "off" is a fault, of the mails too, since an end that is carried out needs them. Before real people can delete anything, on production as well. While the job runs
+   and this is off, the daily message says so.
+
+**Two weeks after switching on,** compare the bill with the list prices. All of it is in this account, among other sites' numbers, so compare the days before and after in Cost Explorer: service `AmazonCloudWatch`,
+this account, the quantities of `USW1-CW:MetricMonitorUsage` (4 more a month) and `USW1-CW:AlarmMonitorUsage` (7 more). $2 a month is expected at most.
+
+**The directory's job that carries out deletions isn't switched on for a real household before these steps are applied there and that test message has reached the owner.**
+
 After the apply, look at `family-staging-not-answering` once: it must be OK within 10 minutes. Until its first results
 arrive it may send one ALARM and one recovery. The sweep and certificate alarms may each send one recovery too.
+
+`family-outside-second.tf` is the same watcher again in a region that is not Family's, with its own alarms, topics,
+Telegram and email functions there, so that a us-west-1 outage is still told. It is off until
+`family_outside_second_region` is set. To turn it on: tell the owner a confirmation email is coming, apply, put the bot
+token and chat id into that region's `alerts/telegram-outside` secret, confirm the email, and look at its
+`family-staging-not-answering` as above. With both on, an outage sends two messages down and two up.
 
 The API also says whether its database's access rules are as they were set. Two more alarms read that:
 `family-staging-database-rules-differ` goes off at the first reading that they aren't, and

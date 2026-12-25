@@ -14,8 +14,8 @@ variable "account_name" {
   type        = string
   description = "Which of Family's accounts this is, as each message says: they can have alarms of the same names."
   validation {
-    condition     = contains(["production", "backup", "staging"], var.account_name)
-    error_message = "account_name must be production, backup or staging."
+    condition     = contains(["production", "backup", "staging", "outside watcher"], var.account_name)
+    error_message = "account_name must be production, backup, staging or outside watcher."
   }
 }
 variable "region" { type = string }
