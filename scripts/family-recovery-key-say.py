@@ -6,8 +6,8 @@
   terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage opened '#1234'
 
 rules    since when the two organization rules hold, or that they are off. The function that hands out a session goes by it. "on" is said
-         only if both are on the account as reviewed, scripts/family-recovery-key-check.py finds nothing, AWS refuses this very role a
-         harmless change, and no entry in the two tables is strange or later than that moment. It counts from then: every program has to be
+         only if both are on the account as reviewed, and the one on who starts a restore too, scripts/family-recovery-key-check.py finds nothing, AWS refuses this
+         very role two harmless changes before that check and after it, and no entry in the two tables is strange or later than that moment. It counts from then: every program has to be
          accepted anew afterwards.
 opened   that this key opened something under those rules, for an approved run whose session began after they were on: AWS's own record says
          so. It doesn't say what was opened. That it was a copy which the service itself had sealed stands in the results of that run, in the
@@ -63,7 +63,7 @@ def put(ssm, name, value):
 
 
 def attached(organizations, account, rules):
-    """Which of the two rules are on the account, by what they say. Whatever has a rule's name and another text stops this."""
+    """Which of these rules are on the account, by what they say. Whatever has a rule's name and another text stops this."""
     found = set()
     for kind in ("SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"):
         more = {}
@@ -81,15 +81,38 @@ def attached(organizations, account, rules):
     return found
 
 
+def starts_hold(iam, name, key):
+    """Whether the rule on who starts a restore refuses this very role a harmless change: how long a session of the restore's role may be, to what it is reviewed as."""
+    role = f"{name}-restore-keys"
+    try:
+        iam.update_role(RoleName=role, MaxSessionDuration=key["restores"]["roles"][role]["seconds"])
+    except Exception as error:
+        # as in modules/family-recovery-key/check.py; IAM's own code is the shorter one
+        if look.code_of(error) in ("AccessDenied", "AccessDeniedException") and "explicit deny in a service control policy" in str(error):
+            return True
+        raise RuntimeError(f"the change was refused for another reason ({look.code_of(error) or type(error).__name__})") from None
+    return False
+
+
+def hold(clients, name, key):
+    # The rules are written down a moment before they reach every part of AWS. So this role asks for what they refuse.
+    if not look.rules_hold(clients["logs"], {"LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365"}) or not starts_hold(clients["iam"], name, key):
+        raise No("AWS doesn't refuse yet what the rules refuse: wait a few minutes and run this again")
+
+
 def rules_are_on(clients, name, key):
-    if attached(clients["organizations"], key["account"], key["rules"]) != set(key["rules"]):
-        raise No("the two rules are not both on the account")
+    if f"{name}-restores" not in key["restores"]["rules"]:
+        raise No("the rule on who may start a restore isn't there (family-restore-rules.tf)")
+    rules = {**key["rules"], **key["restores"]["rules"]}
+    missing = set(rules) - attached(clients["organizations"], key["account"], rules)
+    if missing:
+        raise No(f"not on the account: {', '.join(sorted(missing))}")
+    # Before the check as well as after it: what starts while it looks is then refused, or the look after it says that the rules went.
+    hold(clients, name, key)
     found = check.check(clients, name, key)
     if found:
         raise No("something was put in while the rules were off: " + "; ".join(found))
-    # The rules are written down a moment before they reach every part of AWS. So this role asks for what they refuse.
-    if not look.rules_hold(clients["logs"], {"LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365"}):
-        raise No("AWS doesn't refuse yet what the rules refuse: wait a few minutes and run this again")
+    hold(clients, name, key)
 
 
 def entries_after(functions, name, moment):
@@ -169,7 +192,7 @@ def main(arguments, text, connect=real, now=lambda: datetime.now(timezone.utc)):
         arguments[1] == "rules" and arguments[2] in ("on", "off") or arguments[1] == "opened" and re.fullmatch(r"#\d{4,}", arguments[2]))
     try:
         key = json.loads(text)["stage" if arguments[0] == "family-stage" else "production"] if fits else None
-        whole = bool(key and all(key[part] for part in ("account", "admin_role", "arn", "code", "roles"))) and len(key["rules"]) == 2
+        whole = bool(key and all(key[part] for part in ("account", "admin_role", "arn", "code", "restores", "roles"))) and len(key["rules"]) == 2
     except (ValueError, KeyError, TypeError):
         whole = False
     if not whole:

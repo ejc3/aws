@@ -647,11 +647,15 @@ class Hold(unittest.TestCase):
             rules = dict(enabled=True, rules_on=True, practised=self.PRACTISED)
             places = re.search(r"^locals \{\n  family_recovery_key_restores .*\n\}\n", text, re.M)[0]
             self.assertIn("stage = null", places)
+            # the rule on who may start a restore, as family-restore-rules.tf has it: not there, off, or on
+            starts = lambda what: "locals {\n  family_restores = { %s }\n}\n" % what
+            places += starts("")
             somewhere, open_caller = places.replace("null", '{ cluster = "x" }'), "raise Refused('not decided yet')"
+            ruled, unruled = (somewhere.replace(starts(""), starts("stage = { rules_on = %s }" % on)) for on in ("true", "false"))
             for source, caller, place, settings, fine in (
                     ("sts.assume_role()", open_caller, places, {}, True), ("sts.assume_role()", "", somewhere, dict(enabled=True), False),
                     ("", open_caller, somewhere, dict(enabled=True), False), ("", "", places, dict(enabled=True), False), ("", "", somewhere, dict(enabled=True), True),
-                    ("", "", somewhere, dict(rules_on=True), False), ("", "", somewhere, dict(enabled=True, rules_on=True), False), ("", "", somewhere, rules, True),
+                    ("", "", somewhere, dict(rules_on=True), False), ("", "", somewhere, dict(enabled=True, rules_on=True), False), ("", "", ruled, rules, True), ("", "", unruled, rules, False), ("", "", somewhere, rules, False),
                     ("", "", somewhere, dict(enabled=True, practised=self.PRACTISED), False), ("", "", somewhere, dict(enabled=True, practised=self.PRACTISED, lifted='"#1235"'), True)):
                 self.set(root, **settings)
                 block = re.search(r"^locals \{\n(?:.*\n)*?^\}\n", (root / "family-recovery-key.tf").read_text(), re.M)[0]

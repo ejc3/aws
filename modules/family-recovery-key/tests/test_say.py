@@ -22,21 +22,26 @@ say, lambdas = load("say", "scripts/family-recovery-key-say.py"), load("lambdas"
 NOW = datetime(2027, 1, 5, 12, tzinfo=timezone.utc)
 RULES = {"family-stage-recovery-key-guard": '{"Statement": [1]}', "family-stage-recovery-key-outsiders": '{"Statement": [2]}'}
 KEY = {**json.loads(lambdas.GIVEN), "account": "111122223333", "admin_role": "arn:aws:iam::111122223333:role/example", "rules": RULES}
+ALL = {**RULES, **KEY["restores"]["rules"]}
 PLACES = say.places("family-stage")
 LATER = NOW + timedelta(minutes=5)  # when an approved session began
 BY_A_RULE = lambdas.Failed("AccessDeniedException")
 BY_A_RULE.args = ("with an explicit deny in a service control policy",)
 
 
+BY_A_RULE_OF_IAM = lambdas.Failed("AccessDenied")  # IAM's own code for it
+BY_A_RULE_OF_IAM.args = ("with an explicit deny in a service control policy",)
+
+
 class Aws:
     def __init__(self):
-        self.said, self.on, self.wrong, self.refusal, self.events, self.broken, self.entries = {}, dict(RULES), {}, BY_A_RULE, [], None, {"entries": 0}
-        self.order = []
+        self.said, self.on, self.wrong, self.refusal, self.events, self.broken, self.entries = {}, dict(ALL), {}, BY_A_RULE, [], None, {"entries": 0}
+        self.order, self.starts = [], BY_A_RULE_OF_IAM
 
     # organizations
     def list_policies_for_target(self, TargetId, Filter, NextToken=None):
         assert TargetId == KEY["account"]
-        names = [n for n in self.on if ("guard" in n) == (Filter == "SERVICE_CONTROL_POLICY")]
+        names = [n for n in self.on if ("outsiders" not in n) == (Filter == "SERVICE_CONTROL_POLICY")]
         return {"Policies": [{"Id": n, "Name": n} for n in names]} if NextToken else {"Policies": [{"Id": "x", "Name": "FullAWSAccess"}], "NextToken": "2"}
 
     def describe_policy(self, PolicyId):
@@ -57,6 +62,12 @@ class Aws:
     def put_retention_policy(self, **asked):
         if self.refusal:
             raise self.refusal
+
+    def update_role(self, RoleName, MaxSessionDuration):
+        assert (RoleName, MaxSessionDuration) == ("family-stage-restore-keys", 3600)  # as it is already
+        self.order.append("tried")
+        if self.starts:
+            raise self.starts
 
     def lookup_events(self, LookupAttributes, StartTime, NextToken=None):
         assert LookupAttributes == [{"AttributeKey": "EventName", "AttributeValue": "Decrypt"}]
@@ -82,10 +93,16 @@ class Aws:
         return {"Payload": io.BytesIO(json.dumps(self.entries).encode()), **({"FunctionError": "Unhandled"} if self.broken else {})}
 
     def run(self, *arguments, text=None, now=NOW, functions=None, beside=None):
-        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "lambda": self.functions(functions), "iam": beside or lambdas.beside(), "kms": beside or lambdas.beside(), "sns": beside or lambdas.beside(), "events": beside or lambdas.beside(), "ecs": beside or lambdas.beside(), "batch": beside or lambdas.beside()}
+        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "lambda": self.functions(functions), "iam": self.iam(beside or lambdas.beside()), "kms": beside or lambdas.beside(), "sns": beside or lambdas.beside(), "events": beside or lambdas.beside(), "ecs": beside or lambdas.beside(), "batch": beside or lambdas.beside()}
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
             code = say.main(["family-stage", *arguments], text or json.dumps({"stage": KEY}), lambda key: clients, lambda: now)
         return code, out.getvalue()
+
+    def iam(self, given):
+        def looked(**asked):
+            self.order.append("checked")
+            return given.list_role_policies(**asked)
+        return types.SimpleNamespace(update_role=self.update_role, list_role_policies=looked, **{name: getattr(given, name) for name in ("list_attached_role_policies", "get_role", "get_role_policy")})
 
     def read(self, which):
         return json.loads(self.said[PLACES[which]])
@@ -116,14 +133,27 @@ class SayTests(unittest.TestCase):
         self.aws.run("rules", "on")
         planted = lambdas.aws(get_function_configuration=lambdas.held(CodeSha256="B" * 43 + "="))
         for change, words, how in (
-                (dict(on={}), "not both on the account", {}), (dict(on={"family-stage-recovery-key-guard": RULES["family-stage-recovery-key-guard"]}), "not both on the account", {}),
-                (dict(on={**RULES, "family-stage-recovery-key-outsiders": "{}"}), "not the reviewed one", {}), (dict(refusal=None), "doesn't refuse yet", {}),
+                (dict(on={}), "not on the account: family-stage-recovery-key-guard, family-stage-recovery-key-outsiders, family-stage-restores", {}),
+                *((dict(on={k: v for k, v in ALL.items() if k != gone}), f"not on the account: {gone}.", {}) for gone in ALL), (dict(on={**ALL, "family-stage-restores": "{}"}), "family-stage-restores is not the reviewed one", {}),
+                (dict(starts=None), "doesn't refuse yet", {}), (dict(starts=lambdas.Failed("AccessDenied")), "another reason", {}), (dict(starts=lambdas.Failed("Throttling")), "another reason", {}),
+                (dict(on={**ALL, "family-stage-recovery-key-outsiders": "{}"}), "not the reviewed one", {}), (dict(refusal=None), "doesn't refuse yet", {}),
                 (dict(refusal=lambdas.Failed("ThrottlingException")), "another reason", {}), ({}, "not the reviewed one", dict(functions=planted)),
                 ({}, "lent to somebody", dict(beside=lambdas.beside(list_grants={"Grants": [{}]})))):
             self.setUp()
             self.aws.run("rules", "on")
             vars(self.aws).update(change)
             self.unsaid(words, "rules", "on", **how)
+
+    def test_a_rule_that_is_not_there_yet_is_named(self):
+        self.unsaid("the rule on who may start a restore isn't there", "rules", "on", text=json.dumps({"stage": {**KEY, "restores": {**KEY["restores"], "rules": {}}}}))
+
+    def test_the_rules_hold_before_the_check_and_after_it(self):
+        self.aws.run("rules", "on")
+        order = self.aws.order
+        checked = [i for i, what in enumerate(order) if what == "checked"]
+        tried = [i for i, what in enumerate(order) if what == "tried"]
+        self.assertEqual(len(tried), 2)
+        self.assertTrue(tried[0] < min(checked) and max(checked) < tried[1])
 
     def test_an_entry_from_while_the_rules_were_off_keeps_them_from_being_said_to_be_on(self):
         self.aws.entries = {"entries": 1}
@@ -134,8 +164,10 @@ class SayTests(unittest.TestCase):
 
     def test_off_is_said_only_once_they_are_off(self):
         self.unsaid("still on the account", "rules", "off")
-        self.aws.on = {}
+        self.aws.on = dict(KEY["restores"]["rules"])  # that one may stay: with the other two off, nothing real is handed out
         self.assertEqual(self.aws.run("rules", "off")[0], 0)
+        # and practice comes before there is that rule at all
+        self.assertEqual(self.aws.run("rules", "off", text=json.dumps({"stage": {**KEY, "restores": {"rules": {}, "roles": {}}}}))[0], 0)
         self.assertEqual((self.aws.read("rules")["rules"], self.aws.read("rules")["since"]), ("off", None))
 
     def test_an_opened_copy_is_said_by_awss_record_after_the_rules(self):
@@ -169,7 +201,7 @@ class SayTests(unittest.TestCase):
         self.aws.run("rules", "on")
         self.aws.opened(NOW + timedelta(minutes=30))
         self.aws.on = {}
-        self.unsaid("not both on the account", "opened", "#1234", which="opened", now=NOW + timedelta(hours=1))
+        self.unsaid("not on the account", "opened", "#1234", which="opened", now=NOW + timedelta(hours=1))
 
     def test_nothing_is_touched_for_a_question_it_does_not_understand(self):
         for arguments, text in ((("rules",), None), (("rules", "maybe"), None), (("opened", "later"), None), (("rules", "on"), "{}"), (("rules", "on"), '{"stage": null}'), (("rules", "on"), "x"),

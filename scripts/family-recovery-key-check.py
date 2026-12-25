@@ -3,7 +3,7 @@
 
 The rules keep the four functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
 with the same role, other code in a function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
-queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. Nor who gets the messages with the codes, nor what somebody started with a restore's role that would go on. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
+queue in front of it. Nor another policy, trust or longer session on one of the roles, those of the restores among them, or a grant on the key. Nor who gets the messages with the codes, nor what somebody started with a restore's role that would go on. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
   python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 
@@ -21,6 +21,8 @@ FUNCTIONS = ("approver", "check", "handout", "phone")
 # What AWS records of a restore's task goes to the topic by these rules, and by no other (modules/family-restore-tasks).
 TELLS = ("attached", "registered", "started", "taken")
 ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator", "recovery-phone", "recovery-practice")
+# The restores' own (modules/family-restore-tasks): the two programs', the one that fetches their images, and the person's.
+RESTORES = ("restore-database", "restore-execution", "restore-keys", "restore-person")
 # What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
 SETTINGS = {
     "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
@@ -276,19 +278,20 @@ def readers(aws, name, account, mail):
 def check(aws, name, key):
     """key: what Terraform's output says of it."""
     found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, key["code"][kind])]
-    for role in (f"{name}-{end}" for end in ROLES):
+    roles = {**{role: {"name": "all-it-may", "seconds": 3600, **one} for role, one in key["roles"].items()}, **key["restores"]["roles"]}
+    for role, reviewed_ in sorted(roles.items()):
         own, attached = aws["iam"].list_role_policies(RoleName=role), aws["iam"].list_attached_role_policies(RoleName=role)
-        if own["PolicyNames"] != ["all-it-may"] or attached["AttachedPolicies"] or own.get("IsTruncated") or attached.get("IsTruncated"):
+        if own["PolicyNames"] != [reviewed_["name"]] or attached["AttachedPolicies"] or own.get("IsTruncated") or attached.get("IsTruncated"):
             found.append(f"{role}: has another policy than its own")
             continue
-        held, reviewed_ = aws["iam"].get_role(RoleName=role)["Role"], key["roles"][role]
+        held = aws["iam"].get_role(RoleName=role)["Role"]
         if held["AssumeRolePolicyDocument"] != json.loads(reviewed_["trust"]):
             found.append(f"{role}: may be taken by others than reviewed")
-        if aws["iam"].get_role_policy(RoleName=role, PolicyName="all-it-may")["PolicyDocument"] != json.loads(reviewed_["policy"]):
+        if aws["iam"].get_role_policy(RoleName=role, PolicyName=reviewed_["name"])["PolicyDocument"] != json.loads(reviewed_["policy"]):
             found.append(f"{role}: may do something else than reviewed")
         # A longer one is a sign that somebody took a session while the rules were off, which could still be going.
-        if held["MaxSessionDuration"] != 3600 or held.get("PermissionsBoundary"):
-            found.append(f"{role}: its sessions may be longer than an hour, or it has a boundary")
+        if held["MaxSessionDuration"] != reviewed_["seconds"] or held.get("PermissionsBoundary"):
+            found.append(f"{role}: its sessions may be longer or shorter than reviewed, or it has a boundary")
     # The hand-out knows a task by its role's session, which is named after it. Whoever else could take that role could name one like a task.
     trust = aws["iam"].get_role(RoleName=key["runner"])["Role"]["AssumeRolePolicyDocument"]["Statement"]
     account = key["arn"].split(":")[4]
@@ -308,7 +311,8 @@ def reviewed(text, name):
     try:
         given = json.loads(text)
         key, codes = given["arn"], given["code"]
-        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
+        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(given["restores"]["roles"]) == sorted(f"{name}-{role}" for role in RESTORES) and \
+            all(sorted(one) == ["name", "policy", "seconds", "trust"] for one in given["restores"]["roles"].values()) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
     except (ValueError, KeyError, TypeError):
         return None
     return given if good else None
