@@ -172,16 +172,17 @@ class WaitingTests(unittest.TestCase):
     def test_how_many_locks_are_wrong_is_said(self):
         self.assertIn("3 of them aren't as they should be in the two tables", run({**WELL, "LocksWrong": 3})[0][0][1])
 
-    def test_two_days_before_the_last_one_it_calls_anew(self):
+    def test_it_calls_anew_three_days_before_the_last_one_on_the_day_and_when_it_has_passed(self):
         memory, came = Memory(), []
         last = (DAILY + hours(24 * 5)).date()
-        for hour in range(24 * 6):
-            now = DAILY + hours(hour)
-            sent = run({**WELL, "EndingWaiting": 1, "EndingDecideDays": (last - now.date()).days}, now=now, memory=memory)[0]
-            came += [(hour, "The last day for that is near" in sent[0][1], "is over" in sent[0][1])] if sent else []
-        near = min(hour for hour in range(24 * 6) if (last - (DAILY + hours(hour)).date()).days == 2)
-        self.assertEqual(came, sorted([(24 * day, 24 * day >= near, False) for day in range(6)] + [(near, True, False)]))
-        self.assertIn("The last day for that is over", run({**WELL, "EndingWaiting": 1, "EndingDecideDays": -1})[0][0][1])
+        left = lambda hour: (last - (DAILY + hours(hour)).date()).days
+        for hour in range(24 * 7):
+            sent = run({**WELL, "EndingWaiting": 1, "EndingDecideDays": left(hour)}, now=DAILY + hours(hour), memory=memory)[0]
+            said = sent[0][1] if sent else ""
+            came += [(hour, next((word for word in ("near", "today", "over") if f"The last day for that is {word}" in said), None))] if sent else []
+        stage = lambda days: "over" if days < 0 else "today" if days == 0 else "near" if days <= 3 else None
+        first = [min(hour for hour in range(24 * 7) if stage(left(hour)) == one) for one in ("near", "today", "over")]
+        self.assertEqual(came, sorted({(hour, stage(left(hour))) for hour in [24 * day for day in range(7)] + first}))
         self.assertNotIn("The last day for that", run({**WELL, "EndingWaiting": 0, "EndingDecideDays": 1}, event={"test": True})[0][0][1])
 
     def test_a_run_that_fails_is_made_up_for(self):
