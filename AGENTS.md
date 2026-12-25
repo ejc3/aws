@@ -2657,7 +2657,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 - **Root's powers from the main account:** `EnableOrganizationsRootSessions` and `EnableOrganizationsRootCredentialsManagement`, the two IAM
   calls without which nobody here can take on the root user's powers in another account, are told like a rule's change, never "Expected".
 - **Inside production and backup** (`family-watch-accounts.tf`, from the organization's trail): any change in IAM, the mail service or
-  CloudTrail; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
+  CloudTrail; anything done to a table with the locks on Family's keys itself (its own policy, a backup, putting it back to an earlier state), but never a
+  lock that is read or written in it; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
   `family-backup-terraform`; the taking of a role that IAM Identity Center gives a person; `sts:AssumeRoot`; anything the root user does, any
   sign-in to AWS's website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an
   AWS service does by itself. Staging's account is read only for the key that opens the copies of its encryption keys (below), and for the daily look at its mail.

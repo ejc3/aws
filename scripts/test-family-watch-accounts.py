@@ -372,6 +372,31 @@ class Words(Base):
                 (text,) = self.told(record(name, source, asked=asked))
                 self.assertIn(words, text)
 
+    def test_what_is_done_to_a_table_with_the_locks_is_told_and_a_lock_in_it_never(self):
+        """A deleted household stays deleted because nobody can put such a table back."""
+        table = f"arn:aws:dynamodb:us-west-2:{PROD}:table/family-prod-key-locks"
+        for name, asked, words in (("PutResourcePolicy", {"resourceArn": table}, "CHANGED who may use a table with the locks"), ("DeleteResourcePolicy", {"resourceArn": table}, "TOOK away the rule on who may use"),
+                                   ("UpdateContinuousBackups", {"tableName": "family-prod-key-locks"}, "CHANGED whether a table with the locks"), ("CreateBackup", {"tableName": table}, "COPIED a table with the locks"),
+                                   ("RestoreTableToPointInTime", {"sourceTableName": "family-prod-key-locks", "targetTableName": "x"}, "back to an earlier state"),
+                                   ("RestoreTableFromBackup", {"targetTableName": "example", "backupArn": table + "/backup/01"}, "back to an earlier state"),
+                                   ("UpdateTimeToLive", {"tableName": "family-prod-key-locks"}, 'made the call "UpdateTimeToLive" on a table with the locks')):
+            (text,) = self.told(record(name, "dynamodb", asked=asked))
+            self.assertIn(words, text, name)
+            # what the rule refuses is told as a try, also the applying role's
+            (text,) = self.told(record(name, "dynamodb", APPLY, asked=asked, errorCode="AccessDeniedException", errorMessage=f"not authorized to perform: dynamodb:{name} on resource: {table} with an explicit deny"))
+            self.assertIn("tried to ", text)
+            self.assertIn("AWS refused it", text)
+        found = acc.judge(record("PutResourcePolicy", "dynamodb", APPLY, asked={"resourceArn": table}), "production")
+        self.assertEqual((found["tell"], found["apply"]), (True, True), "a reviewed apply is one of its message's changes")
+        # AWS often leaves out of a refusal what was asked: then the refusal says it
+        (text,) = self.told(record("ImportTable", "dynamodb", APPLY, asked=None, errorCode="AccessDeniedException", errorMessage=f"User: x is not authorized to perform: dynamodb:ImportTable on resource: {table} with an explicit deny"))
+        self.assertIn("tried to put a table with the locks", text)
+        for name, more in (("GetItem", {"eventCategory": "Data", "readOnly": True}), ("PutItem", {"eventCategory": "Data"}), ("DescribeTable", {"readOnly": True}), ("DescribeContinuousBackups", {"readOnly": True}),
+                           ("PutItem", {"eventCategory": "Data", "errorCode": "AccessDenied"})):
+            self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-key-locks"}, **more)), [], name)
+        for name in ("PutResourcePolicy", "CreateBackup"):  # another table's
+            self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-other"})), [], name)
+
     def test_reading_and_sending_are_never_reported(self):
         for source, name, more in (("iam", "GetRole", {"readOnly": True}), ("iam", "ListRoles", {"readOnly": None}), ("ses", "GetAccount", {"readOnly": True}),
                                    ("cloudtrail", "LookupEvents", {"readOnly": True}), ("ses", "SendEmail", {}), ("ses", "SendRawEmail", {}),

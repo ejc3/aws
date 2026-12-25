@@ -11,7 +11,9 @@ sender  runs every 5 minutes, one at a time, and makes at most two messages for 
           rest   everything else, never "Expected": once an hour, but at the next run if something went through or root did something.
         At most 6 an hour for an account, and what is held back is in the next one. Only something grave (GRAVE) is held back by nothing.
 
-What matters: any change in IAM, the mail service (never a send) or CloudTrail; anybody but the jumpbox taking on an applying role;
+What matters: any change in IAM, the mail service (never a send) or CloudTrail; whatever is done to a table with the locks on the keys of
+Family's households itself (never a lock that is read or written in it), such as a change of its own policy, a backup or a table put back
+to an earlier state; anybody but the jumpbox taking on an applying role;
 anybody taking on a role that IAM Identity Center gives a person; root's powers taken from the main account (AssumeRoot), and anything
 root does; any sign-in to AWS's website; leaving the organization or closing the account; and refused tries at these. Never a read,
 nor what an AWS service does by itself.
@@ -117,6 +119,18 @@ WORDS = {
     "organizations": {
         "LeaveOrganization": ("take", "TOOK", "{place} OUT of the organization, so none of its rules hold there"),
     },
+}
+# The tables with the locks (modules/family-key-locks), by the end of their name. A deleted household stays deleted because nobody can put such a
+# table back to an earlier state: the organization's rule refuses that, and backups and exports with it. So a try is news, and one that went through all the more.
+LOCKS = "-key-locks"
+_LOCKS = "a table with the locks on the keys of Family's households"
+_BACK = ("put", "PUT", f"{_LOCKS} back to an earlier state, or make one from a copy")
+_COPY = ("copy", "COPIED", _LOCKS)
+LOCK_WORDS = {
+    "PutResourcePolicy": ("change", "CHANGED", f"who may use {_LOCKS}"), "DeleteResourcePolicy": ("take", "TOOK", f"away the rule on who may use {_LOCKS}"),
+    "UpdateContinuousBackups": ("change", "CHANGED", f"whether {_LOCKS} can be put back to an earlier state"),
+    "RestoreTableToPointInTime": _BACK, "RestoreTableFromBackup": _BACK, "ImportTable": _BACK, "CreateBackup": _COPY, "ExportTableToPointInTime": _COPY,
+    "CreateTable": ("make", "made", _LOCKS), "DeleteTable": ("delete", "DELETED", _LOCKS), "UpdateTable": ("change", "CHANGED", _LOCKS),
 }
 _KEY = "the key that opens the copies of Family's encryption keys"
 _LENT = ("lend", "LENT", f"somebody {_KEY}")
@@ -255,6 +269,11 @@ def key_copies(record, account):
     return None if reading else "change"
 
 
+def lock_table(record):
+    """Something done to a table with the locks itself. A lock that is read or written is a data event, and nobody's news."""
+    return record.get("eventSource") == "dynamodb.amazonaws.com" and record.get("eventCategory") != "Data" and any(name.endswith(LOCKS) for name in names_in(record))
+
+
 def here(record, account):
     """The name of the role in that account that asked, or None."""
     role = issuer(record.get("userIdentity") or {})
@@ -309,7 +328,7 @@ def judge_any(record, account):
     reading = str(record.get("readOnly")).lower() == "true" or record.get("readOnly") is None and name.startswith(READS)
     root = identity.get("type") == "Root" and not by_itself(record, identity)
     changes = source in ("iam.amazonaws.com", "cloudtrail.amazonaws.com") or \
-        source.startswith(("ses.", "mailmanager.")) and not name.startswith("Send")
+        source.startswith(("ses.", "mailmanager.")) and not name.startswith("Send") or lock_table(record)
     powers = source == "sts.amazonaws.com" and name == "AssumeRoot"
     assuming = source == "sts.amazonaws.com" and name.startswith("AssumeRole")
     centre = source == "iam.amazonaws.com" and identity_center(identity) and not reading
@@ -367,6 +386,8 @@ def done(record, account):
         return "use", "used", f"what approves the opening of the copies of Family's encryption keys: {short(guarded(record, account)[0])} ({name})"
     if about == "change" and service != "iam":
         return "change", "changed", f"what keeps the copies of Family's encryption keys: {short(guarded(record, account)[0])} ({re.sub(r'20[0-9]{6}(v[0-9])?$', '', name)})"
+    if lock_table(record):
+        return LOCK_WORDS.get(name) or ("make", "made", f'the call "{name}" on {_LOCKS}')
     if service == "sts" and name == "AssumeRoot":
         return "take on", "took on", f"the root user's powers in {place}"
     if service == "sts" and name.startswith("AssumeRole"):
@@ -421,7 +442,7 @@ def target(record):
     asked = record.get("requestParameters")
     asked = asked if isinstance(asked, dict) else {}
     keys = ("roleName", "userName", "policyArn", "policyName", "emailIdentity", "identity", "domain", "emailAddress",
-            "configurationSetName", "functionName", "bucketName", "tableName", "keyId", "name", "trailName", "archiveName", "archiveId", "roleArn", "targetPrincipal")
+            "configurationSetName", "functionName", "bucketName", "tableName", "targetTableName", "resourceArn", "tableArn", "keyId", "name", "trailName", "archiveName", "archiveId", "roleArn", "targetPrincipal")
     named = next((asked[key] for key in keys if asked.get(key)), None) or refused_resource(record)
     return [short(str(named).rsplit("/", 1)[-1])] if named else []
 
