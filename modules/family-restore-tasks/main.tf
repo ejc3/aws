@@ -190,8 +190,38 @@ resource "aws_s3_bucket_object_lock_configuration" "records" {
   }
 }
 
-resource "aws_s3_bucket_policy" "records" {
+# A year is proof enough. Nobody can delete a line before its lock ends, and 35 days later AWS deletes it, older versions and markers included. Made before the bucket's policy,
+# which refuses every other rule from then on.
+resource "aws_s3_bucket_lifecycle_configuration" "records" {
   bucket = aws_s3_bucket.records.id
+  rule {
+    id     = "gone-after-${var.retention_days + 35}-days"
+    status = "Enabled"
+    filter {}
+    expiration {
+      days = var.retention_days + 35
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
+  rule {
+    id     = "and-no-marker-stays"
+    status = "Enabled"
+    filter {}
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+  depends_on = [aws_s3_bucket_object_lock_configuration.records]
+}
+
+resource "aws_s3_bucket_policy" "records" {
+  bucket     = aws_s3_bucket.records.id
+  depends_on = [aws_s3_bucket_lifecycle_configuration.records]
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -213,7 +243,7 @@ resource "aws_s3_bucket_policy" "records" {
         Condition = { Null = { "s3:if-none-match" = "true" } }
       },
       {
-        # nobody takes a line away or puts a marker over it, and no rule expires one
+        # Nobody takes a line away or puts a marker over it, and no rule but the one above expires one.
         Sid       = "NoLineIsTakenAway"
         Effect    = "Deny"
         Principal = "*"
@@ -226,7 +256,7 @@ resource "aws_s3_bucket_policy" "records" {
 
 # --- the evidence of a restore -----------------------------------------------------------------------------------
 # What a restore is decided by (dolphin-labs docs/family/KEY-RESTORE.md, "Evidence"): confidential, and of no use later. So not among the records, which
-# nobody can delete for a year. Here nothing is locked and no older version is kept, and AWS deletes each file about 14 days after it was made.
+# nobody can delete for a year and AWS deletes after 400 days. Here nothing is locked and no older version is kept, and AWS deletes each file about 14 days after it was made.
 #
 #   restore-evidence/<restore id>/for-gathering.json, evidence.json   the restore's task writes them
 #                                 family-list.json                    a task in Family's own account (<name>-restore-list)
@@ -452,8 +482,11 @@ resource "aws_ecr_repository" "restore" {
 }
 
 resource "aws_ecs_task_definition" "restore" {
-  for_each                 = { for k, v in local.tasks : k => v if var.images[k] != null }
-  family                   = each.value
+  for_each = { for k, v in local.tasks : k => v if var.images[k] != null }
+  family   = each.value
+  # A new image makes a new revision, and the one before stays startable: a program that the owner accepted has to be there until the next one is, or there would be hours in which nobody could be brought back.
+  # Which one runs is said at the start, by its revision, and each needs an acceptance of its own. One that's no longer to run is withdrawn, which is final (modules/family-recovery-key, approver.py).
+  skip_destroy             = each.key == "keys"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = 1024
@@ -779,6 +812,7 @@ output "rule_inputs" {
     person_role    = aws_iam_role.person.name
     starter        = local.starter_there ? { role = "${var.name}-restore-starter", task = local.tasks.rehearsal, container = local.container_of.rehearsal } : null
     execution_role = aws_iam_role.execution.name
+    buckets        = [aws_s3_bucket.records.bucket, aws_s3_bucket.evidence.bucket]
     cluster        = aws_ecs_cluster.restores.name
     tasks          = { for k, f in local.tasks : f => aws_iam_role.task[k].name }
     alarm = {

@@ -6585,8 +6585,12 @@ aws ecs stop-task --cluster family-stage-restores --task <task>
 **The first line of the first practice run: does a terminal attach?** The task runs without any Linux capability, and AWS puts the terminal's own
 program into it. If none attaches, stop there: nothing else is accepted before that.
 
+**No image that opens something real is built without the evidence's bucket in its settings:** without it the restore's program puts the evidence beside the records, where it would be locked for a year.
+
 **A restore's evidence** goes into a bucket of its own, `<name>-restore-evidence-<account>`, under `restore-evidence/<restore id>/`. It is confidential, so
-nothing in it is locked, no older version is kept, and AWS deletes each file about 14 days after it was made. The records of the runs stay for a year in theirs.
+nothing in it is locked, no older version is kept, and AWS deletes each file about 14 days after it was made. The records of the runs are locked for a year in theirs, and
+AWS deletes them after 400 days. The organization's rule keeps both buckets' own rules as they were made. **To mend one,** that rule comes off first: `rules_on = false` in `family_restores`, a reviewed change, or by hand
+in the main account. `family-watch` tells the owner each time it comes off or goes on. It can't shorten the lock of a record that is there.
 
 | File | Who writes it |
 | --- | --- |
@@ -6601,6 +6605,9 @@ again as `family-list-2.json`, `evidence-2.json` and so on.
 
 The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
 message. An exact revision is named: whoever names none gets the newest.
+
+**When a newer program is needed,** its image goes into `image`, and the apply registers a new revision. The one before stays, startable and accepted, so the owner can accept the new one while the old one still serves. Each start names its revision.
+Once the new one has opened a copy, the old one is taken back with `"op": "withdraw"`, for good.
 
 Cost, list prices: nothing while off. Enabled: the bucket and repositories, cents; a run, a few cents of compute. With the
 endpoints there, about $0.04 an hour, $0.06 with a rehearsal, for a day at most.

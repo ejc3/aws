@@ -280,7 +280,10 @@ def say_opened(clients, name, key, where, now, restore):
     kept = keep(clients, name, key, said["set"], restore, now())  # first: if it fails, nothing was said yet
     put(clients["ssm"], places(name)["opened"], json.dumps({
         "v": 1, "environment": ENVIRONMENT[name], "account": key["account"], "key": key["arn"], "opened": written(opened), "opened_in": f"ejc3/aws{where}",
-        "rules_since": since, "written_at": written(now())}))
+        "rules_since": since, "written_at": written(now()),
+        # The version of dolphin-labs that the restore's program was built from. Production's release of the key service compares it with what it's about to put up: a newer service may write copies that an
+        # older program refuses. None if the run didn't name one whole, and then nothing with other copied tables is released.
+        "program": said["commit"] if re.fullmatch(r"[0-9a-f]{40}", str(said.get("commit"))) else None}))
     return f"said: the key opened the newest set whole, under the rules, on {written(opened)}.{kept}"
 
 

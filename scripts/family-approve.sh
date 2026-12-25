@@ -12,7 +12,7 @@
 #
 # or, once for each new version of the restore's program:
 #
-#   accept <environment> <runner or rehearsal> <the task definition's ARN with its revision> <sha256:...> <why, in quotes>
+#   accept <environment> <runner or rehearsal> <the task definition's ARN with its revision> <sha256:...> <why, in quotes, and no names: it is kept>
 #
 # There the checksum is all that he compares, since no code comes from the phone: so it's shown whole, in blocks of eight, as on the page.
 #
