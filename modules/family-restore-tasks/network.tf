@@ -18,7 +18,7 @@ variable "endpoints_until" {
   default     = null
   description = "Before a run: until when the private endpoints for KMS, the log, STS and the hand-out function stand, in UTC (2027-01-08T20:00:00Z). They are charged by the hour. At that time AWS deletes them, whatever became of the run; a time that has passed counts as none."
   validation {
-    condition     = var.endpoints_until == null ? true : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$", var.endpoints_until)) && try(timecmp(var.endpoints_until, timeadd(plantimestamp(), "24h")) <= 0, false)
+    condition     = var.endpoints_until == null ? true : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", var.endpoints_until)) && try(timecmp(var.endpoints_until, timeadd(plantimestamp(), "24h")) <= 0, false)
     error_message = "A time in UTC, at most 24 hours from now."
   }
 }

@@ -303,9 +303,9 @@ resource "aws_ecs_task_definition" "restore" {
     name            = "restore"
     image           = var.images[each.key]
     essential       = true
-    command         = ["serve"] # waits; a terminal attaches to it
-    linuxParameters = { initProcessEnabled = true }
-    ulimits         = [{ name = "core", softLimit = 0, hardLimit = 0 }] # no core file: keys are in memory
+    command         = ["serve"]                                                        # waits; a terminal attaches to it
+    linuxParameters = { initProcessEnabled = true, capabilities = { drop = ["ALL"] } } # as in earnest: the program needs none
+    ulimits         = [{ name = "core", softLimit = 0, hardLimit = 0 }]                # no core file: keys are in memory
     # the one setting the program reads; modules/family-recovery-key refuses a definition with any other
     environment = [{ name = "RESTORE_ENVIRONMENT", value = local.environment_of[each.key] }]
   }])

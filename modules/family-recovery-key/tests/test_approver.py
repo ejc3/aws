@@ -19,6 +19,13 @@ class ApproverTests(unittest.TestCase):
         self.assertEqual(len(self.approvals()), before)
         self.assertIn("refused", self.account.messages[-1])
 
+    def test_a_definition_that_keeps_a_right_of_the_system_is_refused(self):
+        container = self.account.definition["containerDefinitions"][0]
+        for given, good in (({"drop": ["ALL"], "add": []}, True), ({"drop": ["ALL"], "add": ["SYS_PTRACE"]}, False), ({"drop": ["CHOWN"]}, False), (None, False)):
+            container["linuxParameters"] = {"initProcessEnabled": True, **({"capabilities": given} if given else {})}
+            said = approver.definition_is(self.account.definition, "runner", SETTINGS, DIGEST, None)
+            self.assertEqual(said, None if good else "its container's linuxParameters is not the expected one", given)
+
     def test_an_approval_is_for_one_task_and_its_code_is_only_in_the_message(self):
         self.account.accept()
         answered = self.account.owner({"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2})

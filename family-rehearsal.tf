@@ -8,11 +8,13 @@
 # ON: first the directory's address answers with its issuer's two documents, which IAM reads when it makes the provider. Then
 #   family_rehearsal = { from = "<that day>", until = "<at most 28 days later>" }
 # and after the apply, before the directory's next deploy: scripts/family-rehearsal-check.py, with AWS's own simulator.
+# THE TRY: tried = true, once the place for restores and the recovery key are there (family-restore-tasks.tf, family-recovery-key.tf). It adds the rehearsal's own
+#   task, its records and what its sessions may. The owner gets a message for it, since the role that opens made-up things may do more from then on.
 # OFF, in this order, each a change of its own:
 #   1. aws = "no-sign-in": the provider and the three roles go, so that nobody can sign in by that address any more
 #   2. the Worker, and then its address (dolphin-labs and its access here). There the environment comes out of the deploy's check too,
 #      or the rules loosened for it stay in the code after everything is gone
-#   3. aws = "none": tables, bucket, log and keys go. A key is gone 7 days later; it opens nothing in them and costs nothing
+#   3. tried = false, if it was true, and then aws = "none": tables, bucket, log and keys go. A key is gone 7 days later; it opens nothing in them and costs nothing
 #   4. null: the reminder, the budget and the second table's name in the account's rule go
 #
 # THE REMINDER, once a day from the day it was to be gone, to the owner by the other alarms' path (cost-alerts: the email, and
@@ -22,9 +24,9 @@
 # The budget tells the owner at $5 and at $10, in a sentence of our own that says what to do. IT STOPS NOTHING, and AWS's figures come hours late.
 
 variable "family_rehearsal" {
-  type        = object({ from = string, until = string, aws = optional(string, "all") })
+  type        = object({ from = string, until = string, aws = optional(string, "all"), tried = optional(bool, false) })
   default     = null
-  description = "The rehearsal of a whole restore on staging: the day it begins, the day it is to be gone, and how much of its AWS side is there (all, no-sign-in, none)."
+  description = "The rehearsal of a whole restore on staging: the day it begins, the day it is to be gone, how much of its AWS side is there (all, no-sign-in, none), and whether the restore's own task and its rights are."
   validation {
     condition     = var.family_rehearsal == null ? true : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}$", var.family_rehearsal.from)) && can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}$", var.family_rehearsal.until))
     error_message = "Both days as 2027-01-31."
@@ -46,6 +48,8 @@ locals {
   # Named here and not read from the module: the account's rule on Regions admits the table before it is made, and until it's gone.
   family_rehearsal_tables = var.family_rehearsal == null ? [] : ["family-stage-rehearsal-key-locks"]
   family_rehearsal_there  = var.family_rehearsal == null ? {} : { stage = var.family_rehearsal }
+  # The restore that is tried here: a task of its own (family-restore-tasks.tf) and sessions of its own (family-recovery-key.tf). By name, since they are made after this.
+  family_rehearsal_tried = { for k, v in local.family_rehearsal_there : k => { restorer_role = "family-stage-recovery-practice", task_role = "family-stage-restore-rehearsal" } if v.tried && v.aws != "none" }
 }
 
 module "family_rehearsal" {
@@ -60,6 +64,7 @@ module "family_rehearsal" {
   regions        = { first = var.aws_region, second = local.family_recovery_region }
   admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
   sign_in        = each.value.aws == "all"
+  tried          = lookup(local.family_rehearsal_tried, each.key, null)
   # dolphin-labs services/identity/wrangler.jsonc, env.rehearsal: the same values, changed in both places in one review.
   federation = {
     issuer_url = "https://${local.family_rehearsal_host}/aws-federation"

@@ -6439,6 +6439,11 @@ stands for 28 days at most, and nothing in it lasts. The order for on and off is
 - **After the apply that switches it on,** before the directory's next deploy, on the jumpbox:
   `python3 scripts/family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"`. AWS's own simulator has to say that
   the three roles reach nothing else in the account. It changes nothing.
+- **The try itself** needs the place for restores and the recovery key. `tried = true` adds a task of its own, `family-stage-restore-rehearsal`,
+  its records, and what its sessions may: open this directory's copies, and write its locks and wrapped keys. That task gets no session for
+  anything else, and no other task gets one for this. An approval says `purpose: rehearsal` and `environment: rehearsal`.
+  Its image goes into `rehearsal_image` (`family-restore-tasks.tf`). **First thing after `endpoints_until`:** one read of the us-west-2 table
+  from inside the task. Nobody has seen yet that the session's rule on the network holds for an endpoint to another Region.
 - **From its last day on** the owner gets a message daily that names what is still there. It deletes nothing.
 - **Cost:** about $3 for four weeks. A budget tells at $5 and at $10, some hours late, and stops nothing.
 
@@ -6456,7 +6461,10 @@ In order, each a reviewed change of the locals in that file, applied by the jump
 2. After the recovery key is applied: `practice_key = true`, which gives the build the practice key's ARN. Then run the workflow `family-restore-image` in dolphin-labs on `main` (its own page says what it needs), and put the digest it
    reports in `image`. A task definition then exists, and the recovery key's `family_recovery_key_restores` can take this
    module's output `restores`.
-3. `endpoints_on = true` before a run and `false` after: four private endpoints in one zone.
+3. `endpoints_until` before a run: a time in UTC, at most 24 hours away. Four private endpoints in one zone stand until then, and five with a
+   rehearsal. **AWS's scheduler deletes them itself at that time,** whatever became of the run, and the next apply finds them gone.
+   Before the first run see it happen once: a time half an hour away, and after it
+   `aws ec2 describe-vpc-endpoints --filters Name=vpc-endpoint-type,Values=Interface` names none. The task itself is stopped by hand, or by its own end.
 
 A practice run, from the administration machine in the person's role (made-up copies only; the image can do nothing else):
 
@@ -6473,7 +6481,7 @@ The program asks for a restore id and a new pair (any made-up ones), shows what 
 message. An exact revision is named: whoever names none gets the newest.
 
 Cost, list prices: nothing while off. Enabled: the bucket and repositories, cents; a run, a few cents of compute. With the
-endpoints on, about $0.04 an hour (about $29 if left on for a month).
+endpoints there, about $0.04 an hour, $0.06 with a rehearsal, for a day at most.
 
 Until the owner has a sign-in of their own, the person's role in staging is taken from the administration machine.
 

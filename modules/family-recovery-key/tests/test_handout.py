@@ -99,23 +99,54 @@ class HandOutTests(unittest.TestCase):
         self.refused(self.account.ask(code))
         self.assertEqual(self.account.dynamodb.items["uses"], {})
 
-    def test_a_rehearsal_takes_the_made_up_role_and_only_where_there_is_one(self):
+    def rehearse(self):
+        """The task under test is the rehearsal's own: another family, another role, and its program is told so."""
+        own = {"family": "example-restore-rehearsal", "role": "arn:aws:iam::111122223333:role/example-restore-rehearsal", "containers": ["restore"], "purposes": ["rehearsal"]}
+        definition = DEFINITION.replace("example-restore-keys", "example-restore-rehearsal")
+        self.account.definition.update(taskDefinitionArn=definition, family=own["family"], taskRoleArn=own["role"])
+        self.account.definition["containerDefinitions"][0]["environment"][0]["value"] = "rehearsal"
+        for task in self.account.tasks.values():
+            task["taskDefinitionArn"] = definition
         self.account.statement = self.account.rules("off", None)  # it doesn't ask about the rules: nothing it opens or writes is real
-        self.assertRaisesRegex(approver.Refused, "not approved for this purpose", self.account.approve, purpose="rehearsal")
-        programs = {"runner": {**PROGRAMS["runner"], "purposes": ["practice", "rehearsal", "trial"]}}
-        with mock.patch.dict(SETTINGS, programs=programs):
-            (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@"}')
-            got = self.account.ask(self.account.approve(purpose="rehearsal"), purpose="rehearsal")
-            self.assertEqual(got["status"], "ok")
-            asked, = self.account.assumed
-            self.assertEqual(asked["RoleArn"], SETTINGS["practice_role"])
-            self.assertIn("rehearsal", asked["Policy"])
-            self.assertIn("purpose: rehearsal", self.account.messages[-1])
-            # it neither ages nor holds up a practice or a real one of the same restore
-            self.assertEqual([one for one in self.account.dynamodb.items["uses"] if one[0].startswith("restore#")], [("restore#rehearsal#stage#r_example",)])
-            # an approval for one of the made-up purposes is none for the other
-            self.account.assumed.clear()
-            self.refused(self.account.ask(self.account.approve(purpose="practice", now=NOW + 1), purpose="rehearsal"), "none")
+        (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@"}')
+        settings = {**SETTINGS, "programs": {**PROGRAMS, "rehearsal": own}}
+        self.enterContext(mock.patch.dict(SETTINGS, settings))
+        self.account.owner({"op": "accept", "program": "rehearsal", "definition": definition, "digest": DIGEST, "why": "ejc3/aws#1"}, NOW)
+        return settings
+
+    def test_a_rehearsal_takes_the_made_up_role_for_its_own_task(self):
+        settings = self.rehearse()
+        code = self.account.approve(purpose="rehearsal", environment="rehearsal")
+        self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
+        got = self.account.ask(code, purpose="rehearsal", settings=settings)
+        self.assertEqual(got["status"], "ok")
+        asked, = self.account.assumed
+        self.assertEqual(asked["RoleArn"], SETTINGS["practice_role"])
+        self.assertIn("rehearsal", asked["Policy"])
+        self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
+        self.assertIn("\npurpose: rehearsal\n", self.account.messages[-1])
+        self.assertEqual([one[0] for one in self.account.dynamodb.items["uses"] if one[0].startswith("restore#")], ["restore#rehearsal#rehearsal#r_example"])
+
+    def test_the_rehearsals_task_gets_nothing_else(self):
+        settings = self.rehearse()
+        for purpose in ("practice", "trial", "restore"):
+            self.assertRaisesRegex(approver.Refused, "not approved for this purpose", self.account.approve, purpose=purpose, environment="rehearsal")
+            self.assertRaisesRegex(approver.Refused, "this is rehearsal", self.account.approve, purpose=purpose, environment="stage")
+        self.assertRaisesRegex(approver.Refused, "this is rehearsal", self.account.approve, purpose="rehearsal", environment="stage")
+        # and with a rehearsal's approval in hand it asks for something else
+        code = self.account.approve(purpose="rehearsal", environment="rehearsal")
+        for purpose in ("practice", "trial", "restore"):
+            self.assertNotEqual(self.account.ask(code, purpose=purpose, settings=settings)["status"], "ok", purpose)
+        self.assertEqual(self.account.assumed, [])
+
+    def test_no_other_task_gets_a_rehearsals_session(self):
+        own = {"family": "example-restore-rehearsal", "role": "arn:made-up", "containers": ["restore"], "purposes": ["rehearsal"]}
+        with mock.patch.dict(SETTINGS, programs={**PROGRAMS, "rehearsal": own}):
+            self.assertRaisesRegex(approver.Refused, "this is stage", self.account.approve, purpose="rehearsal", environment="rehearsal")
+            self.assertRaisesRegex(approver.Refused, "not approved for this purpose", self.account.approve, purpose="rehearsal", environment="stage")
+            for purpose in ("practice", "trial"):
+                self.assertNotEqual(self.account.ask(self.account.approve(purpose=purpose), purpose="rehearsal")["status"], "ok", purpose)
+        self.assertEqual(self.account.assumed, [])
 
     def test_a_signed_request_is_good_once(self):
         code = self.account.approve()

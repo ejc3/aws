@@ -93,3 +93,18 @@ run "two_regions_or_none" {
   variables { regions = { first = "us-west-1", second = "us-west-1" } }
   expect_failures = [var.regions]
 }
+
+run "a_place_for_the_records_only_while_it_is_tried" {
+  command = plan
+  variables { tried = { restorer_role = "family-stage-recovery-practice", task_role = "family-stage-restore-rehearsal" } }
+  assert {
+    condition     = aws_s3_bucket.records[0].bucket == "family-stage-rehearsal-records-111122223333" && aws_s3_bucket.records[0].force_destroy && aws_s3_bucket.records[0].tags.Purpose == "family-stage-rehearsal"
+    error_message = "It goes with the rest."
+  }
+}
+
+run "no_other_role_is_let_in" {
+  command = plan
+  variables { tried = { restorer_role = "family-terraform", task_role = "family-stage-restore-rehearsal" } }
+  expect_failures = [var.tried]
+}

@@ -107,11 +107,13 @@ def definition_is(registered, program, settings, digest, role):
     c = containers[0]
     expected = {
         "name": "restore", "essential": True, "command": COMMANDS.get(program), "cpu": 0,
-        "linuxParameters": {"initProcessEnabled": True}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
+        "linuxParameters": {"initProcessEnabled": True, "capabilities": {"drop": ["ALL"]}}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
         "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[environment_of(program, settings)]}]}
     if not str(c.get("image", "")).endswith("@" + digest):
         return "its image is not named by the accepted digest"
     for field, value in c.items():
+        if field == "linuxParameters" and isinstance(value, dict) and (value.get("capabilities") or {}).get("add") == []:
+            value = {**value, "capabilities": {k: v for k, v in value["capabilities"].items() if k != "add"}}  # AWS may say "none added" too
         if field == "image" or (field in EMPTY_IN_A_CONTAINER and value == []):
             continue
         if field not in expected or value != expected[field]:

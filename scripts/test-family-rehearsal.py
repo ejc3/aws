@@ -54,14 +54,14 @@ OBJECT_CALLS = ("s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:Delet
 BUCKET_CALLS = ("s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketVersioning", "s3:PutReplicationConfiguration")
 
 
-def render():
+def render(tried=None):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-rehearsal/policies.tf").read_text(), re.M | re.S)[1]
-    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "regions": {"first": "us-west-1", "second": "us-west-2"},
+    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "regions": {"first": "us-west-1", "second": "us-west-2"}, "tried": tried,
               "federation": {"issuer_url": f"https://{HOST}/aws-federation", "audience": "sts.amazonaws.com",
                              "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}}}
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     expression = ("jsonencode({ trust = { for k, p in local.trust_policies : k => jsondecode(p) }, roles = { for k, p in local.role_policies : k => jsondecode(p) }, "
-                  "keys = { for k, p in local.key_policies : k => jsondecode(p) }, tables = [for p in local.table_policies : jsondecode(p)], bucket = jsondecode(local.bucket_policy) })\n")
+                  "keys = { for k, p in local.key_policies : k => jsondecode(p) }, tables = [for p in local.table_policies : jsondecode(p)], bucket = jsondecode(local.bucket_policy), records = jsondecode(local.records_policy) })\n")
     with tempfile.TemporaryDirectory(prefix="family-rehearsal-test-") as tmp:
         Path(tmp, "main.tf").write_text(text + "locals {\n  key_arns = " + json.dumps(KEYS) + "\n" + body + "}\n")
         out = subprocess.run(["terraform", "console", "-no-color"], input=expression, capture_output=True, text=True, cwd=tmp, check=True, timeout=60)
@@ -160,6 +160,59 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(decide(policy, who, f"dynamodb:{action}", resource=table), "NoGrant" if good else "Deny", (who, action))
                 for action in ("CreateBackup", "UpdateContinuousBackups", "ExportTableToPointInTime"):  # a copy that would stay
                     self.assertEqual(decide(policy, who, f"dynamodb:{action}", resource=table), "Deny", (who, action))
+
+
+class TriedTests(unittest.TestCase):
+    """While a restore is tried: its session and its task come in, and nobody else does."""
+
+    RESTORER, TASK = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-{r}" for r in ("recovery-practice", "restore-rehearsal"))
+    RECORDS = f"arn:aws:s3:::family-stage-rehearsal-records-{ACCOUNT}"
+    OAEP = {"kms:EncryptionAlgorithm": "RSAES_OAEP_SHA_256"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.off, cls.on = render(), render({"restorer_role": "family-stage-recovery-practice", "task_role": "family-stage-restore-rehearsal"})
+
+    def key(self, r, name, who, action, **extra):
+        return decide(r["keys"][name], self_account(), action, context=extra.pop("context", None), extra={"aws:PrincipalArn": who, **extra})
+
+    def test_the_restore_opens_the_copies_and_writes_locks_and_wrapped_keys(self):
+        self.assertEqual(self.key(self.on, "seal", self.RESTORER, "kms:Decrypt", **self.OAEP), "Allow")
+        self.assertNotEqual(self.key(self.on, "seal", self.RESTORER, "kms:Decrypt", **{"kms:EncryptionAlgorithm": "RSAES_OAEP_SHA_1"}), "Allow")
+        for action in ("kms:Encrypt", "kms:Decrypt"):
+            self.assertEqual(self.key(self.on, "wrap", self.RESTORER, action, context=ROOT_KEY), "Allow")
+            self.assertNotEqual(self.key(self.on, "wrap", self.RESTORER, action, context={"dolphin-identity": "app/7/1/family"}), "Allow")
+        self.assertEqual(self.key(self.on, "find", self.RESTORER, "kms:GenerateMac", **MAC), "Deny")
+        for policy, table in zip(self.on["tables"], TABLES):
+            for action in ("GetItem", "PutItem"):
+                self.assertEqual(decide(policy, self.RESTORER, f"dynamodb:{action}", resource=table), "NoGrant")  # not refused
+            for action in ("Scan", "DeleteItem", "UpdateItem"):
+                self.assertEqual(decide(policy, self.RESTORER, f"dynamodb:{action}", resource=table), "Deny")
+        self.assertEqual(decide(self.on["bucket"], self.RESTORER, "s3:GetObjectVersion", resource=OBJECTS[0], extra=copies.TLS), "NoGrant")
+
+    def test_before_and_after_the_try_it_is_refused(self):
+        self.assertEqual(self.key(self.off, "seal", self.RESTORER, "kms:Decrypt", **self.OAEP), "Deny")
+        self.assertEqual(self.key(self.off, "wrap", self.RESTORER, "kms:Encrypt", context=ROOT_KEY), "Deny")
+        self.assertEqual(decide(self.off["tables"][0], self.RESTORER, "dynamodb:PutItem", resource=TABLES[0]), "Deny")
+        self.assertEqual(decide(self.off["bucket"], self.RESTORER, "s3:GetObjectVersion", resource=OBJECTS[0], extra=copies.TLS), "Deny")
+
+    def test_nobody_else_comes_in_with_it(self):
+        for who in [w for w in (*EVERYONE, self.TASK) if w not in (*MINE, ADMIN)]:
+            self.assertEqual(self.key(self.on, "seal", who, "kms:Decrypt", **self.OAEP), "Deny", who)
+            self.assertEqual(self.key(self.on, "wrap", who, "kms:Decrypt", context=ROOT_KEY), "Deny", who)
+            self.assertEqual(decide(self.on["tables"][1], who, "dynamodb:PutItem", resource=TABLES[1]), "Deny", who)
+            self.assertEqual(decide(self.on["bucket"], who, "s3:GetObject", resource=OBJECTS[0], extra=copies.TLS), "Deny", who)
+            self.assertEqual(self.on["roles"], self.off["roles"])
+
+    def test_the_records_are_the_tasks_and_each_is_written_once(self):
+        record, new = f"{self.RECORDS}/restore-reports/r_1/opening", {**copies.TLS, **copies.NEW}
+        self.assertEqual(decide(self.on["records"], self.TASK, "s3:PutObject", resource=record, extra=new), "NoGrant")
+        self.assertEqual(decide(self.on["records"], self.TASK, "s3:PutObject", resource=record, extra=copies.TLS), "Deny")
+        self.assertEqual(decide(self.on["records"], self.TASK, "s3:DeleteObjectVersion", resource=record, extra=new), "Deny")
+        for who in [w for w in (*EVERYONE, self.RESTORER) if w != ADMIN]:
+            for action in ("s3:GetObject", "s3:PutObject"):
+                self.assertEqual(decide(self.on["records"], who, action, resource=record, extra=new), "Deny", who)
+        self.assertEqual(decide(self.on["records"], ADMIN, "s3:DeleteObjectVersion", resource=record, extra=new), "NoGrant")  # it goes with the rest
 
 
 def self_account():
