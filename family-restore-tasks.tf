@@ -37,7 +37,7 @@ module "family_restore_stage" {
   person_principals    = local.family_owner_people[each.key] != [] ? local.family_owner_people[each.key] : [local.family_production_appliers.pinned_role_arn]
   handout_function_arn = "arn:aws:lambda:${var.aws_region}:${module.family_account.account_id}:function:family-stage-recovery-handout"
   records_bucket       = "family-stage-restore-records-${module.family_account.account_id}"
-  list_writer_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/family-stage-restore-list"
+  family_account_id    = module.family_account.account_id
   alert_email          = local.browser_manager_owner
 
   depends_on = [module.family_account]

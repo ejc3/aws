@@ -104,7 +104,7 @@ module "family_restore_prod" {
   person_principals    = local.family_owner_people.prod # nobody else: the module refuses a machine here
   handout_function_arn = "arn:aws:lambda:${local.family_primary_region}:${module.family_backup_account.account_id}:function:family-prod-recovery-handout"
   records_bucket       = "family-prod-restore-records-${module.family_backup_account.account_id}"
-  list_writer_role_arn = "arn:aws:iam::${module.family_prod_account.account_id}:role/family-prod-restore-list"
+  family_account_id    = module.family_prod_account.account_id
   erasure_table        = local.family_erasure_ledger_name
   weekly_test          = local.family_weekly_restore_enabled
   whole                = local.family_production_restores.whole

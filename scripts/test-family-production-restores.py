@@ -232,6 +232,45 @@ class Together(unittest.TestCase):
             self.assertFalse(self.plan(**self.FIRST, **before)[0], before)
 
 
+class SameAsStaging(unittest.TestCase):
+    """What stays for good in production's safe, and the rules around it, is what staging runs: the same modules, given the same but for the account, its name and what is listed here."""
+
+    APART = {
+        "family_key_copies": {"federation": "each environment's own issuer"},
+        "family_recovery_key": {"rehearsal": "staging alone has one"},
+        "family_owner_sign_in": {},
+    }
+    ONE_WORD = (  # production's word for the same thing, and staging's
+        ("module.family_backup_account", "module.family_account"), ("module.family_backup_alerts", "module.family_staging_alerts"), ("aws.family_backup", "aws.family"), ("local.family_primary_region", "var.aws_region"),
+        ("${local.family_production_appliers.bootstrap_role_name}", "OrganizationAccountAccessRole"), ("local.family_production_restores.armed", "var.family_key_copies_stage_armed"), ("family-prod", "family-stage"), (".prod", ".stage"),
+    )
+
+    def given(self, module, env):
+        text = next(found[1] for file in ROOT.glob("*.tf") if (found := re.search(r'^module "%s_%s" \{\n(.*?)^\}' % (module, env), file.read_text(), re.M | re.S)))
+        text = re.sub(r"(?m)\s*(?<!\S)#.*$", "", text)
+        if env == "prod":
+            for theirs, ours in self.ONE_WORD:
+                text = text.replace(theirs, ours)
+        found = {m[1]: " ".join(m[2].split()) for m in re.finditer(r"(?ms)^  (\w+)\s+= (.*?)(?=^  \w+\s+= |\Z)", re.sub(r"(?ms)^  providers = \{.*?^  \}\n", lambda m: m[0].replace("providers = {", "providers  = {"), text))}
+        found.pop("for_each")  # when it's there, not what it is
+        return found
+
+    def test_the_safe_its_key_and_the_sign_in_are_given_the_same(self):
+        for module, apart in self.APART.items():
+            stage, prod = self.given(module, "stage"), self.given(module, "prod")
+            self.assertGreater(len(stage), 8, module)
+            self.assertEqual({name for name in stage.keys() | prod.keys() if stage.get(name) != prod.get(name)}, set(apart), module)
+
+    def test_no_module_does_anything_else_by_the_environments_name(self):
+        """So the text of each rule that was tried on staging is production's, with the other name in it."""
+        for module in self.APART:
+            for file in (ROOT / "modules" / module.replace("_", "-")).glob("*.tf"):
+                for number, line in enumerate(file.read_text().splitlines(), 1):
+                    if re.search(r'"(family-)?(stage|staging|prod|production)"|var\.name\s*[!=]=', line.split("#")[0]):
+                        self.assertRegex(line, r'^\s+(condition|ENVIRONMENT)\s+= |meant = who == "everyday" && var\.name != "family-stage" \? 2 : 1',
+                                         f"{file.name}:{number}")  # a check of what was given may name one, a function is told where it runs, and the look is told how many keys are meant
+
+
 class WhoReadsWhetherACopyWasOpened(unittest.TestCase):
     def test_one_workflow_on_main_in_one_environment_and_one_value(self):
         text = (ROOT / "family-recovery-key-ready.tf").read_text()

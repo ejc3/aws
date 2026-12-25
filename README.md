@@ -6593,10 +6593,12 @@ nothing in it is locked, no older version is kept, and AWS deletes each file abo
 | --- | --- |
 | `for-gathering.json`, `evidence.json` | the key restore's task |
 | `family-list.json` | the task `<name>-restore-list` in Family's own account, which isn't built yet. Nobody reaches the database with `psql` |
+| `family-removed.json`, a second evidence file of Family's | the task `<name>-restore-removed` there, not built yet either |
 | `stated.json` | the person who restores, in the role `<name>-restore-person` |
+| `for-the-owner/<restore id>/to-tell.txt` and `replay.txt` | the tasks `<name>-restore-to-tell` and `-replay` there, not built yet |
 
-Only the key restore's task reads them, not even the person. Each is written once, so every upload says `--if-none-match '*'`. A list or a statement that was wrong is written
-again as `family-list-2.json` or `stated-2.json`.
+Only the key restore's task reads the evidence, not even the person; what lies under `for-the-owner/` only the person reads. The bucket refuses every other writer, the role this repository applies with included, and nobody deletes a file by hand. Each is written once, so every upload says `--if-none-match '*'`. One that was wrong, or a run that broke off, is written
+again as `family-list-2.json`, `evidence-2.json` and so on.
 
 The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
 message. An exact revision is named: whoever names none gets the newest.

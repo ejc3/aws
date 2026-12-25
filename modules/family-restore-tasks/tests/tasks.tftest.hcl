@@ -22,7 +22,7 @@ variables {
   person_principals    = ["arn:aws:iam::222222222222:user/example-person"]
   handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-handout"
   records_bucket       = "example-restore-records"
-  list_writer_role_arn = "arn:aws:iam::333333333333:role/family-stage-restore-list"
+  family_account_id    = "333333333333"
   availability_zone    = "us-west-1a"
   alert_email          = "owner@example.com"
 }
@@ -102,9 +102,8 @@ run "an_image_by_tag_is_refused" {
 run "outside_staging_a_role_may_not_take_the_persons" {
   command = plan
   variables {
-    name                 = "family-prod"
-    list_writer_role_arn = "arn:aws:iam::333333333333:role/family-prod-restore-list"
-    person_principals    = ["arn:aws:iam::222222222222:role/example-role"]
+    name              = "family-prod"
+    person_principals = ["arn:aws:iam::222222222222:role/example-role"]
   }
   expect_failures = [var.person_principals]
 }
@@ -247,9 +246,8 @@ run "a_rehearsal_has_a_task_of_its_own" {
 run "no_rehearsal_in_another_account" {
   command = plan
   variables {
-    name                 = "family-prod"
-    list_writer_role_arn = "arn:aws:iam::333333333333:role/family-prod-restore-list"
-    rehearsal            = { records_bucket = "family-prod-rehearsal-records-111111111111" }
+    name      = "family-prod"
+    rehearsal = { records_bucket = "family-prod-rehearsal-records-111111111111" }
   }
   expect_failures = [var.rehearsal]
 }
@@ -323,30 +321,42 @@ run "the_evidence_is_gone_after_14_days_and_each_writes_only_its_own_part" {
   }
   assert {
     condition = { for role, policy in merge({ person = aws_iam_role_policy.person.policy }, { for kind, p in aws_iam_role_policy.task : kind => p.policy }) :
-      role => flatten([for s in jsondecode(policy).Statement : [for r in flatten([s.Resource]) : "${join(",", flatten([s.Action]))} ${replace(r, "arn:aws:s3:::family-stage-restore-evidence-111111111111", "")}" if strcontains(r, "restore-evidence")]])
+      role => flatten([for s in jsondecode(policy).Statement : [for r in flatten([s.Resource]) : "${join(",", flatten([s.Action]))} ${replace(r, "arn:aws:s3:::family-stage-restore-evidence-111111111111", "")}" if strcontains(r, "restore-evidence-1")]])
       } == {
-      person   = ["s3:PutObject /restore-evidence/*/stated.json", "s3:PutObject /restore-evidence/*/stated-?.json"]
-      keys     = ["s3:GetObject /restore-evidence/*", "s3:PutObject /restore-evidence/*/for-gathering.json", "s3:PutObject /restore-evidence/*/evidence.json", "s3:ListBucket "]
+      person   = ["s3:PutObject /restore-evidence/*/stated.json", "s3:PutObject /restore-evidence/*/stated-?.json", "s3:GetObject /for-the-owner/*", "s3:ListBucket "]
+      keys     = ["s3:GetObject /restore-evidence/*", "s3:PutObject /restore-evidence/*/for-gathering.json", "s3:PutObject /restore-evidence/*/evidence.json", "s3:PutObject /restore-evidence/*/for-gathering-?.json", "s3:PutObject /restore-evidence/*/evidence-?.json", "s3:ListBucket "]
       database = []
     }
-    error_message = "The person states and reads nothing, the task gathers, the database's restore has none of it."
+    error_message = "The person states, and reads only what is for them. The task gathers. The database's restore has none of it."
   }
   assert {
-    condition = jsonencode([for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : [s.Effect, s.Principal, s.Action, s.Condition] if s.Sid != "OnlyOverTls"]) == jsonencode([
+    condition = jsonencode([for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : [s.Effect, s.Principal, s.Action, try(s.Condition, null)] if s.Sid != "OnlyOverTls"]) == jsonencode([
       ["Deny", "*", "s3:PutObject", { Null = { "s3:if-none-match" = "true" } }],
+      ["Deny", "*", "s3:PutObject", { ArnNotEquals = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/family-stage-restore-keys", "arn:aws:iam::111111111111:role/family-stage-restore-person", "arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
+      ["Deny", "*", ["s3:DeleteObject", "s3:DeleteObjectVersion"], null],
       ["Deny", "*", ["s3:GetObject", "s3:GetObjectVersion"], { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-keys" } }],
-      ["Allow", { AWS = "arn:aws:iam::333333333333:root" }, "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-list" } }],
+      ["Deny", "*", ["s3:GetObject", "s3:GetObjectVersion"], { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-person" } }],
+      ["Allow", { AWS = "arn:aws:iam::333333333333:root" }, "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = ["arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-keys" } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-person" } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-list" } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-removed" } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-replay" } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-to-tell" } }],
     ])
-    error_message = "Written once, read by one role, and from outside only Family's list."
+    error_message = "Written once, by six roles alone, each part read by one, and deleted by nobody."
   }
-}
-
-run "familys_list_comes_from_the_same_environment" {
-  command = plan
-  variables {
-    list_writer_role_arn = "arn:aws:iam::333333333333:role/family-prod-restore-list"
+  assert {
+    condition = { for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : reverse(split("/", s.Condition.ArnEquals["aws:PrincipalArn"]))[0] => [for r in s.NotResource : trimprefix(r, "arn:aws:s3:::family-stage-restore-evidence-111111111111/")] if can(s.NotResource) && s.Action == "s3:PutObject" } == {
+      family-stage-restore-keys    = ["restore-evidence/*/for-gathering.json", "restore-evidence/*/evidence.json", "restore-evidence/*/for-gathering-?.json", "restore-evidence/*/evidence-?.json"]
+      family-stage-restore-person  = ["restore-evidence/*/stated.json", "restore-evidence/*/stated-?.json"]
+      family-stage-restore-list    = ["restore-evidence/*/family-list.json", "restore-evidence/*/family-list-?.json"]
+      family-stage-restore-removed = ["restore-evidence/*/family-removed.json", "restore-evidence/*/family-removed-?.json"]
+      family-stage-restore-to-tell = ["for-the-owner/*/to-tell.txt", "for-the-owner/*/to-tell-?.txt"]
+      family-stage-restore-replay  = ["for-the-owner/*/replay.txt", "for-the-owner/*/replay-?.txt"]
+    }
+    error_message = "Each writes its own files alone, whatever its own policy says."
   }
-  expect_failures = [var.list_writer_role_arn]
 }
 
 run "each_right_is_as_narrow_as_aws_has_it" {
