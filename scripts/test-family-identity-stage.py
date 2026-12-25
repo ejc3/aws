@@ -133,6 +133,20 @@ class PeopleTests(unittest.TestCase):
             self.assertEqual([other for other in names if other.startswith(name)], [name], "none is the beginning of another")
 
 
+class ShownAddressTests(unittest.TestCase):
+    def test_our_agents_read_the_shown_addresses_with_exactly_the_readers_of_their_token(self):
+        self.assertIn('name        = "workers-stage-agents/family-identity-review"', block(TF, "aws_secretsmanager_secret", "family_identity_stage_review"))
+        policy = " ".join(block(TF, "aws_secretsmanager_secret_policy", "family_identity_stage_review").split())
+        token, here = "aws_secretsmanager_secret.stage_workers_agent_access.arn", "aws_secretsmanager_secret.family_identity_stage_review.arn"
+        self.assertTrue(policy.endswith(f"policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy, {token}, {here})"))
+        # so the token's names its secret by that alone, in every statement, and denies everybody else
+        source = block(STAGE, "aws_secretsmanager_secret_policy", "stage_workers_agent_access")
+        self.assertEqual(re.findall(r"Resource\s*= (\S+)", source), [token] * 3)
+        self.assertEqual(re.findall(r'Effect\s*= "(\w+)"', source), ["Allow", "Allow", "Deny"])
+        # its value is the script's alone: none in Terraform's state
+        self.assertNotIn("aws_secretsmanager_secret_version", code(TF))
+
+
 class GitHubTests(unittest.TestCase):
     def test_the_token_is_held_by_the_main_only_deploy_environment_and_nowhere_else(self):
         for name, secret, half in (("family_identity_stage_check_id", "FAMILY_IDENTITY_STAGE_ACCESS_CLIENT_ID", "client_id"),

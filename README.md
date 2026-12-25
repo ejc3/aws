@@ -424,10 +424,9 @@ takes the role with the federation token it already has for its key and its lock
 ### Family web staging
 
 The review account's address is `family_stage_smoke.review_email` in the protected
-`people/addresses`, and nowhere in Git or a log. Somebody who knows it puts it there with
-`scripts/family-review-address.sh`. Its household is made up, and holds nobody's own things:
-whoever knows the address can sign in. Only the staging key service gets the address ("The
-accounts that a release's checks sign in as", below).
+`people/addresses`, and nowhere in Git or a log. Its household is made up, and holds nobody's own
+things: whoever knows the address can sign in. The staging identity service has made-up addresses
+of its own ("The accounts that a release's checks sign in as", below).
 
 Terraform sets the `FAMILY_STAGE_SYNC_URL` variable in the `dolphin-labs` repository's main-only
 `cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
@@ -620,7 +619,7 @@ It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 `app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
 copy is the service's own. Asked again, it prints it again and makes nothing.
 
-**The accounts that a release's checks sign in as, and App Review's address,** once dolphin-labs has deployed the service that knows them
+**The accounts that a release's checks sign in as, and the two that our agents sign in with,** once dolphin-labs has deployed the service that knows them
 (dolphin-labs `docs/IDENTITY-SERVICE.md`, "Codes on staging"). Both work on staging alone.
 
 ```bash
@@ -631,17 +630,17 @@ node scripts/family-identity-stage-key.mjs checks &&
 
 - **`checks`** makes two accounts, a parent and somebody who isn't one: addresses where no mail can come, each with a code that doesn't change. Nobody types or
   sees either.
-- **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
-  same mailbox, for a made-up household of two: the same with `+second` before the `@`, or `-second` where there is a `+` already. Whoever knows one of them can
-  sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
-  **If it says that the address isn't there:** somebody who knows it runs `scripts/family-review-address.sh` in the applied checkout. It asks for the address twice without
-  showing it, leaves everything else in `people/addresses` as it is, and then runs `review` and `load` itself. Up to the moment the address is stored, whatever is wrong changes nothing; after it, running
-  the script again goes on from there. Asked again, `review` makes nothing, and it fails where the service's container has another address than `people/addresses`.
+- **`review`** draws two addresses of Family's test inbox (above), for a made-up household of two. Whoever knows one of them can sign in with it, since its code is shown in
+  the app, so the accounts behind both are a made-up household's and nobody's. Nobody types or picks them. What
+  the service mails them stays in that inbox for a day and reaches nobody. Asked again, `review` makes nothing, and it fails where the container has an address that it didn't draw.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
+  Once the Worker has them, it puts the two shown addresses into `workers-stage-agents/family-identity-review` (`first`, `second`), where our agents read them. The
+  readers are those of `workers-stage-agents/access`.
 - **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
-  clean up in its household is in dolphin-labs' document. For another address: `scripts/family-review-address.sh anew`. That puts
-  nobody out who has signed in with the old ones: end those accounts' sign-ins and screens too.
+  clean up in its household is in dolphin-labs' document. For two new shown addresses:
+  `review anew`, then `load`. While staging lets in listed accounts alone, whoever signed in with an old one is out within half an hour, and new addresses are new
+  accounts: a household made with the old ones has to be made again.
 - **Nothing outside the Worker has the checks' codes yet.** The check that signs in with them comes with dolphin-labs' first open routes, and gets them then.
 
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
