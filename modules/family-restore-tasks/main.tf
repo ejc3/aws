@@ -113,7 +113,9 @@ locals {
   definitions = flatten([for f in values(local.tasks) : [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${f}${end}"]])
   records     = "arn:aws:s3:::${var.records_bucket}"
   # each task's own records, and what its program is told that it restores
-  records_of     = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "arn:aws:s3:::${var.rehearsal.records_bucket}" : local.records }
+  records_of = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "arn:aws:s3:::${var.rehearsal.records_bucket}" : local.records }
+  # The rehearsal's container has a name of its own, by which a right to attach can be held to it alone.
+  container_of   = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "rehearsal" : "restore" }
   environment_of = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "rehearsal" : local.environment }
   environment    = { "family-stage" = "staging", "family-prod" = "production", "family-practice" = "practice" }[var.name]
 }
@@ -300,7 +302,7 @@ resource "aws_ecs_task_definition" "restore" {
   }
   # No log configuration: what the program prints holds ids, and its errors may hold more.
   container_definitions = jsonencode([{
-    name            = "restore"
+    name            = local.container_of[each.key]
     image           = var.images[each.key]
     essential       = true
     command         = ["serve"]                                                        # waits; a terminal attaches to it

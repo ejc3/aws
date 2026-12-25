@@ -447,7 +447,7 @@ class RehearsalTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.off, cls.on = render(), render({"bucket": cls.BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-rehearsal-copies", "lock_tables": cls.TABLES, "wrapping_key": cls.WRAPS, "sealing_key": cls.SEALS,
-                                          "runner": {"family": "family-stage-restore-rehearsal", "role": "family-stage-restore-rehearsal", "containers": ["restore"]}})
+                                          "runner": {"family": "family-stage-restore-rehearsal", "role": "family-stage-restore-rehearsal", "containers": ["rehearsal"]}})
         cls.session = json.loads(cls.on["sessions"]["rehearsal"].replace("@END@", "2027-01-05T13:00:00Z"))
         cls.there = {"aws:SourceVpc": RESTORES["vpc"], "aws:CurrentTime": "2027-01-05T12:59:59Z"}
 
@@ -466,7 +466,7 @@ class RehearsalTests(unittest.TestCase):
     def test_it_opens_the_copies_and_writes_the_locks_of_its_own_service(self):
         for action, resource in (("kms:Decrypt", self.SEALS), ("s3:GetObjectVersion", self.BUCKET + "/copies/x"), ("s3:ListBucketVersions", self.BUCKET), ("logs:GetLogEvents", self.LOG),
                                  *((f"dynamodb:{one}", table) for one in ("GetItem", "PutItem") for table in self.TABLES)):
-            self.assertEqual(self.both(action, resource), ("Allow", "Allow"), (action, resource))
+            self.assertEqual(self.both(action, resource, **({"dynamodb:LeadingKeys": ["lr2_x"]} if "dynamodb" in action else {})), ("Allow", "Allow"), (action, resource))
         # the made-up copies of the practice have another signer and the same numbers: they aren't this service's
         for action, resource in (("s3:GetObjectVersion", MADE_UP + "/copies/x"), ("s3:ListBucketVersions", MADE_UP), ("kms:Decrypt", MADE_UP_KEY)):
             self.assertEqual(self.both(action, resource)[1], "NoGrant")
@@ -474,6 +474,16 @@ class RehearsalTests(unittest.TestCase):
             self.assertEqual(self.both(action, self.WRAPS, self.ROOT_KEY), ("Allow", "Allow"))
             for context in ({}, {"dolphin-identity": "app/7/1/family"}, {"other": "root/7/group/g1"}, {**self.ROOT_KEY, "other": "x"}):
                 self.assertNotIn("Allow", self.both(action, self.WRAPS, context), context)
+
+    def test_of_an_old_lock_it_sees_only_whether_it_was_wiped_as_a_real_restore(self):
+        old, named = {"dynamodb:LeadingKeys": ["l_x"]}, {"dynamodb:Attributes": ["id", "wipedAt"], "dynamodb:Select": "SPECIFIC_ATTRIBUTES"}
+        for table in self.TABLES:
+            self.assertEqual(self.both("dynamodb:GetItem", table, **old, **named), ("Allow", "Allow"))
+            for given in ({}, {"dynamodb:Select": "ALL_ATTRIBUTES"}, {"dynamodb:Attributes": ["id"], "dynamodb:Select": "ALL_ATTRIBUTES"}, {**named, "dynamodb:Attributes": ["id", "lock"]}):
+                self.assertEqual(self.both("dynamodb:GetItem", table, **old, **given), ("NoGrant", "NoGrant"), given)
+            self.assertEqual(self.both("dynamodb:PutItem", table, **old, **named), ("NoGrant", "NoGrant"))
+            for action in ("dynamodb:GetItem", "dynamodb:PutItem"):
+                self.assertEqual(self.both(action, table), ("NoGrant", "NoGrant"), "a request that names no lock")
 
     def test_it_takes_nothing_away_and_reads_one_item_at_a_time(self):
         for action in ("DeleteItem", "UpdateItem", "Scan", "Query", "BatchGetItem", "BatchWriteItem", "TransactWriteItems", "PartiQLInsert", "DeleteTable", "UpdateTable", "PutResourcePolicy"):

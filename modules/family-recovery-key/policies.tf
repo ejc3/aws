@@ -208,7 +208,24 @@ locals {
     { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.rehearsal_bucket}/copies/*" },
     { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${try(var.rehearsal.log_group, "")}:*" },
     { Effect = "Allow", Action = "kms:Decrypt", Resource = try(var.rehearsal.sealing_key, "") },
-    { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = try(var.rehearsal.lock_tables, []) },
+    # As a real restore will be held to it: the new pairs' own locks whole, whose names begin with lr, and of every other lock only whether it was wiped. A condition on the names or the fields is also true
+    # of a request that has none, so each says beside it that there have to be some; and a request that names no field gets the whole row, which AWS calls ALL_ATTRIBUTES in Select.
+    {
+      Effect    = "Allow"
+      Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      Resource  = try(var.rehearsal.lock_tables, [])
+      Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = "lr*" }, Null = { "dynamodb:LeadingKeys" = "false" } }
+    },
+    {
+      Effect   = "Allow"
+      Action   = "dynamodb:GetItem"
+      Resource = try(var.rehearsal.lock_tables, [])
+      Condition = {
+        StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        Null                        = { "dynamodb:Attributes" = "false" }
+      }
+    },
     {
       Effect   = "Allow"
       Action   = ["kms:Decrypt", "kms:Encrypt"]
