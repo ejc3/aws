@@ -142,6 +142,23 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(came, [DAILY, DAILY + hours(24), DAILY + hours(48)])
         self.assertEqual(run(now=at, memory=memory)[0], [])
 
+    def test_what_was_asked_for_again_is_told_within_the_hour_and_every_day_until_somebody_looked(self):
+        memory, came = Memory(), []
+        for hour in range(72):
+            again = 0 if hour < 5 else 1 if hour < 30 else 2 if hour < 60 else 0
+            sent = run({**WELL, "EndingAgain": again}, now=DAILY + hours(hour), memory=memory)[0]
+            came += [(hour, sent[0][1].split(".")[0])] if sent else []
+        one, two = "1 request that one of us had held was made once more", "2 requests that one of us had held were made once more"
+        self.assertEqual(came, [(5, one), (24, one), (30, two), (48, two)])
+        # another one after the first was settled, on the same day; and one that stays is told once until the next day
+        memory = Memory()
+        self.assertEqual([bool(run({**WELL, "EndingAgain": again}, now=DAILY + hours(hour), memory=memory)[0]) for hour, again in ((1, 1), (2, 1), (3, 0), (4, 1), (5, 1))], [True, False, False, True, False])
+        self.assertEqual(run(memory=Memory()), ([], True), "before the directory says it, its absence is no fault")
+        # a number that is missing for a while doesn't count as none
+        memory = Memory()
+        self.assertEqual([bool(run({**WELL, **given}, now=DAILY + hours(hour), memory=memory)[0]) for hour, given in ((1, {"EndingAgain": 1}), (2, {}), (3, {"EndingAgain": 1}))], [True, False, False])
+        self.assertIn("seven days after that it's carried out by itself", run({**WELL, "EndingAgain": 1})[0][0][1])
+
     def test_a_run_that_fails_is_made_up_for(self):
         for wrong in ({"sends": False}, {}):
             memory, values = told(DAILY - hours(24), cases=2, about=["cases"]), {**WELL, "EndingWaiting": 2}

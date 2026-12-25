@@ -3,7 +3,7 @@
 CloudWatch's alarms speak once when they begin. A case that waits for a person needs more than that, so this looks every hour and tells the owner,
 by the way of Family's other outside alarms (mail and Telegram):
   - once a day, as long as anything is on: how many cases wait, by which day somebody has to decide, and which alarms are still on;
-  - within the hour, when there are more cases than at the last look, when the day has come nearer than was told, or when a number says something new or stops coming: the job has
+  - within the hour, when there are more cases than at the last look, or more that were asked for again, when the day has come nearer than was told, or when a number says something new or stops coming: the job has
     stopped, something is overdue, or the directory's mails don't go out.
 What was told stands in one parameter. A run that fails is made up for by the next, and a parameter that can't be read means told again,
 in every run until it can be, and never kept quiet. A number that stops twice in a day is told once.
@@ -28,6 +28,7 @@ WAITING, DAYS, RAN, MAILS = "EndingWaiting", "EndingDecideDays", "EndingRunSecon
 BROKEN, STOPPED, LATE, GONE = "EndingBroken", "EndingStopped", "EndingLate", "EndingUnreachedGone"
 HELD, MAILS_LATE = "MailsNoContact", "MailsLate"
 LACKING, WRONG = "LocksLacking", "LocksWrong"
+AGAIN = "EndingAgain"  # asked for once more, after one of us had held it until it was called off. Back to 0 once one of us has said that they looked, or it's over. From dolphin-labs' release of 13 January 2027 on
 ASKED, WOULD = "EndingAsked", "EndingWould"  # in place of all the job's own, as long as it is off: what it would carry out one day, and what of that is due
 # What else calls for a person: from which value on, and what is said then.
 OTHERS = {
@@ -68,7 +69,7 @@ def numbers_of(message):
     """The numbers in one line, by the names that are known here, or None if it doesn't say how the job and the mails stand."""
     try:
         given = json.loads(message)["ending"]
-        return {name: given[name] for name in (DAYS, *OTHERS, WAITING, RAN, MAILS, ASKED, WOULD)
+        return {name: given[name] for name in (DAYS, *OTHERS, WAITING, AGAIN, RAN, MAILS, ASKED, WOULD)
                 if type(given.get(name)) in (int, float) and abs(given[name]) < 1e9 and (given[name] >= 0 or name == DAYS)}
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
@@ -111,10 +112,10 @@ def by_when(day, now):
 
 
 def of_the_numbers(found, now, job):
-    """What the directory's numbers say: a line for the owner by what it is about, how many cases wait, and by which day. `job`: the job that carries out
+    """What the directory's numbers say: a line for the owner by what it is about, how many cases wait and how many were asked for again, as far as that is known, and by which day. `job`: the job that carries out
     deletions has to be on there, and the mails with it, so that "off" is a fault as well."""
     fresh = {name: one for name, one in found.items() if now - one[0] <= RECENT}
-    lines, cases, day = {}, None, decide_by(fresh)
+    lines, counts, day = {}, {}, decide_by(fresh)
     if LINE not in fresh:
         lines["no line"] = "The directory hasn't said for 15 minutes how its deletions and its mails stand. How many cases wait isn't known, and that doesn't mean none."
     else:
@@ -138,18 +139,23 @@ def of_the_numbers(found, now, job):
         elif job:
             lines["mails off"] = "The directory's mails are switched off, so whoever asks for a deletion hears nothing."
     if WAITING in fresh:
-        cases = math.ceil(fresh[WAITING][1])
+        counts["cases"] = cases = math.ceil(fresh[WAITING][1])
         if cases > 0:
             lines["cases"] = f"{cases} {'case waits' if cases == 1 else 'cases wait'} for a person. {by_when(day, now)}"
             if day is None:
                 lines["no day"] = ""  # nothing to add to that line, but new if a day was there before
+    if AGAIN in fresh:
+        counts["again"] = again = math.ceil(fresh[AGAIN][1])
+        if again > 0:
+            lines["again"] = (f"{again} {'request that one of us had held was' if again == 1 else 'requests that one of us had held were'} made once more. Whoever asked may only have wanted the hold to end, so please look today. "
+                              "It doesn't wait for anybody: seven days after that it's carried out by itself.")
     if RAN in fresh and fresh[RAN][1] > STILL:
         lines["still"] = "The job that carries out deletions hasn't run to its end for more than a day."
     for name, (from_, says) in OTHERS.items():
         if name in found and found[name][1] >= from_:
             at = found[name][0].astimezone(UTC)
             lines[name] = says + ("" if name in fresh else f" That was last said on {at.day} {at:%B at %H:%M} UTC, and nothing since.")
-    return lines, cases, day
+    return lines, counts, day
 
 
 def of_the_alarms(cloudwatch, names):
@@ -177,10 +183,10 @@ class Given:
 
 
 def look(site, here, there, now):
-    """For one environment: what the numbers say, how many cases, by which day, what the alarms say, and whether everything could be read."""
-    lines, cases, day, alarms, read = {}, None, None, [], True
+    """For one environment: what the numbers say, how many of what is counted, by which day, what the alarms say, and whether everything could be read."""
+    lines, counts, day, alarms, read = {}, {}, None, [], True
     try:
-        lines, cases, day = of_the_numbers(numbers(there(site), site["log"], now), now, site["job"])
+        lines, counts, day = of_the_numbers(numbers(there(site), site["log"], now), now, site["job"])
     except Exception as error:  # the message says so, and the daily one again
         print(json.dumps({"waiting": "the numbers can't be read", "site": site["name"], "error": type(error).__name__}))
         read = False
@@ -191,7 +197,7 @@ def look(site, here, there, now):
         print(json.dumps({"waiting": "the alarms can't be read", "site": site["name"], "error": type(error).__name__}))
         read = False
         alarms = ["Which alarms are on can't be read."]
-    return lines, cases, day, alarms, read
+    return lines, counts, day, alarms, read
 
 
 def due(now, daily_at):
@@ -200,20 +206,23 @@ def due(now, daily_at):
     return at if at <= now else at - DAY
 
 
+COUNTED = ("cases", "again")  # one more of either is told within the hour, whatever was told of the others
+
+
 def remembered(state, name, now):
     """What was told of one environment, or nothing if that isn't what this function writes."""
     told = state.get(name)
     try:
-        good = told["daily"] <= now.isoformat() and type(told["cases"]) is int and isinstance(told["about"], list) and all(isinstance(one, str) for one in told["about"]) and (told["day"] is None or isinstance(told["day"], str))
+        good = told["daily"] <= now.isoformat() and all(type(told.get(one, 0)) is int for one in COUNTED) and isinstance(told["about"], list) and all(isinstance(one, str) for one in told["about"]) and (told["day"] is None or isinstance(told["day"], str))
     except (KeyError, TypeError):
         good = False
     return told if good else {}
 
 
-def is_new(told, lines, cases, day):
+def is_new(told, lines, counts, day):
     """Whether the numbers say something that wasn't told since the last daily message. An alarm's own message has told of the alarm."""
     nearer = "cases" in lines and day is not None and (told.get("day") is None or day.isoformat() < told["day"])
-    return bool(set(lines) - set(told.get("about", []))) or (cases or 0) > told.get("cases", 0) or nearer
+    return bool(set(lines) - set(told.get("about", []))) or any(count > told.get(one, 0) for one, count in counts.items()) or nearer
 
 
 def run(event, sites, daily_at, now, here, there, send, memory):
@@ -231,13 +240,13 @@ def run(event, sites, daily_at, now, here, there, send, memory):
         state, unread = {}, ["what was told"]
     for site in sites:
         name = site["name"]
-        lines, cases, day, alarms, read = look(site, here, there, now)
+        lines, counts, day, alarms, read = look(site, here, there, now)
         unread += [] if read else [name]
         told = remembered(state, name, now)
         daily = told.get("daily", "") < due(now, daily_at).isoformat()
         said = [*filter(None, lines.values()), *alarms]
         print(json.dumps({"waiting": "looked", "site": name, "lines": len(said), "daily": daily}))
-        tell = bool(said) and daily or is_new(told, lines, cases, day)
+        tell = bool(said) and daily or is_new(told, lines, counts, day)
         if test or tell:
             send(f"{'TEST: ' if test else ''}Family {name}: {'something needs a person' if said else 'nothing needs a person'}",
                  "\n".join([*([f"This is a test of the daily message. What follows is {'made up' if 'line' in event else 'what is there now'}."] if test else []), *(said or ["Nothing waits for a person."]),
@@ -249,9 +258,9 @@ def run(event, sites, daily_at, now, here, there, send, memory):
         state[name] = {
             "daily": now.isoformat() if daily else told["daily"],
             "about": sorted({*before, *lines}),
-            "cases": told.get("cases", 0) if cases is None else cases,  # as last seen, so that one more is told
+            **{one: counts.get(one, told.get(one, 0)) for one in COUNTED},  # as last seen, so that one more is told
             # only one that stood in a message, and kept while a case waits, so that one that comes and goes isn't news each time
-            "day": day.isoformat() if day and "cases" in lines else None if cases == 0 else told.get("day"),
+            "day": day.isoformat() if day and "cases" in lines else None if counts.get("cases") == 0 else told.get("day"),
         }
         if state[name] != told:
             try:

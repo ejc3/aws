@@ -5413,7 +5413,7 @@ Staging's is behind Access, with a service token that lasts a year: `terraform a
 
 **A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). From 16:00 UTC on, the next good run of the function `family-waiting` sends one
 message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if there are more cases, the day has come nearer,
-or a number says something new or stopped coming. So within the hour: the job that carries out deletions has stopped, something is overdue, the directory's mails don't go out, or one of the two lock tables is lacking. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
+or a number says something new or stopped coming. So within the hour: something that one of us had held was asked for again, the job that carries out deletions has stopped, something is overdue, the directory's mails don't go out, or one of the two lock tables is lacking. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
 If what was told can't be read or kept, the message comes with every run until it can be.
 
 Switching it on, each step a reviewed change of the locals in those two files, and each with the owner's yes:
