@@ -241,6 +241,15 @@ class SayTests(unittest.TestCase):
         self.assertEqual(self.aws.read("opened"), {"v": 1, "environment": "stage", "account": "111122223333", "key": KEY["arn"], "opened": "2027-01-05T12:30:00Z",
                                                    "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z"})
 
+    def test_one_that_was_let_go_of_stays_in_the_record_for_the_oldest_list_the_watcher_takes(self):
+        self.aws.run("rules", "on")
+        for restore, name, now in (("r_1", SET(10), HOUR_LATER), ("r_2", SET(20), HOUR_LATER)):
+            self.aws.read_whole(restore, name)
+            self.assertEqual(self.aws.run("opened", "#1234", restore, now=now)[0], 0)
+        for later, there in ((timedelta(days=3), True), (timedelta(days=4, hours=1), False)):
+            self.aws.run("opened", "#1234", "r_2", now=HOUR_LATER + later)
+            self.assertEqual(any(one == SET(10) for one, _ in self.aws.kept()["before"]), there, later)
+
     def test_the_set_that_was_opened_whole_is_kept_until_a_newer_one_was(self):
         self.aws.run("rules", "on")
         for restore, name, before in (("r_1", SET(10), []), ("r_2", SET(20), [[SET(10), "2027-01-05T13:00:00Z"]]), ("r_3", SET(5, "g000002"), [[SET(10), "2027-01-05T13:00:00Z"]])):

@@ -232,11 +232,11 @@ def backed(clients, name, key, manifest, restore, now):
 
 
 def recorded(clients, name, key, now):
-    """What the record of opened sets has that is backed: generation -> [set, restore]. And those that were let go of within a day, which the purge may still have to end."""
+    """What the record of opened sets has that is backed: generation -> [set, restore]. And those that were let go of in the last 4 days: the purge has a day to end them, and the watcher judges a list of S3's that may be 3 days old."""
     try:
         said = json.loads(clients["ssm"].get_parameter(Name=places(name)["set"])["Parameter"]["Value"])
         held = {g: (one, said["restores"][g]) for g, one in said["sets"].items() if SET.fullmatch(one) and one.split("/")[1] == g and RESTORE.fullmatch(said["restores"][g])}
-        gone = [[one, at] for one, at in said["before"] if SET.fullmatch(one) and timedelta(0) <= now - moment(at) <= DAY]
+        gone = [[one, at] for one, at in said["before"] if SET.fullmatch(one) and timedelta(0) <= now - moment(at) <= 4 * DAY]
     except (ValueError, KeyError, TypeError, AttributeError):  # it doesn't read, so nobody's set stands in it
         held, gone = {}, []
     except Exception as error:
