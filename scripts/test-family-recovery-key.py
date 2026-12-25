@@ -487,6 +487,10 @@ class RehearsalTests(unittest.TestCase):
         for action, resource in self.REAL:
             for context in (None, self.ROOT_KEY):
                 self.assertNotIn("Allow", self.both(action, resource, context), (action, resource))
+        # refused outright, and not only never allowed: somebody's later right beside these wouldn't help
+        for resource in (KEY, f"arn:aws:kms:us-west-1:{ACCOUNT}:key/mrk-ffffffffffffffffffffffffffffffff"):
+            for action in ("kms:Encrypt", "kms:Decrypt"):
+                self.assertEqual(self.both(action, resource, self.ROOT_KEY)[0], "Deny", (action, resource))
         # and the real key's own policy and rules, whatever the role may
         self.assertEqual([decide(self.on["key_policy"], PRACTICE, "kms:Decrypt", extra=OAEP), decide(self.on["inside_rule"], PRACTICE, "kms:Decrypt", resource=KEY), decide(self.on["outside_rule"], PRACTICE, "kms:Decrypt", resource=KEY)], ["Deny"] * 3)
 

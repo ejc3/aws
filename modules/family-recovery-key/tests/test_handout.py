@@ -139,6 +139,23 @@ class HandOutTests(unittest.TestCase):
             self.assertNotEqual(self.account.ask(code, purpose=purpose, settings=settings)["status"], "ok", purpose)
         self.assertEqual(self.account.assumed, [])
 
+    def test_the_hand_out_looks_again_whatever_was_approved(self):
+        """As if the approving function had let through what it refuses."""
+        strict = self.rehearse()
+        loose = {**strict, "programs": {**strict["programs"], "rehearsal": {**strict["programs"]["rehearsal"], "purposes": ["rehearsal", "trial"]}}}
+        self.account.statement = self.account.rules("on", "2027-01-01T00:00:00Z")  # or a trial is refused for that alone
+        with mock.patch.dict(SETTINGS, loose):
+            code = self.account.approve(purpose="trial", environment="rehearsal")
+        self.refused(self.account.ask(code, purpose="trial", settings=strict))
+        self.assertIn("gets no session for this purpose", self.account.messages[-1])
+        code = self.account.approve(purpose="rehearsal", environment="rehearsal")
+        for key, item in self.account.dynamodb.items["approvals"].items():
+            if "environment" in item:
+                item["environment"] = {"S": "stage"}
+        self.refused(self.account.ask(code, purpose="rehearsal", settings=strict))
+        self.assertIn("another program or environment", self.account.messages[-1])
+        self.assertEqual(self.account.assumed, [])
+
     def test_no_other_task_gets_a_rehearsals_session(self):
         own = {"family": "example-restore-rehearsal", "role": "arn:made-up", "containers": ["restore"], "purposes": ["rehearsal"]}
         with mock.patch.dict(SETTINGS, programs={**PROGRAMS, "rehearsal": own}):
