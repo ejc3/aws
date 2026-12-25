@@ -85,19 +85,26 @@ def newest_sets(objects, at):
 
 
 def named_sets(ssm, record, now):
-    """The sets that somebody opened, by the record of it: at most one of each generation, and for a day those that a newer one took the place of."""
+    """The sets that somebody opened, by the record of it, each with when a newer one took its place, or None: at most one of each generation that
+    still stands. And those that were let go of since: S3's list may be some days old, and then it's judged by what stood when it was made."""
     try:
         said = json.loads(ssm.get_parameter(Name=record)["Parameter"]["Value"])
         if said["v"] != 1 or due_time(re.sub("[-:]", "", said["at"])) > now + timedelta(minutes=1):
             return []
-        named = [name for generation, name in said["sets"].items() if is_known(name) and name.split("/")[1:3] == [generation, "set"]]
-        return named + [name for name, at in said["before"] if is_known(name) and timedelta(0) <= now - due_time(re.sub("[-:]", "", at)) <= LET_GO]
+        named = [(name, None) for generation, name in said["sets"].items() if is_known(name) and name.split("/")[1:3] == [generation, "set"]]
+        gone = [(name, due_time(re.sub("[-:]", "", at))) for name, at in said["before"] if is_known(name)]
+        return named + [(name, at) for name, at in gone if timedelta(0) <= now - at <= LET_GO + INVENTORY_OLD]
     except (ValueError, KeyError, TypeError, AttributeError):
         return []
     except Exception as error:
         if getattr(error, "response", {}).get("Error", {}).get("Code") == "ParameterNotFound":
             return []
         raise CannotTell(f"which set was opened last could not be read ({type(error).__name__})")
+
+
+def in_force(names, at):
+    """The opened sets that the purge still kept at a moment: for a day longer than they stood, which is its time to end them."""
+    return {name for name, gone in names if gone is None or at - gone <= LET_GO}
 
 
 def opened_ones(objects, names):
@@ -135,7 +142,7 @@ def goes_on_from(parts, first, own):
 def overdue(objects, now, names=()):
     """How many versions and markers should be gone. A new set lets go of an old one, and the purge then has a day for it."""
     reasons = [(newest_sets(known(objects), at), at) for at in (now, now - DAY)]
-    serving, opened, count = still_serving(known(objects)), opened_ones(objects, set(names)), 0
+    serving, opened, count = still_serving(known(objects)), opened_ones(objects, in_force(names, now)), 0
     for name, version, date, marker in objects:
         if name.startswith("canary/") or version in serving:
             continue

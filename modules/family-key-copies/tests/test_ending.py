@@ -545,7 +545,7 @@ class OpenedTests(unittest.TestCase):
                 self.assertEqual(b.names(), plain.names())
                 self.assertEqual(self.overdue(b, Record(wrong)), 0)
                 # and the watcher, with its own code, believes no more than the purge
-                there_too = [name for name in watch.named_sets(Record(wrong), OPENED, b.now) if name != there]
+                there_too = [name for name, _ in watch.named_sets(Record(wrong), OPENED, b.now) if name != there]
                 self.assertEqual(there_too, [])
 
     def test_none_stays_past_twenty_days_whatever_the_record_says(self):
@@ -580,6 +580,26 @@ class OpenedTests(unittest.TestCase):
         self.assertEqual(self.overdue(b, record), 0)  # the purge has a day for them
         b.now += days(1) + hours(1)
         self.assertGreater(self.overdue(b, record), 0)
+
+    def test_a_list_of_s3s_from_before_the_newer_opening_is_judged_by_what_stood_then(self):
+        """It may be 3 days old. The set that was opened first was kept on purpose when it was made, and has rightly gone since."""
+        for since, count in ((hours(20), 0), (hours(26), 0), (days(2) + hours(12), 0), (days(5), 1)):  # after 5 days it stood in no list that is taken, and is one that should have gone
+            b, record = Bucket(), Record()
+            for day in (17, 16, 5, 4):
+                b.whole_set(1000 - day * 10, 1005 - day * 10, days(day))
+            first, newer = manifests(b)[0], manifests(b)[-1]
+            record.opened(first, b.now - days(10))
+            self.purged(b, record)
+            made = b.now - min(since + hours(1), days(3) - hours(1))
+            if count:
+                made = b.now - since + days(2) + hours(12)  # one from after the newer opening, that still had the old set in it
+            listed = Inventory(b, made=made)
+            record.opened(newer, b.now - since)
+            self.purged(b, record)
+            both = mock.Mock(list_object_versions=b.list_object_versions, list_objects_v2=listed.list_objects_v2, get_object=listed.get_object)
+            numbers, problems = watch.watch(both, "copies", "inventory", b.now, lambda: watch.named_sets(record, OPENED, b.now))
+            self.assertEqual(problems, [], since)
+            self.assertEqual(numbers["OverdueCopies"] > 0, count > 0, (since, numbers))
 
     def test_the_watcher_counts_one_that_should_have_gone_after_twenty_days(self):
         for age, count in ((days(21), 0), (days(21) + hours(1), 4)):  # nobody purges here, and a purge has a day
