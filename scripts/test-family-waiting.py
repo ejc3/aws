@@ -241,7 +241,7 @@ class WaitingTests(unittest.TestCase):
         quiet = ({**SITE, "job": False},)
         self.assertEqual(run(off(0, 0), sites=quiet), ([], True))
         said = run(off(2, 1), sites=quiet)[0][0][1]
-        self.assertIn("2 deletions or leavings were asked for while the job that carries them out is off. Already due: 1.", said)
+        self.assertIn("2 requests that the deletion job carries out (deletions, leavings, hand-overs, ends of a role) were asked for while it is off. Already due: 1.", said)
         self.assertNotIn("isn't known", said)
         said = run(off(0, 0))[0][0][1]  # where it has to run
         self.assertIn("The job that carries out deletions is switched off, and it has to run there.", said)

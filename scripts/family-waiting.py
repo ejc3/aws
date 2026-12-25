@@ -123,7 +123,7 @@ def of_the_numbers(found, now, job):
             if job:
                 lines["job off"] = "The job that carries out deletions is switched off, and it has to run there."
             if max(fresh[ASKED][1], fresh.get(WOULD, (None, 0))[1]) > 0:
-                lines["asked while off"] = f"{math.ceil(fresh[ASKED][1])} deletions or leavings were asked for while the job that carries them out is off. Already due: {math.ceil(fresh.get(WOULD, (None, 0))[1])}."
+                lines["asked while off"] = f"{math.ceil(fresh[ASKED][1])} requests that the deletion job carries out (deletions, leavings, hand-overs, ends of a role) were asked for while it is off. Already due: {math.ceil(fresh.get(WOULD, (None, 0))[1])}."
         elif job or runs:
             lines.update({f"no {name}": says for name, says in OF_THE_JOB.items() if name not in fresh})
         if runs and not job:  # or it could be switched off later by mistake, and nobody would hear it
