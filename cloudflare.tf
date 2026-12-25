@@ -259,9 +259,65 @@ resource "cloudflare_zero_trust_access_application" "cc_games_dev" {
   ]
 }
 
-# Dedicated human-only Access application for SSH to nextjs-dev over the cc-games-dev tunnel.
+# Dedicated Access application for SSH to nextjs-dev over the cc-games-dev tunnel.
 # Overrides *.cc-games.dev so the preview automation service token (cc_games_service) can never
-# authenticate to SSH; only people on the family allowlist (Google or one-time PIN) may pass.
+# authenticate to SSH. Admits people on the family allowlist (Google or one-time PIN) and
+# dedicated per-device SSH service tokens (cc_games_ssh_clients).
+resource "cloudflare_zero_trust_access_service_token" "cc_games_ssh_colton_mac" {
+  account_id = var.cloudflare_account_id
+  name       = "cc-games-ssh-colton-mac"
+  duration   = "8760h" # 1 year
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "cloudflare_zero_trust_access_policy" "cc_games_ssh_clients" {
+  account_id       = var.cloudflare_account_id
+  name             = "cc-games SSH: family devices"
+  decision         = "non_identity"
+  session_duration = "24h"
+
+  include = [{
+    service_token = {
+      token_id = cloudflare_zero_trust_access_service_token.cc_games_ssh_colton_mac.id
+    }
+  }]
+}
+
+resource "aws_secretsmanager_secret" "cc_games_ssh_colton_mac" {
+  name                    = "cc-games-ssh-colton-mac-access"
+  description             = "Cloudflare Access service token for Colton's Mac to reach ssh.cc-games.dev (administration-only; delivered to Colton's Mac)"
+  recovery_window_in_days = 7
+  tags                    = { Name = "cc-games-ssh-colton-mac-access", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "cc_games_ssh_colton_mac" {
+  secret_arn = aws_secretsmanager_secret.cc_games_ssh_colton_mac.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.cc_games_ssh_colton_mac.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+    }]
+  })
+}
+
+resource "aws_secretsmanager_secret_version" "cc_games_ssh_colton_mac" {
+  secret_id = aws_secretsmanager_secret.cc_games_ssh_colton_mac.id
+  secret_string = jsonencode({
+    client_id     = cloudflare_zero_trust_access_service_token.cc_games_ssh_colton_mac.client_id
+    client_secret = cloudflare_zero_trust_access_service_token.cc_games_ssh_colton_mac.client_secret
+    hostname      = "ssh.cc-games.dev"
+  })
+  depends_on = [aws_secretsmanager_secret_policy.cc_games_ssh_colton_mac]
+}
+
 resource "cloudflare_zero_trust_access_application" "cc_games_ssh" {
   account_id           = var.cloudflare_account_id
   name                 = "cc-games SSH"
@@ -280,6 +336,10 @@ resource "cloudflare_zero_trust_access_application" "cc_games_ssh" {
     {
       id         = cloudflare_zero_trust_access_policy.cc_games_allowed.id
       precedence = 1
+    },
+    {
+      id         = cloudflare_zero_trust_access_policy.cc_games_ssh_clients.id
+      precedence = 2
     },
   ]
 }

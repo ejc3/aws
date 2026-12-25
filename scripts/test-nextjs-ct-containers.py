@@ -84,17 +84,28 @@ class HostScriptTests(unittest.TestCase):
         self.assertIn("%{for u in local.nextjs_users~}\n/usr/local/sbin/nextjs-ct-machine ${u}", SCRIPT)
         self.assertIn('nextjs_ct_owners = ["ejc3"]', TF)
 
-    def test_cc_games_ssh_is_human_only_and_audience_pinned(self):
+    def test_cc_games_ssh_excludes_preview_service_token_and_pins_audience(self):
         cf = (ROOT / "cloudflare.tf").read_text()
         app = cf.split('resource "cloudflare_zero_trust_access_application" "cc_games_ssh" {', 1)[1].split("\n}\n", 1)[0]
         app_code = "\n".join(line for line in app.splitlines() if not line.lstrip().startswith("#"))
         self.assertIn('domain               = "ssh.cc-games.dev"', app_code)
         self.assertEqual(
             re.findall(r"cloudflare_zero_trust_access_policy\.(\w+)\.id", app_code),
-            ["cc_games_allowed"],
+            ["cc_games_allowed", "cc_games_ssh_clients"],
         )
-        self.assertNotIn("service_token", app_code)
+        self.assertNotIn("cc_games_service", app_code)
         self.assertNotIn("bypass", app_code)
+        clients = cf.split('resource "cloudflare_zero_trust_access_policy" "cc_games_ssh_clients" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(
+            re.findall(r"cloudflare_zero_trust_access_service_token\.(\w+)\.id", clients),
+            ["cc_games_ssh_colton_mac"],
+        )
+        self.assertNotIn("cc_games_automation", clients)
+        pol = cf.split('resource "aws_secretsmanager_secret_policy" "cc_games_ssh_colton_mac" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("local.games_mp_admin_principals", pol)
+        self.assertIn('Effect    = "Deny"', pol)
+        ver = cf.split('resource "aws_secretsmanager_secret_version" "cc_games_ssh_colton_mac" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.cc_games_ssh_colton_mac]", ver)
         self.assertIn('{ (local.nextjs_domain) = "ssh.${local.nextjs_domain}" }', TF)
         self.assertIn('("ssh.${local.nextjs_domain}") = {', TF)
         self.assertIn("cloudflare_zero_trust_access_application.cc_games_ssh.aud", TF)
