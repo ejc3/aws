@@ -65,6 +65,11 @@ resource "aws_organizations_policy_attachment" "rule" {
   depends_on = [aws_iam_user.owner, aws_iam_user_policy.owner, aws_iam_account_password_policy.there]
   lifecycle {
     precondition {
+      # Taken off by hand it isn't put back by an apply, which could be in the middle of the owner's mending. It stops instead, and nothing is applied until it's back.
+      condition     = var.attach || contains(data.aws_organizations_policies_for_target.there.ids, aws_organizations_policy.rule.id)
+      error_message = "The owner's rule is off. Is the owner mending the sign-in? Nothing is applied until the owner has put it back. If nobody is mending, somebody took it off: ask the owner. A reviewed change puts it on with attach = true."
+    }
+    precondition {
       condition     = contains(data.aws_organizations_policies_for_target.there.ids, aws_organizations_policy.rule.id) || length(data.aws_organizations_policies_for_target.there.ids) < 10
       error_message = "This account has ten rules already, and AWS takes no eleventh. Put two into one, or one on the unit above it."
     }

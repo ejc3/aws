@@ -11,10 +11,14 @@
 #    It prints each key's SHA-256, for keys below, and refuses while a key is missing, or there is anything else: an access key, a virtual second factor, a right.
 # 4. THE OWNER signs in once with each key, on the device that is used later, and chooses each of the three roles, with made-up copies alone. Each key: one that was put there by
 #    somebody else would show as one too many, or in place of one that doesn't work. Not in a private window, where security keys don't work. Mending is still easy now.
-# 5. keys and rule_on together. From then on nobody changes the user or the three roles, this repository included, and the plan refuses the rule without the keys.
+# 5. keys, rule_on and attach together, and attach = false in the next change. Before that the daily look has been seen to reach the owner's phone. From then on nobody changes the user or the three roles, this repository included, and the plan refuses the rule without the keys.
 #    Not while a rehearsal is tried (family-rehearsal.tf), which changes one of the roles when it comes and when it goes: the plan refuses that as well.
 # 6. The three roles once more, now that the rule is on: sign in, choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
 #    61 minutes after the sign-in a role can't be chosen any more.
+#
+# IF THE RULE IS TAKEN OFF BY HAND, every plan stops until it's back: an apply never puts it back while the owner may be mending. So the owner can take it off alone,
+# in the management account, when the jumpbox is down or not trusted, mend, and put it back. Never delete the user itself: the roles are tied to that very user. Until a
+# reviewed change has the new key's SHA-256 in keys, the daily look tells of it.
 #
 # TO MEND IT, when it is broken: rule_on = false (the owner is told, and daily until it's on again), then 2 to 6 anew for that user, the check of 3 included. A user made
 # anew under the same name isn't let in by the roles until they are applied again: AWS ties them to the very user. Try this once on staging, and write down how long it took.
@@ -28,6 +32,7 @@ locals {
       enabled = false
       keys    = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
       rule_on = false
+      attach  = false # true in the change that sets rule_on, and false again in the next
     }
   }
   # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
@@ -48,6 +53,7 @@ module "family_owner_sign_in_stage" {
   roles          = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
   keys           = each.value.keys
   rule_on        = each.value.rule_on
+  attach         = each.value.attach
   guardrails     = module.family_account.guardrails
   depends_on     = [module.family_account, aws_organizations_organization.security] # the account's rule admits the user's name first
 }

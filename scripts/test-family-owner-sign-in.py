@@ -110,6 +110,10 @@ class PolicyTests(unittest.TestCase):
         for action in ("CreateAccessKey", "CreateServiceSpecificCredential", "UploadSSHPublicKey", "UploadSigningCertificate"):
             self.assertEqual(decide(self.r["registration"], ADMIN, f"iam:{action}", resource=OWNER), "Deny")
         self.assertEqual(decide(self.r["registration"], ADMIN, "iam:CreateLoginProfile", resource=OWNER), "NoGrant")  # the owner sets the password
+        # AWS takes 10,240 characters, and the module keeps to half. With the real list of calls that work everywhere, which is most of it.
+        everywhere = re.search(r"dolphin_region_scp_global_actions = \[(.*?)\n  \]", (ROOT / "dolphin-region-scp.tf").read_text(), re.S)[1]
+        real = len(json.dumps(self.r["registration"], separators=(",", ":"))) + len("".join(re.findall(r'"([^"]+)"', everywhere))) + 3 * len(re.findall(r'"[^"]+"', everywhere)) + 200
+        self.assertLessEqual(real, 5120)
 
 
 class TrustTests(unittest.TestCase):
@@ -268,7 +272,7 @@ class LookTests(unittest.TestCase):
 class WiringTests(unittest.TestCase):
     def test_it_is_off_and_the_account_admits_only_these_names(self):
         text, account = (ROOT / "family-owner-sign-in.tf").read_text(), (ROOT / "family-account.tf").read_text()
-        self.assertRegex(text, r"stage = \{\n\s+enabled = false\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+rule_on = false\n")
+        self.assertRegex(text, r"stage = \{\n\s+enabled = false\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+rule_on = false\n\s+attach  = false")
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
 
     def test_what_tells_the_owner_knows_the_name(self):

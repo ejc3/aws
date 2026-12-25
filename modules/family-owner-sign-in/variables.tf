@@ -56,3 +56,9 @@ variable "guardrails" {
     error_message = "The account's limits have to name these users first (person_users), and with that refuse everything but a certified hardware key."
   }
 }
+
+variable "attach" {
+  type        = bool
+  default     = false
+  description = "True only in the change that puts the rule on, and false again in the next one. Without it a rule that isn't there stops the plan, whoever took it off."
+}

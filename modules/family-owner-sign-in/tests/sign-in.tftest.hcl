@@ -44,7 +44,10 @@ run "two_users_and_the_rule_about_keys_come_first" {
 
 run "the_rule_goes_on_with_every_key" {
   command = plan
-  variables { rule_on = true }
+  variables {
+    rule_on = true
+    attach  = true
+  }
   assert {
     condition     = length(aws_organizations_policy_attachment.rule) == 1
     error_message = "The rule is on."
@@ -55,6 +58,7 @@ run "not_with_one_missing" {
   command = plan
   variables {
     rule_on = true
+    attach  = true
     keys    = { everyday = ["1111111111111111111111111111111111111111111111111111111111111111"], spare = ["3333333333333333333333333333333333333333333333333333333333333333"] }
   }
   expect_failures = [aws_organizations_policy_attachment.rule]
@@ -64,6 +68,7 @@ run "nor_with_one_too_many" {
   command = plan
   variables {
     rule_on = true
+    attach  = true
     keys = {
       everyday = ["1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222"]
       spare    = ["3333333333333333333333333333333333333333333333333333333333333333", "4444444444444444444444444444444444444444444444444444444444444444"]
@@ -98,10 +103,36 @@ run "not_before_the_account_lets_in_hardware_keys_alone" {
 
 run "no_eleventh_rule_on_the_account" {
   command = apply # the rule's own id is known only then; in the account it is there from the first step on
-  variables { rule_on = true }
+  variables {
+    rule_on = true
+    attach  = true
+  }
   override_data {
     target = data.aws_organizations_policies_for_target.there
     values = { ids = ["p-1", "p-2", "p-3", "p-4", "p-5", "p-6", "p-7", "p-8", "p-9", "p-10"] }
   }
   expect_failures = [aws_organizations_policy_attachment.rule]
+}
+
+run "a_rule_that_somebody_took_off_is_not_put_back_silently" {
+  command = plan # the run above has made the rule, so its id is known
+  variables {
+    rule_on = true
+  }
+  expect_failures = [aws_organizations_policy_attachment.rule]
+}
+
+run "and_nothing_is_said_while_it_is_there" {
+  command = plan
+  variables {
+    rule_on = true
+  }
+  override_data {
+    target = data.aws_organizations_policies_for_target.there
+    values = { ids = ["p-1", "p-example"] }
+  }
+  assert {
+    condition     = length(aws_organizations_policy_attachment.rule) == 1
+    error_message = "The rule is on."
+  }
 }
