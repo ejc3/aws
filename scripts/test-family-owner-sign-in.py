@@ -57,8 +57,12 @@ def terraform(body, inputs, expression):
 
 def render():
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-owner-sign-in/policies.tf").read_text(), re.M | re.S)[1]
-    return terraform(body, {"name": "family-stage", "account_id": ACCOUNT, "roles": ROLES, "keys": {"everyday": [], "spare": []}},
-                     "jsonencode({ user = jsondecode(local.user_policy), rule = jsondecode(local.rule), registration = jsondecode(local.registration), sizes = [length(local.rule), length(local.registration)] })")
+    r = terraform(body, {"name": "family-stage", "account_id": ACCOUNT, "roles": ROLES, "keys": {"everyday": [], "spare": []}}, "jsonencode({ user = jsondecode(local.user_policy), rule = jsondecode(local.rule), size = length(local.rule) })")
+    # the account's basic limits, as they are once these users are named
+    limits = re.search(r'resource "aws_organizations_policy" "guardrails" \{.*?content = (jsonencode\(.*?\n  \}\))', (ROOT / "modules/app-account/account.tf").read_text(), re.S)[1]
+    inputs = {"person_users": ["family-stage-owner", "family-stage-owner-spare"], "global_actions": ["iam:*", "sts:*", "organizations:*"], "second_region_tables": None, "region": "us-west-1"}
+    r["registration"] = terraform('  allowed_regions = ["us-west-1"]\n  bucket_regions = ["us-west-1"]\n  second_region = "none"\n  limits = ' + limits + "\n", inputs, "local.limits")
+    return r
 
 
 class PolicyTests(unittest.TestCase):
@@ -91,7 +95,9 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(decide(self.r["rule"], who, f"iam:{action}", resource=role), "Deny", (who, action))
                 self.assertEqual(decide(self.r["rule"], who, "iam:GetRole", resource=role), "NoGrant")
         self.assertEqual(decide(self.r["rule"], ADMIN, "iam:PutRolePolicy", resource=recovery.APPROVER), "NoGrant")  # nothing else is held by it
-        self.assertLessEqual(max(self.r["sizes"]), 5120)
+        for action in ("UpdateAccountPasswordPolicy", "DeleteAccountPasswordPolicy"):
+            self.assertEqual(decide(self.r["rule"], ADMIN, f"iam:{action}"), "Deny")
+        self.assertLessEqual(self.r["size"], 5120)
 
     def test_only_a_certified_hardware_key_is_ever_registered(self):
         registering = lambda **extra: decide(self.r["registration"], ADMIN, "iam:EnableMFADevice", resource=OWNER, extra=extra)
@@ -117,6 +123,7 @@ class TrustTests(unittest.TestCase):
         person = re.search(r'resource "aws_iam_role" "person" \{.*?assume_role_policy = (jsonencode\(.*?\n  \}\))', tasks, re.S)[1]
         by = re.search(r"^  by_people = .*$", tasks, re.M)[0]
         cls.trusts[ROLES[2]] = terraform(by + "\n  trust = " + person + "\n", {"person_principals": [OWNER, SPARE], "region": "us-west-1"}, "local.trust")
+        cls.machine = terraform(by + "\n  trust = " + person + "\n", {"person_principals": [recovery.MANAGEMENT], "region": "us-west-1"}, "local.trust")
 
     def test_only_that_person_with_a_key_and_within_the_hour(self):
         for role, trust in self.trusts.items():
@@ -128,6 +135,13 @@ class TrustTests(unittest.TestCase):
                     self.assertNotEqual(decide(trust, who, "sts:AssumeRole", extra={k: v for k, v in FRESH.items() if k != missing}), "Allow", (role, missing))
             for who in (recovery.MANAGEMENT, ADMIN, *recovery.ROLES, OWNER + "x"):
                 self.assertNotEqual(decide(trust, who, "sts:AssumeRole", extra={**FRESH, "ec2:SourceInstanceARN": recovery.MACHINE}), "Allow", (role, who))
+
+    def test_the_region_of_the_websites_address_keeps_no_person_out(self):
+        elsewhere = {**FRESH, "aws:RequestedRegion": "us-east-1"}
+        for role, trust in self.trusts.items():
+            self.assertEqual(decide(trust, OWNER, "sts:AssumeRole", extra=elsewhere), "Allow", role)
+        self.assertEqual(decide(self.machine, recovery.MANAGEMENT, "sts:AssumeRole", extra=elsewhere), "NoGrant")
+        self.assertEqual(decide(self.machine, recovery.MANAGEMENT, "sts:AssumeRole", extra={"aws:RequestedRegion": "us-west-1"}), "Allow")
 
     def test_the_two_roles_get_the_command_window_and_nothing_more(self):
         alone = recovery.render()
@@ -159,22 +173,25 @@ class Account:
 
     KEYS = {"family-stage-owner": [f"arn:aws:iam::{ACCOUNT}:u2f/user/family-stage-owner/one-X", f"arn:aws:iam::{ACCOUNT}:u2f/user/family-stage-owner/two-Y"], "family-stage-owner-spare": [f"arn:aws:iam::{ACCOUNT}:u2f/user/family-stage-owner-spare/three-Z"]}
 
+    ON = {"family-guardrails": "ou-example", "family-stage-owner-sign-in": ACCOUNT}
+
     def __init__(self, r, trusts):
-        self.r, self.trusts, self.change, self.rules = r, trusts, {}, {"family-stage-owner-keys": r["registration"], "family-stage-owner-sign-in": r["rule"]}
+        self.r, self.trusts, self.change, self.rules = r, trusts, {}, {"family-guardrails": r["registration"], "family-stage-owner-sign-in": r["rule"]}
 
     def expected(self, known=True):
-        return {"account": ACCOUNT, "roles": ROLES, "rules": {name: json.dumps(text) for name, text in (("family-stage-owner-keys", self.r["registration"]), ("family-stage-owner-sign-in", self.r["rule"]))},
+        return {"account": ACCOUNT, "roles": ROLES, "rules": {name: {"target": self.ON[name], "content": json.dumps(text)} for name, text in (("family-guardrails", self.r["registration"]), ("family-stage-owner-sign-in", self.r["rule"]))},
                 "users": {name: {"keys": [look.hashed(key) for key in keys] if known else [], "count": len(keys), "policy": json.dumps(self.r["user"])} for name, keys in self.KEYS.items()}}
 
     def __getattr__(self, call):
         plain = {
             "get_user": lambda UserName: {"User": {"UserName": UserName}}, "get_login_profile": lambda UserName: {"LoginProfile": {}},
             "list_mfa_devices": lambda UserName: {"MFADevices": [{"SerialNumber": key} for key in self.KEYS[UserName]]},
+            "get_mfa_device": lambda SerialNumber, UserName: {"Certifications": {"FIDO": "L1"}},
             "list_access_keys": lambda UserName: {"AccessKeyMetadata": []}, "list_attached_user_policies": lambda UserName: {"AttachedPolicies": []}, "list_groups_for_user": lambda UserName: {"Groups": []},
             "list_ssh_public_keys": lambda UserName: {"SSHPublicKeys": []}, "list_signing_certificates": lambda UserName: {"Certificates": []}, "list_service_specific_credentials": lambda UserName: {"ServiceSpecificCredentials": []},
             "list_user_policies": lambda UserName: {"PolicyNames": ["choose-a-role"]}, "get_user_policy": lambda UserName, PolicyName: {"PolicyDocument": self.r["user"]}, "list_virtual_mfa_devices": lambda: {"VirtualMFADevices": []},
             "get_role": lambda RoleName: {"Role": {"AssumeRolePolicyDocument": self.trusts[RoleName]}},
-            "list_policies_for_target": lambda TargetId, Filter, NextToken=None: {"Policies": [{"Name": name, "Id": name} for name in self.rules]} if NextToken else {"Policies": [], "NextToken": "x"},
+            "list_policies_for_target": lambda TargetId, Filter, NextToken=None: {"Policies": [{"Name": name, "Id": name} for name in self.rules if self.ON[name] == TargetId]} if NextToken else {"Policies": [], "NextToken": "x"},
             "describe_policy": lambda PolicyId: {"Policy": {"Content": json.dumps(self.rules[PolicyId])}}}
         return self.change.get(call, plain[call])
 
@@ -204,7 +221,7 @@ class LookTests(unittest.TestCase):
         for change, words in (({"get_user": gone}, "is gone"), ({"get_login_profile": gone}, "has no password"), ({"list_mfa_devices": other(MFADevices=[])}, "has 0 hardware keys"), ({"list_mfa_devices": other(MFADevices=app)}, "no hardware key"),
                               ({"list_mfa_devices": other(MFADevices=[{"SerialNumber": f"arn:u2f:u2f/user/x/{n}"} for n in range(3)])}, "has 3 hardware keys, and not 2"),
                               ({"list_mfa_devices": other(MFADevices=[{"SerialNumber": Account.KEYS["family-stage-owner"][0]}])}, "two sign-ins have the same key"),
-                              ({"list_access_keys": other(AccessKeyMetadata=[{}])}, "an access key"), ({"list_attached_user_policies": other(AttachedPolicies=[{}])}, "attached from outside"), ({"list_groups_for_user": other(Groups=[{}])}, "a group"),
+                              ({"get_mfa_device": other(Certifications={})}, "a key without a certificate"), ({"get_mfa_device": other()}, "a key without a certificate"), ({"list_access_keys": other(AccessKeyMetadata=[{}])}, "an access key"), ({"list_attached_user_policies": other(AttachedPolicies=[{}])}, "attached from outside"), ({"list_groups_for_user": other(Groups=[{}])}, "a group"),
                               ({"list_ssh_public_keys": other(SSHPublicKeys=[{}])}, "an SSH key"), ({"list_signing_certificates": other(Certificates=[{}])}, "a certificate"),
                               ({"list_service_specific_credentials": other(ServiceSpecificCredentials=[{}])}, "for a single service"), ({"list_user_policies": other(PolicyNames=["choose-a-role", "more"])}, "something else than reviewed"),
                               ({"get_user_policy": other(PolicyDocument={"Statement": []})}, "something else than reviewed"), ({"get_user": other(User={"PermissionsBoundary": {"x": 1}})}, "has a boundary"),
@@ -223,7 +240,7 @@ class LookTests(unittest.TestCase):
         expected = account.expected()
         expected["users"]["family-stage-owner"]["keys"][0] = "0" * 64
         self.assertEqual(look.look(account, account, expected)[0], ["family-stage-owner's keys are not the ones that were registered"])
-        for name in ("family-stage-owner-keys", "family-stage-owner-sign-in"):
+        for name in ("family-guardrails", "family-stage-owner-sign-in"):
             for rules in ({k: v for k, v in account.rules.items() if k != name}, {**account.rules, name: {"Statement": []}}):
                 other = Account(self.r, self.trusts)
                 other.rules = rules

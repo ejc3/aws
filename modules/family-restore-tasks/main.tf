@@ -326,7 +326,8 @@ resource "aws_iam_role" "person" {
       Action    = "sts:AssumeRole"
       # a person's sign-in shows a second factor; a machine's role has none to show (staging only, above)
       Condition = merge(
-        { StringEquals = { "aws:RequestedRegion" = var.region } },
+        # Not for a person: AWS's website may ask for the role at its global address, which counts as another Region.
+        { for operator, region in { StringEquals = { "aws:RequestedRegion" = var.region } } : operator => region if !local.by_people },
         { for operator, key in { Bool = { "aws:MultiFactorAuthPresent" = "true" }, NumericLessThan = { "aws:MultiFactorAuthAge" = "3600" } } : operator => key if local.by_people },
       )
     }]

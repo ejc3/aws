@@ -9,12 +9,14 @@
 # 2. THE OWNER, on AWS's website, with their administrator sign-in, on a device that no program drives: set the password, register the hardware keys. Nobody else does that.
 # 3. On the jumpbox: python3 scripts/family-owner-sign-in-look.py before "$(terraform output -json family_owner_sign_in | jq -c .stage)"
 #    It prints each key's SHA-256, for keys below, and refuses while a key is missing, or there is anything else: an access key, a virtual second factor, a right.
-# 4. keys and rule_on together. From then on nobody changes the user or the three roles, this repository included, and the plan refuses the rule without the keys.
+# 4. THE OWNER signs in once with each key, on the device that is used later, and chooses each of the three roles, with made-up copies alone. Each key: one that was put there by
+#    somebody else would show as one too many, or in place of one that doesn't work. Not in a private window, where security keys don't work. Mending is still easy now.
+# 5. keys and rule_on together. From then on nobody changes the user or the three roles, this repository included, and the plan refuses the rule without the keys.
 #    Not while a rehearsal is tried (family-rehearsal.tf), which changes one of the roles when it comes and when it goes: the plan refuses that as well.
-# 5. Try it once, on made-up copies: sign in, choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
+# 6. The three roles once more, now that the rule is on: sign in, choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
 #    61 minutes after the sign-in a role can't be chosen any more.
 #
-# TO MEND IT, when it is broken: rule_on = false (the owner is told, and daily until it's on again), then 2 to 4 anew for that user, the check of 3 included. A user made
+# TO MEND IT, when it is broken: rule_on = false (the owner is told, and daily until it's on again), then 2 to 6 anew for that user, the check of 3 included. A user made
 # anew under the same name isn't let in by the roles until they are applied again: AWS ties them to the very user. Try this once on staging, and write down how long it took.
 #
 # THREE SEPARATE RULES: this one, the recovery key's and the restores' own. The other two keep the roles as they are as well, so mending a key here loosens neither.
@@ -46,6 +48,7 @@ module "family_owner_sign_in_stage" {
   roles          = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
   keys           = each.value.keys
   rule_on        = each.value.rule_on
+  guardrails     = module.family_account.guardrails
   depends_on     = [module.family_account, aws_organizations_organization.security] # the account's rule admits the user's name first
 }
 
@@ -120,7 +123,7 @@ resource "aws_iam_role_policy" "family_owner_look_there" {
       {
         Effect = "Allow"
         Action = [
-          "iam:GetLoginProfile", "iam:GetUser", "iam:GetUserPolicy", "iam:ListAccessKeys", "iam:ListAttachedUserPolicies", "iam:ListGroupsForUser", "iam:ListMFADevices",
+          "iam:GetLoginProfile", "iam:GetMFADevice", "iam:GetUser", "iam:GetUserPolicy", "iam:ListAccessKeys", "iam:ListAttachedUserPolicies", "iam:ListGroupsForUser", "iam:ListMFADevices",
           "iam:ListServiceSpecificCredentials", "iam:ListSigningCertificates", "iam:ListSSHPublicKeys", "iam:ListUserPolicies",
         ]
         Resource = "arn:aws:iam::${module.family_owner_sign_in_stage[each.key].expected.account}:user/family-${each.key}-owner*"

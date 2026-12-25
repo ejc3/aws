@@ -9,8 +9,8 @@ output "expected" {
     account = var.account_id
     users   = { for who, name in local.names : name => { keys = var.keys[who], count = local.count[who], policy = local.user_policy } }
     rules = {
-      (aws_organizations_policy.registration.name) = local.registration
-      (aws_organizations_policy.rule.name)         = local.rule
+      (var.guardrails.name)                = { target = var.guardrails.target, content = var.guardrails.content }
+      (aws_organizations_policy.rule.name) = { target = var.account_id, content = local.rule }
     }
     # who takes each of the roles, and with what: the look compares it with their trust
     roles = var.roles
@@ -18,5 +18,5 @@ output "expected" {
 }
 
 output "organization_policies" {
-  value = { for policy in [aws_organizations_policy.registration, aws_organizations_policy.rule] : policy.id => policy.name }
+  value = { (aws_organizations_policy.rule.id) = aws_organizations_policy.rule.name }
 }

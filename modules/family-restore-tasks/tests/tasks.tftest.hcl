@@ -61,8 +61,8 @@ run "who_starts_cannot_say_what_runs" {
     error_message = "A person gets the browser's command window, by name and without its transfers."
   }
   assert {
-    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
-    error_message = "The person's role is taken in its own Region."
+    condition     = !strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    error_message = "A person may come from AWS's website, whose address is another Region's. A machine takes it in its own (below)."
   }
 }
 

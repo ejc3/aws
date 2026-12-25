@@ -47,3 +47,12 @@ variable "rule_on" {
   default     = false
   description = "Whether the organization's rule keeps everybody from changing these sign-ins. Not before the owner has set the passwords and registered the keys, since it refuses that too."
 }
+
+variable "guardrails" {
+  type        = object({ target = string, name = string, content = string })
+  description = "The basic limits on the account's unit (modules/app-account, output guardrails). From the moment the users are there they let in certified hardware keys alone."
+  validation {
+    condition     = alltrue([for sid in ["OnlyACertifiedHardwareKey", "NoCodeFromAnApp", "NorIsOneMade", "DenyAccessKeys"] : strcontains(var.guardrails.content, sid)])
+    error_message = "The account's limits have to name these users first (person_users), and with that refuse everything but a certified hardware key."
+  }
+}

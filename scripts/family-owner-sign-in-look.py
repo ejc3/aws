@@ -51,6 +51,9 @@ def user_as_made(iam, name, reviewed, keys_known):
     devices = [one["SerialNumber"] for one in every(iam, "list_mfa_devices", "MFADevices", UserName=name)]
     if any(HARDWARE not in one for one in devices):
         wrong.append(f"{name} has a second factor that is no hardware key")
+    # As the FIDO Alliance had it at the registration. A passkey that a browser keeps has the same kind of name and no certificate.
+    if any(not (iam.get_mfa_device(SerialNumber=one, UserName=name).get("Certifications") or {}).get("FIDO") for one in devices if HARDWARE in one):
+        wrong.append(f"{name} has a key without a certificate")
     if len(devices) != reviewed["count"]:
         wrong.append(f"{name} has {len(devices)} hardware keys, and not {reviewed['count']}")
     if keys_known and sorted(map(hashed, devices)) != sorted(reviewed["keys"]):
@@ -88,18 +91,17 @@ def role_as_made(iam, role, expected):
 
 
 def rules_missing(organizations, expected):
-    """Which of the two rules isn't on the account with the reviewed words."""
-    token, there = {}, set()
-    while True:
-        page = organizations.list_policies_for_target(TargetId=expected["account"], Filter="SERVICE_CONTROL_POLICY", **token)
-        for policy in page["Policies"]:
-            if policy["Name"] in expected["rules"]:
-                content = organizations.describe_policy(PolicyId=policy["Id"])["Policy"]["Content"]
-                if json.loads(content) == json.loads(expected["rules"][policy["Name"]]):
-                    there.add(policy["Name"])
-        if not page.get("NextToken"):
-            return sorted(set(expected["rules"]) - there)
-        token = {"NextToken": page["NextToken"]}
+    """Which of the two rules isn't where it has to be, on the account or on its unit, with the reviewed words."""
+    there = set()
+    for name, rule in expected["rules"].items():
+        token = {}
+        while name not in there and token is not None:
+            page = organizations.list_policies_for_target(TargetId=rule["target"], Filter="SERVICE_CONTROL_POLICY", **token)
+            for policy in page["Policies"]:
+                if policy["Name"] == name and json.loads(organizations.describe_policy(PolicyId=policy["Id"])["Policy"]["Content"]) == json.loads(rule["content"]):
+                    there.add(name)
+            token = {"NextToken": page["NextToken"]} if page.get("NextToken") else None
+    return sorted(set(expected["rules"]) - there)
 
 
 def look(iam, organizations, expected, before=False):

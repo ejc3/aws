@@ -92,6 +92,19 @@ resource "aws_organizations_policy" "guardrails" {
           Action      = ["iam:CreateUser", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
           NotResource = [for name in var.person_users : "arn:aws:iam::*:user/${name}"]
         },
+        # What is registered for one of them has to be a hardware key with a certificate of the FIDO Alliance. AWS asks the Alliance's list at that moment. A
+        # passkey that a browser or a phone keeps and copies has none, nor has a code from an app, and afterwards they couldn't be told from a key. A
+        # negated condition is true as well when the request says nothing of it.
+        {
+          Sid       = "OnlyACertifiedHardwareKey"
+          Effect    = "Deny"
+          Action    = "iam:EnableMFADevice"
+          Resource  = "*"
+          Condition = { StringEquals = { "iam:RegisterSecurityKey" = "Activate" }, StringNotEquals = { "iam:FIDO-certification" = ["L1", "L1plus", "L2", "L2plus", "L3", "L3plus"] } }
+        },
+        { Sid = "NoCodeFromAnApp", Effect = "Deny", Action = "iam:EnableMFADevice", Resource = "*", Condition = { Null = { "iam:RegisterSecurityKey" = "true" } } },
+        { Sid = "NorIsOneMade", Effect = "Deny", Action = "iam:CreateVirtualMFADevice", Resource = "*" },
+        { Sid = "NoOtherCredentialForAProgram", Effect = "Deny", Action = ["iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey", "iam:UploadSigningCertificate"], Resource = "*" },
       ] : s if length(var.person_users) > 0], [
       {
         # aws:RequestedRegion is the endpoint, not where a bucket goes.

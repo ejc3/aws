@@ -15,7 +15,6 @@ resource "aws_iam_user" "owner" {
   name          = each.value
   force_destroy = false # a user with a password or a key isn't taken away by an apply
   tags          = { Purpose = local.prefix, Managed = "terraform" }
-  depends_on    = [aws_organizations_policy_attachment.registration]
   lifecycle {
     precondition {
       condition     = data.aws_caller_identity.there.account_id == var.account_id && startswith(data.aws_caller_identity.there.arn, "arn:aws:sts::${var.account_id}:assumed-role/${element(split("/", var.admin_role_arn), 1)}/")
@@ -32,16 +31,24 @@ resource "aws_iam_user_policy" "owner" {
   policy   = local.user_policy
 }
 
-resource "aws_organizations_policy" "registration" {
-  name        = "${local.prefix}-keys"
-  description = "${var.name}: only certified hardware keys are registered here, and the owner's sign-in gets no credential for a program (ejc3/aws modules/family-owner-sign-in)."
-  type        = "SERVICE_CONTROL_POLICY"
-  content     = local.registration
+# The owner may not change a password that runs out. One policy an account, and there is no other in it.
+resource "aws_iam_account_password_policy" "there" {
+  provider                       = aws.there
+  minimum_password_length        = 14
+  require_uppercase_characters   = true
+  require_lowercase_characters   = true
+  require_numbers                = true
+  require_symbols                = true
+  password_reuse_prevention      = 24
+  max_password_age               = 0
+  hard_expiry                    = false
+  allow_users_to_change_password = false
 }
 
-resource "aws_organizations_policy_attachment" "registration" {
-  policy_id = aws_organizations_policy.registration.id
+# AWS takes ten of these rules on an account at most, and more can't be asked for.
+data "aws_organizations_policies_for_target" "there" {
   target_id = var.account_id
+  filter    = "SERVICE_CONTROL_POLICY"
 }
 
 resource "aws_organizations_policy" "rule" {
@@ -55,8 +62,12 @@ resource "aws_organizations_policy_attachment" "rule" {
   count      = var.rule_on ? 1 : 0
   policy_id  = aws_organizations_policy.rule.id
   target_id  = var.account_id
-  depends_on = [aws_iam_user.owner, aws_iam_user_policy.owner]
+  depends_on = [aws_iam_user.owner, aws_iam_user_policy.owner, aws_iam_account_password_policy.there]
   lifecycle {
+    precondition {
+      condition     = contains(data.aws_organizations_policies_for_target.there.ids, aws_organizations_policy.rule.id) || length(data.aws_organizations_policies_for_target.there.ids) < 10
+      error_message = "This account has ten rules already, and AWS takes no eleventh. Put two into one, or one on the unit above it."
+    }
     precondition {
       condition     = alltrue([for who, count in local.count : length(var.keys[who]) == count])
       error_message = "Not before every sign-in has its hardware keys: two for the everyday one (one on staging), one for the spare. The rule refuses to register any."

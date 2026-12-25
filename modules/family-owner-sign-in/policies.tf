@@ -18,25 +18,6 @@ locals {
     ]
   })
 
-  # From the moment the user is there, before it has a password: what is registered in this account has to be a hardware key with a certificate of the FIDO Alliance. AWS
-  # asks the Alliance's list at that moment. A passkey that a browser or a phone keeps and copies has none, nor has a code from an app, and afterwards they
-  # couldn't be told from a key. A negated condition is true as well when the request says nothing of it. No access key either, for these users.
-  registration = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "OnlyACertifiedHardwareKey"
-        Effect    = "Deny"
-        Action    = "iam:EnableMFADevice"
-        Resource  = "*"
-        Condition = { StringEquals = { "iam:RegisterSecurityKey" = "Activate" }, StringNotEquals = { "iam:FIDO-certification" = ["L1", "L1plus", "L2", "L2plus", "L3", "L3plus"] } }
-      },
-      { Sid = "NoCodeFromAnApp", Effect = "Deny", Action = "iam:EnableMFADevice", Resource = "*", Condition = { Null = { "iam:RegisterSecurityKey" = "true" } } },
-      { Sid = "NorIsOneMade", Effect = "Deny", Action = "iam:CreateVirtualMFADevice", Resource = "*" },
-      { Sid = "NoCredentialForAProgram", Effect = "Deny", Action = ["iam:CreateAccessKey", "iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey", "iam:UploadSigningCertificate"], Resource = values(local.user_arns) },
-    ]
-  })
-
   # For the account, from outside it, with no exception: the role that applies there and the account's root are refused as well. By what isn't
   # refused, so that a call AWS adds later is.
   rule = jsonencode({
@@ -61,6 +42,8 @@ locals {
         Action   = ["iam:CreateVirtualMFADevice", "iam:DeactivateMFADevice", "iam:DeleteVirtualMFADevice", "iam:EnableMFADevice", "iam:ResyncMFADevice"]
         Resource = "*"
       },
+      # A password that runs out would lock the owner out, who may not change it.
+      { Sid = "NorThePasswordRules", Effect = "Deny", Action = ["iam:DeleteAccountPasswordPolicy", "iam:UpdateAccountPasswordPolicy"], Resource = "*" },
     ]
   })
 }
