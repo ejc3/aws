@@ -36,6 +36,7 @@ mock_provider "github" {}
 mock_provider "archive" {}
 
 variables {
+  environment        = "family-prod"
   alarm_topic_arn    = "arn:aws:sns:us-west-1:111122223333:example-alerts"
   region             = "us-west-1"
   account_id         = "111122223333"
@@ -57,14 +58,8 @@ run "production_assumption_requires_exact_main_workflow_and_environment" {
   }
 
   assert {
-    condition = (
-      length(github_repository_environment.production.reviewers) == 0 &&
-      coalesce(github_repository_environment.production.wait_timer, 0) == 0 &&
-      github_repository_environment.production.deployment_branch_policy[0].custom_branch_policies &&
-      !github_repository_environment.production.deployment_branch_policy[0].protected_branches &&
-      github_repository_environment_deployment_policy.production_main.branch_pattern == "main"
-    )
-    error_message = "The production environment must allow only main with no required reviewer or wait timer."
+    condition     = github_actions_variable.releases.variable_name == "FAMILY_PROD_API_RELEASES" && github_actions_variable.releases.value == "off"
+    error_message = "The switch that dolphin-labs' release reads comes with the roles, and nothing is released by that."
   }
 }
 
