@@ -130,8 +130,12 @@ LOCK_WORDS = {
     "PutResourcePolicy": ("change", "CHANGED", f"who may use {_LOCKS}"), "DeleteResourcePolicy": ("take", "TOOK", f"away the rule on who may use {_LOCKS}"),
     "UpdateContinuousBackups": ("change", "CHANGED", f"whether {_LOCKS} can be put back to an earlier state"),
     "RestoreTableToPointInTime": _BACK, "RestoreTableFromBackup": _BACK, "ImportTable": _BACK, "CreateBackup": _COPY, "ExportTableToPointInTime": _COPY,
+    "StartBackupJob": _COPY, "StartRestoreJob": _BACK,  # by the service AWS Backup
     "CreateTable": ("make", "made", _LOCKS), "DeleteTable": ("delete", "DELETED", _LOCKS), "UpdateTable": ("change", "CHANGED", _LOCKS),
 }
+# The calls that touch single locks. AWS marks their records as data events; by their names as well, so that a record without that mark floods nobody.
+LOCK_CALLS = {"BatchExecuteStatement", "BatchGetItem", "BatchWriteItem", "ConditionCheckItem", "DeleteItem", "ExecuteStatement", "ExecuteTransaction", "GetItem", "PutItem", "Query", "Scan",
+              "TransactGetItems", "TransactWriteItems", "UpdateItem"}
 _KEY = "the key that opens the copies of Family's encryption keys"
 _LENT = ("lend", "LENT", f"somebody {_KEY}")
 KEY_WORDS = {
@@ -271,7 +275,8 @@ def key_copies(record, account):
 
 def lock_table(record):
     """Something done to a table with the locks itself. A lock that is read or written is a data event, and nobody's news."""
-    return record.get("eventSource") == "dynamodb.amazonaws.com" and record.get("eventCategory") != "Data" and any(name.endswith(LOCKS) for name in names_in(record))
+    return record.get("eventSource") in ("dynamodb.amazonaws.com", "backup.amazonaws.com") and record.get("eventCategory") != "Data" and record.get("eventName") not in LOCK_CALLS and \
+        any(name.endswith(LOCKS) for name in names_in(record))
 
 
 def here(record, account):

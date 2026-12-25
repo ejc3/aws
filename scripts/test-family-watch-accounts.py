@@ -394,6 +394,13 @@ class Words(Base):
         for name, more in (("GetItem", {"eventCategory": "Data", "readOnly": True}), ("PutItem", {"eventCategory": "Data"}), ("DescribeTable", {"readOnly": True}), ("DescribeContinuousBackups", {"readOnly": True}),
                            ("PutItem", {"eventCategory": "Data", "errorCode": "AccessDenied"})):
             self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-key-locks"}, **more)), [], name)
+        for name in sorted(acc.LOCK_CALLS):  # also if AWS left its mark out
+            for error in ({}, {"errorCode": "AccessDenied"}):
+                self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-key-locks"}, **error)), [], name)
+        for name, words in (("StartBackupJob", "copy a table with the locks"), ("StartRestoreJob", "put a table with the locks")):  # by the service AWS Backup
+            (text,) = self.told(record(name, "backup", APPLY, asked={"resourceArn": table, "metadata": {"targetTableName": "x"}}, errorCode="AccessDeniedException"))
+            self.assertIn("tried to " + words, text)
+            self.assertEqual(self.told(record(name, "backup", asked={"resourceArn": table.replace("key-locks", "other")})), [])
         for name in ("PutResourcePolicy", "CreateBackup"):  # another table's
             self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-other"})), [], name)
 
