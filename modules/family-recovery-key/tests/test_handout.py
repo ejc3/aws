@@ -4,8 +4,9 @@ python3 -S -B modules/family-recovery-key/tests/test_handout.py"""
 from datetime import datetime, timezone
 import json
 import unittest
+from unittest import mock
 
-from made_up import Account, DEFINITION, headers, DIGEST, NOW, OTHER, SETTINGS, TASK, handout
+from made_up import Account, approver, DEFINITION, headers, DIGEST, NOW, OTHER, PROGRAMS, SETTINGS, TASK, handout
 
 
 class HandOutTests(unittest.TestCase):
@@ -29,12 +30,67 @@ class HandOutTests(unittest.TestCase):
         self.assertIn('"2027-01-05T13:00:00Z"', asked["Policy"])
         self.assertIn("being handed out", self.account.messages[-1])
 
+    def whole(self, pair=3, restore="r_one", now=NOW, task=TASK):
+        """A whole restore, approved and asked for."""
+        self.account.tasks[task]["startedAt"] = datetime.fromtimestamp(now - 600, timezone.utc)
+        return self.account.ask(self.account.approve(purpose="restore", pair=pair, restore=restore, now=now, task=task), purpose="restore", now=now, task=task)
+
+    def test_a_whole_restore_gets_the_one_pair_that_was_approved(self):
+        self.assertEqual(self.whole(3)["status"], "ok")
+        policy = json.loads(self.account.assumed[-1]["Policy"])
+        self.assertEqual((policy["Statement"][0]["Sid"], policy["Statement"][0]["Names"]), ("restore", "lr3_*"))
+        self.assertIn("new pair: 3\n", self.account.messages[-1])
+        self.assertIn("Open the new pair only after that time", self.account.messages[-1])
+        self.assertNotIn("TRY", self.account.messages[-1])
+
+    def test_a_number_is_given_to_one_restore_and_for_a_day(self):
+        self.assertEqual(self.whole(3)["status"], "ok")
+        self.assertEqual(self.whole(3, now=NOW + 23 * 3600)["status"], "ok")  # the same restore goes on
+        for how in ({"restore": "r_two", "now": NOW + 2 * 3600}, {"restore": "r_two", "now": NOW + 40 * 86400}, {"now": NOW + 24 * 3600}, {"now": NOW + 40 * 86400}):
+            before = len(self.account.assumed)
+            self.assertEqual(self.whole(3, **how)["status"], "number", how)
+            self.assertEqual(len(self.account.assumed), before)
+            self.assertIn("the new pair's number is no good any more", self.account.messages[-1])
+        self.assertEqual(self.whole(4, restore="r_two", now=NOW + 30 * 3600)["status"], "ok")
+        # a trial opens single copies, and takes no number from anybody
+        self.assertEqual(self.account.ask(self.account.approve(pair=3, restore="r_three"))["status"], "ok")
+        self.assertEqual({key[0] for key in self.account.dynamodb.items["uses"] if key[0].startswith("pair#")}, {"pair#stage#3", "pair#stage#4"})
+
+    def test_two_restores_at_once_never_get_one_number(self):
+        code, other = self.account.approve(purpose="restore", pair=3, restore="r_one"), self.account.approve(purpose="restore", pair=3, restore="r_two", task=OTHER)
+        real, given = self.account.dynamodb.get_item, []
+        # both have looked before either writes
+        self.account.dynamodb.get_item = lambda **asked: {} if asked["Key"].get("id", {}).get("S", "").startswith("pair#") else real(**asked)
+        for code, task in ((code, TASK), (other, OTHER)):
+            given.append(self.account.ask(code, purpose="restore", task=task)["status"])
+        self.assertEqual(given, ["ok", "refused"])
+
+    def test_a_try_of_the_way_opens_no_copy_and_says_so(self):
+        for pair, name in ((900001, "way"), (999999, "way"), (900000, "restore")):
+            given = self.whole(pair, restore=f"r_{pair}")
+            self.assertEqual((given["status"], given["try"]), ("ok", name == "way"))
+            statement = json.loads(self.account.assumed[-1]["Policy"])["Statement"][0]
+            self.assertEqual((statement["Sid"], statement["Names"]), (name, f"lr{pair}_*"))
+            for message in self.account.messages[-2:]:  # the approval's and the use's
+                self.assertEqual(", A TRY OF THE WAY that opens no copy: " in message, name == "way")
+            self.assertEqual("REAL" in self.account.messages[-2], name != "way")  # the approval's
+        self.assertEqual(self.whole(2, restore="r_first")["status"], "ok", "a try takes no number from a real restore")
+        self.assertNotIn("try", self.account.ask(self.account.approve(restore="r_other")))
+
+    def test_a_number_that_does_not_read_goes_into_no_policy(self):
+        for wrong in ("0", "1", "03", "3_*", "3\",\"*", "1000000", "-3", "3.0", ""):
+            code = self.account.approve(purpose="restore", pair=3)
+            next(i for i in self.account.dynamodb.items["approvals"].values() if i["about"]["S"].startswith("task#"))["pair"] = {"N": wrong}
+            self.refused(self.account.ask(code, purpose="restore"), "refused")
+            self.assertIn("the new pair's number does not read", self.account.messages[-1])
+
     def test_without_an_approval_it_is_refused(self):
         self.refused(self.account.ask("ABCDEFGW"), "none")
 
     def test_with_an_ended_approval_it_is_refused(self):
         code = self.account.approve()
         self.refused(self.account.ask(code, now=NOW + 900), "ended")
+        self.assertEqual(self.account.ask(self.account.approve(), now=NOW + 899)["status"], "ok")
 
     def test_with_an_approval_for_another_run_it_is_refused(self):
         code = self.account.approve(task=TASK)
@@ -69,7 +125,7 @@ class HandOutTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.account.approve()  # refused
         said = "\n---\n".join(self.account.messages)
-        for words in ("was accepted", "approve this only", "REFUSED", "WRONG CODE", "spent", "ended", "being handed out", "withdrawn",
+        for words in ("was accepted", "Approve this only", "REFUSED", "WRONG CODE", "spent", "ended", "being handed out", "withdrawn",
                       "was refused"):
             self.assertIn(words, said)
         for message in self.account.messages:
@@ -97,6 +153,82 @@ class HandOutTests(unittest.TestCase):
         self.account.publish = replaced_meanwhile
         self.refused(self.account.ask(code))
         self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def rehearse(self):
+        """The task under test is the rehearsal's own: another family, another role, and its program is told so."""
+        own = {"family": "example-restore-rehearsal", "role": "arn:aws:iam::111122223333:role/example-restore-rehearsal", "containers": ["rehearsal"], "purposes": ["rehearsal"]}
+        definition = DEFINITION.replace("example-restore-keys", "example-restore-rehearsal")
+        self.account.definition.update(taskDefinitionArn=definition, family=own["family"], taskRoleArn=own["role"])
+        self.account.definition["containerDefinitions"][0]["environment"][0]["value"] = "rehearsal"
+        self.account.definition["containerDefinitions"][0]["name"] = "rehearsal"  # by that name alone a machine may attach to it
+        for task in self.account.tasks.values():
+            task["taskDefinitionArn"] = definition
+            task["containers"][0]["name"], task["overrides"] = "rehearsal", {"containerOverrides": [{"name": "rehearsal"}]}
+        self.account.statement = self.account.rules("off", None)  # it doesn't ask about the rules: nothing it opens or writes is real
+        (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@", "pair": "@PAIR@"}')
+        settings = {**SETTINGS, "programs": {**PROGRAMS, "rehearsal": own}}
+        self.enterContext(mock.patch.dict(SETTINGS, settings))
+        self.account.owner({"op": "accept", "program": "rehearsal", "definition": definition, "digest": DIGEST, "why": "ejc3/aws#1"}, NOW)
+        return settings
+
+    def test_a_rehearsal_takes_the_made_up_role_for_its_own_task(self):
+        settings = self.rehearse()
+        code = self.account.approve(purpose="rehearsal", environment="rehearsal")
+        self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
+        self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: MADE-UP data, nothing real is opened.\nIf nobody has asked you"))
+        got = self.account.ask(code, purpose="rehearsal", settings=settings)
+        self.assertEqual(got["status"], "ok")
+        asked, = self.account.assumed
+        self.assertEqual(asked["RoleArn"], SETTINGS["practice_role"])
+        self.assertIn("rehearsal", asked["Policy"])
+        self.assertIn('"pair": "2"', asked["Policy"])  # as it was approved: only that pair's locks
+        self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
+        self.assertIn("\npurpose: rehearsal\n", self.account.messages[-1])
+        self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: the session"))
+        self.assertEqual([one[0] for one in self.account.dynamodb.items["uses"] if one[0].startswith("restore#")], ["restore#rehearsal#rehearsal#r_example"])
+
+    def test_a_message_begins_by_saying_when_nothing_real_is_opened(self):
+        for purpose, words in (("practice", "Family recovery key (stage), PRACTICE with made-up copies: MADE-UP data"), ("trial", "Family recovery key (stage): a REAL copy")):
+            self.account.approve(purpose=purpose)
+            self.assertTrue(self.account.messages[-1].startswith(words), purpose)
+
+    def test_the_rehearsals_task_gets_nothing_else(self):
+        settings = self.rehearse()
+        for purpose in ("practice", "trial", "restore"):
+            self.assertRaisesRegex(approver.Refused, "not approved for this purpose", self.account.approve, purpose=purpose, environment="rehearsal")
+            self.assertRaisesRegex(approver.Refused, "this is rehearsal", self.account.approve, purpose=purpose, environment="stage")
+        self.assertRaisesRegex(approver.Refused, "this is rehearsal", self.account.approve, purpose="rehearsal", environment="stage")
+        # and with a rehearsal's approval in hand it asks for something else
+        code = self.account.approve(purpose="rehearsal", environment="rehearsal")
+        for purpose in ("practice", "trial", "restore"):
+            self.assertNotEqual(self.account.ask(code, purpose=purpose, settings=settings)["status"], "ok", purpose)
+        self.assertEqual(self.account.assumed, [])
+
+    def test_the_hand_out_looks_again_whatever_was_approved(self):
+        """As if the approving function had let through what it refuses."""
+        strict = self.rehearse()
+        loose = {**strict, "programs": {**strict["programs"], "rehearsal": {**strict["programs"]["rehearsal"], "purposes": ["rehearsal", "trial"]}}}
+        self.account.statement = self.account.rules("on", "2027-01-01T00:00:00Z")  # or a trial is refused for that alone
+        with mock.patch.dict(SETTINGS, loose):
+            code = self.account.approve(purpose="trial", environment="rehearsal")
+        self.refused(self.account.ask(code, purpose="trial", settings=strict))
+        self.assertIn("gets no session for this purpose", self.account.messages[-1])
+        code = self.account.approve(purpose="rehearsal", environment="rehearsal")
+        for key, item in self.account.dynamodb.items["approvals"].items():
+            if "environment" in item:
+                item["environment"] = {"S": "stage"}
+        self.refused(self.account.ask(code, purpose="rehearsal", settings=strict))
+        self.assertIn("another program or environment", self.account.messages[-1])
+        self.assertEqual(self.account.assumed, [])
+
+    def test_no_other_task_gets_a_rehearsals_session(self):
+        own = {"family": "example-restore-rehearsal", "role": "arn:made-up", "containers": ["restore"], "purposes": ["rehearsal"]}
+        with mock.patch.dict(SETTINGS, programs={**PROGRAMS, "rehearsal": own}):
+            self.assertRaisesRegex(approver.Refused, "this is stage", self.account.approve, purpose="rehearsal", environment="rehearsal")
+            self.assertRaisesRegex(approver.Refused, "not approved for this purpose", self.account.approve, purpose="rehearsal", environment="stage")
+            for purpose in ("practice", "trial"):
+                self.assertNotEqual(self.account.ask(self.account.approve(purpose=purpose), purpose="rehearsal")["status"], "ok", purpose)
+        self.assertEqual(self.account.assumed, [])
 
     def test_a_signed_request_is_good_once(self):
         code = self.account.approve()

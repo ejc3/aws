@@ -6,8 +6,8 @@ The owner calls it, signed in as themselves:
   {"op": "withdraw", ...the first three}
   {"op": "approve",  "task": "<task ARN>", "purpose": "trial", "restore": "<id>", "environment": "stage", "pair": 2}
 
-Each sends its message first: if that isn't taken, nothing is written. An approval's message carries a code that the answer to
-the command doesn't.
+Each sends its message first: if that isn't taken, nothing is written. An approval has a code. The message carries it and the answer to the
+command doesn't, or, for a person on a device that no program reaches, the other way round (CODE_TO).
 """
 
 from datetime import datetime, timezone
@@ -18,8 +18,13 @@ import re
 import secrets
 import uuid
 
-# "practice" opens made-up things only, by a role of its own (handout.py)
-PURPOSES = ("practice", "trial", "restore")
+# The made-up ones open made-up things only, by a role of their own (handout.py). "rehearsal" is a whole restore of a made-up key service, and writes there.
+MADE_UP = ("practice", "rehearsal")
+PURPOSES = (*MADE_UP, "trial", "restore")
+# The first thing that the owner reads on the phone. It's written here and nowhere else, so that no program that sends them a command can say otherwise.
+OPENS = {"practice": "MADE-UP data, nothing real is opened.", "rehearsal": "MADE-UP data, nothing real is opened.",
+         "trial": "a REAL copy of the keys to Family's data is opened.", "restore": "a REAL restore of Family, with everybody's data."}
+OPENS_IN_A_TRY = "no copy is opened. It tries the way to the lock tables and the key, with a number that no restore gets."
 WHY = re.compile(r"[^\r\n]{1,200}")
 # No I, L, O, 0 or 1; the last of eight is a check of the other seven, so that a slip of the finger doesn't spend an approval.
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -34,8 +39,13 @@ CLOCKS = 60  # seconds that two of AWS's clocks may be apart
 # What a program's task definition has to be, field for field: the same image registered with another command or
 # environment is another program. These are what modules/family-restore-tasks registers; a change there is a change here.
 EXECUTION_ROLE = {"stage": "family-stage-restore-execution", "production": "family-prod-restore-execution"}
-ENVIRONMENT_NAME = {"stage": "staging", "production": "production"}
-COMMANDS = {"runner": ["serve"]}
+ENVIRONMENT_NAME = {"stage": "staging", "production": "production", "rehearsal": "rehearsal"}
+COMMANDS = {"runner": ["serve"], "rehearsal": ["serve"]}
+
+
+def environment_of(program, settings):
+    """What a program restores: this function's own environment, but for the rehearsal's program, which knows no other than its own."""
+    return "rehearsal" if program == "rehearsal" else settings["environment"]
 # what AWS says of a definition besides what it runs; any field not named here or below is refused
 OF_A_DEFINITION = frozenset((
     "taskDefinitionArn", "family", "revision", "status", "requiresAttributes", "compatibilities", "requiresCompatibilities",
@@ -64,6 +74,17 @@ def hashed(code, approval):
 
 def image_about(program, definition, digest):
     return f"image#{program}#{definition}#{digest}"
+
+
+# A whole restore whose new pair has such a number is a try of the way to the lock tables and the wrapping key: its session opens no copy (handout.py), and no real restore ever has one.
+TRIES = 900001
+
+
+def headline(purpose, settings, pair=None):
+    """How a message begins. A phone shows only this, and a real restore's must never look like one of the many practice ones."""
+    if purpose == "restore" and pair is not None and pair >= TRIES:
+        return f"Family recovery key ({settings['environment']}), A TRY OF THE WAY that opens no copy"
+    return f"Family recovery key ({settings['environment']})" + {"practice": ", PRACTICE with made-up copies", "rehearsal": ", REHEARSAL with made-up households"}.get(purpose, "")
 
 
 def need(event, name, pattern):
@@ -96,16 +117,19 @@ def definition_is(registered, program, settings, digest, role):
     if role is not None and registered.get("taskRoleArn") != role:
         return "it has another task role"
     containers = registered.get("containerDefinitions") or []
-    if len(containers) != 1 or containers[0].get("name") != "restore":
+    named = settings["programs"][program]["containers"]
+    if len(containers) != 1 or [c.get("name") for c in containers] != named:
         return "it has other containers than the one"
     c = containers[0]
     expected = {
-        "name": "restore", "essential": True, "command": COMMANDS.get(program), "cpu": 0,
-        "linuxParameters": {"initProcessEnabled": True}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
-        "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[settings["environment"]]}]}
+        "name": named[0], "essential": True, "command": COMMANDS.get(program), "cpu": 0,
+        "linuxParameters": {"initProcessEnabled": True, "capabilities": {"drop": ["ALL"]}}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
+        "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[environment_of(program, settings)]}]}
     if not str(c.get("image", "")).endswith("@" + digest):
         return "its image is not named by the accepted digest"
     for field, value in c.items():
+        if field == "linuxParameters" and isinstance(value, dict) and (value.get("capabilities") or {}).get("add") == []:
+            value = {**value, "capabilities": {k: v for k, v in value["capabilities"].items() if k != "add"}}  # AWS may say "none added" too
         if field == "image" or (field in EMPTY_IN_A_CONTAINER and value == []):
             continue
         if field not in expected or value != expected[field]:
@@ -166,9 +190,7 @@ def approve(event, settings, clients, now):
     restore = need(event, "restore", RESTORE)
     purpose, environment, pair = event.get("purpose"), event.get("environment"), event.get("pair")
     if purpose not in PURPOSES:
-        raise Refused("the purpose is practice, trial or restore")
-    if environment != settings["environment"]:
-        raise Refused(f"this is {settings['environment']}")
+        raise Refused("the purpose is practice, rehearsal, trial or restore")
     if type(pair) is not int or not 2 <= pair <= 999999:
         raise Refused("pair is the new pair's number")
     found = clients.ecs.describe_tasks(cluster=settings["cluster"], tasks=[task]).get("tasks", [])
@@ -180,6 +202,8 @@ def approve(event, settings, clients, now):
     if not names:
         raise Refused("that task runs no restore program")
     program = names[0]
+    if environment != environment_of(program, settings):
+        raise Refused(f"this is {environment_of(program, settings)}")
     if purpose not in settings["programs"][program]["purposes"]:
         raise Refused("that program is not approved for this purpose")
     if overridden(found[0], settings["programs"][program]["containers"]):
@@ -200,19 +224,25 @@ def approve(event, settings, clients, now):
     before = clients.dynamodb.get_item(TableName=settings["approvals"], Key=key, ConsistentRead=True).get("Item")
     number = int(before["number"]["N"]) + 1 if before else 1
     replaces = f" It replaces approval {number - 1}: that code no longer counts." if before else ""
+    opens = OPENS_IN_A_TRY if purpose == "restore" and pair >= TRIES else OPENS[purpose]
     clients.publish(
-        f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
+        f"{headline(purpose, settings, pair)}: {opens}\n"
         + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
-           if age < WAIT // 3600 and purpose != "practice" else "") +
+           if age < WAIT // 3600 and purpose not in MADE_UP else "") +
+        "If nobody has asked you to do this just now, give the code to nobody, and tell us.\n"
+        "Approve this only if every line matches the screen.\n"
         f"This is approval {number} for this step.{replaces}\n"
+        f"approval: {approval[:8]}\n"
         f"The program was last accepted {age} hours ago.\n"
-        f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
-        f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
+        f"environment: {environment}\nrestore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
+        + (f"CODE: {code}\n" if settings["code_to"] == "message" else "The code is shown in the window in which this was approved.\n") +
+        f"Use it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
     clients.dynamodb.put_item(TableName=settings["approvals"], Item={
         **key, "id": {"S": approval}, "number": {"N": str(number)}, "made": {"N": str(int(now))}, "purpose": {"S": purpose},
         "program": {"S": program}, "definition": {"S": definition}, "digest": {"S": digest}, "restore": {"S": restore},
         "environment": {"S": environment}, "pair": {"N": str(pair)}, "code": {"S": hashed(code, approval)}})
-    return {"sent": True}
+    # Only now, with the message on its way and the approval written down. It ties the approval to the restore's own window, where it's typed.
+    return {"sent": True, **({"code": code} if settings["code_to"] == "person" else {})}
 
 
 def answer(event, settings, clients, now, log=print):
@@ -237,7 +267,7 @@ def answer(event, settings, clients, now, log=print):
 
 def settings_of(env):
     return {"environment": env["ENVIRONMENT"], "approvals": env["APPROVALS"], "cluster": env["CLUSTER"],
-            "programs": json.loads(env["PROGRAMS"])}
+            "programs": json.loads(env["PROGRAMS"]), "code_to": env["CODE_TO"]}
 
 
 class Clients:

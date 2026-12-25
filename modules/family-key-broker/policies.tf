@@ -83,6 +83,19 @@ locals {
           }
         },
       ],
+      # A whole restore, which runs in the account of the copies (var.restore): as the broker, but only from its own network and in a session that an approval made. The primary alone.
+      [for statement in [{
+        Sid       = "ARestoreWrapsAndUnwrapsRootKeys"
+        Effect    = "Allow"
+        Principal = { AWS = try(var.restore.role_arn, "") }
+        Action    = local.broker_actions
+        Resource  = "*"
+        Condition = {
+          StringLike                  = { "kms:EncryptionContext:${local.encryption_context.key}" = local.encryption_context.value_patterns, "aws:SourceIdentity" = "approval-*" }
+          StringEquals                = { "aws:SourceVpc" = try(var.restore.vpc, "none") }
+          "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = [local.encryption_context.key] }
+        }
+      }] : statement if var.restore != null && role == "primary"],
       role == "primary" && var.replica_region != null ? [{
         Sid       = "ReplicateOnlyToTheRecoveryRegion"
         Effect    = "Allow"
@@ -116,7 +129,7 @@ locals {
           Principal = "*"
           Action    = local.key_use_actions
           Resource  = "*"
-          Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.broker_role_arn } }
+          Condition = { ArnNotEquals = { "aws:PrincipalArn" = jsondecode(var.restore != null && role == "primary" ? jsonencode([local.broker_role_arn, var.restore.role_arn]) : jsonencode(local.broker_role_arn)) } }
         },
         {
           Sid       = "NoAdministrationButTheAdministeringRole"
@@ -157,9 +170,10 @@ locals {
           Resource  = "*"
           Condition = { StringEquals = { "kms:MacAlgorithm" = "HMAC_SHA_256" } }
         }) :
-        s.Sid == "NoUseButTheBroker" ? jsonencode(merge(s, { Action = local.find_use_actions })) :
+        # and for nobody else, a restore neither
+        s.Sid == "NoUseButTheBroker" ? jsonencode(merge(s, { Action = local.find_use_actions, Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.broker_role_arn } } })) :
         jsonencode(s)
-      )
+      ) if s.Sid != "ARestoreWrapsAndUnwrapsRootKeys"
     ]
   }
   key_policies = {

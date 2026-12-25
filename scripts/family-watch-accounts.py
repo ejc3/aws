@@ -53,6 +53,7 @@ HEARTBEAT = os.environ.get("HEARTBEAT", "")  # the name of the role without righ
 TABLE = os.environ.get("TABLE", "")
 # What opens or keeps the copies of Family's encryption keys: {"staging": {"key": "<its ARN>", "roles": {"restore": "<role>", ...}, "prefixes": ["<what the names of all that belongs to it begin with>"],
 #   "callers": {"<function>": ["<role that calls it>"]}, "tables": ["<role that uses the tables>"], "look": {"roles", "log", "days"}}}
+# and with "serves": {"key": "<ARN>", "tables": ["<ARN>", ...]} what a whole restore uses in the account of the key service. AWS writes that into this account's record too, and only here it says by which approval.
 KEY_COPIES = json.loads(os.environ.get("KEY_COPIES", "{}") or "{}")
 NARROW = json.loads(os.environ.get("NARROW", "[]") or "[]")  # accounts of which only that is told
 QUIET, HOUR, KEPT = 15 * 60, 3600, 14 * 86400
@@ -134,7 +135,8 @@ KEY_WORDS = {
 KEY_LOOKS = ("DescribeKey", "GetKeyLastUsage", "GetKeyPolicy", "GetKeyRotationStatus", "GetPublicKey", "List")
 KEY_GRAVE = {"ReEncrypt", "PutKeyPolicy", "CreateGrant", "DisableKey", "ScheduleKeyDeletion"}
 KEY_ROLES = {"restore": "that opens the copies of Family's encryption keys", "operator": "that approves a restore of Family's encryption keys",
-             "key_end": "that can ask for the end of the key to the copies of Family's encryption keys"}
+             "key_end": "that can ask for the end of the key to the copies of Family's encryption keys",
+             "mend": "that sets the password and the hardware keys of your own sign-in for restores"}
 APPROVED = "approval-"  # what the approval function calls each session, and AWS records with whatever is done in it
 # First in a message, and held back by no limit: these can end what this check sees, or the rules that hold there.
 GRAVE = {"StopLogging", "DeleteTrail", "UpdateTrail", "PutEventSelectors", "LeaveOrganization", "CloseAccount", "AssumeRoot"}
@@ -232,6 +234,9 @@ def key_copies(record, account):
         return None
     service, name = str(record.get("eventSource") or "").split(".")[0], str(record.get("eventName") or "")
     names = names_in(record)
+    serves = ours.get("serves") or {}
+    if serves and (service == "kms" and serves["key"].rsplit("/", 1)[-1] in names or service == "dynamodb" and names & {table.rsplit("/", 1)[-1] for table in serves["tables"]}):
+        return "whole"
     if service == "kms":
         if ours["key"].rsplit("/", 1)[-1] not in names or name.startswith(KEY_LOOKS):
             return None
@@ -269,9 +274,20 @@ def by_its_own(record, account, ours):
 
 
 def approved(identity, account):
-    """The restore's own role, in a session that the approval function named. Another role may call its session what it likes."""
-    role = issuer(identity)
-    return role.get("userName") == KEY_COPIES[account]["roles"]["restore"] and ACCOUNTS.get(str(role.get("accountId"))) == account and str((identity.get("sessionContext") or {}).get("sourceIdentity") or "").startswith(APPROVED)
+    """The restore's own role, in a session that the approval function named. Another role may call its session what it likes. Its approval's number, as the messages of both functions have it."""
+    role, by = issuer(identity), str((identity.get("sessionContext") or {}).get("sourceIdentity") or "")
+    ours = role.get("userName") == KEY_COPIES[account]["roles"]["restore"] and ACCOUNTS.get(str(role.get("accountId"))) == account
+    return by.removeprefix(APPROVED)[:8] if ours and by.startswith(APPROVED) else None
+
+
+def in_its_hour(record):
+    """A session for a restore lasts an hour. AWS itself refuses it afterwards, so a use after that means that something no longer holds."""
+    made = ((record.get("userIdentity") or {}).get("sessionContext") or {}).get("attributes") or {}
+    try:
+        begun, at = (datetime.datetime.fromisoformat(str(one).replace("Z", "+00:00")) for one in (made.get("creationDate"), record.get("eventTime")))
+        return (at - begun).total_seconds() <= HOUR
+    except (ValueError, TypeError):
+        return False
 
 
 def judge(record, account):
@@ -289,7 +305,7 @@ def judge(record, account):
     if error and not refused and (applier or jumpbox(identity)):
         return None  # as below: it changed nothing, and Terraform tries again
     # nobody can use the key without an approval, so a use without one means that something here no longer holds
-    grave = not error and (name in KEY_GRAVE and about == "key" or about == "use" and not approved(identity, account))
+    grave = not error and (name in KEY_GRAVE and about == "key" or about == "use" and not approved(identity, account) or about == "whole" and not (approved(identity, account) and in_its_hour(record)))
     return {"tell": True, "about": about, "grave": grave, "refused": refused, "error": bool(error),
             "apply": applier and not error and not grave and about in ("key", "change")}
 
@@ -349,6 +365,11 @@ def short(value):
     return f'"{text}"' if text else UNNAMED
 
 
+def by_which(record, account):
+    number = approved(record.get("userIdentity") or {}, account)
+    return f", with the approval {number}" if number else ""
+
+
 def done(record, account):
     """(after "tried to", in the past, the rest)."""
     service = str(record.get("eventSource") or "").split(".")[0]
@@ -359,7 +380,9 @@ def done(record, account):
     about = key_copies(record, account)
     if about in ("key", "use"):
         base, past, rest = KEY_WORDS.get(name) or ("make", "made", f'the call "{name}" on {_KEY}')
-        return base, past, rest + (", with an approval" if about == "use" and approved(record.get("userIdentity") or {}, account) else "")
+        return base, past, rest + by_which(record, account) * (about == "use")
+    if about == "whole":
+        return "use", "used", ("the key that wraps Family's encryption keys" if service == "kms" else "the locks on Family's encryption keys") + ", for a whole restore" + by_which(record, account)
     if about == "role":
         kinds = {role: kind for kind, role in KEY_COPIES[account]["roles"].items()}
         return "take on", "took on", f"the role {KEY_ROLES[kinds[sorted(names_in(record) & set(kinds))[0]]]}"

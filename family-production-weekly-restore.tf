@@ -18,6 +18,7 @@ module "family_weekly_restore" {
   copies              = one(module.family_backup[*].recovery.dumps)
   alarm_topic_arn     = one(module.family_backup_alerts[*].ingress_topic_arn)
   release_environment = one(module.family_prod_dump_image[*].release_environment)
+  github_oidc_arn     = one(aws_iam_openid_connect_provider.family_backup_github[*].arn)
   disk_gib            = local.family_weekly_restore_disk_gib
   empty_until         = local.family_weekly_restore_empty_until
 }

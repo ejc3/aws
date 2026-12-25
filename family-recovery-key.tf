@@ -24,14 +24,25 @@ locals {
       enabled   = false
       practised = null # { on = "2027-01-05", in = "#1234" }
       rules_on  = false
-      lifted    = null # "#1234", only while the rules are off for a reviewed change
+      # Whether a rehearsal is tried (family-rehearsal.tf, tried) at the time the rules go on. What it adds is under the rules then, and a plan that changes only one of the two is refused.
+      # Never in the same change as tried: a plan can't see that, and the apply would stop half way.
+      rules_with_a_rehearsal = false
+      lifted                 = null # "#1234", only while the rules are off for a reviewed change
+    }
+    # In the backup account (family-production-restores.tf). There only the owner's own sign-in approves, never a machine.
+    prod = {
+      enabled                = false
+      practised              = null
+      rules_on               = false
+      rules_with_a_rehearsal = false
+      lifted                 = null
     }
   }
 }
 
 # Where a restore runs, from modules/family-restore-tasks. Not there yet.
 locals {
-  family_recovery_key_restores = { stage = null }
+  family_recovery_key_restores = { stage = null, prod = try(module.family_restore_prod["prod"].restores, null) }
 }
 
 resource "terraform_data" "family_recovery_key_gate" {
@@ -48,6 +59,10 @@ resource "terraform_data" "family_recovery_key_gate" {
     precondition {
       condition     = !each.value.enabled || local.family_recovery_key_restores[each.key] != null
       error_message = "Not before there is a place where a restore runs (modules/family-restore-tasks)."
+    }
+    precondition {
+      condition     = !each.value.rules_on || each.value.rules_with_a_rehearsal == contains(keys(local.family_rehearsal_tried), each.key)
+      error_message = "The order is: the place for restores, the key and the rehearsal (tried) together; the practice, on made-up copies alone; then the rules, with rules_with_a_rehearsal as tried is; and only then the real key is used. While the rules are on they refuse what tried changes, in the middle of an apply. So the rehearsal comes or goes in three applies: rules off, then tried, then rules on again."
     }
     precondition {
       condition     = !each.value.rules_on || (each.value.enabled && each.value.practised != null)
@@ -77,12 +92,39 @@ module "family_recovery_key_stage" {
   admin_role_arn    = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
   copies            = { bucket = each.value.copies.bucket, log_group = each.value.copies.log_group }
   operator_role_arn = local.family_production_appliers.pinned_role_arn
+  people            = local.family_owner_people.stage
+  code_in_window    = local.family_owner_sign_in.stage.clean_device
   rules_on          = local.family_recovery_key.stage.rules_on
   practised         = local.family_recovery_key.stage.practised != null
   restores          = local.family_recovery_key_restores.stage
+  rehearsal         = contains(keys(local.family_rehearsal_tried), each.key) ? merge(module.family_rehearsal[each.key].restored, { runner = module.family_restore_stage[each.key].rehearsal_runner }) : null
   owner_mail        = local.browser_manager_owner # as the alarms'
   alarm_topic_arn   = one(module.family_staging_alerts[*].ingress_topic_arn)
   depends_on        = [module.family_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
+}
+
+module "family_recovery_key_prod" {
+  for_each = { for k, v in module.family_key_copies_prod : k => v if local.family_recovery_key.prod.enabled }
+  source   = "./modules/family-recovery-key"
+  providers = {
+    aws        = aws # the management account: the two rules
+    aws.copies = aws.family_backup
+  }
+  name              = "family-prod"
+  account_id        = module.family_backup_account.account_id
+  region            = local.family_primary_region
+  admin_role_arn    = "arn:aws:iam::${module.family_backup_account.account_id}:role/${local.family_production_appliers.bootstrap_role_name}"
+  copies            = { bucket = each.value.copies.bucket, log_group = each.value.copies.log_group }
+  operator_role_arn = local.family_production_appliers.pinned_role_arn # takes no role here: people does
+  people            = local.family_owner_people.prod
+  code_in_window    = local.family_owner_sign_in.prod.clean_device
+  rules_on          = local.family_recovery_key.prod.rules_on
+  practised         = local.family_recovery_key.prod.practised != null
+  restores          = local.family_recovery_key_restores.prod
+  serves            = local.family_prod_whole_serves
+  owner_mail        = local.browser_manager_owner # as the alarms'
+  alarm_topic_arn   = one(module.family_backup_alerts[*].ingress_topic_arn)
+  depends_on        = [module.family_backup_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
 }
 
 output "family_recovery_key" {
@@ -92,6 +134,10 @@ output "family_recovery_key" {
     stage = try(merge(module.family_recovery_key_stage["stage"].recovery_key, { restores = {
       rules = try(module.family_restore_rules["stage"].rules, {})
       roles = try(module.family_restore_stage["stage"].roles, {})
+    } }), null)
+    prod = try(merge(module.family_recovery_key_prod["prod"].recovery_key, { restores = {
+      rules = try(module.family_restore_rules["prod"].rules, {})
+      roles = try(module.family_restore_prod["prod"].roles, {})
     } }), null)
   }
 }

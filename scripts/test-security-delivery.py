@@ -1550,7 +1550,7 @@ class TrailSelectorTests(unittest.TestCase):
         for_each, fields = self.dynamic("Family recovery key: ${advanced_event_selector.key}")
         self.assertEqual(fields, {"eventCategory": ("equals", '["Data"]'), "resources.type": ("equals", "[advanced_event_selector.key]"),
                                   "resources.ARN": ("equals", "advanced_event_selector.value")})
-        self.assertEqual(dict(re.findall(r'"(AWS::\w+::\w+)"\s+= flatten\(\[for key in module\.family_recovery_key_stage : key\.recorded\.(\w+)\]\)', for_each)),
+        self.assertEqual(dict(re.findall(r'"(AWS::\w+::\w+)"\s+= flatten\(\[for key in concat\(values\(module\.family_recovery_key_stage\), values\(module\.family_recovery_key_prod\)\) : key\.recorded\.(\w+)\]\)', for_each)),
                          {"AWS::DynamoDB::Table": "tables", "AWS::Lambda::Function": "functions"})
         self.assertRegex(for_each, r": type => arns if length\(arns\) > 0\n")  # AWS refuses a selector without a value
         given = re.search(r'^output "recorded" \{\n(.*?)^\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.M | re.S)[1]
@@ -1559,11 +1559,14 @@ class TrailSelectorTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("SECURITY_TEST_TERRAFORM"), "native HCL check: drift.yml runs it; SDK-free guard runs above")
     def test_actual_recovery_selectors_are_absent_while_off_and_name_each_resource_once_on(self):
         name, module = "Family recovery key: ${advanced_event_selector.key}", "module.family_recovery_key_stage"
-        self.assertEqual(self.rendered(name, **{module: {}}), [])
-        on = self.rendered(name, **{module: {"stage": {"recorded": {"tables": self.TABLES, "functions": self.FUNCTIONS}}}})
-        self.assertEqual({one["name"]: one["fields"] for one in on}, {
-            f"Family recovery key: {kind}": {"eventCategory": {"equals": ["Data"]}, "resources.type": {"equals": [kind]}, "resources.ARN": {"equals": arns}}
-            for kind, arns in (("AWS::DynamoDB::Table", self.TABLES), ("AWS::Lambda::Function", self.FUNCTIONS))})
+        other = "module.family_recovery_key_prod"
+        self.assertEqual(self.rendered(name, **{module: {}, other: {}}), [])
+        key = lambda *more: {"recorded": {"tables": [*self.TABLES, *more], "functions": [*self.FUNCTIONS, *more]}}
+        for stage, prod, more in (({"stage": key()}, {}, []), ({}, {"prod": key()}, []), ({"stage": key()}, {"prod": {"recorded": {"tables": ["arn:example"], "functions": ["arn:example"]}}}, ["arn:example"])):
+            on = self.rendered(name, **{module: stage, other: prod})
+            self.assertEqual({one["name"]: one["fields"] for one in on}, {
+                f"Family recovery key: {kind}": {"eventCategory": {"equals": ["Data"]}, "resources.type": {"equals": [kind]}, "resources.ARN": {"equals": [*arns, *more]}}
+                for kind, arns in (("AWS::DynamoDB::Table", self.TABLES), ("AWS::Lambda::Function", self.FUNCTIONS))})
 
     def test_a_restores_copies_and_records_are_recorded_as_data_events(self):
         for_each, fields = self.dynamic("Family restores: the copies and the records")

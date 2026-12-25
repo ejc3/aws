@@ -20,8 +20,8 @@ DEFINITION = "arn:aws:ecs:us-west-1:111122223333:task-definition/example-restore
 DIGEST = "sha256:" + "0" * 64
 ROLE = "arn:aws:iam::111122223333:role/example-task"
 KEY = "arn:aws:kms:us-west-1:111122223333:key/00000000-0000-0000-0000-000000000000"
-PROGRAMS = {"runner": {"family": "example-restore-keys", "role": ROLE, "containers": ["restore"], "purposes": ["practice", "trial"]}}
-SETTINGS = {"environment": "stage", "approvals": "approvals", "uses": "uses", "cluster": "example-cluster", "programs": PROGRAMS,
+PROGRAMS = {"runner": {"family": "example-restore-keys", "role": ROLE, "containers": ["restore"], "purposes": ["practice", "restore", "trial"]}}
+SETTINGS = {"environment": "stage", "code_to": "message", "approvals": "approvals", "uses": "uses", "cluster": "example-cluster", "programs": PROGRAMS,
             "role": "arn:aws:iam::111122223333:role/example-restore", "key": KEY, "rules": "/example/rules",
             "log_group": "/aws/lambda/example-recovery-handout", "kept_days": "365",
             "practice_role": "arn:aws:iam::111122223333:role/example-practice",
@@ -52,6 +52,8 @@ class Tables:
             return there is not None
         if condition == "#i = :i":
             return there is not None and there["id"] == values[":i"]
+        if condition == "#r = :r":
+            return there is not None and there["restore"] == values[":r"]
         assert condition == "#c = :c", condition
         return there is not None and there["count"] == values[":c"]
 
@@ -112,12 +114,13 @@ class Account:
             "taskRoleArn": ROLE, "executionRoleArn": "arn:aws:iam::111122223333:role/family-stage-restore-execution",
             "containerDefinitions": [{
                 "name": "restore", "image": "r.example/keys@" + DIGEST, "essential": True, "command": ["serve"], "cpu": 0,
-                "portMappings": [], "mountPoints": [], "volumesFrom": [], "linuxParameters": {"initProcessEnabled": True},
+                "portMappings": [], "mountPoints": [], "volumesFrom": [], "linuxParameters": {"initProcessEnabled": True, "capabilities": {"drop": ["ALL"]}},
                 "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
                 "environment": [{"name": "RESTORE_ENVIRONMENT", "value": "staging"}]}]}
         self.folder = Path(tempfile.mkdtemp())
-        (self.folder / "session-trial.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": [
-            {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"DateGreaterThanEquals": {"aws:CurrentTime": "@END@"}}}]}))
+        ends = {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"DateGreaterThanEquals": {"aws:CurrentTime": "@END@"}}}
+        for name in ("trial", "restore", "way"):
+            (self.folder / f"session-{name}.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": [{"Sid": name, "Names": "lr@PAIR@_*"}, ends]}))
 
     @staticmethod
     def rules(state, since):
@@ -173,9 +176,9 @@ class Account:
     def accept(self, now=NOW - 2 * 86400, why="example reason"):
         self.owner({"op": "accept", "program": "runner", "definition": DEFINITION, "digest": DIGEST, "why": why}, now)
 
-    def approve(self, task=TASK, now=NOW, restore="r_example", purpose="trial"):
+    def approve(self, task=TASK, now=NOW, restore="r_example", purpose="trial", environment="stage", pair=2):
         """Approves, and returns the code from the message that went."""
-        self.owner({"op": "approve", "task": task, "purpose": purpose, "restore": restore, "environment": "stage", "pair": 2}, now)
+        self.owner({"op": "approve", "task": task, "purpose": purpose, "restore": restore, "environment": environment, "pair": pair}, now)
         return re.search(r"CODE: (\w{8})", self.messages[-1]).group(1)
 
     def ask(self, code, task=TASK, now=NOW, purpose="trial", settings=SETTINGS, who=None):

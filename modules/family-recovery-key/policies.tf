@@ -38,10 +38,11 @@ locals {
   secret_arn  = "arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:${local.secret_name}-*"
 
   # The one task that may ask for a session, and where it runs (modules/family-restore-tasks).
-  runner_role_arn = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
-  cluster_arn     = "arn:aws:ecs:${var.region}:${var.account_id}:cluster/${var.restores.cluster}"
-  cluster_tasks   = "arn:aws:ecs:${var.region}:${var.account_id}:task/${var.restores.cluster}/*"
-  topic_arn       = "arn:aws:sns:${var.region}:${var.account_id}:${var.restores.topic}"
+  runner_role_arn    = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
+  rehearsal_role_arn = var.rehearsal == null ? null : "arn:aws:iam::${var.account_id}:role/${var.rehearsal.runner.role}"
+  cluster_arn        = "arn:aws:ecs:${var.region}:${var.account_id}:cluster/${var.restores.cluster}"
+  cluster_tasks      = "arn:aws:ecs:${var.region}:${var.account_id}:task/${var.restores.cluster}/*"
+  topic_arn          = "arn:aws:sns:${var.region}:${var.account_id}:${var.restores.topic}"
 
   # The longest that AWS lets a key wait for its end. It is the time to call it off, not 30 days more of use.
   end_waits_days = 30
@@ -173,18 +174,29 @@ locals {
     }]
   })
 
-  # Reads the copies and the minute's lines, and opens what is sealed. It writes nothing, and has nothing outside this account:
-  # what a real restore needs besides comes with the restore (KEY-COPIES.md, step 5).
-  restore_actions = ["kms:Decrypt", "logs:FilterLogEvents", "logs:GetLogEvents", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
+  # Reads the copies and the minute's lines, and opens what is sealed. Without var.serves it writes nothing and has nothing outside this account. With it, a whole restore may also write the new pair's own
+  # locks, see of every other lock whether it was wiped, and wrap and unwrap root keys: in the account of the service, whose own policies say the same (modules/family-key-locks and -key-broker, `restore`).
+  # A condition on the names or the fields is also true of a request that has none, so each says beside it that there have to be some.
+  serves_context = { StringLike = { "kms:EncryptionContext:dolphin-identity" = "root/*" }, "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = ["dolphin-identity"] } }
+  serves_wrap    = [for key in var.serves[*].wrapping_key : { Effect = "Allow", Action = ["kms:Decrypt", "kms:Encrypt"], Resource = key, Condition = local.serves_context }]
+  serves_locks = { for names in ["lr*", "lr@PAIR@_*"] : names => [for tables in var.serves[*].lock_tables :
+  { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = tables, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = names }, Null = { "dynamodb:LeadingKeys" = "false" } } }] }
+  serves_wiped = [for tables in var.serves[*].lock_tables :
+  { Effect = "Allow", Action = "dynamodb:GetItem", Resource = tables, Condition = { StringEquals = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }, "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }, Null = { "dynamodb:Attributes" = "false" } } }]
+  restore_actions = concat(local.trial_actions, var.serves == null ? [] : ["dynamodb:GetItem", "dynamodb:PutItem", "kms:Encrypt"])
+  trial_actions   = ["kms:Decrypt", "logs:FilterLogEvents", "logs:GetLogEvents", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
   restore_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
       { Sid = "ReadThem", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
       { Sid = "OpenThem", Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
       { Sid = "ReadTheMinutes", Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.restore_actions, Resource = "*" },
-    ]
+      ], local.serves_locks["lr*"], local.serves_wiped, local.serves_wrap, [for statement in [
+        { Sid = "NoOtherTable", Effect = "Deny", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], NotResource = try(var.serves.lock_tables, []) },
+        { Sid = "NoOtherKey", Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], NotResource = [local.key_arn, try(var.serves.wrapping_key, "")] },
+    ] : statement if var.serves != null])
   })
 
   practice_bucket     = "${local.prefix}-practice-${var.account_id}"
@@ -195,9 +207,53 @@ locals {
     { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.practice_bucket_arn}/copies/*" },
     { Effect = "Allow", Action = "kms:Decrypt", Resource = local.practice_key_arn },
   ]
+  # A whole restore, tried on a key service of its own (dolphin-labs docs/family/KEY-RESTORE.md, "The rehearsal on staging"): that service's copies with the
+  # key they are sealed to, its minute's lines, its locks and its wrapping key. Nothing of any other. It writes, so it's a purpose of its own, and there is none while var.rehearsal is null. A real restore
+  # has no such right anywhere yet: "restore" is refused until a session for it is written here.
+  # IAM can't tell the first write of a lock from one over it. The program's own condition does, and every table here is made up.
+  rehearsal_actions = var.rehearsal == null ? [] : ["dynamodb:GetItem", "dynamodb:PutItem", "kms:Encrypt", "logs:FilterLogEvents", "logs:GetLogEvents"]
+  rehearsal_keys    = var.rehearsal == null ? [] : [var.rehearsal.sealing_key, var.rehearsal.wrapping_key]
+  rehearsal_bucket  = "arn:aws:s3:::${try(var.rehearsal.bucket, "")}"
+  rehearsal_allows_for = { for names in ["lr*", "lr@PAIR@_*"] : names => [for statement in [
+    { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.rehearsal_bucket },
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.rehearsal_bucket}/copies/*" },
+    { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${try(var.rehearsal.log_group, "")}:*" },
+    { Effect = "Allow", Action = "kms:Decrypt", Resource = try(var.rehearsal.sealing_key, "") },
+    # As a real restore will be held to it: the approved new pair's own locks whole, whose names begin with lr and its number, and of every other lock only whether it was wiped. A condition on the names or the fields is also true
+    # of a request that has none, so each says beside it that there have to be some; and a request that names no field gets the whole row, which AWS calls ALL_ATTRIBUTES in Select.
+    {
+      Effect    = "Allow"
+      Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      Resource  = try(var.rehearsal.lock_tables, [])
+      Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = names }, Null = { "dynamodb:LeadingKeys" = "false" } }
+    },
+    {
+      Effect   = "Allow"
+      Action   = "dynamodb:GetItem"
+      Resource = try(var.rehearsal.lock_tables, [])
+      Condition = {
+        StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        Null                        = { "dynamodb:Attributes" = "false" }
+      }
+    },
+    {
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt", "kms:Encrypt"]
+      Resource = try(var.rehearsal.wrapping_key, "")
+      # as modules/family-key-broker has it for the service itself: root keys only, and nothing else said with them
+      Condition = { StringLike = { "kms:EncryptionContext:dolphin-identity" = "root/*" }, "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = ["dolphin-identity"] } }
+    },
+  ] : statement if var.rehearsal != null] }
   practice_policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = concat(local.practice_allows, [{ Effect = "Deny", NotAction = local.practice_actions, Resource = "*" }])
+    Version = "2012-10-17"
+    Statement = concat(local.practice_allows, local.rehearsal_allows_for["lr*"], [{ Effect = "Deny", NotAction = concat(local.practice_actions, local.rehearsal_actions), Resource = "*" }],
+      [for statement in [
+        { Effect = "Deny", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], NotResource = try(var.rehearsal.lock_tables, []) },
+        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], NotResource = concat([local.practice_key_arn], local.rehearsal_keys) },
+        # A key's ARN says nothing of whose it is, so its alias has to: given another environment's by mistake, it's refused.
+        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], Resource = local.rehearsal_keys, Condition = { "ForAllValues:StringNotLike" = { "kms:ResourceAliases" = "alias/${var.name}-rehearsal-*" } } },
+    ] : statement if var.rehearsal != null])
   })
   practice_key_policy = jsonencode({
     Version = "2012-10-17"
@@ -216,22 +272,28 @@ locals {
 
   # What one hand-out carries, by the approval's purpose: less than the role may, only from the restores' own network, and until
   # @END@, which the function puts in. AWS takes at most 2,048 characters. A purpose without a file here gets no session.
+  # For a whole restore and a rehearsal it also puts in @PAIR@, the new pair's number from the approval, so that no lock of another pair can be written. "way" isn't a purpose: it's what "restore" gets for a number from 900001 on, which is
+  # a try of the way to the tables and the wrapping key, and opens no copy.
   session_ends = [
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = "@END@" } } },
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { StringNotEquals = { "aws:SourceVpc" = var.restores.vpc } } },
   ]
-  sessions = {
+  trial_allows = [
+    { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
+    { Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
+    { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
+  ]
+  serves_allows = concat(local.serves_locks["lr@PAIR@_*"], local.serves_wiped, local.serves_wrap)
+  sessions = merge(var.serves == null ? {} : {
+    restore = jsonencode({ Version = "2012-10-17", Statement = concat(local.trial_allows, local.serves_allows, local.session_ends) })
+    way     = jsonencode({ Version = "2012-10-17", Statement = concat(local.serves_allows, local.session_ends) })
+    }, var.rehearsal == null ? {} : {
+    rehearsal = jsonencode({ Version = "2012-10-17", Statement = concat(local.rehearsal_allows_for["lr@PAIR@_*"], local.session_ends) })
+    }, {
     practice = jsonencode({ Version = "2012-10-17", Statement = concat(local.practice_allows, local.session_ends) })
-    trial = jsonencode({
-      Version = "2012-10-17"
-      Statement = concat([
-        { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
-        { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
-        { Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
-        { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
-      ], local.session_ends)
-    })
-  }
+    trial    = jsonencode({ Version = "2012-10-17", Statement = concat(local.trial_allows, local.session_ends) })
+  })
 
   function_trust = jsonencode({
     Version   = "2012-10-17"
@@ -329,7 +391,18 @@ locals {
 
   # Two roles for a person, taken only with credentials that a machine of the management account was given for that role. No
   # machine is named: a rebuilt one would then need this trust changed, which the rules refuse, just when a restore is needed.
-  person_trust = jsonencode({
+  # With the owner's own sign-in (modules/family-owner-sign-in) no machine takes them: only that person, who signed in with a hardware key within the hour.
+  # Plain Bool, since a request that says nothing of a second factor is one without.
+  person_trust = length(var.people) > 0 ? jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyTheOwnerWithAKeyWithinTheHour"
+      Effect    = "Allow"
+      Principal = { AWS = var.people }
+      Action    = "sts:AssumeRole"
+      Condition = { Bool = { "aws:MultiFactorAuthPresent" = "true" }, NumericLessThan = { "aws:MultiFactorAuthAge" = "3600" } }
+    }]
+    }) : jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "OnlyTheAdministrationMachines"
@@ -339,20 +412,24 @@ locals {
       Condition = { ArnLike = { "ec2:SourceInstanceARN" = "arn:aws:ec2:*:${split(":", var.operator_role_arn)[4]}:instance/*" } }
     }]
   })
+  # The browser's command window, which AWS opens as the chosen role: by name, and only while a person signs in. Its two transfers of files are refused, against a slip.
+  shell_actions = length(var.people) == 0 ? [] : ["cloudshell:CreateEnvironment", "cloudshell:CreateSession", "cloudshell:DeleteEnvironment", "cloudshell:DescribeEnvironments",
+  "cloudshell:GetEnvironmentStatus", "cloudshell:PutCredentials", "cloudshell:StartEnvironment", "cloudshell:StopEnvironment"]
+  shell_allows = length(var.people) == 0 ? [] : [{ Sid = "TheCommandWindow", Effect = "Allow", Action = local.shell_actions, Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.region } } }]
   operator_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Sid = "ApproveARestore", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = local.function_arn.approver },
-      { Sid = "NothingElse", Effect = "Deny", NotAction = "lambda:InvokeFunction", Resource = "*" },
-    ]
+      { Sid = "NothingElse", Effect = "Deny", NotAction = concat(["lambda:InvokeFunction"], local.shell_actions), Resource = "*" },
+    ], local.shell_allows)
   })
   key_end_actions = ["kms:CancelKeyDeletion", "kms:EnableKey", "kms:ScheduleKeyDeletion"]
   key_end_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Sid = "AskForTheKeysEndOrCallItOff", Effect = "Allow", Action = local.key_end_actions, Resource = local.key_arn },
-      { Sid = "NothingElse", Effect = "Deny", NotAction = local.key_end_actions, Resource = "*" },
-    ]
+      { Sid = "NothingElse", Effect = "Deny", NotAction = concat(local.key_end_actions, local.shell_actions), Resource = "*" },
+    ], local.shell_allows)
   })
 
   # Only its one function writes a table.
@@ -428,7 +505,7 @@ locals {
         Effect    = "Deny"
         Action    = "lambda:Invoke*"
         Resource  = "${local.function_arn.handout}*"
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.runner_role_arn } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = compact([local.runner_role_arn, local.rehearsal_role_arn]) } }
       },
       {
         # The topic calls it, and AWS's own services aren't bound by a rule like this one. Whoever else could, would write to the owner's phone in

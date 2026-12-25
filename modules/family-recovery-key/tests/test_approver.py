@@ -19,6 +19,34 @@ class ApproverTests(unittest.TestCase):
         self.assertEqual(len(self.approvals()), before)
         self.assertIn("refused", self.account.messages[-1])
 
+    def test_a_person_gets_the_code_in_the_window_and_nobody_by_message(self):
+        event = {"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2}
+        self.account.accept()
+        lines = []
+        got = approver.answer(event, {**SETTINGS, "code_to": "person"}, self.account, NOW, lines.append)
+        self.assertRegex(got["code"], r"^\w{8}$")
+        self.assertNotIn(got["code"], "".join(self.account.messages) + "".join(lines))
+        self.assertIn("The code is shown in the window", self.account.messages[-1])
+        self.assertEqual(self.account.ask(got["code"])["status"], "ok")  # and it's the one that counts
+        # with a machine that asks it's as before
+        self.assertEqual(self.account.owner(event), {"sent": True})
+        self.assertIn("CODE: ", self.account.messages[-1])
+
+    def test_without_the_message_there_is_no_code_and_no_approval(self):
+        event = {"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2}
+        self.account.accept()
+        self.account.silent = True
+        with self.assertRaises(Exception):
+            approver.answer(event, {**SETTINGS, "code_to": "person"}, self.account, NOW, lambda _line: None)
+        self.assertFalse([one for one, _ in self.account.dynamodb.items["approvals"] if one.startswith("task#")])
+
+    def test_a_definition_that_keeps_a_right_of_the_system_is_refused(self):
+        container = self.account.definition["containerDefinitions"][0]
+        for given, good in (({"drop": ["ALL"], "add": []}, True), ({"drop": ["ALL"], "add": ["SYS_PTRACE"]}, False), ({"drop": ["CHOWN"]}, False), (None, False)):
+            container["linuxParameters"] = {"initProcessEnabled": True, **({"capabilities": given} if given else {})}
+            said = approver.definition_is(self.account.definition, "runner", SETTINGS, DIGEST, None)
+            self.assertEqual(said, None if good else "its container's linuxParameters is not the expected one", given)
+
     def test_an_approval_is_for_one_task_and_its_code_is_only_in_the_message(self):
         self.account.accept()
         answered = self.account.owner({"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2})
@@ -46,7 +74,7 @@ class ApproverTests(unittest.TestCase):
         self.account.accept()
         event = {"op": "approve", "task": TASK, "purpose": "trial", "restore": "r_1", "environment": "stage", "pair": 2}
         for change, why in [({"task": TASK[:-4]}, "task is missing"), ({"task": OTHER[:-1] + "c"}, "not running"),
-                            ({"purpose": "drill"}, "trial or restore"), ({"purpose": "restore"}, "not approved for this purpose"),
+                            ({"purpose": "drill"}, "trial or restore"), ({"purpose": "rehearsal"}, "not approved for this purpose"),
                             ({"environment": "production"}, "this is stage"), ({"pair": 1}, "pair"), ({"restore": "a b"}, "restore")]:
             self.refused({**event, **change}, why)
         for given in ({"cpu": "4096"}, {"notKnownYet": "x"}, {"containerOverrides": [{"name": "restore", "environment": ["x"]}]}):
@@ -77,6 +105,19 @@ class ApproverTests(unittest.TestCase):
         self.assertIn("counts for a trial from 2027-01-06 10:00 UTC", self.account.messages[-1])
         self.account.approve()
         self.assertIn("accepted 2 hours ago", self.account.messages[-1])
+
+    def test_the_phone_says_first_whether_it_is_real(self):
+        """The function writes this itself, so that it holds against whoever sends the owner a command."""
+        self.assertEqual(set(approver.OPENS), set(approver.PURPOSES))
+        for purpose in approver.PURPOSES:
+            self.assertEqual("REAL" in approver.OPENS[purpose], purpose not in approver.MADE_UP, purpose)
+            self.assertEqual("MADE-UP" in approver.OPENS[purpose], purpose in approver.MADE_UP, purpose)
+        self.account.owner({"op": "accept", "program": "runner", "definition": DEFINITION, "digest": DIGEST, "why": "ejc3/aws#1"}, NOW)
+        for purpose in ("practice", "trial"):
+            self.account.approve(purpose=purpose)
+            said = self.account.messages[-1]
+            self.assertIn(approver.OPENS[purpose], said.split("\n")[0])
+            self.assertLess(said.index("If nobody has asked you to do this just now, give the code to nobody"), said.index("CODE: "))
 
     def test_a_program_accepted_today_is_said_first_except_for_practice(self):
         words = "accepted only 2 hours ago. If that wasn't you, don't type the code."

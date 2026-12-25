@@ -198,7 +198,14 @@ module "family_prod_account" {
   recovery = {
     region       = local.family_recovery_region
     peer_vpc_arn = data.aws_vpc.selected.arn
-    actions      = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)
+    actions = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions,
+    local.family_key_broker_prod_on ? local.family_key_broker_recovery_actions : [])
+    # The identity service's second lock table (family-key-locks.tf), with the calls that make and guard it.
+    dynamodb_replica_table = local.family_key_broker_prod_on ? "family-prod-key-locks" : null
+    dynamodb_table_actions = local.family_key_broker_prod_on ? [
+      "dynamodb:DeleteResourcePolicy", "dynamodb:DescribeTimeToLive", "dynamodb:GetResourcePolicy",
+      "dynamodb:PutResourcePolicy", "dynamodb:TagResource", "dynamodb:UntagResource",
+    ] : []
   }
   email_sender = var.family_production_email_enabled ? merge(local.family_production_sender, {
     configuration_set        = module.family_production_email[0].configuration_set
@@ -215,14 +222,17 @@ module "family_backup_account" {
     aws     = aws
     aws.app = aws.family_backup
   }
-  app                     = "family-backup"
-  ou_name                 = "Family Backup"
-  email                   = try(local.people.family_backup_account, null)
-  organization_root_id    = aws_organizations_organization.security.roots[0].id
-  region                  = local.family_primary_region
-  global_actions          = local.dolphin_region_scp_global_actions
-  appliers                = local.family_production_appliers
-  bootstrap_audit_key_arn = aws_kms_key.security_cloudtrail.arn
+  app                  = "family-backup"
+  ou_name              = "Family Backup"
+  email                = try(local.people.family_backup_account, null)
+  organization_root_id = aws_organizations_organization.security.roots[0].id
+  region               = local.family_primary_region
+  global_actions       = local.dolphin_region_scp_global_actions
+  appliers             = local.family_production_appliers
+  # The owner's own sign-in for a restore (family-owner-sign-in.tf), while it's enabled.
+  person_users                   = local.family_owner_sign_in.prod.enabled ? [for who in keys(local.family_owner_sign_in.prod.keys) : who == "everyday" ? "family-prod-owner" : "family-prod-owner-${who}"] : []
+  person_keys_of_any_level_until = local.family_owner_sign_in.prod.any_level_until
+  bootstrap_audit_key_arn        = aws_kms_key.security_cloudtrail.arn
   recovery = {
     region                 = local.family_recovery_region
     peer_vpc_arn           = data.aws_vpc.selected.arn
@@ -232,7 +242,7 @@ module "family_backup_account" {
   }
   # Comes with the account's alerts (family-production-backup.tf): from then on something runs there. A small number, so that a store that
   # grows is noticed; dolphin-labs docs/family/PRODUCTION.md has what each part should cost.
-  monthly_budget_usd = var.family_backup_alerts_enabled ? 10 : null
+  monthly_budget_usd = var.family_backup_alerts_enabled ? 10 + (local.family_production_restores.copies ? 20 : 0) : null
   budget_email       = local.browser_manager_owner
   depends_on         = [terraform_data.family_production_addresses, aws_iam_role_policy.family_bootstrap_pin]
 }

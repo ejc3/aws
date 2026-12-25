@@ -173,3 +173,48 @@ run "an_alarm_topic_elsewhere_is_refused" {
   variables { alarm_topic_arn = "arn:aws:sns:us-east-1:111122223333:example-alerts" }
   expect_failures = [var.alarm_topic_arn]
 }
+
+run "the_code_goes_by_message_unless_a_clean_device_was_said" {
+  command = plan
+  variables { people = ["arn:aws:iam::111122223333:user/family-stage-owner"] }
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "message"
+    error_message = "A person alone isn't enough: a program may see that window."
+  }
+}
+
+run "then_the_window_shows_it" {
+  command = plan
+  variables {
+    people         = ["arn:aws:iam::111122223333:user/family-stage-owner"]
+    code_in_window = true
+  }
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "person" && output.recovery_key.code_to == "person"
+    error_message = "And the check is told so."
+  }
+}
+
+run "never_to_a_machine" {
+  command = plan
+  variables { code_in_window = true }
+  expect_failures = [var.code_in_window]
+}
+
+run "outside_staging_never_a_machine" {
+  command = plan
+  variables {
+    name   = "family-prod"
+    people = []
+    copies = { bucket = "family-prod-key-copies-111122223333", log_group = "/family/family-prod-key-copies" }
+    restores = {
+      cluster         = "family-prod-restores"
+      vpc             = "vpc-0123456789abcdef0"
+      subnets         = ["subnet-0123456789abcdef0"]
+      security_groups = ["sg-0123456789abcdef0"]
+      topic           = "family-prod-restore-uses"
+      runner          = { family = "family-prod-restore-keys", role = "family-prod-restore-keys", containers = ["restore"] }
+    }
+  }
+  expect_failures = [var.people]
+}

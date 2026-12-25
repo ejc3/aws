@@ -65,3 +65,8 @@ variable "empty_until" {
     error_message = "A day, as YYYY-MM-DD, or null."
   }
 }
+
+variable "github_oidc_arn" {
+  type        = string
+  description = "GitHub's sign-in provider in this account. An account has one for each address, and the restores' image uses it as well (family-production-restores.tf)."
+}

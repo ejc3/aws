@@ -99,17 +99,57 @@ locals {
     ]
   })
 
-  # Each table's own policy: it grants nothing, and refuses every principal but the service's role.
+  # A whole restore, which runs in the account of the copies (var.restore), from its own network and only in a session that an approval made. A restore names its new locks by the
+  # number of the new pair (`lr3_...`, services/identity/restore), the service its own `l_...`. The session holds the one number that was approved (modules/family-recovery-key).
+  # A condition on the names or the fields is also true of a request that has none, so each says beside it that there have to be some.
+  restore_role  = var.restore == null ? [] : [var.restore.role_arn]
+  only_these    = jsondecode(var.restore == null ? jsonencode(local.role_arn) : jsonencode(concat([local.role_arn], local.restore_role)))
+  restore_locks = ["lr*"]
+  restore_from  = { StringLike = { "aws:SourceIdentity" = "approval-*" }, StringEquals = { "aws:SourceVpc" = try(var.restore.vpc, "none") } }
+  restore_allows = { for arn in local.table_arns : arn => [for statement in [
+    {
+      Sid       = "ARestoreReadsAndWritesItsOwnNewLocks"
+      Effect    = "Allow"
+      Principal = { AWS = local.restore_role }
+      Action    = local.service_actions
+      Resource  = arn
+      Condition = merge(local.restore_from, { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = local.restore_locks }, Null = { "dynamodb:LeadingKeys" = "false" } })
+    },
+    {
+      # Whether there is a marker, and never a lock: that is how it's known what was deleted. A request that names nothing gets the whole row, and AWS may count the row's own id as named:
+      # Select tells it apart, which AWS sets to ALL_ATTRIBUTES then.
+      Sid       = "ARestoreSeesWhichLocksWereWiped"
+      Effect    = "Allow"
+      Principal = { AWS = local.restore_role }
+      Action    = "dynamodb:GetItem"
+      Resource  = arn
+      Condition = merge(local.restore_from, {
+        StringEquals                = merge(local.restore_from.StringEquals, { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" })
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        Null                        = { "dynamodb:Attributes" = "false" }
+      })
+    },
+    {
+      Sid       = "NoRestoreWritesOverALockInUse"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "dynamodb:PutItem"
+      Resource  = arn
+      Condition = { ArnEquals = { "aws:PrincipalArn" = local.restore_role }, "ForAnyValue:StringNotLike" = { "dynamodb:LeadingKeys" = local.restore_locks } }
+    },
+  ] : statement if var.restore != null] }
+
+  # Each table's own policy: it grants the service nothing, and refuses every principal but its role, and a restore's while there is one.
   table_policies = [for arn in local.table_arns : jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "NoLockToAnyoneElse"
         Effect    = "Deny"
         Principal = "*"
         Action    = local.service_actions
         Resource  = arn
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arn } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.only_these } }
       },
       {
         Sid       = "OneItemAtATime"
@@ -118,7 +158,7 @@ locals {
         Action    = local.bulk_actions
         Resource  = arn
       },
-    ]
+    ], local.restore_allows[arn])
   })]
 
   # The account guard: a service control policy the management account attaches to the environment's account. The
@@ -171,13 +211,31 @@ locals {
   # account the guard does not bind either: the tables' own policies refuse them every read and write.
   outsiders_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
+    Statement = concat([{
       Sid       = "NoLockTableToAnotherAccount"
       Effect    = "Deny"
       Principal = "*"
       Action    = "dynamodb:*"
       Resource  = local.tables_and_parts
-      Condition = { StringNotEquals = { "aws:PrincipalAccount" = var.account_id } }
-    }]
+      Condition = merge({ StringNotEquals = { "aws:PrincipalAccount" = var.account_id } }, { for operator, role in { ArnNotEquals = { "aws:PrincipalArn" = local.restore_role } } : operator => role if var.restore != null })
+      }], [for statement in [
+      {
+        # Whatever a table's policy says: only a call that names one lock, and no write over one of the service's.
+        Sid       = "ARestoreNamesOneLock"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:*"
+        Resource  = local.tables_and_parts
+        Condition = { ArnEquals = { "aws:PrincipalArn" = local.restore_role }, Null = { "dynamodb:LeadingKeys" = "true" } }
+      },
+      {
+        Sid       = "AndWritesOverNoneInUse"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["dynamodb:DeleteItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource  = local.tables_and_parts
+        Condition = { ArnEquals = { "aws:PrincipalArn" = local.restore_role }, "ForAnyValue:StringNotLike" = { "dynamodb:LeadingKeys" = local.restore_locks } }
+      },
+    ] : statement if var.restore != null])
   })
 }

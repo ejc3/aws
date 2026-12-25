@@ -54,7 +54,8 @@ UTC = datetime.timezone.utc
 RULES = {
     "-guardrails": "about the basic limits (which Regions may be used, and no machine users)",
     "-recovery": "about what may be done in the second Region",
-    "-recovery-ledger": "about the second copy of the deletion list",
+    "-recovery-ledger": "about which table the second Region may hold (the deletion list, or a lock table)",
+    "-key-alarm-guard": "about who may silence the key alarm",
     "family-backup-erasure-ledger": "that the backup account copies no table but the list of deletions",
     "-key-broker-identity-guard": "about who may change the key service",
     "-key-broker-key-guard": "that nobody can delete or switch off the encryption keys",
@@ -66,6 +67,7 @@ RULES = {
     "-key-locks-outsiders": "that no other account can reach the tables that lock the keys",
     "-mail-settings-guard": "that only a reviewed apply may change how mail is sent",
     "family-mail-keeps-no-copy": "that no copy of Family's mail may be kept or passed on",
+    "-owner-sign-in": "that nobody can change your own sign-in for restores, or what it may do",
     "-restores": "about who may start a restore, and that you are told of each",
     "family-snapshots-stay": "that no copy of the database leaves the account",
     "family-backup-takes-no-snapshot": "that the backup account takes no copies of its own",

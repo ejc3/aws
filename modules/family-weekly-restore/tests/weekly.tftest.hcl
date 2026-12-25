@@ -30,9 +30,6 @@ mock_provider "aws" {
   mock_resource "aws_scheduler_schedule_group" {
     defaults = { arn = "arn:aws:scheduler:us-west-1:444455556666:schedule-group/family-weekly-restore" }
   }
-  mock_resource "aws_iam_openid_connect_provider" {
-    defaults = { arn = "arn:aws:iam::444455556666:oidc-provider/token.actions.githubusercontent.com" }
-  }
 }
 mock_provider "github" {}
 mock_provider "archive" {}
@@ -55,6 +52,7 @@ variables {
   }
   alarm_topic_arn     = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   release_environment = "family-prod-dump"
+  github_oidc_arn     = "arn:aws:iam::444455556666:oidc-provider/token.actions.githubusercontent.com"
   disk_gib            = 80
 }
 

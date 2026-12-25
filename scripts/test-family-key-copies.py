@@ -93,6 +93,15 @@ class KeyCopiesTests(unittest.TestCase):
     def guard(self, who, action, resource, extra=None):
         return decide(self.r["guard_policy"], who, action, resource=resource, extra=extra)
 
+    def test_before_the_service_can_sign_in_nobody_writes_and_nobody_makes_its_role(self):
+        """The store then stands without the role. Its name is held: whoever could make it, or let somebody into it, could write a copy."""
+        for who in [w for w in HERE if w != COPIER]:
+            for name in COPIES:
+                self.assertEqual(self.guard(who, "s3:PutObject", name, NEW), "Deny", who)
+            self.assertEqual(self.guard(who, "logs:PutLogEvents", STREAM), "Deny", who)
+            for action in ("CreateRole", "UpdateAssumeRolePolicy", "PutRolePolicy", "AttachRolePolicy", "PassRole"):
+                self.assertEqual(self.guard(who, f"iam:{action}", COPIER), "NoGrant" if who == ADMIN else "Deny", (who, action))
+
     def test_the_copier_writes_new_objects_a_line_and_its_numbers(self):
         mine = self.r["copier_policy"]
         for name in COPIES:

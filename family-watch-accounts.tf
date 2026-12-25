@@ -410,14 +410,15 @@ resource "aws_lambda_function" "family_watch_accounts" {
       ANNOUNCED_PARAMETER = aws_ssm_parameter.family_watch_announced.name
       ACCOUNTS            = jsonencode({ for name, id in local.family_watch_read : id => name })
       NARROW              = jsonencode(keys(local.family_watch_narrow))
-      KEY_COPIES          = jsonencode({ for recovery in module.family_recovery_key_stage : "staging" => recovery.watched })
-      APPLIERS            = jsonencode(local.family_watch_appliers)
-      JUMPBOX_ID          = aws_iam_role.jumpbox_admin[0].unique_id
-      JUMPBOXES           = jsonencode([for arn in local.family_admin_instances : basename(arn)])
-      MAIL_READERS        = jsonencode(local.family_watch_mail_readers)
-      MAIL_REGION         = local.family_primary_region
-      HEARTBEAT           = local.family_watch_heartbeat_name
-      TABLE               = aws_dynamodb_table.family_watch_accounts.name
+      KEY_COPIES = jsonencode(merge({ for recovery in module.family_recovery_key_stage : "staging" => merge(recovery.watched, { prefixes = concat(recovery.watched.prefixes, ["family-stage-owner"]), roles = merge(recovery.watched.roles, { mend = "family-stage-owner-mend" }) }) },
+      { for recovery in module.family_recovery_key_prod : "backup" => merge(recovery.watched, { prefixes = concat(recovery.watched.prefixes, ["family-prod-owner"]), roles = merge(recovery.watched.roles, { mend = "family-prod-owner-mend" }) }) }))
+      APPLIERS     = jsonencode(local.family_watch_appliers)
+      JUMPBOX_ID   = aws_iam_role.jumpbox_admin[0].unique_id
+      JUMPBOXES    = jsonencode([for arn in local.family_admin_instances : basename(arn)])
+      MAIL_READERS = jsonencode(local.family_watch_mail_readers)
+      MAIL_REGION  = local.family_primary_region
+      HEARTBEAT    = local.family_watch_heartbeat_name
+      TABLE        = aws_dynamodb_table.family_watch_accounts.name
     }
   }
   tags       = { Name = "family-watch-accounts-${each.key}" }
