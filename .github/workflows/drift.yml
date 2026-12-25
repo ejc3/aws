@@ -136,6 +136,12 @@ jobs:
           terraform -chdir=modules/family-key-locks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-locks test -no-color
 
+      - name: "Family: the owner's own sign-in for restores, who may change it and what the daily look finds (rendered policies, AWS is a stand-in, mocked plans)"
+        run: |
+          python3 -S -B scripts/test-family-owner-sign-in.py
+          terraform -chdir=modules/family-owner-sign-in init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-owner-sign-in test -no-color
+
       - name: "Family's rehearsal of a restore: neither side reaches the other's things, it ends, and it says so when it doesn't (rendered policies, mocked plans)"
         run: |
           python3 -S -B scripts/test-family-rehearsal.py

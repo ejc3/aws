@@ -70,12 +70,12 @@ WINDOW = "kms:ScheduleKeyDeletionPendingWindowInDays"
 NEVER = ("kms:CreateGrant", "kms:DisableKey", "kms:PutKeyPolicy", "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:ReplicateKey", "kms:RevokeGrant")
 
 
-def render(rehearsal=None):
+def render(rehearsal=None, people=()):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-recovery-key/policies.tf").read_text(), re.M | re.S)[1]
     inputs = {
         "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "admin_role_arn": ADMIN,
         "copies": {"bucket": BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-key-copies"},
-        "operator_role_arn": MANAGEMENT, "restores": RESTORES, "rehearsal": rehearsal,
+        "operator_role_arn": MANAGEMENT, "restores": RESTORES, "rehearsal": rehearsal, "people": list(people),
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "phone_policy", "secret_policy", "practice_policy", "practice_key_policy", "person_trust", "operator_policy",

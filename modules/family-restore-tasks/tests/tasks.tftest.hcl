@@ -53,8 +53,12 @@ run "who_starts_cannot_say_what_runs" {
     error_message = "The person's role must not register a task definition or set the image."
   }
   assert {
-    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent")
-    error_message = "The person's role needs a second factor."
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthAge") && aws_iam_role.person.max_session_duration == 3600
+    error_message = "The person's role needs a second factor within the hour, and lasts an hour."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.person.policy, "cloudshell:CreateSession") && !strcontains(aws_iam_role_policy.person.policy, "cloudshell:*") && !strcontains(aws_iam_role_policy.person.policy, "FileUploadUrls")
+    error_message = "A person gets the browser's command window, by name and without its transfers."
   }
   assert {
     condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
@@ -93,8 +97,16 @@ run "an_image_by_tag_is_refused" {
 run "outside_staging_a_role_may_not_take_the_persons" {
   command = plan
   variables {
-    name             = "family-prod"
+    name              = "family-prod"
     person_principals = ["arn:aws:iam::222222222222:role/example-role"]
+  }
+  expect_failures = [var.person_principals]
+}
+
+run "never_a_person_and_a_machine_both" {
+  command = plan
+  variables {
+    person_principals = ["arn:aws:iam::222222222222:user/example-person", "arn:aws:iam::222222222222:role/example-role"]
   }
   expect_failures = [var.person_principals]
 }
@@ -105,7 +117,7 @@ run "in_staging_the_administration_role_may_until_the_owner_has_a_sign_in" {
     person_principals = ["arn:aws:iam::222222222222:role/example-role"]
   }
   assert {
-    condition     = !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    condition     = !strcontains(aws_iam_role_policy.person.policy, "cloudshell") && !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
     error_message = "A machine's role shows no second factor, and takes the role in its Region only."
   }
 }
@@ -321,7 +333,7 @@ run "each_right_is_as_narrow_as_aws_has_it" {
 run "the_check_is_told_each_role_as_it_is" {
   command = plan
   assert {
-    condition     = jsonencode({ for name, one in output.roles : name => [one.name, one.seconds] }) == jsonencode({ family-stage-restore-keys = ["restore", 3600], family-stage-restore-database = ["restore", 3600], family-stage-restore-execution = ["pull", 3600], family-stage-restore-person = ["start-and-attach", 14400] })
+    condition     = jsonencode({ for name, one in output.roles : name => [one.name, one.seconds] }) == jsonencode({ family-stage-restore-keys = ["restore", 3600], family-stage-restore-database = ["restore", 3600], family-stage-restore-execution = ["pull", 3600], family-stage-restore-person = ["start-and-attach", 3600] })
     error_message = "the four roles, each with its one policy's name and how long its sessions are"
   }
   assert {

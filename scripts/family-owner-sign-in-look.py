@@ -51,8 +51,8 @@ def user_as_made(iam, name, reviewed, keys_known):
     devices = [one["SerialNumber"] for one in every(iam, "list_mfa_devices", "MFADevices", UserName=name)]
     if any(HARDWARE not in one for one in devices):
         wrong.append(f"{name} has a second factor that is no hardware key")
-    if len(devices) < reviewed["least"]:
-        wrong.append(f"{name} has {len(devices)} hardware keys and needs {reviewed['least']}")
+    if len(devices) != reviewed["count"]:
+        wrong.append(f"{name} has {len(devices)} hardware keys, and not {reviewed['count']}")
     if keys_known and sorted(map(hashed, devices)) != sorted(reviewed["keys"]):
         wrong.append(f"{name}'s keys are not the ones that were registered")
     for call, field, what in (("list_access_keys", "AccessKeyMetadata", "an access key"), ("list_attached_user_policies", "AttachedPolicies", "a right attached from outside"),
@@ -69,22 +69,41 @@ def user_as_made(iam, name, reviewed, keys_known):
     return wrong, devices
 
 
-def rule_holds(organizations, expected):
-    """Whether the rule is on the account, with the reviewed words."""
-    token = {}
+def role_as_made(iam, role, expected):
+    """Whether these people alone take the role, with a hardware key that they signed in with within the hour."""
+    people = sorted(f"arn:aws:iam::{expected['account']}:user/{name}" for name in expected["users"])
+    try:
+        statements = iam.get_role(RoleName=role)["Role"]["AssumeRolePolicyDocument"]["Statement"]
+    except Exception as error:
+        if absent(error):
+            return [f"the role {role} is gone"]
+        raise
+    for one in statements if isinstance(statements, list) else [statements]:
+        who, asks = (one.get("Principal") or {}), one.get("Condition") or {}
+        named = who.get("AWS", []) if isinstance(who, dict) and set(who) == {"AWS"} else ["somebody else"]
+        if one.get("Effect") != "Allow" or one.get("Action") != "sts:AssumeRole" or sorted([named] if isinstance(named, str) else named) != people or \
+                asks.get("Bool") != {"aws:MultiFactorAuthPresent": "true"} or asks.get("NumericLessThan") != {"aws:MultiFactorAuthAge": "3600"}:
+            return [f"the role {role} may be taken by somebody else, or without a key"]
+    return [] if statements else [f"nobody may take the role {role}"]
+
+
+def rules_missing(organizations, expected):
+    """Which of the two rules isn't on the account with the reviewed words."""
+    token, there = {}, set()
     while True:
         page = organizations.list_policies_for_target(TargetId=expected["account"], Filter="SERVICE_CONTROL_POLICY", **token)
         for policy in page["Policies"]:
-            if policy["Name"] == expected["rule"]["name"]:
+            if policy["Name"] in expected["rules"]:
                 content = organizations.describe_policy(PolicyId=policy["Id"])["Policy"]["Content"]
-                return json.loads(content) == json.loads(expected["rule"]["content"])
+                if json.loads(content) == json.loads(expected["rules"][policy["Name"]]):
+                    there.add(policy["Name"])
         if not page.get("NextToken"):
-            return False
+            return sorted(set(expected["rules"]) - there)
         token = {"NextToken": page["NextToken"]}
 
 
 def look(iam, organizations, expected, before=False):
-    """(what is wrong, {user: its keys' ARNs}). `before` the rule goes on, neither it nor the keys' names are known yet."""
+    """(what is wrong, {user: its keys' ARNs}). `before` the last rule goes on, neither it nor the keys' names are known yet."""
     wrong, keys = [], {}
     for name, reviewed in sorted(expected["users"].items()):
         found, keys[name] = user_as_made(iam, name, reviewed, not before)
@@ -93,8 +112,10 @@ def look(iam, organizations, expected, before=False):
         wrong.append("two sign-ins have the same key")
     if every(iam, "list_virtual_mfa_devices", "VirtualMFADevices"):
         wrong.append("a second factor that is no hardware key was made in that account")
-    if not before and not rule_holds(organizations, expected):
-        wrong.append("the rule that keeps everybody from changing it is off, or says something else")
+    for role in expected["roles"]:
+        wrong += role_as_made(iam, role, expected)
+    if not before:
+        wrong += [f"the rule {name}, which protects it, is off or says something else" for name in rules_missing(organizations, expected)]
     return wrong, keys
 
 

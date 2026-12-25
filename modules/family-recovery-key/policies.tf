@@ -361,7 +361,7 @@ locals {
   # machine is named: a rebuilt one would then need this trust changed, which the rules refuse, just when a restore is needed.
   # With the owner's own sign-in (modules/family-owner-sign-in) no machine takes them: only that person, who signed in with a hardware key within the hour.
   # Plain Bool, since a request that says nothing of a second factor is one without.
-  person_trust = jsonencode(length(var.people) > 0 ? {
+  person_trust = length(var.people) > 0 ? jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "OnlyTheOwnerWithAKeyWithinTheHour"
@@ -370,7 +370,7 @@ locals {
       Action    = "sts:AssumeRole"
       Condition = { Bool = { "aws:MultiFactorAuthPresent" = "true" }, NumericLessThan = { "aws:MultiFactorAuthAge" = "3600" } }
     }]
-    } : {
+    }) : jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "OnlyTheAdministrationMachines"

@@ -704,7 +704,7 @@ class KeyCopies(Base):
         self.assertEqual(len(self.told(record("CreateRole"))), 1)
 
     def test_the_reader_is_given_what_the_module_names(self):
-        self.assertRegex(TF, r'KEY_COPIES\s+= jsonencode\(\{ for recovery in module\.family_recovery_key_stage : "staging" => recovery\.watched \}\)')
+        self.assertRegex(TF, r'KEY_COPIES\s+= jsonencode\(\{ for recovery in module\.family_recovery_key_stage : "staging" => merge\(recovery\.watched, \{ prefixes = concat\(recovery\.watched\.prefixes, \["family-stage-owner"\]\) \}\) \}\)')
         self.assertIn('{ for name in keys(module.family_recovery_key_stage) : "staging" => module.family_account.account_id }', TF)
         given = re.search(r'output "watched" \{(.*?)\n\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.S)[1]
         for word in ("key   = aws_kms_key.recovery.arn", "restore = local.roles.restore", "operator = local.roles.operator", "key_end = local.roles.key_end", 'prefixes = ["${var.name}-key-copies", local.prefix]'):

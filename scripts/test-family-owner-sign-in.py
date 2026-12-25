@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Offline contracts for the owner's own sign-in for restores (modules/family-owner-sign-in, family-owner-sign-in.tf).
+
+Renders the policies with Terraform's console and decides each request with the evaluator scripts/test-family-key-broker.py uses. This is
+evidence about the policies' text. What AWS does with it is tried on staging, by the steps at the top of family-owner-sign-in.tf.
+
+Run from the repo root:  python3 -S -B scripts/test-family-owner-sign-in.py
+"""
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+recovery, look = load("test-family-recovery-key"), load("family-owner-sign-in-look")
+broker = recovery.broker
+ACCOUNT, ADMIN = broker.ACCOUNT, broker.ADMIN
+known = broker.condition_holds
+
+
+def condition_holds(op, key, expected, request):
+    if op == "NumericLessThan":  # a request that doesn't say it doesn't meet it
+        return key in request and float(request[key]) < float(expected)
+    return known(op, key, expected, request)
+
+
+broker.condition_holds = condition_holds
+decide = broker.decide
+ROLES = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
+TAKEN = [f"arn:aws:iam::{ACCOUNT}:role/{role}" for role in ROLES]
+OWNER, SPARE = (f"arn:aws:iam::{ACCOUNT}:user/family-stage-owner{end}" for end in ("", "-spare"))
+ACCOUNT_ROOT = f"arn:aws:iam::{ACCOUNT}:root"
+EVERYBODY = [ADMIN, OWNER, SPARE, ACCOUNT_ROOT, *recovery.HERE]
+FRESH = {"aws:MultiFactorAuthPresent": "true", "aws:MultiFactorAuthAge": "60", "aws:RequestedRegion": "us-west-1"}
+
+
+def terraform(body, inputs, expression):
+    with tempfile.TemporaryDirectory(prefix="family-owner-sign-in-test-") as tmp:
+        Path(tmp, "main.tf").write_text("".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items()) + "locals {\n" + body + "}\n")
+        out = subprocess.run(["terraform", "console", "-no-color"], input=expression + "\n", capture_output=True, text=True, cwd=tmp, check=True, timeout=60)
+    return json.loads(json.loads(out.stdout.strip()))
+
+
+def render():
+    body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-owner-sign-in/policies.tf").read_text(), re.M | re.S)[1]
+    return terraform(body, {"name": "family-stage", "account_id": ACCOUNT, "roles": ROLES, "keys": {"everyday": [], "spare": []}},
+                     "jsonencode({ user = jsondecode(local.user_policy), rule = jsondecode(local.rule), registration = jsondecode(local.registration), sizes = [length(local.rule), length(local.registration)] })")
+
+
+class PolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.r = render()
+
+    def test_the_user_chooses_its_roles_and_does_nothing_else(self):
+        for role in TAKEN:
+            self.assertEqual(decide(self.r["user"], OWNER, "sts:AssumeRole", resource=role), "Allow")
+        for action, resource in (("sts:AssumeRole", ADMIN), ("sts:AssumeRole", recovery.RESTORE), ("lambda:InvokeFunction", recovery.APPROVES), ("iam:ChangePassword", OWNER), ("iam:EnableMFADevice", OWNER), ("iam:CreateAccessKey", OWNER),
+                                 ("cloudshell:CreateSession", "*"), ("signin:CreateOAuth2Token", "*"), ("s3:GetObject", "*"), ("ecs:RunTask", "*")):
+            self.assertEqual(decide(self.r["user"], OWNER, action, resource=resource), "Deny", action)
+
+    def test_nobody_changes_the_users_once_the_rule_is_on(self):
+        for who in EVERYBODY:
+            for user in (OWNER, SPARE):
+                for action in ("CreateLoginProfile", "UpdateLoginProfile", "DeleteLoginProfile", "ChangePassword", "EnableMFADevice", "DeactivateMFADevice", "ResyncMFADevice", "CreateAccessKey", "UpdateAccessKey", "DeleteUser", "UpdateUser",
+                               "PutUserPolicy", "DeleteUserPolicy", "AttachUserPolicy", "DetachUserPolicy", "AddUserToGroup", "PutUserPermissionsBoundary", "DeleteUserPermissionsBoundary", "UploadSSHPublicKey", "UploadSigningCertificate",
+                               "CreateServiceSpecificCredential", "TagUser", "ACallThatAwsAddsLater"):
+                    self.assertEqual(decide(self.r["rule"], who, f"iam:{action}", resource=user), "Deny", (who, action))
+                for action in ("GetUser", "ListMFADevices", "GetLoginProfile"):  # the daily look
+                    self.assertEqual(decide(self.r["rule"], who, f"iam:{action}", resource=user), "NoGrant", action)
+            self.assertEqual(decide(self.r["rule"], who, "iam:CreateVirtualMFADevice", resource=f"arn:aws:iam::{ACCOUNT}:mfa/x"), "Deny")
+            self.assertEqual(decide(self.r["rule"], who, "iam:EnableMFADevice", resource=f"arn:aws:iam::{ACCOUNT}:user/other"), "Deny")
+        for role in TAKEN:  # and the user can still do its one thing
+            self.assertEqual(decide(self.r["rule"], OWNER, "sts:AssumeRole", resource=role), "NoGrant")
+            for who in EVERYBODY:
+                for action in ("UpdateAssumeRolePolicy", "PutRolePolicy", "DeleteRolePolicy", "AttachRolePolicy", "DeleteRole", "UpdateRole", "PutRolePermissionsBoundary", "PassRole", "ACallThatAwsAddsLater"):
+                    self.assertEqual(decide(self.r["rule"], who, f"iam:{action}", resource=role), "Deny", (who, action))
+                self.assertEqual(decide(self.r["rule"], who, "iam:GetRole", resource=role), "NoGrant")
+        self.assertEqual(decide(self.r["rule"], ADMIN, "iam:PutRolePolicy", resource=recovery.APPROVER), "NoGrant")  # nothing else is held by it
+        self.assertLessEqual(max(self.r["sizes"]), 5120)
+
+    def test_only_a_certified_hardware_key_is_ever_registered(self):
+        registering = lambda **extra: decide(self.r["registration"], ADMIN, "iam:EnableMFADevice", resource=OWNER, extra=extra)
+        self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Create"}), "NoGrant")  # its first half, before the key is known
+        for level in ("L1", "L1plus", "L2"):
+            self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate", "iam:FIDO-certification": level}), "NoGrant")
+        self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate"}), "Deny")  # a passkey that a browser keeps
+        self.assertEqual(registering(), "Deny")  # a code from an app
+        self.assertEqual(decide(self.r["registration"], ADMIN, "iam:CreateVirtualMFADevice", resource="*"), "Deny")
+        for action in ("CreateAccessKey", "CreateServiceSpecificCredential", "UploadSSHPublicKey", "UploadSigningCertificate"):
+            self.assertEqual(decide(self.r["registration"], ADMIN, f"iam:{action}", resource=OWNER), "Deny")
+        self.assertEqual(decide(self.r["registration"], ADMIN, "iam:CreateLoginProfile", resource=OWNER), "NoGrant")  # the owner sets the password
+
+
+class TrustTests(unittest.TestCase):
+    """The roles of a restore, once there is a person to take them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.with_people = recovery.render(people=[OWNER, SPARE])
+        cls.trusts = {role: cls.with_people["person_trust"] for role in ROLES[:2]}
+        tasks = (ROOT / "modules/family-restore-tasks/main.tf").read_text()
+        person = re.search(r'resource "aws_iam_role" "person" \{.*?assume_role_policy = (jsonencode\(.*?\n  \}\))', tasks, re.S)[1]
+        by = re.search(r"^  by_people = .*$", tasks, re.M)[0]
+        cls.trusts[ROLES[2]] = terraform(by + "\n  trust = " + person + "\n", {"person_principals": [OWNER, SPARE], "region": "us-west-1"}, "local.trust")
+
+    def test_only_that_person_with_a_key_and_within_the_hour(self):
+        for role, trust in self.trusts.items():
+            for who in (OWNER, SPARE):
+                self.assertEqual(decide(trust, who, "sts:AssumeRole", extra=FRESH), "Allow", role)
+                for wrong in ({"aws:MultiFactorAuthPresent": "false"}, {"aws:MultiFactorAuthAge": "3600"}, {"aws:MultiFactorAuthAge": "3660"}):
+                    self.assertNotEqual(decide(trust, who, "sts:AssumeRole", extra={**FRESH, **wrong}), "Allow", (role, wrong))
+                for missing in ("aws:MultiFactorAuthPresent", "aws:MultiFactorAuthAge"):
+                    self.assertNotEqual(decide(trust, who, "sts:AssumeRole", extra={k: v for k, v in FRESH.items() if k != missing}), "Allow", (role, missing))
+            for who in (recovery.MANAGEMENT, ADMIN, *recovery.ROLES, OWNER + "x"):
+                self.assertNotEqual(decide(trust, who, "sts:AssumeRole", extra={**FRESH, "ec2:SourceInstanceARN": recovery.MACHINE}), "Allow", (role, who))
+
+    def test_the_two_roles_get_the_command_window_and_nothing_more(self):
+        alone = recovery.render()
+        here = {"aws:RequestedRegion": "us-west-1"}
+        for name, who, own in (("operator_policy", recovery.OPERATOR, ("lambda:InvokeFunction", recovery.APPROVES)), ("key_end_policy", recovery.KEY_END, ("kms:CancelKeyDeletion", recovery.KEY))):
+            policy = self.with_people[name]
+            self.assertEqual(decide(policy, who, own[0], resource=own[1]), "Allow")
+            for action in ("CreateEnvironment", "CreateSession", "DeleteEnvironment", "GetEnvironmentStatus", "PutCredentials", "StartEnvironment"):
+                self.assertEqual(decide(policy, who, f"cloudshell:{action}", extra=here), "Allow")
+                self.assertEqual(decide(policy, who, f"cloudshell:{action}", extra={"aws:RequestedRegion": "us-east-1"}), "NoGrant")
+                self.assertEqual(decide(alone[name], who, f"cloudshell:{action}", extra=here), "Deny")  # a machine needs none
+            for action in ("cloudshell:GetFileUploadUrls", "cloudshell:GetFileDownloadUrls", "cloudshell:ApproveCommand", "lambda:GetFunction", "iam:ChangePassword", "sts:AssumeRole"):
+                self.assertEqual(decide(policy, who, action, extra=here), "Deny", action)
+
+    def test_the_other_rules_keep_the_roles_as_they_are(self):
+        for role in TAKEN[:2]:
+            for action in ("iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:DeleteRole", "iam:AttachRolePolicy"):
+                self.assertEqual(decide(self.with_people["inside_rule"], ADMIN, action, resource=role), "Deny", (role, action))
+        rules = (ROOT / "modules/family-restore-rules/main.tf").read_text()
+        self.assertIn("iam:UpdateAssumeRolePolicy", rules)  # the third role: scripts/test-family-restore-rules.py
+
+
+class Missing(Exception):
+    response = {"Error": {"Code": "NoSuchEntity"}}
+
+
+class Account:
+    """A stand-in for IAM and the organization, as the owner leaves it. `change` puts something else in one answer."""
+
+    KEYS = {"family-stage-owner": [f"arn:aws:iam::{ACCOUNT}:u2f/user/family-stage-owner/one-X", f"arn:aws:iam::{ACCOUNT}:u2f/user/family-stage-owner/two-Y"], "family-stage-owner-spare": [f"arn:aws:iam::{ACCOUNT}:u2f/user/family-stage-owner-spare/three-Z"]}
+
+    def __init__(self, r, trusts):
+        self.r, self.trusts, self.change, self.rules = r, trusts, {}, {"family-stage-owner-keys": r["registration"], "family-stage-owner-sign-in": r["rule"]}
+
+    def expected(self, known=True):
+        return {"account": ACCOUNT, "roles": ROLES, "rules": {name: json.dumps(text) for name, text in (("family-stage-owner-keys", self.r["registration"]), ("family-stage-owner-sign-in", self.r["rule"]))},
+                "users": {name: {"keys": [look.hashed(key) for key in keys] if known else [], "count": len(keys), "policy": json.dumps(self.r["user"])} for name, keys in self.KEYS.items()}}
+
+    def __getattr__(self, call):
+        plain = {
+            "get_user": lambda UserName: {"User": {"UserName": UserName}}, "get_login_profile": lambda UserName: {"LoginProfile": {}},
+            "list_mfa_devices": lambda UserName: {"MFADevices": [{"SerialNumber": key} for key in self.KEYS[UserName]]},
+            "list_access_keys": lambda UserName: {"AccessKeyMetadata": []}, "list_attached_user_policies": lambda UserName: {"AttachedPolicies": []}, "list_groups_for_user": lambda UserName: {"Groups": []},
+            "list_ssh_public_keys": lambda UserName: {"SSHPublicKeys": []}, "list_signing_certificates": lambda UserName: {"Certificates": []}, "list_service_specific_credentials": lambda UserName: {"ServiceSpecificCredentials": []},
+            "list_user_policies": lambda UserName: {"PolicyNames": ["choose-a-role"]}, "get_user_policy": lambda UserName, PolicyName: {"PolicyDocument": self.r["user"]}, "list_virtual_mfa_devices": lambda: {"VirtualMFADevices": []},
+            "get_role": lambda RoleName: {"Role": {"AssumeRolePolicyDocument": self.trusts[RoleName]}},
+            "list_policies_for_target": lambda TargetId, Filter, NextToken=None: {"Policies": [{"Name": name, "Id": name} for name in self.rules]} if NextToken else {"Policies": [], "NextToken": "x"},
+            "describe_policy": lambda PolicyId: {"Policy": {"Content": json.dumps(self.rules[PolicyId])}}}
+        return self.change.get(call, plain[call])
+
+
+def gone(**_):
+    raise Missing()
+
+
+class LookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        TrustTests.setUpClass()
+        cls.r, cls.trusts = render(), TrustTests.trusts
+
+    def found(self, before=False, **change):
+        account = Account(self.r, self.trusts)
+        account.change = change
+        return look.look(account, account, account.expected(not before), before)[0]
+
+    def test_as_the_owner_left_it_nothing_is_said(self):
+        self.assertEqual(self.found(), [])
+        self.assertEqual(self.found(before=True), [])
+
+    def test_whatever_somebody_added_or_took_is_found_before_the_rule_goes_on_and_after(self):
+        other = lambda **answer: lambda **_: answer
+        app = [{"SerialNumber": f"arn:aws:iam::{ACCOUNT}:mfa/x"}, {"SerialNumber": Account.KEYS["family-stage-owner"][0]}]
+        for change, words in (({"get_user": gone}, "is gone"), ({"get_login_profile": gone}, "has no password"), ({"list_mfa_devices": other(MFADevices=[])}, "has 0 hardware keys"), ({"list_mfa_devices": other(MFADevices=app)}, "no hardware key"),
+                              ({"list_mfa_devices": other(MFADevices=[{"SerialNumber": f"arn:u2f:u2f/user/x/{n}"} for n in range(3)])}, "has 3 hardware keys, and not 2"),
+                              ({"list_mfa_devices": other(MFADevices=[{"SerialNumber": Account.KEYS["family-stage-owner"][0]}])}, "two sign-ins have the same key"),
+                              ({"list_access_keys": other(AccessKeyMetadata=[{}])}, "an access key"), ({"list_attached_user_policies": other(AttachedPolicies=[{}])}, "attached from outside"), ({"list_groups_for_user": other(Groups=[{}])}, "a group"),
+                              ({"list_ssh_public_keys": other(SSHPublicKeys=[{}])}, "an SSH key"), ({"list_signing_certificates": other(Certificates=[{}])}, "a certificate"),
+                              ({"list_service_specific_credentials": other(ServiceSpecificCredentials=[{}])}, "for a single service"), ({"list_user_policies": other(PolicyNames=["choose-a-role", "more"])}, "something else than reviewed"),
+                              ({"get_user_policy": other(PolicyDocument={"Statement": []})}, "something else than reviewed"), ({"get_user": other(User={"PermissionsBoundary": {"x": 1}})}, "has a boundary"),
+                              ({"list_virtual_mfa_devices": other(VirtualMFADevices=[{}])}, "no hardware key was made"), ({"get_role": gone}, "is gone")):
+            for before in (False, True):
+                self.assertTrue(any(words in one for one in self.found(before, **change)), (words, before))
+
+    def test_a_role_that_somebody_else_may_take_is_found(self):
+        good, = self.trusts[ROLES[0]]["Statement"]
+        for statements in ([good, {**good, "Principal": "*"}], [{**good, "Principal": {"AWS": [OWNER]}}], [{**good, "Principal": {"AWS": [OWNER, SPARE], "Service": "x"}}], [{k: v for k, v in good.items() if k != "Condition"}],
+                           [{**good, "Condition": {"BoolIfExists": {"aws:MultiFactorAuthPresent": "true"}}}], [{**good, "Condition": {**good["Condition"], "NumericLessThan": {"aws:MultiFactorAuthAge": "43200"}}}], []):
+            self.assertEqual(len(self.found(get_role=lambda RoleName: {"Role": {"AssumeRolePolicyDocument": {"Statement": statements}}})), 3, statements)
+
+    def test_a_key_that_was_exchanged_and_a_rule_that_is_off_are_found_every_day(self):
+        account = Account(self.r, self.trusts)
+        expected = account.expected()
+        expected["users"]["family-stage-owner"]["keys"][0] = "0" * 64
+        self.assertEqual(look.look(account, account, expected)[0], ["family-stage-owner's keys are not the ones that were registered"])
+        for name in ("family-stage-owner-keys", "family-stage-owner-sign-in"):
+            for rules in ({k: v for k, v in account.rules.items() if k != name}, {**account.rules, name: {"Statement": []}}):
+                other = Account(self.r, self.trusts)
+                other.rules = rules
+                found, = look.look(other, other, other.expected())[0]
+                self.assertIn(name, found)
+
+    def test_an_error_of_another_kind_is_no_answer(self):
+        def broken(**_):
+            raise RuntimeError("throttled")
+        for call in ("get_user", "get_login_profile", "get_role", "list_mfa_devices"):
+            self.assertRaises(RuntimeError, self.found, **{call: broken})
+
+    def test_before_the_rule_it_prints_each_key_only_when_all_is_well(self):
+        account = Account(self.r, self.trusts)
+        for change, code in (({}, 0), ({"list_access_keys": lambda UserName: {"AccessKeyMetadata": [{}]}}, 1), ({"get_user": lambda UserName: 1 / 0}, 1)):
+            account.change, out = change, io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(look.main(["before", json.dumps(account.expected(False))], (account, None)), code)
+            self.assertEqual(look.hashed(Account.KEYS["family-stage-owner"][1]) in out.getvalue(), code == 0)
+            self.assertNotIn("u2f", out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual([look.main(wrong, (account, None)) for wrong in ([], ["before"], ["before", "null"], ["before", "{"])], [2] * 4)
+
+
+class WiringTests(unittest.TestCase):
+    def test_it_is_off_and_the_account_admits_only_these_names(self):
+        text, account = (ROOT / "family-owner-sign-in.tf").read_text(), (ROOT / "family-account.tf").read_text()
+        self.assertRegex(text, r"stage = \{\n\s+enabled = false\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+rule_on = false\n")
+        self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
+
+    def test_what_tells_the_owner_knows_the_name(self):
+        self.assertIn('["family-stage-owner"]', (ROOT / "family-watch-accounts.tf").read_text())
+        self.assertIn("module.family_owner_sign_in_stage : owner.organization_policies", (ROOT / "family-watch.tf").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)

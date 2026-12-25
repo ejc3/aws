@@ -15,6 +15,7 @@ resource "aws_iam_user" "owner" {
   name          = each.value
   force_destroy = false # a user with a password or a key isn't taken away by an apply
   tags          = { Purpose = local.prefix, Managed = "terraform" }
+  depends_on    = [aws_organizations_policy_attachment.registration]
   lifecycle {
     precondition {
       condition     = data.aws_caller_identity.there.account_id == var.account_id && startswith(data.aws_caller_identity.there.arn, "arn:aws:sts::${var.account_id}:assumed-role/${element(split("/", var.admin_role_arn), 1)}/")
@@ -31,6 +32,18 @@ resource "aws_iam_user_policy" "owner" {
   policy   = local.user_policy
 }
 
+resource "aws_organizations_policy" "registration" {
+  name        = "${local.prefix}-keys"
+  description = "${var.name}: only certified hardware keys are registered here, and the owner's sign-in gets no credential for a program (ejc3/aws modules/family-owner-sign-in)."
+  type        = "SERVICE_CONTROL_POLICY"
+  content     = local.registration
+}
+
+resource "aws_organizations_policy_attachment" "registration" {
+  policy_id = aws_organizations_policy.registration.id
+  target_id = var.account_id
+}
+
 resource "aws_organizations_policy" "rule" {
   name        = "${local.prefix}-sign-in"
   description = "${var.name}: nobody changes the owner's sign-in for restores (ejc3/aws modules/family-owner-sign-in)."
@@ -45,7 +58,7 @@ resource "aws_organizations_policy_attachment" "rule" {
   depends_on = [aws_iam_user.owner, aws_iam_user_policy.owner]
   lifecycle {
     precondition {
-      condition     = alltrue([for who, least in local.least : length(var.keys[who]) >= least])
+      condition     = alltrue([for who, count in local.count : length(var.keys[who]) == count])
       error_message = "Not before every sign-in has its hardware keys: two for the everyday one (one on staging), one for the spare. The rule refuses to register any."
     }
   }

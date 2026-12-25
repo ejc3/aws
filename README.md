@@ -6447,6 +6447,19 @@ stands for 28 days at most, and nothing in it lasts. The order for on and off is
 - **From its last day on** the owner gets a message daily that names what is still there. It deletes nothing.
 - **Cost:** about $3 for four weeks. A budget tells at $5 and at $10, some hours late, and stops nothing.
 
+## Family: the owner's own sign-in for restores
+
+`family-owner-sign-in.tf` holds a sign-in that is the owner's alone: a plain user in the account that runs the restores, with hardware keys, which
+can choose the three roles for a person and do nothing else. **Off.** The order for on, and for mending it, is at the top of the file.
+
+- **Nobody but the owner** sets its password or registers a key, on AWS's website, on a device that no program drives. Terraform makes neither.
+- **Before the rule goes on:** `scripts/family-owner-sign-in-look.py before …` refuses while a key is missing or anything else is there. The same after a mend.
+- **How a step goes:** sign in with a key, choose the role ("Switch Role") within the hour, then open the command window (CloudShell). First line:
+  `aws sts get-caller-identity` shows the role. Approving and starting never in the same window. Delete the window's environment before a run and
+  after it, and sign out.
+- **Once a day** a look from the management account tells the owner what isn't as it was made. A program with administrator rights there could silence that look.
+- **Not seen yet:** that the command window works as the chosen role, that a role can't be chosen after 61 minutes, and that the terminal to a restore opens from it.
+
 ## Family restores: where one runs
 
 `family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
