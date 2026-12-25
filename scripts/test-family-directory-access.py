@@ -32,8 +32,8 @@ ONLY_AT_THE_HOST = {"family_outside_identity"}
 
 
 def policies(app):
-    assert len(re.findall(r"\bprecedence\b", app)) == len(re.findall(r"id\s*=\s*cloudflare_zero_trust_access_policy\.\w+\.id,?\s+precedence\s*=", app)), "a policy in another form"
-    return re.findall(r"id\s*=\s*cloudflare_zero_trust_access_policy\.(\w+)\.id,?\s+precedence\s*=\s*(\d+)", app)
+    assert len(re.findall(r"\bprecedence\b", app)) == len(re.findall(r"id\s*=\s*cloudflare_zero_trust_access_policy\.\w+(?:\[env\])?\.id,?\s+precedence\s*=", app)), "a policy in another form"
+    return re.findall(r"id\s*=\s*cloudflare_zero_trust_access_policy\.(\w+)(?:\[env\])?\.id,?\s+precedence\s*=\s*(\d+)", app)
 
 
 class Door(unittest.TestCase):
