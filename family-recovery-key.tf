@@ -54,6 +54,10 @@ resource "terraform_data" "family_recovery_key_gate" {
       error_message = "Not before the hand-out was practised in AWS on made-up copies, and that is recorded in practised (README.md, \"Family recovery key\")."
     }
     precondition {
+      condition     = !each.value.rules_on || try(local.family_restores[each.key].rules_on, false)
+      error_message = "Not before the rule on who may start a restore is on (family-restore-rules.tf): without it anybody in the account could start one right after the check."
+    }
+    precondition {
       condition     = each.value.practised == null || each.value.rules_on || each.value.lifted != null
       error_message = "The two rules go off only for a reviewed change, whose pull request stands in lifted (README.md, \"Family recovery key\")."
     }
@@ -84,6 +88,10 @@ module "family_recovery_key_stage" {
 output "family_recovery_key" {
   description = "What the identity service pins to seal the copies of its keys, per environment (a public key, no credentials)."
   value = {
-    stage = try(module.family_recovery_key_stage["stage"].recovery_key, null)
+    # with what the restores' own modules say, for scripts/family-recovery-key-check.py and -say.py
+    stage = try(merge(module.family_recovery_key_stage["stage"].recovery_key, { restores = {
+      rules = try(module.family_restore_rules["stage"].rules, {})
+      roles = try(module.family_restore_stage["stage"].roles, {})
+    } }), null)
   }
 }

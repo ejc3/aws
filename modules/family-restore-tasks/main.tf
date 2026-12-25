@@ -185,8 +185,9 @@ resource "aws_s3_bucket_policy" "records" {
 # --- what runs -------------------------------------------------------------------------------------------------
 
 resource "aws_iam_role" "task" {
-  for_each = local.tasks
-  name     = each.value
+  for_each             = local.tasks
+  name                 = each.value
+  max_session_duration = 3600
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -236,7 +237,8 @@ resource "aws_iam_role_policy" "task" {
 }
 
 resource "aws_iam_role" "execution" {
-  name = "${var.name}-restore-execution"
+  name                 = "${var.name}-restore-execution"
+  max_session_duration = 3600
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole", Condition = { StringEquals = { "aws:SourceAccount" = var.account_id } } }]
@@ -460,6 +462,16 @@ resource "aws_sns_topic_subscription" "owner" {
   topic_arn = aws_sns_topic.uses.arn
   protocol  = "email"
   endpoint  = var.alert_email
+}
+
+# Each role of a restore as reviewed, for scripts/family-recovery-key-check.py: who may take it, its one policy, and how long a session may be. A policy that
+# somebody attached beside it shows in no plan. The role that pushes images (family-restore-tasks.tf) isn't here: an image counts by the digest that a person accepted.
+output "roles" {
+  value = merge(
+    { for k, role in aws_iam_role.task : role.name => { trust = role.assume_role_policy, name = aws_iam_role_policy.task[k].name, policy = aws_iam_role_policy.task[k].policy, seconds = role.max_session_duration } },
+    { for role in [aws_iam_role.execution] : role.name => { trust = role.assume_role_policy, name = aws_iam_role_policy.execution.name, policy = aws_iam_role_policy.execution.policy, seconds = role.max_session_duration } },
+    { for role in [aws_iam_role.person] : role.name => { trust = role.assume_role_policy, name = aws_iam_role_policy.person.name, policy = aws_iam_role_policy.person.policy, seconds = role.max_session_duration } },
+  )
 }
 
 # The names that modules/family-restore-rules takes.

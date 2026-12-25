@@ -27,7 +27,11 @@ class Failed(Exception):
 CODE = "A" * 43 + "="
 KEY = "arn:aws:kms:us-west-1:111122223333:key/01234567-89ab-4cde-8123-456789abcdef"
 NOW = datetime(2027, 1, 5, tzinfo=timezone.utc)
-GIVEN = json.dumps({"arn": KEY, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
+A_TASKS = {"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:SourceAccount": "111122223333"}}}
+# the restores' own roles, as modules/family-restore-tasks says them
+RESTORES = {f"family-stage-{role}": {"name": name, "seconds": seconds, "policy": json.dumps({"may": role}), "trust": json.dumps({"Statement": [A_TASKS]} if role == "restore-keys" else {"by": role})}
+            for role, name, seconds in (("restore-keys", "restore", 3600), ("restore-database", "restore", 3600), ("restore-execution", "pull", 3600), ("restore-person", "start-and-attach", 14400))}
+GIVEN = json.dumps({"arn": KEY, "restores": {"rules": {"family-stage-restores": '{"Statement": [3]}'}, "roles": RESTORES}, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
 HERE = "us-west-1:111122223333"
 TOLD = {
     "ENVIRONMENT": "stage", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
@@ -83,7 +87,6 @@ def aws(of=FUNCTION, **changed):
     return mock.Mock(spec=calls, **{f"{name}.side_effect": answers(name) for name in calls})
 
 
-A_TASKS = {"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:SourceAccount": "111122223333"}}}
 RUNNER = {"Role": {"AssumeRolePolicyDocument": {"Statement": [A_TASKS]}, "MaxSessionDuration": 3600}}
 
 
@@ -132,12 +135,12 @@ def topic_policy(*statements, **more):
 
 def beside(**changed):
     """AWS's answers about the roles, the key and the restores' topic."""
-    calls = {"list_role_policies": {"PolicyNames": ["all-it-may"]}, "list_attached_role_policies": {"AttachedPolicies": []}, "list_grants": {"Grants": []},
+    calls = {"list_role_policies": lambda RoleName: {"PolicyNames": [RESTORES.get(RoleName, {"name": "all-it-may"})["name"]]}, "list_attached_role_policies": {"AttachedPolicies": []}, "list_grants": {"Grants": []},
              "list_subscriptions_by_topic": lambda TopicArn, NextToken=None: {"Subscriptions": [PHONE]} if NextToken else {"Subscriptions": [MAIL], "NextToken": "2"},
              "get_subscription_attributes": {"Attributes": {"PendingConfirmation": "false", "ConfirmationWasAuthenticated": "true"}},
              "get_data_protection_policy": {"DataProtectionPolicy": ""}, "describe_rule": is_rule, **standing(),
              "get_topic_attributes": topic_policy(LETS_IN, KEEPS_OUT), "list_targets_by_rule": {"Targets": [{"Id": "x", "Arn": TOPIC}]},
-             "get_role": lambda RoleName: RUNNER if RoleName == "family-stage-restore-keys" else {"Role": {"AssumeRolePolicyDocument": {"by": RoleName.removeprefix("family-stage-")}, "MaxSessionDuration": 3600}},
+             "get_role": lambda RoleName: RUNNER if RoleName == "family-stage-restore-keys" else {"Role": {"AssumeRolePolicyDocument": {"by": RoleName.removeprefix("family-stage-")}, "MaxSessionDuration": RESTORES.get(RoleName, {"seconds": 3600})["seconds"]}},
              "get_role_policy": lambda RoleName, PolicyName: {"PolicyDocument": {"may": RoleName.removeprefix("family-stage-")}}, **changed}
     return mock.Mock(spec=list(calls), **{f"{name}.{'side_effect' if isinstance(got, Exception) or callable(got) else 'return_value'}": got for name, got in calls.items()})
 
@@ -231,6 +234,25 @@ class CheckTests(unittest.TestCase):
             self.assertIn(words, said)
         for name in ("list_role_policies", "list_attached_role_policies", "list_grants", "get_role", "get_role_policy"):
             self.assertIn("NOT CHECKED", run(aws(), other=beside(**{name: Failed("AccessDeniedException")}))[1])
+
+    def test_the_restores_own_roles_are_compared_too(self):
+        plain = beside()
+        for role, one in RESTORES.items():
+            other = lambda call, answer: {call: lambda RoleName, **more: answer if RoleName == role else getattr(plain, call)(RoleName=RoleName, **more)}
+            held = plain.get_role(RoleName=role)["Role"]
+            for changed, words in ((other("list_role_policies", {"PolicyNames": [one["name"], "more"]}), "has another policy"), (other("list_role_policies", {"PolicyNames": ["all-it-may"]}), "has another policy"),
+                                   (other("list_attached_role_policies", {"AttachedPolicies": [{"PolicyName": "x"}]}), "has another policy"), (other("get_role_policy", {"PolicyDocument": {"may": "x"}}), "may do something else"),
+                                   (other("get_role", {"Role": {**held, "AssumeRolePolicyDocument": {"Statement": [A_TASKS, {**A_TASKS, "Principal": "*"}]}}}), "may be taken by others than reviewed"),
+                                   (other("get_role", {"Role": {**held, "MaxSessionDuration": 43200}}), "its sessions may be longer"), (other("get_role", {"Role": {**held, "PermissionsBoundary": {"x": "x"}}}), "or it has a boundary")):
+                with self.subTest(role=role, words=words):
+                    code, said = run(aws(), other=beside(**changed))
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"{role}: {words}" if "boundary" not in words else words, said)
+        # without them it doesn't look at all
+        given = json.loads(GIVEN)
+        for wrong in (None, {}, {"roles": {}}, {"roles": {k: v for k, v in RESTORES.items() if "person" not in k}}, {"roles": {**RESTORES, "x": {}}}, {"roles": {k: {"name": v["name"]} for k, v in RESTORES.items()}}):
+            self.assertIsNone(check.reviewed(json.dumps({**given, "restores": wrong}), "family-stage"))
+        self.assertIsNotNone(check.reviewed(GIVEN, "family-stage"))
 
     def test_whoever_else_gets_the_codes_or_writes_there_is_found(self):
         stranger = {"SubscriptionArn": f"{TOPIC}:3", "Protocol": "https", "Endpoint": "https://example.invalid"}
@@ -339,7 +361,7 @@ class CheckTests(unittest.TestCase):
         plain = beside().get_role
         for trust in ([], [A_TASKS, {**A_TASKS, "Principal": {"AWS": "arn:aws:iam::111122223333:root"}}], [{**A_TASKS, "Principal": "*"}], [{**A_TASKS, "Action": "sts:*"}],
                       [{k: v for k, v in A_TASKS.items() if k != "Condition"}], [{**A_TASKS, "Condition": {"StringEquals": {"aws:SourceAccount": "444455556666"}}}]):
-            role = lambda RoleName: {"Role": {"AssumeRolePolicyDocument": {"Statement": trust}}} if RoleName == "family-stage-restore-keys" else plain(RoleName)
+            role = lambda RoleName: {"Role": {"AssumeRolePolicyDocument": {"Statement": trust}, "MaxSessionDuration": 3600}} if RoleName == "family-stage-restore-keys" else plain(RoleName)
             code, said = run(aws(), other=beside(get_role=role))
             self.assertEqual(code, 1)
             self.assertIn("family-stage-restore-keys: may be taken by others than the container service", said)
