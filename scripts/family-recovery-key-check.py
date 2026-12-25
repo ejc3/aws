@@ -25,9 +25,9 @@ ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-
 RESTORES = ("restore-database", "restore-execution", "restore-keys", "restore-person")
 # What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
 SETTINGS = {
-    "approver": {"APPROVALS", "CLUSTER", "CODE_TO", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
+    "approver": {"APPROVALS", "CLUSTER", "CODE_TO", "ENVIRONMENT", "PROGRAMS", "TOPIC", "TRIAL_WAITS"},
     "check": {"ACCOUNT", "APPROVALS", "ENVIRONMENT", "EXPECTED", "KEPT_DAYS", "KEY", "LOG_GROUP", "READY", "RULES", "USES"},
-    "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEPT_DAYS", "KEY", "LOG_GROUP", "PLACE", "PRACTICE_ROLE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "USES"},
+    "handout": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "KEPT_DAYS", "KEY", "LOG_GROUP", "PLACE", "PRACTICE_ROLE", "PROGRAMS", "RESTORE_ROLE", "RULES", "TOPIC", "TRIAL_WAITS", "USES"},
     "phone": {"ENVIRONMENT", "SECRET", "SHOWS_CODE", "TOPIC"},
 }
 
@@ -80,16 +80,16 @@ def absent(call, **asked):
     return False
 
 
-def same(variables, name, kind, account, code_to, shows):
+def same(variables, name, kind, account, key):
     """Whether a function is told what the reviewed one is. Who may ask, for what and from where is compared by the plan, which reads it too."""
-    expected = {"CODE_TO": code_to, "SHOWS_CODE": shows, "ENVIRONMENT": {"family-stage": "stage", "family-prod": "production"}[name], "ACCOUNT": account,
+    expected = {"CODE_TO": key["code_to"], "SHOWS_CODE": key["shows_code"], "TRIAL_WAITS": key["trial_waits"], "ENVIRONMENT": {"family-stage": "stage", "family-prod": "production"}[name], "ACCOUNT": account,
                 "APPROVALS": f"{name}-recovery-approvals", "USES": f"{name}-recovery-uses", "RULES": f"/family/{name}-recovery/rules", "READY": f"/family/{name}-recovery/ready", "SECRET": f"{name}-recovery/telegram",
                 "RESTORE_ROLE": f"arn:aws:iam::{account}:role/{name}-key-copies-restore", "PRACTICE_ROLE": f"arn:aws:iam::{account}:role/{name}-recovery-practice", "LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365",
                 "CLUSTER": f"arn:aws:ecs:{REGION}:{account}:cluster/{name}-restores", "TOPIC": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}
     return set(variables) == SETTINGS[kind] and all(variables[key] == value for key, value in expected.items() if key in variables)
 
 
-def check_one(aws, name, kind, code, code_to, shows):
+def check_one(aws, name, kind, terraform):
     function, found = f"{name}-recovery-{kind}", []
     holders = [one["FunctionName"] for one in pages(aws.list_functions, "Functions", FunctionVersion="ALL") if one["Role"].endswith(f":role/{function}")]
     if function not in holders:
@@ -123,13 +123,13 @@ def check_one(aws, name, kind, code, code_to, shows):
     if held.get("State") not in ("Active", "Inactive") or held.get("LastUpdateStatus") != "Successful":
         raise RuntimeError(f"{function} is {held.get('State')}, its last change {held.get('LastUpdateStatus')}. If AWS is still at it, run this again in a "
                            "minute. If one says Failed, find out why first")
-    if held["CodeSha256"] != code:
+    if held["CodeSha256"] != terraform["code"][kind]:
         found.append("its code is not the reviewed one")
     # with a second to run in, or little memory, it would end before a code is sent
     settings = {"Handler": f"{kind}.handler", "Runtime": "python3.13", "PackageType": "Zip", "Architectures": ["arm64"], "MemorySize": 256, "Timeout": 60}
     odd = [key for key, value in settings.items() if held.get(key) != value]
     variables = (held.get("Environment") or {}).get("Variables") or {}
-    if not same(variables, name, kind, account, code_to, shows):
+    if not same(variables, name, kind, account, terraform):
         odd.append("Environment")
     # The whole of it: a level could keep what the function writes out of its log.
     logging = held.get("LoggingConfig") or {}
@@ -277,7 +277,7 @@ def readers(aws, name, account, mail):
 
 def check(aws, name, key):
     """key: what Terraform's output says of it."""
-    found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, key["code"][kind], key["code_to"], key["shows_code"])]
+    found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, key)]
     roles = {**{role: {"name": "all-it-may", "seconds": 3600, **one} for role, one in key["roles"].items()}, **key["restores"]["roles"]}
     for role, reviewed_ in sorted(roles.items()):
         own, attached = aws["iam"].list_role_policies(RoleName=role), aws["iam"].list_attached_role_policies(RoleName=role)
@@ -313,7 +313,7 @@ def reviewed(text, name):
         given = json.loads(text)
         key, codes = given["arn"], given["code"]
         good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(given["restores"]["roles"]) == sorted(f"{name}-{role}" for role in (*RESTORES, *(["restore-rehearsal"] if given.get("rehearsal_runner") else []))) and \
-            given["code_to"] in ("message", "person") and given["shows_code"] in ("yes", "no") and given.get("rehearsal_runner") in (None, f"{name}-restore-rehearsal") and \
+            given["code_to"] in ("message", "person", *(["machine"] if name == "family-stage" else [])) and given["trial_waits"] in ("0", "86400") and isinstance(given["loosened"], list) and given["shows_code"] in ("yes", "no") and given.get("rehearsal_runner") in (None, f"{name}-restore-rehearsal") and \
             all(sorted(one) == ["name", "policy", "seconds", "trust"] for one in given["restores"]["roles"].values()) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
     except (ValueError, KeyError, TypeError):
         return None

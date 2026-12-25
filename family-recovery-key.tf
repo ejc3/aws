@@ -28,14 +28,17 @@ locals {
       # Never in the same change as tried: a plan can't see that, and the apply would stop half way.
       rules_with_a_rehearsal = false
       lifted                 = null # "#1234", only while the rules are off for a reviewed change
+      # One copy opened by hand, while the rules are off and everybody in the key service is made up, or in an emergency: { until = "2026-12-29T20:00:00Z", in = "#1234" }
+      by_hand = null
     }
-    # In the backup account (family-production-restores.tf). There only the owner's own sign-in approves, never a machine.
+    # In the backup account (family-production-restores.tf). There only the owner's own sign-in approves, once the test phase is over (family-test-phase.tf).
     prod = {
       enabled                = false
       practised              = null
       rules_on               = false
       rules_with_a_rehearsal = false
       lifted                 = null
+      by_hand                = null
     }
   }
 }
@@ -46,7 +49,7 @@ locals {
 }
 
 resource "terraform_data" "family_recovery_key_gate" {
-  for_each = { for env, key in local.family_recovery_key : env => key if key.enabled || key.rules_on || key.practised != null }
+  for_each = { for env, key in local.family_recovery_key : env => key if key.enabled || key.rules_on || key.practised != null || key.by_hand != null }
   lifecycle {
     precondition {
       condition     = !strcontains(file("${path.root}/modules/family-recovery-key/approver.py"), "assume_role")
@@ -71,6 +74,10 @@ resource "terraform_data" "family_recovery_key_gate" {
     precondition {
       condition     = !each.value.rules_on || try(local.family_restores[each.key].rules_on, false)
       error_message = "Not before the rule on who may start a restore is on (family-restore-rules.tf): without it anybody in the account could start one right after the check."
+    }
+    precondition {
+      condition     = each.value.by_hand == null || (each.value.enabled && !each.value.rules_on && can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$", each.value.by_hand.until)) && can(regex("^#[0-9]{4,}$", each.value.by_hand.in)))
+      error_message = "A copy is opened by hand only while the rules are off, until a time in UTC, by a pull request that is named (README.md, \"Family recovery key\")."
     }
     precondition {
       condition     = each.value.practised == null || each.value.rules_on || each.value.lifted != null
@@ -100,6 +107,8 @@ module "family_recovery_key_stage" {
   rehearsal         = contains(keys(local.family_rehearsal_tried), each.key) ? merge(module.family_rehearsal[each.key].restored, { runner = module.family_restore_stage[each.key].rehearsal_runner }) : null
   owner_mail        = local.family_restore_mail.stage # as the restores' topic
   code_only_by_mail = local.family_owner_sign_in.stage.code_mailbox
+  test_phase        = local.family_test_phase.stage
+  by_hand           = local.family_recovery_key.stage.by_hand == null ? null : { until = local.family_recovery_key.stage.by_hand.until, open = local.family_opened_by_hand.stage }
   alarm_topic_arn   = one(module.family_staging_alerts[*].ingress_topic_arn)
   depends_on        = [module.family_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
 }
@@ -116,7 +125,7 @@ module "family_recovery_key_prod" {
   region            = local.family_primary_region
   admin_role_arn    = "arn:aws:iam::${module.family_backup_account.account_id}:role/${local.family_production_appliers.bootstrap_role_name}"
   copies            = { bucket = each.value.copies.bucket, log_group = each.value.copies.log_group }
-  operator_role_arn = local.family_production_appliers.pinned_role_arn # takes no role here: people does
+  operator_role_arn = local.family_production_appliers.pinned_role_arn # in the test phase; afterwards people alone
   people            = local.family_owner_people.prod
   code_in_window    = local.family_owner_sign_in.prod.clean_device
   rules_on          = local.family_recovery_key.prod.rules_on
@@ -124,6 +133,8 @@ module "family_recovery_key_prod" {
   restores          = local.family_recovery_key_restores.prod
   owner_mail        = local.family_restore_mail.prod # as the restores' topic
   code_only_by_mail = local.family_owner_sign_in.prod.code_mailbox
+  test_phase        = local.family_test_phase.prod
+  by_hand           = local.family_recovery_key.prod.by_hand == null ? null : { until = local.family_recovery_key.prod.by_hand.until, open = local.family_opened_by_hand.prod }
   alarm_topic_arn   = one(module.family_backup_alerts[*].ingress_topic_arn)
   depends_on        = [module.family_backup_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
 }

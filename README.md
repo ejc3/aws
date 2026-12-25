@@ -394,12 +394,12 @@ accept it. Take the digest from the build's own signed record on GitHub, not fro
 
 ```bash
 call() { aws lambda invoke --function-name family-stage-recovery-approver --cli-binary-format raw-in-base64-out --payload "$1" /dev/fd/3 3>&1 >/dev/null; }
-call '{"op": "accept", "program": "runner", "definition": "<the task definition's ARN with its revision>", "digest": "sha256:<digest>", "why": "<in a few words>"}'
+call '{"op": "accept", "program": "runner", "definition": "<the task definition's ARN with its revision>", "digest": "sha256:<digest>", "commit": "<the commit of dolphin-labs that the build names, whole>", "why": "<in a few words>"}'
 ```
 
 Each acceptance stays as a record, with its time and reason, and the same program can be accepted again. For a `trial` one counts after a day, so that a
-strange one can still be taken back. `practice` doesn't wait, and neither does a real restore, which can't lose a day: the message about its approval then
-says first that the program was accepted today.
+strange one can still be taken back (at once in the test phase, `family-test-phase.tf`). `practice` doesn't wait, and neither does a real restore, which can't lose a day: the message about its approval then
+says first that the program was accepted today. **The commit is only what whoever accepts has said.** The message calls it that ("said to be from"), with the checksum beside it: both stand in the build's own summary.
 
 Then start the restore. When it asks for an approval, it shows the task, the restore's id and the new pair. Approve exactly that:
 
@@ -437,6 +437,20 @@ aws kms schedule-key-deletion --pending-window-in-days 30 --key-id "$(terraform 
 
 From then on no copy can be opened. The same role can call it off for 30 days (`aws kms cancel-key-deletion`, then `aws kms enable-key`), and the
 copies themselves end within 20. A restore that is running is stopped first (`aws ecs stop-task`): its session lives only in that task.
+
+**To open one copy by hand,** without the hand-out: only while the rules are off, and either while everybody in the key service is made up, or in an emergency with the owner's word for it. The restore's
+role can then be taken from an administration machine as well, until a time that stands in the code. Nothing else changes: the key's policy, the bucket's and the rules on the account stay the reviewed ones.
+
+1. A reviewed change sets `by_hand = { until = "<UTC, to the minute>", in = "#<its own number>" }` for the environment in `family-recovery-key.tf`. Apply it at most two hours before that time: earlier or later it opens nothing.
+   **The plan shows two changes in place,** both on `family-<env>-key-copies-restore`: who may take it, and what it may do. Anything else stops it. Announce it first (`scripts/family-announce.sh`).
+2. On an administration machine, with the management account's role: `aws sts assume-role --role-arn <that role> --role-session-name by-hand --duration-seconds 3600`. Only this name is let in. The session stays in that
+   window's environment and goes to no other machine and into no file. Then the program that reads one copy (dolphin-labs `services/identity/restore/open-once.ts`).
+3. **The owner is told twice,** within minutes: that the role was taken, and that the key was used. If a message doesn't come, that's a fault to mend before anybody real is let in.
+4. **It ends by itself:** from that time on nobody can take the role so, and a session that is still open can do nothing any more. The next apply takes the way in out.
+5. An hour after that time or later, a second change sets `by_hand = null`. Then look, and write down with the date: `scripts/family-recovery-key-check.py` finds both texts to be the reviewed ones and no grant on the key; step 2
+   once more is refused; and the trail of the key's uses since it was made shows the uses of step 2 and no other. **If anything differs:** a new key, before anybody real is let in.
+
+**In an emergency** it's the same change with a new time, if the hand-out can't be used. Taking the rules off first is an apply of its own.
 
 ### Family identity mail
 
@@ -2281,6 +2295,18 @@ restores"). `family-production-restores.tf` has the settings and the order.
 | **E. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner tries with each role what has to be refused (below) |
 | **F. The first real opening** | `image`, the one that knows the real key. Afterwards `armed` | the owner accepts that image after the rules, and a day later opens a copy that the service locked after them |
 
+**The test phase** (the owner, 2026-12-25). While the owner's own household is the only one in production, `family-test-phase.tf` is looser than what follows here, and the order is shorter:
+
+| | What | Before it |
+| --- | --- | --- |
+| 1 | **The store, the key and the place:** `copies`, `place` and `prod.enabled` in `family_recovery_key`, in one change. Not the owner's sign-in. An administration machine approves and starts | step 1's alarms have arrived; the mailbox for the codes stands in the people's secret (`family_restore_codes`) |
+| 2 | **The key service writes:** `family_production_copier` | its issuer answers |
+| 3 | **A practice** with made-up copies, then the rules, then one copy that the service wrote, with a code from the owner's phone | the image |
+| 3, otherwise | **One copy opened by hand** ("Family recovery key"), and closed again. Then the practice and the rules by 10 January | everybody in it is made up |
+| 4 | **The owner's household** | one copy was opened and read, and the message about the key's use has arrived |
+
+**Before anybody else's household:** everything below, with `family-test-phase.tf` back to the design. `scripts/family-recovery-key-say.py` writes what is still loose into the statement that production's release reads.
+
 - **Each part has the owner's own yes.** A and B don't need the key service, so they can come before step 11.
 - **C comes before the rules** because the daily look reads the line that the service writes only together with its copies (`family-outside-waiting.tf`): without it nobody hears that its mails don't go out. That's allowed on these terms:
   1. **Until F is done and the whole restore was tried in production (dolphin-labs PRODUCTION.md, section 3), only our made-up people are in it,** and the whole address stays behind the Cloudflare login. That's a setting, which the release's own look checks.
@@ -2295,7 +2321,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
   Family's accounts learn of the new parts. **Of C:** 3 to add, the service's sign-in and its one role with its policy.
 - **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
 - **Until C no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
-- **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it. The code goes by mail and to Telegram, and neither may be open on a machine
+- **Only the owner approves here,** once the test phase is over. Staging may be practised with a machine's role, production not: the plan refuses it then. The code goes by mail and to Telegram, and neither may be open on a machine
   that a program drives. Whether the owner has a device of their own for it, and the window shows the code instead (`clean_device`), is decided in B.
 - **The organization's rules on the backup account:** 8 of the 10 that AWS allows once E is through, the ones that stand before A included. So there's room for two more, and one of them is planned.
 - **E, once the rules are on, needs no image.** These four are tried with the role this repository applies with, and with each of the owner's three. **Each has to be refused, and each told to the owner.** The result

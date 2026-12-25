@@ -14,6 +14,9 @@ output "recovery_key" {
     runner           = var.restores.runner.role # the restore's task: who is asking is told by its role's sessions, so nobody else may take it
     code_to          = local.code_to            # whether the approving function shows the code to whoever approves
     shows_code       = local.shows_code
+    trial_waits      = local.settings.TRIAL_WAITS
+    loosened         = local.loosened
+    by_hand_until    = try(var.by_hand.open, false) ? var.by_hand.until : null # an administration machine may take the restore's role until then
     rehearsal_runner = try(var.rehearsal.runner.role, null)
     # each role as reviewed: who may take it and what it may, for the check after the rules go on
     roles      = { for kind, policy in local.role_policies : local.roles[kind] => { trust = contains(local.functions, kind) ? local.function_trust : local.trusts[kind].by, policy = policy } }

@@ -67,7 +67,7 @@ locals {
     prod = {
       enabled               = false
       clean_device          = false
-      code_mailbox          = false
+      code_mailbox          = true # the owner, 2026-12-25: open on their own phone alone. In the test phase too, when a machine approves
       how_many              = { everyday = 2 }
       keys                  = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
       any_level_until       = null              # "2027-01-08T20:00:00Z"
@@ -112,7 +112,7 @@ module "family_owner_sign_in_stage" {
 }
 
 resource "terraform_data" "family_owner_code_mailbox" {
-  for_each = { for env, owner in local.family_owner_looked : env => owner if owner.code_mailbox }
+  for_each = { for env, owner in local.family_owner_sign_in : env => owner if owner.code_mailbox && (owner.enabled || local.family_recovery_key[env].enabled) }
   lifecycle {
     precondition {
       condition     = can(regex("^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$", local.family_restore_mail[each.key])) && lower(local.family_restore_mail[each.key]) != lower(local.browser_manager_owner)

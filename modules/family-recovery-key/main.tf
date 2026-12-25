@@ -20,7 +20,7 @@ locals {
   practice_key_arn = aws_kms_key.practice.arn
   # Apart from the policies below: those name the key, and the key's own policy needs the roles first.
   trusts = {
-    restore  = { by = local.restore_trust, says = "opens the copies of the identity service's keys, for one approved run and an hour" }
+    restore  = { by = local.opened_trust, says = "opens the copies of the identity service's keys, for one approved run and an hour" }
     practice = { by = local.restore_trust, says = "opens made-up copies with a made-up key, for one approved run and an hour" }
     operator = { by = local.person_trust, says = "a person on an administration machine approves a restore" }
     key_end  = { by = local.person_trust, says = "a person on an administration machine asks for the recovery key's end, 30 days ahead, or calls it off" }
@@ -50,13 +50,20 @@ locals {
   } if runner != null })
   # Whether Telegram gets the code as well. "no": it's in the mail alone, whose address is then one that only the owner's own phone opens.
   shows_code = var.code_only_by_mail ? "no" : "yes"
-  code_to    = var.code_in_window && length(var.people) > 0 ? "person" : "message"
+  code_to    = var.test_phase.machine_sees_codes && length(var.people) == 0 ? "machine" : var.code_in_window && length(var.people) > 0 ? "person" : "message"
+  # What is looser than the design, in words, for the statement that a copy was opened. Empty once the test phase is over.
+  loosened = concat(compact([
+    length(var.people) == 0 ? "a machine approves and starts a restore" : "",
+    var.test_phase.trial_waits_hours < 24 ? "a trial doesn't wait a day" : "",
+    local.code_to == "machine" ? "a machine sees the codes" : "",
+  ]), var.test_phase.also)
   settings = {
     ENVIRONMENT = { family-stage = "stage", family-prod = "production" }[var.name]
     APPROVALS   = aws_dynamodb_table.table["approvals"].name
     TOPIC       = local.topic_arn
     CLUSTER     = local.cluster_arn
     PROGRAMS    = jsonencode(local.programs)
+    TRIAL_WAITS = tostring(var.test_phase.trial_waits_hours * 3600)
   }
   function = {
     approver = {

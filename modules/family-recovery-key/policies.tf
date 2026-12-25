@@ -173,19 +173,36 @@ locals {
       Condition = { StringLike = { "sts:SourceIdentity" = "approval-*" } }
     }]
   })
+  # The one real role, while a copy is opened by hand: from an administration machine as well, under one name, until that time. The first statement is the same to the letter.
+  opened_trust = try(var.by_hand.open, false) ? jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(jsondecode(local.restore_trust).Statement, [{
+      Sid       = "ByHandUntilThen"
+      Effect    = "Allow"
+      Principal = { AWS = var.operator_role_arn }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        ArnLike      = { "ec2:SourceInstanceARN" = "arn:aws:ec2:*:${split(":", var.operator_role_arn)[4]}:instance/*" }
+        StringEquals = { "sts:RoleSessionName" = "by-hand" }
+        DateLessThan = { "aws:CurrentTime" = var.by_hand.until }
+      }
+    }])
+  }) : local.restore_trust
+  # Whoever holds a session then, and for as long as the time stands in the code: a session taken in the last minute would go on for an hour.
+  over = var.by_hand == null ? [] : [{ Sid = "OverForEverybody", Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = var.by_hand.until } } }]
 
   # Reads the copies and the minute's lines, and opens what is sealed. It writes nothing, and has nothing outside this account:
   # what a real restore needs besides comes with the restore (KEY-COPIES.md, step 5).
   restore_actions = ["kms:Decrypt", "logs:FilterLogEvents", "logs:GetLogEvents", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
   restore_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.bucket_arn },
       { Sid = "ReadThem", Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.bucket_arn}/copies/*" },
       { Sid = "OpenThem", Effect = "Allow", Action = "kms:Decrypt", Resource = local.key_arn },
       { Sid = "ReadTheMinutes", Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
       { Sid = "NothingElse", Effect = "Deny", NotAction = local.restore_actions, Resource = "*" },
-    ]
+    ], local.over)
   })
 
   practice_bucket     = "${local.prefix}-practice-${var.account_id}"

@@ -2,6 +2,7 @@
 """Family production's restores (family-production-restores.tf), planned as a whole with stand-ins for AWS: off nothing is there, the steps come in their order,
 and what one part names is what the other makes. No credentials, no call."""
 
+from datetime import datetime, timedelta, timezone
 import re
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PARTS = ("family-production-restores.tf", "family-recovery-key.tf", "family-owner-sign-in.tf", "family-restore-rules.tf", "family-recovery-key-ready.tf", "family-prod-environments.tf")
+PARTS = ("family-production-restores.tf", "family-recovery-key.tf", "family-owner-sign-in.tf", "family-restore-rules.tf", "family-recovery-key-ready.tf", "family-prod-environments.tf", "family-test-phase.tf")
 MODULES = ("family-key-copies", "family-restore-tasks", "family-recovery-key", "family-owner-sign-in", "family-restore-rules")
 BACKUP, MAIN = "111122223333", "444455556666"
 # what the rest of the repository gives them
@@ -130,7 +131,7 @@ class Together(unittest.TestCase):
         for setting, value in changes.items():
             where, name = setting.split("__") if "__" in setting else ("restores", setting)
             file, head = {"restores": (PARTS[0], r"^  family_production_restores = \{\n"), "key": (PARTS[1], r"^    prod = \{\n"), "sign_in": (PARTS[2], r"^    prod = \{\n"),
-                          "top": (PARTS[0], r"^locals \{\n"), "rules": (PARTS[3], r"^locals \{\n")}[where]
+                          "top": (PARTS[0], r"^locals \{\n"), "rules": (PARTS[3], r"^locals \{\n"), "test": (PARTS[6], r"^    prod = \{\n")}[where]
             start = re.search(head, texts[file], re.M).end()
             rest, n = re.subn(r"^(\s+%s\s+= ).*$" % name, lambda m: m[1] + value, texts[file][start:], count=1, flags=re.M)
             assert n == 1, setting
@@ -147,7 +148,9 @@ class Together(unittest.TestCase):
         ran = subprocess.run(["terraform", "test", "-no-color", "-verbose"], cwd=self.here, capture_output=True, text=True, timeout=170)
         return ran.returncode == 0, ran.stdout + ran.stderr
 
-    FIRST = {"copies": "true", "place": "true", "key__enabled": "true", "sign_in__enabled": "true"}
+    TEST_PHASE = {"copies": "true", "place": "true", "key__enabled": "true"}  # step 1 of README, "The test phase"
+    DESIGN = {"test__machine_approves": "false", "test__trial_waits_hours": "24", "test__also": "[]"}
+    FIRST = {**TEST_PHASE, "sign_in__enabled": "true", "sign_in__code_mailbox": "false", **DESIGN}
 
     COPIER = '{ issuer_url = "https://prod.example.com/aws-federation", audience = "sts.amazonaws.com", subject = "example:copier" }'
     STAND_INS = {"aws_iam_openid_connect_provider.family_github", "aws_organizations_organization.security", "aws_sns_topic.cost_alerts"}
@@ -176,8 +179,33 @@ class Together(unittest.TestCase):
         self.assertIn(f"arn:aws:iam::{PROD}:role/family-prod-restore-list", says)
         self.assertFalse([one for one in made if "copier" in one or "task_definition" in one or "policy_attachment.rule" in one], "no service writes, nothing can run, and no rule is on yet")
 
+    def test_in_the_test_phase_a_machine_approves_and_the_code_goes_to_one_mailbox(self):
+        good, says = self.plan(checks=(
+            'join("; ", module.family_recovery_key_prod["prod"].recovery_key.loosened) == "a machine approves and starts a restore; a trial doesn\'t wait a day; the commit of an accepted program is only stated"',
+            'module.family_recovery_key_prod["prod"].recovery_key.code_to == "message" && module.family_recovery_key_prod["prod"].recovery_key.shows_code == "no" && module.family_recovery_key_prod["prod"].recovery_key.trial_waits == "0"',
+            "length(output.made.people) == 0",
+        ), **self.TEST_PHASE)
+        self.assertTrue(good, says[-3000:])
+        self.assertFalse([one for one in self.added(says) if "owner_sign_in" in one or "family_owner_look" in one or "copier" in one or "task_definition" in one or "policy_attachment.rule" in one])
+        self.assertRegex(re.search(r'# module\.family_restore_prod\["prod"\]\.aws_sns_topic_subscription\.owner will be created\n(.*?)\n    }', says, re.S)[1], r'endpoint +(\+ |= )*"codes@example\.com"')
+        for people in ("{}", '{ family_restore_codes = "Owner@example.com" }'):
+            self.assertFalse(self.plan(people=people, **self.TEST_PHASE)[0], people)  # nobody would get a code, or the wrong device
+        self.assertFalse(self.plan(test__machine_sees_codes="true", **self.TEST_PHASE)[0], "never in production")
+
+    def test_afterwards_the_plan_is_refused_without_the_owners_sign_in(self):
+        self.assertFalse(self.plan(**self.TEST_PHASE, **self.DESIGN)[0])
+
+    def test_a_copy_is_opened_by_hand_only_shortly_before_its_time(self):
+        later = lambda **by: (datetime.now(timezone.utc) + timedelta(**by)).strftime("%Y-%m-%dT%H:%M:00Z")
+        ends = 'module.family_recovery_key_prod["prod"].recovery_key.by_hand_until == %s'
+        for until, open_ in ((later(minutes=100), True), (later(minutes=130), False), (later(minutes=-1), False)):
+            good, says = self.plan((ends % (f'"{until}"' if open_ else "null"),), key__by_hand='{ until = "%s", in = "#1234" }' % until, **self.TEST_PHASE)
+            self.assertTrue(good, (until, says[-3000:]))
+        for wrong in ('{ until = "tomorrow", in = "#1234" }', '{ until = "%s", in = "later" }' % later(minutes=100)):
+            self.assertFalse(self.plan(key__by_hand=wrong, **self.TEST_PHASE)[0], wrong)
+
     def test_no_part_comes_without_what_it_needs(self):
-        for left_out in self.FIRST:
+        for left_out in ("copies", "place", "key__enabled", "sign_in__enabled"):
             if left_out == "key__enabled":
                 continue  # the store and the place may stand without the key: nothing can be sealed or opened then
             good, says = self.plan(**{name: value for name, value in self.FIRST.items() if name != left_out})
@@ -197,7 +225,7 @@ class Together(unittest.TestCase):
 
     def test_the_code_goes_to_one_mailbox_alone_or_nothing_is_planned(self):
         asks = ('module.family_restore_prod["prod"].rule_inputs.alarm.subscriptions == 1',)
-        good, says = self.plan(asks, sign_in__code_mailbox="true", **self.FIRST)
+        good, says = self.plan(asks, **{**self.FIRST, "sign_in__code_mailbox": "true"})
         self.assertTrue(good, says[-3000:])
         subscribed = re.search(r'# module\.family_restore_prod\["prod"\]\.aws_sns_topic_subscription\.owner will be created\n(.*?)\n    }', says, re.S)[1]
         self.assertRegex(subscribed, r'endpoint +(\+ |= )*"codes@example\.com"')
@@ -205,9 +233,9 @@ class Together(unittest.TestCase):
         usual = self.plan(**self.FIRST)[1]
         self.assertRegex(re.search(r'# module\.family_restore_prod\["prod"\]\.aws_sns_topic_subscription\.owner will be created\n(.*?)\n    }', usual, re.S)[1], r'endpoint +(\+ |= )*"owner@example\.com"')
         self.assertRegex(usual, r'"?SHOWS_CODE"? += "yes"')
-        self.assertFalse(self.plan(sign_in__code_mailbox="true", sign_in__clean_device="true", **self.FIRST)[0], "one way at a time")
+        self.assertFalse(self.plan(**{**self.FIRST, "sign_in__code_mailbox": "true", "sign_in__clean_device": "true"})[0], "one way at a time")
         for people, words in (("{}", "one address"), ('{ family_restore_codes = "Owner@example.com" }', "not the owner's usual one")):
-            good, says = self.plan(sign_in__code_mailbox="true", people=people, **self.FIRST)
+            good, says = self.plan(people=people, **{**self.FIRST, "sign_in__code_mailbox": "true"})
             self.assertFalse(good, people)
 
     def test_the_rules_come_last(self):
@@ -263,7 +291,10 @@ class WhoSeesTheCode(unittest.TestCase):
         """One setting decides, by itself: without clean_device the function is told "message", whatever else is set."""
         root, module = (ROOT / "family-recovery-key.tf").read_text(), (ROOT / "modules/family-recovery-key/main.tf").read_text()
         self.assertEqual(sorted(re.findall(r"^  code_in_window\s+= (.*)$", root, re.M)), ["local.family_owner_sign_in.prod.clean_device", "local.family_owner_sign_in.stage.clean_device"])
-        self.assertEqual(re.findall(r"^  code_to\s+= (.*)$", module, re.M), ['var.code_in_window && length(var.people) > 0 ? "person" : "message"'])
+        # A machine sees it on staging alone, by one word that production's functions refuse to run with (modules/family-recovery-key/tests/test_approver.py).
+        phase = (ROOT / "family-test-phase.tf").read_text()
+        self.assertEqual(re.findall(r"^      machine_sees_codes\s+= (\w+)", phase, re.M), ["true", "false"])
+        self.assertEqual(re.findall(r"^  code_to\s+= (.*)$", module, re.M), ['var.test_phase.machine_sees_codes && length(var.people) == 0 ? "machine" : var.code_in_window && length(var.people) > 0 ? "person" : "message"'])
         self.assertEqual(module.count("CODE_TO"), 1)
         self.assertEqual(re.findall(r"^      clean_device\s+= (\w+)$", (ROOT / "family-owner-sign-in.tf").read_text(), re.M), ["false", "false"])
 

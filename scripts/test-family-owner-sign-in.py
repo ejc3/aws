@@ -394,13 +394,14 @@ class TheOwnersWindow(unittest.TestCase):
 
     def test_a_program_is_accepted_the_same_way(self):
         definition, digest = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task-definition/family-prod-restore-keys:7", "sha256:" + "0123456789abcdef" * 4
-        line = ("production", "runner", definition, digest, "ejc3/aws#1 the one that knows the real key")
+        commit = "c0" * 20
+        line = ("production", "runner", definition, digest, commit, "ejc3/aws#1 the one that knows the real key")
         seen, asked = self.window(line, does="accept", answers=json.dumps({"done": "accepted"}))
-        for words in ("You accept: the program that restores Family's keys, in production\n", "version   7\n", "checksum  01234567 89abcdef 01234567 89abcdef \n            01234567 89abcdef 01234567 89abcdef \n", "GOOD. It was accepted.\n"):
+        for words in ("You accept: the program that restores Family's keys, in production\n", "version   7\n", "said to be from commit " + "c0" * 20 + "\n", "checksum  01234567 89abcdef 01234567 89abcdef \n            01234567 89abcdef 01234567 89abcdef \n", "GOOD. It was accepted.\n"):
             self.assertIn(words, seen)
-        self.assertEqual(json.loads(asked[asked.index("--payload") + 1]), {"op": "accept", "program": "runner", "definition": definition, "digest": digest, "why": line[4]})
+        self.assertEqual(json.loads(asked[asked.index("--payload") + 1]), {"op": "accept", "program": "runner", "definition": definition, "digest": digest, "commit": commit, "why": line[5]})
         self.assertIsNone(self.window(line, "no", does="accept")[1])
-        for wrong in (line[:4], ("x", *line[1:]), (line[0], "x", *line[2:]), (*line[:2], definition.rsplit(":", 1)[0], *line[3:]), (*line[:3], digest[:-1], line[4]), (*line[:4], 'a","op":"approve'), (*line[:4], "a\nb")):
+        for wrong in (line[:5], (*line[:4], line[5]), (*line[:4], commit[:-1], line[5]), (*line[:4], commit + "\nx", line[5]), ("x", *line[1:]), (line[0], "x", *line[2:]), (*line[:2], definition.rsplit(":", 1)[0], *line[3:]), (*line[:3], digest[:-1], *line[4:]), (*line[:5], 'a","op":"approve'), (*line[:5], "a\nb")):
             seen, asked = self.window(wrong, does="accept")
             self.assertIn("STOP:", seen, wrong)
             self.assertIsNone(asked, wrong)
@@ -433,7 +434,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(set(environments), {"stage", "prod"})
         for env, keys in (("stage", 1), ("prod", 2)):  # production's everyday sign-in has two from the start
             settings = {name: value.split(" #")[0].strip() for name, value in re.findall(r"^ {6}(\w+)\s+= (.*)$", environments[env], re.M)}
-            self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "code_mailbox": "false", "how_many": "{ everyday = %d }" % keys, "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false", "rule_with_a_rehearsal": "false"})
+            self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "code_mailbox": "true" if env == "prod" else "false", "how_many": "{ everyday = %d }" % keys, "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false", "rule_with_a_rehearsal": "false"})
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
         backup = (ROOT / "family-production-accounts.tf").read_text().split('module "family_backup_account" {')[1].split("\n}\n")[0]
         self.assertIn('local.family_owner_sign_in.prod.enabled ? [for who in keys(local.family_owner_sign_in.prod.keys) : who == "everyday" ? "family-prod-owner" : "family-prod-owner-${who}"] : []', backup)

@@ -54,9 +54,15 @@ variable "person_principals" {
     error_message = "IAM users' ARNs, or a role's."
   }
   validation {
-    condition     = alltrue([for one in var.person_principals : can(regex(":user/", one))]) || (var.name == "family-stage" && length(var.person_principals) == 1)
-    error_message = "Outside staging persons' IAM users: no role, so that no program can take it. On staging one role or the persons, never both."
+    condition     = alltrue([for one in var.person_principals : can(regex(":user/", one))]) || ((var.name == "family-stage" || var.machine_starts) && length(var.person_principals) == 1)
+    error_message = "Outside staging persons' IAM users: no role, so that no program can take it, but for the test phase (machine_starts). One role or the persons, never both."
   }
+}
+
+variable "machine_starts" {
+  type        = bool
+  default     = false
+  description = "Whether the administration machine's role may stand in person_principals outside staging: only until anybody besides the owner's household uses production (family-test-phase.tf)."
 }
 
 variable "handout_function_arn" {
@@ -521,7 +527,7 @@ resource "aws_iam_role" "person" {
       Effect    = "Allow"
       Principal = { AWS = var.person_principals }
       Action    = "sts:AssumeRole"
-      # a person's sign-in shows a second factor; a machine's role has none to show (staging only, above)
+      # a person's sign-in shows a second factor; a machine's role has none to show (staging and the test phase, above)
       Condition = merge(
         # Not for a person: AWS's website may ask for the role at its global address, which counts as another Region.
         { for operator, region in { StringEquals = { "aws:RequestedRegion" = var.region } } : operator => region if !local.by_people },

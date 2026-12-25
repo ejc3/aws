@@ -37,6 +37,8 @@ def condition_holds(op, key, expected, request):
         return value is None or float(value) != float(expected)
     if op == "DateGreaterThanEquals":  # both written the same way, to the second, in UTC
         return value is not None and value >= expected
+    if op == "DateLessThan":
+        return value is not None and value < expected
     if op == "ArnLike":
         return value is not None and any(fnmatchcase(value, e) for e in broker.as_list(expected))
     return known(op, key, expected, request)
@@ -70,15 +72,15 @@ WINDOW = "kms:ScheduleKeyDeletionPendingWindowInDays"
 NEVER = ("kms:CreateGrant", "kms:DisableKey", "kms:PutKeyPolicy", "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:ReplicateKey", "kms:RevokeGrant")
 
 
-def render(rehearsal=None, people=()):
+def render(rehearsal=None, people=(), by_hand=None):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-recovery-key/policies.tf").read_text(), re.M | re.S)[1]
     inputs = {
         "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "admin_role_arn": ADMIN,
         "copies": {"bucket": BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-key-copies"},
-        "operator_role_arn": MANAGEMENT, "restores": RESTORES, "rehearsal": rehearsal, "people": list(people),
+        "operator_role_arn": MANAGEMENT, "restores": RESTORES, "rehearsal": rehearsal, "people": list(people), "by_hand": by_hand,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
-    names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "phone_policy", "secret_policy", "practice_policy", "practice_key_policy", "person_trust", "operator_policy",
+    names = ["key_policy", "restore_trust", "opened_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "phone_policy", "secret_policy", "practice_policy", "practice_key_policy", "person_trust", "operator_policy",
              "key_end_policy", "inside_rule", "outside_rule"]
     expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names)
                   + ", tables = { for name, policy in local.table_policy : name => jsondecode(policy) }, sessions = local.sessions, purposes = keys(local.sessions)"
@@ -99,6 +101,33 @@ class RecoveryKeyTests(unittest.TestCase):
         """The key's policy and the two rules, for one request."""
         inside = decide(self.r["inside_rule"], who, action, resource=resource, extra=extra) if who in HERE else "not bound"
         return decide(self.r["key_policy"], who, action, extra=extra), inside, decide(self.r["outside_rule"], who, action, resource=resource, extra=extra)
+
+    def test_a_copy_opened_by_hand_is_opened_until_a_time_and_by_nobody_else(self):
+        until, before, after = "2026-12-29T20:00:00Z", "2026-12-29T19:59:59Z", "2026-12-29T20:00:01Z"
+        by_hand = render(by_hand={"until": until, "open": True})
+        # Nothing but these two texts of the one role is another, and the hand-out's own way is the same to the letter.
+        self.assertEqual({name for name in self.r if self.r[name] != by_hand[name]}, {"opened_trust", "restore_policy"})
+        self.assertEqual(self.r["opened_trust"], self.r["restore_trust"])
+        self.assertEqual(by_hand["opened_trust"]["Statement"][:-1], self.r["restore_trust"]["Statement"])
+        self.assertEqual(by_hand["restore_policy"]["Statement"][:-1], self.r["restore_policy"]["Statement"])
+        trust, may = by_hand["opened_trust"], by_hand["restore_policy"]
+        there = {"ec2:SourceInstanceARN": MACHINE, "sts:RoleSessionName": "by-hand", "aws:CurrentTime": before}
+        self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole", extra=there), "Allow")
+        for changed in ({"aws:CurrentTime": until}, {"aws:CurrentTime": after}, {"aws:CurrentTime": None}, {"sts:RoleSessionName": "restore-r1"}, {"sts:RoleSessionName": None}, {"ec2:SourceInstanceARN": None},
+                        {"ec2:SourceInstanceARN": MACHINE.replace("444455556666", ACCOUNT)}):
+            self.assertEqual(decide(trust, MANAGEMENT, "sts:AssumeRole", extra={**there, **changed}), "NoGrant", changed)
+        for who in [w for w in ANYWHERE if w not in (MANAGEMENT, HANDOUT)]:
+            self.assertEqual(decide(trust, who, "sts:AssumeRole", extra=there), "NoGrant", who)
+        self.assertEqual(decide(self.r["opened_trust"], MANAGEMENT, "sts:AssumeRole", extra=there), "NoGrant")
+        # From that moment on a session that is still open does nothing, for the hand-out's as well.
+        for action, resource in (("kms:Decrypt", KEY), ("s3:GetObject", f"{BUCKET}/copies/x"), ("s3:ListBucket", BUCKET), ("sts:GetCallerIdentity", "*")):
+            self.assertEqual(decide(may, RESTORE, action, resource=resource, extra={"aws:CurrentTime": before}), decide(self.r["restore_policy"], RESTORE, action, resource=resource), action)
+            for late in (until, after):
+                self.assertEqual(decide(may, RESTORE, action, resource=resource, extra={"aws:CurrentTime": late}), "Deny", action)
+        # The way in is gone once the time is over, and that refusal stays for as long as the time stands in the code.
+        over = render(by_hand={"until": until, "open": False})
+        self.assertEqual((over["opened_trust"], over["restore_policy"]), (self.r["opened_trust"], may))
+        self.assertLess(len(json.dumps(trust)), 2048)  # what IAM takes
 
     def test_only_a_restore_opens_a_copy(self):
         self.assertEqual(self.each(RESTORE, "kms:Decrypt", KEY, **OAEP), ("Allow", "NoGrant", "NoGrant"))
@@ -547,7 +576,7 @@ class Hold(unittest.TestCase):
                 "test_a_definition_that_is_not_the_reviewed_one_is_refused", "test_the_request_has_to_be_among_what_was_signed", "test_the_real_caller_check_names_the_task",
                 "test_a_runner_s_role_that_somebody_else_may_take_is_found", "test_whoever_else_gets_the_codes_or_writes_there_is_found", "test_a_code_that_comes_after_its_end_is_not_shown")
     TOLD = "test_the_restore_s_role_and_what_guards_the_copies"
-    OFF = {"enabled": False, "practised": None, "rules_on": False, "rules_with_a_rehearsal": False, "lifted": None}
+    OFF = {"enabled": False, "practised": None, "rules_on": False, "rules_with_a_rehearsal": False, "lifted": None, "by_hand": None}
     PRACTISED = {"on": "2026-12-24", "in": "#1234"}
 
     @staticmethod
@@ -607,7 +636,7 @@ class Hold(unittest.TestCase):
         for env, key in settings.items():
             practised = key.get("practised")
             if set(key) != set(cls.OFF) or not all(isinstance(key[k], bool) for k in ("enabled", "rules_on", "rules_with_a_rehearsal")):
-                says.append(f"{env}: not the five settings")
+                says.append(f"{env}: not the six settings")
                 continue
             if practised is not None:
                 good = isinstance(practised, dict) and set(practised) == {"on", "in"} and re.fullmatch(r"#\d{4,}", practised["in"])
@@ -620,14 +649,18 @@ class Hold(unittest.TestCase):
                 says.append(f"{env}: the rules are on before it was practised")
             if practised and not key["rules_on"] and not re.fullmatch(r"#\d{4,}", key["lifted"] or ""):
                 says.append(f"{env}: the rules are off and nothing says for which reviewed change")
+            by_hand = key["by_hand"]
+            if by_hand is not None and not (key["enabled"] and not key["rules_on"] and isinstance(by_hand, dict) and set(by_hand) == {"until", "in"} and
+                                            re.fullmatch(r"20\d\d-\d\d-\d\dT\d\d:\d\d:00Z", str(by_hand["until"])) and re.fullmatch(r"#\d{4,}", str(by_hand["in"]))):
+                says.append(f"{env}: a copy opened by hand needs the key, no rules, a time and a pull request")
             if key["rules_on"] and key["lifted"]:
                 says.append(f"{env}: the rules are on and off at once")
-        # Staging may be built and practised while a machine's role accepts and approves. Everywhere else only the owner's own sign-in does (README): the module refuses
-        # an environment without one, and the call hands over that environment's own.
+        # Staging may be built and practised while a machine's role accepts and approves. Everywhere else only the owner's own sign-in does (README), once the test phase is over: the module
+        # refuses an environment without one, and the call hands over that environment's own, with what family-test-phase.tf says of it.
         people = re.search(r'^variable "people" \{\n.*?^\}', code(root / "modules/family-recovery-key/variables.tf"), re.M | re.S)
-        refuses = people and 'condition     = var.name == "family-stage" || length(var.people) > 0\n' in people[0]
+        refuses = people and 'condition     = var.name == "family-stage" || length(var.people) > 0 || var.test_phase.machine_approves\n' in people[0]
         for env in settings:
-            given = re.search(r'^module "family_recovery_key_%s" \{\n.*?^  people\s+= local\.family_owner_people\.%s$.*?^\}' % (env, env), text, re.M | re.S)
+            given = re.search(r'^module "family_recovery_key_%s" \{\n.*?^  people\s+= local\.family_owner_people\.%s$.*?^  test_phase\s+= local\.family_test_phase\.%s$.*?^\}' % (env, env, env), text, re.M | re.S)
             says += [] if env == "stage" or (refuses and given) else [f"{env}: not before the owner's own sign-in approves"]
         if any(key.get("enabled") or key.get("rules_on") or key.get("practised") for key in settings.values()):
             says += cls.missing(root)
@@ -699,7 +732,11 @@ class Hold(unittest.TestCase):
                 self.set(root, **(settings if settings.get("practised") != "2027-01-05 #1234" else {**settings, "practised": '"2027-01-05 #1234"'}))
                 found = self.problems(root)
                 self.assertTrue(any(says in one for one in found), (settings, found))
-            for settings in (dict(enabled=True, rules_on=True, practised=self.PRACTISED), dict(enabled=True, practised=self.PRACTISED, lifted='"#1235"')):
+            hour = {"until": "2026-12-29T20:00:00Z", "in": "#1236"}
+            for settings in (dict(by_hand=hour), dict(enabled=True, rules_on=True, practised=self.PRACTISED, by_hand=hour), *(dict(enabled=True, by_hand={**hour, **wrong}) for wrong in ({"until": "tomorrow"}, {"in": "x"}, {"why": "x"}))):
+                self.set(root, **settings)
+                self.assertTrue(any("opened by hand" in one for one in self.problems(root)), settings)
+            for settings in (dict(enabled=True, rules_on=True, practised=self.PRACTISED), dict(enabled=True, practised=self.PRACTISED, lifted='"#1235"'), dict(enabled=True, by_hand=hour)):
                 self.set(root, **settings)
                 self.assertEqual(self.problems(root), [], settings)
 
@@ -715,8 +752,10 @@ class Hold(unittest.TestCase):
             for worse in ("local.family_owner_people.stage", "[]", "local.family_owner_people.prod != [] ? local.family_owner_people.prod : []"):
                 file.write_text(text.replace("= local.family_owner_people.prod\n", f"= {worse}\n"))
                 self.assertEqual(self.problems(root), says, worse)
+            file.write_text(text.replace("= local.family_test_phase.prod\n", "= local.family_test_phase.stage\n"))
+            self.assertEqual(self.problems(root), says)
             file.write_text(text)
-            for worse in (module.replace('var.name == "family-stage" || length(var.people) > 0', "true"), module.replace('    condition     = var.name == "family-stage" ||', '    # condition     = var.name == "family-stage" ||')):
+            for worse in (module.replace('var.name == "family-stage" || length(var.people) > 0 || var.test_phase.machine_approves', "true"), module.replace('    condition     = var.name == "family-stage" ||', '    # condition     = var.name == "family-stage" ||')):
                 variables.write_text(worse)
                 self.assertEqual(self.problems(root), says)
 

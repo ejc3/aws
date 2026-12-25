@@ -51,13 +51,13 @@ variable "operator_role_arn" {
 variable "people" {
   type        = list(string)
   default     = []
-  description = "The owner's own sign-ins, by their ARNs (modules/family-owner-sign-in). Then they alone take the roles that approve a restore and ask for the key's end. Empty: a machine of the management account does, on staging only."
+  description = "The owner's own sign-ins, by their ARNs (modules/family-owner-sign-in). Then they alone take the roles that approve a restore and ask for the key's end. Empty: a machine of the management account does, on staging, and in the test phase alone in production."
   validation {
     condition     = alltrue([for person in var.people : can(regex("^arn:aws:iam::${var.account_id}:user/${var.name}-owner(-spare)?$", person))])
     error_message = "Only the owner's sign-ins of this account, by the names of modules/family-owner-sign-in."
   }
   validation {
-    condition     = var.name == "family-stage" || length(var.people) > 0
+    condition     = var.name == "family-stage" || length(var.people) > 0 || var.test_phase.machine_approves
     error_message = "Outside staging only the owner's own sign-in approves: never a machine."
   }
 }
@@ -161,7 +161,31 @@ variable "code_only_by_mail" {
     error_message = "One way at a time: the window on a device of the owner's own, or the mailbox on their phone."
   }
   validation {
-    condition     = !var.code_only_by_mail || length(var.people) > 0
-    error_message = "Only for a person who approves."
+    condition     = !(var.code_only_by_mail && var.test_phase.machine_sees_codes)
+    error_message = "A code that the machine sees isn't kept to one mailbox."
+  }
+}
+
+variable "test_phase" {
+  type        = object({ machine_approves = bool, trial_waits_hours = number, machine_sees_codes = bool, also = list(string) })
+  default     = { machine_approves = false, trial_waits_hours = 24, machine_sees_codes = false, also = [] }
+  description = "What is looser than the design until anybody besides the owner's household uses this environment (family-test-phase.tf). The default is the design."
+  validation {
+    condition     = contains([0, 24], var.test_phase.trial_waits_hours)
+    error_message = "A trial waits a day after its program was accepted, or in the test phase not at all."
+  }
+  validation {
+    condition     = var.name == "family-stage" || !var.test_phase.machine_sees_codes
+    error_message = "Outside staging a machine is never shown a code."
+  }
+}
+
+variable "by_hand" {
+  type        = object({ until = string, open = bool })
+  default     = null
+  description = "One copy opened without the hand-out: the restore's role can also be taken from an administration machine until this time (open), and from then on does nothing at all, for whoever holds it. Null: only the hand-out gives it."
+  validation {
+    condition     = var.by_hand == null || !var.rules_on
+    error_message = "Not while the rules are on."
   }
 }

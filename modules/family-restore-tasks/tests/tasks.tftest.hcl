@@ -108,6 +108,29 @@ run "outside_staging_a_role_may_not_take_the_persons" {
   expect_failures = [var.person_principals]
 }
 
+run "but_for_the_test_phase_and_never_beside_a_person" {
+  command = plan
+  variables {
+    name              = "family-prod"
+    machine_starts    = true
+    person_principals = ["arn:aws:iam::222222222222:role/example-role"]
+  }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "example-role") && !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent")
+    error_message = "The administration machine's role takes it then."
+  }
+}
+
+run "in_the_test_phase_neither_both" {
+  command = plan
+  variables {
+    name              = "family-prod"
+    machine_starts    = true
+    person_principals = ["arn:aws:iam::222222222222:user/example-person", "arn:aws:iam::222222222222:role/example-role"]
+  }
+  expect_failures = [var.person_principals]
+}
+
 run "never_a_person_and_a_machine_both" {
   command = plan
   variables {

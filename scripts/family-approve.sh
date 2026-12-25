@@ -12,7 +12,7 @@
 #
 # or, once for each new version of the restore's program:
 #
-#   accept <environment> <runner or rehearsal> <the task definition's ARN with its revision> <sha256:...> <why, in quotes, and no names: it is kept>
+#   accept <environment> <runner or rehearsal> <the task definition's ARN with its revision> <sha256:...> <dolphin-labs' commit, whole> <why, in quotes, and no names: it is kept>
 #
 # There the checksum is all that he compares, since no code comes from the phone: so it's shown whole, in blocks of eight, as on the page.
 #
@@ -48,22 +48,22 @@ _family_ask() {
 }
 
 accept() {
-  if [ "$#" -ne 5 ]; then echo "STOP: five things belong on that line. Nothing was accepted."; return 1; fi
-  local env="$1" program="$2" definition="$3" digest="$4" why="$5" name what
+  if [ "$#" -ne 6 ]; then echo "STOP: six things belong on that line. Nothing was accepted."; return 1; fi
+  local env="$1" program="$2" definition="$3" digest="$4" commit="$5" why="$6" name what
   name="$(_family_approver "$env")"
   case "$program" in
     runner) what="the program that restores Family's keys, in $env" ;;
     rehearsal) what="the program for the MADE-UP test directory" ;;
     *) echo "STOP: there is no program \"$program\". Nothing was accepted."; return 1 ;;
   esac
-  if [ -z "$name" ] || ! [[ "$definition" =~ ^arn:aws:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/[A-Za-z0-9_-]+:[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$why" =~ ^[A-Za-z0-9\ ./#:_-]{1,200}$ ]]; then
-    echo "STOP: the environment, the definition, the checksum or the reason doesn't read. Nothing was accepted."
+  if [ -z "$name" ] || ! [[ "$definition" =~ ^arn:aws:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/[A-Za-z0-9_-]+:[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$commit" =~ ^[0-9a-f]{40}$ && "$why" =~ ^[A-Za-z0-9\ ./#:_-]{1,200}$ ]]; then
+    echo "STOP: the environment, the definition, the checksum, the commit or the reason doesn't read. Nothing was accepted."
     return 1
   fi
-  printf '\nYou accept: %s\n  version   %s\n  why       %s\n  checksum  %s\n            %s\n' "$what" "${definition##*:}" "$why" \
+  printf '\nYou accept: %s\n  version   %s\n  why       %s\n  said to be from commit %s\n  checksum  %s\n            %s\n' "$what" "${definition##*:}" "$why" "$commit" \
     "$(printf '%s' "${digest:7:32}" | sed 's/.\{8\}/& /g')" "$(printf '%s' "${digest:39:32}" | sed 's/.\{8\}/& /g')"
   echo "Every block has to be the one on the page, not only the last."
-  _family_ask "$name" "{\"op\":\"accept\",\"program\":\"$program\",\"definition\":\"$definition\",\"digest\":\"$digest\",\"why\":\"$why\"}" accepted
+  _family_ask "$name" "{\"op\":\"accept\",\"program\":\"$program\",\"definition\":\"$definition\",\"digest\":\"$digest\",\"commit\":\"$commit\",\"why\":\"$why\"}" accepted
 }
 
 approve() {

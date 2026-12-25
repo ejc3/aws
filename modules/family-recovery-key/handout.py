@@ -205,9 +205,9 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         if not made:
             raise Refused("this program was accepted before the rules were on")
     if purpose == "trial":
-        made = [(at, e) for at, e in made if now - at >= approver.WAIT]
+        made = [(at, e) for at, e in made if now - at >= settings["trial_waits"]]
         if not made:
-            raise Refused("this program was accepted less than 24 hours ago")
+            raise Refused(f"this program was accepted less than {settings['trial_waits'] // 3600} hours ago")
     accepted = made[-1][1]
 
     if not hmac.compare_digest(approver.hashed(code, number), approval["code"]["S"]):

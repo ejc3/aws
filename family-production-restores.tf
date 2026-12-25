@@ -1,6 +1,9 @@
 # Family production: the copies of the keys, the place where a restore runs, the recovery key and the owner's own sign-in for all of it, in the
 # backup account, apart from the production account. The same modules as staging's, which goes through every step first.
 #
+# IN THE TEST PHASE (family-test-phase.tf; the owner's household alone, from 2026-12-31) the order is README.md's, step 11a, "The test phase": A without the owner's sign-in, C, then a practice, the rules and
+# one copy opened with a code, or by hand. B and the last rule come before the first other household. What follows is the whole order.
+#
 # OFF. IN THIS ORDER, after steps 1 and 2 of README.md, "Family production: switching it on, in order", each with the owner's yes:
 # A. ONE CHANGE: the owner's sign-in (family-owner-sign-in.tf, prod.enabled), the place, the store and the recovery key (family-recovery-key.tf, prod.enabled).
 #    They name each other, so they come together. None of it needs the key service: nobody can write a copy yet. The owner passes on the mail's link, which lasts two days.
@@ -76,7 +79,8 @@ module "family_restore_prod" {
   images = { for kind, image in { keys = local.family_production_restores.image } : kind =>
   image == null ? null : "${module.family_backup_account.account_id}.dkr.ecr.${local.family_primary_region}.amazonaws.com/family-prod-restore-${kind}@${image}" }
   endpoints_until      = local.family_production_restores.endpoints_until
-  person_principals    = local.family_owner_people.prod # nobody else: the module refuses a machine here
+  person_principals    = local.family_owner_people.prod != [] || !local.family_test_phase.prod.machine_approves ? local.family_owner_people.prod : [local.family_production_appliers.pinned_role_arn]
+  machine_starts       = local.family_test_phase.prod.machine_approves
   handout_function_arn = "arn:aws:lambda:${local.family_primary_region}:${module.family_backup_account.account_id}:function:family-prod-recovery-handout"
   records_bucket       = "family-prod-restore-records-${module.family_backup_account.account_id}"
   family_account_id    = module.family_prod_account.account_id

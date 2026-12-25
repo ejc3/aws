@@ -114,7 +114,7 @@ class HandOutTests(unittest.TestCase):
         (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@", "pair": "@PAIR@"}')
         settings = {**SETTINGS, "programs": {**PROGRAMS, "rehearsal": own}}
         self.enterContext(mock.patch.dict(SETTINGS, settings))
-        self.account.owner({"op": "accept", "program": "rehearsal", "definition": definition, "digest": DIGEST, "why": "ejc3/aws#1"}, NOW)
+        self.account.owner({"op": "accept", "program": "rehearsal", "definition": definition, "digest": DIGEST, "commit": "c0" * 20, "why": "ejc3/aws#1"}, NOW)
         return settings
 
     def test_a_rehearsal_takes_the_made_up_role_for_its_own_task(self):
@@ -389,6 +389,11 @@ class HandOutTests(unittest.TestCase):
         fresh = Account()
         fresh.accept(now=NOW - 3600)
         self.assertEqual(fresh.ask(fresh.approve())["status"], "refused")
+        self.assertIn("less than 24 hours ago", fresh.messages[-1])
+        # in the test phase it doesn't wait, and everything else is asked as before
+        now = {**SETTINGS, "trial_waits": 0}
+        self.assertEqual(fresh.ask(fresh.approve(), settings=now)["status"], "ok")
+        self.assertEqual(Account().ask("ABCDEFGH", settings=now)["status"], "none")
         later = Account()
         later.accept(now=NOW + 3600)
         self.assertEqual(later.ask(later.approve())["status"], "refused")

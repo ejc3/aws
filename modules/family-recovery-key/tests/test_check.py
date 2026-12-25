@@ -31,10 +31,10 @@ A_TASKS = {"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"
 # the restores' own roles, as modules/family-restore-tasks says them
 RESTORES = {f"family-stage-{role}": {"name": name, "seconds": seconds, "policy": json.dumps({"may": role}), "trust": json.dumps({"Statement": [A_TASKS]} if role == "restore-keys" else {"by": role})}
             for role, name, seconds in (("restore-keys", "restore", 3600), ("restore-database", "restore", 3600), ("restore-execution", "pull", 3600), ("restore-person", "start-and-attach", 14400))}
-GIVEN = json.dumps({"arn": KEY, "code_to": "message", "shows_code": "yes", "restores": {"rules": {"family-stage-restores": '{"Statement": [3]}'}, "roles": RESTORES}, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
+GIVEN = json.dumps({"arn": KEY, "code_to": "message", "trial_waits": "86400", "loosened": [], "shows_code": "yes", "restores": {"rules": {"family-stage-restores": '{"Statement": [3]}'}, "roles": RESTORES}, "code": {kind: CODE for kind in check.FUNCTIONS}, "public_key_pem": "x", "runner": "family-stage-restore-keys", "mail_sha256": hashlib.sha256(b"example@example.invalid").hexdigest(), "roles": {f"family-stage-{role}": {"trust": json.dumps({"by": role}), "policy": json.dumps({"may": role})} for role in check.ROLES}})
 HERE = "us-west-1:111122223333"
 TOLD = {
-    "ENVIRONMENT": "stage", "CODE_TO": "message", "SHOWS_CODE": "yes", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
+    "ENVIRONMENT": "stage", "CODE_TO": "message", "TRIAL_WAITS": "86400", "SHOWS_CODE": "yes", "ACCOUNT": "111122223333", "APPROVALS": "family-stage-recovery-approvals", "USES": "family-stage-recovery-uses", "RULES": "/family/family-stage-recovery/rules",
     "RESTORE_ROLE": f"{ROLES}family-stage-key-copies-restore", "LOG_GROUP": "/aws/lambda/family-stage-recovery-handout", "KEPT_DAYS": "365", "CLUSTER": f"arn:aws:ecs:{HERE}:cluster/family-stage-restores",
     "PRACTICE_ROLE": f"{ROLES}family-stage-recovery-practice",
     "READY": "/family/family-stage-recovery/ready", "SECRET": "family-stage-recovery/telegram", "TOPIC": f"arn:aws:sns:{HERE}:family-stage-restore-uses", "PROGRAMS": "{}", "PLACE": "{}", "KEY": "example", "EXPECTED": "off"}
@@ -391,6 +391,19 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 1, said)
         self.assertIn("approver:", said)
         self.assertIsNone(check.reviewed(json.dumps({**json.loads(GIVEN), "code_to": "x"}), "family-stage"))
+        # staging may be reviewed so, for practices without the owner, and production never
+        machine = json.dumps({**json.loads(GIVEN), "code_to": "machine"})
+        self.assertIsNotNone(check.reviewed(machine, "family-stage"))
+        self.assertIsNone(check.reviewed(machine.replace("family-stage", "family-prod"), "family-prod"))
+        self.assertIsNotNone(check.reviewed(GIVEN.replace("family-stage", "family-prod"), "family-prod"))
+
+    def test_a_trial_that_waits_shorter_than_reviewed_is_found(self):
+        for kind in ("approver", "handout"):
+            other = held(f"family-stage-recovery-{kind}", Environment={"Variables": {**{one: TOLD[one] for one in check.SETTINGS[kind]}, "TRIAL_WAITS": "0"}})
+            code, said = run(aws(of=f"family-stage-recovery-{kind}", get_function_configuration=other))
+            self.assertEqual(code, 1, said)
+            self.assertIn(f"{kind}:", said)
+        self.assertIsNone(check.reviewed(json.dumps({**json.loads(GIVEN), "trial_waits": "60"}), "family-stage"))
 
     def test_the_settings_are_the_modules(self):
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()

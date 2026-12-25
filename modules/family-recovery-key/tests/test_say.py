@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import types
 import unittest
 
@@ -239,7 +240,23 @@ class SayTests(unittest.TestCase):
         self.aws.opened(NOW + timedelta(minutes=10))
         self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=NOW + timedelta(hours=1))[0], 0)
         self.assertEqual(self.aws.read("opened"), {"v": 1, "environment": "stage", "account": "111122223333", "key": KEY["arn"], "opened": "2027-01-05T12:30:00Z",
-                                                   "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z", "program": "0" * 40})
+                                                   "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z", "program": "0" * 40, "loosened": []})
+
+    def test_what_is_still_looser_stands_in_the_statement(self):
+        self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10), False)
+        self.aws.opened(NOW + timedelta(minutes=10))
+        for loosened in (["a trial doesn't wait a day"], []):
+            self.assertEqual(self.aws.run("opened", "#1234", "r_1", text=json.dumps({"stage": {**KEY, "loosened": loosened}}), now=NOW + timedelta(hours=1))[0], 0)
+            self.assertEqual(self.aws.read("opened")["loosened"], loosened)
+        self.assertNotEqual(self.aws.run("opened", "#1234", "r_1", text=json.dumps({"stage": {name: value for name, value in KEY.items() if name != "loosened"}}), now=NOW + timedelta(hours=1))[0], 0)
+
+    def test_productions_is_read_by_the_name_that_terraform_gives_it(self):
+        named = re.findall(r"^    (\w+) = try\(merge\(module\.family_recovery_key_", (ROOT / "family-recovery-key.tf").read_text(), re.M)
+        self.assertEqual(named, ["stage", "prod"])
+        asked = []
+        say.main(["family-prod", "rules", "off"], json.dumps({"prod": KEY}), lambda key: asked.append(key) or {}, lambda: NOW)
+        self.assertEqual(asked, [KEY])
 
     def test_a_program_that_names_no_whole_version_is_said_as_none(self):
         self.aws.run("rules", "on")
