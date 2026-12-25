@@ -385,6 +385,11 @@ class EmailTests(unittest.TestCase):
         sender = block("family_production_sender = {", mail)
         for field in ("domain", "zone_id"):
             self.assertRegex(sender, rf"{field}\s+= try\(var\.family_production_sender\.{field}, local\.family_email_sender\.{field}\)")
+        # Neither below staging's domain nor above it, and only with its own zone.
+        variable = block('variable "family_production_sender"', mail)
+        self.assertIn('endswith(".${try(var.family_production_sender.domain, "")}", ".${local.family_email_sender.domain}")', variable)
+        self.assertIn('endswith(".${local.family_email_sender.domain}", ".${try(var.family_production_sender.domain, "")}")', variable)
+        self.assertIn('endswith(".${var.family_production_sender.domain}", ".${self.name}")', block('data "cloudflare_zone" "family_production_sender"', mail))
         # Staging owns the return address's records of the shared domain, and nobody those of another one.
         self.assertRegex(sender, r"manage_mail_from_dns\s+= var\.family_production_sender != null")
         # The identity and its DMARC record are of the same domain.
