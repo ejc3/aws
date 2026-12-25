@@ -125,12 +125,14 @@ class Together(unittest.TestCase):
         assert ran.returncode == 0, ran.stderr[-3000:]
 
     @classmethod
-    def set(cls, alerts=True, people=None, **changes):
+    def set(cls, alerts=True, people=None, stands=False, **changes):
         """The files as they stand, with some of production's settings changed: {"place": "true"}, and "sign_in.enabled" or "key.enabled" for the other two."""
         texts = {name: (ROOT / name).read_text() for name in PARTS}
         # Staging's key is on, and its store and place aren't in this plan.
         texts[PARTS[1]], n = re.subn(r"(?m)^(      enabled   = )true\b", r"\1false", texts[PARTS[1]])
         assert n == 1
+        for setting, off in {} if stands else {"copies": "false", "place": "false", "armed": "false", "key__enabled": "false", "key__practised": "null", "key__rules_on": "false", "top__family_production_copier": "null"}.items():
+            changes.setdefault(setting, off)  # each step is tried from off, whatever is on by now
         for setting, value in changes.items():
             where, name = setting.split("__") if "__" in setting else ("restores", setting)
             file, head = {"restores": (PARTS[0], r"^  family_production_restores = \{\n"), "key": (PARTS[1], r"^    prod = \{\n"), "sign_in": (PARTS[2], r"^    prod = \{\n"),
@@ -144,9 +146,9 @@ class Together(unittest.TestCase):
         text = REST if alerts else REST.replace("alerts                         = true", "alerts                         = false")
         (cls.here / "rest.tf").write_text(text if people is None else text.replace('{ family_restore_codes = "codes@example.com" }', people))
 
-    def plan(self, checks=(), alerts=True, people=None, **changes):
+    def plan(self, checks=(), alerts=True, people=None, stands=False, **changes):
         """What Terraform says, and whether it went through. It stops at the plan."""
-        self.set(alerts, people, **changes)
+        self.set(alerts, people, stands, **changes)
         (self.here / "tests/none.tftest.hcl").write_text(MOCK + 'run "it" {\n  command = plan\n' + "".join('  assert {\n    condition = %s\n    error_message = "no"\n  }\n' % c for c in checks) + "}\n")
         ran = subprocess.run(["terraform", "test", "-no-color", "-verbose"], cwd=self.here, capture_output=True, text=True, timeout=170)
         return ran.returncode == 0, ran.stdout + ran.stderr
@@ -161,6 +163,10 @@ class Together(unittest.TestCase):
     def added(self, text):
         made = set(re.findall(r"^\s+# (\S+) will be created$", text, re.M)) - self.STAND_INS
         return {one for one in made if "family_prod" not in one.split("[")[0] or not one.startswith("github_repository_environment")  or "restore_image" in one}  # those of the releases are there before
+
+    def test_what_stands_there_is_planned(self):
+        good, says = self.plan(stands=True)
+        self.assertTrue(good, says[-3000:])
 
     def test_off_nothing_is_there(self):
         good, says = self.plan()
