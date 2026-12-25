@@ -197,6 +197,13 @@ class Telling(unittest.TestCase):
         wide = entry("PUT", "access/apps/x", resource={"response": {"self_hosted_domains": ["*.example.com/path"]}})
         self.assertFalse(self.later(wide, where="Access"))
         self.assertFalse(self.later(entry("PUT", "access/apps/x"), where="Worker family-identity"))
+        for bad in ("@", "api.example.com:443/admin", "https://api.example.com:443/*",
+                    "api.example.com?foo=1", "api.example.com#frag", " api.example.com ",
+                    "/admin", "https://", "api.example.com/a//b"):
+            self.assertFalse(self.later(zone_entry("POST", "dns_records", name=bad)), bad)
+        for bad_domain in ("/admin", "https://", "api.example.com:443/path", "api.example.com?x=1"):
+            e = entry("PUT", "access/apps/x", resource={"request": {"domain": bad_domain}})
+            self.assertFalse(self.later(e, where="Access"), bad_domain)
 
 
 class Response(io.BytesIO):
@@ -468,6 +475,18 @@ class Terraform(unittest.TestCase):
         self.assertRegex(daily, r"period\s+= 3600\n\s+evaluation_periods\s+= 25\n\s+datapoints_to_alarm = 25\n")
         for alarm in (blind, errors, daily):
             self.assertRegex(alarm, r"alarm_actions\s+= local\.family_prod_change_watch_notify")
+
+    def test_secret_policy_precedes_token_value_and_lambda(self):
+        pol = resource("aws_secretsmanager_secret_policy", "family_prod_change_watch")
+        self.assertIn("block_public_policy = true", pol)
+        self.assertIn("secretsmanager:BatchGetSecretValue", pol)
+        ver = resource("aws_secretsmanager_secret_version", "family_prod_change_watch")
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.family_prod_change_watch]", ver)
+        fn = resource("aws_lambda_function", "family_prod_change_watch")
+        for dep in ("aws_secretsmanager_secret_policy.family_prod_change_watch",
+                    "aws_secretsmanager_secret_version.family_prod_change_watch",
+                    "aws_secretsmanager_secret_policy.alert_telegram"):
+            self.assertIn(dep, fn)
 
     def test_nothing_else_is_given_a_part_in_it(self):
         for path in [*ROOT.glob("*.tf"), *ROOT.glob("modules/**/*.tf")]:

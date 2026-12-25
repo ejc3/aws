@@ -210,15 +210,16 @@ resource "aws_secretsmanager_secret" "family_prod_change_watch" {
 }
 
 resource "aws_secretsmanager_secret_policy" "family_prod_change_watch" {
-  count      = local.family_prod_change_watch
-  secret_arn = aws_secretsmanager_secret.family_prod_change_watch[0].arn
+  count               = local.family_prod_change_watch
+  secret_arn          = aws_secretsmanager_secret.family_prod_change_watch[0].arn
+  block_public_policy = true
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "OnlyTheFunctionAndAdministrationRead"
       Effect    = "Deny"
       Principal = "*"
-      Action    = "secretsmanager:GetSecretValue"
+      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
       Resource  = aws_secretsmanager_secret.family_prod_change_watch[0].arn
       Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.family_prod_change_watch[0].arn]) } }
     }]
@@ -229,6 +230,9 @@ resource "aws_secretsmanager_secret_version" "family_prod_change_watch" {
   count         = local.family_prod_change_watch
   secret_id     = aws_secretsmanager_secret.family_prod_change_watch[0].id
   secret_string = cloudflare_account_token.family_prod_change_watch[0].value
+
+  # The access boundary exists before the first readable token value.
+  depends_on = [aws_secretsmanager_secret_policy.family_prod_change_watch]
 }
 
 resource "aws_dynamodb_table" "family_prod_change_watch" {
@@ -352,7 +356,13 @@ resource "aws_lambda_function" "family_prod_change_watch" {
       ADMIN_TOKEN_ID  = var.family_prod_change_watch_admin_token_id == null ? "" : var.family_prod_change_watch_admin_token_id
     }
   }
-  depends_on = [aws_iam_role_policy.family_prod_change_watch, aws_cloudwatch_log_group.family_prod_change_watch]
+  depends_on = [
+    aws_iam_role_policy.family_prod_change_watch,
+    aws_cloudwatch_log_group.family_prod_change_watch,
+    aws_secretsmanager_secret_policy.family_prod_change_watch,
+    aws_secretsmanager_secret_version.family_prod_change_watch,
+    aws_secretsmanager_secret_policy.alert_telegram,
+  ]
 }
 
 resource "aws_cloudwatch_event_rule" "family_prod_change_watch" {

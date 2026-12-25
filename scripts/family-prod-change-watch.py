@@ -200,12 +200,29 @@ def hostnames(entry, segments):
             values += body["self_hosted_domains"]
         if isinstance(body.get("destinations"), list):
             values += [d.get("uri") for d in body["destinations"] if isinstance(d, dict)]
-        found += [v.split("//")[-1].split("/")[0].lower().rstrip(".") for v in values if isinstance(v, str) and v]
+        found += [_normalize_host(v) for v in values if isinstance(v, str) and v.strip()]
     return found
+
+
+def _normalize_host(value):
+    v = value.strip()
+    if "://" in v:
+        v = v.split("://", 1)[1]
+    elif v.startswith("//"):
+        v = v[2:]
+    for sep in ("/", "?", "#"):
+        v = v.split(sep, 1)[0]
+    if v != "@" and "@" in v:
+        v = v.rsplit("@", 1)[1]
+    if not v.startswith("[") and ":" in v:
+        v = v.split(":", 1)[0]
+    return v.strip().lower().rstrip(".")
 
 
 def touches(name, host):
     """Whether a name that an entry shows, with its zone or without, is production's `host`, under it or above it."""
+    if not name or name == "@":
+        return True
     labels = host.split(".")
     # Under: ends with the host's first label, or first two, and so on. A host of two labels is a zone's own name, which
     # every name in the zone is under: it covers only itself.
