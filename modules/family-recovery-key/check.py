@@ -4,6 +4,8 @@ It asks for one harmless change that its own rights allow and the rules refuse: 
 already kept. If AWS refuses because of an organization rule, the rules are on. It also reads the statement that the functions go by, and looks
 in the tables for entries that no function could have written yet.
 
+And while the rules are on, it looks when a copy was last opened. After eight days without one it says so, and then daily.
+
 It knows one rule of the two: the account's. The one on the key itself can't be tried from in here, since the account's refuses first; that
 one of them was taken off is told by family-watch.tf.
 
@@ -20,6 +22,9 @@ import json
 import os
 
 SLACK = 60  # seconds that two of AWS's clocks may be apart
+HOUR = 3600
+DAY = 24 * HOUR
+OPENED_EVERY = 8 * DAY  # a copy is opened each week, and this is a day more
 
 
 def at(text):
@@ -58,6 +63,35 @@ def rules_hold(logs, settings):
             return True
         raise RuntimeError(f"the change was refused for another reason ({code_of(error) or type(error).__name__})") from None
     return False
+
+
+def last_opened(ssm, settings, now):
+    """When this key last opened a copy, by the statement that scripts/family-recovery-key-say.py makes from AWS's own record. With none, or one that is about
+    something else, doesn't read, is from before the rules or from a time still to come, it is since when the rules are on. So a wrong one never quiets this for longer."""
+    since = at(json.loads(ssm.get_parameter(Name=settings["RULES"])["Parameter"]["Value"])["since"])
+    try:
+        said = json.loads(ssm.get_parameter(Name=settings["READY"])["Parameter"]["Value"])
+    except ValueError:
+        return since
+    except Exception as error:
+        if code_of(error) == "ParameterNotFound":
+            return since
+        raise
+    try:
+        ours = (said["v"], said["environment"], said["account"], said["key"]) == (1, settings["ENVIRONMENT"], settings["ACCOUNT"], settings["KEY"])
+        opened = at(said["opened"])
+    except (KeyError, TypeError, ValueError):
+        return since
+    return opened if ours and since < opened <= now + SLACK else since
+
+
+def unopened(ssm, settings, now):
+    """Told in the first two looks after eight days without an opening, and then in two each day: a copy that can't be opened shows only when somebody opens
+    one, and the last good one is deleted after 11 days."""
+    late = now - last_opened(ssm, settings, now) - OPENED_EVERY
+    if late < 0 or late % DAY >= 2 * HOUR + 5 * SLACK:  # two looks a day, so that one may fail
+        return []
+    return [f"no copy of the keys was opened for {int((late + OPENED_EVERY) // DAY)} days"]
 
 
 def take_back(ssm, settings):
@@ -130,6 +164,11 @@ def look(clients, settings, now):
             take_back(clients["ssm"], settings)
     except Exception as error:
         found.append(f"the release checks may still read that all is well ({code_of(error) or type(error).__name__})")
+    try:
+        if says == "on":  # before that only made-up copies are opened
+            found += unopened(clients["ssm"], settings, now)
+    except Exception as error:
+        found.append(f"when a copy was last opened can't be told ({code_of(error) or type(error).__name__})")
     try:
         odd = strangers(clients["dynamodb"], settings, now + SLACK)
         if odd:
