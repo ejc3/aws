@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import pty
 import re
 import subprocess
 import tempfile
@@ -328,6 +330,86 @@ class LookTests(unittest.TestCase):
             self.assertNotIn("u2f", out.getvalue())
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual([look.main(wrong, (account, None)) for wrong in ([], ["before"], ["before", "null"], ["before", "{"])], [2] * 4)
+
+
+class TheOwnersWindow(unittest.TestCase):
+    """scripts/family-approve.sh in a real terminal, with a stand-in for the aws command."""
+
+    TASK = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task/family-stage-restores/" + "0123456789abcdef" * 2
+    LINE = ("rehearsal", "rehearsal", "r-2027", "5", TASK)
+
+    def window(self, line, typed="yes", answers='{"sent": true}', does="approve"):
+        """What the owner sees, and what the function was asked."""
+        with tempfile.TemporaryDirectory(prefix="family-approve-") as tmp:
+            Path(tmp, "aws").write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$HERE/asked"\ncat "$HERE/answer" > /dev/fd/3\necho "{}"\n')
+            Path(tmp, "aws").chmod(0o755)
+            Path(tmp, "answer").write_text(answers)
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.environ.update(HERE=tmp, PATH=f"{tmp}:{os.environ['PATH']}")
+                os.execvp("bash", ["bash", "-c", f'. "$0"; {does} "$@"', str(ROOT / "scripts/family-approve.sh"), *line])
+            seen = b""
+            try:
+                while True:
+                    seen += os.read(terminal, 4096)
+                    if typed is not None and seen.endswith(b"to stop: "):
+                        os.write(terminal, typed.encode() + b"\n")
+                        typed = None
+            except OSError:  # Linux says so when the window is gone
+                pass
+            os.waitpid(pid, 0)
+            os.close(terminal)
+            asked = Path(tmp, "asked")
+            return seen.decode().replace("\r", ""), asked.read_text().split("\n") if asked.exists() else None
+
+    def test_it_shows_what_is_approved_and_waits_for_a_yes(self):
+        seen, asked = self.window(self.LINE)
+        for words in ("the MADE-UP test directory, a rehearsal", "restore      r-2027\n", "pair number  5\n", "its end      abcdef\n", "GOOD. It was approved.\nIf no code is shown here, it is in the message to your phone."):
+            self.assertIn(words, seen)
+        self.assertEqual(asked[asked.index("--function-name") + 1], "family-stage-recovery-approver")
+        self.assertEqual(json.loads(asked[asked.index("--payload") + 1]), {"op": "approve", "task": self.TASK, "purpose": "rehearsal", "restore": "r-2027", "environment": "rehearsal", "pair": 5})
+        for typed in ("no", "", "YES", "y", "yes please"):
+            seen, asked = self.window(self.LINE, typed)
+            self.assertIn("Stopped. Nothing was approved.", seen, typed)
+            self.assertIsNone(asked, typed)
+
+    def test_a_real_one_says_so_and_goes_to_productions_function(self):
+        seen, asked = self.window(("production", "restore", *self.LINE[2:]), answers='{"sent": true, "code": "ABCD2345"}')
+        self.assertIn("You approve: a REAL restore of Family\n", seen)
+        self.assertIn("CODE: ABCD2345", seen)
+        self.assertIn("family-prod-recovery-approver", asked)
+
+    def test_whatever_isnt_a_yes_from_the_function_is_no_approval(self):
+        for answers in ('{"errorMessage": "this program is not accepted, or was withdrawn", "errorType": "Refused"}', "", '{"sent": false}'):
+            seen, _ = self.window(self.LINE, answers=answers)
+            self.assertIn("NOT DONE.", seen, answers)
+            self.assertNotIn("GOOD", seen)
+
+    def test_the_answers_are_the_functions_own(self):
+        """What the stand-in says here is what modules/family-recovery-key/approver.py returns."""
+        text = (ROOT / "modules/family-recovery-key/approver.py").read_text()
+        self.assertIn('return {"done": entry}', text)
+        self.assertIn('return {"sent": True', text)
+
+    def test_a_program_is_accepted_the_same_way(self):
+        definition, digest = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task-definition/family-prod-restore-keys:7", "sha256:" + "0123456789abcdef" * 4
+        line = ("production", "runner", definition, digest, "ejc3/aws#1 the one that knows the real key")
+        seen, asked = self.window(line, does="accept", answers=json.dumps({"done": "accepted"}))
+        for words in ("You accept: the program that restores Family's keys, in production\n", "version        7\n", "checksum ends  abcdef\n", "GOOD. It was accepted.\n"):
+            self.assertIn(words, seen)
+        self.assertEqual(json.loads(asked[asked.index("--payload") + 1]), {"op": "accept", "program": "runner", "definition": definition, "digest": digest, "why": line[4]})
+        self.assertIsNone(self.window(line, "no", does="accept")[1])
+        for wrong in (line[:4], ("x", *line[1:]), (line[0], "x", *line[2:]), (*line[:2], definition.rsplit(":", 1)[0], *line[3:]), (*line[:3], digest[:-1], line[4]), (*line[:4], 'a","op":"approve'), (*line[:4], "a\nb")):
+            seen, asked = self.window(wrong, does="accept")
+            self.assertIn("STOP:", seen, wrong)
+            self.assertIsNone(asked, wrong)
+
+    def test_a_line_that_does_not_read_asks_nobody(self):
+        for wrong in (self.LINE[:4], (*self.LINE, "more"), ("staging", *self.LINE[1:]), (self.LINE[0], "real", *self.LINE[2:]), (*self.LINE[:2], 'x","op":"accept', *self.LINE[3:]),
+                      (*self.LINE[:3], "5, 6", self.TASK), (*self.LINE[:4], self.TASK + '"'), (*self.LINE[:4], "x\n" + self.TASK), (*self.LINE[:2], "r1\nr2", *self.LINE[3:])):
+            seen, asked = self.window(wrong)
+            self.assertIn("STOP:", seen, wrong)
+            self.assertIsNone(asked, wrong)
 
 
 class WiringTests(unittest.TestCase):
