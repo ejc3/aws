@@ -67,6 +67,11 @@ module "family_key_copies_prod" {
   depends_on      = [module.family_backup_account, aws_organizations_organization.security]
 }
 
+output "family_key_copies_prod" {
+  description = "What production's identity service is configured with for the copies of its keys (no credentials). The role is null until the service can sign in."
+  value       = try(module.family_key_copies_prod["prod"].copies, null)
+}
+
 module "family_restore_prod" {
   for_each  = { for env, on in { prod = local.family_production_restores.place } : env => env if on }
   source    = "./modules/family-restore-tasks"
