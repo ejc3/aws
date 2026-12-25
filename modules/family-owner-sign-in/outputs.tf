@@ -7,7 +7,7 @@ output "people" {
 output "expected" {
   value = {
     account = var.account_id
-    users   = { for who, name in local.names : name => { keys = var.keys[who], count = var.how_many[who], meant = who == "everyday" && var.name != "family-stage" ? 2 : 1, policy = local.user_policy } }
+    users   = { for who, name in local.names : name => { keys = var.keys[who], count = var.how_many[who], uncertified = [for key in var.keys[who] : key if contains(var.uncertified, key)], meant = who == "everyday" && var.name != "family-stage" ? 2 : 1, policy = local.user_policy } }
     rules = {
       (var.guardrails.name)                = { target = var.guardrails.target, content = var.guardrails.content }
       (aws_organizations_policy.rule.name) = { target = var.account_id, content = local.rule }

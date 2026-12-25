@@ -18,6 +18,13 @@
 #    rule comes off and it begins anew. And the three roles once more: choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
 #    61 minutes after the sign-in a role can't be chosen any more.
 #
+# IF AWS REFUSES A NEW KEY because the FIDO Alliance's list has no level for it yet (quite new firmware, say). AWS asks that list once, at the registration, and never again.
+# First: another model, or the same one some days later. That loses nothing. If it can't wait, and the maker's page names level 2:
+#   a. The owner says so. A reviewed change sets any_level = true. For that hour the account would also take a passkey that a browser keeps; an app's code stays refused.
+#   b. The owner registers the key and chooses "security key" in the browser. The check of step 3 names it as one without a level, with its SHA-256.
+#   c. The next change sets any_level = false and puts that SHA-256 into uncertified, beside keys. The last rule goes on only after that.
+# What is lost: for that one key AWS doesn't vouch that it's hardware. The owner does, who has it in the hand and signs in with it on a device it never touched before.
+#
 # IF THE RULE IS TAKEN OFF BY HAND, every plan stops until it's back: an apply never puts it back while the owner may be mending. So the owner can take it off alone,
 # in the management account, when the jumpbox is down or not trusted, mend, and put it back. Never delete the user itself: the roles are tied to that very user. Until a
 # reviewed change has the new key's SHA-256 in keys, the daily look tells of it.
@@ -35,8 +42,11 @@ locals {
       # How many hardware keys each sign-in has. The check and the daily look want exactly that. A stolen key: one less here until the new one is there.
       how_many = { everyday = 1 }
       keys     = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
-      rule_on  = false
-      attach   = false # true in the change that sets rule_on, and false again in the next
+      # Only for a key that AWS knows no level for: see below.
+      any_level   = false
+      uncertified = []
+      rule_on     = false
+      attach      = false # true in the change that sets rule_on, and false again in the next
     }
   }
   # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
@@ -60,6 +70,7 @@ module "family_owner_sign_in_stage" {
   how_many              = each.value.how_many
   rule_on               = each.value.rule_on
   attach                = each.value.attach
+  uncertified           = each.value.uncertified
   guardrails            = module.family_account.guardrails
   depends_on            = [module.family_account, aws_organizations_organization.security] # the account's rule admits the user's name first
 }

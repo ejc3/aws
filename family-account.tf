@@ -53,7 +53,8 @@ module "family_account" {
   # rehearsal, its own second table (family-rehearsal.tf).
   second_region_tables = { region = local.family_recovery_region, names = concat(["family-stage-key-locks"], local.family_rehearsal_tables) }
   # The owner's own sign-in for a restore (family-owner-sign-in.tf), while it's enabled.
-  person_users = local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []
+  person_users             = local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []
+  person_keys_of_any_level = local.family_owner_sign_in.stage.any_level
   appliers = {
     pinned_role_arn      = aws_iam_role.dev_server.arn
     applier_instance_arn = local.constellation_applier_instance_arn

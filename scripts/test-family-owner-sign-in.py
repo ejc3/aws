@@ -55,12 +55,12 @@ def terraform(body, inputs, expression):
     return json.loads(json.loads(out.stdout.strip()))
 
 
-def render():
+def render(any_level=False):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-owner-sign-in/policies.tf").read_text(), re.M | re.S)[1]
     r = terraform(body, {"name": "family-stage", "account_id": ACCOUNT, "management_account_id": "444455556666", "roles": ROLES, "keys": {"everyday": [], "spare": []}}, "jsonencode({ user = jsondecode(local.user_policy), rule = jsondecode(local.rule), mend_trust = jsondecode(local.mend_trust), mend = jsondecode(local.mend_policy), size = length(local.rule) })")
     # the account's basic limits, as they are once these users are named
     limits = re.search(r'resource "aws_organizations_policy" "guardrails" \{.*?content = (jsonencode\(.*?\n  \}\))', (ROOT / "modules/app-account/account.tf").read_text(), re.S)[1]
-    inputs = {"person_users": ["family-stage-owner", "family-stage-owner-spare"], "global_actions": ["iam:*", "sts:*", "organizations:*"], "second_region_tables": None, "region": "us-west-1"}
+    inputs = {"person_users": ["family-stage-owner", "family-stage-owner-spare"], "global_actions": ["iam:*", "sts:*", "organizations:*"], "second_region_tables": None, "region": "us-west-1", "person_keys_of_any_level": any_level}
     r["registration"] = terraform('  allowed_regions = ["us-west-1"]\n  bucket_regions = ["us-west-1"]\n  second_region = "none"\n  limits = ' + limits + "\n", inputs, "local.limits")
     return r
 
@@ -120,10 +120,13 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Create"}), "NoGrant")  # its first half, before the key is known
         for level in ("L2", "L2plus", "L3"):
             self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate", "iam:FIDO-certification": level}), "NoGrant")
-        for level in ("L1", "L1plus"):  # what Windows Hello has, without any hardware
+        for level in ("L1", "L1plus"):  # which doesn't say that it's hardware
             self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate", "iam:FIDO-certification": level}), "Deny")
         self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate"}), "Deny")  # a passkey that a browser keeps
         self.assertEqual(registering(), "Deny")  # a code from an app
+        opened = render(any_level=True)["registration"]  # for a key that AWS knows no level for
+        any_key = lambda **extra: decide(opened, ADMIN, "iam:EnableMFADevice", resource=OWNER, extra=extra)
+        self.assertEqual([any_key(**{"iam:RegisterSecurityKey": "Activate"}), any_key(), decide(opened, ADMIN, "iam:CreateVirtualMFADevice", resource="*")], ["NoGrant", "Deny", "Deny"])
         self.assertEqual(decide(self.r["registration"], ADMIN, "iam:CreateVirtualMFADevice", resource="*"), "Deny")
         for action in ("CreateAccessKey", "CreateServiceSpecificCredential", "UploadSSHPublicKey", "UploadSigningCertificate"):
             self.assertEqual(decide(self.r["registration"], ADMIN, f"iam:{action}", resource=OWNER), "Deny")
@@ -202,7 +205,7 @@ class Account:
 
     def expected(self, known=True):
         return {"account": ACCOUNT, "roles": ROLES, "mend": {"role": "family-stage-owner-mend", "trust": json.dumps(self.r["mend_trust"]), "policy": json.dumps(self.r["mend"])}, "rules": {name: {"target": self.ON[name], "content": json.dumps(text)} for name, text in (("family-guardrails", self.r["registration"]), ("family-stage-owner-sign-in", self.r["rule"]))},
-                "users": {name: {"keys": [look.hashed(key) for key in keys] if known else [], "count": len(keys), "meant": len(keys), "policy": json.dumps(self.r["user"])} for name, keys in self.KEYS.items()}}
+                "users": {name: {"keys": [look.hashed(key) for key in keys] if known else [], "count": len(keys), "meant": len(keys), "uncertified": [], "policy": json.dumps(self.r["user"])} for name, keys in self.KEYS.items()}}
 
     def __getattr__(self, call):
         plain = {
@@ -255,6 +258,19 @@ class LookTests(unittest.TestCase):
             for before in (False, True):
                 self.assertTrue(any(words in one for one in self.found(before, **change)), (words, before))
 
+    def test_a_key_without_a_level_is_named_and_excused_only_by_its_own_name(self):
+        account = Account(self.r, self.trusts)
+        account.change = {"get_mfa_device": lambda SerialNumber, UserName: {"Certifications": {} if SerialNumber.endswith("two-Y") else {"FIDO": "L2"}}}
+        key = look.hashed(Account.KEYS["family-stage-owner"][1])
+        for before in (True, False):
+            found, = look.look(account, account, account.expected(not before), before)[0]
+            self.assertIn(key, found)
+        expected = account.expected()
+        expected["users"]["family-stage-owner"]["uncertified"] = [key]
+        self.assertEqual(look.look(account, account, expected)[0], [])
+        account.change = {"get_mfa_device": lambda **_: {}}
+        self.assertEqual(len(look.look(account, account, expected)[0]), 2)  # the others aren't excused with it
+
     def test_one_key_less_is_told_daily_and_does_not_keep_the_rule_off(self):
         account = Account(self.r, self.trusts)
         for known, said in ((True, 1), (False, 0)):
@@ -302,7 +318,7 @@ class LookTests(unittest.TestCase):
 class WiringTests(unittest.TestCase):
     def test_it_is_off_and_the_account_admits_only_these_names(self):
         text, account = (ROOT / "family-owner-sign-in.tf").read_text(), (ROOT / "family-account.tf").read_text()
-        self.assertRegex(text, r"stage = \{\n\s+enabled\s+= false\n\s+#.*\n\s+how_many\s+= \{ everyday = 1 \}\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+rule_on\s+= false\n\s+attach\s+= false")
+        self.assertRegex(text, r"stage = \{\n\s+enabled\s+= false\n\s+#.*\n\s+how_many\s+= \{ everyday = 1 \}\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+#.*\n\s+any_level\s+= false\n\s+uncertified = \[\]\n\s+rule_on\s+= false\n\s+attach\s+= false")
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
 
     def test_what_tells_the_owner_knows_the_name(self):

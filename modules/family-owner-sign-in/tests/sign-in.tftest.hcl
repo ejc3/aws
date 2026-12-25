@@ -164,3 +164,19 @@ run "and_nothing_is_said_while_it_is_there" {
     error_message = "The rule is on."
   }
 }
+
+run "the_rule_waits_while_any_key_is_taken" {
+  command = plan
+  variables {
+    rule_on    = true
+    attach     = true
+    guardrails = { target = "ou-example", name = "example-guardrails", content = "NoCodeFromAnApp NorIsOneMade DenyAccessKeys" }
+  }
+  expect_failures = [aws_organizations_policy_attachment.rule]
+}
+
+run "only_a_key_that_is_there_is_excused" {
+  command = plan
+  variables { uncertified = ["9999999999999999999999999999999999999999999999999999999999999999"] }
+  expect_failures = [var.uncertified]
+}
