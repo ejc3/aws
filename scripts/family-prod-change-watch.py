@@ -200,6 +200,16 @@ def hostnames(entry, segments):
     return found
 
 
+def touches(name, host):
+    """Whether a name that an entry shows, with its zone or without, is production's `host`, under it or above it."""
+    labels = host.split(".")
+    # Under: ends with the host's first label, or first two, and so on. A host of two labels is a zone's own name, which
+    # every name in the zone is under: it covers only itself.
+    under = len(labels) > 2 and any(name.endswith("." + ".".join(labels[:n])) for n in range(1, len(labels) + 1))
+    # The same or above: a run of the host's own labels. A name with "*" covers others.
+    return under or f".{name}." in f".{host}." or fnmatch.fnmatchcase(host, name)
+
+
 def not_productions(entry, area, prod):
     """Whether a change in the zone or in Access shows that it is not production's. When it does not show, it is taken
     to be. `prod` has production's hostnames, and the ids of its Access applications, policies and groups."""
@@ -210,10 +220,7 @@ def not_productions(entry, area, prod):
         shown = hostnames(entry, segments)
     except (AttributeError, TypeError, ValueError):
         return False
-    # A name is production's when it is one of production's, is under one or has one under it. A record's name may be
-    # given without its zone, and a name with "*" covers others.
-    if any(h == p or h.endswith("." + p) or p.endswith("." + h) or fnmatch.fnmatchcase(p, h) or p.startswith(h + ".")
-           for h in shown for p in prod["hosts"]):
+    if any(touches(h, p) for h in shown for p in prod["hosts"]):
         return False
     another_name = bool(shown and prod["hosts"])
     if "access" in segments:

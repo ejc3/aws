@@ -160,6 +160,18 @@ class Telling(unittest.TestCase):
         self.assertTrue(made("other.example.com"), "beside")
         self.assertTrue(made("otherapi.example.com"), "beside")
 
+    def test_names_with_and_without_their_zone(self):
+        def made(name, *more):
+            prod = {**PROD, "hosts": {"api.example.com", *more}}
+            return self.later(zone_entry("POST", "dns_records", name=name), prod)
+        for name in ("_acme-challenge.api", "x.api", "x.api.example", "x.api.example.com", "api", "api.example",
+                     "api.example.com", "example.com"):
+            self.assertFalse(made(name), name)
+            self.assertFalse(made(name, "example.com"), name)
+        for name in ("preview", "preview.example.com", "pi.example.com", "otherapi", "_acme-challenge.preview", "api.other.com"):
+            self.assertTrue(made(name), name)
+            self.assertTrue(made(name, "example.com"), name)
+
     def test_a_change_to_an_application_waits_only_with_another_name(self):
         def app(method, **body):
             return self.later(entry(method, "access/apps/x", resource={"request": body} if body else {}), where="Access")

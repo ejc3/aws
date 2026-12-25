@@ -21,8 +21,8 @@
 # it is not production's. It shows that when it is about an Access application, policy or group that is not in the lists of
 # production's (given that list has any), or it makes a DNS record, route or application for a name that is none of
 # production's. A change to an application that stays (not its deletion) must also show such a name. A name is production's
-# when it is one of family_prod_change_watch_hostnames, is under one or has one under it. Those that wait go once a day in
-# one mail, by number and kind. What does not show either way is told at once.
+# when it is one of family_prod_change_watch_hostnames, is under one or above one, with its zone or without (a hostname
+# that is a zone's own name covers no name under it). Those that wait go once a day in one mail, by number and kind. What does not show either way is told at once.
 #
 # HOW: two functions in the main account, one for the last hour every 5 minutes and one for the last 48 hours once a day.
 # Each entry is told once: mail to the function's own topic (to the address of production's other alarms), Telegram with
@@ -62,6 +62,8 @@
 #      -var 'family_prod_change_watch_release_tokens={"family-identity-stage":"<the staging deploy token's id>"}': nothing
 #      is told. A call of the release's that is told belongs in RELEASE_CALLS.
 #  11. The request body: see that the entry for a changed Access application has it, with the application's names.
+#  12. A certificate ordered for a production name through Cloudflare (a certificate pack, a custom hostname) is told at
+#      once.
 # On the day it is switched on: compare the lists of production's applications, policies and groups with what Cloudflare
 # shows, and set the variables for any that are missing.
 # Then once in production: an Access or DNS change applied from the jumpbox is told.
