@@ -469,7 +469,8 @@ class LoaderTests(unittest.TestCase):
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     LIGHTS_MCP = {**{k: v for k, v in FAMILY_MCP.items() if k.startswith("ACCESS_")},
-                  "LIGHTS_SITE": "https://site.example", "LIGHTS_SERVICE_SECRET": "test-lights-service-0123"}
+                  "LIGHTS_SITE": "https://site.example", "LIGHTS_SERVICE_SECRET": "test-lights-service-0123",
+                  "APPLE_SERVICES_ID": "app.example.web"}
 
     def test_lights_mcp_loads_its_own_container_alone_and_refuses_a_missing_name(self):
         r, out = self.run_loader("lights-mcp", stage_json=json.dumps(self.LIGHTS_MCP), managed_json=None)
@@ -482,12 +483,15 @@ class LoaderTests(unittest.TestCase):
             self.assertNotIn(secret, out)
             self.assertNotIn(secret, self.log.read_text())
         self.log.unlink()
-        self.assertEqual(len(self.LIGHTS_MCP), 8)
+        self.assertEqual(len(self.LIGHTS_MCP), 9)
         for name in sorted(self.LIGHTS_MCP):
             partial = {k: v for k, v in self.LIGHTS_MCP.items() if k != name}
             r, out = self.run_loader("lights-mcp", stage_json=json.dumps(partial), managed_json=None)
             self.assertNotEqual(r.returncode, 0, name)
             self.assertIn("missing required names: " + name, out)
+        r, out = self.run_loader("lights-mcp", stage_json=json.dumps({**self.LIGHTS_MCP, "APPLE_TEST_ISSUER": "http://127.0.0.1:1"}), managed_json=None)
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("must not hold APPLE_TEST_ISSUER", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_other_sites_never_assume_a_role(self):

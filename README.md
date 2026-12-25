@@ -750,7 +750,7 @@ agents can use the staging site as the person who connects them.
    in dolphin-labs' main-only `cloudflare-deploy` environment, and `workers-stage/lights-mcp` (administration only, every
    value Terraform's). Nothing is routable.
 2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false. Then
-   run `scripts/workers-stage-secrets.sh lights-mcp`. It refuses the load unless all eight names are present.
+   run `scripts/workers-stage-secrets.sh lights-mcp`. It refuses the load unless all nine names are present.
 3. Check the OAuth gate before routing: the application's only policy is `cc_games_allowed`, and a browser signed in
    outside the allowlist is refused at the application's authorization URL.
 4. **`lights_mcp_stage_routed = true`**, apply. The hostname `lights-mcp-stage.dolphin-labs.dev` goes to the Worker, then an
@@ -761,6 +761,12 @@ agents can use the staging site as the person who connects them.
 
 Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the site's "Connect an Agent" lists the
 houses of the person who signed in and no other.
+
+**Sign in with Apple** (`APPLE_SERVICES_ID`, public): the Worker offers it beside the email sign-in once the name is loaded and
+`/healthz` says `appleSignIn: on`. The allowlist does not cover it: any Apple Account may sign in, to an account of its own, as in
+the app. The Services ID is kept by hand in the Apple developer portal: Sign in with Apple on, the Lights App ID as its primary, and
+`https://<agent server>/callback/apple` as a return URL for each server. To withdraw it, `wrangler secret delete APPLE_SERVICES_ID
+--name lights-mcp-stage`, then take the name out here.
 
 To withdraw it, take the address off the site first, once no site deploy is running: `wrangler secret delete
 LIGHTS_MCP_URL --name lights-stage`, with the wrangler version, account id and token that `scripts/workers-stage-secrets.sh` uses
