@@ -2259,7 +2259,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
   5. **The alarms on each use of the key** come with A, so they're on from the first copy.
 
   The copies from before the rules end by themselves on day 11.
-- **The plan of A:** 162 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
+- **The plan of A:** 167 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
   Family's accounts learn of the new parts. **Of C:** 3 to add, the service's sign-in and its one role with its policy.
 - **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
 - **Until C no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
@@ -2279,6 +2279,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
   **One that is accepted stops E.** Write down for each which policy AWS's message names. Only a service control policy or a resource control policy shows that the organization's rule refused. The key's own policy refuses
   some of these as well, and its roles' policies too. Where the message names one of those, or none, that try shows only that; then the organization's rule goes by staging's proof with the same text, and by the check
   that compares what is attached. Staging opens a copy locked by hand here; production doesn't, since that needs an image for one opening. If a module changes after staging proved it, staging comes first again.
+- **Production's release reads for itself whether a copy was opened** (`family-recovery-key-ready.tf`): one workflow, in the environment `family-identity-prod-look`, which has no deploy token. It opens the address to nobody without it.
 - **Nobody real signs in before that,** the owner's own household neither. In F the newest set has to be opened whole.
 - **If that first opening fails:** nobody is affected. The service stops writing, its copies end by themselves after 11 days, and it's mended, or gets a new key, in a reviewed change. Nobody is let in before one was opened, however small it looks.
 - **Cost:** $12 from A on.
