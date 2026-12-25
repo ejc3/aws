@@ -219,7 +219,7 @@ resource "aws_secretsmanager_secret_policy" "macbook_ssh_access_nextjs_ejc3" {
 
 resource "aws_iam_role_policy" "dev_server_macbook_ssh" {
   # Only while fcvm-arm exists: the grant names its instance.
-  count = var.enable_firecracker_instance ? 1 : 0
+  count = local.fcvm_arm_enabled ? 1 : 0
   name  = "read-macbook-ssh"
   role  = aws_iam_role.dev_server.id
   policy = jsonencode({
