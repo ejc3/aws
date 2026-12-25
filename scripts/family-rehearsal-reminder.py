@@ -3,12 +3,15 @@
 It looks at the one public document that the rehearsal's directory answers with for as long as it is there, and is told by Terraform
 how much of the AWS side is. From that day on it names what is left, daily, until nothing is. It deletes nothing.
 
+And when AWS's budget says that it costs more than it should, it tells the owner that in a sentence that says what to do.
+
 "Gone" has to be seen: the zone's login answers for an address that nobody has. Every other answer, or none, is told as not known.
 """
 
 from datetime import date, datetime, timezone
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -63,13 +66,26 @@ def message(until, today, aws_side, seen, host):
             "This comes daily until it is gone.")
 
 
-def handler(_event, _context, now=None, asked=ask, publish=None):
+def costly(said):
+    """What to tell the owner when the budget speaks. Its text is AWS's own: without a sum to be read from it, the message goes all the same."""
+    found = re.search(r"Alert Threshold: > \$(\d{1,4})(?:\.\d\d)?\b", said)
+    return (f"The trial copy for Family's restore has cost more than {'$' + found[1] if found else 'planned'} this month. About $4 in all was planned.\n"
+            "It is only a test with made-up households: nothing of yours is in it, and nobody misses it.\n"
+            "Answer us \"take it down\", and we do that. If nobody answers you, give a new Claude session this: "
+            "\"Take down Family's trial copy. The order is at the top of family-rehearsal.tf in ejc3/aws.\"")
+
+
+def handler(event, _context, now=None, asked=ask, publish=None):
+    if publish is None:
+        import boto3
+        publish = boto3.client("sns").publish
+    spoken = [record["Sns"].get("Message") or "" for record in (event or {}).get("Records", []) if "Sns" in record]
+    if spoken:
+        publish(TopicArn=os.environ["TOPIC"], Subject="Family's trial copy costs more than planned", Message=costly(spoken[0]))
+        return
     today = (now or datetime.now(timezone.utc)).date()
     seen = directory(os.environ["HOST"], asked)
     text = message(date.fromisoformat(os.environ["UNTIL"]), today, os.environ["AWS_SIDE"], seen, os.environ["HOST"])
     print(json.dumps({"directory": seen, "aws": os.environ["AWS_SIDE"], "told": bool(text)}))
     if text:
-        if publish is None:
-            import boto3
-            publish = boto3.client("sns").publish
         publish(TopicArn=os.environ["TOPIC"], Subject="Family's trial copy is still there", Message=text)

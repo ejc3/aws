@@ -227,6 +227,14 @@ class ReminderTests(unittest.TestCase):
                        (302, "https://elsewhere.example.com/", b""), (302, "https://example.cloudflareaccess.com/cdn-cgi/access/login/other.example.com", b"")):
             self.assertIn("gave no clear answer", self.run_on("2027-01-27T17:00", "none", answer) or "nothing was said", answer)
 
+    def test_when_it_costs_too_much_the_owner_is_told_what_to_do(self):
+        for said, amount in (("...\nBudgeted Amount: $10.00\nAlert Type: ACTUAL\nAlert Threshold: > $5.00\nACTUAL Amount: $5.07\n", "more than $5 this"), ("Alert Threshold: > $10.00", "more than $10 this"), ("another text", "more than planned this"), ("", "more than planned this")):
+            sent = []
+            with mock.patch.dict(os.environ, {"TOPIC": "arn:made-up"}):
+                reminder.handler({"Records": [{"Sns": {"Message": said}}]}, None, publish=lambda **asked: sent.append(asked))
+            self.assertIn(amount, sent[0]["Message"])
+            self.assertIn("Answer us \"take it down\"", sent[0]["Message"])
+
     def test_a_message_that_cannot_be_sent_fails_the_run(self):
         def no(**_):
             raise RuntimeError("no")
