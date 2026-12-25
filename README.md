@@ -779,6 +779,39 @@ The first switch stays on once the Worker is bound to the KV namespace (`prevent
 `terraform apply -replace=random_password.constellation_lights_service`, then load `lights`, `lights-mcp` and
 `constellation-mcp` with `scripts/workers-stage-secrets.sh`, one after the other.
 
+### Lights production MCP
+
+`lights-mcp-prod.tf` prepares the same server for the production site: the Worker `lights-mcp-prod` (dolphin-labs `apps/lights/mcp`,
+`env.production`), at `lights-mcp.dolphin-labs.dev` once it is routed. Its sign-in, OAuth storage and shared secret are its own, never
+staging's.
+
+**Who can sign in** is whoever the production site's page admits: the family allowlist (`cc_games_allowed`) until the public launch, and
+anyone who signs in once the owner sets `lights_prod_public` (`lights-prod.tf`), which opens both. The hostname itself is public from
+step 4, since an MCP client has no Access session.
+
+1. **Apply** (`lights_mcp_prod_enabled` is on). It creates the Access for SaaS (OIDC) application, the `lights-mcp-prod-oauth` KV
+   namespace with its id as `LIGHTS_MCP_PROD_KV_ID` in dolphin-labs' main-only `cloudflare-deploy` environment, and
+   `workers-prod/lights-mcp/terraform` (administration only, every value Terraform's). The site's container gains
+   `LIGHTS_SERVICE_SECRET`. Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` (`gh workflow run deploy-lights-mcp.yml --ref main`: staging first, then production),
+   with `workers_dev` and `preview_urls` false. Then run `scripts/workers-prod-secrets.sh lights-mcp`, and, while no site deploy runs,
+   `scripts/workers-prod-secrets.sh lights`. The site's `/api/health` then says `mcpTokens: on`.
+3. Check the OAuth gate before routing: a browser signed in outside the allowlist is refused at the application's authorization URL.
+4. **`lights_mcp_prod_routed = true`**, apply. The hostname goes to the Worker, then an exact-host Access bypass. The site's container
+   gains `LIGHTS_MCP_URL`: run `scripts/workers-prod-secrets.sh lights` again after a site deploy has finished, and `/api/health` says
+   `agentServer: on`. The deploy environment gains `LIGHTS_MCP_PROD_URL`, so start dolphin-labs' workflow again: its last step asks the
+   server from outside and must pass.
+
+Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the production site's "Connect an Agent" lists the houses
+of the person who signed in and no other.
+
+To withdraw it, take the address off the site first, once no site deploy is running: `wrangler secret delete LIGHTS_MCP_URL --name
+lights-prod`, with the wrangler version, account id and token that `scripts/workers-prod-secrets.sh` uses. Set
+`lights_mcp_prod_routed = false` and apply straight after: until then the container still holds the name, and loading `lights` would put
+it back. The first switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the shared secret, run
+`terraform apply -replace='random_password.lights_mcp_prod_service[0]'`, then load `lights-mcp` and `lights` with
+`scripts/workers-prod-secrets.sh`; agents get errors between the two.
+
 ### Family production sign-in email
 
 A1 owns the `family-prod` account. A4 provisions its SES sending identity in
@@ -6396,6 +6429,18 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 `AGENTS.md` contains the deeper operational constraints, nested-virtualization details,
 persistent-Spot recovery procedure, and live-system safety notes that an automation agent
 must read before changing the repository.
+
+## Family rehearsal: a whole restore, tried on made-up households
+
+`family-rehearsal.tf` holds the AWS side of a key directory of its own beside staging's (dolphin-labs-hq/dolphin-labs
+`docs/family/KEY-RESTORE.md`): a sign-in, three keys, two lock tables, a store for copies with its log, and three roles. It is off, it
+stands for 28 days at most, and nothing in it lasts. The order for on and off is at the top of the file.
+
+- **After the apply that switches it on,** before the directory's next deploy, on the jumpbox:
+  `python3 scripts/family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"`. AWS's own simulator has to say that
+  the three roles reach nothing else in the account. It changes nothing.
+- **From its last day on** the owner gets a message daily that names what is still there. It deletes nothing.
+- **Cost:** about $3 for four weeks. A budget tells at $5 and at $10, some hours late, and stops nothing.
 
 ## Family restores: where one runs
 

@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Offline contracts for the rehearsal of a whole restore on staging (modules/family-rehearsal, family-rehearsal.tf).
+
+Renders the module's policies with Terraform's console, beside staging's own (the other tests' render()), and tries each side's roles
+on the other's things with the evaluator scripts/test-family-key-broker.py uses. This is evidence about the policies' text. AWS's own
+simulator is asked after the apply and before the directory's first deploy (the pull request says how).
+
+Run from the repo root:  python3 -S -B scripts/test-family-rehearsal.py
+"""
+from datetime import datetime, timezone
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name, file=None):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / "scripts" / f"{file or name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+copies = load("test-family-key-copies")
+broker, locks, decide = copies.broker, copies.locks, copies.decide
+reminder = load("family-rehearsal-reminder")
+ACCOUNT, ADMIN, IN_ACCOUNT, OTHERS = broker.ACCOUNT, broker.ADMIN, broker.IN_ACCOUNT, broker.OTHERS
+DEPLOYS = f"arn:aws:iam::{ACCOUNT}:role/family-terraform"  # what deploys Family's staging, with every right in the account
+
+HOST = "family-identity-rehearsal.example.com"
+PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/{HOST}/aws-federation"
+KEYS = {k: f"arn:aws:kms:us-west-1:{ACCOUNT}:key/{v}" for k, v in {"wrap": "mrk-" + "a" * 32, "find": "mrk-" + "b" * 32, "seal": "cccccccc-0000-4000-8000-cccccccccccc"}.items()}
+BROKER, LOCKS, COPIER = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-rehearsal-{r}" for r in ("key-broker", "key-locks", "copier"))
+MINE = [BROKER, LOCKS, COPIER]
+TABLES = [f"arn:aws:dynamodb:{r}:{ACCOUNT}:table/family-stage-rehearsal-key-locks" for r in ("us-west-1", "us-west-2")]
+BUCKET = f"arn:aws:s3:::family-stage-rehearsal-copies-{ACCOUNT}"
+OBJECTS = [f"{BUCKET}/copies/g000001/set/x", f"{BUCKET}/deletions/20270105T101500Z/asked/group.g1/x"]
+STREAM = f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/family/family-stage-rehearsal-copies:log-stream:directory"
+ROOT_KEY, MAC = {"dolphin-identity": "root/7/group/g1"}, {"kms:MacAlgorithm": "HMAC_SHA_256"}
+
+STAGE_ROLES = [copies.BROKER, copies.LOCKS, copies.COPIER, copies.PURGE, copies.WATCH, copies.RESTORE]
+STAGE_KEYS = [f"arn:aws:kms:us-west-1:{ACCOUNT}:key/mrk-{c * 32}" for c in "de"]
+EVERYONE = [ADMIN, DEPLOYS, *MINE, *STAGE_ROLES, *IN_ACCOUNT, *OTHERS]
+USES = ("kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateMac", "kms:VerifyMac", "kms:ReEncryptFrom", "kms:Sign", "kms:CreateGrant")
+ITEMS = ("GetItem", "PutItem", "UpdateItem", "DeleteItem", "Scan", "Query", "BatchGetItem", "BatchWriteItem", "PartiQLSelect", "PartiQLInsert")
+OBJECT_CALLS = ("s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectRetention")
+BUCKET_CALLS = ("s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketVersioning", "s3:PutReplicationConfiguration")
+
+
+def render():
+    body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-rehearsal/policies.tf").read_text(), re.M | re.S)[1]
+    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "regions": {"first": "us-west-1", "second": "us-west-2"},
+              "federation": {"issuer_url": f"https://{HOST}/aws-federation", "audience": "sts.amazonaws.com",
+                             "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}}}
+    text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
+    expression = ("jsonencode({ trust = { for k, p in local.trust_policies : k => jsondecode(p) }, roles = { for k, p in local.role_policies : k => jsondecode(p) }, "
+                  "keys = { for k, p in local.key_policies : k => jsondecode(p) }, tables = [for p in local.table_policies : jsondecode(p)], bucket = jsondecode(local.bucket_policy) })\n")
+    with tempfile.TemporaryDirectory(prefix="family-rehearsal-test-") as tmp:
+        Path(tmp, "main.tf").write_text(text + "locals {\n  key_arns = " + json.dumps(KEYS) + "\n" + body + "}\n")
+        out = subprocess.run(["terraform", "console", "-no-color"], input=expression, capture_output=True, text=True, cwd=tmp, check=True, timeout=60)
+    return json.loads(json.loads(out.stdout.strip()))
+
+
+class PolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.r = render()
+        cls.stage = {"broker": broker.render(replica=False), "locks": locks.render(), "copies": copies.render()}
+        cls.role = {BROKER: cls.r["roles"]["key-broker"], LOCKS: cls.r["roles"]["key-locks"], COPIER: cls.r["roles"]["copier"]}
+
+    def key(self, name, who, action, context=None, **extra):
+        return decide(self.r["keys"][name], who, action, context=context, extra=extra)
+
+    def bucket(self, who, action, resource, **extra):
+        return decide(self.r["bucket"], who, action, resource=resource, extra={**copies.TLS, **extra})
+
+    # ------------------------------------------------------------ what works
+    def test_the_directory_does_its_work(self):
+        for action in ("kms:Encrypt", "kms:Decrypt"):
+            self.assertEqual((self.key("wrap", self_account(), action, ROOT_KEY, **{"aws:PrincipalArn": BROKER}), decide(self.role[BROKER], BROKER, action, resource=KEYS["wrap"])), ("Allow", "Allow"))
+        self.assertEqual((self.key("find", self_account(), "kms:GenerateMac", **MAC, **{"aws:PrincipalArn": BROKER}), decide(self.role[BROKER], BROKER, "kms:GenerateMac", resource=KEYS["find"])), ("Allow", "Allow"))
+        for policy, table in zip(self.r["tables"], TABLES):
+            for action in ("dynamodb:GetItem", "dynamodb:PutItem"):
+                self.assertEqual((decide(policy, LOCKS, action, resource=table), decide(self.role[LOCKS], LOCKS, action, resource=table)), ("NoGrant", "Allow"))
+        for name in OBJECTS:
+            self.assertEqual((self.bucket(COPIER, "s3:PutObject", name), decide(self.role[COPIER], COPIER, "s3:PutObject", resource=name, extra=copies.NEW)), ("NoGrant", "Allow"))
+            self.assertEqual(decide(self.role[COPIER], COPIER, "s3:PutObject", resource=name), "NoGrant")  # never over another
+        self.assertEqual(decide(self.role[COPIER], COPIER, "logs:PutLogEvents", resource=STREAM), "Allow")
+        self.assertEqual(decide(self.role[COPIER], COPIER, "cloudwatch:PutMetricData", extra={"cloudwatch:namespace": "Family/Copies"}), "Deny")  # they'd count as staging's
+
+    def test_only_its_own_address_makes_a_role(self):
+        for role, subject in (("key-broker", "key-broker"), ("key-locks", "key-broker"), ("copier", "copier")):
+            statement, = self.r["trust"][role]["Statement"]
+            self.assertEqual((statement["Principal"], statement["Action"]), ({"Federated": PROVIDER}, "sts:AssumeRoleWithWebIdentity"))
+            self.assertEqual(statement["Condition"]["StringEquals"], {f"{HOST}/aws-federation:aud": "sts.amazonaws.com", f"{HOST}/aws-federation:sub": f"family-identity-rehearsal:{subject}"})
+
+    # ------------------------------------------------------------ the rehearsal's roles on staging's things
+    def test_the_rehearsals_roles_reach_nothing_of_stagings(self):
+        for who in MINE:
+            for action in USES:
+                for key in STAGE_KEYS:
+                    self.assertNotEqual(decide(self.role[who], who, action, resource=key, context=ROOT_KEY, extra=MAC), "Allow", (who, action))
+                self.assertNotEqual(decide(self.stage["broker"]["primary"], who, action, context=ROOT_KEY, extra=MAC), "Allow", (who, action))
+            for action in ITEMS:
+                for policy, table in zip(self.stage["locks"]["tables"], locks.TABLES):
+                    self.assertNotEqual(decide(self.role[who], who, f"dynamodb:{action}", resource=table), "Allow", (who, action))
+                    self.assertEqual(decide(policy, who, f"dynamodb:{action}", resource=table), "Deny", (who, action))
+            for action in OBJECT_CALLS:
+                for name in copies.COPIES:
+                    self.assertNotEqual(decide(self.role[who], who, action, resource=name, extra=copies.NEW), "Allow", (who, action))
+            for action in BUCKET_CALLS:
+                self.assertNotEqual(decide(self.role[who], who, action, resource=copies.BUCKET), "Allow", (who, action))
+            self.assertNotEqual(decide(self.role[who], who, "logs:PutLogEvents", resource=copies.STREAM), "Allow", who)
+            for role in (*STAGE_ROLES, DEPLOYS, ADMIN):
+                for action in ("sts:AssumeRole", "iam:PassRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy"):
+                    self.assertNotEqual(decide(self.role[who], who, action, resource=role), "Allow", (who, action))
+
+    # ------------------------------------------------------------ staging's roles on the rehearsal's things
+    def test_nobody_else_reaches_the_rehearsals_things_whatever_their_own_rights(self):
+        """By the things' own policies, so also for the role that deploys Family's staging and may do everything in the account."""
+        self.assertIn(DEPLOYS, EVERYONE)
+        for who in EVERYONE:
+            for name in KEYS:
+                for action in USES:
+                    if (who, name) in ((BROKER, "wrap"), (BROKER, "find")) and action not in ("kms:CreateGrant",):
+                        continue
+                    self.assertIn(self.key(name, who, action, ROOT_KEY, **MAC), ("Deny", "NoGrant"), (who, name, action))
+                    self.assertEqual(self.key(name, self_account(), action, ROOT_KEY, **MAC, **{"aws:PrincipalArn": who}), "Deny", (who, name, action))
+            for policy, table in zip(self.r["tables"], TABLES):
+                for action in ITEMS:
+                    if who == LOCKS and action in ("GetItem", "PutItem"):
+                        continue
+                    self.assertEqual(decide(policy, who, f"dynamodb:{action}", resource=table), "Deny", (who, action))
+            for action, resources in ((OBJECT_CALLS, OBJECTS), (BUCKET_CALLS, [BUCKET])):
+                for one in action:
+                    for resource in resources:
+                        self.assertEqual(self.bucket(who, one, resource), "NoGrant" if who in (ADMIN, COPIER) else "Deny", (who, one))
+
+    def test_staging_s_own_roles_have_no_right_to_them_either(self):
+        for who, policy in ((copies.LOCKS, self.stage["locks"]["role_policy"]), (copies.COPIER, self.stage["copies"]["copier_policy"])):
+            for action, resource in (("dynamodb:PutItem", TABLES[0]), ("dynamodb:GetItem", TABLES[1]), ("s3:PutObject", OBJECTS[0]), ("logs:PutLogEvents", STREAM)):
+                self.assertNotEqual(decide(policy, who, action, resource=resource, extra=copies.NEW), "Allow", (who, action))
+
+    def test_only_the_administering_role_changes_or_ends_anything(self):
+        for who in EVERYONE:
+            good = who == ADMIN
+            for name in KEYS:
+                for action in ("kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion", "kms:UpdateAlias"):
+                    self.assertEqual(self.key(name, who, action), "Allow" if good else "Deny", (who, action))
+                self.assertEqual(self.key(name, who, "kms:ReplicateKey"), "Deny", who)
+            for policy, table in zip(self.r["tables"], TABLES):
+                for action in ("DeleteTable", "UpdateTable", "PutResourcePolicy", "DeleteResourcePolicy"):
+                    self.assertEqual(decide(policy, who, f"dynamodb:{action}", resource=table), "NoGrant" if good else "Deny", (who, action))
+                for action in ("CreateBackup", "UpdateContinuousBackups", "ExportTableToPointInTime"):  # a copy that would stay
+                    self.assertEqual(decide(policy, who, f"dynamodb:{action}", resource=table), "Deny", (who, action))
+
+
+def self_account():
+    """A key's policy lets the account in and asks for the role by its name, so a request is tried as the account's with that name."""
+    return f"arn:aws:iam::{ACCOUNT}:root"
+
+
+class WiringTests(unittest.TestCase):
+    def test_it_is_off_and_the_region_rule_takes_one_more_table_by_its_name(self):
+        text, account = (ROOT / "family-rehearsal.tf").read_text(), (ROOT / "family-account.tf").read_text()
+        self.assertRegex(text, r'variable "family_rehearsal" \{\n\s+type .*\n\s+default\s+= null\n')
+        self.assertIn('family_rehearsal_tables = var.family_rehearsal == null ? [] : ["family-stage-rehearsal-key-locks"]', text)
+        self.assertIn('names = concat(["family-stage-key-locks"], local.family_rehearsal_tables)', account)
+        self.assertEqual(len(re.findall(r'for_each\s+= (?:local\.family_rehearsal_there|\{ for k, v in local\.family_rehearsal_there : k => v if v\.aws != "none" \})\n', text)),
+                         len(re.findall(r'^(?:resource|module) "', text, re.M)))
+        self.assertIn('values = [format("user:Purpose$%s", "family-stage-rehearsal")]', text)
+
+    def test_it_is_there_for_four_weeks_at_most(self):
+        text = (ROOT / "family-rehearsal.tf").read_text()
+        variable = re.search(r'^variable "family_rehearsal" \{\n.*?^\}\n', text, re.M | re.S)[0]
+        for value, good in ((None, True), ({"from": "2026-12-29", "until": "2027-01-26"}, True), ({"from": "2026-12-29", "until": "2027-01-27"}, False), ({"from": "2026-12-29", "until": "2026-12-29"}, False),
+                            ({"from": "2026-12-29", "until": "never"}, False), ({"from": "2026-12-29", "until": "2027-02-30"}, False), ({"from": "2026-12-29", "until": "2027-01-26", "aws": "some"}, False),
+                            ({"from": "2026-12-29", "until": "2027-01-26", "aws": "no-sign-in"}, True)):
+            with tempfile.TemporaryDirectory(prefix="family-rehearsal-test-") as tmp:
+                Path(tmp, "main.tf").write_text(variable)
+                ran = subprocess.run(["terraform", "plan", "-no-color", "-input=false", "-refresh=false"], capture_output=True, text=True, cwd=tmp, timeout=60,
+                                     env={**os.environ, "TF_VAR_family_rehearsal": json.dumps(value) if value else "null"})
+                self.assertEqual(ran.returncode == 0, good, (value, ran.stderr))
+
+
+class ReminderTests(unittest.TestCase):
+    ISSUER = json.dumps({"issuer": f"https://{HOST}/aws-federation"}).encode()
+
+    def run_on(self, day, aws, answer):
+        sent = []
+
+        def asked(host):
+            self.assertEqual(host, HOST)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with mock.patch.dict(os.environ, {"UNTIL": "2027-01-26", "AWS_SIDE": aws, "HOST": HOST, "TOPIC": "arn:made-up"}), mock.patch("builtins.print"):
+            reminder.handler({}, None, datetime.fromisoformat(day).replace(tzinfo=timezone.utc), asked, lambda **said: sent.append(said))
+        self.assertLessEqual(len(sent), 1)
+        return sent[0]["Message"] if sent else None
+
+    THERE, GONE = (200, "", ISSUER), (302, f"https://example.cloudflareaccess.com/cdn-cgi/access/login/{HOST}?kid=x", b"")
+
+    def test_it_says_nothing_before_the_day_and_something_each_day_from_then_on(self):
+        self.assertIsNone(self.run_on("2027-01-25T23:59", "all", self.THERE))
+        self.assertIn("gone today", self.run_on("2027-01-26T00:00", "all", self.THERE))
+        self.assertIn("on January 26, 1 day ago", self.run_on("2027-01-27T17:00", "all", self.THERE))
+        self.assertIn("on January 26, 9 days ago", self.run_on("2027-02-04T17:00", "all", self.THERE))
+
+    def test_it_names_what_is_left_and_stops_once_nothing_is(self):
+        both = self.run_on("2027-01-27T17:00", "all", self.THERE)
+        self.assertIn(f"its directory, at {HOST}; at AWS all of it", both)
+        self.assertNotIn("directory", self.run_on("2027-01-27T17:00", "no-sign-in", self.GONE).split("Still there")[1])
+        self.assertIn("its sign-in is gone", self.run_on("2027-01-27T17:00", "no-sign-in", self.GONE))
+        self.assertNotIn("AWS the", self.run_on("2027-01-27T17:00", "none", self.THERE))
+        self.assertIsNone(self.run_on("2027-01-27T17:00", "none", self.GONE))
+
+    def test_an_unclear_answer_never_counts_as_gone(self):
+        for answer in (OSError("no network"), TimeoutError(), (200, "", b"not json"), (200, "", b"[]"), (200, "", b'{"issuer": "https://other.example.com/aws-federation"}'), (404, "", b""), (502, "", b""),
+                       (302, "https://elsewhere.example.com/", b""), (302, "https://example.cloudflareaccess.com/cdn-cgi/access/login/other.example.com", b"")):
+            self.assertIn("gave no clear answer", self.run_on("2027-01-27T17:00", "none", answer) or "nothing was said", answer)
+
+    def test_a_message_that_cannot_be_sent_fails_the_run(self):
+        def no(**_):
+            raise RuntimeError("no")
+        with mock.patch.dict(os.environ, {"UNTIL": "2027-01-26", "AWS_SIDE": "all", "HOST": HOST, "TOPIC": "arn:made-up"}), mock.patch("builtins.print"):
+            self.assertRaises(RuntimeError, reminder.handler, {}, None, datetime(2027, 1, 27, tzinfo=timezone.utc), lambda _host: self.THERE, no)
+
+
+class Account:
+    """A stand-in for the account, whose simulator goes by the rendered role policies."""
+
+    def __init__(self, roles, also=()):
+        self.roles, self.also = {f"arn:aws:iam::{ACCOUNT}:role/family-stage-rehearsal-{name}": policy for name, policy in roles.items()}, also
+        self.keys = {"wrap": KEYS["wrap"], "find": KEYS["find"], "seal": KEYS["seal"], "stage": STAGE_KEYS[0]}
+        self.region = None
+
+    def __call__(self, name, region):
+        self.region = region
+        return self
+
+    def get_paginator(self, call):
+        return mock.Mock(paginate=lambda **asked: [getattr(self, call)(**asked)])
+
+    def list_tables(self):
+        return {"TableNames": ["family-stage-key-locks", "family-stage-rehearsal-key-locks"]}
+
+    def describe_table(self, TableName):
+        return {"Table": {"TableArn": f"arn:aws:dynamodb:{self.region}:{ACCOUNT}:table/{TableName}"}}
+
+    def list_aliases(self):
+        return {"Aliases": [{"AliasName": f"alias/family-stage-{'key-broker' if name == 'stage' else 'rehearsal-' + name}", "TargetKeyId": arn} for name, arn in self.keys.items()] + [{"AliasName": "alias/aws/s3"}]}
+
+    def list_keys(self):
+        return {"Keys": [{"KeyId": arn, "KeyArn": arn} for arn in self.keys.values()]}
+
+    def list_buckets(self):
+        return {"Buckets": [{"Name": one.rsplit(":", 1)[1]} for one in (BUCKET, copies.BUCKET)]}
+
+    def list_roles(self):
+        return {"Roles": [{"Arn": arn, "RoleName": arn.rsplit("/", 1)[1]} for arn in (*self.roles, copies.LOCKS, DEPLOYS)]}
+
+    def simulate_principal_policy(self, PolicySourceArn, ActionNames, ResourceArns, ContextEntries):
+        extra = {one["ContextKeyName"]: one["ContextKeyValues"] if one["ContextKeyType"] == "stringList" else one["ContextKeyValues"][0] for one in ContextEntries}
+        said = [decide(self.roles[PolicySourceArn], PolicySourceArn, action, resource=ResourceArns[0], extra=extra) == "Allow" or (action, ResourceArns[0]) in self.also for action in ActionNames]
+        return {"EvaluationResults": [{"EvalActionName": action, "EvalDecision": "allowed" if yes else "implicitDeny"} for action, yes in zip(ActionNames, said)]}
+
+
+class SimulatorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.check, cls.roles = staticmethod(load("family-rehearsal-check").check), render()["roles"]
+
+    def test_the_roles_as_written_pass(self):
+        self.assertEqual(self.check(Account(self.roles)), [])
+
+    def test_one_right_too_many_is_found(self):
+        for action, resource in (("dynamodb:GetItem", locks.TABLES[1]), ("kms:Decrypt", STAGE_KEYS[0]), ("s3:PutObject", f"{copies.BUCKET}/copies/x"), ("sts:AssumeRole", DEPLOYS)):
+            found = self.check(Account(self.roles, also={(action, resource)}))
+            self.assertEqual(len(found), 3, found)  # the stand-in gives it to each of the three roles
+            self.assertTrue(all(action in line and resource in line for line in found))
+
+    def test_a_simulator_that_refuses_everything_proves_nothing(self):
+        nothing = {name: {"Statement": []} for name in self.roles}
+        self.assertEqual(len(self.check(Account(nothing))), 3)
+
+    def test_what_is_not_there_was_not_tried(self):
+        self.assertIn("roles are", self.check(Account({}))[0])
+        account = Account(self.roles)
+        account.list_buckets = lambda: {"Buckets": [{"Name": BUCKET.rsplit(":", 1)[1]}]}
+        self.assertIn("buckets weren't found", self.check(account)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
